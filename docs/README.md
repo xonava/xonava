@@ -16,6 +16,7 @@ When prose disagrees with executable behavior, treat it as a defect to reconcile
 ## Project documents
 
 - [Known limitations](KNOWN-LIMITATIONS.md): current limits of the framework
+- [Roadmap](ROADMAP.md): planned releases toward `0.4.0` and after
 - [Changelog](../CHANGELOG.md): notable changes by release
 - [Contributing](../CONTRIBUTING.md): setup, build, test, and verification commands
 - [Contributor architecture rules](architecture.md#contributor-rules): where code belongs and what it must not import
