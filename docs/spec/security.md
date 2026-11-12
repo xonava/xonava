@@ -20,6 +20,8 @@ Row authorization precedes field projection/mutation checks. Obligations emitted
 
 Business actions (`approve`, `reject`, and similar domain verbs) are authorized by their own ABAC grant and module action entry, never through `update`; `manage` in a module's `enabledModuleActions` still allows every action. See [Business actions](operations.md#business-actions-normative).
 
+An implementation MAY explain an authorization decision. An explanation MUST report the same verdict, deciding tier, collection scope, field read plan and refused write fields that enforcement produces for the same bundle and input, and MUST keep UNKNOWN distinct from no match. Because it exposes policy identifiers and conditions, an explanation is diagnostic data for operators and tests, never a response to the caller being authorized.
+
 ## Errors and conformance
 
 Unauthenticated and unauthorized outcomes remain distinguishable internally but MUST avoid protected existence disclosure. Invalid policy is configuration failure, not an allow decision. A policy that names an action, capability, condition field or fieldAccess field absent from its module catalog is such a configuration error (`INVALID_POLICY_CONFIGURATION`, identifying the module, the policy and the missing names); it is detected when the bundle is constructed or the policies are pre-validated (`assertAbacPoliciesMatchCatalog`), and `createAbacBundle` returns a verified bundle. Conformance includes hostile caller scopes, tenant crossing, policy tampering, missing facts, ABAC normalization/evaluation, field visibility/writes, obligations, delegation attenuation, TOCTOU races, and redaction.
