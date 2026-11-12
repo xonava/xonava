@@ -54,3 +54,19 @@ await auditRetention.prune({ olderThanMs: 400 * 24 * 60 * 60 * 1000, limit: 1000
 - Rows whose `createdAt` is older than `olderThanMs` by the database clock are deleted, at most `limit` per call (default 1000, at most 10000). Calls are safe to repeat and to overlap.
 - The table needs an `id` column and a `createdAt` column: a timestamp on PostgreSQL, a datetime or timestamp on MySQL (with the UTC session every MySQL store requires), and on D1 ISO-8601 UTC text as `toISOString()` writes it, epoch milliseconds, or a drizzle integer timestamp. Another column type is refused when the store is created.
 - Audit records are evidence. Choose `olderThanMs` from your compliance obligations; there is no default retention and nothing is deleted unless you call `prune`.
+
+## Job retention
+
+The PostgreSQL, MySQL and D1 job stores implement `JobRetentionPort`, and the PostgreSQL and MySQL progress stores implement `JobProgressRetentionPort`. Nothing is deleted unless you call `prune`:
+
+```ts
+import { MIN_JOB_RETENTION_MS } from "@xonava/core/execution"
+
+await jobStore.prune({ completedTtlMs: 14 * 24 * 60 * 60 * 1000, limit: 1000 })
+await jobProgressStore.prune({ limit: 1000 })
+```
+
+- Only terminal jobs (`succeeded`, `failed`, `dead_letter`, `cancelled`) whose `completedAt` is older than `completedTtlMs` are deleted, with their execution history. Pending, retrying and running jobs are never deleted. Times use the database clock.
+- `completedTtlMs` must be at least `MIN_JOB_RETENTION_MS` (one day). A pruned job no longer deduplicates its idempotency key: enqueueing the same key again creates a new job.
+- The progress store deletes rows whose job is missing or terminal; progress only resumes a runnable job. The reference PostgreSQL schema also deletes them through its foreign key. D1's progress store fences writes with a separate lease table that records no job status, so it has no `prune`.
+- One call deletes at most `limit` jobs (default 1000, at most 10000), and calls are safe to repeat and to run during dispatch.

@@ -3,6 +3,8 @@ import {uuidv7} from "uuidv7"
 import type {CancelJobArgs,ClaimDueJobsArgs,CompleteJobArgs,EnqueueJobArgs,FailJobArgs,ReleaseJobArgs,FindPendingArgs,GetByCorrelationIdArgs,GetByIdempotencyKeyArgs,GetJobByIdArgs,GetLatestPriorScheduleExecutionArgs,JobStore,JobTransitionResult,RenewLeaseArgs,RetryJobArgs,StoredJob} from "@xonava/core/execution"
 import {assertDurableIdentifier,assertDurableJob,assertJobScopeCanEnqueue,assertRequesterCanEnqueueScope,buildJobFingerprintInput,decodeStoredJobMaxAttempts,encodeStoredJobMaxAttempts,fingerprintJob,jobFingerprintMatches,JobIdempotencyConflictError,requesterJobScope,requesterTenantId,scheduleCorrelationId} from "@xonava/core/execution"
 import {ConfigurationError} from "@xonava/core/domain"
+import {TERMINAL_JOB_STATUSES,validateJobPrune,type JobPruneRequest,type JobPruneResult,type JobRetentionPort} from "@xonava/core/execution"
+import {isMySqlDeadlock} from "./mysqlUtils"
 import {normalizeDrizzleError} from "../drizzle-shared/errors"
 import {resolveMySqlTables,type MySqlTableOptions} from "./mysqlIdentifiers"
 import {decodePersistedJobFingerprint,decodePersistedJobScope,encodeJobScope,readPersistedScopeKey} from "../drizzle-shared/jobScope"
@@ -32,7 +34,11 @@ export interface DrizzleMySqlJobStoreOptions extends MySqlTableOptions<MySqlJobS
 const isLockConflict=(error:unknown)=>{const code=(error as {errno?:number}).errno;return code===1213||code===1205}
 type HistoryRow={id:string;jobId:string;attempt:number;workerId:string;status:string;error:string|null}
 
-export class DrizzleMySqlJobStore implements JobStore{
+/** Prune transactions retried after an InnoDB deadlock with concurrent dispatch. */
+const PRUNE_DEADLOCK_RETRIES=5
+const TERMINAL_STATUS_LIST=TERMINAL_JOB_STATUSES.map((status)=>`'${status}'`).join(",")
+
+export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort{
   private readonly t:Readonly<Record<MySqlJobStoreTable,string>>
   private readonly executionHistory:"best_effort"|"required"
   constructor(private readonly pool:Pick<Pool,"query"|"getConnection">,options:DrizzleMySqlJobStoreOptions={}){
@@ -89,6 +95,39 @@ export class DrizzleMySqlJobStore implements JobStore{
     try{await connection.beginTransaction();const [result]=await connection.query<ResultSetHeader>(update,params);if(result.affectedRows!==1){await connection.rollback();return {applied:false,reason:"LEASE_LOST"}}await this.insertHistory(connection,history);await connection.commit();return {applied:true,transitionToken:token}}
     catch(error){await connection.rollback();return {applied:false,reason:"HISTORY_FAILED",historyError:historyFailure(error)}}
     finally{connection.release()}
+  }
+  /**
+   * Deletes up to `limit` terminal jobs whose `completed_at` is older than `completedTtlMs` by the database clock, with
+   * their execution history, in one transaction. Candidates are locked with SKIP LOCKED and the condition is re-checked
+   * on delete. A bounded sweep then removes history rows whose job no longer exists.
+   */
+  async prune(request:JobPruneRequest):Promise<JobPruneResult>{
+    const {completedTtlMs,limit}=validateJobPrune(request)
+    const expired=`status IN (${TERMINAL_STATUS_LIST}) AND completed_at<TIMESTAMPADD(MICROSECOND,?*-1000,CURRENT_TIMESTAMP(3))`
+    let deleted=0
+    for(let attempt=0;;attempt++){
+      const connection=await this.pool.getConnection()
+      try{
+        await connection.beginTransaction()
+        // LIMIT is a validated integer, inlined because server-side prepared LIMIT parameters reject some numeric types.
+        const [rows]=await connection.query<Row[]>(`SELECT id FROM ${this.t.jobs} WHERE ${expired} ORDER BY id LIMIT ${limit} FOR UPDATE SKIP LOCKED`,[completedTtlMs])
+        const ids=rows.map((row)=>String(row.id))
+        if(ids.length>0){
+          const [result]=await connection.query<ResultSetHeader>(`DELETE FROM ${this.t.jobs} WHERE id IN (?) AND ${expired}`,[ids,completedTtlMs])
+          deleted=result.affectedRows
+          await connection.query(`DELETE FROM ${this.t.jobExecutions} WHERE job_id IN (?)`,[ids])
+        }
+        await connection.commit()
+        break
+      }catch(error){
+        await connection.rollback()
+        if(isMySqlDeadlock(error)&&attempt<PRUNE_DEADLOCK_RETRIES)continue
+        throw error
+      }finally{connection.release()}
+    }
+    // MySQL cannot LIMIT a multi-table DELETE, so the orphan ids come from a derived table.
+    await this.pool.query(`DELETE FROM ${this.t.jobExecutions} WHERE id IN (SELECT id FROM (SELECT e.id FROM ${this.t.jobExecutions} e LEFT JOIN ${this.t.jobs} j ON j.id=e.job_id WHERE j.id IS NULL ORDER BY e.id LIMIT ${limit}) orphans)`)
+    return {deleted}
   }
   markSucceeded(args:CompleteJobArgs){return this.transition({...args,status:"succeeded",set:"status='succeeded',result_payload=?,completed_at=CURRENT_TIMESTAMP(3),worker_id=NULL,claim_token=NULL,lease_expires_at=NULL",values:[args.result?JSON.stringify(args.result):null]})}
   /** Gives a live claim back without consuming the attempt counted at claim time. */
