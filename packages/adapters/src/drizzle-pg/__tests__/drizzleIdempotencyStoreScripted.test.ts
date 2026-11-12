@@ -65,6 +65,8 @@ describe("PostgreSQL idempotency store: acquire", () => {
     expect(updates(takeover.ops)[0]!.where!.sql).toContain("interval '1 millisecond'")
     const held = build((op) => { if (op.kind === "insert") throw duplicate(); if (op.kind === "select") return [stored()]; return affected(0) })
     expect(await held.store.acquire(request)).toEqual({ outcome: "in-progress" })
+    // The row is still there after the lost takeover: answered at once, never retried as vanished.
+    expect(held.ops.filter((op) => op.kind === "insert")).toHaveLength(1)
     let reads = 0
     const completed = build((op) => { if (op.kind === "insert") throw duplicate(); if (op.kind === "select") return reads++ === 0 ? [stored()] : [stored({ status: "completed", result: JSON.stringify({ ok: 3 }) })]; return affected(0) })
     expect(await completed.store.acquire(request)).toEqual({ outcome: "replay", result: { ok: 3 } })

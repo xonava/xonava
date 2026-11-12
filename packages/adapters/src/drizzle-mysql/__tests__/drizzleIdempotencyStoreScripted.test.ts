@@ -80,6 +80,8 @@ describe("MySQL idempotency store: acquire", () => {
     expect(updates(takeover.ops)[0]!.where!.sql).toContain("TIMESTAMPADD(MICROSECOND")
     const stillHeld = build((op) => { if (op.kind === "insert") throw duplicate(); if (op.kind === "select") return [stored()]; return header(0) })
     expect(await stillHeld.store.acquire(request)).toEqual({ outcome: "in-progress" })
+    // The row is still there after the lost takeover: answered at once, never retried as vanished.
+    expect(stillHeld.ops.filter((op) => op.kind === "insert")).toHaveLength(1)
     let reads = 0
     const racedToCompleted = build((op) => { if (op.kind === "insert") throw duplicate(); if (op.kind === "select") return reads++ === 0 ? [stored()] : [stored({ status: "completed", result: { ok: 2 } })]; return header(0) })
     expect(await racedToCompleted.store.acquire(request)).toEqual({ outcome: "replay", result: { ok: 2 } })
