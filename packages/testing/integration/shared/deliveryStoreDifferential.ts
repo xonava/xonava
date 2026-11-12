@@ -7,6 +7,7 @@ import { forAllAsync, scaledRuns } from "../../../core/src/__tests__/differentia
 import {
   EVENT_TYPE, HOUR, INBOX_KEYS, MINUTE, OPERATOR, OUTBOX_KEYS, POLICIES, PROVENANCE, T0, describeOps, generateOps, inboxRecordFor, inboxView, outboxRecordFor, outboxView, shrinkOps,
   ModelDelivery, type Behaviour, type DeliverySide, type Op, type TokenRef,
+  PAST_RETENTION_MS, PRUNE_TTL_MS,
 } from "./deliveryStoreDifferentialModel.js"
 import { TIMING_SCALE } from "../../../core/src/__tests__/timing.js"
 
@@ -84,7 +85,7 @@ async function failure(behaviour: Behaviour): Promise<void> {
   if (behaviour === "frameworkTransient") throw new OptimisticConcurrencyError()
 }
 
-async function perform(ctx: Ctx, op: Exclude<Op, { t: "advance" }>, index: number): Promise<Raw> {
+async function perform(ctx: Ctx, op: Exclude<Op, { t: "advance" } | { t: "prune" }>, index: number): Promise<Raw> {
   const { side } = ctx
   const ikey = (cell: number) => INBOX_KEYS[cell]!
   const okey = (cell: number) => OUTBOX_KEYS[cell]!
@@ -141,6 +142,13 @@ function viewOf(ctx: Ctx, kind: "i" | "o", cell: number, record: InboxRecord | O
 /** Runs one op on a side. Returns what the caller observed and the touched record as it is stored afterwards. */
 async function step(ctx: Ctx, op: Op, index: number): Promise<{ outcome: string; after: string }> {
   if (op.t === "advance") { await ctx.side.advance(op.ms); return { outcome: "advanced", after: "" } }
+  if (op.t === "prune") {
+    const result = op.target === "i" ? await ctx.side.inbox.prune({ processedTtlMs: PRUNE_TTL_MS }) : await ctx.side.outbox.prune({ publishedTtlMs: PRUNE_TTL_MS })
+    const cells = op.target === "i" ? INBOX_KEYS.length : OUTBOX_KEYS.length
+    const after: unknown[] = []
+    for (let cell = 0; cell < cells; cell++) after.push(viewOf(ctx, op.target, cell, await readCell(ctx, op.target, cell)))
+    return { outcome: JSON.stringify(result), after: JSON.stringify(after) }
+  }
   const kind = isInboxOp(op) ? "i" : "o"
   let raw: Raw
   try { raw = await perform(ctx, op, index) } catch (error) { raw = { error: classify(error, op.t === "ack" && op.failMutation) } }
@@ -165,7 +173,8 @@ export async function runSequence(driver: DeliveryDriver, ops: Op[]): Promise<vo
     const op = ops[index]!
     const expected = await step(reference, op, index)
     const actual = await step(real, op, index)
-    if (op.t !== "advance") coverage(`${op.t}/${summary(expected.outcome)}`)
+    if (op.t === "prune") coverage(`prune/${op.target}/${(JSON.parse(expected.outcome) as { deleted: number }).deleted > 0 ? "deleted" : "none"}`)
+    else if (op.t !== "advance") coverage(`${op.t}/${summary(expected.outcome)}`)
     if (expected.outcome !== actual.outcome) throw new Error(`op ${index} (${JSON.stringify(op)}): outcome differs\n  model: ${expected.outcome}\n  store: ${actual.outcome}`)
     if (expected.after !== actual.after) throw new Error(`op ${index} (${JSON.stringify(op)}): stored record differs\n  model: ${expected.after}\n  store: ${actual.after}`)
   }
@@ -291,4 +300,88 @@ export function shiftTimestamps(value: unknown, deltaMs: number): unknown {
   if (Array.isArray(value)) return value.map((member) => shiftTimestamps(member, deltaMs))
   if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, member]) => [name, shiftTimestamps(member, deltaMs)]))
   return value
+}
+
+/**
+ * Directed delivery-retention scenarios on the real database: which records prune deletes and keeps, what a pruned key
+ * means afterwards, the batch limit, and request validation.
+ */
+export function defineDeliveryPruneScenarios(driver: DeliveryDriver): void {
+  const okey = (cell: number) => OUTBOX_KEYS[cell]!
+  const ikey = (cell: number) => INBOX_KEYS[cell]!
+  const published = async (cell: number) => {
+    await driver.outbox.append(outboxRecordFor(cell))
+    const claimed = await driver.outbox.claim(okey(cell), "w1", MINUTE)
+    await driver.outbox.markPublished(okey(cell), claimed!.claim!.token)
+  }
+  const processed = async (cell: number) => {
+    await driver.inbox.observe(inboxRecordFor(cell))
+    const claimed = await driver.inbox.claim(ikey(cell), "w1", MINUTE)
+    await driver.acknowledgeWithEffect(ikey(cell), claimed!.claim!.token, `effect-${cell}`, false)
+  }
+
+  it(`outbox prune deletes only published records past retention (${driver.label})`, async () => {
+    await driver.reset()
+    await published(0)
+    await driver.outbox.append(outboxRecordFor(1))
+    const failing = await driver.outbox.append(outboxRecordFor(2)).then(() => driver.outbox.claim(okey(2), "w1", MINUTE))
+    await driver.outbox.recordFailure(okey(2), failing!.claim!.token, "BROKER_DOWN", 0, 1)
+    await driver.outbox.append(outboxRecordFor(3)).then(() => driver.outbox.claim(okey(3), "w1", MINUTE))
+    await driver.advance(PAST_RETENTION_MS)
+    expect(await driver.outbox.prune({ publishedTtlMs: PRUNE_TTL_MS })).toEqual({ deleted: 1 })
+    expect(await driver.outbox.get(okey(0))).toBeNull()
+    expect((await driver.outbox.get(okey(1)))?.state).toBe("pending")
+    expect((await driver.outbox.get(okey(2)))?.state).toBe("dead_lettered")
+    expect((await driver.outbox.get(okey(3)))?.state).toBe("claimed")
+    expect(await driver.outbox.prune({ publishedTtlMs: PRUNE_TTL_MS })).toEqual({ deleted: 0 })
+    // Appending a pruned message id again starts a new delivery.
+    expect((await driver.outbox.append(outboxRecordFor(0))).state).toBe("pending")
+  }, PROPERTY_TIMEOUT_MS)
+
+  it(`outbox prune keeps records published within retention (${driver.label})`, async () => {
+    await driver.reset()
+    await published(0)
+    await driver.advance(HOUR)
+    expect(await driver.outbox.prune({ publishedTtlMs: PRUNE_TTL_MS })).toEqual({ deleted: 0 })
+    expect(await driver.outbox.prune({ publishedTtlMs: 2 * HOUR })).toEqual({ deleted: 0 })
+    expect(await driver.outbox.prune({ publishedTtlMs: 30 * MINUTE })).toEqual({ deleted: 1 })
+  }, PROPERTY_TIMEOUT_MS)
+
+  it(`inbox prune deletes only processed records past retention, never dead-lettered ones (${driver.label})`, async () => {
+    await driver.reset()
+    await processed(0)
+    await driver.inbox.observe(inboxRecordFor(1))
+    const doomed = await driver.inbox.observe(inboxRecordFor(2)).then(() => driver.inbox.claim(ikey(2), "w1", MINUTE))
+    await driver.inbox.deadLetter(ikey(2), doomed!.claim!.token, "POISON")
+    await driver.advance(PAST_RETENTION_MS)
+    await processed(3)
+    expect(await driver.inbox.prune({ processedTtlMs: PRUNE_TTL_MS })).toEqual({ deleted: 1 })
+    expect(await driver.inbox.get(ikey(0))).toBeNull()
+    expect((await driver.inbox.get(ikey(1)))?.state).toBe("pending")
+    expect((await driver.inbox.get(ikey(2)))?.state).toBe("dead_lettered")
+    expect((await driver.inbox.get(ikey(3)))?.state).toBe("processed")
+    // A message observed again after its record is pruned is no longer deduplicated.
+    expect((await driver.inbox.observe(inboxRecordFor(0))).state).toBe("pending")
+  }, PROPERTY_TIMEOUT_MS)
+
+  it(`delivery prune deletes at most limit records per call (${driver.label})`, async () => {
+    await driver.reset()
+    for (const cell of [0, 1, 2]) await published(cell)
+    await driver.advance(PAST_RETENTION_MS)
+    expect(await driver.outbox.prune({ publishedTtlMs: PRUNE_TTL_MS, limit: 2 })).toEqual({ deleted: 2 })
+    expect(await driver.outbox.prune({ publishedTtlMs: PRUNE_TTL_MS, limit: 2 })).toEqual({ deleted: 1 })
+    expect(await driver.outbox.prune({ publishedTtlMs: PRUNE_TTL_MS, limit: 2 })).toEqual({ deleted: 0 })
+  }, PROPERTY_TIMEOUT_MS)
+
+  it(`delivery prune refuses invalid requests without deleting (${driver.label})`, async () => {
+    await driver.reset()
+    await published(0)
+    await processed(0)
+    await driver.advance(PAST_RETENTION_MS)
+    await expect(driver.outbox.prune({ publishedTtlMs: 0 })).rejects.toMatchObject({ code: "CONFIGURATION_ERROR" })
+    await expect(driver.outbox.prune({ publishedTtlMs: PRUNE_TTL_MS, limit: 0 })).rejects.toMatchObject({ code: "CONFIGURATION_ERROR" })
+    await expect(driver.inbox.prune({ processedTtlMs: PRUNE_TTL_MS - 1 })).rejects.toMatchObject({ code: "CONFIGURATION_ERROR" })
+    expect(await driver.outbox.get(okey(0))).not.toBeNull()
+    expect(await driver.inbox.get(ikey(0))).not.toBeNull()
+  }, PROPERTY_TIMEOUT_MS)
 }

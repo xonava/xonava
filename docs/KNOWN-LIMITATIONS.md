@@ -194,9 +194,9 @@ These differences are intentional. The differential suites accept exactly these 
   repository passes the real total through and omits it when its re-check drops a row.
 - **List cursors** do not expire unless the list handler sets the opt-in `cursorTtlMs`.
 - **Tenant idempotency scopes** have two encodings, `fscope:v1:` and `tenant:N:`. Both are recognised.
-- **Retention is manual and covers idempotency only.** Call the idempotency store's `prune` on a schedule; nothing is
-  deleted automatically. The outbox, inbox, delivery-record, audit and job-history tables have no retention yet and
-  grow until you delete rows yourself.
+- **Retention is manual.** Call `prune` on the idempotency, outbox delivery and inbox stores on a schedule; nothing is
+  deleted automatically. The transactional outbox table your sink writes to, the audit table and job history have no
+  retention yet and grow until you delete rows yourself.
 
 ## Jobs and schedules
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import { CacheAdapterError } from "@xonava/core/cache"
 import { ConfigurationError, ConflictError, StaleClaimError } from "@xonava/core/domain"
@@ -289,10 +289,31 @@ describe("MySQL atomic record backend", () => {
     expect(scripted.events).toEqual(["begin", "commit", "release"])
   })
 
-  it("passes a null record to the transition when none is stored", async () => {
+  it("passes a null record to the transition when only the placeholder row is stored", async () => {
     let current: unknown = "unset"
-    await new MySqlAtomicRecordBackend(createScriptedMySqlPool(responder(undefined)).pool as never, "atomic_records", () => "k").transact(key, ((value: unknown) => { current = value; return { record: {}, result: 1 } }) as never)
+    await new MySqlAtomicRecordBackend(createScriptedMySqlPool(responder(null)).pool as never, "atomic_records", () => "k").transact(key, ((value: unknown) => { current = value; return { record: {}, result: 1 } }) as never)
     expect(current).toBeNull()
+  })
+
+  it("re-inserts and re-locks when a prune deletes the row before the lock, and gives up after three rounds", async () => {
+    let missing = 1
+    const recovered = createScriptedMySqlPool((call) => (call.sql.startsWith("SELECT record") && missing-- > 0 ? [] : responder(null)(call)))
+    let current: unknown = "unset"
+    expect(await new MySqlAtomicRecordBackend(recovered.pool as never, "atomic_records", () => "k").transact(key, ((value: unknown) => { current = value; return { record: {}, result: 7 } }) as never)).toBe(7)
+    expect(current).toBeNull()
+    expect(recovered.calls.filter((call) => call.sql.startsWith("INSERT IGNORE"))).toHaveLength(2)
+    const gone = createScriptedMySqlPool(responder(undefined))
+    const transition = vi.fn()
+    await expect(new MySqlAtomicRecordBackend(gone.pool as never, "atomic_records", () => "k").transact(key, transition as never)).rejects.toThrow("Atomic-record row could not be locked")
+    expect(transition).not.toHaveBeenCalled()
+    expect(gone.calls.filter((call) => call.sql.startsWith("INSERT IGNORE"))).toHaveLength(3)
+    expect(gone.events).toEqual(["begin", "rollback", "release"])
+  })
+
+  it("refuses to commit when the locked row's update changes nothing", async () => {
+    const lost = createScriptedMySqlPool((call) => (call.sql.startsWith("UPDATE") ? { affectedRows: 0 } : responder('{"n":1}')(call)))
+    await expect(new MySqlAtomicRecordBackend(lost.pool as never, "atomic_records", () => "k").transact(key, () => ({ record: {}, result: 1 }))).rejects.toThrow("Atomic-record row vanished while locked")
+    expect(lost.events).toEqual(["begin", "rollback", "release"])
   })
 
   it.each([
@@ -304,7 +325,7 @@ describe("MySQL atomic record backend", () => {
     let failures = 1
     const scripted = createScriptedMySqlPool((call) => {
       if (call.sql.startsWith("SELECT record") && failures-- > 0) throw Object.assign(new Error("retry me"), signal)
-      return responder(undefined)(call)
+      return responder(null)(call)
     })
     const backend = new MySqlAtomicRecordBackend(scripted.pool as never, "atomic_records", () => "k")
     expect(await backend.transact(key, () => ({ record: {}, result: 5 }))).toBe(5)

@@ -14,6 +14,15 @@ The transitions are defined once as pure functions in `@xonava/core/events` (`cl
 - **Append:** idempotent; reusing a message id with a different idempotency key is a conflict.
 - **Replay:** only `dead_lettered` inbox records replay, under a new generation, with a non-empty reason; history is preserved.
 
+## Retention (normative)
+
+A store MAY delete terminal delivery records. One prune call deletes at most its limit of records, judged against the database clock, and only these:
+
+- **Outbox:** `published` records whose `publishedAt` is older than the published retention. Appending a pruned message id again starts a new delivery.
+- **Inbox:** `processed` records whose `processedAt` is older than the processed retention, which MUST be at least the longest retry delay a runner schedules (`MAX_DELIVERY_RETRY_DELAY_MS`, seven days). A processed record is what makes a redelivered message a no-op, so a message redelivered after its record is pruned is processed again.
+
+Pending, claimed, retry-scheduled and dead-lettered records MUST NOT be pruned; dead-lettered inbox records stay until they are replayed or removed by an operator. A record changed by a concurrent transition while a prune runs MUST be kept, concurrent prunes MUST be safe, and a transition MUST never act on a row that a prune removed: it either sees the record or sees none.
+
 ## Reference runners (normative behaviour)
 
 `deliverOutboxMessage` and `consumeInboxMessage` run one message. Work is bounded to 80% of the lease. Errors a framework marks non-retryable dead-letter immediately; other errors back off under the serializable backoff policy (`ConsumerDefinition.backoff` when declared). Shutdown leaves a claim to lapse rather than recording a failure. A payload version the consumer does not accept backs off (bounded by the attempt limit) so a newer worker can take it. Delivery is at-least-once; the inbox makes the consumer's local effect exactly-once.
