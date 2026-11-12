@@ -109,8 +109,7 @@ export async function parseJsonBodySafely<TSchema>(
   let raw: unknown
   try {
     raw = JSON.parse(text) as unknown
-  } catch (error) {
-    if (error instanceof RequestBodyTooLargeError) throw error
+  } catch {
     throw new InvalidJsonError()
   }
 

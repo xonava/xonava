@@ -5,7 +5,7 @@ import { enforceRateLimit, type RateLimitConfig, type RateLimitStore } from "@xo
 import { isAtomicBatchIdempotencyPort, isDurableIdempotencyPort, isTransactionalIdempotencyPort, type IdempotencyCommitItem, type IdempotencyResourceIdentity } from "@xonava/core/events"
 import type { AbacWriteEnforcer } from "@xonava/core/security"
 import { emitTelemetry, explicitlySafeTelemetryAttributes } from "@xonava/core/telemetry"
-import { toValidationSchema, ConfigurationError, ConflictError, ForbiddenError, RequiredHeaderMissingError, UnauthorizedError, ValidationError, assertVerifiedAbacBundle, createAbacAuthorizer, type RequestContext } from "@xonava/core/domain"
+import { toValidationSchemas, ConfigurationError, ConflictError, ForbiddenError, RequiredHeaderMissingError, UnauthorizedError, ValidationError, assertVerifiedAbacBundle, createAbacAuthorizer, type RequestContext } from "@xonava/core/domain"
 import { redactPhiDeep } from "./redact"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
 import { assertFrameworkAdapterDeps } from "../server"
@@ -48,12 +48,8 @@ type ResolvedFrameworkValidation = {
 }
 
 function resolveFrameworkValidation(validation: ScopedFrameworkValidation): ResolvedFrameworkValidation {
-  return {
-    ...(validation.params !== undefined ? { params: toValidationSchema(validation.params) } : {}),
-    ...(validation.query !== undefined ? { query: toValidationSchema(validation.query) } : {}),
-    ...(validation.body !== undefined ? { body: toValidationSchema(validation.body) } : {}),
-    ...(validation.bodyMaxBytes !== undefined ? { bodyMaxBytes: validation.bodyMaxBytes } : {}),
-  }
+  const { params, query, body, ...rest } = validation
+  return { ...rest, ...toValidationSchemas({ params, query, body }) }
 }
 
 export type ScopedFrameworkValidatedContext = {

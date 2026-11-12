@@ -169,6 +169,13 @@ describe("createFetchCrudRouter routing", () => {
     expect([created.status, created.statusText, created.headers.get("x-k"), created.body]).toEqual([203, "Partial", "v", null])
   })
 
+  it("answers HEAD when the GET response has no body", async () => {
+    const { handlers } = crudHandlers()
+    const route = createFetchCrudRouter({ "/p": { ...handlers, list: vi.fn(() => new Response(null, { status: 204, headers: { etag: "e1" } })) } })
+    const response = await route(req("/p", "HEAD"))
+    expect([response.status, response.headers.get("etag"), response.body]).toEqual([204, "e1", null])
+  })
+
   it("keeps the body of a GET response", async () => {
     const { handlers } = crudHandlers()
     expect(await (await createFetchCrudRouter({ "/p": handlers })(req("/p"))).json()).toEqual({ op: "list" })

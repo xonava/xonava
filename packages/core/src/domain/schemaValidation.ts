@@ -23,7 +23,8 @@ export class SchemaValidationError extends ValidationError {
  * `SchemaValidationError`, and `parse` refuses a schema that validates asynchronously.
  */
 export function toValidationSchema<T>(schema: ValidationSchemaInput<T>): ValidationSchema<T> {
-  if (hasParseMethods(schema)) return schema
+  // Anything that is not an object is kept as given; validateEntity reports a missing required schema.
+  if (!isObjectLike(schema) || hasParseMethods(schema)) return schema
   const props = standardProps(schema)
   // Untyped callers can pass anything else; it is kept as given, as before Standard Schema support.
   return props === undefined ? (schema as unknown as ValidationSchema<T>) : new StandardSchemaValidation(props as StandardSchemaV1Props<unknown, T>)
@@ -39,13 +40,12 @@ export function toValidationSchemas<K extends string>(schemas: { readonly [P in 
 }
 
 function hasParseMethods<T>(schema: ValidationSchemaInput<T>): schema is ValidationSchema<T> {
-  if (!isObjectLike(schema)) return false
   const candidate = schema as Partial<ValidationSchema<T>>
   return typeof candidate.parse === "function" && typeof candidate.parseAsync === "function"
 }
 
-function standardProps(schema: unknown): StandardSchemaV1Props | undefined {
-  if (!isObjectLike(schema) || !("~standard" in schema)) return undefined
+function standardProps(schema: object): StandardSchemaV1Props | undefined {
+  if (!("~standard" in schema)) return undefined
   const props = schema["~standard"] as Partial<StandardSchemaV1Props> | null | undefined
   if (props?.version !== 1 || typeof props.validate !== "function") {
     throw new ConfigurationError("Validation schema implements an unsupported Standard Schema version; version 1 is required.")
