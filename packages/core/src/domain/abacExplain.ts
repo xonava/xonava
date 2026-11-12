@@ -6,7 +6,7 @@ import { assertVerifiedAbacBundle } from "./abacBundleIntegrity"
 import { evaluatePredicateTruth } from "./evaluatePredicate"
 import { assertPolicyWritableFields, resolveFieldReadOverrides, type FieldReadOverride } from "./fieldAccess"
 import { isAlwaysFalse, isAlwaysTrue, simplifyPredicate } from "./predicateSimplifier"
-import { FrameworkCoreError } from "./errors"
+import { ForbiddenError, ValidationError } from "./errors"
 import type { PredicateNode } from "./predicate"
 import type { AbacPolicyBundle, NormalizedAbacPolicy } from "./abacTypes"
 
@@ -77,8 +77,6 @@ export interface ExplainAbacDecisionArgs {
   readonly changedFields?: readonly string[]
 }
 
-const WRITE_REFUSAL_CODES = new Set(["FORBIDDEN", "VALIDATION_ERROR"])
-
 /**
  * Explains an ABAC decision without enforcing it: which policies were relevant, how each one matched, which tier
  * decided, and the resulting scope, field plan or refused fields. The verdict always equals what enforcement decides
@@ -117,7 +115,7 @@ function explainCollection(bundle: AbacPolicyBundle, action: string, relevant: N
 
 function explainRead(bundle: AbacPolicyBundle, action: string, record: Record<string, unknown>, relevant: NormalizedAbacPolicy[]) {
   const decision = evaluateAbacRecordAction({ bundle, action, record })
-  const explained = explainTiers("record", relevant, policy => evaluatePredicateTruth(record, policy.compiledConditions), bundle.defaultEffect)
+  const explained = explainTiers("record", relevant, policy => evaluatePredicateTruth(record, policy.compiledConditions))
   return {
     allowed: decision.allowed,
     ...(decision.allowed ? {} : { refusal: decision.reasonCode }),
@@ -135,9 +133,9 @@ function explainWrite(
   changedFields: readonly string[] | undefined,
 ) {
   const changed = changedFields === undefined ? undefined : [...changedFields]
-  const refusal = refusalOf(() => enforceAbacWrite({ bundle, action, record, ...(existing !== undefined ? { existing } : {}), ...(changed !== undefined ? { changedFields: changed } : {}) }))
+  const refusal = refusalOf(() => enforceAbacWrite({ bundle, action, record, existing, changedFields: changed }))
   const images: Array<["pre-image" | "post-image" | "record", Record<string, unknown>]> = existing !== undefined ? [["pre-image", existing], ["post-image", record]] : [["record", record]]
-  const decisions = images.map(([subject, image]) => explainTiers(subject, relevant, policy => evaluateWriteConditionTruth(image, policy.compiledConditions, action), "deny"))
+  const decisions = images.map(([subject, image]) => explainTiers(subject, relevant, policy => evaluateWriteConditionTruth(image, policy.compiledConditions, action)))
   const refusedFields = action === "delete" ? [] : fieldWriteRefusals(bundle, action, record, existing, changed)
   return {
     allowed: refusal === undefined,
@@ -151,7 +149,6 @@ function explainTiers(
   subject: AbacDecisionExplanation["subject"],
   relevant: NormalizedAbacPolicy[],
   truthOf: (policy: NormalizedAbacPolicy) => boolean | null,
-  defaultEffect: "allow" | "deny",
 ): AbacDecisionExplanation {
   // UNKNOWN (null) must stay distinct from FALSE: an unknown policy still claims its tier.
   const truths = new Map<NormalizedAbacPolicy, boolean | null>(relevant.map(policy => [policy, truthOf(policy)]))
@@ -160,13 +157,14 @@ function explainTiers(
     policies: relevant,
     getPriority: policy => policy.priority,
     getEffect: policy => policy.effect,
+    // No defaultEffect: without a matching policy the decision denies, as verified bundles and writes do.
     matches: truthFor,
-    defaultEffect,
   })
   const deciding = new Set(result.decidingPolicies)
   const policies = relevant.map(policy => {
     const truth = truthFor(policy)
-    const outcome: AbacPolicyOutcome = result.priority !== undefined && policy.priority < result.priority
+    // With no deciding tier, `policy.priority < undefined` is false, so nothing is shadowed.
+    const outcome: AbacPolicyOutcome = policy.priority < (result.priority as number)
       ? "shadowed"
       : truth === true ? "matched" : truth === null ? "unknown" : "not-matched"
     return describe(policy, outcome, deciding.has(policy))
@@ -193,16 +191,22 @@ function describe(policy: NormalizedAbacPolicy, outcome: AbacPolicyOutcome, deci
   })
 }
 
-/** Runs an enforcement check and returns the reason it refused, or undefined when it allowed. */
-function refusalOf(check: () => void): string | undefined {
+/** Runs an enforcement check and returns the refusal it threw; any other error propagates. */
+function refusalError(check: () => void): ForbiddenError | ValidationError | undefined {
   try {
     check()
     return undefined
   } catch (error) {
-    if (!(error instanceof FrameworkCoreError) || !WRITE_REFUSAL_CODES.has(error.code)) throw error
-    const details = error.details as { reasonCode?: unknown } | undefined
-    return typeof details?.reasonCode === "string" ? details.reasonCode : error.code
+    if (error instanceof ForbiddenError || error instanceof ValidationError) return error
+    throw error
   }
+}
+
+/** The reason code a write refusal reports: every ABAC refusal carries one; a validation refusal uses its code. */
+function refusalOf(check: () => void): string | undefined {
+  const error = refusalError(check)
+  if (error === undefined) return undefined
+  return error instanceof ValidationError ? error.code : (error.details as { reasonCode: string }).reasonCode
 }
 
 function fieldWriteRefusals(
@@ -212,19 +216,12 @@ function fieldWriteRefusals(
   existing: Record<string, unknown> | undefined,
   changedFields: string[] | undefined,
 ): string[] {
-  try {
-    assertPolicyWritableFields({ policies: bundle.policies, moduleKey: bundle.moduleKey, action, record, ...(existing !== undefined ? { existing } : {}), ...(changedFields !== undefined ? { changedFields } : {}) })
-    return []
-  } catch (error) {
-    if (!(error instanceof FrameworkCoreError) || error.code !== "FORBIDDEN") throw error
-    const fields = (error.details as { fields?: unknown } | undefined)?.fields
-    return Array.isArray(fields) ? fields.filter((field): field is string => typeof field === "string") : []
-  }
+  const error = refusalError(() => assertPolicyWritableFields({ policies: bundle.policies, moduleKey: bundle.moduleKey, action, record, existing, changedFields }))
+  return error === undefined ? [] : [...(error.details as { fields: string[] }).fields]
 }
 
-function freeze<T extends object>(explanation: T): T {
-  const decisions = (explanation as { decisions?: readonly object[] }).decisions
-  if (decisions !== undefined) Object.freeze(decisions)
+function freeze<T extends { decisions: readonly object[] }>(explanation: T): T {
+  Object.freeze(explanation.decisions)
   return Object.freeze(explanation)
 }
 

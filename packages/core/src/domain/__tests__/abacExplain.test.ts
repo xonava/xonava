@@ -165,8 +165,33 @@ describe("explainAbacDecision on a write", () => {
 })
 
 describe("explainAbacDecision guarantees", () => {
-  it("refuses an unverified bundle", () => {
-    expect(() => explainAbacDecision({ bundle: { mode: "tenant", moduleKey: MODULE, policies: [], context: {}, defaultEffect: "deny", fieldCatalog: {} }, action: "read" })).toThrow("verified")
+  it("refuses an unverified bundle on every path", () => {
+    const unverified = { mode: "tenant", moduleKey: MODULE, policies: [policy("p")], context: {}, defaultEffect: "deny", fieldCatalog: {} } as AbacPolicyBundle
+    expect(() => explainAbacDecision({ bundle: unverified, action: "read" })).toThrow("verified")
+    expect(() => explainAbacDecision({ bundle: unverified, action: "read", record: {} })).toThrow("verified")
+    expect(() => explainAbacDecision({ bundle: unverified, action: "update", record: {} })).toThrow("verified")
+  })
+
+  it("lists relevant policies highest priority first, whatever the bundle order", async () => {
+    const b = await bundle([policy("low", { priority: 1 }), policy("high", { priority: 30 }), policy("mid", { priority: 10 })])
+    expect(explainAbacDecision({ bundle: b, action: "read", record: {} }).decisions[0]!.policies.map(p => p.policyId)).toEqual(["high", "mid", "low"])
+    expect(explainAbacDecision({ bundle: b, action: "read" }).decisions[0]!.policies.map(p => p.policyId)).toEqual(["high", "mid", "low"])
+  })
+
+  it("omits refusal and priority when they do not apply", async () => {
+    const allowed = explainAbacDecision({ bundle: await bundle([policy("p")]), action: "update", record: {} })
+    expect(Object.hasOwn(allowed, "refusal")).toBe(false)
+    expect(Object.hasOwn(explainAbacDecision({ bundle: await bundle([policy("p")]), action: "read", record: {} }), "refusal")).toBe(false)
+    expect(Object.hasOwn(explainAbacDecision({ bundle: await bundle([policy("p")]), action: "read" }), "refusal")).toBe(false)
+    const none = explainAbacDecision({ bundle: await bundle([]), action: "read", record: {} })
+    expect(Object.hasOwn(none.decisions[0]!, "priority")).toBe(false)
+  })
+
+  it("lets an unexpected error from a record propagate instead of reporting it as a refusal", async () => {
+    const b = await bundle([policy("p", { when: Predicate.eq("ownerId", "u1") })])
+    const hostile = Object.defineProperty({}, "ownerId", { enumerable: true, get() { throw new RangeError("record getter failed") } })
+    expect(() => explainAbacDecision({ bundle: b, action: "update", record: hostile, changedFields: [] })).toThrow(RangeError)
+    expect(() => explainAbacDecision({ bundle: b, action: "update", record: { ownerId: "u1" }, existing: hostile, changedFields: [] })).toThrow(RangeError)
   })
 
   it("lists inactive policies and freezes the explanation", async () => {
@@ -209,6 +234,9 @@ describe("formatAbacExplanation", () => {
       "    [10] allow names (role): matched, deciding",
       "  refused fields: owner",
     ].join("\n"))
+    expect(formatAbacExplanation(explainAbacDecision({ bundle: b, action: "update", record: { name: "a" } }))).not.toContain("refused fields")
+    expect(formatAbacExplanation(explainAbacDecision({ bundle: b, action: "create", record: { a: 1, b: 2 } }))).toContain("  refused fields: a, b")
+    expect(formatAbacExplanation(explainAbacDecision({ bundle: await bundle([policy("p")], { inactivePolicyIds: ["x", "y"] }), action: "read", record: {} }))).toContain("  inactive policies: x, y")
     const empty = await bundle([])
     expect(formatAbacExplanation(explainAbacDecision({ bundle: empty, action: "read" }))).toBe([
       "refused: read on tenant.records (STATICALLY_DENIED)",
