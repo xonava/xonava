@@ -1,6 +1,7 @@
 import type { Principal } from "../../domain/principal"
 import type { PersistenceProvider } from "../../persistence/provider"
 import { redactSensitiveText } from "./auditRedaction"
+import { ConfigurationError } from "../../domain/errors"
 
 export type AuditSanitizer = (value: unknown) => unknown
 export type AuditFieldClassification = "include" | "mask" | "omit"
@@ -131,4 +132,40 @@ export interface AuditSinkFactory {
 /** Adapts a persistence-aware sink constructor to the common composition port. */
 export function createAuditSinkFactory(create: (persistence: PersistenceProvider) => AuditSink): AuditSinkFactory {
   return { create }
+}
+
+export const DEFAULT_AUDIT_PRUNE_LIMIT = 1000
+export const MAX_AUDIT_PRUNE_LIMIT = 10_000
+
+/**
+ * Deletes audit records whose `createdAt` is older than `olderThanMs` by the store's database clock. Audit records are
+ * evidence: choose the retention your compliance obligations require. Nothing is deleted unless you call `prune`.
+ */
+export interface AuditPruneRequest {
+  readonly olderThanMs: number
+  /** Records deleted at most by this call; defaults to `DEFAULT_AUDIT_PRUNE_LIMIT`. */
+  readonly limit?: number
+}
+
+export interface AuditPruneResult {
+  /** Records deleted. Fewer than the limit means nothing else was prunable when the call ran. */
+  readonly deleted: number
+}
+
+/** A store that can delete old audit records. Calls are safe to repeat and to overlap. */
+export interface AuditRetentionPort {
+  prune(request: AuditPruneRequest): Promise<AuditPruneResult>
+}
+
+export interface ValidatedAuditPrune {
+  readonly olderThanMs: number
+  readonly limit: number
+}
+
+export function validateAuditPrune(request: AuditPruneRequest): ValidatedAuditPrune {
+  const { olderThanMs } = request
+  if (!Number.isSafeInteger(olderThanMs) || olderThanMs < 1) throw new ConfigurationError("Audit prune olderThanMs must be a positive safe integer")
+  const limit = request.limit ?? DEFAULT_AUDIT_PRUNE_LIMIT
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_AUDIT_PRUNE_LIMIT) throw new ConfigurationError(`Audit prune limit must be an integer from 1 to ${MAX_AUDIT_PRUNE_LIMIT}`)
+  return Object.freeze({ olderThanMs, limit })
 }

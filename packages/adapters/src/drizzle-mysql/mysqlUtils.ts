@@ -27,3 +27,14 @@ export function validateMySqlConstraintMap(constraintMap:unknown):Readonly<Recor
   }
   return Object.freeze(copy)
 }
+/** Whether an error, or one of the first five errors in its cause chain, is an InnoDB deadlock (errno 1213). */
+export function isMySqlDeadlock(error:unknown):boolean{
+  let current=error
+  for(let depth=0;depth<5;depth++){
+    if(typeof current!=="object"||current===null)return false
+    const value=current as {errno?:number;code?:string;cause?:unknown}
+    if(value.errno===1213||value.code==="ER_LOCK_DEADLOCK")return true
+    current=value.cause
+  }
+  return false
+}

@@ -39,3 +39,18 @@ await inboxStore.prune({ processedTtlMs: 30 * 24 * 60 * 60 * 1000, limit: 1000 }
 - Pending, claimed, retry-scheduled and dead-lettered records are never deleted. Times use the database clock.
 - One call deletes at most `limit` records (default 1000, at most 10000), and calls are safe to repeat and to run concurrently with deliveries.
 - A custom `AtomicRecordBackend` without `prune` makes `prune` throw `ConfigurationError`.
+
+## Audit retention
+
+Audit sinks only append. To delete old audit rows, create a retention store over the same table and call `prune` on a schedule:
+
+```ts
+import { createDrizzlePgAuditRetention } from "@xonava/adapters/drizzle-pg"
+
+const auditRetention = createDrizzlePgAuditRetention(db, auditTable)
+await auditRetention.prune({ olderThanMs: 400 * 24 * 60 * 60 * 1000, limit: 1000 })
+```
+
+- Rows whose `createdAt` is older than `olderThanMs` by the database clock are deleted, at most `limit` per call (default 1000, at most 10000). Calls are safe to repeat and to overlap.
+- The table needs an `id` column and a `createdAt` column: a timestamp on PostgreSQL, a datetime or timestamp on MySQL (with the UTC session every MySQL store requires), and on D1 ISO-8601 UTC text as `toISOString()` writes it, epoch milliseconds, or a drizzle integer timestamp. Another column type is refused when the store is created.
+- Audit records are evidence. Choose `olderThanMs` from your compliance obligations; there is no default retention and nothing is deleted unless you call `prune`.
