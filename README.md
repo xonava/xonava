@@ -216,6 +216,8 @@ Every row is an import path of `@xonava/core`. The [export reference](docs/refer
 | HTTP framework | Express 5 | `@xonava/adapters/express` |
 | HTTP framework | Fastify 5 | `@xonava/adapters/fastify` |
 | HTTP framework | Hono 4 | `@xonava/adapters/hono` |
+| HTTP runtime | Fetch (Bun, Deno, Workers) | `@xonava/adapters/fetch` |
+| HTTP framework | Next.js App Router | `@xonava/adapters/next` |
 | Cache, storage | Reference adapters | `@xonava/adapters/cache`, `@xonava/adapters/storage` |
 
 Typechecking an adapter does not show that it meets the contract. Behavior is checked by the suites in [`@xonava/testing`](packages/testing/README.md); see [persistence setup](docs/guides/persistence-setup.md) and [CONTRIBUTING.md](CONTRIBUTING.md).

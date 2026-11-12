@@ -6,6 +6,8 @@ import * as drizzleMySql from "../drizzle-mysql"
 import * as root from "../index"
 import * as fastify from "../fastify"
 import * as hono from "../hono"
+import * as fetchAdapter from "../fetch"
+import * as next from "../next"
 import * as express from "../express"
 import path from "node:path"
 import { access, readFile } from "node:fs/promises"
@@ -51,9 +53,21 @@ describe("packages/adapters package exports", () => {
     }
   })
 
-  it('keeps the Hono adapter import graph free of Node and unrelated frameworks', async () => {
-    const imports = await localImportGraph(path.resolve(process.cwd(), 'src/hono/index.ts'))
-    expect(imports.some(name => name.startsWith('node:') || name === 'express' || name === 'fastify')).toBe(false)
+  it.each([
+    ['fetch', fetchAdapter, ['createFetchHandler', 'createFetchCrudRouter']],
+    ['next', next, ['createNextRouteHandler', 'createNextCrudRoutes']],
+  ] as const)('exports the dependency-free %s HTTP binding with no peer dependency', (name, api, symbols) => {
+    expect(manifest.exports[`./${name}`]).toEqual({ types: `./dist/${name}/index.d.ts`, default: `./dist/${name}/index.js` })
+    expect(manifest.peerDependenciesMeta).not.toHaveProperty(name)
+    for (const symbol of symbols) {
+      expect(typeof (api as Record<string, unknown>)[symbol]).toBe('function')
+      expect(root).not.toHaveProperty(symbol)
+    }
+  })
+
+  it.each(['hono', 'fetch', 'next'])('keeps the %s adapter import graph free of Node and unrelated frameworks', async name => {
+    const imports = await localImportGraph(path.resolve(process.cwd(), `src/${name}/index.ts`))
+    expect(imports.some(specifier => specifier.startsWith('node:') || specifier === 'express' || specifier === 'fastify' || specifier === 'next' || (name !== 'hono' && specifier === 'hono'))).toBe(false)
   })
 
   it('keeps optional frameworks outside the generic HTTP import graph', async () => {

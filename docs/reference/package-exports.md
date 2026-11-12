@@ -44,6 +44,8 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/adapters/http` | HTTP parsing/handler/error integration |
 | `@xonava/adapters/fastify` | Fastify 5 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/hono` | Hono 4 bindings for Fetch handlers and compiled CRUD routes |
+| `@xonava/adapters/fetch` | Dependency-free Fetch router for Bun, Deno and Cloudflare Workers |
+| `@xonava/adapters/next` | Next.js App Router route handlers (no `next` dependency) |
 | `@xonava/adapters/express` | Express 5 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/server` | Server-side composition/finalization |
 | `@xonava/adapters/drizzle-pg` | PostgreSQL reference persistence/durability implementation |

@@ -45,6 +45,27 @@ await app.register(async scoped => {
 
 Do not attach a Fastify body schema or a hook that replaces raw bodies with parsed objects on these routes. The adapter rejects parsed bodies rather than reserializing them.
 
+## Fetch (Bun, Deno, Cloudflare Workers)
+
+```ts
+import { createFetchCrudRouter } from '@xonava/adapters/fetch'
+
+const route = createFetchCrudRouter({ '/people': handlers })
+export default { fetch: route } // Bun.serve, Deno.serve(route) and Workers work the same way
+```
+
+Mount keys start with `/`, have no trailing slash, and none may be a path prefix of another (`/a` and `/a/b` are rejected). Routing uses the pathname only: `/people` and `/people/` reach the collection, `/people/<id>` the item with the percent-decoded id. A malformed encoding answers 400, other paths 404, and a known path with the wrong method 405 with an `Allow` header. `createFetchHandler(handler)` wraps a single handler; neither entry point needs a framework.
+
+## Next.js App Router
+
+```ts
+// app/people/route.ts
+import { createNextCrudRoutes } from '@xonava/adapters/next'
+export const routes = createNextCrudRoutes(handlers)
+```
+
+Re-export the methods Next expects: `export const { GET, POST } = routes.collection` in `app/people/route.ts` and `export const { GET, PATCH, DELETE } = routes.item` in `app/people/[id]/route.ts` (build `routes` in a shared module; Next rejects extra exports from a route file). Pass `idParam` when the segment is not named `[id]`; a missing or catch-all (array) segment answers 404. The binding uses structural types and does not import `next`.
+
 ## Hono
 
 ```ts

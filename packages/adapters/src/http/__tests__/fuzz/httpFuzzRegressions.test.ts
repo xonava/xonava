@@ -27,7 +27,7 @@ async function answers(request: FuzzRequest, custom = false): Promise<string[]> 
   }
   return out
 }
-const same = (results: string[], expected: string) => expect(results.map((entry) => entry.split(":")[1])).toEqual([expected, expected, expected])
+const same = (results: string[], expected: string) => expect(results.map((entry) => entry.split(":")[1])).toEqual(results.map(() => expected))
 
 describe("HTTP fuzz regressions", () => {
   it("answers an idempotent DELETE or PATCH on Fastify like the other adapters (Fastify's params object is not a plain object)", async () => {
