@@ -11,14 +11,15 @@ export interface JobRetentionDriver {
   /** Property-name suffix, e.g. "postgres". */
   readonly label: string
   readonly store: JobStore & JobRetentionPort
-  readonly progress: JobProgressPort & JobProgressRetentionPort
+  /** Absent where the progress store cannot prune (D1 fences progress with a lease table that has no job status). */
+  readonly progress?: JobProgressPort & JobProgressRetentionPort
   reset(): Promise<void>
   /** Rewrites a job's completedAt (when set) three days into the DATABASE's past. */
   age(jobId: string): Promise<void>
   /** Number of execution-history rows stored for a job. */
   executionCount(jobId: string): Promise<number>
-  /** Job ids that have a progress row, sorted. */
-  progressJobs(): Promise<string[]>
+  /** Job ids that have a progress row, sorted. Required with `progress`. */
+  progressJobs?(): Promise<string[]>
 }
 
 /** Job and job-progress retention on a real database: which jobs go, with their history, and what pruning means after. */
@@ -106,24 +107,27 @@ export function defineJobRetentionScenarios(driver: JobRetentionDriver): void {
     expect(await ids([job])).toEqual(["succeeded"])
   })
 
+  const progress = driver.progress
+  const progressJobs = driver.progressJobs
+  if (!progress || !progressJobs) return
   it(`progress prune deletes rows of terminal or missing jobs and keeps rows of runnable jobs (${driver.label})`, async () => {
     await driver.reset()
     const running = await claim(await enqueue())
     const fence = (job: StoredJob) => ({ jobId: job.id, workerId: "w1", claimToken: job.claimToken!, attempt: job.currentAttempt })
-    await driver.progress.write(fence(running), 0, { percent: 10 })
+    await progress.write(fence(running), 0, { percent: 10 })
     const finishing = await claim(await enqueue())
-    await driver.progress.write(fence(finishing), 0, { percent: 90 })
+    await progress.write(fence(finishing), 0, { percent: 90 })
     await store.markSucceeded({ jobId: finishing.id, workerId: "w1", claimToken: finishing.claimToken!, attempt: finishing.currentAttempt })
     const pruned = await claim(await enqueue())
-    await driver.progress.write(fence(pruned), 0, { percent: 50 })
+    await progress.write(fence(pruned), 0, { percent: 50 })
     await store.markSucceeded({ jobId: pruned.id, workerId: "w1", claimToken: pruned.claimToken!, attempt: pruned.currentAttempt })
     await driver.age(pruned.id)
     await store.prune({ completedTtlMs: DAY })
-    expect(await driver.progressJobs()).toEqual([finishing.id, pruned.id, running.id].sort())
-    expect(await driver.progress.prune({ limit: 1 })).toEqual({ deleted: 1 })
-    expect(await driver.progress.prune()).toEqual({ deleted: 1 })
-    expect(await driver.progress.prune()).toEqual({ deleted: 0 })
-    expect(await driver.progressJobs()).toEqual([running.id])
-    await expect(driver.progress.prune({ limit: 0 })).rejects.toMatchObject({ code: "CONFIGURATION_ERROR" })
+    expect(await progressJobs()).toEqual([finishing.id, pruned.id, running.id].sort())
+    expect(await progress.prune({ limit: 1 })).toEqual({ deleted: 1 })
+    expect(await progress.prune()).toEqual({ deleted: 1 })
+    expect(await progress.prune()).toEqual({ deleted: 0 })
+    expect(await progressJobs()).toEqual([running.id])
+    await expect(progress.prune({ limit: 0 })).rejects.toMatchObject({ code: "CONFIGURATION_ERROR" })
   })
 }
