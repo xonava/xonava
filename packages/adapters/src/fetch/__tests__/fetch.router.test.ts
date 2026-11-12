@@ -107,8 +107,8 @@ describe("createFetchCrudRouter routing", () => {
     const { handlers } = crudHandlers()
     const route = createFetchCrudRouter({ "/projects": handlers })
     for (const [path, method, allow] of [
-      ["/projects", "PUT", "GET, POST"], ["/projects/", "DELETE", "GET, POST"], ["/projects", "PATCH", "GET, POST"], ["/projects", "HEAD", "GET, POST"],
-      ["/projects/p1", "POST", "GET, PATCH, DELETE"], ["/projects/p1", "PUT", "GET, PATCH, DELETE"], ["/projects/p1", "HEAD", "GET, PATCH, DELETE"], ["/projects/p1", "OPTIONS", "GET, PATCH, DELETE"],
+      ["/projects", "PUT", "GET, HEAD, POST"], ["/projects/", "DELETE", "GET, HEAD, POST"], ["/projects", "PATCH", "GET, HEAD, POST"],
+      ["/projects/p1", "POST", "GET, HEAD, PATCH, DELETE"], ["/projects/p1", "PUT", "GET, HEAD, PATCH, DELETE"], ["/projects/p1", "OPTIONS", "GET, HEAD, PATCH, DELETE"],
     ] as const) {
       const response = await route(req(path, method))
       expect(response.status, `${method} ${path}`).toBe(405)
@@ -154,9 +154,24 @@ describe("createFetchCrudRouter routing", () => {
     expect((await route(req("/api/v1/things/7/x"))).status).toBe(404)
   })
 
-  it("does not special-case HEAD", async () => {
+  it("answers HEAD with the GET handler's status and headers and no body", async () => {
+    const { handlers, calls } = crudHandlers()
+    const route = createFetchCrudRouter({ "/p": handlers })
+    const collection = await route(req("/p", "HEAD"))
+    expect(collection.status).toBe(200)
+    expect(collection.headers.get("content-type")).toBe("application/json")
+    expect(collection.body).toBeNull()
+    const item = await route(req("/p/a%20b", "HEAD"))
+    expect(item.status).toBe(200)
+    expect(item.body).toBeNull()
+    expect(calls).toEqual([{ op: "list" }, { op: "detail", params: { id: "a b" } }])
+    const created = await createFetchCrudRouter({ "/p": { ...handlers, list: vi.fn(() => new Response("x", { status: 203, statusText: "Partial", headers: { "x-k": "v" } })) } })(req("/p", "HEAD"))
+    expect([created.status, created.statusText, created.headers.get("x-k"), created.body]).toEqual([203, "Partial", "v", null])
+  })
+
+  it("keeps the body of a GET response", async () => {
     const { handlers } = crudHandlers()
-    expect((await createFetchCrudRouter({ "/p": handlers })(req("/p", "HEAD"))).status).toBe(405)
+    expect(await (await createFetchCrudRouter({ "/p": handlers })(req("/p"))).json()).toEqual({ op: "list" })
   })
 
   it("passes the original Request object to the handler", async () => {

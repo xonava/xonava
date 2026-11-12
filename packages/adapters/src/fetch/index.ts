@@ -32,8 +32,23 @@ function assertMountPath(mount: string): void {
   if (mount.includes("?") || mount.includes("#")) throw new TypeError(`Fetch CRUD mount "${mount}" must not contain "?" or "#"`)
 }
 
+function allowedMethods(routes: Map<string, FetchHandler>): string {
+  const methods = [...routes.keys()]
+  return (routes.has("GET") ? ["GET", "HEAD", ...methods.filter(method => method !== "GET")] : methods).join(", ")
+}
+
 function methodNotAllowed(routes: Map<string, FetchHandler>): Response {
-  return frameworkJson({ error: "Method not allowed", code: "METHOD_NOT_ALLOWED" }, { status: 405, headers: { Allow: [...routes.keys()].join(", ") } })
+  return frameworkJson({ error: "Method not allowed", code: "METHOD_NOT_ALLOWED" }, { status: 405, headers: { Allow: allowedMethods(routes) } })
+}
+
+/** HEAD runs the GET handler and drops the body, as the Hono, Express and Next.js bindings do. */
+async function dispatch(routes: Map<string, FetchHandler>, request: Request, params?: Record<string, string>): Promise<Response> {
+  const handler = routes.get(request.method === "HEAD" ? "GET" : request.method)
+  if (!handler) return methodNotAllowed(routes)
+  const response = await handler(request, params)
+  if (request.method !== "HEAD") return response
+  await response.body?.cancel()
+  return new Response(null, { status: response.status, statusText: response.statusText, headers: response.headers })
 }
 
 /** Mount with createFetchCrudRouter({ "/people": handlers }) inside Bun.serve, Deno.serve or a Workers fetch handler. */
@@ -58,17 +73,13 @@ export function createFetchCrudRouter(resources: Readonly<Record<string, HttpCru
     for (const [mount, routes] of table) {
       if (pathname !== mount && !pathname.startsWith(`${mount}/`)) continue
       const rest = pathname.slice(mount.length + 1)
-      if (rest === "") {
-        const handler = routes.collection.get(request.method)
-        return handler ? handler(request) : methodNotAllowed(routes.collection)
-      }
+      if (rest === "") return dispatch(routes.collection, request)
       if (rest.includes("/")) return notFound()
-      const handler = routes.item.get(request.method)
-      if (!handler) return methodNotAllowed(routes.item)
+      if (!routes.item.has(request.method === "HEAD" ? "GET" : request.method)) return methodNotAllowed(routes.item)
       let id: string
       try { id = decodeURIComponent(rest) }
       catch { return frameworkJson({ error: "Bad request", code: "BAD_REQUEST" }, { status: 400 }) }
-      return handler(request, { id })
+      return dispatch(routes.item, request, { id })
     }
     return notFound()
   }
