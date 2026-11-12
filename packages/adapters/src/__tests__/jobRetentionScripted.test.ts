@@ -40,6 +40,8 @@ describe("PostgreSQL job store prune", () => {
     ])
     expect(deletes[0]!.where!.params).toEqual(["succeeded", "failed", "dead_letter", "cancelled", DAY, 5, "succeeded", "failed", "dead_letter", "cancelled", DAY])
     expect(deletes[1]!.where!.params).toEqual(["j1", "j2"])
+    expect(deletes[0]!.returning).toBe(true)
+    expect(Object.keys(deletes[0]!.returningFields as object)).toEqual(["id"])
     expect(deletes[2]!.where!.params).toEqual([5])
   })
 
@@ -72,7 +74,7 @@ describe("PostgreSQL job progress prune", () => {
     const defaults = createScriptedPgPool(() => ({ rows: [] }))
     expect(await new DrizzlePgJobProgressStore(defaults.pool).prune()).toEqual({ deleted: 0 })
     expect(defaults.calls[0]!.sql).toContain('j."status" IN')
-    expect(() => new DrizzlePgJobProgressStore(defaults.pool, { statusColumn: "x; DROP" })).toThrow(ConfigurationError)
+    expect(() => new DrizzlePgJobProgressStore(defaults.pool, { statusColumn: "x; DROP" })).toThrow(new ConfigurationError("Unsafe or missing PostgreSQL column name for job progress 'status'"))
     const refused = createScriptedPgPool(() => ({ rowCount: 0 }))
     await expect(new DrizzlePgJobProgressStore(refused.pool).prune({ limit: 0 })).rejects.toBeInstanceOf(ConfigurationError)
     expect(refused.calls).toEqual([])
@@ -152,7 +154,17 @@ describe("D1 job store prune", () => {
       '("execs"."job_id" in (?, ?) and NOT EXISTS (SELECT 1 FROM "jobs" WHERE "jobs"."id" = "execs"."job_id"))',
       '"execs"."id" IN (SELECT "execs"."id" FROM "execs" WHERE NOT EXISTS (SELECT 1 FROM "jobs" WHERE "jobs"."id" = "execs"."job_id") LIMIT ?)',
     ])
+    expect(deletes[0]!.where!.params).toEqual(["a", "b", "succeeded", "failed", "dead_letter", "cancelled", -DAY])
+    expect(deletes[1]!.where!.params).toEqual(["a", "b"])
     expect(deletes[2]!.where!.params).toEqual([2])
+  })
+
+  it("refuses a completedAt column it cannot compare", async () => {
+    const odd = sqliteTable("jobs", columns((name) => sqliteText(name), { runAt: ts("run_at"), nextAttemptAt: ts("next_attempt_at"), leaseExpiresAt: sqliteInteger("lease_expires_at"), createdAt: ts("created_at"), startedAt: ts("started_at"), completedAt: sqliteInteger("completed_at", { mode: "boolean" }) }) as never)
+    const scripted = createScriptedDb("sqlite", () => [])
+    const store = createD1JobStore(scripted.db as never, { jobsTable: odd, executionsTable: execs, columnMap: { jobs: getTableColumns(odd) as never, executions: getTableColumns(execs) as never } })
+    await expect(store.prune({ completedTtlMs: DAY })).rejects.toThrow(new ConfigurationError("D1 job retention requires an integer or timestamp completedAt column"))
+    expect(scripted.ops).toEqual([])
   })
 
   it("only sweeps orphans when nothing is old enough, and validates first", async () => {

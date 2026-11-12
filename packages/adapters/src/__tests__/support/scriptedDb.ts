@@ -24,6 +24,8 @@ export interface ScriptedOp {
   readonly limit?: number
   readonly offset?: number
   readonly returning: boolean
+  /** The fields object passed to `returning`, when any. */
+  readonly returningFields?: unknown
   readonly conflictDoNothing: boolean
   readonly conflictUpdate?: unknown
 }
@@ -70,7 +72,7 @@ export function createScriptedDb(dialect: Dialect, handler: ScriptedHandler, opt
       orderBy: (...order: unknown[]) => next({ orderBy: renderSql(dialect, order[0])! }),
       limit: (limit: number) => next({ limit }),
       offset: (offset: number) => next({ offset }),
-      returning: () => next({ returning: true }),
+      returning: (fields?: unknown) => next({ returning: true, ...(fields === undefined ? {} : { returningFields: fields }) }),
       onConflictDoNothing: () => next({ conflictDoNothing: true }),
       onDuplicateKeyUpdate: (config: unknown) => next({ conflictUpdate: config }),
       then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => finish(state).then(resolve, reject),
