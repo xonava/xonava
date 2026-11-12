@@ -1,11 +1,11 @@
-import type { ValidationSchema } from "@xonava/core/kernel"
+import type { ValidationSchema, ValidationSchemaInput } from "@xonava/core/kernel"
 import { createOperationContext } from "@xonava/core/operation"
 import { CanonicalJsonError } from "@xonava/core/serialization"
 import { enforceRateLimit, type RateLimitConfig, type RateLimitStore } from "@xonava/core/rate-limit"
 import { isAtomicBatchIdempotencyPort, isDurableIdempotencyPort, isTransactionalIdempotencyPort, type IdempotencyCommitItem, type IdempotencyResourceIdentity } from "@xonava/core/events"
 import type { AbacWriteEnforcer } from "@xonava/core/security"
 import { emitTelemetry, explicitlySafeTelemetryAttributes } from "@xonava/core/telemetry"
-import { ConfigurationError, ConflictError, ForbiddenError, RequiredHeaderMissingError, UnauthorizedError, ValidationError, assertVerifiedAbacBundle, createAbacAuthorizer, type RequestContext } from "@xonava/core/domain"
+import { toValidationSchema, ConfigurationError, ConflictError, ForbiddenError, RequiredHeaderMissingError, UnauthorizedError, ValidationError, assertVerifiedAbacBundle, createAbacAuthorizer, type RequestContext } from "@xonava/core/domain"
 import { redactPhiDeep } from "./redact"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
 import { assertFrameworkAdapterDeps } from "../server"
@@ -32,11 +32,28 @@ type InternalCommitMarker = {
   batchItem?: (result: unknown) => AtomicBatchItem<unknown> | undefined | Promise<AtomicBatchItem<unknown> | undefined>
 }
 
+/** Schemas may be Zod-style or any Standard Schema v1. `params` and `query` validate synchronously. */
 export type ScopedFrameworkValidation = {
+  params?: ValidationSchemaInput
+  query?: ValidationSchemaInput
+  body?: ValidationSchemaInput
+  bodyMaxBytes?: number
+}
+
+type ResolvedFrameworkValidation = {
   params?: ValidationSchema
   query?: ValidationSchema
   body?: ValidationSchema
   bodyMaxBytes?: number
+}
+
+function resolveFrameworkValidation(validation: ScopedFrameworkValidation): ResolvedFrameworkValidation {
+  return {
+    ...(validation.params !== undefined ? { params: toValidationSchema(validation.params) } : {}),
+    ...(validation.query !== undefined ? { query: toValidationSchema(validation.query) } : {}),
+    ...(validation.body !== undefined ? { body: toValidationSchema(validation.body) } : {}),
+    ...(validation.bodyMaxBytes !== undefined ? { bodyMaxBytes: validation.bodyMaxBytes } : {}),
+  }
 }
 
 export type ScopedFrameworkValidatedContext = {
@@ -93,7 +110,7 @@ type RawClientMutation = {
 async function enrichValidatedContext(args: {
   request: Request
   context?: { params?: Promise<unknown> }
-  validation?: ScopedFrameworkValidation
+  validation?: ResolvedFrameworkValidation
 }): Promise<{ validated: ScopedFrameworkValidatedContext; raw: RawClientMutation }> {
   const raw: RawClientMutation = {}
   const rawParams = args.context?.params ? await args.context.params : undefined
@@ -188,6 +205,7 @@ export function createFrameworkWriteHandler<
 } & CapabilityCheckConfig) {
   assertFrameworkAdapterDeps(args.adapterDeps)
   assertWriteAction(args.moduleKey, args.action)
+  const validation = args.validation ? resolveFrameworkValidation(args.validation) : undefined
   const routeKey = args.routeKey ?? args.action
   if (!Object.hasOwn(args.requestNormalization.routeBindings, routeKey)) {
     throw new ConfigurationError(
@@ -243,7 +261,7 @@ export function createFrameworkWriteHandler<
         )
       }
 
-      const { validated, raw: rawClientMutation } = await enrichValidatedContext({ request, ...(context ? { context } : {}), ...(args.validation ? { validation: args.validation } : {}) })
+      const { validated, raw: rawClientMutation } = await enrichValidatedContext({ request, ...(context ? { context } : {}), ...(validation ? { validation } : {}) })
       const validatedParams = validated.validatedParams && typeof validated.validatedParams === "object"
         ? Object.fromEntries(Object.entries(validated.validatedParams as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
         : undefined

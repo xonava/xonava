@@ -1,7 +1,8 @@
 import type { AuditFieldClassifications } from "../events/durability/audit"
 import type { EntityDescriptor, ReadOnlyPersistenceProvider } from "../persistence/provider"
 import type { RateLimitConfig, RateLimitPolicy } from "../rate-limit/rateLimit"
-import type { ValidationSchema } from "../kernel/validation"
+import type { ValidationSchema, ValidationSchemaInput } from "../kernel/validation"
+import { toValidationSchemas } from "../domain/schemaValidation"
 import { resolveCapabilityKey, type CapabilityCheckConfig } from "./capabilityCheck"
 import type { EntityScopeDefinition } from "./entityScope"
 import type { FilterFieldMeta } from "../domain"
@@ -30,6 +31,22 @@ export interface EntityValidationSchemas<
   createBody?: ValidationSchema<TCreateBody>
   updateBody?: ValidationSchema<TUpdateBody>
   listQuery?: ValidationSchema<TListQuery>
+}
+
+/**
+ * Validation schemas as a definition accepts them: with Zod-style `parse` and `parseAsync`, or any Standard Schema v1.
+ * `defineEntity` adapts them to {@link EntityValidationSchemas}. `idParams` and `listQuery` validate synchronously.
+ */
+export interface EntityValidationSchemaInputs<
+  TIdParams = unknown,
+  TCreateBody = unknown,
+  TUpdateBody = unknown,
+  TListQuery = unknown,
+> {
+  idParams?: ValidationSchemaInput<TIdParams>
+  createBody?: ValidationSchemaInput<TCreateBody>
+  updateBody?: ValidationSchemaInput<TUpdateBody>
+  listQuery?: ValidationSchemaInput<TListQuery>
 }
 
 export interface EntityAuditConfig {
@@ -217,7 +234,7 @@ moduleKey: string
   entity: EntityDescriptor<TRow>
   entityScope: EntityScopeDefinition
   policy: CapabilityCheckConfig
-  validation?: EntityValidationSchemas<TIdParams, TCreateBody, TUpdateBody, TListQuery>
+  validation?: EntityValidationSchemaInputs<TIdParams, TCreateBody, TUpdateBody, TListQuery>
   audit?: false | Partial<EntityAuditConfig>
   cache?: false | Partial<EntityCacheConfig>
   idempotency?: false | EntityIdempotencyConfig
@@ -372,7 +389,7 @@ export function defineEntity<
     entity: normalizedEntity,
     entityScope: cloneAndFreezeDefinition(input.entityScope),
     policy: cloneAndFreezeDefinition(normalizeCapabilityPolicy(input.policy)),
-    validation: cloneAndFreezeDefinition(input.validation ?? {}),
+    validation: cloneAndFreezeDefinition(toValidationSchemas(input.validation ?? {}) as EntityValidationSchemas<TIdParams, TCreateBody, TUpdateBody, TListQuery>),
     audit: input.audit === false || input.audit === undefined ? false : {
       resource: input.audit?.resource ?? input.entity.name,
       emitOn: input.audit?.emitOn ? [...input.audit.emitOn] : [...DEFAULT_AUDIT_EMIT_ON],
