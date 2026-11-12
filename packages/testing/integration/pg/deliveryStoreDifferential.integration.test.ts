@@ -4,7 +4,7 @@ import type { InboxKey, InboxRecord, OutboxDeliveryKey, OutboxDeliveryRecord } f
 import { PgAtomicRecordBackend, createDrizzlePgInboxStore, createDrizzlePgOutboxStore } from "@xonava/adapters/drizzle-pg"
 import { pgCertificationUrl } from "./database.js"
 import { defineDeliveryConcurrency } from "../shared/deliveryStoreDifferentialConcurrency.js"
-import { defineDeliveryDifferential, defineDeliveryRegressions, printCoverage, shiftTimestamps, type DeliveryDriver } from "../shared/deliveryStoreDifferential.js"
+import { defineDeliveryDifferential, defineDeliveryPruneScenarios, defineDeliveryRegressions, printCoverage, shiftTimestamps, type DeliveryDriver } from "../shared/deliveryStoreDifferential.js"
 
 const SCHEMA = "df_delivery"
 const DDL = `DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; CREATE SCHEMA ${SCHEMA};
@@ -47,4 +47,5 @@ describe("PostgreSQL delivery store differential", () => {
   defineDeliveryRegressions(driver)
   defineDeliveryDifferential(driver)
   defineDeliveryConcurrency(driver)
+  defineDeliveryPruneScenarios(driver)
 })

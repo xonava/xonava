@@ -22,3 +22,20 @@ const { deleted } = await idempotencyStore.prune({
 - Business-committed and poisoned reservations are never deleted. Times use the database clock.
 - One call deletes at most `limit` rows (default 1000, at most 10000). Call it again while `deleted` equals the limit. Calls are safe to repeat and to run concurrently with each other and with requests.
 - A completed row without `completed_at` (written before that column existed) is never pruned.
+
+## Delivery record retention
+
+The fenced outbox and inbox stores on PostgreSQL, MySQL and D1 implement `OutboxRetentionPort` and `InboxRetentionPort`. As with idempotency, nothing is deleted unless you call `prune`:
+
+```ts
+import { MIN_INBOX_PROCESSED_TTL_MS } from "@xonava/core/events"
+
+await outboxStore.prune({ publishedTtlMs: 24 * 60 * 60 * 1000 })
+await inboxStore.prune({ processedTtlMs: 30 * 24 * 60 * 60 * 1000, limit: 1000 })
+```
+
+- **Outbox:** only `published` records older than `publishedTtlMs` are deleted. Appending the same message id later starts a new delivery.
+- **Inbox:** only `processed` records older than `processedTtlMs` are deleted, and `processedTtlMs` must be at least `MIN_INBOX_PROCESSED_TTL_MS` (seven days). The processed record is the consumer's deduplication memory: choose a retention longer than any redelivery your broker can make.
+- Pending, claimed, retry-scheduled and dead-lettered records are never deleted. Times use the database clock.
+- One call deletes at most `limit` records (default 1000, at most 10000), and calls are safe to repeat and to run concurrently with deliveries.
+- A custom `AtomicRecordBackend` without `prune` makes `prune` throw `ConfigurationError`.

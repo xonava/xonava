@@ -1,5 +1,5 @@
 import { uuidv7 } from "uuidv7"
-import type { AtomicRecordBackend } from "../drizzle-shared/fencedDeliveryStateMachine"
+import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/
 export interface D1Result { readonly meta?: { readonly changes?: number } }
@@ -25,6 +25,21 @@ export class D1AtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     const row = await this.config.database.prepare(`SELECT record FROM ${this.table} WHERE record_key = ?`).bind(this.config.encodeKey(key)).first<{ record: string }>()
     return row ? JSON.parse(row.record) as TRecord : null
   }
+  /**
+   * Deletes up to `spec.limit` records in `spec.state` whose `spec.timeField` is older than `spec.ttlMs` by the database
+   * clock. SQLite runs the statement alone and re-checks the condition on each row; a concurrent compare-and-swap whose
+   * row was pruned finds it missing and retries against the absent record.
+   */
+  async prune(spec: DeliveryPruneSpec): Promise<number> {
+    assertDeliveryPruneSpec(spec)
+    const now = (await this.config.database.prepare("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now_ms").first<{ now_ms: number }>())!.now_ms
+    const cutoff = deliveryPruneCutoff(new Date(now), spec.ttlMs)
+    const expired = `json_extract(record, '$.state') = ? AND json_extract(record, '$.${spec.timeField}') < ?`
+    const result = await this.config.database.prepare(`DELETE FROM ${this.table} WHERE record_key IN (SELECT record_key FROM ${this.table} WHERE ${expired} LIMIT ?) AND ${expired}`)
+      .bind(spec.state, cutoff, spec.limit, spec.state, cutoff).run()
+    return result.meta?.changes ?? 0
+  }
+
   async transact<TResult>(key: TKey, transition: Parameters<AtomicRecordBackend<TKey, TRecord>["transact"]>[1]): Promise<TResult> {
     const recordKey = this.config.encodeKey(key)
     for (let attempt = 0; attempt < (this.config.maxRetries ?? 16); attempt += 1) {

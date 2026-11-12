@@ -1,7 +1,9 @@
 import type { Pool, PoolClient } from "pg"
 import { uuidv7 } from "uuidv7"
-import type { AtomicRecordBackend } from "../drizzle-shared/fencedDeliveryStateMachine"
+import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
 
+/** Insert-then-lock rounds tried when a prune removes the row in between. */
+const LOCK_ATTEMPTS = 3
 const IDENTIFIER = /^(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*$/
 
 export interface PgAtomicRecordBackendConfig<TKey> {
@@ -28,16 +30,40 @@ export class PgAtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     } finally { client.release() }
   }
 
+  /**
+   * Deletes up to `spec.limit` records in `spec.state` whose `spec.timeField` is older than `spec.ttlMs` by the database
+   * clock. ARRAY(...) runs the SKIP LOCKED subquery once, so its LIMIT bounds the delete; the condition is re-checked on
+   * each deleted row, so a record changed by a concurrent transition is kept.
+   */
+  async prune(spec: DeliveryPruneSpec): Promise<number> {
+    assertDeliveryPruneSpec(spec)
+    const client = await this.config.pool.connect()
+    try {
+      const now = (await client.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now
+      const cutoff = deliveryPruneCutoff(now, spec.ttlMs)
+      const expired = "record->>'state' = $1::text AND record->>$2::text < $3::text"
+      const result = await client.query(`DELETE FROM ${this.table} WHERE record_key = ANY(ARRAY(SELECT record_key FROM ${this.table} WHERE ${expired} LIMIT $4 FOR UPDATE SKIP LOCKED)) AND ${expired}`, [spec.state, spec.timeField, cutoff, spec.limit])
+      return result.rowCount ?? 0
+    } finally { client.release() }
+  }
+
   async transact<TResult>(key: TKey, transition: Parameters<AtomicRecordBackend<TKey, TRecord>["transact"]>[1]): Promise<TResult> {
     const client: PoolClient = await this.config.pool.connect()
     const recordKey = this.config.encodeKey(key)
     try {
       await client.query("BEGIN")
-      await client.query(`INSERT INTO ${this.table} (record_key, record, revision) VALUES ($1, 'null'::jsonb, 0) ON CONFLICT DO NOTHING`, [recordKey])
-      const currentResult = await client.query<{ record: TRecord | null }>(`SELECT record FROM ${this.table} WHERE record_key = $1 FOR UPDATE`, [recordKey])
+      // Lock the row, creating a placeholder when it is absent. A prune can delete the row between the insert and the
+      // lock, so the pair is retried until the lock holds a row: the transition never runs against a row that is gone.
+      let current: { record: TRecord | null } | undefined
+      for (let attempt = 0; current === undefined; attempt++) {
+        if (attempt === LOCK_ATTEMPTS) throw new Error("Atomic-record row could not be locked")
+        await client.query(`INSERT INTO ${this.table} (record_key, record, revision) VALUES ($1, 'null'::jsonb, 0) ON CONFLICT DO NOTHING`, [recordKey])
+        current = (await client.query<{ record: TRecord | null }>(`SELECT record FROM ${this.table} WHERE record_key = $1 FOR UPDATE`, [recordKey])).rows[0]
+      }
       const nowResult = await client.query<{ now: Date }>("SELECT clock_timestamp() AS now")
-      const outcome = await transition(currentResult.rows[0]?.record ?? null, nowResult.rows[0]!.now, uuidv7, client)
-      await client.query(`UPDATE ${this.table} SET record = $2::jsonb, revision = revision + 1 WHERE record_key = $1`, [recordKey, JSON.stringify(outcome.record)])
+      const outcome = await transition(current.record ?? null, nowResult.rows[0]!.now, uuidv7, client)
+      const updated = await client.query(`UPDATE ${this.table} SET record = $2::jsonb, revision = revision + 1 WHERE record_key = $1`, [recordKey, JSON.stringify(outcome.record)])
+      if (updated.rowCount !== 1) throw new Error("Atomic-record row vanished while locked")
       await client.query("COMMIT")
       return outcome.result as TResult
     } catch (error) {

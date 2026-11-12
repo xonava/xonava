@@ -1,14 +1,40 @@
 import { ConfigurationError, ConflictError, type DurableAuthorityProvenanceV1 } from "@xonava/core/domain"
-import type { InboxKey, InboxPort, InboxRecord, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxStore } from "@xonava/core/events"
+import type { DeliveryPruneResult, InboxKey, InboxPort, InboxPruneRequest, InboxRecord, InboxRetentionPort, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxPruneRequest, OutboxRetentionPort, OutboxStore } from "@xonava/core/events"
 import {
   acknowledgeInboxRecord, appendOutboxDelivery, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord, markOutboxDeliveryPublished,
-  observeInboxRecord, recordOutboxDeliveryFailure, renewInboxClaim, replayInboxRecord, scheduleInboxRetry,
+  observeInboxRecord, recordOutboxDeliveryFailure, renewInboxClaim, replayInboxRecord, scheduleInboxRetry, validateInboxPrune, validateOutboxPrune,
 } from "@xonava/core/events"
+
+/** Which terminal records a prune deletes: one state and the ISO timestamp field it is judged by. */
+export type DeliveryPruneSpec =
+  | { readonly state: "published"; readonly timeField: "publishedAt"; readonly ttlMs: number; readonly limit: number }
+  | { readonly state: "processed"; readonly timeField: "processedAt"; readonly ttlMs: number; readonly limit: number }
+
+/** Validates a prune spec before a backend interpolates its field name into SQL. */
+export function assertDeliveryPruneSpec(spec: DeliveryPruneSpec): void {
+  const valid = (spec.state === "published" && spec.timeField === "publishedAt") || (spec.state === "processed" && spec.timeField === "processedAt")
+  if (!valid || !Number.isSafeInteger(spec.ttlMs) || spec.ttlMs < 1 || !Number.isSafeInteger(spec.limit) || spec.limit < 1) throw new ConfigurationError("Invalid delivery prune spec")
+}
+
+/** The cutoff a prune compares stored ISO timestamps against, from the backend's clock. Stored times are toISOString(). */
+export function deliveryPruneCutoff(backendNow: Date, ttlMs: number): string {
+  return new Date(backendNow.getTime() - ttlMs).toISOString()
+}
 
 export interface AtomicRecordBackend<TKey, TRecord> {
   readonly transactional: boolean
+  /**
+   * Deletes up to `spec.limit` records in `spec.state` whose `spec.timeField` is older than `spec.ttlMs` by the backend's
+   * clock, re-checking the condition as it deletes. Returns the number deleted. Optional: stores refuse to prune without it.
+   */
+  prune?(spec: DeliveryPruneSpec): Promise<number>
   transact<TResult>(key: TKey, transition: (current: TRecord | null, backendNow: Date, freshToken: () => string, transaction?: unknown) => { readonly record: TRecord; readonly result: TResult } | Promise<{ readonly record: TRecord; readonly result: TResult }>): Promise<TResult>
   read(key: TKey): Promise<TRecord | null>
+}
+
+async function pruneWith(backend: { prune?(spec: DeliveryPruneSpec): Promise<number> }, spec: DeliveryPruneSpec): Promise<DeliveryPruneResult> {
+  if (typeof backend.prune !== "function") throw new ConfigurationError("This delivery record backend cannot prune")
+  return { deleted: await backend.prune(spec) }
 }
 
 function existing<T>(current: T | null, message?: string): T {
@@ -21,8 +47,13 @@ function existing<T>(current: T | null, message?: string): T {
  * core/events (pure transitions); this class only runs each transition
  * atomically against the current record through the backend.
  */
-export class FencedInboxStore implements InboxPort {
+export class FencedInboxStore implements InboxPort, InboxRetentionPort {
   constructor(private readonly backend: AtomicRecordBackend<InboxKey, InboxRecord>) {}
+  /** Deletes processed records older than `processedTtlMs`; see InboxPruneRequest. */
+  async prune(request: InboxPruneRequest): Promise<DeliveryPruneResult> {
+    const { ttlMs, limit } = validateInboxPrune(request)
+    return pruneWith(this.backend, { state: "processed", timeField: "processedAt", ttlMs, limit })
+  }
   observe(record: InboxRecord): Promise<InboxRecord> {
     return this.backend.transact({ consumerKey: record.consumerKey, messageId: record.messageId, scopeId: record.scopeId }, (current, now) => { const next = observeInboxRecord(current, record, now); return { record: next, result: next } })
   }
@@ -63,8 +94,13 @@ export class FencedInboxStore implements InboxPort {
   }
 }
 
-export class FencedOutboxStore implements OutboxStore {
+export class FencedOutboxStore implements OutboxStore, OutboxRetentionPort {
   constructor(private readonly backend: AtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>) {}
+  /** Deletes published delivery records older than `publishedTtlMs`; see OutboxPruneRequest. */
+  async prune(request: OutboxPruneRequest): Promise<DeliveryPruneResult> {
+    const { ttlMs, limit } = validateOutboxPrune(request)
+    return pruneWith(this.backend, { state: "published", timeField: "publishedAt", ttlMs, limit })
+  }
   append(record: OutboxDeliveryRecord): Promise<OutboxDeliveryRecord> {
     return this.backend.transact({ messageId: record.envelope.messageId, scopeId: record.scopeId }, (current) => { const next = appendOutboxDelivery(current, record); return { record: next, result: next } })
   }
