@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
-import type { ClaimedPendingInvalidation, IdempotencyAcquireResult, IdempotencyCompletion, IdempotencyCommitItem, IdempotencyFinalizationPort, IdempotencyRequest, TransactionalIdempotencyPort } from "@xonava/core/events"
+import { validateIdempotencyPrune, type ClaimedPendingInvalidation, type IdempotencyAcquireResult, type IdempotencyCompletion, type IdempotencyCommitItem, type IdempotencyFinalizationPort, type IdempotencyPruneRequest, type IdempotencyPruneResult, type IdempotencyRequest, type IdempotencyRetentionPort, type TransactionalIdempotencyPort } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { ConflictError } from "@xonava/core/domain"
 import type { DrizzleSessionLike } from "./drizzleRepository"
@@ -21,13 +21,40 @@ function findPgProperty(error: unknown, property: "code" | "constraint"): string
   return undefined
 }
 
+const VANISHED: unique symbol = Symbol("vanished")
+/** Inserts tried when a conflicting reservation disappears before it can be read. */
+const ACQUIRE_ATTEMPTS = 3
+
 export class DrizzlePgIdempotencyStore<TResult>
-  implements TransactionalIdempotencyPort<TResult>, IdempotencyFinalizationPort<TResult>
+  implements TransactionalIdempotencyPort<TResult>, IdempotencyFinalizationPort<TResult>, IdempotencyRetentionPort
 {
   constructor(private readonly db: DrizzleSessionLike, private readonly table: AnyPgTable) {}
 
   async acquire(request: IdempotencyRequest): Promise<IdempotencyAcquireResult<TResult>> {
     const leaseDurationMs = validateLeaseDuration(request.leaseDurationMs)
+    // A reservation pruned between the conflicting insert and the read-back is retried as a fresh insert.
+    for (let attempt = 1; ; attempt++) {
+      const result = await this.tryAcquire(request, leaseDurationMs, attempt === ACQUIRE_ATTEMPTS)
+      if (result !== VANISHED) return result
+    }
+  }
+
+  /**
+   * Deletes up to `limit` completed reservations older than `completedTtlMs` and in-progress reservations idle for
+   * `abandonedTtlMs`, by the database clock. Rows are locked with SKIP LOCKED and the condition is re-checked when
+   * deleting, so a reservation renewed, taken over or completed meanwhile is kept, and overlapping calls never wait.
+   */
+  async prune(request: IdempotencyPruneRequest): Promise<IdempotencyPruneResult> {
+    const { completedTtlMs, abandonedTtlMs, limit } = validateIdempotencyPrune(request)
+    const expired = sql`((status = 'completed' AND completed_at < now() - (${completedTtlMs} * interval '1 millisecond')) OR (status = 'in-progress' AND created_at < now() - (${abandonedTtlMs} * interval '1 millisecond')))`
+    // ARRAY(...) runs the locking subquery once (an InitPlan). A plain IN (...) subquery may be re-run per row, and each
+    // run skips rows this statement already deleted, so its LIMIT would not bound the delete. ctid is stable while the
+    // row stays locked by this statement.
+    const result = await this.db.delete(this.table).where(sql`ctid = ANY(ARRAY(SELECT ctid FROM ${this.table} WHERE ${expired} LIMIT ${limit} FOR UPDATE SKIP LOCKED)) AND ${expired}`)
+    return { deleted: getAffectedRows(result) }
+  }
+
+  private async tryAcquire(request: IdempotencyRequest, leaseDurationMs: number, lastAttempt: boolean): Promise<IdempotencyAcquireResult<TResult> | typeof VANISHED> {
     const token = crypto.randomUUID()
     try {
       await this.db.insert(this.table).values({
@@ -49,7 +76,11 @@ export class DrizzlePgIdempotencyStore<TResult>
         .where(sql`scope = ${request.scope} AND key = ${request.key}`)
         .limit(1)
       const row = existing as Record<string, unknown> | undefined
-      if (!row) throw error
+      // The reservation was pruned after the conflict, or the conflict is not this identity's: retry, then rethrow.
+      if (!row) {
+        if (lastAttempt) throw error
+        return VANISHED
+      }
        let resolved: IdempotencyAcquireResult<TResult> | undefined
        try {
           resolved = resolveExistingIdempotency<TResult>(request, row)
@@ -58,11 +89,11 @@ export class DrizzlePgIdempotencyStore<TResult>
          throw error
        }
       if (resolved) return resolved
-      return this.takeoverOrRecheck(request, leaseDurationMs)
+      return this.takeoverOrRecheck(request, leaseDurationMs, lastAttempt)
     }
   }
 
-  private async takeoverOrRecheck(request: IdempotencyRequest, leaseDurationMs: number): Promise<IdempotencyAcquireResult<TResult>> {
+  private async takeoverOrRecheck(request: IdempotencyRequest, leaseDurationMs: number, lastAttempt: boolean): Promise<IdempotencyAcquireResult<TResult> | typeof VANISHED> {
     const takeoverToken = crypto.randomUUID()
     const updated = await this.db.update(this.table).set({
       token: takeoverToken,
@@ -73,7 +104,8 @@ export class DrizzlePgIdempotencyStore<TResult>
       .where(sql`scope = ${request.scope} AND key = ${request.key}`)
       .limit(1)
     const currentRow = current as Record<string, unknown> | undefined
-    if (!currentRow) return { outcome: "in-progress" }
+    // Abandoned or pruned since the conflict: the identity is free again, so acquire anew.
+    if (!currentRow) return lastAttempt ? { outcome: "in-progress" } : VANISHED
      try {
         return resolveExistingIdempotency<TResult>(request, currentRow) ?? { outcome: "in-progress" }
      } catch (error) {
@@ -204,6 +236,6 @@ export class DrizzlePgIdempotencyStore<TResult>
 export function createDrizzlePgIdempotencyStore<TResult>(
   db: DrizzleSessionLike,
   table: AnyPgTable,
-): TransactionalIdempotencyPort<TResult> & IdempotencyFinalizationPort<TResult> {
+): TransactionalIdempotencyPort<TResult> & IdempotencyFinalizationPort<TResult> & IdempotencyRetentionPort {
   return new DrizzlePgIdempotencyStore<TResult>(db, table)
 }

@@ -3,3 +3,22 @@
 `@xonava/core/events` exposes event/envelope/version/consumer registries plus audit, idempotency, inbox/outbox, and lease contracts. `@xonava/core/execution` exposes job/schedule registries, retry, progress, dispatch, and fingerprints. `@xonava/core/workflow` exposes definitions, registry, state machine, context, dispatcher, errors, version, and store.
 
 Register versioned definitions before dispatch. Store implementations come from certified adapters. Handle stale claim/version errors as concurrency outcomes, not generic retries. Workflow durable values are bounded; use `defineWorkflow` and `createWorkflowRegistry`, then dispatch only with a fenced `WorkflowStore`. Workflow steps receive `executionSignal`, `deadline`, and `assertLease`; observe cancellation and re-fence immediately before external effects. `dispatchWorkflows` defaults to a 30-second step timeout (hard maximum five minutes), serializes lease renewal, and bounds claim batches. Do not perform non-idempotent external work under an assumption of exactly-once delivery.
+
+## Idempotency retention
+
+The PostgreSQL, MySQL and D1 idempotency stores implement `IdempotencyRetentionPort`. Nothing is deleted unless you call `prune`. Run it on a schedule, for example from a job:
+
+```ts
+import { MAX_IDEMPOTENCY_LEASE_MS } from "@xonava/core/events"
+
+const { deleted } = await idempotencyStore.prune({
+  retention: { completedTtlMs: 7 * 24 * 60 * 60 * 1000, abandonedTtlMs: MAX_IDEMPOTENCY_LEASE_MS },
+  limit: 1000,
+})
+```
+
+- `completedTtlMs` is the deduplication window: once a completed key is pruned, the same request runs again instead of replaying. Choose it to cover the longest time a client may retry.
+- `abandonedTtlMs` must be at least `MAX_IDEMPOTENCY_LEASE_MS` (24 hours, the longest lease), or `prune` throws `ConfigurationError`.
+- Business-committed and poisoned reservations are never deleted. Times use the database clock.
+- One call deletes at most `limit` rows (default 1000, at most 10000). Call it again while `deleted` equals the limit. Calls are safe to repeat and to run concurrently with each other and with requests.
+- A completed row without `completed_at` (written before that column existed) is never pruned.

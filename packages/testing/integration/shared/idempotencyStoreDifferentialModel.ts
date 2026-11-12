@@ -18,9 +18,16 @@ import type { Rng } from "../../../core/src/__tests__/differential/harness.js"
  * Time. Lease and claim liveness are decided by the DATABASE clock in every adapter, so the reference never lets either
  * lapse on its own: reservations and claims use one-hour leases and only an explicit `expireLease` / `expireClaim` op
  * lapses them, which the driver realises by rewriting the timestamp two hours into the database's past.
+ *
+ * Retention. `age` rewrites a row's acquire/renew time and completion time three days into the database's past.
+ * `prune` runs with PRUNE_RETENTION (completed after one hour, abandoned after one day, the longest lease) and deletes
+ * exactly the completed rows whose completion is aged and the in-progress rows whose last acquire or renew is aged.
+ * Business-committed rows are never pruned. Renew and takeover refresh the acquire time; commit and complete refresh
+ * the completion time.
  */
 
 export const HOUR = 3_600_000
+export const PRUNE_RETENTION = { completedTtlMs: HOUR, abandonedTtlMs: 24 * HOUR } as const
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 
@@ -51,6 +58,8 @@ export type Op =
   | { k: "completeClaimed"; fence: Fence; ctok: TokenChoice; result: Json }
   | { k: "expireLease"; slot: number }
   | { k: "expireClaim"; slot: number }
+  | { k: "age"; slot: number }
+  | { k: "prune" }
 
 export type Status = "in-progress" | "business-committed" | "completed"
 
@@ -68,6 +77,10 @@ export interface RefRow {
   claim: RefClaim | null
   leaseExpired: boolean
   claimExpired: boolean
+  /** The last acquire or renew is older than the abandoned retention. */
+  idleAged: boolean
+  /** The completion time is older than the completed retention. */
+  completionAged: boolean
 }
 
 export type AcquireOutcome =
@@ -112,7 +125,7 @@ export class RefStore {
     const row = this.rows.get(slot)
     if (!row) {
       const token = this.issue(slot)
-      this.rows.set(slot, { slot, fingerprint, token, status: "in-progress", result: null, resource: null, invalidations: null, claim: null, leaseExpired: false, claimExpired: false })
+      this.rows.set(slot, { slot, fingerprint, token, status: "in-progress", result: null, resource: null, invalidations: null, claim: null, leaseExpired: false, claimExpired: false, idleAged: false, completionAged: false })
       this.onEvent("acquire.fresh")
       return { o: "acquired", token }
     }
@@ -125,6 +138,7 @@ export class RefStore {
     if (row.leaseExpired) {
       row.token = this.issue(slot)
       row.leaseExpired = false
+      row.idleAged = false
       this.onEvent("acquire.takeover")
       return { o: "acquired", token: row.token }
     }
@@ -142,6 +156,7 @@ export class RefStore {
     const row = this.owned(slot, fingerprint, token, "in-progress")
     if (!row) { this.onEvent("renew.lost"); return false }
     row.leaseExpired = false
+    row.idleAged = false
     this.onEvent("renew.ok")
     return true
   }
@@ -154,6 +169,7 @@ export class RefStore {
     const row = this.owned(slot, fingerprint, token, "in-progress")
     if (!row) { this.onEvent("commit.lost"); return false }
     row.status = "business-committed"
+    row.completionAged = false
     row.result = null
     row.resource = resource ? { ...resource } : null
     row.invalidations = inv && inv.length > 0 ? [...new Set(inv)] : null
@@ -171,6 +187,7 @@ export class RefStore {
 
   private finish(row: RefRow, result: Json): void {
     row.status = "completed"
+    row.completionAged = false
     row.result = canon(result)
     row.invalidations = null
     row.claim = null
@@ -221,6 +238,28 @@ export class RefStore {
   expireLease(slot: number): void {
     const row = this.rows.get(slot)
     if (row) { row.leaseExpired = true; this.onEvent(row.status === "in-progress" ? "expireLease.live" : "expireLease.inert") }
+  }
+
+  age(slot: number): void {
+    const row = this.rows.get(slot)
+    if (!row) return
+    row.leaseExpired = true
+    row.idleAged = true
+    row.completionAged = true
+    this.onEvent(`age.${row.status}`)
+  }
+
+  /** Rows prune deletes under PRUNE_RETENTION; returns how many. */
+  prune(): number {
+    let deleted = 0
+    for (const [slot, row] of [...this.rows]) {
+      const prunable = (row.status === "completed" && row.completionAged) || (row.status === "in-progress" && row.idleAged)
+      if (!prunable) continue
+      this.rows.delete(slot)
+      deleted++
+    }
+    this.onEvent(deleted > 0 ? "prune.deleted" : "prune.none")
+    return deleted
   }
 
   expireClaim(slot: number): void {
@@ -285,8 +324,10 @@ export function generateOps(rng: Rng, size: { min: number; max: number } = { min
     else if (roll < 72) op = { k: "claim", limit: rng.pick([1, 2, 5, 100, "default", "default", "zero"] as const), owner: rng.bool(0.95) ? rng.int(OWNERS.length) : "empty", explicitToken: rng.bool(0.6) }
     else if (roll < 80) op = { k: "ack", fence: fence(), ctok: rng.pick(["cur", "cur", "cur", "stale", "bogus"] as const) }
     else if (roll < 87) op = { k: "completeClaimed", fence: fence(), ctok: rng.pick(["cur", "cur", "cur", "stale", "bogus"] as const), result: rng.pick(RESULTS) }
-    else if (roll < 93) op = { k: "expireLease", slot: slot() }
-    else op = { k: "expireClaim", slot: slot() }
+    else if (roll < 90) op = { k: "expireLease", slot: slot() }
+    else if (roll < 92) op = { k: "expireClaim", slot: slot() }
+    else if (roll < 97) op = { k: "age", slot: slot() }
+    else op = { k: "prune" }
     ops.push(op)
   }
   return ops

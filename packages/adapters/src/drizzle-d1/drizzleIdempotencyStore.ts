@@ -1,6 +1,6 @@
 import { eq, and, sql, type AnyColumn } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
-import type { AtomicBatchIdempotencyPort, ClaimedPendingInvalidation, IdempotencyAcquireResult, IdempotencyCompletion, IdempotencyCommitItem, IdempotencyFinalizationPort, IdempotencyRequest } from "@xonava/core/events"
+import { validateIdempotencyPrune, type AtomicBatchIdempotencyPort, type ClaimedPendingInvalidation, type IdempotencyAcquireResult, type IdempotencyCompletion, type IdempotencyCommitItem, type IdempotencyFinalizationPort, type IdempotencyPruneRequest, type IdempotencyPruneResult, type IdempotencyRequest, type IdempotencyRetentionPort } from "@xonava/core/events"
 import { ConflictError } from "@xonava/core/domain"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import { d1CurrentEpochMilliseconds, d1EpochMillisecondsAfter, getAffectedRows } from "./d1Utils"
@@ -29,13 +29,38 @@ function isRow(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
 }
 
+const VANISHED: unique symbol = Symbol("vanished")
+/** Inserts tried when a conflicting reservation disappears before it can be read. */
+const ACQUIRE_ATTEMPTS = 3
+
 export class DrizzleD1IdempotencyStore<TResult>
-  implements AtomicBatchIdempotencyPort<TResult>, IdempotencyFinalizationPort<TResult>
+  implements AtomicBatchIdempotencyPort<TResult>, IdempotencyFinalizationPort<TResult>, IdempotencyRetentionPort
 {
   constructor(private readonly db: DrizzleSessionLike, private readonly table: AnySQLiteTable) {}
 
   async acquire(request: IdempotencyRequest): Promise<IdempotencyAcquireResult<TResult>> {
     const leaseDurationMs = validateLeaseDuration(request.leaseDurationMs)
+    // A reservation abandoned or pruned between the conflicting insert and the read-back is retried as a fresh insert.
+    for (let attempt = 1; ; attempt++) {
+      const result = await this.tryAcquire(request, leaseDurationMs, attempt === ACQUIRE_ATTEMPTS)
+      if (result !== VANISHED) return result
+    }
+  }
+
+  /**
+   * Deletes up to `limit` completed reservations older than `completedTtlMs` and in-progress reservations idle for
+   * `abandonedTtlMs`, by the database clock. SQLite runs the statement alone, and the condition is re-checked when
+   * deleting, so a reservation renewed, taken over or completed meanwhile is kept.
+   */
+  async prune(request: IdempotencyPruneRequest): Promise<IdempotencyPruneResult> {
+    const { completedTtlMs, abandonedTtlMs, limit } = validateIdempotencyPrune(request)
+    const columns = this.table as IdempotencyColumns
+    const expired = sql`((${columns.status} = 'completed' AND ${columns.completedAt} < ${d1EpochMillisecondsAfter(-completedTtlMs)}) OR (${columns.status} = 'in-progress' AND ${columns.createdAt} < ${d1EpochMillisecondsAfter(-abandonedTtlMs)}))`
+    const result = await this.db.delete(this.table).where(sql`(${columns.scope}, ${columns.key}) IN (SELECT ${columns.scope}, ${columns.key} FROM ${this.table} WHERE ${expired} LIMIT ${limit}) AND ${expired}`)
+    return { deleted: getAffectedRows(result) }
+  }
+
+  private async tryAcquire(request: IdempotencyRequest, leaseDurationMs: number, lastAttempt: boolean): Promise<IdempotencyAcquireResult<TResult> | typeof VANISHED> {
     const columns = this.table as IdempotencyColumns
     const token = crypto.randomUUID()
     const insertion = this.db.insert(this.table).values({
@@ -60,7 +85,10 @@ export class DrizzleD1IdempotencyStore<TResult>
       .where(and(eq(columns.scope, request.scope), eq(columns.key, request.key)))
       .limit(1)
     const existing = rows[0]
-    if (!isRow(existing)) throw new Error("Idempotency reservation disappeared after conflict")
+    if (!isRow(existing)) {
+      if (lastAttempt) throw new Error("Idempotency reservation disappeared after conflict")
+      return VANISHED
+    }
     let existingResolution: IdempotencyAcquireResult<TResult> | undefined
     try {
       existingResolution = resolveExistingIdempotency<TResult>(request, existing)
@@ -86,7 +114,8 @@ export class DrizzleD1IdempotencyStore<TResult>
       .where(and(eq(columns.scope, request.scope), eq(columns.key, request.key)))
       .limit(1)
     const current = currentRows[0]
-    if (!isRow(current)) throw new Error("Idempotency reservation disappeared during takeover")
+    // Abandoned or pruned since the conflict: the identity is free again, so acquire anew.
+    if (!isRow(current)) return lastAttempt ? { outcome: "in-progress" } : VANISHED
     try {
       return resolveExistingIdempotency<TResult>(request, current) ?? { outcome: "in-progress" }
     } catch (error) {
@@ -270,6 +299,6 @@ export class DrizzleD1IdempotencyStore<TResult>
 export function createDrizzleD1IdempotencyStore<TResult>(
   db: DrizzleSessionLike,
   table: AnySQLiteTable,
-): AtomicBatchIdempotencyPort<TResult> & IdempotencyFinalizationPort<TResult> {
+): AtomicBatchIdempotencyPort<TResult> & IdempotencyFinalizationPort<TResult> & IdempotencyRetentionPort {
   return new DrizzleD1IdempotencyStore<TResult>(db, table)
 }
