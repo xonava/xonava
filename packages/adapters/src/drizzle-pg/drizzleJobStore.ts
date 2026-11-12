@@ -18,6 +18,7 @@ import type {
   StoredJob,
   JobTransitionResult,
 } from "@xonava/core/execution"
+import { TERMINAL_JOB_STATUSES, validateJobPrune, type JobPruneRequest, type JobPruneResult, type JobRetentionPort } from "@xonava/core/execution"
 import { assertRequesterCanEnqueueScope, assertJobScopeCanEnqueue, assertDurableJob, assertDurableIdentifier, requesterJobScope, requesterTenantId, scheduleCorrelationId, CorruptJobMetadataError, JobIdempotencyConflictError } from "@xonava/core/execution"
 import { buildJobFingerprintInput, decodeStoredJobMaxAttempts, encodeStoredJobMaxAttempts, fingerprintJob, jobFingerprintMatches } from "@xonava/core/execution"
 import { decodePersistedJobFingerprint, decodePersistedJobScope, encodeJobScope, readPersistedScopeKey } from "../drizzle-shared/jobScope"
@@ -121,7 +122,7 @@ function toStoredJob(row: Record<string, unknown>): StoredJob {
   }
 }
 
-export class DrizzleJobStore implements JobStore {
+export class DrizzleJobStore implements JobStore, JobRetentionPort {
   private static readonly REQUIRED_JOB_COLUMNS = [
     "id", "jobType", "jobVersion", "tenantId", "scope", "payload", "status", "priority", "attempts",
     "maxAttempts", "runAt", "nextAttemptAt", "leaseOwner", "leaseExpiresAt", "claimToken",
@@ -382,6 +383,23 @@ export class DrizzleJobStore implements JobStore {
          eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, sql`now()`),
      ))
     return getAffectedRows(result) > 0
+  }
+
+  /**
+   * Deletes up to `limit` terminal jobs whose `completedAt` is older than `completedTtlMs` by the database clock, then
+   * their execution history. Jobs go first: a crash in between leaves only history rows without a job, which the
+   * bounded orphan sweep of the next call removes. ARRAY(...) runs the SKIP LOCKED subquery once, so the limit holds.
+   */
+  async prune(request: JobPruneRequest): Promise<JobPruneResult> {
+    const { completedTtlMs, limit } = validateJobPrune(request)
+    const id = this.jobs.id!
+    const expired = and(inArray(this.jobs.status!, [...TERMINAL_JOB_STATUSES]), sql`${this.jobs.completedAt!} < now() - (${completedTtlMs} * interval '1 millisecond')`)
+    const removed = await this.db.delete(this.jobsTable)
+      .where(sql`${id} = ANY(ARRAY(SELECT ${id} FROM ${this.jobsTable} WHERE ${expired} LIMIT ${limit} FOR UPDATE SKIP LOCKED)) AND ${expired}`)
+      .returning<{ id: string }>({ id })
+    if (removed.length > 0) await this.db.delete(this.executionsTable).where(inArray(this.execJobId, removed.map((row) => row.id)))
+    await this.db.delete(this.executionsTable).where(sql`${this.execId} = ANY(ARRAY(SELECT ${this.execId} FROM ${this.executionsTable} WHERE NOT EXISTS (SELECT 1 FROM ${this.jobsTable} WHERE ${id} = ${this.execJobId}) LIMIT ${limit}))`)
+    return { deleted: removed.length }
   }
 
   async markSucceeded(args: CompleteJobArgs): Promise<JobTransitionResult> {
