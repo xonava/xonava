@@ -2,6 +2,7 @@ import { expect, it } from "vitest"
 import type { IdempotencyAcquireResult } from "@xonava/core/events"
 import { forAllAsync } from "../../../core/src/__tests__/differential/harness.js"
 import { HOUR, PROPERTY_TIMEOUT_MS, coverage, type IdempotencyDifferentialDriver } from "./idempotencyStoreDifferential.js"
+import { PRUNE_RETENTION } from "./idempotencyStoreDifferentialModel.js"
 
 const SCOPE = "tenant:t1:race"
 const FP = ["fp-one", "fp-two", "fp-three"] as const
@@ -145,5 +146,61 @@ export function defineConcurrentFinalizerClaims(driver: IdempotencyDifferentialD
       expect(rows.filter((row) => row.finalizerClaimToken !== null).map((row) => row.key).sort()).toEqual([...claimedKeys].sort())
       if (claimedKeys.length > 1) coverage("race.claims.shared")
     }, { runs: driver.concurrencyRuns ?? 50, shrink: shrinkRace, describe: describeRace })
+  }, PROPERTY_TIMEOUT_MS)
+}
+
+interface PruneRaceCase { kind: "abandoned" | "completed"; acquirers: number; pruners: number }
+
+/**
+ * Prune racing acquire on an aged reservation. Whichever runs first, no call throws and at most one row is deleted. An
+ * abandoned key ends with exactly one owner. A completed key replays until it is pruned, after which at most one caller
+ * acquires it afresh; the table holds exactly the owner's reservation, the completion, or nothing.
+ */
+export function defineConcurrentPruneRaces(driver: IdempotencyDifferentialDriver): void {
+  it(`prune racing acquire never loses or duplicates a reservation (${driver.label})`, async () => {
+    await forAllAsync(`idempotency concurrent prune (${driver.label})`, (rng): PruneRaceCase => ({
+      kind: rng.bool() ? "abandoned" : "completed",
+      acquirers: 1 + rng.int(driver.light ? 3 : 5),
+      pruners: 1 + rng.int(3),
+    }), async (race) => {
+      await driver.reset()
+      const request = { scope: SCOPE, key: "aged", fingerprint: FP[0], leaseDurationMs: HOUR }
+      const first = await driver.store.acquire(request)
+      const token = (first as { token: string }).token
+      if (race.kind === "completed") {
+        await driver.commit({ ...request, token })
+        await driver.store.complete({ ...request, token, result: "done" })
+      }
+      await driver.age(SCOPE, "aged")
+      const prunes = Array.from({ length: race.pruners }, () => driver.store.prune({ retention: PRUNE_RETENTION }))
+      const acquires = Array.from({ length: race.acquirers }, () => driver.store.acquire(request))
+      const [pruned, acquired] = await Promise.all([Promise.all(prunes), Promise.all(acquires)])
+      const deleted = pruned.reduce((sum, result) => sum + result.deleted, 0)
+      expect(deleted, JSON.stringify(pruned)).toBeLessThanOrEqual(1)
+      const winners = acquired.filter((result) => result.outcome === "acquired")
+      const rows = await driver.dump()
+      for (const result of acquired) if (result.outcome !== "acquired") expect(["in-progress", "replay"], JSON.stringify(acquired)).toContain(result.outcome)
+      if (race.kind === "abandoned") {
+        // A takeover refreshes the reservation, so prune either deleted it first or not at all: one caller owns it.
+        expect(winners, JSON.stringify(acquired)).toHaveLength(1)
+        expect(acquired.some((result) => result.outcome === "replay")).toBe(false)
+      } else {
+        // A completed key replays until it is pruned; after that one caller may acquire it afresh.
+        expect(winners.length, JSON.stringify(acquired)).toBeLessThanOrEqual(1)
+        if (deleted === 0) expect(winners).toHaveLength(0)
+      }
+      if (winners.length === 1) {
+        expect(rows).toHaveLength(1)
+        expect(rows[0]).toMatchObject({ status: "in-progress", token: (winners[0] as { token: string }).token })
+        coverage(`race.prune.${race.kind}.${deleted === 1 ? "pruned-first" : "takeover-first"}`)
+      } else if (deleted === 1) {
+        expect(rows).toHaveLength(0)
+        coverage("race.prune.completed.replayed-then-pruned")
+      } else {
+        expect(rows).toHaveLength(1)
+        expect(rows[0]).toMatchObject({ status: "completed" })
+        coverage("race.prune.completed.kept")
+      }
+    }, { runs: driver.concurrencyRuns ?? 50, describe: (value) => JSON.stringify(value) })
   }, PROPERTY_TIMEOUT_MS)
 }

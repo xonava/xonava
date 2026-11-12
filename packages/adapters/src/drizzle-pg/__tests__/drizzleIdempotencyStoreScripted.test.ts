@@ -68,9 +68,22 @@ describe("PostgreSQL idempotency store: acquire", () => {
     let reads = 0
     const completed = build((op) => { if (op.kind === "insert") throw duplicate(); if (op.kind === "select") return reads++ === 0 ? [stored()] : [stored({ status: "completed", result: JSON.stringify({ ok: 3 }) })]; return affected(0) })
     expect(await completed.store.acquire(request)).toEqual({ outcome: "replay", result: { ok: 3 } })
+    // Gone after the takeover check and on every retry: the last attempt rethrows the unique violation.
     let gone = 0
     const vanished = build((op) => { if (op.kind === "insert") throw duplicate(); if (op.kind === "select") return gone++ === 0 ? [stored()] : []; return affected(0) })
-    expect(await vanished.store.acquire(request)).toEqual({ outcome: "in-progress" })
+    await expect(vanished.store.acquire(request)).rejects.toMatchObject({ code: "23505" })
+    expect(vanished.ops.filter((op) => op.kind === "insert")).toHaveLength(3)
+    // Gone after the takeover check, then the fresh insert wins.
+    let attempts = 0
+    let looks = 0
+    const retried = build((op) => { if (op.kind === "insert") { if (attempts++ === 0) throw duplicate(); return affected(1) } if (op.kind === "select") return looks++ === 0 ? [stored()] : []; return affected(0) })
+    expect(await retried.store.acquire(request)).toMatchObject({ outcome: "acquired" })
+    expect(attempts).toBe(2)
+    // Seen at each conflict but gone at each takeover read: after the last attempt it is reported as in-progress.
+    let takeoverReads = 0
+    const exhausted = build((op) => { if (op.kind === "insert") throw duplicate(); if (op.kind === "select") return takeoverReads++ % 2 === 0 ? [stored()] : []; return affected(0) })
+    expect(await exhausted.store.acquire(request)).toEqual({ outcome: "in-progress" })
+    expect(exhausted.ops.filter((op) => op.kind === "insert")).toHaveLength(3)
     let phase = 0
     const corruptOnRecheck = build((op) => { if (op.kind === "insert") throw duplicate(); if (op.kind === "select") return phase++ === 0 ? [stored()] : [stored({ status: "business-committed", resourceVersion: "bad" })]; return affected(0) })
     await expect(corruptOnRecheck.store.acquire(request)).rejects.toThrow("Corrupted idempotency resource version")
@@ -147,5 +160,30 @@ describe("PostgreSQL idempotency store: ownership and finalizer", () => {
     const lost = build(() => affected(0))
     await expect(lost.store.ackClaimedInvalidation(claim)).rejects.toThrow("lost ownership or lease expired")
     await expect(lost.store.completeClaimedInvalidation({ ...claim, result: { ok: 1 } })).rejects.toThrow("lost ownership or lease expired")
+  })
+})
+
+describe("PostgreSQL idempotency store: prune", () => {
+  const retention = { completedTtlMs: 3_600_000, abandonedTtlMs: 86_400_000 }
+
+  it("deletes through a once-evaluated, SKIP LOCKED batch and re-checks the condition", async () => {
+    const { store, ops } = build((op) => (op.kind === "delete" ? affected(3) : []))
+    expect(await store.prune({ retention, limit: 7 })).toEqual({ deleted: 3 })
+    const deletes = ops.filter((op) => op.kind === "delete")
+    expect(deletes).toHaveLength(1)
+    const where = deletes[0]!.where!
+    expect(where.sql).toBe(
+      "ctid = ANY(ARRAY(SELECT ctid FROM \"idempotency_records\" WHERE ((status = 'completed' AND completed_at < now() - ($1 * interval '1 millisecond')) OR (status = 'in-progress' AND created_at < now() - ($2 * interval '1 millisecond'))) LIMIT $3 FOR UPDATE SKIP LOCKED)) AND ((status = 'completed' AND completed_at < now() - ($4 * interval '1 millisecond')) OR (status = 'in-progress' AND created_at < now() - ($5 * interval '1 millisecond')))",
+    )
+    expect(where.params).toEqual([3_600_000, 86_400_000, 7, 3_600_000, 86_400_000])
+  })
+
+  it("defaults the limit and validates before touching the database", async () => {
+    const { store, ops } = build(() => affected(0))
+    expect(await store.prune({ retention })).toEqual({ deleted: 0 })
+    expect(ops[0]!.where!.params[2]).toBe(1000)
+    const refused = build(() => affected(0))
+    await expect(refused.store.prune({ retention: { ...retention, abandonedTtlMs: 1 } })).rejects.toBeInstanceOf(ConfigurationError)
+    expect(refused.ops).toEqual([])
   })
 })
