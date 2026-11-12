@@ -3,19 +3,10 @@ import type { AnyMySqlTable } from "drizzle-orm/mysql-core"
 import { ConfigurationError } from "@xonava/core/domain"
 import { validateAuditPrune, type AuditPruneRequest, type AuditPruneResult, type AuditRetentionPort } from "@xonava/core/events"
 import type { MySqlDatabaseLike } from "./drizzleRepository"
-import { getMySqlAffectedRows } from "./mysqlUtils"
+import { getMySqlAffectedRows, isMySqlDeadlock } from "./mysqlUtils"
 
 const TIMESTAMP_COLUMNS: ReadonlySet<string> = new Set(["MySqlDateTime", "MySqlDateTimeString", "MySqlTimestamp", "MySqlTimestampString"])
 const DEADLOCK_RETRIES = 5
-const deadlock = (error: unknown): boolean => {
-  let current = error
-  for (let depth = 0; depth < 5 && current; depth++) {
-    if (typeof current === "object" && ((current as { errno?: number }).errno === 1213 || (current as { code?: string }).code === "ER_LOCK_DEADLOCK")) return true
-    current = typeof current === "object" && "cause" in current ? (current as { cause?: unknown }).cause : undefined
-  }
-  return false
-}
-
 /** Deletes old audit rows from the table an audit sink writes to. It needs an `id` column and a datetime `createdAt`. */
 export class DrizzleMySqlAuditRetention implements AuditRetentionPort {
   private readonly id: AnyColumn
@@ -42,7 +33,7 @@ export class DrizzleMySqlAuditRetention implements AuditRetentionPort {
       try {
         return { deleted: getMySqlAffectedRows(await this.db.delete(this.table).where(where)) }
       } catch (error) {
-        if (deadlock(error) && attempt < DEADLOCK_RETRIES) continue
+        if (isMySqlDeadlock(error) && attempt < DEADLOCK_RETRIES) continue
         throw error
       }
     }

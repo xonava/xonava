@@ -3,9 +3,10 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { pgTable, text as pgText, timestamp } from "drizzle-orm/pg-core"
 import { datetime, mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import { ConfigurationError } from "@xonava/core/domain"
-import { DrizzlePgAuditRetention } from "../drizzle-pg/drizzleAuditRetention"
-import { DrizzleMySqlAuditRetention } from "../drizzle-mysql/drizzleAuditRetention"
-import { DrizzleD1AuditRetention } from "../drizzle-d1/drizzleAuditRetention"
+import { DrizzlePgAuditRetention, createDrizzlePgAuditRetention } from "../drizzle-pg/drizzleAuditRetention"
+import { DrizzleMySqlAuditRetention, createDrizzleMySqlAuditRetention } from "../drizzle-mysql/drizzleAuditRetention"
+import { DrizzleD1AuditRetention, createDrizzleD1AuditRetention } from "../drizzle-d1/drizzleAuditRetention"
+import { isMySqlDeadlock } from "../drizzle-mysql/mysqlUtils"
 import { createScriptedDb } from "./support/scriptedDb"
 
 const deletes = (ops: readonly { kind: string; where?: { sql: string; params: readonly unknown[] } }[]) => ops.filter((op) => op.kind === "delete").map((op) => op.where!)
@@ -90,5 +91,31 @@ describe("D1 audit retention", () => {
     expect(() => new DrizzleD1AuditRetention({} as never, sqliteTable("a", { createdAt: text("c") }))).toThrow(new ConfigurationError("D1 audit retention requires an id column and a createdAt column"))
     expect(() => new DrizzleD1AuditRetention({} as never, sqliteTable("a", { id: text("id") }))).toThrow("D1 audit retention requires an id column and a createdAt column")
     expect(() => new DrizzleD1AuditRetention({} as never, sqliteTable("a", { id: text("id"), createdAt: integer("c", { mode: "boolean" }) }))).toThrow(new ConfigurationError("D1 audit retention requires a text, integer or timestamp createdAt column"))
+  })
+})
+
+describe("audit retention factories", () => {
+  it("build the dialect's retention store", () => {
+    expect(createDrizzlePgAuditRetention({} as never, pgTable("a", { id: pgText("id"), createdAt: timestamp("c") }))).toBeInstanceOf(DrizzlePgAuditRetention)
+    expect(createDrizzleMySqlAuditRetention({} as never, mysqlTable("a", { id: varchar("id", { length: 9 }), createdAt: datetime("c") }))).toBeInstanceOf(DrizzleMySqlAuditRetention)
+    expect(createDrizzleD1AuditRetention({} as never, sqliteTable("a", { id: text("id"), createdAt: text("c") }))).toBeInstanceOf(DrizzleD1AuditRetention)
+  })
+})
+
+describe("isMySqlDeadlock", () => {
+  it("recognizes errno 1213 or ER_LOCK_DEADLOCK within the first five errors of the cause chain", () => {
+    const deadlock = { errno: 1213 }
+    expect(isMySqlDeadlock(deadlock)).toBe(true)
+    expect(isMySqlDeadlock({ code: "ER_LOCK_DEADLOCK" })).toBe(true)
+    let chained: unknown = deadlock
+    for (let depth = 1; depth < 5; depth++) chained = { cause: chained }
+    expect(isMySqlDeadlock(chained)).toBe(true)
+    expect(isMySqlDeadlock({ cause: chained })).toBe(false)
+  })
+
+  it("rejects other errors and non-objects", () => {
+    for (const value of [null, undefined, "deadlock", 1213, { errno: 1205 }, { code: "ER_LOCK_WAIT_TIMEOUT" }, { cause: "x" }, { cause: { errno: 1062 } }]) {
+      expect(isMySqlDeadlock(value), JSON.stringify(value)).toBe(false)
+    }
   })
 })

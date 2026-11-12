@@ -13,7 +13,8 @@ function cutoffFor(column: AnyColumn, olderThanMs: number): SQL {
   const epochMs = d1EpochMillisecondsAfter(-olderThanMs)
   switch (column.columnType) {
     case "SQLiteText": return sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${epochMs} / 1000.0, 'unixepoch')`
-    case "SQLiteInteger": return epochMs
+    // A plain integer column is epoch milliseconds; a drizzle integer timestamp is milliseconds unless its mode is seconds.
+    case "SQLiteInteger":
     case "SQLiteTimestamp": return (column as { mode?: string }).mode === "timestamp" ? sql`(${epochMs} / 1000)` : epochMs
     default: throw new ConfigurationError("D1 audit retention requires a text, integer or timestamp createdAt column")
   }
