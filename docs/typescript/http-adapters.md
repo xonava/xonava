@@ -1,6 +1,6 @@
 # HTTP framework adapters
 
-The `@xonava/adapters/fastify`, `@xonava/adapters/hono`, and `@xonava/adapters/express` entry points bind the existing Fetch-based `CRUD()` and `createFrameworkWriteHandler()` handlers to Fastify 5, Hono 4, and Express 5. Authorization, scope resolution, validation, optimistic concurrency, rate limiting, and idempotency stay in the existing HTTP handlers.
+The `@xonava/adapters/fastify`, `@xonava/adapters/hono`, `@xonava/adapters/express`, `@xonava/adapters/fetch`, and `@xonava/adapters/next` entry points bind the existing Fetch-based `CRUD()` and `createFrameworkWriteHandler()` handlers to Fastify 5, Hono 4, Express 5, plain Fetch runtimes (Bun, Deno, Cloudflare Workers), and the Next.js App Router. Authorization, scope resolution, validation, optimistic concurrency, rate limiting, and idempotency stay in the existing HTTP handlers.
 
 Install only the framework you use. Framework dependencies are optional peers and are not imported by `@xonava/adapters` or `@xonava/adapters/http`. Express TypeScript users also need `@types/express` 5. Node adapters require Node 22 or later; Hono's entry point uses Web APIs and has no Node transport imports.
 
@@ -131,6 +131,15 @@ Uncaught handler/conversion errors use `createFrameworkErrorHandler()`. The opti
 `requestNormalization.resolveTrustedSession` returns `undefined` when the request has no login. On a route whose binding is authenticated and has no anonymous principal, every CRUD and write handler then answers 401 `UNAUTHORIZED` before scope resolution, admission, the repository, audit or the business action run; there is no need to throw from the resolver. Routes that allow an anonymous principal keep their existing behaviour, and an inconsistent binding stays a configuration error (500).
 
 To integrate Node peer addresses, set `runtime.adapterDeps.resolveHttpMetadata` to `resolveAdapterHttpMetadata`. It supplies the socket peer address, never an automatic proxy-trust assertion. Continue configuring `resolveClientIp` using the existing trusted-proxy policy. If your application already supplies a metadata resolver, compose it explicitly instead of replacing its policy accidentally.
+
+## Validation schemas
+
+Entity `validation` schemas (`idParams`, `createBody`, `updateBody`, `listQuery`) and the `params`, `query`, and `body` schemas of `createFrameworkWriteHandler` accept either a schema with Zod-style `parse` and `parseAsync` methods or any [Standard Schema](https://standardschema.dev) v1, such as Valibot, ArkType, or Effect Schema. `parseJsonBodySafely` accepts the same.
+
+- A schema with both `parse` and `parseAsync` is used as it is, so Zod schemas behave exactly as before.
+- Any other Standard Schema is adapted by `toValidationSchema` from `@xonava/core/domain`. A failure throws `SchemaValidationError`, a `ValidationError` that carries the issues. Every adapter answers it like a Zod failure: 400 `VALIDATION_ERROR` with `details` holding each issue's `code` (`invalid`), dotted `path`, and `message`, truncated as for Zod.
+- Path parameters and query strings validate synchronously. A Standard Schema that validates them asynchronously is a configuration error and answers 500; bodies may validate asynchronously.
+- A Standard Schema with a version other than 1 is refused with a `ConfigurationError` when the entity or handler is defined.
 
 ## Business actions
 
