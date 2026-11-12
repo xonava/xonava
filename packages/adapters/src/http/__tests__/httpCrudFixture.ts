@@ -1,6 +1,6 @@
 import { vi } from "vitest"
 import { z } from "zod"
-import { defineEntity } from "@xonava/core/entity"
+import { defineEntity, type EntityValidationSchemaInputs } from "@xonava/core/entity"
 import { evaluatePredicate, type PredicateNode } from "@xonava/core/domain"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { FrameworkRequestNormalization } from "../../server"
@@ -9,7 +9,7 @@ import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization,
 
 type Row = { id: string; tenantId: string; name: string; version: number }
 
-export function httpCrudFixture(options: { deny?: boolean; disabled?: boolean; protectedFields?: readonly string[]; requestNormalization?: FrameworkRequestNormalization } = {}) {
+export function httpCrudFixture(options: { deny?: boolean; disabled?: boolean; protectedFields?: readonly string[]; requestNormalization?: FrameworkRequestNormalization; validation?: EntityValidationSchemaInputs<unknown, { name: string }, { name: string }> } = {}) {
   const rows = new Map<string, Row>()
   const select = (filter?: PredicateNode) => [...rows.values()].filter(row => !filter || evaluatePredicate(row, filter))
   const repository = {
@@ -43,7 +43,7 @@ export function httpCrudFixture(options: { deny?: boolean; disabled?: boolean; p
     entity: { name: 'person', primaryKey: 'id', tenantField: 'tenantId', versionField: 'version', fields: { id: { type: 'string' }, tenantId: { type: 'string' }, name: { type: 'string' }, version: { type: 'number' } } },
     entityScope: { kind: 'tenant' }, policy: { skipCapabilityCheck: true },
     cache: false, audit: false,
-    validation: { createBody: z.object({ name: z.string() }), updateBody: z.object({ name: z.string() }), idParams: z.object({ id: z.string() }) },
+    validation: options.validation ?? { createBody: z.object({ name: z.string() }), updateBody: z.object({ name: z.string() }), idParams: z.object({ id: z.string() }) },
     ...(options.disabled ? { routes: { list: false, detail: false, create: false, update: false, delete: false } } : {}),
   })
   const handlers = CRUD(entity, {

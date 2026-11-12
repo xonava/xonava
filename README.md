@@ -50,7 +50,7 @@ npm install -D @xonava/testing vitest
 
 ## Quick start
 
-This defines a tenant-scoped entity, backs it with PostgreSQL, and serves list, detail, create, update and delete routes with Hono. It uses the PostgreSQL install above plus `npm install hono zod`; entity schemas are written with [Zod](https://zod.dev). The table must exist; the reference DDL ships in `@xonava/adapters` under `migrations/<postgres|mysql|d1>/` (see its README for the apply order and which files are safe to re-run).
+This defines a tenant-scoped entity, backs it with PostgreSQL, and serves list, detail, create, update and delete routes with Hono. It uses the PostgreSQL install above plus `npm install hono zod`; entity schemas are written with [Zod](https://zod.dev) here, and any [Standard Schema](https://standardschema.dev) such as Valibot or ArkType also works. The table must exist; the reference DDL ships in `@xonava/adapters` under `migrations/<postgres|mysql|d1>/` (see its README for the apply order and which files are safe to re-run).
 
 **1. Define the entity.** Routes that update or delete require a version field, which provides optimistic concurrency.
 
@@ -216,6 +216,8 @@ Every row is an import path of `@xonava/core`. The [export reference](docs/refer
 | HTTP framework | Express 5 | `@xonava/adapters/express` |
 | HTTP framework | Fastify 5 | `@xonava/adapters/fastify` |
 | HTTP framework | Hono 4 | `@xonava/adapters/hono` |
+| HTTP runtime | Fetch (Bun, Deno, Workers) | `@xonava/adapters/fetch` |
+| HTTP framework | Next.js App Router | `@xonava/adapters/next` |
 | Cache, storage | Reference adapters | `@xonava/adapters/cache`, `@xonava/adapters/storage` |
 
 Typechecking an adapter does not show that it meets the contract. Behavior is checked by the suites in [`@xonava/testing`](packages/testing/README.md); see [persistence setup](docs/guides/persistence-setup.md) and [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -41,8 +41,10 @@
       "./drizzle-pg",
       "./express",
       "./fastify",
+      "./fetch",
       "./hono",
       "./http",
+      "./next",
       "./server",
       "./storage"
     ]

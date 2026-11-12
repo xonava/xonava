@@ -28,6 +28,7 @@ Requires Node.js 22 or later. The package is ESM only.
 | `./express` | `express` (TypeScript users also add `@types/express`) |
 | `./fastify` | `fastify` |
 | `./hono` | `hono` |
+| `./fetch`, `./next` | nothing (no framework dependency) |
 | `./cache`, `./storage`, `./http`, `./server` | nothing beyond `drizzle-orm` |
 
 For example, PostgreSQL with Hono:
@@ -118,6 +119,8 @@ const decision = await checkRateLimit({
 | `@xonava/adapters/server` | Server-side composition and finalization |
 | `@xonava/adapters/fastify` | Fastify 5 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/hono` | Hono 4 bindings for Fetch handlers and compiled CRUD routes |
+| `@xonava/adapters/fetch` | Dependency-free Fetch router for Bun, Deno and Cloudflare Workers |
+| `@xonava/adapters/next` | Next.js App Router route handlers (no `next` dependency) |
 | `@xonava/adapters/express` | Express 5 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/drizzle-pg` | PostgreSQL persistence and durability implementation |
 | `@xonava/adapters/drizzle-mysql` | MySQL persistence and durability implementation |

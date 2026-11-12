@@ -27,6 +27,7 @@ export type {
   EntityRateLimitSetting,
   EntityRouteConfig,
   EntityValidationSchemas,
+  EntityValidationSchemaInputs,
   EntityQueryLimits,
   EntitySearchStrategy,
   BrandedEntityDefinition,
