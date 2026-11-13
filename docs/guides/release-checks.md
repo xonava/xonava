@@ -56,12 +56,7 @@ Differential testing is randomized: a pass shows that the explored cases agree, 
 
 ## Publishing
 
-Packages are published with npm trusted publishing: npm verifies the GitHub Actions run itself (OIDC), so no npm
-token or repository secret exists, and every published version carries provenance. Each package (`@xonava/core`,
-`@xonava/adapters`, `@xonava/testing`) has a trusted publisher on npmjs.com for repository `xonava/xonava` and
-workflow `release.yml`.
-
-To release, run the manual `Release` workflow (`.github/workflows/release.yml`) on `main`. It has a `dry_run` input,
-on by default: a dry run builds and runs `npm publish --dry-run` for each package and publishes nothing. With
-`dry_run` off it runs `npm run release:publish` and pushes the release tags. The workflow installs npm 11.5.1 or newer first, which trusted
-publishing requires.
+Publishing is disabled. Xonava is proprietary (see [LICENSE](../../LICENSE)): every package is marked `"private": true`
+with `"license": "UNLICENSED"`, so `npm publish` refuses it, and the release workflow and the `release:publish` script
+were removed. The release check above still certifies a build on PostgreSQL, MySQL and D1; distribution to licensees
+is arranged separately.

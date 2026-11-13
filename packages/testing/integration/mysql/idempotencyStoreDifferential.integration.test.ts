@@ -47,7 +47,7 @@ describe("MySQL idempotency store differential", () => {
     store,
     commit: (item) => provider.runInTransaction((transaction) => store.markCommittedInTransaction(item, transaction)),
     reset: async () => { await pool.query("DELETE FROM idempotency") },
-    expireLease: async (scope, key) => { await pool.query("UPDATE idempotency SET created_at = CURRENT_TIMESTAMP(3) - INTERVAL 2 HOUR WHERE `scope` = ? AND `key` = ?", [scope, key]) },
+    expireLease: async (scope, key) => { await pool.query("UPDATE idempotency SET created_at = LEAST(created_at, CURRENT_TIMESTAMP(3) - INTERVAL 2 HOUR) WHERE `scope` = ? AND `key` = ?", [scope, key]) },
     expireClaim: async (scope, key) => { await pool.query("UPDATE idempotency SET finalizer_claim_expires_at = CURRENT_TIMESTAMP(3) - INTERVAL 1 HOUR WHERE `scope` = ? AND `key` = ? AND finalizer_claim_token IS NOT NULL", [scope, key]) },
     age: async (scope, key) => { await pool.query("UPDATE idempotency SET created_at = CURRENT_TIMESTAMP(3) - INTERVAL 3 DAY, completed_at = CASE WHEN completed_at IS NULL THEN NULL ELSE CURRENT_TIMESTAMP(3) - INTERVAL 3 DAY END WHERE `scope` = ? AND `key` = ?", [scope, key]) },
     corruptInvalidations: async (scope, key) => { await pool.query("UPDATE idempotency SET pending_invalidations = CAST('\"not json\"' AS JSON) WHERE `scope` = ? AND `key` = ?", [scope, key]) },

@@ -141,7 +141,7 @@ describe("MySQL job store: claiming", () => {
     expect(broken.events).toEqual(["begin", "rollback", "release"])
   })
 
-  it("retries lock conflicts up to three times and then gives up", async () => {
+  it("retries lock conflicts up to five times and then gives up", async () => {
     let failures = 2
     const flaky = createScriptedMySqlPool((call) => {
       if (call.sql.startsWith("SELECT id,attempt") && failures-- > 0) throw lockError(1205)
@@ -151,7 +151,7 @@ describe("MySQL job store: claiming", () => {
     expect(flaky.events.filter((event) => event === "rollback")).toHaveLength(2)
     const hopeless = createScriptedMySqlPool((call) => { if (call.sql.startsWith("SELECT id,attempt")) throw lockError(1213); return [] })
     await expect(new DrizzleMySqlJobStore(hopeless.pool as never).claimDue({ workerId: "w", leaseDurationMs: 1_000, limit: 5, requester: system })).rejects.toMatchObject({ errno: 1213 })
-    expect(hopeless.events.filter((event) => event === "begin")).toHaveLength(4)
+    expect(hopeless.events.filter((event) => event === "begin")).toHaveLength(6)
   })
 
   it("rejects overlong worker ids and non-positive limits without touching the pool", async () => {
@@ -291,5 +291,60 @@ describe("MySQL job store: cancel", () => {
     expect(none.events).toEqual(["begin", "rollback", "release"])
     const failing = createScriptedMySqlPool((call) => { if (call.sql.startsWith("INSERT INTO `job_executions`")) throw Object.assign(new Error("secret"), { errno: 1146 }); return isSelect(call) ? [{ attempt: 1 }] : header(1) })
     expect(await new DrizzleMySqlJobStore(failing.pool as never).cancel({ jobId: "j1", requester: system })).toMatchObject({ applied: false, reason: "HISTORY_FAILED" })
+  })
+})
+
+describe("MySQL job store: deadlock retries", () => {
+  const completion = { jobId: "j1", workerId: "w", claimToken: "t", attempt: 1 }
+  /** Fails the first `times` statements that `matches` selects with an InnoDB deadlock, then answers with `answer`. */
+  const deadlocking = (times: number, matches: (call: PoolCall) => boolean, answer: (call: PoolCall) => unknown) => {
+    let left = times
+    return createScriptedMySqlPool((call) => { if (matches(call) && left-- > 0) throw lockError(1213); return answer(call) })
+  }
+  const isUpdate = (call: PoolCall) => call.sql.startsWith("UPDATE")
+
+  it("repeats release and renewLease after up to five deadlocks, and gives up after the sixth", async () => {
+    const release = deadlocking(5, isUpdate, () => header(1))
+    expect(await new DrizzleMySqlJobStore(release.pool as never).release({ ...completion, nextAttemptAt: RUN_AT, reason: "r" })).toEqual({ applied: true })
+    expect(release.calls.filter(isUpdate)).toHaveLength(6)
+    const renew = deadlocking(5, isUpdate, () => header(1))
+    expect(await new DrizzleMySqlJobStore(renew.pool as never).renewLease({ ...completion, extendByMs: 500 })).toBe(true)
+    expect(renew.calls.filter(isUpdate)).toHaveLength(6)
+    const hopeless = deadlocking(6, isUpdate, () => header(1))
+    await expect(new DrizzleMySqlJobStore(hopeless.pool as never).release({ ...completion, nextAttemptAt: RUN_AT, reason: "r" })).rejects.toMatchObject({ errno: 1213 })
+    expect(hopeless.calls.filter(isUpdate)).toHaveLength(6)
+    const other = createScriptedMySqlPool(() => { throw lockError(1146) })
+    await expect(new DrizzleMySqlJobStore(other.pool as never).renewLease({ ...completion, extendByMs: 500 })).rejects.toMatchObject({ errno: 1146 })
+    expect(other.calls).toHaveLength(1)
+  })
+
+  it("re-runs a required-history transition after a deadlock instead of reporting HISTORY_FAILED", async () => {
+    const scripted = deadlocking(2, isUpdate, () => header(1))
+    expect(await new DrizzleMySqlJobStore(scripted.pool as never).markSucceeded(completion)).toMatchObject({ applied: true })
+    expect(scripted.events).toEqual(["begin", "rollback", "release", "begin", "rollback", "release", "begin", "commit", "release"])
+    const hopeless = deadlocking(6, isUpdate, () => header(1))
+    expect(await new DrizzleMySqlJobStore(hopeless.pool as never).markSucceeded(completion)).toMatchObject({ applied: false, reason: "HISTORY_FAILED" })
+    expect(hopeless.events.filter((event) => event === "begin")).toHaveLength(6)
+    const besteffort = deadlocking(3, isUpdate, () => header(1))
+    expect(await new DrizzleMySqlJobStore(besteffort.pool as never, { executionHistory: "best_effort" }).markSucceeded(completion)).toMatchObject({ applied: true })
+    expect(besteffort.calls.filter(isUpdate)).toHaveLength(4)
+  })
+
+  it("re-runs a cancel after a deadlock in both history modes", async () => {
+    const required = deadlocking(1, isSelect, (call) => (isSelect(call) ? [{ attempt: 1 }] : header(1)))
+    expect(await new DrizzleMySqlJobStore(required.pool as never).cancel({ jobId: "j1", requester: system })).toMatchObject({ applied: true })
+    expect(required.events).toEqual(["begin", "rollback", "release", "begin", "commit", "release"])
+    const besteffort = deadlocking(2, isUpdate, (call) => (isSelect(call) ? [{ attempt: 1 }] : header(1)))
+    expect(await new DrizzleMySqlJobStore(besteffort.pool as never, { executionHistory: "best_effort" }).cancel({ jobId: "j1", requester: system })).toMatchObject({ applied: true })
+    expect(besteffort.calls.filter(isUpdate)).toHaveLength(3)
+    const hopeless = deadlocking(6, isSelect, (call) => (isSelect(call) ? [{ attempt: 1 }] : header(1)))
+    expect(await new DrizzleMySqlJobStore(hopeless.pool as never).cancel({ jobId: "j1", requester: system })).toMatchObject({ applied: false, reason: "HISTORY_FAILED" })
+    expect(hopeless.events.filter((event) => event === "begin")).toHaveLength(6)
+    const lastChance = deadlocking(5, isSelect, (call) => (isSelect(call) ? [{ attempt: 1 }] : header(1)))
+    expect(await new DrizzleMySqlJobStore(lastChance.pool as never).cancel({ jobId: "j1", requester: system })).toMatchObject({ applied: true })
+    expect(lastChance.events.filter((event) => event === "begin")).toHaveLength(6)
+    const other = createScriptedMySqlPool((call) => { if (isSelect(call)) throw lockError(1146); return header(1) })
+    expect(await new DrizzleMySqlJobStore(other.pool as never).cancel({ jobId: "j1", requester: system })).toMatchObject({ applied: false, reason: "HISTORY_FAILED" })
+    expect(other.events).toEqual(["begin", "rollback", "release"])
   })
 })

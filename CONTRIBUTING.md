@@ -34,7 +34,7 @@ There is no code formatter: ESLint enforces the rules that matter, and adopting 
 
 Mutation testing runs one package at a time (`npm run test:mutation -w @xonava/core`) and mutates in place, so do not run two mutation runs, or edit `src/`, in the same checkout at the same time. To measure one module without enforcing the gate, run `XONAVA_MUTATION_BREAK=0 npm run test:mutation -w @xonava/core -- --mutate "src/query/**/*.ts,!src/**/__tests__/**"`. Results are cached in the gitignored `.stryker-tmp/incremental.json` and the JSON report is `.stryker-tmp/reports/mutation.json`. If a run is killed, `git checkout -- src` removes any leftover mutation.
 
-The nightly workflow does not run the whole-package command (it would outgrow GitHub's 6-hour job limit). It mutates each package in slices, one parallel job per slice, defined in `.github/mutation-slices.json` (core: domain, operation and execution, query/serialization/security/entity/events/workflow, the rest; adapters: http, drizzle-pg, drizzle-mysql and drizzle-d1, the rest) and measures only (`XONAVA_MUTATION_BREAK=0`), uploading each slice's `mutation.json` as an artifact. `node scripts/ci/mutationSlices.mjs` fails if a module under `src/` of either package is in no slice or in two, so add a new module to a slice when you create it.
+The `Nightly` workflow (weekly, Sunday, or started by hand) does not run the whole-package command (it would outgrow GitHub's 6-hour job limit). It mutates each package in slices, one parallel job per slice, defined in `.github/mutation-slices.json` (core: domain, operation and execution, query/serialization/security/entity/events/workflow, the rest; adapters: http, drizzle-pg, drizzle-mysql and drizzle-d1, the rest) and measures only (`XONAVA_MUTATION_BREAK=0`), uploading each slice's `mutation.json` as an artifact. `node scripts/ci/mutationSlices.mjs` fails if a module under `src/` of either package is in no slice or in two, so add a new module to a slice when you create it.
 
 Tests that depend on elapsed time scale their budgets and vitest timeouts by `XONAVA_TIMING_SCALE` (default 1, 4 under `--coverage`), so run tests on a loaded machine with `XONAVA_TIMING_SCALE=4`.
 
@@ -78,6 +78,13 @@ npm run test:conformance:d1
 npm run test:race:d1
 npm run test:crash:d1
 ```
+
+### When CI runs
+
+- `CI` (lint, typecheck, build, unit tests, docs and D1 checks) runs on every pull request into `dev` or `main` and on pushes to `dev`.
+- The database suites (`Databases` workflow: PostgreSQL and MySQL integration, conformance, race and crash) run on pushes to `dev` and on pull requests into `main`, not on every feature pull request into `dev`. `CodeQL` runs on every pull request (the branch rules require it) and on pushes to `dev`. For a change that touches database code, run the relevant integration tests locally with the commands above before opening the pull request.
+- `Nightly` (coverage, mutation slices, benchmarks, release-volume differentials) runs weekly and can be started by hand. `Release check` is manual only.
+- Superseded runs on a pull request are cancelled when you push again; runs on `dev` and `main` are never cancelled.
 
 ## Soak testing
 
@@ -164,10 +171,9 @@ edit package versions or `CHANGELOG.md` by hand.
    bumps all three packages to the same version, writes the `CHANGELOG.md` entry, and refreshes the lockfile.
 2. Run `npm run verify:release` (or the manual `Release check` workflow).
 3. Open the pull request into `dev`, then merge `dev` into `main`.
-4. From `main`, run the manual `Release` workflow. Its `dry_run` input is on by default and builds and checks the
-   package contents without publishing; with `dry_run` off it runs `npm run release:publish` (version policy, build,
-   publish of the packages that are not yet on npm, git tags) and pushes the tags. Publishing uses npm trusted
-   publishing, so no npm token is needed; see [publishing](docs/guides/release-checks.md#publishing).
+4. Nothing is published to npm: the packages are private and proprietary (see
+   [publishing](docs/guides/release-checks.md#publishing)). Tag the release on `main`; distribution to licensees is
+   arranged separately.
 
 ## Security
 

@@ -11,6 +11,13 @@ import { applyMySqlJobScopeKeyMigration } from "../../fixtures/mysql/bootstrap.j
 import { defineConcurrentLinearizability, defineConcurrentStorm, defineDispatcherAgainstStore } from "../shared/jobStoreDifferentialConcurrency.js"
 import { defineLifecycleDifferential, defineLifecycleRegressions, printCoverage, type JobStoreDifferentialDriver, type RawJobRow } from "../shared/jobStoreDifferential.js"
 
+/** The storm runs this UPDATE concurrently with claims; InnoDB may pick it as a deadlock victim, so it is repeated like the store's writes. */
+async function retryDeadlock<T>(run: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try { return await run() } catch (error) { if ((error as { errno?: number }).errno !== 1213 || attempt >= 5) throw error }
+  }
+}
+
 const DATABASE = "framework_df_jobs"
 const ms = (value: unknown): number | null => (value === null || value === undefined ? null : new Date(value as string).getTime())
 
@@ -31,7 +38,7 @@ describe("MySQL job store differential", () => {
     zombieFirst: true,
     expiredFinalAttemptError: "LEASE_EXPIRED_ATTEMPTS_EXHAUSTED",
     reset: async () => { await pool.query("DELETE FROM job_executions"); await pool.query("DELETE FROM jobs") },
-    expireLease: async (id) => { await pool.query("UPDATE jobs SET lease_expires_at = CURRENT_TIMESTAMP(3) - INTERVAL 1 HOUR WHERE id = ? AND status = 'running'", [id]) },
+    expireLease: async (id) => { await retryDeadlock(() => pool.query("UPDATE jobs SET lease_expires_at = CURRENT_TIMESTAMP(3) - INTERVAL 1 HOUR WHERE id = ? AND status = 'running'", [id])) },
     clearScopeKey: async (id) => { await pool.query("UPDATE jobs SET scope_key = NULL WHERE id = ?", [id]) },
     dump: async (): Promise<RawJobRow[]> => (await q("SELECT * FROM jobs")).map((r) => ({
       id: r.id as string, status: r.status as string, attempts: r.attempt as number, maxAttempts: r.max_attempts as number, priority: r.priority as number,

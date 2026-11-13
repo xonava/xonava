@@ -36,6 +36,9 @@ type HistoryRow={id:string;jobId:string;attempt:number;workerId:string;status:st
 
 /** Prune transactions retried after an InnoDB deadlock with concurrent dispatch. */
 const PRUNE_DEADLOCK_RETRIES=5
+// InnoDB can deadlock even single-row UPDATEs against concurrent claims; every write below is guarded by the claim
+// token or the row's state, so a statement or transaction rolled back by a deadlock is safe to run again.
+const LOCK_CONFLICT_RETRIES=5
 const TERMINAL_STATUS_LIST=TERMINAL_JOB_STATUSES.map((status)=>`'${status}'`).join(",")
 
 export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort{
@@ -56,7 +59,7 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort{
   async getByCorrelationId(args:GetByCorrelationIdArgs){const auth=requester(args.requester);const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE correlation_id=? AND ${auth.sql} ORDER BY created_at DESC LIMIT 5`,[args.correlationId,...auth.params]);return rows.map(decode)}
   async getLatestPriorScheduleExecution(args:GetLatestPriorScheduleExecutionArgs){const auth=requester(args.requester);return this.one(`SELECT * FROM ${this.t.jobs} WHERE correlation_id=? AND run_at<? AND ${auth.sql} ORDER BY run_at DESC LIMIT 1`,[scheduleCorrelationId(args.scheduleId),args.beforeOccurrence,...auth.params])}
   async getByIdempotencyKey(args:GetByIdempotencyKeyArgs){const auth=requester(args.requester);const scope=requesterTenantId(args.requester)?`tenant:${requesterTenantId(args.requester)}`:requesterJobScope(args.requester);return this.one(`SELECT * FROM ${this.t.jobs} WHERE idempotency_scope=? AND idempotency_key=? AND ${auth.sql}`,[scope,args.key,...auth.params])}
-  async claimDue(args:ClaimDueJobsArgs):Promise<StoredJob[]>{assertDurableIdentifier(args.workerId,"workerId",100);if(!Number.isSafeInteger(args.limit)||args.limit<=0)return [];for(let attempt=0;;attempt++){try{return await this.claimDueOnce(args)}catch(error){const code=(error as {errno?:number}).errno;if(attempt>=3||(code!==1213&&code!==1205))throw error}}}
+  async claimDue(args:ClaimDueJobsArgs):Promise<StoredJob[]>{assertDurableIdentifier(args.workerId,"workerId",100);if(!Number.isSafeInteger(args.limit)||args.limit<=0)return [];for(let attempt=0;;attempt++){try{return await this.claimDueOnce(args)}catch(error){const code=(error as {errno?:number}).errno;if(attempt>=LOCK_CONFLICT_RETRIES||(code!==1213&&code!==1205))throw error}}}
   /**
    * Candidates are the heads of their partition: a partition (per scope and tenant) offers one job per batch, so a
    * busy or backlogged partition never fills LIMIT with rows that the jobs_active_partition_uq index would reject.
@@ -84,17 +87,19 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort{
     }
     return deferred
   }
-  async renewLease(args:RenewLeaseArgs){assertDurableIdentifier(args.workerId,"workerId",100);if(!Number.isFinite(args.extendByMs)||args.extendByMs<=0)return false;const [result]=await this.pool.query<ResultSetHeader>(`UPDATE ${this.t.jobs} SET lease_expires_at=GREATEST(lease_expires_at,TIMESTAMPADD(MICROSECOND,?*1000,CURRENT_TIMESTAMP(3))) WHERE id=? AND worker_id=? AND claim_token=? AND status='running' AND lease_expires_at>CURRENT_TIMESTAMP(3)`,[args.extendByMs,args.jobId,args.workerId,args.claimToken]);return result.affectedRows===1}
+  async renewLease(args:RenewLeaseArgs){assertDurableIdentifier(args.workerId,"workerId",100);if(!Number.isFinite(args.extendByMs)||args.extendByMs<=0)return false;const [result]=await retryOnMySqlDeadlock(()=>this.pool.query<ResultSetHeader>(`UPDATE ${this.t.jobs} SET lease_expires_at=GREATEST(lease_expires_at,TIMESTAMPADD(MICROSECOND,?*1000,CURRENT_TIMESTAMP(3))) WHERE id=? AND worker_id=? AND claim_token=? AND status='running' AND lease_expires_at>CURRENT_TIMESTAMP(3)`,[args.extendByMs,args.jobId,args.workerId,args.claimToken]),LOCK_CONFLICT_RETRIES);return result.affectedRows===1}
   private async transition(args:{jobId:string;workerId:string;claimToken:string;attempt:number;status:string;set:string;values:unknown[];error?:string;guard?:string}):Promise<JobTransitionResult>{
     const token=uuidv7()
     const history:HistoryRow={id:token,jobId:args.jobId,attempt:args.attempt,workerId:args.workerId,status:args.status,error:args.error??null}
     const update=`UPDATE ${this.t.jobs} SET ${args.set} WHERE id=? AND worker_id=? AND claim_token=? AND attempt=? AND status='running' AND lease_expires_at>CURRENT_TIMESTAMP(3)${args.guard??""}`
     const params=[...args.values,args.jobId,args.workerId,args.claimToken,args.attempt]
-    if(this.executionHistory==="best_effort"){const [result]=await this.pool.query<ResultSetHeader>(update,params);if(result.affectedRows!==1)return {applied:false,reason:"LEASE_LOST"};return this.bestEffortHistory(history)}
-    const connection=await this.pool.getConnection()
-    try{await connection.beginTransaction();const [result]=await connection.query<ResultSetHeader>(update,params);if(result.affectedRows!==1){await connection.rollback();return {applied:false,reason:"LEASE_LOST"}}await this.insertHistory(connection,history);await connection.commit();return {applied:true,transitionToken:token}}
-    catch(error){await connection.rollback();return {applied:false,reason:"HISTORY_FAILED",historyError:historyFailure(error)}}
-    finally{connection.release()}
+    if(this.executionHistory==="best_effort"){const [result]=await retryOnMySqlDeadlock(()=>this.pool.query<ResultSetHeader>(update,params),LOCK_CONFLICT_RETRIES);if(result.affectedRows!==1)return {applied:false,reason:"LEASE_LOST"};return this.bestEffortHistory(history)}
+    for(let attempt=0;;attempt++){
+      const connection=await this.pool.getConnection()
+      try{await connection.beginTransaction();const [result]=await connection.query<ResultSetHeader>(update,params);if(result.affectedRows!==1){await connection.rollback();return {applied:false,reason:"LEASE_LOST"}}await this.insertHistory(connection,history);await connection.commit();return {applied:true,transitionToken:token}}
+      catch(error){await connection.rollback();if(isMySqlDeadlock(error)&&attempt<LOCK_CONFLICT_RETRIES)continue;return {applied:false,reason:"HISTORY_FAILED",historyError:historyFailure(error)}}
+      finally{connection.release()}
+    }
   }
   /**
    * Deletes up to `limit` terminal jobs whose `completed_at` is older than `completedTtlMs` by the database clock, with
@@ -132,22 +137,24 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort{
   }
   markSucceeded(args:CompleteJobArgs){return this.transition({...args,status:"succeeded",set:"status='succeeded',result_payload=?,completed_at=CURRENT_TIMESTAMP(3),worker_id=NULL,claim_token=NULL,lease_expires_at=NULL",values:[args.result?JSON.stringify(args.result):null]})}
   /** Gives a live claim back without consuming the attempt counted at claim time. */
-  async release(args:ReleaseJobArgs):Promise<JobTransitionResult>{const [result]=await this.pool.query<ResultSetHeader>(`UPDATE ${this.t.jobs} SET status='retrying',attempt=GREATEST(attempt-1,0),next_attempt_at=?,last_error=?,worker_id=NULL,claim_token=NULL,lease_expires_at=NULL WHERE id=? AND worker_id=? AND claim_token=? AND status='running' AND lease_expires_at>CURRENT_TIMESTAMP(3)`,[args.nextAttemptAt,args.reason.slice(0,512),args.jobId,args.workerId,args.claimToken]);return result.affectedRows===1?{applied:true}:{applied:false,reason:"LEASE_LOST"}}
+  async release(args:ReleaseJobArgs):Promise<JobTransitionResult>{const [result]=await retryOnMySqlDeadlock(()=>this.pool.query<ResultSetHeader>(`UPDATE ${this.t.jobs} SET status='retrying',attempt=GREATEST(attempt-1,0),next_attempt_at=?,last_error=?,worker_id=NULL,claim_token=NULL,lease_expires_at=NULL WHERE id=? AND worker_id=? AND claim_token=? AND status='running' AND lease_expires_at>CURRENT_TIMESTAMP(3)`,[args.nextAttemptAt,args.reason.slice(0,512),args.jobId,args.workerId,args.claimToken]),LOCK_CONFLICT_RETRIES);return result.affectedRows===1?{applied:true}:{applied:false,reason:"LEASE_LOST"}}
   markRetrying(args:RetryJobArgs){return this.transition({...args,status:"retrying",set:"status='retrying',next_attempt_at=?,last_error=?,worker_id=NULL,claim_token=NULL,lease_expires_at=NULL",values:[args.nextAttemptAt,args.error],error:args.error,guard:" AND attempt<max_attempts"})}
   markFailed(args:FailJobArgs){return this.transition({...args,set:"status=?,last_error=?,completed_at=CURRENT_TIMESTAMP(3),worker_id=NULL,claim_token=NULL,lease_expires_at=NULL",values:[args.status,args.error],error:args.error})}
   async cancel(args:CancelJobArgs):Promise<JobTransitionResult>{
     const auth=requester(args.requester);const token=uuidv7();const reason=args.reason??null
     const cancelSql=`UPDATE ${this.t.jobs} SET status='cancelled',completed_at=CURRENT_TIMESTAMP(3),last_error=?,worker_id=NULL,claim_token=NULL,lease_expires_at=NULL WHERE id=? AND ${auth.sql} AND status NOT IN ('succeeded','failed','cancelled','dead_letter')`
     if(this.executionHistory==="best_effort"){
-      const [result]=await this.pool.query<ResultSetHeader>(cancelSql,[reason,args.jobId,...auth.params])
+      const [result]=await retryOnMySqlDeadlock(()=>this.pool.query<ResultSetHeader>(cancelSql,[reason,args.jobId,...auth.params]),LOCK_CONFLICT_RETRIES)
       if(result.affectedRows!==1)return {applied:false,reason:"INVALID_STATE"}
       const [rows]=await this.pool.query<Row[]>(`SELECT attempt FROM ${this.t.jobs} WHERE id=?`,[args.jobId])
       return this.bestEffortHistory({id:token,jobId:args.jobId,attempt:Number(rows[0]?.attempt??0),workerId:"cancellation",status:"cancelled",error:reason})
     }
-    const connection=await this.pool.getConnection()
-    try{await connection.beginTransaction();const [rows]=await connection.query<Row[]>(`SELECT attempt FROM ${this.t.jobs} WHERE id=? AND ${auth.sql} AND status NOT IN ('succeeded','failed','cancelled','dead_letter') FOR UPDATE`,[args.jobId,...auth.params]);if(!rows[0]){await connection.rollback();return {applied:false,reason:"INVALID_STATE"}}await connection.query(cancelSql,[reason,args.jobId,...auth.params]);await this.insertHistory(connection,{id:token,jobId:args.jobId,attempt:Number(rows[0].attempt),workerId:"cancellation",status:"cancelled",error:reason});await connection.commit();return {applied:true,transitionToken:token}}
-    catch(error){await connection.rollback();return {applied:false,reason:"HISTORY_FAILED",historyError:historyFailure(error)}}
-    finally{connection.release()}
+    for(let attempt=0;;attempt++){
+      const connection=await this.pool.getConnection()
+      try{await connection.beginTransaction();const [rows]=await connection.query<Row[]>(`SELECT attempt FROM ${this.t.jobs} WHERE id=? AND ${auth.sql} AND status NOT IN ('succeeded','failed','cancelled','dead_letter') FOR UPDATE`,[args.jobId,...auth.params]);if(!rows[0]){await connection.rollback();return {applied:false,reason:"INVALID_STATE"}}await connection.query(cancelSql,[reason,args.jobId,...auth.params]);await this.insertHistory(connection,{id:token,jobId:args.jobId,attempt:Number(rows[0].attempt),workerId:"cancellation",status:"cancelled",error:reason});await connection.commit();return {applied:true,transitionToken:token}}
+      catch(error){await connection.rollback();if(isMySqlDeadlock(error)&&attempt<LOCK_CONFLICT_RETRIES)continue;return {applied:false,reason:"HISTORY_FAILED",historyError:historyFailure(error)}}
+      finally{connection.release()}
+    }
   }
   async findPending(args:FindPendingArgs){const auth=requester(args.requester);const params:unknown[]=[...auth.params];let filter="";if(args.jobType){filter=" AND job_type=?";params.push(args.jobType)}params.push(args.limit??100);const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE status IN ('pending','retrying') AND ${auth.sql}${filter} ORDER BY priority,created_at LIMIT ?`,params);return rows.map(decode)}
 }

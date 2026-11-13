@@ -2,7 +2,7 @@
   "name": "xonava-workspace",
   "description": "Monorepo for Xonava, an experimental TypeScript server framework: @xonava/core, @xonava/adapters and @xonava/testing.",
   "private": true,
-  "license": "MIT",
+  "license": "UNLICENSED",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/xonava/xonava.git"
@@ -57,8 +57,7 @@
     "bench:update-baseline": "node scripts/verification/verifyBenchmarks.mjs --update-baseline",
     "test:verification": "node --test scripts/verification/differentialSupport.test.mjs scripts/verification/frameworkVersionPolicy.test.mjs scripts/verification/benchmarkComparison.test.mjs",
     "changeset": "changeset",
-    "release:version": "node scripts/release/versionPackages.mjs",
-    "release:publish": "npm run verify:version && npm run build && changeset publish"
+    "release:version": "node scripts/release/versionPackages.mjs"
   },
   "devDependencies": {
     "@changesets/cli": "^3.0.3",
