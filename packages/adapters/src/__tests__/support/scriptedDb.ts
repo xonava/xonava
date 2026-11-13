@@ -1,4 +1,4 @@
-import type { SQL } from "drizzle-orm"
+import { sql, type SQL } from "drizzle-orm"
 import { MySqlDialect } from "drizzle-orm/mysql-core"
 import { PgDialect } from "drizzle-orm/pg-core"
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core"
@@ -24,6 +24,8 @@ export interface ScriptedOp {
   readonly limit?: number
   readonly offset?: number
   readonly returning: boolean
+  /** The fields object passed to `returning`, when any. */
+  readonly returningFields?: unknown
   readonly conflictDoNothing: boolean
   readonly conflictUpdate?: unknown
 }
@@ -67,10 +69,11 @@ export function createScriptedDb(dialect: Dialect, handler: ScriptedHandler, opt
     const builder: Record<string, unknown> = {
       from: (table: unknown) => next({ table }),
       where: (where: unknown) => next({ ...(where === undefined ? {} : { where: renderSql(dialect, where)! }) }),
-      orderBy: (...order: unknown[]) => next({ orderBy: renderSql(dialect, order[0])! }),
+      // Several order terms render as one comma-separated list, as the query would.
+      orderBy: (...order: unknown[]) => next({ orderBy: order.length === 1 ? renderSql(dialect, order[0])! : renderSql(dialect, sql.join(order as SQL[], sql`, `))! }),
       limit: (limit: number) => next({ limit }),
       offset: (offset: number) => next({ offset }),
-      returning: () => next({ returning: true }),
+      returning: (fields?: unknown) => next({ returning: true, ...(fields === undefined ? {} : { returningFields: fields }) }),
       onConflictDoNothing: () => next({ conflictDoNothing: true }),
       onDuplicateKeyUpdate: (config: unknown) => next({ conflictUpdate: config }),
       then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) => finish(state).then(resolve, reject),

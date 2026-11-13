@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest"
-import { bindAbacSecurityDigest, buildTieredPolicyOutcome, evaluateAbacRecordAction, buildActionScope, Predicate } from "@xonava/core/domain"
-import type { AbacPolicyBundle } from "@xonava/core/domain"
+import { bindAbacSecurityDigest, buildTieredPolicyOutcome, evaluateAbacRecordAction, buildActionScope, explainAbacDecision, formatAbacExplanation, Predicate } from "@xonava/core/domain"
+import type { AbacExplanation, AbacPolicyBundle, ExplainAbacDecisionArgs } from "@xonava/core/domain"
 
 const emptyConditions = {
   version: 2 as const,
@@ -204,4 +204,38 @@ export function runAbacInvariantTests(): void {
       expect(JSON.stringify(readScope)).not.toBe(JSON.stringify(updateScope))
     })
   })
+}
+
+/** What a policy test expects of one decision; omitted properties are not checked. */
+export interface ExpectedAbacDecision {
+  readonly allowed: boolean
+  /** The reason enforcement refuses with, such as `DENY_POLICY_MATCHED` or `ABAC_FIELD_WRITE_DENIED`. */
+  readonly refusal?: string
+  /** IDs of the policies that decide, across every evaluated image, in any order. */
+  readonly decidingPolicyIds?: readonly string[]
+  /** Fields the field-write tier refuses, in any order. */
+  readonly refusedFields?: readonly string[]
+}
+
+/**
+ * Asserts an ABAC decision in a policy test, with any test runner. On a mismatch it throws an Error whose message
+ * names what differed and contains the full explanation from `explainAbacDecision`. Returns the explanation.
+ */
+export function expectAbacDecision(args: ExplainAbacDecisionArgs, expected: ExpectedAbacDecision): AbacExplanation {
+  const explanation = explainAbacDecision(args)
+  const problems: string[] = []
+  if (explanation.allowed !== expected.allowed) problems.push(`expected ${expected.allowed ? "allowed" : "refused"}, got ${explanation.allowed ? "allowed" : "refused"}`)
+  if (expected.refusal !== undefined && explanation.refusal !== expected.refusal) problems.push(`expected refusal ${expected.refusal}, got ${explanation.refusal ?? "none"}`)
+  if (expected.decidingPolicyIds !== undefined) {
+    const actual = [...new Set(explanation.decisions.flatMap(decision => decision.policies.filter(policy => policy.deciding).map(policy => policy.policyId)))].sort()
+    const wanted = [...new Set(expected.decidingPolicyIds)].sort()
+    if (actual.join("\u0000") !== wanted.join("\u0000")) problems.push(`expected deciding policies [${wanted.join(", ")}], got [${actual.join(", ")}]`)
+  }
+  if (expected.refusedFields !== undefined) {
+    const actual = [...(explanation.refusedFields ?? [])].sort()
+    const wanted = [...expected.refusedFields].sort()
+    if (actual.join("\u0000") !== wanted.join("\u0000")) problems.push(`expected refused fields [${wanted.join(", ")}], got [${actual.join(", ")}]`)
+  }
+  if (problems.length > 0) throw new Error(`ABAC decision did not match: ${problems.join("; ")}\n${formatAbacExplanation(explanation)}`)
+  return explanation
 }

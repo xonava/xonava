@@ -37,12 +37,17 @@
       ".",
       "./cache",
       "./drizzle-d1",
+      "./drizzle-d1/schema",
       "./drizzle-mysql",
+      "./drizzle-mysql/schema",
       "./drizzle-pg",
+      "./drizzle-pg/schema",
       "./express",
       "./fastify",
+      "./fetch",
       "./hono",
       "./http",
+      "./next",
       "./server",
       "./storage"
     ]

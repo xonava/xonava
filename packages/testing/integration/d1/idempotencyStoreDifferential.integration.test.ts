@@ -4,9 +4,9 @@ import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { createDrizzleD1IdempotencyStore, createDrizzlePersistenceProvider, D1_IDEMPOTENCY_ASSERTION_CAPABILITY, DrizzleEntityRegistry, type DrizzleD1Command } from "@xonava/adapters/drizzle-d1"
 import type { AtomicBatchPlan, AtomicBatchResult } from "@xonava/core/persistence"
 import { openD1Fixture, type D1Fixture } from "./database.js"
-import { defineConcurrentAcquireRaces, defineConcurrentFinalizerClaims, defineConcurrentOwnershipRaces } from "../shared/idempotencyStoreDifferentialConcurrency.js"
+import { defineConcurrentAcquireRaces, defineConcurrentFinalizerClaims, defineConcurrentOwnershipRaces, defineConcurrentPruneRaces } from "../shared/idempotencyStoreDifferentialConcurrency.js"
 import { canonicalJson } from "../shared/idempotencyStoreDifferentialModel.js"
-import { defineIdempotencyDifferential, defineIdempotencyRegressions, printCoverage, type IdempotencyDifferentialDriver, type IdempotencyStore, type RawIdempotencyRow } from "../shared/idempotencyStoreDifferential.js"
+import { defineIdempotencyDifferential, defineIdempotencyPruneScenarios, defineIdempotencyRegressions, printCoverage, type IdempotencyDifferentialDriver, type IdempotencyStore, type RawIdempotencyRow } from "../shared/idempotencyStoreDifferential.js"
 
 const idempotency = sqliteTable("df_idempotency", {
   id: text("id").primaryKey(), scope: text("scope"), key: text("key"), fingerprint: text("fingerprint"), token: text("token"), status: text("status"),
@@ -48,6 +48,7 @@ describe("D1 idempotency store differential", () => {
     reset: async () => { await run("DELETE FROM df_idempotency") },
     expireLease: async (scope, key) => { await run(`UPDATE df_idempotency SET created_at = ${NOW_MS} - 7200000 WHERE scope = ? AND key = ?`, scope, key) },
     expireClaim: async (scope, key) => { await run(`UPDATE df_idempotency SET finalizer_claim_expires_at = ${NOW_MS} - 3600000 WHERE scope = ? AND key = ? AND finalizer_claim_token IS NOT NULL`, scope, key) },
+    age: async (scope, key) => { await run(`UPDATE df_idempotency SET created_at = ${NOW_MS} - 259200000, completed_at = CASE WHEN completed_at IS NULL THEN NULL ELSE ${NOW_MS} - 259200000 END WHERE scope = ? AND key = ?`, scope, key) },
     corruptInvalidations: async (scope, key) => { await run("UPDATE df_idempotency SET pending_invalidations = 'not json' WHERE scope = ? AND key = ?", scope, key) },
     light: true,
     runs: 50,
@@ -75,4 +76,6 @@ describe("D1 idempotency store differential", () => {
   defineConcurrentAcquireRaces(driver)
   defineConcurrentOwnershipRaces(driver)
   defineConcurrentFinalizerClaims(driver)
+  defineIdempotencyPruneScenarios(driver)
+  defineConcurrentPruneRaces(driver)
 })

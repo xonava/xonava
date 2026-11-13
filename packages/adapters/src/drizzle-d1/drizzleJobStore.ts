@@ -19,12 +19,13 @@ import type {
   JobTransitionResult,
 } from "@xonava/core/execution"
 import { assertRequesterCanEnqueueScope, assertJobScopeCanEnqueue, assertDurableJob, assertDurableIdentifier, requesterJobScope, requesterTenantId, scheduleCorrelationId, CorruptJobMetadataError, JobIdempotencyConflictError } from "@xonava/core/execution"
+import { TERMINAL_JOB_STATUSES, validateJobPrune, type JobPruneRequest, type JobPruneResult, type JobRetentionPort } from "@xonava/core/execution"
 import { buildJobFingerprintInput, decodeStoredJobMaxAttempts, encodeStoredJobMaxAttempts, fingerprintJob, jobFingerprintMatches } from "@xonava/core/execution"
 import { decodePersistedJobFingerprint, decodePersistedJobScope, encodeJobScope, readPersistedScopeKey } from "../drizzle-shared/jobScope"
 import { uuidv7 } from "uuidv7"
 import type { DrizzleColumnMap } from "../drizzle-shared/predicateCompiler"
 import type { DrizzleSessionLike } from "./drizzleRepository"
-import { d1ColumnInputValue, d1ColumnKey, d1CurrentEpochMilliseconds, d1DriverValue, d1EpochMillisecondsAfter, getAffectedRows } from "./d1Utils"
+import { d1ColumnCutoff, d1ColumnInputValue, d1ColumnKey, d1CurrentEpochMilliseconds, d1DriverValue, d1EpochMillisecondsAfter, getAffectedRows } from "./d1Utils"
 import { isUniqueViolation, normalizeDrizzleError } from "../drizzle-shared/errors"
 
 export interface DrizzleJobStoreConfig {
@@ -102,7 +103,7 @@ function toStoredJob(row: Record<string, unknown>): StoredJob {
   }
 }
 
-export class DrizzleJobStore implements JobStore {
+export class DrizzleJobStore implements JobStore, JobRetentionPort {
   private static readonly REQUIRED_JOB_COLUMNS = [
     "id", "jobType", "jobVersion", "tenantId", "scope", "payload", "status", "priority", "attempts",
     "maxAttempts", "runAt", "nextAttemptAt", "leaseOwner", "leaseExpiresAt", "claimToken",
@@ -359,6 +360,30 @@ export class DrizzleJobStore implements JobStore {
          eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, args.workerId), eq(this.jobs.claimToken!, args.claimToken), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds()),
     ))
     return getAffectedRows(result) > 0
+  }
+
+  /**
+   * Deletes up to `limit` terminal jobs whose `completedAt` is older than `completedTtlMs` by the database clock, then
+   * the execution history of the selected jobs that are gone. Jobs go first: a failure in between leaves only history
+   * rows without a job, which the bounded orphan sweep of the next call removes. The condition is re-checked on delete.
+   */
+  async prune(request: JobPruneRequest): Promise<JobPruneResult> {
+    const { completedTtlMs, limit } = validateJobPrune(request)
+    const id = this.jobs.id!
+    const expired = and(inArray(this.jobs.status!, [...TERMINAL_JOB_STATUSES]), sql`${this.jobs.completedAt!} < ${d1ColumnCutoff(this.jobs.completedAt!, completedTtlMs, "D1 job retention requires an integer or timestamp completedAt column")}`)
+    const selected = (await this.db.select({ id }).from(this.jobsTable).where(expired).orderBy(asc(id)).limit(limit).offset(0) as Array<{ id: string }>).map((row) => row.id)
+    if (selected.length === 0) {
+      await this.sweepOrphanHistory(limit)
+      return { deleted: 0 }
+    }
+    const deleted = getAffectedRows(await this.db.delete(this.jobsTable).where(and(inArray(id, selected), expired)))
+    await this.db.delete(this.executionsTable).where(and(inArray(this.execJobId, selected), sql`NOT EXISTS (SELECT 1 FROM ${this.jobsTable} WHERE ${id} = ${this.execJobId})`))
+    await this.sweepOrphanHistory(limit)
+    return { deleted }
+  }
+
+  private async sweepOrphanHistory(limit: number): Promise<void> {
+    await this.db.delete(this.executionsTable).where(sql`${this.execId} IN (SELECT ${this.execId} FROM ${this.executionsTable} WHERE NOT EXISTS (SELECT 1 FROM ${this.jobsTable} WHERE ${this.jobs.id!} = ${this.execJobId}) LIMIT ${limit})`)
   }
 
   async markSucceeded(args: CompleteJobArgs): Promise<JobTransitionResult> {

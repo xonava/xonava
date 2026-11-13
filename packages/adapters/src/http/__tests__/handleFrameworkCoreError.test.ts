@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { ZodError } from "zod"
-import { CapabilityError, ForbiddenError, OptimisticConcurrencyError, PreconditionRequiredError, PublicBusinessError, RequiredHeaderMissingError, RetryablePersistenceError, UnauthorizedError, ValidationError } from "@xonava/core/domain"
+import { CapabilityError, ForbiddenError, OptimisticConcurrencyError, PreconditionRequiredError, PublicBusinessError, RequiredHeaderMissingError, RetryablePersistenceError, UnauthorizedError, ValidationError, SchemaValidationError } from "@xonava/core/domain"
 import { createFrameworkErrorHandler } from "../handleFrameworkCoreError"
 import { RequestBodyNotAcceptedError, RequestBodyTooLargeError, UnsupportedMediaTypeError } from "../requestBody"
 
@@ -153,5 +153,37 @@ describe("framework HTTP error serialization", () => {
       expect(precondition.status).toBe(428)
       expect(await responseBody(precondition)).toEqual({ error: "A precondition header is required", code: "PRECONDITION_REQUIRED", details: { header: "If-Match" } })
     })
+  })
+
+  it("answers a SchemaValidationError with 400 and its sanitized issues, without reporting it", async () => {
+    const reportError = vi.fn()
+    const symbol = Symbol("s")
+    const error = new SchemaValidationError([
+      { message: "Expected a string", path: ["items", 0, "name"] },
+      { message: "m".repeat(400), path: ["p".repeat(250)] },
+      { message: "symbol key", path: [symbol] },
+      { message: "root", path: [] },
+    ])
+    const response = createFrameworkErrorHandler({ reportError })(error, { requestId: "req-1", correlationId: "cor-1" })
+    expect(response.status).toBe(400)
+    expect(response.headers.get("x-request-id")).toBe("req-1")
+    expect(response.headers.get("x-correlation-id")).toBe("cor-1")
+    expect(response.headers.get("content-type")).toBe("application/json; charset=utf-8")
+    expect(await responseBody(response)).toEqual({
+      error: "Validation failed",
+      code: "VALIDATION_ERROR",
+      details: [
+        { code: "invalid", path: "items.0.name", message: "Expected a string" },
+        { code: "invalid", path: "p".repeat(200), message: "m".repeat(300) },
+        { code: "invalid", path: "Symbol(s)", message: "symbol key" },
+        { code: "invalid", path: "", message: "root" },
+      ],
+    })
+    expect(reportError).not.toHaveBeenCalled()
+  })
+
+  it("answers a plain ValidationError without issue details", async () => {
+    const response = createFrameworkErrorHandler()(new ValidationError("internal detail"))
+    expect(await responseBody(response)).toEqual({ error: "Validation failed", code: "VALIDATION_ERROR" })
   })
 })

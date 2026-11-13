@@ -2,7 +2,9 @@ import {outboxProvenanceColumn} from "../drizzle-shared/outbox"
 import {and,eq,getTableColumns,sql,type AnyColumn} from "drizzle-orm"
 import type {AnyMySqlTable} from "drizzle-orm/mysql-core"
 import {ConfigurationError} from "@xonava/core/domain"
-import type { OutboxRecord, OutboxSink, OutboxSinkFactory } from "@xonava/core/events"
+import type { OutboxRecord, OutboxSink, OutboxSinkFactory, OutboxTableRetentionPort } from "@xonava/core/events"
+import {OutboxTableRetention,type OutboxTableRetentionOptions} from "../drizzle-shared/outboxTableRetention"
+import {getMySqlAffectedRows} from "./mysqlUtils"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import {assertOutboxFingerprintMatches,assertOutboxProtectedFields,fingerprintOutboxRecord} from "../drizzle-shared/outbox"
 import type {MySqlDatabaseLike} from "./drizzleRepository"
@@ -13,3 +15,12 @@ export class DrizzleMySqlOutboxSink implements OutboxSink{
   async append(record:OutboxRecord){const columns=getTableColumns(this.table) as Record<string,AnyColumn>;const scopeColumn=columns.idempotencyScope??columns.tenantId;if(!scopeColumn||!columns.idempotencyKey||!columns.id||!columns.eventFingerprint)throw new ConfigurationError("MySQL outbox requires id, idempotency scope, idempotency key and event fingerprint columns");const scope=record.scopeId;const fingerprint=await fingerprintOutboxRecord(record);const mapped=this.mapRecord(record);assertOutboxProtectedFields(mapped,{id:record.id,tenantId:record.tenantId,idempotencyScope:scope,idempotencyKey:record.idempotencyKey,eventFingerprint:fingerprint});await this.db.insert(this.table).values({...mapped,...outboxProvenanceColumn(columns,record),id:record.id,...(columns.tenantId?{tenantId:record.tenantId??null}:{}),...(columns.idempotencyScope?{idempotencyScope:scope}:{}),idempotencyKey:record.idempotencyKey,eventFingerprint:fingerprint}).onDuplicateKeyUpdate({set:{id:sql`${columns.id}`}});const [existing]=await this.db.select().from(this.table).where(and(eq(scopeColumn,scope),eq(columns.idempotencyKey,record.idempotencyKey))).limit(1);if(!existing)throw new Error("MySQL outbox conflict row disappeared");await assertOutboxFingerprintMatches((existing as Record<string,unknown>).eventFingerprint,fingerprint,record)}
 }
 export const createDrizzleMySqlOutboxSinkFactory=(table:AnyMySqlTable,mapRecord:(record:OutboxRecord)=>Record<string,unknown>):OutboxSinkFactory=>({create:(persistence:PersistenceProvider)=>new DrizzleMySqlOutboxSink(getDrizzleMySqlSession(persistence),table,mapRecord)})
+
+const MYSQL_OUTBOX_RETENTION_DIALECT={
+  label:"MySQL",
+  olderThan:(column:AnyColumn,olderThanMs:number)=>sql`${column}<TIMESTAMPADD(MICROSECOND,${-olderThanMs}*1000,CURRENT_TIMESTAMP(3))`,
+  affectedRows:getMySqlAffectedRows,
+}
+/** Deletes delivered rows of the transactional outbox table a {@link DrizzleMySqlOutboxSink} writes; see OutboxTableRetention. */
+export const createDrizzleMySqlOutboxTableRetention=(db:MySqlDatabaseLike,table:AnyMySqlTable,options:OutboxTableRetentionOptions):OutboxTableRetentionPort=>new OutboxTableRetention(db as never,table,MYSQL_OUTBOX_RETENTION_DIALECT,options)
+export type { OutboxTableRetentionOptions } from "../drizzle-shared/outboxTableRetention"

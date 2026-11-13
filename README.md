@@ -50,60 +50,39 @@ npm install -D @xonava/testing vitest
 
 ## Quick start
 
-This defines a tenant-scoped entity, backs it with PostgreSQL, and serves list, detail, create, update and delete routes with Hono. It uses the PostgreSQL install above plus `npm install hono zod`; entity schemas are written with [Zod](https://zod.dev). The table must exist; the reference DDL ships in `@xonava/adapters` under `migrations/<postgres|mysql|d1>/` (see its README for the apply order and which files are safe to re-run).
+This defines a tenant-scoped entity, backs it with PostgreSQL, and serves list, detail, create, update and delete routes with Hono. It uses the PostgreSQL install above plus `npm install hono`. The table must exist; the reference DDL ships in `@xonava/adapters` under `migrations/<postgres|mysql|d1>/` (see its README for the apply order and which files are safe to re-run).
 
-**1. Define the entity.** Routes that update or delete require a version field, which provides optimistic concurrency.
-
-```ts
-import { z } from "zod";
-import { defineEntity } from "@xonava/core/entity";
-
-type Project = { id: string; tenantId: string; name: string; version: number };
-
-const body = z.object({ name: z.string().min(1) });
-
-export const projects = defineEntity<Project, z.infer<typeof body>, z.infer<typeof body>>({
-  moduleKey: "tenant.projects",
-  entity: {
-    name: "project",
-    primaryKey: "id",
-    tenantField: "tenantId",
-    versionField: "version",
-    fields: {
-      id: { type: "string" },
-      tenantId: { type: "string" },
-      name: { type: "string" },
-      version: { type: "number" },
-    },
-  },
-  entityScope: { kind: "tenant" },
-  policy: { customCapabilityKey: "projects" },
-  validation: { createBody: body, updateBody: body, idParams: z.object({ id: z.string() }) },
-});
-```
-
-**2. Create a persistence provider.**
+**1. Declare the entity once.** `defineDrizzleEntity` reads the Drizzle table and derives the entity fields, the primary key, the tenant field (`tenantId`), the version field (`version`; routes that update or delete require one, for optimistic concurrency), the registry entry, and strict create and update bodies from the writable columns. Pass `validation` with [Zod](https://zod.dev) or any [Standard Schema](https://standardschema.dev) (Valibot, ArkType) to replace the derived bodies. The MySQL and D1 entry points export the same function; see [declare an entity once](docs/guides/declare-an-entity-once.md) for every rule and for the hand-written form.
 
 ```ts
-import { drizzle } from "drizzle-orm/node-postgres";
 import { integer, pgTable, text } from "drizzle-orm/pg-core";
-import { Pool } from "pg";
-import { DrizzleEntityRegistry, createDrizzlePersistenceProvider } from "@xonava/adapters/drizzle-pg";
-import { projects } from "./entity.js";
+import { DrizzleEntityRegistry, defineDrizzleEntity } from "@xonava/adapters/drizzle-pg";
 
-const projectTable = pgTable("projects", {
+export const projectTable = pgTable("projects", {
   id: text("id").primaryKey(),
   tenantId: text("tenant_id").notNull(),
   name: text("name").notNull(),
   version: integer("version").notNull(),
 });
 
-const registry = new DrizzleEntityRegistry().register(projects, projectTable, {
-  id: projectTable.id,
-  tenantId: projectTable.tenantId,
-  name: projectTable.name,
-  version: projectTable.version,
-});
+export const registry = new DrizzleEntityRegistry();
+
+export const projects = defineDrizzleEntity(projectTable, {
+  registry,
+  moduleKey: "tenant.projects",
+  entity: { name: "project" },
+  entityScope: { kind: "tenant" },
+  policy: { customCapabilityKey: "projects" },
+}).definition;
+```
+
+**2. Create a persistence provider.**
+
+```ts
+import { drizzle } from "drizzle-orm/node-postgres";
+import { Pool } from "pg";
+import { createDrizzlePersistenceProvider } from "@xonava/adapters/drizzle-pg";
+import { registry } from "./entity.js";
 
 const db = drizzle(new Pool({ connectionString: process.env.DATABASE_URL }));
 export const persistence = createDrizzlePersistenceProvider({ db, registry });
@@ -216,6 +195,8 @@ Every row is an import path of `@xonava/core`. The [export reference](docs/refer
 | HTTP framework | Express 5 | `@xonava/adapters/express` |
 | HTTP framework | Fastify 5 | `@xonava/adapters/fastify` |
 | HTTP framework | Hono 4 | `@xonava/adapters/hono` |
+| HTTP runtime | Fetch (Bun, Deno, Workers) | `@xonava/adapters/fetch` |
+| HTTP framework | Next.js App Router | `@xonava/adapters/next` |
 | Cache, storage | Reference adapters | `@xonava/adapters/cache`, `@xonava/adapters/storage` |
 
 Typechecking an adapter does not show that it meets the contract. Behavior is checked by the suites in [`@xonava/testing`](packages/testing/README.md); see [persistence setup](docs/guides/persistence-setup.md) and [CONTRIBUTING.md](CONTRIBUTING.md).

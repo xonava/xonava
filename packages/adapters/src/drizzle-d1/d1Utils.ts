@@ -69,3 +69,18 @@ export function d1DriverValue(column: AnyColumn, value: unknown): unknown {
   const mapped: unknown = typeof column.mapToDriverValue === "function" ? column.mapToDriverValue(value) : value
   return mapped instanceof Date ? mapped.getTime() : mapped
 }
+
+/**
+ * The cutoff in the column's own representation, by the database clock: ISO text for a text column, epoch milliseconds
+ * for an integer column, and drizzle's own encoding for an integer timestamp column.
+ */
+export function d1ColumnCutoff(column: AnyColumn, olderThanMs: number, unsupported: string): SQL {
+  const epochMs = d1EpochMillisecondsAfter(-olderThanMs)
+  switch (column.columnType) {
+    case "SQLiteText": return sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${epochMs} / 1000.0, 'unixepoch')`
+    // A plain integer column is epoch milliseconds; a drizzle integer timestamp is milliseconds unless its mode is seconds.
+    case "SQLiteInteger":
+    case "SQLiteTimestamp": return (column as { mode?: string }).mode === "timestamp" ? sql`(${epochMs} / 1000)` : epochMs
+    default: throw new ConfigurationError(unsupported)
+  }
+}

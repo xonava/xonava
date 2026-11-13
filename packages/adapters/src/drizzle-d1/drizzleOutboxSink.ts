@@ -1,14 +1,15 @@
 import { uuidv7 } from "uuidv7"
-import { assertOutboxScope, type OutboxRecord, type OutboxSink, type OutboxSinkFactory } from "@xonava/core/events"
+import { assertOutboxScope, type OutboxRecord, type OutboxSink, type OutboxSinkFactory, type OutboxTableRetentionPort } from "@xonava/core/events"
+import { OutboxTableRetention, type OutboxTableRetentionOptions } from "../drizzle-shared/outboxTableRetention"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import type { AnyColumn } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
-import { and, eq } from "drizzle-orm"
+import { and, eq, sql } from "drizzle-orm"
 import { ConfigurationError } from "@xonava/core/domain"
 import { getDrizzleSession, PLATFORM_IDEMPOTENCY_SCOPE } from "./drizzlePersistenceProvider"
 import { assertOutboxFingerprintMatches, assertOutboxProtectedFields, fingerprintOutboxRecord, outboxProvenanceColumn } from "../drizzle-shared/outbox"
-import { getAffectedRows } from "./d1Utils"
+import { d1ColumnCutoff, getAffectedRows } from "./d1Utils"
 import { validateD1AtomicOutboxColumns, type D1OutboxColumns } from "./d1OutboxSchema"
 
 type OutboxColumns = D1OutboxColumns & { idempotencyScope: AnyColumn; idempotencyKey: AnyColumn }
@@ -85,3 +86,15 @@ export function createDrizzleOutboxSinkFactory(
     },
   }
 }
+
+const D1_OUTBOX_RETENTION_DIALECT = {
+  label: "D1",
+  olderThan: (column: AnyColumn, olderThanMs: number) => sql`${column} < ${d1ColumnCutoff(column, olderThanMs, "D1 outbox table retention requires a text, integer or timestamp createdAt column")}`,
+  affectedRows: getAffectedRows,
+}
+
+/** Deletes delivered rows of the transactional outbox table a {@link DrizzleOutboxSink} writes; see OutboxTableRetention. */
+export function createDrizzleD1OutboxTableRetention(db: DrizzleSessionLike, table: AnySQLiteTable, options: OutboxTableRetentionOptions): OutboxTableRetentionPort {
+  return new OutboxTableRetention(db as never, table, D1_OUTBOX_RETENTION_DIALECT, options)
+}
+export type { OutboxTableRetentionOptions } from "../drizzle-shared/outboxTableRetention"

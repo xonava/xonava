@@ -144,8 +144,8 @@ export function enforceAbacWrite(args: {
   bundle: AbacPolicyBundle
   action: string
   record: Record<string, unknown>
-  existing?: Record<string, unknown>
-  changedFields?: string[]
+  existing?: Record<string, unknown> | undefined
+  changedFields?: string[] | undefined
 }): void {
   assertVerifiedAbacBundle(args.bundle)
   // Only written values are format-checked: a stored pre-image (passed as

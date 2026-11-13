@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe } from "vitest"
 import { createMySqlInboxStore, createMySqlOutboxStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl } from "./database.js"
 import { defineDeliveryConcurrency } from "../shared/deliveryStoreDifferentialConcurrency.js"
-import { defineDeliveryDifferential, defineDeliveryRegressions, printCoverage, shiftTimestamps, type DeliveryDriver } from "../shared/deliveryStoreDifferential.js"
+import { defineDeliveryDifferential, defineDeliveryPruneScenarios, defineDeliveryRegressions, printCoverage, shiftTimestamps, type DeliveryDriver } from "../shared/deliveryStoreDifferential.js"
 
 const DATABASE = "framework_df_delivery"
 
@@ -71,4 +71,5 @@ describe("MySQL delivery store differential", () => {
   defineDeliveryRegressions(driver)
   defineDeliveryDifferential(driver)
   defineDeliveryConcurrency(driver)
+  defineDeliveryPruneScenarios(driver)
 })

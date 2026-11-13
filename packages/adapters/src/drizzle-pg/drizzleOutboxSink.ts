@@ -1,4 +1,6 @@
-import { assertOutboxScope, type OutboxRecord, type OutboxSink, type OutboxSinkFactory } from "@xonava/core/events"
+import { assertOutboxScope, type OutboxRecord, type OutboxSink, type OutboxSinkFactory, type OutboxTableRetentionPort } from "@xonava/core/events"
+import { OutboxTableRetention, type OutboxTableRetentionOptions } from "../drizzle-shared/outboxTableRetention"
+import { getAffectedRows } from "./pgUtils"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
@@ -79,3 +81,15 @@ export function createDrizzleOutboxSinkFactory(
     },
   }
 }
+
+/** Deletes delivered rows of the transactional outbox table a {@link DrizzleOutboxSink} writes; see OutboxTableRetention. */
+export function createDrizzlePgOutboxTableRetention(db: DrizzleSessionLike, table: AnyPgTable, options: OutboxTableRetentionOptions): OutboxTableRetentionPort {
+  return new OutboxTableRetention(db as never, table, PG_OUTBOX_RETENTION_DIALECT, options)
+}
+
+const PG_OUTBOX_RETENTION_DIALECT = {
+  label: "PostgreSQL",
+  olderThan: (column: AnyColumn, olderThanMs: number) => sql`${column} < now() - (${olderThanMs} * interval '1 millisecond')`,
+  affectedRows: getAffectedRows,
+}
+export type { OutboxTableRetentionOptions } from "../drizzle-shared/outboxTableRetention"

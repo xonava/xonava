@@ -1,5 +1,5 @@
 import { ZodError } from "zod"
-import { FrameworkCoreError, PublicBusinessError, type FrameworkCoreErrorCode } from "@xonava/core/domain"
+import { FrameworkCoreError, PublicBusinessError, SchemaValidationError, type FrameworkCoreErrorCode } from "@xonava/core/domain"
 import { InvalidJsonError, RequestBodyNotAcceptedError, RequestBodyTooLargeError, UnsupportedMediaTypeError } from "./requestBody"
 
 export function frameworkJson<T>(data: T, init: ResponseInit = {}) {
@@ -108,6 +108,14 @@ export function createFrameworkErrorHandler(options: FrameworkErrorHandlerOption
 
     if (error instanceof RequestBodyNotAcceptedError) {
       return json({ error: "This operation does not accept a request body", code: error.code }, { status: 415 })
+    }
+
+    if (error instanceof SchemaValidationError) {
+      return json({
+        error: "Validation failed",
+        code: "VALIDATION_ERROR",
+        details: error.issues.map(sanitizeIssue),
+      }, { status: 400 })
     }
 
     if (error instanceof FrameworkCoreError) {

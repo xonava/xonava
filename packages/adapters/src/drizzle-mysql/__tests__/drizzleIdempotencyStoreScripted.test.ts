@@ -80,12 +80,27 @@ describe("MySQL idempotency store: acquire", () => {
     expect(updates(takeover.ops)[0]!.where!.sql).toContain("TIMESTAMPADD(MICROSECOND")
     const stillHeld = build((op) => { if (op.kind === "insert") throw duplicate(); if (op.kind === "select") return [stored()]; return header(0) })
     expect(await stillHeld.store.acquire(request)).toEqual({ outcome: "in-progress" })
+    // The row is still there after the lost takeover: answered at once, never retried as vanished.
+    expect(stillHeld.ops.filter((op) => op.kind === "insert")).toHaveLength(1)
     let reads = 0
     const racedToCompleted = build((op) => { if (op.kind === "insert") throw duplicate(); if (op.kind === "select") return reads++ === 0 ? [stored()] : [stored({ status: "completed", result: { ok: 2 } })]; return header(0) })
     expect(await racedToCompleted.store.acquire(request)).toEqual({ outcome: "replay", result: { ok: 2 } })
+    // Gone after the takeover check and on every retry: the last attempt rethrows the duplicate-key error.
     let gone = 0
     const racedAway = build((op) => { if (op.kind === "insert") throw duplicate(); if (op.kind === "select") return gone++ === 0 ? [stored()] : []; return header(0) })
-    expect(await racedAway.store.acquire(request)).toEqual({ outcome: "in-progress" })
+    await expect(racedAway.store.acquire(request)).rejects.toMatchObject({ errno: 1062 })
+    expect(racedAway.ops.filter((op) => op.kind === "insert")).toHaveLength(3)
+    // Gone after the takeover check, then the fresh insert wins.
+    let attempts = 0
+    let looks = 0
+    const retried = build((op) => { if (op.kind === "insert") { if (attempts++ === 0) throw duplicate(); return header(1) } if (op.kind === "select") return looks++ === 0 ? [stored()] : []; return header(0) })
+    expect(await retried.store.acquire(request)).toMatchObject({ outcome: "acquired" })
+    expect(attempts).toBe(2)
+    // Seen at each conflict but gone at each takeover read: after the last attempt it is reported as in-progress.
+    let takeoverReads = 0
+    const exhausted = build((op) => { if (op.kind === "insert") throw duplicate(); if (op.kind === "select") return takeoverReads++ % 2 === 0 ? [stored()] : []; return header(0) })
+    expect(await exhausted.store.acquire(request)).toEqual({ outcome: "in-progress" })
+    expect(exhausted.ops.filter((op) => op.kind === "insert")).toHaveLength(3)
   })
 
   it("validates lease durations before touching the database", async () => {
@@ -178,5 +193,42 @@ describe("MySQL idempotency store: finalizer claims", () => {
     const lost = build(() => header(0))
     await expect(lost.store.ackClaimedInvalidation(claim)).rejects.toThrow("invalidation claim was lost")
     await expect(lost.store.completeClaimedInvalidation({ ...claim, result: { ok: 1 } })).rejects.toThrow("invalidation claim was lost")
+  })
+})
+
+describe("MySQL idempotency store: prune", () => {
+  const retention = { completedTtlMs: 3_600_000, abandonedTtlMs: 86_400_000 }
+  const deadlock = () => Object.assign(new Error("deadlock"), { errno: 1213 })
+
+  it("deletes a bounded, key-ordered batch by the database clock", async () => {
+    const { store, ops } = build((op) => (op.kind === "delete" ? header(4) : []))
+    expect(await store.prune({ retention, limit: 9 })).toEqual({ deleted: 4 })
+    const where = ops.filter((op) => op.kind === "delete")[0]!.where!
+    expect(where.sql).toBe(
+      "((status='completed' AND completed_at<TIMESTAMPADD(MICROSECOND,?*1000,CURRENT_TIMESTAMP(3))) OR (status='in-progress' AND created_at<TIMESTAMPADD(MICROSECOND,?*1000,CURRENT_TIMESTAMP(3)))) ORDER BY scope, `key` LIMIT 9",
+    )
+    expect(where.params).toEqual([-3_600_000, -86_400_000])
+  })
+
+  it("retries a deadlock up to five times, then rethrows; other errors are not retried", async () => {
+    let calls = 0
+    const recovered = build((op) => { if (op.kind === "delete" && calls++ < 5) throw deadlock(); return header(1) })
+    expect(await recovered.store.prune({ retention })).toEqual({ deleted: 1 })
+    expect(calls).toBe(6)
+    const stuck = build(() => { throw deadlock() })
+    await expect(stuck.store.prune({ retention })).rejects.toMatchObject({ errno: 1213 })
+    expect(stuck.ops.filter((op) => op.kind === "delete")).toHaveLength(6)
+    const broken = build(() => { throw new Error("boom") })
+    await expect(broken.store.prune({ retention })).rejects.toThrow("boom")
+    expect(broken.ops.filter((op) => op.kind === "delete")).toHaveLength(1)
+  })
+
+  it("defaults the limit and validates before touching the database", async () => {
+    const { store, ops } = build(() => header(0))
+    await store.prune({ retention })
+    expect(ops[0]!.where!.sql.endsWith("LIMIT 1000")).toBe(true)
+    const refused = build(() => header(0))
+    await expect(refused.store.prune({ retention, limit: 0 })).rejects.toBeInstanceOf(ConfigurationError)
+    expect(refused.ops).toEqual([])
   })
 })

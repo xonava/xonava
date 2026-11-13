@@ -88,17 +88,52 @@ describe("d1 idempotency acquire edge paths", () => {
     expect(takeover.where!.params).toEqual(["tenant:t1", "k1", "fp", "in-progress", -30_000])
   })
 
-  it("reports a live reservation as in-progress and a vanished one after a lost takeover", async () => {
+  it("reports a live reservation as in-progress and retries a reservation that vanished after a lost takeover", async () => {
     const live = scripted((op) => (op.kind === "select" ? [existingRow()] : changes(0)))
     expect(await live.store.acquire(request)).toEqual({ outcome: "in-progress" })
     for (const rows of [[], [null], ["row"], [3]]) {
+      // Gone after the takeover check, and still gone on every retry: the last attempt reports the vanished conflict.
       let calls = 0
       const f = scripted((op) => (op.kind === "insert" ? changes(0) : op.kind === "update" ? changes(0) : ++calls === 1 ? [existingRow()] : rows))
-      await expect(f.store.acquire(request)).rejects.toThrow(new Error("Idempotency reservation disappeared during takeover"))
+      await expect(f.store.acquire(request)).rejects.toThrow(new Error("Idempotency reservation disappeared after conflict"))
+      expect(f.ops.filter((op) => op.kind === "insert")).toHaveLength(3)
     }
+    // Gone after the takeover check, then the fresh insert wins.
+    let inserts = 0
+    let selects = 0
+    const retried = scripted((op) => (op.kind === "insert" ? changes(++inserts === 1 ? 0 : 1) : op.kind === "update" ? changes(0) : ++selects === 1 ? [existingRow()] : []))
+    expect(await retried.store.acquire(request)).toMatchObject({ outcome: "acquired" })
+    expect(inserts).toBe(2)
+    // Seen at each conflict but gone at each takeover read: after the last attempt it is reported as in-progress.
+    let reads = 0
+    const exhausted = scripted((op) => (op.kind === "insert" ? changes(0) : op.kind === "update" ? changes(0) : ++reads % 2 === 1 ? [existingRow()] : []))
+    expect(await exhausted.store.acquire(request)).toEqual({ outcome: "in-progress" })
+    expect(exhausted.ops.filter((op) => op.kind === "insert")).toHaveLength(3)
     let calls = 0
     const committed = scripted((op) => (op.kind === "insert" ? changes(0) : op.kind === "update" ? changes(0) : ++calls === 1 ? [existingRow()] : [existingRow({ status: "completed", result: '{"ok":5}' })]))
     expect(await committed.store.acquire(request)).toEqual({ outcome: "replay", result: { ok: 5 } })
+  })
+})
+
+describe("d1 idempotency prune", () => {
+  const retention = { completedTtlMs: 3_600_000, abandonedTtlMs: 86_400_000 }
+
+  it("deletes a bounded batch by the database clock and re-checks the condition", async () => {
+    const f = scripted((op) => (op.kind === "delete" ? changes(2) : []))
+    expect(await f.store.prune({ retention, limit: 5 })).toEqual({ deleted: 2 })
+    const where = f.ops.filter((op) => op.kind === "delete")[0]!.where!
+    const expired = `(("idem_full"."status" = 'completed' AND "idem_full"."completed_at" < CAST((julianday('now') - 2440587.5) * 86400000 + ? AS INTEGER)) OR ("idem_full"."status" = 'in-progress' AND "idem_full"."created_at" < CAST((julianday('now') - 2440587.5) * 86400000 + ? AS INTEGER)))`
+    expect(where.sql).toBe(`("idem_full"."scope", "idem_full"."key") IN (SELECT "idem_full"."scope", "idem_full"."key" FROM "idem_full" WHERE ${expired} LIMIT ?) AND ${expired}`)
+    expect(where.params).toEqual([-3_600_000, -86_400_000, 5, -3_600_000, -86_400_000])
+  })
+
+  it("defaults the limit and validates before touching the database", async () => {
+    const f = scripted(() => changes(0))
+    await f.store.prune({ retention })
+    expect(f.ops[0]!.where!.params[2]).toBe(1000)
+    const refused = scripted(() => changes(0))
+    await expect(refused.store.prune({ retention: { ...retention, completedTtlMs: 0 } })).rejects.toThrow("completedTtlMs")
+    expect(refused.ops).toEqual([])
   })
 })
 

@@ -1,7 +1,8 @@
 import {
   acknowledgeInboxRecord, appendOutboxDelivery, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord, markOutboxDeliveryPublished,
   observeInboxRecord, recordOutboxDeliveryFailure, renewInboxClaim, replayInboxRecord, scheduleInboxRetry,
-  type InboxKey, type InboxPort, type InboxRecord, type OutboxDeliveryKey, type OutboxDeliveryRecord, type OutboxStore,
+  validateInboxPrune, validateOutboxPrune,
+  type InboxKey, type InboxPort, type InboxRecord, type InboxRetentionPort, type OutboxDeliveryKey, type OutboxDeliveryRecord, type OutboxRetentionPort, type OutboxStore,
 } from "@xonava/core/events"
 import { ConfigurationError, ConflictError, type DurableAuthorityProvenanceV1 } from "@xonava/core/domain"
 import type { Rng } from "../../../core/src/__tests__/differential/harness.js"
@@ -28,6 +29,11 @@ export const T0 = Date.UTC(2030, 5, 1)
 export const MINUTE = 60_000
 export const HOUR = 3_600_000
 export const ADVANCES = [MINUTE, 5 * MINUTE, 15 * MINUTE, HOUR] as const
+export const DAY = 24 * HOUR
+/** Retention the `prune` op uses for both stores: the inbox minimum (the longest retry delay). */
+export const PRUNE_TTL_MS = 7 * DAY
+/** The rare long advance that carries terminal records past PRUNE_TTL_MS. */
+export const PAST_RETENTION_MS = 8 * DAY
 
 export const SCOPE_A = "fscope:v1:a" as never
 export const SCOPE_B = "fscope:v1:b" as never
@@ -74,6 +80,7 @@ export type Op =
   | { t: "ofail"; cell: number; token: TokenRef; code: string; delayMs: number; maxAttempts: number }
   | { t: "deliver"; cell: number; publisher: Behaviour; policy: PolicyId; leaseMs: number }
   | { t: "advance"; ms: number }
+  | { t: "prune"; target: "i" | "o" }
 
 // ------------------------------------------------------------------------------------------------ records
 
@@ -105,8 +112,8 @@ function existing<T>(current: T | undefined, message?: string): T {
 
 /** Everything a driver and the model share, so one script executes unchanged against either. */
 export interface DeliverySide {
-  readonly inbox: InboxPort
-  readonly outbox: OutboxStore
+  readonly inbox: InboxPort & InboxRetentionPort
+  readonly outbox: OutboxStore & OutboxRetentionPort
   /** Moves the side's clock forward by `ms` (the driver translates every stored timestamp into the database's past). */
   advance(ms: number): Promise<void>
   /** Business-effect ids committed so far, sorted. */
@@ -125,6 +132,12 @@ export class ModelDelivery implements DeliverySide {
   private tokenSeq = 0
 
   private now(): Date { return new Date(this.clock) }
+  /** Deletes every record the predicate selects (the op's limit is never reached with four cells). */
+  private pruneWhere<T>(records: Map<string, T>, expired: (record: T) => boolean): number {
+    let deleted = 0
+    for (const [key, record] of [...records]) if (expired(record)) { records.delete(key); deleted++ }
+    return deleted
+  }
   private token(): string { return `model-token-${++this.tokenSeq}` }
   async advance(ms: number): Promise<void> { this.clock += ms }
   async effects(): Promise<string[]> { return [...this.committed].sort() }
@@ -133,7 +146,11 @@ export class ModelDelivery implements DeliverySide {
     return this.inbox.acknowledge(key, token, async (transaction) => { await this.writeEffect(transaction, effectId); if (failMutation) throw new Error("crash"); return effectId })
   }
 
-  readonly inbox: InboxPort = {
+  readonly inbox: InboxPort & InboxRetentionPort = {
+    prune: async (request) => {
+      const { ttlMs } = validateInboxPrune(request)
+      return { deleted: this.pruneWhere(this.inboxRecords, (record) => record.state === "processed" && Date.parse(record.processedAt!) < this.clock - ttlMs) }
+    },
     observe: async (record) => {
       const key = inboxKeyOf(record)
       const next = observeInboxRecord(this.inboxRecords.get(key) ?? null, record, this.now())
@@ -180,7 +197,11 @@ export class ModelDelivery implements DeliverySide {
     },
   }
 
-  readonly outbox: OutboxStore = {
+  readonly outbox: OutboxStore & OutboxRetentionPort = {
+    prune: async (request) => {
+      const { ttlMs } = validateOutboxPrune(request)
+      return { deleted: this.pruneWhere(this.outboxRecords, (record) => record.state === "published" && Date.parse(record.publishedAt!) < this.clock - ttlMs) }
+    },
     append: async (record) => {
       const key = outboxKeyOf({ messageId: record.envelope.messageId, scopeId: record.scopeId })
       const next = appendOutboxDelivery(this.outboxRecords.get(key) ?? null, record)
@@ -287,6 +308,8 @@ export function generateOp(rng: Rng, consume = true): Op {
     [7, () => ({ t: "ofail", cell, token: rng.pick(TOKENS), code: rng.pick(CODES), delayMs: delay(rng), maxAttempts: rng.bool(0.05) ? 0 : 1 + rng.int(3) })],
     [7, () => ({ t: "deliver", cell, publisher: rng.pick(BEHAVIOURS), policy: rng.pick<PolicyId>([0, 1, 2]), leaseMs: rng.pick(LEASES) })],
     [13, () => ({ t: "advance", ms: rng.pick(ADVANCES) })],
+    [2, () => ({ t: "advance", ms: PAST_RETENTION_MS })],
+    [4, () => ({ t: "prune", target: rng.pick(["i", "o"] as const) })],
   ]
   const total = weights.reduce((sum, [weight]) => sum + weight, 0)
   let pick = rng.int(total)

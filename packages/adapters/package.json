@@ -59,6 +59,14 @@
       "types": "./dist/hono/index.d.ts",
       "default": "./dist/hono/index.js"
     },
+    "./fetch": {
+      "types": "./dist/fetch/index.d.ts",
+      "default": "./dist/fetch/index.js"
+    },
+    "./next": {
+      "types": "./dist/next/index.d.ts",
+      "default": "./dist/next/index.js"
+    },
     "./express": {
       "types": "./dist/express/index.d.ts",
       "default": "./dist/express/index.js"
@@ -79,13 +87,25 @@
       "types": "./dist/drizzle-d1/index.d.ts",
       "default": "./dist/drizzle-d1/index.js"
     },
+    "./drizzle-d1/schema": {
+      "types": "./dist/drizzle-d1/schema/index.d.ts",
+      "default": "./dist/drizzle-d1/schema/index.js"
+    },
     "./drizzle-pg": {
       "types": "./dist/drizzle-pg/index.d.ts",
       "default": "./dist/drizzle-pg/index.js"
     },
+    "./drizzle-pg/schema": {
+      "types": "./dist/drizzle-pg/schema/index.d.ts",
+      "default": "./dist/drizzle-pg/schema/index.js"
+    },
     "./drizzle-mysql": {
       "types": "./dist/drizzle-mysql/index.d.ts",
       "default": "./dist/drizzle-mysql/index.js"
+    },
+    "./drizzle-mysql/schema": {
+      "types": "./dist/drizzle-mysql/schema/index.d.ts",
+      "default": "./dist/drizzle-mysql/schema/index.js"
     },
     "./cache": {
       "types": "./dist/cache/index.d.ts",
@@ -139,6 +159,7 @@
     "@types/pg": "^8.15.5",
     "@types/supertest": "^7.2.1",
     "@vitest/coverage-v8": "^5.0.5",
+    "arktype": "^2.2.9",
     "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",
     "fastify": "^5.12.7",
@@ -146,6 +167,7 @@
     "mysql2": "^3.24.6",
     "pg": "^8.23.1",
     "supertest": "^7.3.1",
+    "valibot": "^1.5.0",
     "vitest": "^5.0.5"
   }
 }

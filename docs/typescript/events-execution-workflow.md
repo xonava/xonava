@@ -3,3 +3,86 @@
 `@xonava/core/events` exposes event/envelope/version/consumer registries plus audit, idempotency, inbox/outbox, and lease contracts. `@xonava/core/execution` exposes job/schedule registries, retry, progress, dispatch, and fingerprints. `@xonava/core/workflow` exposes definitions, registry, state machine, context, dispatcher, errors, version, and store.
 
 Register versioned definitions before dispatch. Store implementations come from certified adapters. Handle stale claim/version errors as concurrency outcomes, not generic retries. Workflow durable values are bounded; use `defineWorkflow` and `createWorkflowRegistry`, then dispatch only with a fenced `WorkflowStore`. Workflow steps receive `executionSignal`, `deadline`, and `assertLease`; observe cancellation and re-fence immediately before external effects. `dispatchWorkflows` defaults to a 30-second step timeout (hard maximum five minutes), serializes lease renewal, and bounds claim batches. Do not perform non-idempotent external work under an assumption of exactly-once delivery.
+
+## Idempotency retention
+
+The PostgreSQL, MySQL and D1 idempotency stores implement `IdempotencyRetentionPort`. Nothing is deleted unless you call `prune`. Run it on a schedule, for example from a job:
+
+```ts
+import { MAX_IDEMPOTENCY_LEASE_MS } from "@xonava/core/events"
+
+const { deleted } = await idempotencyStore.prune({
+  retention: { completedTtlMs: 7 * 24 * 60 * 60 * 1000, abandonedTtlMs: MAX_IDEMPOTENCY_LEASE_MS },
+  limit: 1000,
+})
+```
+
+- `completedTtlMs` is the deduplication window: once a completed key is pruned, the same request runs again instead of replaying. Choose it to cover the longest time a client may retry.
+- `abandonedTtlMs` must be at least `MAX_IDEMPOTENCY_LEASE_MS` (24 hours, the longest lease), or `prune` throws `ConfigurationError`.
+- Business-committed and poisoned reservations are never deleted. Times use the database clock.
+- One call deletes at most `limit` rows (default 1000, at most 10000). Call it again while `deleted` equals the limit. Calls are safe to repeat and to run concurrently with each other and with requests.
+- A completed row without `completed_at` (written before that column existed) is never pruned.
+
+## Delivery record retention
+
+The fenced outbox and inbox stores on PostgreSQL, MySQL and D1 implement `OutboxRetentionPort` and `InboxRetentionPort`. As with idempotency, nothing is deleted unless you call `prune`:
+
+```ts
+import { MIN_INBOX_PROCESSED_TTL_MS } from "@xonava/core/events"
+
+await outboxStore.prune({ publishedTtlMs: 24 * 60 * 60 * 1000 })
+await inboxStore.prune({ processedTtlMs: 30 * 24 * 60 * 60 * 1000, limit: 1000 })
+```
+
+- **Outbox:** only `published` records older than `publishedTtlMs` are deleted. Appending the same message id later starts a new delivery.
+- **Inbox:** only `processed` records older than `processedTtlMs` are deleted, and `processedTtlMs` must be at least `MIN_INBOX_PROCESSED_TTL_MS` (seven days). The processed record is the consumer's deduplication memory: choose a retention longer than any redelivery your broker can make.
+- Pending, claimed, retry-scheduled and dead-lettered records are never deleted. Times use the database clock.
+- One call deletes at most `limit` records (default 1000, at most 10000), and calls are safe to repeat and to run concurrently with deliveries.
+- A custom `AtomicRecordBackend` without `prune` makes `prune` throw `ConfigurationError`.
+
+## Audit retention
+
+Audit sinks only append. To delete old audit rows, create a retention store over the same table and call `prune` on a schedule:
+
+```ts
+import { createDrizzlePgAuditRetention } from "@xonava/adapters/drizzle-pg"
+
+const auditRetention = createDrizzlePgAuditRetention(db, auditTable)
+await auditRetention.prune({ olderThanMs: 400 * 24 * 60 * 60 * 1000, limit: 1000 })
+```
+
+- Rows whose `createdAt` is older than `olderThanMs` by the database clock are deleted, at most `limit` per call (default 1000, at most 10000). Calls are safe to repeat and to overlap.
+- The table needs an `id` column and a `createdAt` column: a timestamp on PostgreSQL, a datetime or timestamp on MySQL (with the UTC session every MySQL store requires), and on D1 ISO-8601 UTC text as `toISOString()` writes it, epoch milliseconds, or a drizzle integer timestamp. Another column type is refused when the store is created.
+- Audit records are evidence. Choose `olderThanMs` from your compliance obligations; there is no default retention and nothing is deleted unless you call `prune`.
+
+## Job retention
+
+The PostgreSQL, MySQL and D1 job stores implement `JobRetentionPort`, and the PostgreSQL and MySQL progress stores implement `JobProgressRetentionPort`. Nothing is deleted unless you call `prune`:
+
+```ts
+import { MIN_JOB_RETENTION_MS } from "@xonava/core/execution"
+
+await jobStore.prune({ completedTtlMs: 14 * 24 * 60 * 60 * 1000, limit: 1000 })
+await jobProgressStore.prune({ limit: 1000 })
+```
+
+- Only terminal jobs (`succeeded`, `failed`, `dead_letter`, `cancelled`) whose `completedAt` is older than `completedTtlMs` are deleted, with their execution history. Pending, retrying and running jobs are never deleted. Times use the database clock.
+- `completedTtlMs` must be at least `MIN_JOB_RETENTION_MS` (one day). A pruned job no longer deduplicates its idempotency key: enqueueing the same key again creates a new job.
+- The progress store deletes rows whose job is missing or terminal; progress only resumes a runnable job. The reference PostgreSQL schema also deletes them through its foreign key. D1's progress store fences writes with a separate lease table that records no job status, so it has no `prune`.
+- One call deletes at most `limit` jobs (default 1000, at most 10000), and calls are safe to repeat and to run during dispatch.
+
+## Outbox table retention
+
+The transactional outbox table that an outbox sink writes to is read back by your relay, not by the framework, so the framework cannot tell by itself when a row is delivered. `createDrizzlePgOutboxTableRetention`, `createDrizzleMySqlOutboxTableRetention` and `createDrizzleD1OutboxTableRetention` take the fenced outbox delivery store your relay appends to and use it as the proof:
+
+```ts
+import { createDrizzlePgOutboxTableRetention } from "@xonava/adapters/drizzle-pg"
+
+const outboxTableRetention = createDrizzlePgOutboxTableRetention(db, outboxTable, { delivery: outboxStore })
+const { deleted, undelivered } = await outboxTableRetention.prune({ olderThanMs: 24 * 60 * 60 * 1000 })
+```
+
+- Rows whose `createdAt` is older than `olderThanMs` (by the database clock) are examined oldest first, at most `limit` per call (default 1000). A row is deleted only when the delivery store reports its message as `published`; every other row is kept, so no undelivered event is lost.
+- `undelivered` counts the old rows kept. If it keeps growing, your relay is behind or stuck.
+- The delivery key defaults to `{ messageId: row.id, scopeId: row.idempotencyScope }`, which is how the sinks write the event identity. Pass `deliveryKey` for a table without an `idempotencyScope` column.
+- Keep this retention shorter than the outbox delivery-record retention. Once a published delivery record is pruned, its outbox row can no longer be proven delivered and is kept.

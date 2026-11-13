@@ -1,4 +1,5 @@
-import type { ValidationSchema } from "@xonava/core/kernel"
+import type { ValidationSchemaInput } from "@xonava/core/kernel"
+import { toValidationSchema } from "@xonava/core/domain"
 import { ValidationError } from "@xonava/core/domain"
 import type { HttpRequestMetadata } from "./trustedClientIp"
 
@@ -94,7 +95,7 @@ async function readBodyText(request: Request, maxBytes: number): Promise<string>
 
 export async function parseJsonBodySafely<TSchema>(
   request: Request,
-  schema?: ValidationSchema,
+  schema?: ValidationSchemaInput,
   maxBytes = DEFAULT_MAX_JSON_BODY_BYTES,
 ): Promise<TSchema | undefined> {
   const text = await readBodyText(request, maxBytes)
@@ -108,12 +109,11 @@ export async function parseJsonBodySafely<TSchema>(
   let raw: unknown
   try {
     raw = JSON.parse(text) as unknown
-  } catch (error) {
-    if (error instanceof RequestBodyTooLargeError) throw error
+  } catch {
     throw new InvalidJsonError()
   }
 
-  return schema.parseAsync(raw) as Promise<TSchema>
+  return toValidationSchema(schema).parseAsync(raw) as Promise<TSchema>
 }
 
 const MAX_REQUEST_METADATA_LENGTH = 256
