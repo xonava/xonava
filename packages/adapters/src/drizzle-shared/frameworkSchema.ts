@@ -3,8 +3,8 @@ import { ConfigurationError } from "@xonava/core/domain"
 /** Default name of the table that records the applied reference migrations (one row per migration id). */
 export const FRAMEWORK_SCHEMA_VERSION_TABLE = "xonava_schema_version"
 
-/** Readiness key under which the opt-in framework schema version startup check reports. */
-export const FRAMEWORK_SCHEMA_VERSION_CHECK_KEY = "framework-schema-version"
+/** Readiness key under which the framework schema version startup check reports; the core bootstrap requires it for plans with a datasource. */
+export { FRAMEWORK_SCHEMA_VERSION_CHECK_KEY } from "@xonava/core/bootstrap"
 
 /** Identifiers accepted for framework table and schema names: an ASCII word of at most 63 characters (the PostgreSQL limit). */
 const FRAMEWORK_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/
