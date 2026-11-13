@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { ConfigurationError } from "../../domain/errors"
 import { MAX_DELIVERY_RETRY_DELAY_MS } from "../durability/delivery"
-import { DEFAULT_DELIVERY_PRUNE_LIMIT, MAX_DELIVERY_PRUNE_LIMIT, MIN_INBOX_PROCESSED_TTL_MS, validateInboxPrune, validateOutboxPrune } from "../durability/deliveryRetention"
+import { DEFAULT_DELIVERY_PRUNE_LIMIT, MAX_DELIVERY_PRUNE_LIMIT, MIN_INBOX_PROCESSED_TTL_MS, validateInboxPrune, validateOutboxPrune, validateOutboxTablePrune } from "../durability/deliveryRetention"
 
 function message(fn: () => unknown): string {
   try {
@@ -58,5 +58,20 @@ describe("validateInboxPrune", () => {
 
   it("refuses an invalid limit", () => {
     for (const limit of [0, 10_001, 1.5]) expect(message(() => validateInboxPrune({ processedTtlMs: MIN_INBOX_PROCESSED_TTL_MS, limit })), String(limit)).toBe(LIMIT_MESSAGE)
+  })
+})
+
+describe("validateOutboxTablePrune", () => {
+  it("accepts any positive age and defaults the limit", () => {
+    expect(validateOutboxTablePrune({ olderThanMs: 1 })).toEqual({ olderThanMs: 1, limit: 1000 })
+    expect(validateOutboxTablePrune({ olderThanMs: 9, limit: 10_000 })).toEqual({ olderThanMs: 9, limit: 10_000 })
+    expect(Object.isFrozen(validateOutboxTablePrune({ olderThanMs: 1 }))).toBe(true)
+  })
+
+  it("refuses an age that is not a positive safe integer, and an invalid limit", () => {
+    for (const olderThanMs of [0, -1, 0.5, Number.NaN, undefined as never]) {
+      expect(message(() => validateOutboxTablePrune({ olderThanMs })), String(olderThanMs)).toBe("Outbox table prune olderThanMs must be a positive safe integer")
+    }
+    for (const limit of [0, 10_001, 1.5]) expect(message(() => validateOutboxTablePrune({ olderThanMs: 1, limit })), String(limit)).toBe(LIMIT_MESSAGE)
   })
 })
