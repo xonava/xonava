@@ -2,7 +2,7 @@ name: Databases
 
 on:
   pull_request:
-    branches: [dev, main]
+    branches: [dev, main, "release/**"]
     # Documentation-only pull requests do not need the database jobs (ci.yml still runs verify:docs on every pull request).
     paths-ignore:
       - "docs/**"
