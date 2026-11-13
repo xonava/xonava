@@ -60,10 +60,10 @@ export default defineConfig({
       thresholds: {
         // Enforced ratchet floors for the testing package, measured when they were
         // introduced. Raise these only alongside tests; never lower them.
-        lines: 96,
-        statements: 95,
-        functions: 93,
-        branches: 83,
+        lines: 98,
+        statements: 97,
+        functions: 97,
+        branches: 87,
       },
     },
   },

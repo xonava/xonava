@@ -8,6 +8,15 @@ const emptyConditions = {
   userFilters: { logic: "AND" as const, conditions: [] },
 }
 
+/** Boolean outcome operators: the tiered decision evaluated to a plain allow (true) or deny (false). */
+const booleanOps = {
+  alwaysTrue: () => true,
+  alwaysFalse: () => false,
+  and: (exprs: readonly boolean[]) => exprs.every(Boolean),
+  or: (exprs: readonly boolean[]) => exprs.some(Boolean),
+  not: (expr: boolean) => !expr,
+}
+
 export function runAbacInvariantTests(): void {
   describe("ABAC invariants", () => {
     it("Deny always wins within same priority", () => {
@@ -19,13 +28,7 @@ export function runAbacInvariantTests(): void {
         getPriority: () => 0,
         getEffect: (p) => p.effect,
         getMatch: () => true,
-        ops: {
-          alwaysTrue: () => true,
-          alwaysFalse: () => false,
-          and: (exprs) => exprs.every(Boolean),
-          or: (exprs) => exprs.some(Boolean),
-          not: (expr) => !expr,
-        },
+        ops: booleanOps,
       })
       expect(result).toBe(false)
     })
@@ -39,13 +42,7 @@ export function runAbacInvariantTests(): void {
         getPriority: (p) => p.priority ?? 0,
         getEffect: (p) => p.effect,
         getMatch: () => true,
-        ops: {
-          alwaysTrue: () => true,
-          alwaysFalse: () => false,
-          and: (exprs) => exprs.every(Boolean),
-          or: (exprs) => exprs.some(Boolean),
-          not: (expr) => !expr,
-        },
+        ops: booleanOps,
       })
       expect(result).toBe(true)
     })
@@ -59,13 +56,7 @@ export function runAbacInvariantTests(): void {
         getPriority: (p) => p.priority ?? 0,
         getEffect: (p) => p.effect,
         getMatch: () => true,
-        ops: {
-          alwaysTrue: () => true,
-          alwaysFalse: () => false,
-          and: (exprs) => exprs.every(Boolean),
-          or: (exprs) => exprs.some(Boolean),
-          not: (expr) => !expr,
-        },
+        ops: booleanOps,
       })
       expect(result).toBe(false)
     })
@@ -76,13 +67,7 @@ export function runAbacInvariantTests(): void {
         getPriority: () => 0,
         getEffect: () => "deny",
         getMatch: () => true,
-        ops: {
-          alwaysTrue: () => true,
-          alwaysFalse: () => false,
-          and: (exprs) => exprs.every(Boolean),
-          or: (exprs) => exprs.some(Boolean),
-          not: (expr) => !expr,
-        },
+        ops: booleanOps,
       })
       expect(result).toBe(false)
     })

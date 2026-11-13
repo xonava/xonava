@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { describe, expect, it } from "vitest"
+import { itUnlessMutationRun } from "../../__tests__/mutationRun"
 import { SERIALIZATION_LIMIT_EXCEEDED_ERROR } from "../../spec/formatVersions"
 import { CanonicalJsonError, canonicalJsonString } from "../canonicalJson"
 import {
@@ -126,7 +127,7 @@ describe("fingerprint size limits", () => {
     expect((error as CanonicalJsonError).message).toBe(`fingerprint input bytes ${limit + 1} exceeds format limit ${limit}`)
   })
 
-  it("allows idempotency, outbox and custom separators up to exactly 1 MiB and rejects one byte more", () => {
+  itUnlessMutationRun("allows idempotency, outbox and custom separators up to exactly 1 MiB and rejects one byte more", () => {
     const limit = 1024 * 1024
     const cases: [string, (value: unknown) => string][] = [
       ["framework:idempotency:v1:", fingerprintIdempotency],

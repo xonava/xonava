@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { expectNearLinear } from "../../../__tests__/timing"
+import { itUnlessMutationRun } from "../../../__tests__/mutationRun"
 import { defaultAuditSanitizer } from "../audit"
 import { redactSensitiveText } from "../auditRedaction"
 
@@ -95,7 +96,7 @@ describe("redactSensitiveText is linear-time on adversarial input", () => {
     ["dates without boundary", (n) => "2026-08-05_".repeat(n / 11)],
     ["unicode", (n) => "é.".repeat(n / 2) + "😀@".repeat(n / 8)],
   ]
-  it.each(shapes)("%s: 200 kB grows near-linearly", async (_name, build) => {
+  itUnlessMutationRun.each(shapes)("%s: 200 kB grows near-linearly", async (_name, build) => {
     expect(build(SIZE).length).toBeGreaterThanOrEqual(SIZE / 2)
     await expectNearLinear((size) => { const input = build(size); return () => redactSensitiveText(input) }, { size: SIZE })
     await expectNearLinear((size) => { const input = build(size); return () => defaultAuditSanitizer({ nested: [input] }) }, { size: SIZE })

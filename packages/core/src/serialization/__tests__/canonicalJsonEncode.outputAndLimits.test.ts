@@ -13,6 +13,7 @@ import {
   encodeBase64UrlUnpadded,
   isValidRfc3339Millis,
 } from "../canonicalJson"
+import { itUnlessMutationRun } from "../../__tests__/mutationRun"
 
 function caught(fn: () => unknown): unknown {
   try {
@@ -493,7 +494,7 @@ describe("resource limits", () => {
     expect(canonicalJsonString(sixtyFour)).toBe(`${'{"k":'.repeat(64)}1${"}".repeat(64)}`)
   })
 
-  it("allows 250000 nodes and rejects 250001", () => {
+  itUnlessMutationRun("allows 250000 nodes and rejects 250001", () => {
     const filler = (count: number) => new Array<number>(count).fill(0)
     const atLimit = [filler(99_999), filler(99_999), filler(49_998)] // 1 + 3 + 249996 nodes
     expect(canonicalizeValue(atLimit)).toHaveLength(3)
@@ -501,12 +502,12 @@ describe("resource limits", () => {
     expectCanonicalError(() => canonicalizeValue(over), "canonical JSON total nodes 250001 exceeds maxTotalNodes 250000", LIMIT)
   })
 
-  it("allows 100000 array items and rejects 100001", () => {
+  itUnlessMutationRun("allows 100000 array items and rejects 100001", () => {
     expect(canonicalizeValue(new Array<number>(100_000).fill(1))).toHaveLength(100_000)
     expectCanonicalError(() => canonicalizeValue(new Array<number>(100_001).fill(1)), "array length 100001 exceeds maxArrayItems 100000", LIMIT)
   })
 
-  it("allows 100000 object members and rejects 100001", () => {
+  itUnlessMutationRun("allows 100000 object members and rejects 100001", () => {
     const build = (count: number) => {
       const value: Record<string, number> = {}
       for (let index = 0; index < count; index++) value[`m${index}`] = 0
@@ -524,7 +525,7 @@ describe("resource limits", () => {
     expect(canonicalJsonString({ ["\u20ac".repeat(341)]: 1 })).toBe(`{"${"\u20ac".repeat(341)}":1}`)
   })
 
-  it("limits string values to 8 MiB of UTF-8", () => {
+  itUnlessMutationRun("limits string values to 8 MiB of UTF-8", () => {
     const max = CANONICAL_JSON_LIMITS_V1.maxStringUtf8Bytes
     expect(canonicalizeValue("a".repeat(max))).toHaveLength(max)
     expectCanonicalError(() => canonicalizeValue("a".repeat(max + 1)), `string utf8 bytes ${max + 1} exceeds maxStringUtf8Bytes ${max}`, LIMIT)
@@ -532,7 +533,7 @@ describe("resource limits", () => {
     expectCanonicalError(() => canonicalizeValue("\u20ac".repeat(2_796_203)), `string utf8 bytes 8388609 exceeds maxStringUtf8Bytes ${max}`, LIMIT)
   })
 
-  it("limits canonical output to 16 MiB", () => {
+  itUnlessMutationRun("limits canonical output to 16 MiB", () => {
     const max = CANONICAL_JSON_LIMITS_V1.maxUtf8Bytes
     const half = CANONICAL_JSON_LIMITS_V1.maxStringUtf8Bytes
     // two quoted strings plus the comma and the brackets add 7 bytes
