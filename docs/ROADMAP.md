@@ -4,55 +4,162 @@
 > Behaviour that ships is described by the [specification](spec/README.md) and the [changelog](../CHANGELOG.md),
 > not by this page.
 
-The work toward `0.4.0` ships as small `0.3.x` patches, one theme each. Under the
-[versioning policy](governance.md#versioning) a `0.x` patch carries only fixes and backward-compatible additions,
-so every item that can be additive ships in a patch. `0.4.0` then contains only the changes that break.
+Work ships as small patches, one theme each. Under the [versioning policy](governance.md#versioning) a `0.x` patch
+carries only fixes and backward-compatible additions, so every item that can be additive ships in a patch, usually
+behind an opt-in. The next minor release then contains only the changes that break, mostly turning those opt-ins
+into the default.
 
-## Goals for 0.4
+**Pace.** There is no date for `1.0` and no hurry toward it. A release ships when its theme is finished and proven,
+not on a schedule. One theme at a time, each with its tests, mutation scores and database runs green, and a pause
+after each minor release to let the defaults settle before the next one starts. `0.x` minors can keep coming for
+as long as the core still has gaps; `1.0` is a decision taken once the list below is empty, not a target.
 
-1. **Declare an entity once.** Today an entity is declared as a TypeScript type, validation schemas, entity
-   `fields`, a Drizzle table and a registry column map.
-2. **Reach more runtimes.** The handlers are already Fetch-based; ship the thin bindings.
-3. **Bound the framework tables.** Outbox, inbox, idempotency, audit and job history need retention.
-4. **Make authorization inspectable.** Show why a request was allowed, denied or narrowed.
-5. **Manage the framework schema with standard tooling.** Export the framework tables as Drizzle schema.
+## Direction: core is the specification
 
-## Releases
+Xonava's product is the semantics that `@xonava/core` enforces, not its adapter collection. Adapters translate those
+semantics to a provider; they never weaken them. The goal for the next releases is one rule, applied to every core
+capability:
+
+> Inside a protected Xonava execution path, every value that decides authority or correctness is created by core,
+> attenuated by core, or verified by core before it can influence a protected effect.
+
+Core already does this for the main operation path: authorization plans and verified scopes are registered in
+module-private `WeakSet`s and cannot be forged by a cast, tenant-scoped providers are runtime-branded, plans rewrite
+repository predicates and writable fields, post-images are checked, dynamic facts are re-validated before commit,
+versioned writes require an expected version, and mutations require authorization and atomicity. The remaining work
+is to carry the same discipline through every secondary path (replay, raw access, jobs, workflows, atomic batch,
+durable events) so none of them is a weaker route around it.
+
+What core cannot do is make an untrusted adapter, a raw SQL client or a database administrator trustworthy. Adapter
+trust is therefore earned through conformance evidence, not declared.
+
+## Done
 
 | Release | Theme | Contents | Breaking |
 |---|---|---|---|
-| 0.3.2 | Small additions | Standard Schema validators; a plain Fetch router for Bun, Deno and Cloudflare Workers; a Next.js App Router binding | No |
-| 0.3.3 | Retention and explain | Pruning for outbox, inbox, idempotency, job history and audit; `explain()` for authorization decisions and policy test helpers in `@xonava/testing` | No |
+| 0.3.2 | Small additions | Standard Schema validators; a Fetch router for Bun, Deno and Cloudflare Workers; a Next.js App Router binding | No |
+| 0.3.3 | Retention and explain | Pruning for outbox, inbox, idempotency, job history and audit; `explain()` for authorization decisions and policy test helpers | No |
 | 0.3.4 | Declare once | `defineDrizzleEntity(table, options)` for PostgreSQL, MySQL and D1, proven equal to the hand-written definition | No |
 | 0.3.5 | Framework schema | Framework tables exported as Drizzle schema; a schema version table and an opt-in startup check | No |
-| 0.4.0 | Breaking changes only | The schema version check becomes mandatory; schedule backoff counts consecutive failures (new column, migration on every database) | Yes |
+| 0.4.0 | Breaking changes only | The schema version check is mandatory; schedule backoff counts consecutive failures | Yes |
 
-A starter (`npm create xonava`) would be a fourth package and change the lockstep rule in
-[governance](governance.md#versioning), so it waits for a separate decision after `0.4.0`.
+## Next: core hardening (0.4.1–0.4.5, then 0.5.0)
+
+Each gap below was checked against the code or [known limitations](KNOWN-LIMITATIONS.md); the evidence column says
+where.
+
+### 0.4.1 — Authority you cannot forget or forge
+
+| Item | Gap today (evidence) | Change |
+|---|---|---|
+| Mandatory mutation authority | An authorizer returning `{ allowed: true }` without a plan gets no row or field constraint (`authorizationPlanEnforcement.ts`: no plan returns `undefined`). Absence means full authority. | Add `createUnrestrictedMutationPlan({ identity, scope, writableFields })`, a core-issued plan for deliberately unconstrained mutations, and an opt-in strict mode in which an allowed mutation without a plan fails. |
+| Core-issued replay grant | `InboxPort.replay()` takes `authorized: true`, a boolean any caller can pass. | `issueReplayGrant(plan, target)` returns a `WeakSet`-registered `ReplayGrant`; adapters accept the grant. The boolean stays, deprecated, until 0.5.0. |
+| Raw persistence behind a runtime grant | `InfrastructureRawDataAccessCapability` is a structural object. | Raw access opens only with a core-issued grant bound to one datasource; no operation context exposes the factory. |
+
+Tests: a plain object, a spread copy, a JSON round trip and a cast of every grant or plan fail; only the issued
+object works.
+
+### 0.4.2 — Correctness edges
+
+| Item | Gap today (evidence) | Change |
+|---|---|---|
+| Calendar dates | A server-written `Date` that is not UTC midnight is evaluated as an instant and can slip past a date-equality deny (known limitations, "Date fields on write"). | Opt-in strict `date` fields: accept only `YYYY-MM-DD` (or a UTC-midnight `Date`, normalized), reject anything else before authorization. |
+| Whole-operation retry | MySQL first sequence allocation can deadlock and callers must retry the transaction themselves (known limitations). | `transaction: { isolation, retry: { maxAttempts, on: ["deadlock", "serialization_failure"], backoff } }` on an operation; the whole attempt, including reads and outbox staging, is replayed, never a single statement. |
+| Classified driver errors | Any non-framework error that escapes a transaction becomes a `PersistenceError` with driver detail removed (known limitations, "Driver errors"), so callers cannot tell a deadlock from a constraint failure. | A stable, detail-free classification on `PersistenceError` (`deadlock`, `serialization_failure`, `lock_timeout`, `unique_violation`, `unknown`) from every adapter; the retry policy above uses it. |
+| Nested atomicity contract | Nested operations join the parent; a failed child fails the parent; no savepoints (known limitations). | State `abort-parent` as the explicit, tested invariant (a nested operation can never commit on its own). Savepoints come later as an opt-in mode that providers without them (D1) refuse at construction. |
+| Operation ordering as a contract | The order idempotency reservation → transaction → pre-image authorization → mutation → post-image check → audit/outbox → commit → idempotency finalize → post-commit effects is implemented but not specified. | Specify it in `docs/spec`, and add crash tests that kill the process after each boundary on every database. |
+
+### 0.4.3 — Durable execution
+
+| Item | Gap today (evidence) | Change |
+|---|---|---|
+| Durable authority for deferred work | Events carry `DurableAuthorityProvenanceV1`; jobs and workflows carry scope but no equivalent provenance. | One versioned `DurableExecutionAuthorityV1` (identity provenance, scope, causation, basis, issued-at, revalidation policy, definition version) on jobs, workflows, schedules and replay. A worker never runs on ambient privileges. |
+| Durable outbox provenance at construction | `NewOutboxRecord.provenance` is optional; publication later fails without it. | A durable record type that requires provenance, separate from an explicitly internal record. |
+| Workflow signal scope | Signal identifiers are deduplicated across all instances and tenants; a reused id on another instance is silently dropped (known limitations). | Per-instance signal identity (new unique key and migration); global dedupe only on explicit request. |
+| Job reservation versus start | A claimed job can lose its lease before it starts, and its attempt was already counted at claim time (known limitations). | Split reserve from start: the attempt counts at start; a reservation that expires spends nothing. |
+| Terminal job history | Dead-lettering an exhausted claim is a separate statement and writes no history (known limitations). | Every terminal transition writes its history atomically, or the store advertises that it cannot. |
+
+### 0.4.4 — Adapter trust and inspectability
+
+| Item | Gap today (evidence) | Change |
+|---|---|---|
+| Certified capabilities | Execution capabilities already distinguish `proven`, `experimental` and `unsupported`; custom adapters are outside certification. | Capability evidence produced by the `@xonava/testing` conformance profiles and checked at startup; operations that need transactions, OCC, tenant predicates or fenced leases refuse a provider without it. |
+| Predicate push-down as a security capability | When a projection omits predicate fields, core cannot recheck the row and trusts the database filter. | Adversarial predicate vectors (`NOT`, null logic, Unicode, temporal, numeric bounds, projection) as part of certification. |
+| Invariant manifest | An operation's guarantees are spread across its definition. | A compiled, machine-readable manifest per operation (authorization, tenant scope, transaction, OCC, idempotency, audit, effects, required capabilities) that bootstrap and tests can check. |
+| Query-plan explain | `explain()` covers decisions, not the repository plan. | `explainAuthorizationPlan()`: the normalized predicate, the allowed fields and which policy produced each restriction. |
+
+### 0.4.5 — Close the remaining known limitations
+
+| Item | Gap today (evidence) | Change |
+|---|---|---|
+| Reference migrations for every framework table | PostgreSQL and D1 ship no migrations for jobs, job executions, schedules, idempotency, outbox and audit; applications declare them (known limitations, "Framework schema in drizzle-kit"). MySQL ships them all. | Reference migrations and Drizzle schema exports for those tables on PostgreSQL and D1, proven equal to what the stores expect, as for MySQL. |
+| Schema check beyond READY | `CRUD()` handlers and plain stores have no READY state and never run the check; one passed check satisfies a plan with several datasources; only migration ids are compared, not columns (known limitations). | A startup guard that `CRUD()` and the stores can take; one check per datasource; an opt-in column comparison against the shipped schema. |
+| One bad schedule row stalls a batch | A schedule whose `scope` is missing or invalid makes `claimDueSchedules` throw; the other schedules in the batch wait for their leases to expire (known limitations, "Unknown schedule scope"). | Quarantine the bad row (mark it, release its lease, report it) and return the rest of the batch. |
+| Pending receipts of ended workflows | Pending signal receipts of an instance that becomes terminal or is cancelled are kept forever (known limitations). | Close them when the instance ends, and prune them with the other delivery records. |
+| D1 job-progress retention | D1 job-progress rows are never pruned (known limitations, "Retention is manual"). | A D1 job-progress prune, which needs the job status the fence table lacks. |
+| Retention runs itself | Nothing calls `prune`; applications must schedule it (known limitations). | An opt-in retention runner on the existing schedule machinery that calls every configured `prune` with bounded batches and reports what it deleted. |
+| Cache-prefix check everywhere | Duplicate entity cache prefixes are detected only for entities in a Drizzle registry; `CRUD()` without a registry must call `assertUniqueEntityCachePrefixes` itself (known limitations). | `CRUD()` runs the check on the resources it is given. |
+
+After 0.4.5, what remains in [known limitations](KNOWN-LIMITATIONS.md) is either a provider fact (D1 has no interactive
+transactions, PostgreSQL `text` cannot hold U+0000, MySQL timeouts work through session limits), an operational
+requirement (migration order, rolling deployment, the MySQL session time zone), or a deliberate fail-closed choice
+(cloned trusted scopes are charged to the caller, the in-memory rate limiter refuses when full). Those stay
+documented; they are not defects.
+
+### 0.5.0 — Breaking changes only
+
+The opt-ins above become the default: strict mutation authority, the `authorized: true` replay boolean removed,
+durable outbox provenance required, strict `date` fields, per-instance signal ids, attempts counted at start, and
+read operations declaring `exposure: "internal" | "protected" | "public"`, where `protected` requires authorization
+and `public` must be declared rather than implied by a missing authorizer. The older `tenant:N:` idempotency scope
+encoding is removed; only `fscope:v1:` remains, with a migration for stored keys.
 
 ## Rules for every release
 
 - **One theme per release**, on its own branch, merged through `dev` into `main`.
 - **No parallel paths.** A new entry point reuses the existing validation, authorization and concurrency code. It
   never re-implements them.
+- **Fail closed.** A new capability that cannot prove its guarantee refuses to run; it never degrades silently.
 - **Tests that prove behaviour**, not only types: unit and contract tests, a differential or conformance test when a
-  new path must agree with an existing one, and mutation testing of the changed modules at or above the
-  [mutation gate](../packages/adapters/stryker.config.mjs). New modules join a slice in `.github/mutation-slices.json`.
+  new path must agree with an existing one, adversarial tests for every grant (forged, copied, cast), and mutation
+  testing of the changed modules at or above the [mutation gate](../packages/adapters/stryker.config.mjs). New modules
+  join a slice in `.github/mutation-slices.json`.
 - **No compatibility aliases or silent fallbacks**, as [governance](governance.md#compatibility-and-versioning) requires.
-- **Release evidence.** A patch changeset, the API manifest and [export reference](reference/package-exports.md)
-  updated, [known limitations](KNOWN-LIMITATIONS.md) updated, and a green release check on PostgreSQL, MySQL and D1.
+  A deprecated path lives for one minor release at most.
+- **Release evidence.** A changeset, the API manifest and [export reference](reference/package-exports.md) updated,
+  [known limitations](KNOWN-LIMITATIONS.md) updated, and a green release check on PostgreSQL, MySQL and D1.
 
-## After 0.4
+## After 0.5
 
-Ordered by how much each closes the gap with comparable frameworks while keeping the guarantees:
+Ordered by value once the hardening is done:
 
-- **API surface.** OpenAPI generated from `CRUD()`, checked against handler behaviour; a typed Fetch client that sends
-  versions and idempotency keys; relations with authorized includes.
-- **Durability.** Savepoints, persistence codecs, child workflows, continue-as-new, workflow versioning, a tracer
-  interface with an OpenTelemetry adapter, and an operations CLI for jobs, workflows and the outbox.
+- **Composition.** A deadline and `AbortSignal` accepted by every I/O port; operation-level idempotency policy
+  (`required` with a transport key, `derived`, or `forbidden`); one fencing abstraction shared by jobs, workflows,
+  inbox, schedules and leases; read consistency classes (`strong`, `transaction`, `bounded-stale`, `eventual`);
+  retry-safe versus commit-only effect typing.
+- **Atomic batch with authorization.** A semantic batch command set (insert, conditional update and delete, audit,
+  outbox, idempotency commit, cache generation) that adapters translate, so atomic-batch operations can run under a
+  mutation plan instead of being refused.
+- **API surface.** OpenAPI generated from `CRUD()` and checked against handler behaviour; a typed Fetch client that
+  sends versions and idempotency keys; relations with authorized includes.
+- **Interoperability.** An OpenTelemetry bridge (operation, transaction, authorization, outbox, job and workflow
+  spans with low-cardinality attributes; W3C trace context carried through outbox messages); OpenFeature alignment
+  for feature flags.
+- **Durability.** Opt-in savepoints, persistence codecs, child workflows, workflow definition pinning on top of the
+  existing state upcasters, and an operations CLI for jobs, workflows and the outbox.
 - **Differentiators.** Authorized live queries fed by the outbox, PostgreSQL row-level security generated from ABAC
   policies, a libSQL adapter, compiled predicates and indexed policy bundles with published benchmarks.
 - **1.0.** Frozen persistence schemas and wire formats, API reports in CI, an external review of the ABAC compiler,
   and migration guides.
 
-Out of scope: a content admin UI, an ORM, MongoDB, and GraphQL before OpenAPI.
+## Non-goals
+
+- A reflection-based dependency-injection container. Explicit capability wiring is a strength; a light module graph
+  that validates requirements at bootstrap is the most that fits.
+- A general ORM or query builder. The repository contract is narrow on purpose; it is what keeps authorization and
+  query budgets portable. Raw access stays an explicit, granted escape hatch.
+- A Temporal-equivalent workflow engine. Xonava keeps transactional business workflows with durable state, fencing,
+  signals and compensation; replay-based durable execution belongs to an integration, not to core.
+- A policy language. Xonava turns a decision into an execution constraint; engines such as OPA or CASL can supply the
+  decision.
+- A frontend cache, a content admin UI, MongoDB, and GraphQL before OpenAPI.
