@@ -1,6 +1,13 @@
 import { ConfigurationError } from "../domain/errors.js"
 import type { CompiledFrameworkPlan } from "./compiledPlan.js"
 
+/**
+ * Readiness key of the framework schema version check. The compiler adds this requirement to every plan that declares a datasource,
+ * and only a passed startup check with this key satisfies it (see `FrameworkRuntimeRegistry.readyAfterStartupChecks`): it cannot be
+ * declared by a definition or claimed through `satisfiedReadiness`.
+ */
+export const FRAMEWORK_SCHEMA_VERSION_CHECK_KEY = "framework-schema-version"
+
 export function assertFrameworkReady(plan: CompiledFrameworkPlan, satisfied: ReadonlySet<string>): void {
   const missing = plan.readiness.requirements.filter((requirement) => !satisfied.has(requirement.key))
   if (missing.length) throw new ConfigurationError(`framework readiness requirements missing: ${missing.map((item) => item.key).join(", ")}`)
@@ -11,7 +18,7 @@ export function requiredReadinessKeys(plan: CompiledFrameworkPlan): ReadonlySet<
 }
 
 /**
- * An opt-in check run before the runtime becomes READY, such as an adapter's framework schema version check. `check` rejects
+ * A check run before the runtime becomes READY, such as an adapter's framework schema version check. `check` rejects
  * (for example with a ConfigurationError) to refuse startup; once it resolves, `key` counts as a satisfied readiness requirement.
  */
 export interface FrameworkStartupCheck {

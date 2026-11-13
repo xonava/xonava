@@ -10,7 +10,7 @@ const schedules = pgTable("schedules", {
   id: text("id").primaryKey(), jobType: text("job_type"), jobVersion: integer("job_version"), tenantId: text("tenant_id"), scope: text("scope"), scopeKey: text("scope_key"), payload: text("payload"),
   cronExpression: text("cron_expression"), timezone: text("timezone"), enabled: boolean("enabled"), overlapPolicy: text("overlap_policy"), misfirePolicy: text("misfire_policy"),
   nextRunAt: timestamp("next_run_at"), lastRunAt: timestamp("last_run_at"), lastStatus: text("last_status"), lastError: text("last_error"), leaseOwner: text("lease_owner"),
-  leaseExpiresAt: timestamp("lease_expires_at"), claimToken: text("claim_token"),
+  leaseExpiresAt: timestamp("lease_expires_at"), claimToken: text("claim_token"), failureCount: integer("failure_count"),
   paused: boolean("paused"), effectiveFrom: timestamp("effective_from"), effectiveUntil: timestamp("effective_until"), remainingOccurrences: integer("remaining_occurrences"),
   calendarExclusionKey: text("calendar_exclusion_key"), owner: text("owner"), description: text("description"),
 })
@@ -21,7 +21,7 @@ const baseColumns = () => {
 }
 const scheduleRow = (overrides: Record<string, unknown> = {}) => ({
   id: "s1", scope: "system", scopeKey: null, jobType: "report", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "0 * * * *", timezone: "Europe/Berlin",
-  overlapPolicy: "skip", misfirePolicy: "fire_now", nextRunAt: NOW, lastRunAt: null, lastStatus: "idle", claimToken: "ct", ...overrides,
+  overlapPolicy: "skip", misfirePolicy: "fire_now", nextRunAt: NOW, lastRunAt: null, lastStatus: "idle", claimToken: "ct", failureCount: 0, ...overrides,
 })
 const affected = (rowCount: number) => ({ rowCount })
 

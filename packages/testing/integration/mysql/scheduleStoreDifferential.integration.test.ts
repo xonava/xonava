@@ -6,11 +6,11 @@ import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe, it } from "vitest"
 import { DrizzleMySqlJobStore, DrizzleMySqlScheduleStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl } from "./database.js"
-import { applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration, applyMySqlScheduleNextRunNullableMigration } from "../../fixtures/mysql/bootstrap.js"
+import { applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration, applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration } from "../../fixtures/mysql/bootstrap.js"
 import { assertConcurrentClaimInvariants, assertScheduleStoreMatchesReference, scaledTimeoutMs, type ScheduleDriver } from "../shared/scheduleStoreDifferential.js"
 import {
   assertClaimWithoutNowUsesTheClock, assertDispatcherEnqueuesEachOccurrenceOnce, assertElapsedLeaseExpiryFencesOldOwner, assertLiveClaimsDoNotConsumeClaimLimit,
-  assertNullNextRunAtRetiresSchedule, assertRenewalNeverShortensLease, assertScheduleScopeKeysRoundTrip,
+  assertConsecutiveFailuresBackOffAndResetOnSuccess, assertNullNextRunAtRetiresSchedule, assertRenewalNeverShortensLease, assertScheduleScopeKeysRoundTrip, assertStaleOwnerCannotChangeFailureCount,
 } from "../shared/scheduleStoreDifferentialScenarios.js"
 
 // Own database: other suites share this server.
@@ -40,6 +40,8 @@ describe("MySQL schedule store differential", () => {
     await applyMySqlScheduleNextRunNullableMigration(pool)
     await applyMySqlJobScopeKeyMigration(pool)
     await applyMySqlByteExactIdentifiersMigration(pool, ["schedules", "jobs", "job_executions"])
+    await applyMySqlSchemaVersionMigration(pool)
+    await applyMySqlScheduleFailureCountMigration(pool)
     jobStore = new DrizzleMySqlJobStore(pool)
     driver = {
       label: "mysql", store: new DrizzleMySqlScheduleStore(pool), nullableNextRunAt: true,
@@ -61,6 +63,7 @@ describe("MySQL schedule store differential", () => {
   it("claims by the real clock when no time is given", async () => { await assertClaimWithoutNowUsesTheClock(driver) })
   it("fences the old owner after a lease really runs out", async () => { await assertElapsedLeaseExpiryFencesOldOwner(driver) })
   it("retires a schedule advanced with no next occurrence", async () => { await assertNullNextRunAtRetiresSchedule(driver) })
+  it("never lets a stale owner change the failure counter, and clamps it at the 32-bit maximum", async () => { await assertStaleOwnerCannotChangeFailureCount(driver) })
   it("enqueues each materialized occurrence exactly once across workers and crashes", async () => {
     await assertDispatcherEnqueuesEachOccurrenceOnce({
       driver, jobStore,
@@ -68,4 +71,7 @@ describe("MySQL schedule store differential", () => {
       clearJobs: async () => { await pool.query("DELETE FROM job_executions"); await pool.query("DELETE FROM jobs") },
     })
   }, 60_000)
+  it("backs off by the count of consecutive failures and resets the count on success", async () => {
+    await assertConsecutiveFailuresBackOffAndResetOnSuccess({ driver, jobStore, clearJobs: async () => { await pool.query("DELETE FROM job_executions"); await pool.query("DELETE FROM jobs") } })
+  })
 })

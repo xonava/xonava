@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -60,7 +60,7 @@ const scopeColumns = () => ({
 })
 
 /**
- * Drizzle definitions of the MySQL framework tables, matching the reference migrations after `0007` column for column (names,
+ * Drizzle definitions of the MySQL framework tables, matching the reference migrations after `0008` column for column (names,
  * types, character sets and collations, nullability, defaults, generated columns, keys, indexes and checks). Include the tables in
  * your drizzle-kit schema to have drizzle-kit manage them. drizzle-kit creates a new database directly in its final shape; an
  * existing database must still be brought there with the reference migrations (MySQL `0002` and `0006` rebuild tables).
@@ -301,6 +301,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     calendarExclusionKey: id("calendar_exclusion_key", 100),
     owner: id("owner", 100),
     description: varchar("description", { length: 255 }),
+    failureCount: int("failure_count").notNull().default(0),
   }, (t) => [index(`${names.schedules}_due_idx`).on(t.enabled, t.nextRunAt)])
 
   const schemaVersion = table(names.schemaVersion, {

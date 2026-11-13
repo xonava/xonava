@@ -248,9 +248,15 @@ interface TickContext { now: number; cap: number | undefined; backoff: { initial
 
 const codePointTruncate = (text: string, max: number): string => Array.from(text).slice(0, max).join("")
 
+/** Independent, iterative reference of the failure backoff: initialDelayMs doubled once per earlier failure in a row, capped. */
+function referenceFailureDelayMs(consecutiveFailures: number, backoff: TickContext["backoff"]): number {
+  let delay = backoff.initialDelayMs
+  for (let failure = 1; failure < consecutiveFailures && delay < backoff.maxDelayMs; failure++) delay *= 2
+  return Math.min(delay, backoff.maxDelayMs)
+}
+
 function failureAdvance(record: ClaimModel["terminal"] & { kind: "fail" }, claim: ClaimRecord["claim"], ctx: TickContext): ExpectedAdvance {
-  const since = claim.lastStatus === "failed" && claim.lastRunAt ? Math.max(0, ctx.now - claim.lastRunAt.getTime()) : 0
-  const delay = Math.min(ctx.backoff.maxDelayMs, Math.max(ctx.backoff.initialDelayMs, since * 2))
+  const delay = referenceFailureDelayMs(claim.consecutiveFailures + 1, ctx.backoff)
   return { nextRunAt: claim.nextRunAt.getTime(), lastRunAt: ctx.now, lastStatus: "failed", lastError: codePointTruncate(record.message, 512), retryAt: ctx.now + delay }
 }
 
@@ -411,7 +417,7 @@ class Runner {
       enabled: spec.enabled, paused: false,
       effectiveFrom: spec.windowFromMin === null ? null : world.now + spec.windowFromMin * MINUTE,
       effectiveUntil: spec.windowUntilMin === null ? null : world.now + spec.windowUntilMin * MINUTE,
-      remaining: spec.remaining, calendarKey: spec.calendarKey, nextRunAt, lastRunAt: null, lastStatus: null, lastError: null, leaseOwner: null, claimToken: null, leaseExpiresAt: null,
+      remaining: spec.remaining, calendarKey: spec.calendarKey, nextRunAt, lastRunAt: null, lastStatus: null, lastError: null, leaseOwner: null, claimToken: null, leaseExpiresAt: null, failureCount: 0,
     }
   }
 

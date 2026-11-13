@@ -27,15 +27,20 @@ drizzle-kit creates a new database in the final shape. For a database created wi
 
 ### Schema version check
 
-The reference migrations record themselves in `xonava_schema_version` (one row per migration id, the file name without `.sql`; PostgreSQL and D1 `0006`, MySQL `0007`). If drizzle-kit creates your tables, insert the rows for the reference migrations your schema matches (the `PG_FRAMEWORK_MIGRATIONS`, `MYSQL_FRAMEWORK_MIGRATIONS` or `D1_FRAMEWORK_MIGRATIONS` ids), for example in a custom migration. `assertPgFrameworkSchemaVersion(pool, { schema? })`, `assertMySqlFrameworkSchemaVersion(pool, { database? })` and `assertD1FrameworkSchemaVersion(db)` throw a `ConfigurationError` that names the missing table or the missing migrations. The startup check is opt-in:
+The reference migrations record themselves in `xonava_schema_version` (one row per migration id, the file name without `.sql`; PostgreSQL and D1 `0006`, MySQL `0007`). If drizzle-kit creates your tables, insert the rows for the reference migrations your schema matches (the `PG_FRAMEWORK_MIGRATIONS`, `MYSQL_FRAMEWORK_MIGRATIONS` or `D1_FRAMEWORK_MIGRATIONS` ids), for example in a custom migration. `assertPgFrameworkSchemaVersion(pool, { schema? })`, `assertMySqlFrameworkSchemaVersion(pool, { database? })` and `assertD1FrameworkSchemaVersion(db)` throw a `ConfigurationError` that names the missing table or the missing migrations. Each takes `requiredMigrations` to check a subset of the ids instead of all of them.
+
+**The check is required to reach READY.** `compileFramework` adds the readiness requirement `framework-schema-version` (`FRAMEWORK_SCHEMA_VERSION_CHECK_KEY` in `@xonava/core/bootstrap`) to every plan that declares a datasource. Only a passed startup check with that key satisfies it, so start the runtime with the adapter's check:
 
 ```ts
 import { createPgFrameworkSchemaCheck } from "@xonava/adapters/drizzle-pg"
+// MySQL: createMySqlFrameworkSchemaCheck(pool); D1: createD1FrameworkSchemaCheck(env.DB)
 
 await runtime.readyAfterStartupChecks({
-  satisfiedReadiness: new Set(["database"]),
   startupChecks: [createPgFrameworkSchemaCheck(pool)],
+  satisfiedReadiness: new Set(["database"]), // your plan's other requirements, if any
 })
 ```
 
-Without `startupChecks`, `readyAfterStartupChecks` is `ready()`. A failing check rejects and the runtime stays `SEALED`. The check key, `framework-schema-version`, also satisfies a readiness requirement of that name.
+Without the check, `ready()` and `readyAfterStartupChecks()` throw `framework readiness requirements missing: framework-schema-version`. A failing check rejects with its own error (for example `PostgreSQL framework schema is missing reference migrations: 0006_schema_version (not recorded in public.xonava_schema_version)`) and the runtime stays `SEALED`; fix the database and call `readyAfterStartupChecks` again. The key cannot be claimed through `satisfiedReadiness` (that throws), and a definition cannot declare a readiness requirement with that key: the compiler owns it. There is no opt-out. A plan without a datasource has no such requirement.
+
+An application that serves `CRUD()` handlers without a compiled plan has no READY state. Call the `assert*FrameworkSchemaVersion` function of your database before it starts serving.

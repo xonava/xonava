@@ -6,6 +6,7 @@ import { runFrameworkStartupChecks } from "@xonava/core/bootstrap"
 import { ConfigurationError } from "@xonava/core/domain"
 import { assertD1FrameworkSchemaVersion, createD1FrameworkSchemaCheck } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema, D1_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-d1/schema"
+import { applyShippedD1Migrations as applyShipped, d1MigrationStatements as statements } from "./frameworkMigrations.js"
 import { expectSameTables, normalizeSqlExpression, readShippedMigrations, sortedRecord, type ColumnShape, type TableShape } from "../shared/frameworkSchemaShape.js"
 
 /** Tables the reference migrations create for the @xonava/testing fixtures only; no store reads them, so the Drizzle schema omits them. */
@@ -18,25 +19,6 @@ type Row = Record<string, unknown>
 const dialect = new SQLiteSyncDialect()
 const render = (value: SQL) => dialect.sqlToQuery(value).sql
 const all = async (db: D1, sql: string, ...values: unknown[]): Promise<Row[]> => (await db.prepare(sql).bind(...values).all()).results as Row[]
-const statements = (source: string) => source.split("\n").map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("--"))
-
-/**
- * Applies the shipped files statement by statement (D1 exec is one statement per line). The statements on the deployment-owned
- * `jobs` and `schedules` tables (0003, 0005) fail with "no such table" here, as in the fixture bootstrap; they are the only ones skipped.
- */
-async function applyShipped(db: D1, upTo = Number.POSITIVE_INFINITY): Promise<string[]> {
-  const skipped: string[] = []
-  for (const migration of await readShippedMigrations("d1")) {
-    if (Number.parseInt(migration.name, 10) > upTo) continue
-    for (const statement of statements(migration.sql)) {
-      try { await db.exec(statement) } catch (error) {
-        if (!/no such table: main\.(jobs|schedules)|no such table: (jobs|schedules)/i.test(String((error as Error).message) + String((error as { cause?: Error }).cause?.message ?? ""))) throw error
-        skipped.push(statement)
-      }
-    }
-  }
-  return skipped
-}
 
 /** The CHECK expressions written into a CREATE TABLE statement (SQLite keeps no other record of them). */
 function checkExpressions(createSql: string): string[] {
@@ -126,6 +108,7 @@ describe("D1 framework schema matches the shipped reference migrations", () => {
       "CREATE INDEX IF NOT EXISTS jobs_partition_head_idx ON jobs (partition_key, scope, tenant_id, status) WHERE partition_key IS NOT NULL;",
       "ALTER TABLE jobs ADD COLUMN scope_key TEXT;",
       "ALTER TABLE schedules ADD COLUMN scope_key TEXT;",
+      "ALTER TABLE schedules ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0;",
     ])
   })
 
@@ -150,21 +133,22 @@ describe("D1 framework schema matches the shipped reference migrations", () => {
     await applyShipped(versions, 5)
     await expect(assertD1FrameworkSchemaVersion(versions)).rejects.toThrow(new ConfigurationError(missingTable))
 
-    const last = (await readShippedMigrations("d1")).at(-1)!
-    for (const statement of statements(last.sql)) await versions.exec(statement)
+    // The version migration and every later file (each records itself; 0007's column change has no schedules table here).
+    await applyShipped(versions, Number.POSITIVE_INFINITY, 5)
     await expect(assertD1FrameworkSchemaVersion(versions)).resolves.toBeUndefined()
 
     await versions.exec("DELETE FROM xonava_schema_version WHERE migration_id IN ('0004_lease_records', '0006_schema_version')")
     await expect(assertD1FrameworkSchemaVersion(versions)).rejects.toThrow(new ConfigurationError("D1 framework schema is missing reference migrations: 0004_lease_records, 0006_schema_version (not recorded in xonava_schema_version)"))
 
+    const versionFile = (await readShippedMigrations("d1")).find((migration) => migration.name === "0006_schema_version.sql")!
     const before = await all(versions, "SELECT applied_at_ms FROM xonava_schema_version WHERE migration_id = '0001_framework'")
-    for (const statement of statements(last.sql)) await versions.exec(statement)
+    for (const statement of statements(versionFile.sql)) await versions.exec(statement)
     await expect(assertD1FrameworkSchemaVersion(versions)).resolves.toBeUndefined()
     expect(await all(versions, "SELECT applied_at_ms FROM xonava_schema_version WHERE migration_id = '0001_framework'")).toEqual(before)
     expect(await all(versions, "SELECT COUNT(*) AS n FROM xonava_schema_version")).toEqual([{ n: D1_FRAMEWORK_MIGRATIONS.length }])
   })
 
-  it("runs as an opt-in startup check", async () => {
+  it("runs as a startup check", async () => {
     await expect(runFrameworkStartupChecks([createD1FrameworkSchemaCheck(db)])).resolves.toEqual(new Set(["framework-schema-version"]))
     await expect(runFrameworkStartupChecks([createD1FrameworkSchemaCheck(db, { table: "absent_versions" })])).rejects.toThrow(new ConfigurationError(missingTable.replace("table xonava_schema_version", "table absent_versions")))
   })

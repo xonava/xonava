@@ -106,7 +106,7 @@ describe("schedule regressions", () => {
       return {
         scheduleId: "s1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}",
         cronExpression: "*/5 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "queue_all" },
-        nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, claimToken: "claim-1",
+        nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, claimToken: "claim-1",
       }
     }
 
@@ -137,7 +137,7 @@ describe("schedule regressions", () => {
       return {
         scheduleId: "s1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}",
         cronExpression: "*/5 * * * *", timezone: "UTC", overlapPolicy: { type: overlap }, misfirePolicy: { type: misfire },
-        nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus, claimToken: "claim-2",
+        nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus, consecutiveFailures: 0, claimToken: "claim-2",
       }
     }
     function run(claim: FencedScheduleClaim, jobs: { prior?: Partial<StoredJob> | null; existing?: Partial<StoredJob> | null } = {}) {
@@ -189,7 +189,7 @@ describe("schedule regressions", () => {
       const claim: FencedScheduleClaim = {
         scheduleId: "s1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}",
         cronExpression: "*/5 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: misfire },
-        nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, claimToken: "claim-1",
+        nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, claimToken: "claim-1",
         lifecycle: compileScheduleLifecycle({ calendarExclusionKey: "cal" }),
       }
       const advance = vi.fn(async () => true)
@@ -247,7 +247,7 @@ describe("schedule regressions", () => {
       const row: WorldSchedule = {
         id: "s1", scope: "platform", payload: "{}", cron: "*/5 * * * *", timezone: "UTC", overlap: "skip", misfire: "queue_all", enabled: true, paused: false,
         effectiveFrom: null, effectiveUntil: null, remaining: null, calendarKey: null, nextRunAt: start - 20 * MINUTE, lastRunAt: null, lastStatus: null, lastError: null,
-        leaseOwner: null, claimToken: null, leaseExpiresAt: null,
+        leaseOwner: null, claimToken: null, leaseExpiresAt: null, failureCount: 0,
       }
       world.put(row)
       return { world, row, first: `schedule:s1:${new Date(row.nextRunAt!).toISOString()}` }
@@ -278,28 +278,32 @@ describe("schedule regressions", () => {
     )
   })
 
-  describe("repeated failures back off for up to the default maximum before the schedule is claimable again (seed 202 run 59)", () => {
-    it("holds a schedule that failed twice, 12 h apart, for 15 minutes, then materializes its whole backlog", async () => {
+  describe("repeated failures back off by their count, not by the time between them (seed 202 run 59)", () => {
+    it("holds a schedule that failed twice, 12 h apart, for 10 seconds, then materializes its whole backlog and resets the count", async () => {
       const MINUTE = 60_000
       const start = Date.UTC(2026, 7, 1, 10, 20)
       const world = new ScheduleWorld(start)
       const row: WorldSchedule = {
         id: "s1", scope: "system", payload: "{}", cron: "*/10 * * * *", timezone: "UTC", overlap: "queue", misfire: "queue_all", enabled: true, paused: false,
         effectiveFrom: null, effectiveUntil: null, remaining: null, calendarKey: null, nextRunAt: start - 30 * MINUTE, lastRunAt: null, lastStatus: null, lastError: null,
-        leaseOwner: null, claimToken: null, leaseExpiresAt: null,
+        leaseOwner: null, claimToken: null, leaseExpiresAt: null, failureCount: 0,
       }
       world.put(row)
       const tick = (maxQueueAllOccurrences: number) => materializeDueSchedules({ scheduleStore: world.scheduleStore, jobStore: world.jobStore, workerId: "w1", now: new Date(world.now), renewalClock: world.renewalClock, maxQueueAllOccurrences })
       expect((await tick(-1)).errors).toEqual(["maxQueueAllOccurrences must be a positive integer"])
       world.now += 12 * 60 * MINUTE
       expect((await tick(2.5)).errors).toEqual(["maxQueueAllOccurrences must be a positive integer"])
-      // The second failure came 12 h after the first, so the delay is capped at the 15 minute maximum rather than 10 minutes.
-      world.now += 10 * MINUTE + 1
+      // The second failure in a row waits initialDelayMs * 2 = 10 s, however long ago the first one was (the old
+      // elapsed-time rule held it for the 15 minute maximum).
+      expect(row.failureCount).toBe(2)
+      expect(row.leaseExpiresAt).toBe(world.now + 10_000)
+      world.now += 10_000 - 1
       expect(await tick(1000)).toMatchObject({ schedulesProcessed: 0, jobsEnqueued: 0, errors: [] })
-      world.now += 5 * MINUTE
+      world.now += 1
       expect(await tick(1000)).toMatchObject({ schedulesProcessed: 1, errors: [] })
       expect(world.jobs.size).toBeGreaterThan(0)
       expect(row.nextRunAt).toBeGreaterThan(world.now)
+      expect(row.failureCount).toBe(0)
     })
   })
 

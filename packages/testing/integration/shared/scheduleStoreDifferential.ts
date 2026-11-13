@@ -20,7 +20,7 @@
  *  - nextRunAt values are made unique per row, because the stores order by nextRunAt only (ties are unspecified).
  */
 import { expect } from "vitest"
-import { assertDurableIdentifier, scheduleOccurrencesConsumed, type FencedScheduleClaim, type ScheduleStore } from "@xonava/core/execution"
+import { assertDurableIdentifier, MAX_SCHEDULE_FAILURE_COUNT, scheduleOccurrencesConsumed, type FencedScheduleClaim, type ScheduleStore } from "@xonava/core/execution"
 import { forAllAsync, scaledRuns, type Rng } from "../../../core/src/__tests__/differential/harness.js"
 import { TIMING_SCALE } from "../../../core/src/__tests__/timing.js"
 
@@ -82,6 +82,8 @@ export interface RefRow {
   calendarKey: string | null
   owner: string | null
   description: string | null
+  /** Consecutive failures (failure_count): a failed advance increments it (clamped), any other advance resets it to 0. */
+  failureCount: number
 }
 
 type Kind = "text" | "int" | "bool" | "time"
@@ -89,14 +91,14 @@ const FIELD_KINDS: Record<keyof RefRow, Kind> = {
   id: "text", scope: "text", tenantId: "text", scopeKey: "text", jobType: "text", jobVersion: "int", payload: "text", cronExpression: "text", timezone: "text",
   enabled: "bool", paused: "bool", overlapPolicy: "text", misfirePolicy: "text", nextRunAt: "time", lastRunAt: "time", lastStatus: "text",
   lastError: "text", leaseOwner: "text", claimToken: "text", leaseAt: "time", effectiveFrom: "time", effectiveUntil: "time", remaining: "int",
-  calendarKey: "text", owner: "text", description: "text",
+  calendarKey: "text", owner: "text", description: "text", failureCount: "int",
 }
 const FIELD_COLUMN: Record<keyof RefRow, string> = {
   id: "id", scope: "scope", tenantId: "tenant_id", scopeKey: "scope_key", jobType: "job_type", jobVersion: "job_version", payload: "payload", cronExpression: "cron_expression",
   timezone: "timezone", enabled: "enabled", paused: "paused", overlapPolicy: "overlap_policy", misfirePolicy: "misfire_policy", nextRunAt: "next_run_at",
   lastRunAt: "last_run_at", lastStatus: "last_status", lastError: "last_error", leaseOwner: "@lease_owner", claimToken: "claim_token",
   leaseAt: "lease_expires_at", effectiveFrom: "effective_from", effectiveUntil: "effective_until", remaining: "remaining_occurrences",
-  calendarKey: "calendar_exclusion_key", owner: "owner", description: "description",
+  calendarKey: "calendar_exclusion_key", owner: "owner", description: "description", failureCount: "failure_count",
 }
 const FIELDS = Object.keys(FIELD_KINDS) as Array<keyof RefRow>
 
@@ -202,6 +204,7 @@ export interface Claim {
   nextRunAt: number
   lastRunAt: number | null
   lastStatus: string | null
+  consecutiveFailures: number
   lifecycle: Record<string, unknown>
 }
 
@@ -237,7 +240,7 @@ export class ReferenceScheduleStore {
       executionScope: row.scope === "tenant" ? { kind: "tenant", tenantId: row.tenantId } : row.scope === "platform" ? { kind: "platform", platformKey: row.scopeKey ?? "default" } : { kind: "system", systemKey: row.scopeKey ?? "framework" },
       jobType: row.jobType, jobVersion: row.jobVersion, tenantId: row.tenantId, payload: row.payload, cronExpression: row.cronExpression,
       timezone: row.timezone, overlapPolicy: { type: row.overlapPolicy }, misfirePolicy: { type: row.misfirePolicy }, nextRunAt: row.nextRunAt!,
-      lastRunAt: row.lastRunAt, lastStatus: prior,
+      lastRunAt: row.lastRunAt, lastStatus: prior, consecutiveFailures: row.failureCount,
       lifecycle: {
         paused: row.paused,
         ...(row.effectiveFrom === null ? {} : { effectiveFrom: new Date(row.effectiveFrom).toISOString() }),
@@ -285,6 +288,7 @@ export class ReferenceScheduleStore {
     row.leaseOwner = null
     row.claimToken = null
     row.leaseAt = args.lastStatus === "failed" && args.retryAt !== undefined ? args.retryAt : null
+    row.failureCount = args.lastStatus === "failed" ? Math.min(row.failureCount + 1, MAX_SCHEDULE_FAILURE_COUNT) : 0
     if (row.remaining !== null) row.remaining = Math.max(row.remaining - consumed, 0)
     return true
   }
@@ -324,6 +328,7 @@ const EXTENSIONS = [1_000, 60_000, 300_000, 900_000, 0, -5, Number.NaN, Number.P
 const STATUSES = ["fired", "fired", "skipped", "failed", "failed", "custom-status"] as const
 const OCCURRENCES: ReadonlyArray<number | undefined> = [undefined, undefined, undefined, 0, 1, 2, 5, -1, 1.5]
 const ERRORS: ReadonlyArray<string | undefined> = [undefined, undefined, "boom", "", `it's "quoted" \\ back\\slash\nline2`, `${"\u{1F600}".repeat(40)}${"x".repeat(900)}`]
+const FAILURE_COUNTS = [0, 0, 0, 1, 2, 5, MAX_SCHEDULE_FAILURE_COUNT - 1, MAX_SCHEDULE_FAILURE_COUNT] as const
 const PAYLOADS = ['{}', '{"a":1}', '{"b":[1,2,{"c":"d"}],"a":"x"}', '{"note":"it\'s \\"quoted\\" \u00e9\u{1F600} \\u00e9"}'] as const
 
 interface GrantRef { grant: number; other: number; variant: Variant }
@@ -339,7 +344,7 @@ type PatchOp =
 interface AdvanceSpec { nextOff: number | null; lastRunOff: number; status: string; error: string | undefined; occurrences: number | undefined; retryOff: number | undefined }
 
 export type Op =
-  | { k: "insert"; id: string; scope: Scope; keyed: boolean; payload: string; cron: string; tz: string; overlap: RefRow["overlapPolicy"]; misfire: RefRow["misfirePolicy"]; enabled: boolean; paused: boolean; fromOff: number | null; untilOff: number | null; remaining: number | null; calendar: string | null; owner: string | null; description: string | null; nextOff: number; lastStatus: string | null; retryOff: number | null; lastRunOff: number | null; lastError: string | null }
+  | { k: "insert"; id: string; scope: Scope; keyed: boolean; payload: string; cron: string; tz: string; overlap: RefRow["overlapPolicy"]; misfire: RefRow["misfirePolicy"]; enabled: boolean; paused: boolean; fromOff: number | null; untilOff: number | null; remaining: number | null; calendar: string | null; owner: string | null; description: string | null; nextOff: number; lastStatus: string | null; retryOff: number | null; lastRunOff: number | null; lastError: string | null; failures?: number }
   | { k: "patch"; id: string; patch: PatchOp }
   | { k: "delete"; id: string }
   | { k: "time"; ms: number }
@@ -380,6 +385,8 @@ function genInsert(rng: Rng, id: string): Op {
     calendar: rng.bool(0.2) ? "holidays" : null, owner: rng.bool(0.3) ? "team-ops" : null, description: rng.bool(0.3) ? "nightly \"sync\" é\u{1F600}" : null,
     nextOff: rng.int(9) - 6, lastStatus, retryOff: rng.bool(0.7) ? rng.int(9) - 4 : null,
     lastRunOff: rng.bool(0.5) ? rng.int(9) - 8 : null, lastError: lastStatus === "failed" && rng.bool(0.7) ? "earlier failure" : null,
+    // Rows written before the counter existed hold 0; the top of the range proves the clamp (no overflow, no wrap).
+    failures: rng.pick(FAILURE_COUNTS),
   }
 }
 
@@ -465,7 +472,7 @@ class Run {
       leaseOwner: running ? "ghost-worker" : null, claimToken: running ? "ghost-token" : null,
       leaseAt: running ? Date.now() - DEAD_LEASE_AGE_MS : op.lastStatus === "failed" && op.retryOff !== null ? this.cursor + op.retryOff * 1_000 : null,
       effectiveFrom: op.fromOff === null ? null : this.cursor + op.fromOff * 1_000, effectiveUntil: op.untilOff === null ? null : this.cursor + op.untilOff * 1_000,
-      remaining: op.remaining, calendarKey: op.calendar, owner: op.owner, description: op.description,
+      remaining: op.remaining, calendarKey: op.calendar, owner: op.owner, description: op.description, failureCount: op.failures ?? 0,
     }
     if (this.ref.rows.has(op.id)) await deleteRow(this.driver, op.id)
     await insertRow(this.driver, row)
@@ -722,7 +729,7 @@ function normalizeClaim(claim: Claim | FencedScheduleClaim, driver: ScheduleDriv
     scheduleId: c.scheduleId, scope: c.scope, executionScope: c.executionScope, jobType: c.jobType, jobVersion: c.jobVersion, tenantId: c.tenantId,
     payload: normalizePayload(c.payload), payloadText: driver.label === "mysql" ? null : c.payload,
     cronExpression: c.cronExpression, timezone: c.timezone, overlapPolicy: c.overlapPolicy, misfirePolicy: c.misfirePolicy,
-    nextRunAt: time(c.nextRunAt), lastRunAt: time(c.lastRunAt), lastStatus: c.lastStatus, lifecycle: c.lifecycle,
+    nextRunAt: time(c.nextRunAt), lastRunAt: time(c.lastRunAt), lastStatus: c.lastStatus, consecutiveFailures: c.consecutiveFailures, lifecycle: c.lifecycle,
   }
 }
 
@@ -811,7 +818,7 @@ export async function assertConcurrentClaimInvariants(driver: ScheduleDriver, ba
       const buffered = bufferedDriver(driver)
       const run = new Run(buffered, buffered.store)
       for (let index = 0; index < c.schedules; index++) {
-        await run.insert({ k: "insert", id: `conc-${index}`, scope: "system", keyed: index % 2 === 1, payload: "{}", cron: "*/5 * * * *", tz: "UTC", overlap: "allow", misfire: "fire_now", enabled: true, paused: false, fromOff: null, untilOff: null, remaining: c.remaining[index] ?? null, calendar: null, owner: null, description: null, nextOff: -1 - index, lastStatus: null, retryOff: null, lastRunOff: null, lastError: null })
+        await run.insert({ k: "insert", id: `conc-${index}`, scope: "system", keyed: index % 2 === 1, payload: "{}", cron: "*/5 * * * *", tz: "UTC", overlap: "allow", misfire: "fire_now", enabled: true, paused: false, fromOff: null, untilOff: null, remaining: c.remaining[index] ?? null, calendar: null, owner: null, description: null, nextOff: -1 - index, lastStatus: null, retryOff: null, lastRunOff: null, lastError: null, failures: index === 0 ? MAX_SCHEDULE_FAILURE_COUNT - 1 : index })
       }
       let pick = 0
       for (let round = 0; round < c.rounds; round++) {
@@ -830,6 +837,7 @@ export async function assertConcurrentClaimInvariants(driver: ScheduleDriver, ba
             tokens.add(claim.claimToken)
             const row = before.get(claim.scheduleId)!
             expect(claim.lastStatus, `${claim.scheduleId}: claim returns the pre-claim status`).toBe(row.lastStatus)
+            expect(claim.consecutiveFailures, `${claim.scheduleId}: claim returns the persisted failure counter`).toBe(row.failureCount)
             expect(claim.nextRunAt.getTime()).toBe(row.nextRunAt)
           }
         })
@@ -870,9 +878,12 @@ export async function assertConcurrentClaimInvariants(driver: ScheduleDriver, ba
           if (kind === "advance" || kind === "fail") {
             expect(row.lastStatus).toBe(kind === "fail" ? "failed" : "fired")
             if (prior.remaining !== null) expect(row.remaining, `${id}: remaining decremented by exactly one fired occurrence`).toBe(kind === "fail" ? prior.remaining : prior.remaining - 1)
+            // Only the owner's settlement counts: a foreign worker's concurrent failure write never adds a second increment.
+            expect(row.failureCount, `${id}: failure counter after ${kind}`).toBe(kind === "fail" ? Math.min(prior.failureCount + 1, MAX_SCHEDULE_FAILURE_COUNT) : 0)
             expect(row.leaseOwner).toBeNull()
           }
           if (row.remaining !== null) expect(row.remaining, `${id}: remainingOccurrences never negative`).toBeGreaterThanOrEqual(0)
+          if (kind === "release" || kind === "leave") expect(row.failureCount, `${id}: ${kind} leaves the failure counter alone`).toBe(prior.failureCount)
         }
       }
     },

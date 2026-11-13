@@ -51,7 +51,7 @@ describe("framework startup checks", () => {
     expect(log).toEqual([])
   })
 
-  it("is opt-in: without checks readyAfterStartupChecks is ready()", async () => {
+  it("without checks, readyAfterStartupChecks applies the readiness rules of ready()", async () => {
     const { runtime, registry } = sealedRuntime(["database"])
     await rejection(runtime.readyAfterStartupChecks(), "framework readiness requirements missing: database")
     expect(registry.state).toBe("SEALED")

@@ -39,7 +39,7 @@ describe("PostgreSQL framework schema", () => {
   })
 
   it("lists the reference migrations in order", () => {
-    expect(PG_FRAMEWORK_MIGRATIONS).toEqual(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version"])
+    expect(PG_FRAMEWORK_MIGRATIONS).toEqual(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count"])
     expect(Object.isFrozen(PG_FRAMEWORK_MIGRATIONS)).toBe(true)
     expect(Object.isFrozen(PG_FRAMEWORK_TABLES)).toBe(true)
   })
@@ -91,19 +91,19 @@ describe("assertPgFrameworkSchemaVersion", () => {
   it("names the missing table and every required migration without reading it", async () => {
     for (const present of [false, undefined, "t"]) {
       const client = scripted(present)
-      await rejection(assertPgFrameworkSchemaVersion(client, { schema: "framework_test" }), "PostgreSQL framework schema version table framework_test.xonava_schema_version is missing; apply the reference migrations (missing: 0001_framework, 0002_workflow_signal_buffering, 0003_job_partition_head_index, 0004_lease_records, 0005_job_scope_key, 0006_schema_version)")
+      await rejection(assertPgFrameworkSchemaVersion(client, { schema: "framework_test" }), "PostgreSQL framework schema version table framework_test.xonava_schema_version is missing; apply the reference migrations (missing: 0001_framework, 0002_workflow_signal_buffering, 0003_job_partition_head_index, 0004_lease_records, 0005_job_scope_key, 0006_schema_version, 0007_schedule_failure_count)")
       expect(client.calls).toHaveLength(1)
     }
   })
 
   it("names the migrations that are not recorded", async () => {
-    await rejection(assertPgFrameworkSchemaVersion(scripted(true, all.slice(0, 4))), "PostgreSQL framework schema is missing reference migrations: 0005_job_scope_key, 0006_schema_version (not recorded in public.xonava_schema_version)")
+    await rejection(assertPgFrameworkSchemaVersion(scripted(true, all.slice(0, 4))), "PostgreSQL framework schema is missing reference migrations: 0005_job_scope_key, 0006_schema_version, 0007_schedule_failure_count (not recorded in public.xonava_schema_version)")
     await rejection(assertPgFrameworkSchemaVersion(scripted(true, [])), `PostgreSQL framework schema is missing reference migrations: ${PG_FRAMEWORK_MIGRATIONS.join(", ")} (not recorded in public.xonava_schema_version)`)
   })
 
   it("checks an explicit list of required migrations", async () => {
     await expect(assertPgFrameworkSchemaVersion(scripted(true, [{ migration_id: "0001_framework" }]), { requiredMigrations: ["0001_framework"] })).resolves.toBeUndefined()
-    await rejection(assertPgFrameworkSchemaVersion(scripted(true, []), { requiredMigrations: ["0007_next"] }), "PostgreSQL framework schema is missing reference migrations: 0007_next (not recorded in public.xonava_schema_version)")
+    await rejection(assertPgFrameworkSchemaVersion(scripted(true, []), { requiredMigrations: ["0008_next"] }), "PostgreSQL framework schema is missing reference migrations: 0008_next (not recorded in public.xonava_schema_version)")
   })
 
   it("rejects unsafe names and malformed required lists before querying", async () => {
@@ -121,6 +121,6 @@ describe("assertPgFrameworkSchemaVersion", () => {
     expect(passing.calls).toEqual([])
     await expect(check.check()).resolves.toBeUndefined()
     expect(passing.calls[0]!.values).toEqual(["framework_test", "xonava_schema_version"])
-    await rejection(createPgFrameworkSchemaCheck(scripted(false)).check(), "PostgreSQL framework schema version table public.xonava_schema_version is missing; apply the reference migrations (missing: 0001_framework, 0002_workflow_signal_buffering, 0003_job_partition_head_index, 0004_lease_records, 0005_job_scope_key, 0006_schema_version)")
+    await rejection(createPgFrameworkSchemaCheck(scripted(false)).check(), "PostgreSQL framework schema version table public.xonava_schema_version is missing; apply the reference migrations (missing: 0001_framework, 0002_workflow_signal_buffering, 0003_job_partition_head_index, 0004_lease_records, 0005_job_scope_key, 0006_schema_version, 0007_schedule_failure_count)")
   })
 })

@@ -603,6 +603,11 @@ export interface ScheduleClaim {
   nextRunAt: Date
   lastRunAt: Date | null
   lastStatus: string | null
+  /**
+   * Failures recorded in a row since the schedule last advanced without failing (the persisted `failure_count`). The
+   * dispatcher sizes the failure backoff from it; it is a non-negative integer no larger than MAX_SCHEDULE_FAILURE_COUNT.
+   */
+  consecutiveFailures: number
   lifecycle?: import("./scheduleLifecycle").ScheduleLifecycle
 }
 
@@ -633,6 +638,16 @@ export interface AdvanceScheduleArgs {
    */
   retryAt?: Date
 }
+
+/**
+ * Upper bound of a schedule's consecutive-failure counter (the largest 32-bit signed integer, so the counter fits an
+ * `integer` / `INT` column on every database). Stores keep it there instead of overflowing.
+ *
+ * Counter semantics of `advanceSchedule`, in the same fenced write: lastStatus `failed` increments the counter (clamped
+ * at this bound); every other status resets it to 0. `releaseSchedule`, a lease renewal and a lost lease leave it
+ * unchanged.
+ */
+export const MAX_SCHEDULE_FAILURE_COUNT = 2_147_483_647
 
 /** remainingOccurrences decrement for an advance (see AdvanceScheduleArgs.occurrencesFired). */
 export function scheduleOccurrencesConsumed(args: Pick<AdvanceScheduleArgs, "lastStatus" | "occurrencesFired">): number {

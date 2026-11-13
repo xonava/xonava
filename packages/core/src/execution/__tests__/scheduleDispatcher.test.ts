@@ -19,6 +19,7 @@ function makeClaim(overrides: Partial<FencedScheduleClaim> = {}): FencedSchedule
     nextRunAt: new Date("2026-08-01T10:00:00Z"),
     lastRunAt: null,
     lastStatus: null,
+    consecutiveFailures: 0,
     claimToken: "claim-1",
     ...overrides,
   }

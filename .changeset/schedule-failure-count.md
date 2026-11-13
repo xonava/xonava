@@ -1,0 +1,7 @@
+---
+"@xonava/core": minor
+"@xonava/adapters": minor
+"@xonava/testing": minor
+---
+
+Breaking: schedule failure backoff counts consecutive failures. The delay after the n-th failure in a row is now `min(maxDelayMs, initialDelayMs * 2^(n-1))` (default 5 s doubling to 15 minutes) instead of twice the time since the previous failure, which made the delay depend on polling cadence and jumped to the maximum when failures were far apart. The count is persisted in a new `failure_count integer NOT NULL DEFAULT 0` column on the schedules table: apply `postgres/0007_schedule_failure_count.sql`, `mysql/0008_schedule_failure_count.sql` or `d1/0007_schedule_failure_count.sql` (or the `ALTER TABLE` in docs/KNOWN-LIMITATIONS.md, "Breaking changes in 0.4.0") before deploying, and on PostgreSQL and D1 add `failureCount: integer("failure_count").notNull().default(0)` to the Drizzle schedules table: the store refuses a column map without `failureCount`, and there is no fallback to the old rule. `ScheduleClaim` gains the required `consecutiveFailures`; the PostgreSQL, MySQL and D1 stores return it, increment the column in the fenced write that records a failure (clamped at the new `MAX_SCHEDULE_FAILURE_COUNT`, 2147483647) and reset it to 0 on any other advance, so a stale owner cannot change it. Custom `ScheduleStore` implementations must do the same; a claim without a valid count is reported as an error and left to lapse. New `scheduleFailureBackoffDelayMs` and `validateScheduleFailureBackoff` in `@xonava/core/execution`.

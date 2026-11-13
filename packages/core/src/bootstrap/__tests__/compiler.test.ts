@@ -3,6 +3,7 @@ import { ConfigurationError } from "../../domain/errors"
 import { FrameworkDefinitionRegistry } from "../definitionRegistry"
 import { compileFramework } from "../compiler"
 import { FrameworkRuntimeRegistry } from "../runtimeRegistry"
+import { FRAMEWORK_SCHEMA_VERSION_CHECK_KEY } from "../readiness"
 import { createVerifiedScopeResolution } from "../../security/scopeResolver"
 
 describe("bootstrap compiler", () => {
@@ -33,7 +34,7 @@ describe("bootstrap compiler", () => {
     expect(() => compileFramework(guarantee, { frameworkVersion: "2", sourceRevision: "x" })).toThrow(/missing proven certification/)
   })
 
-  it("compiles routes, scope resolution, policies, datasources, workers and runtime metadata", () => {
+  it("compiles routes, scope resolution, policies, datasources, workers and runtime metadata", async () => {
     const registry = new FrameworkDefinitionRegistry()
     registry.register({ kind: "datasource", key: "primary", definitionVersion: 1, adapter: "@adapter/pg", adapterBuildId: "pg-1", capabilities: ["transactions"] })
     registry.register({ kind: "policy", key: "orders.write", definitionVersion: 2, config: { action: "write" } })
@@ -49,9 +50,11 @@ describe("bootstrap compiler", () => {
     expect(plan.authorization.digests.get("orders.write")).toMatch(/^[a-f0-9]{64}$/)
     expect(plan.runtimeBindings.requiredPorts).toEqual([{ key: "clock", capability: "clock", optional: false }])
     expect(plan.runtimeBindings.workerBindings).toEqual([{ key: "order-consumer", definitionKey: "consumer:order-consumer", kind: "consumer" }])
+    expect(plan.readiness.requirements.map((requirement) => requirement.key)).toEqual(["database", FRAMEWORK_SCHEMA_VERSION_CHECK_KEY])
     const runtime = new FrameworkRuntimeRegistry(plan, registry).bind("clock", {})
-    expect(() => runtime.ready()).toThrow(/readiness/)
-    runtime.ready(new Set(["database"]))
+    expect(() => runtime.ready()).toThrow("framework readiness requirements missing: database, framework-schema-version")
+    expect(() => runtime.ready(new Set(["database"]))).toThrow("framework readiness requirements missing: framework-schema-version")
+    await runtime.readyAfterStartupChecks({ satisfiedReadiness: new Set(["database"]), startupChecks: [{ key: FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, check: async () => undefined }] })
     expect(registry.state).toBe("READY")
   })
 
