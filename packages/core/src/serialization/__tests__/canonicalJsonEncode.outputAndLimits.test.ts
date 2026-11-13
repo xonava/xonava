@@ -494,7 +494,7 @@ describe("resource limits", () => {
     expect(canonicalJsonString(sixtyFour)).toBe(`${'{"k":'.repeat(64)}1${"}".repeat(64)}`)
   })
 
-  it("allows 250000 nodes and rejects 250001", () => {
+  itUnlessMutationRun("allows 250000 nodes and rejects 250001", () => {
     const filler = (count: number) => new Array<number>(count).fill(0)
     const atLimit = [filler(99_999), filler(99_999), filler(49_998)] // 1 + 3 + 249996 nodes
     expect(canonicalizeValue(atLimit)).toHaveLength(3)
@@ -502,12 +502,12 @@ describe("resource limits", () => {
     expectCanonicalError(() => canonicalizeValue(over), "canonical JSON total nodes 250001 exceeds maxTotalNodes 250000", LIMIT)
   })
 
-  it("allows 100000 array items and rejects 100001", () => {
+  itUnlessMutationRun("allows 100000 array items and rejects 100001", () => {
     expect(canonicalizeValue(new Array<number>(100_000).fill(1))).toHaveLength(100_000)
     expectCanonicalError(() => canonicalizeValue(new Array<number>(100_001).fill(1)), "array length 100001 exceeds maxArrayItems 100000", LIMIT)
   })
 
-  it("allows 100000 object members and rejects 100001", () => {
+  itUnlessMutationRun("allows 100000 object members and rejects 100001", () => {
     const build = (count: number) => {
       const value: Record<string, number> = {}
       for (let index = 0; index < count; index++) value[`m${index}`] = 0

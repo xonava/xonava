@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { itUnlessMutationRun } from "../../__tests__/mutationRun"
 import {
   CANONICALIZATION_VERSION,
   DIGEST_ALGORITHM_VERSION,
@@ -173,7 +174,7 @@ describe("hard resource limits", () => {
     expect(() => decodeCanonicalJson(json)).toThrow(CanonicalJsonError)
   })
 
-  it("rejects one-over maxObjectMembers and maxArrayItems via direct check", () => {
+  itUnlessMutationRun("rejects one-over maxObjectMembers and maxArrayItems via direct check", () => {
     expect(canonicalJsonString({})).toBe("{}")
     expect(canonicalJsonString([1, 2, 3])).toBe("[1,2,3]")
     const members100k: Record<string, number> = {}
@@ -188,7 +189,7 @@ describe("hard resource limits", () => {
     expect(() => canonicalJsonString(arr100k)).toThrow(CanonicalJsonError)
   }, 60_000)
 
-  it("enforces maxTotalNodes 250k", () => {
+  itUnlessMutationRun("enforces maxTotalNodes 250k", () => {
     const root: Record<string, unknown> = {}
     for (let i = 0; i < 1000; i++) {
       root[`k${i}`] = new Array(249).fill(1) as number[]
@@ -201,7 +202,7 @@ describe("hard resource limits", () => {
     expect(() => canonicalJsonString(root)).toThrow(CanonicalJsonError)
   }, 60_000)
 
-  it("rejects strings exceeding maxStringUtf8Bytes and property names exceeding 1024", () => {
+  itUnlessMutationRun("rejects strings exceeding maxStringUtf8Bytes and property names exceeding 1024", () => {
     const bigStr = "a".repeat(CANONICAL_JSON_LIMITS_V1.maxStringUtf8Bytes + 1)
     expect(() => canonicalJsonString(bigStr)).toThrow(CanonicalJsonError)
     // exact boundary should pass (8MiB)
@@ -214,7 +215,7 @@ describe("hard resource limits", () => {
     expect(() => canonicalJsonString(obj)).toThrow(CanonicalJsonError)
   }, 60_000)
 
-  it("rejects canonical output exceeding maxUtf8Bytes (via canary small limit simulation)", () => {
+  itUnlessMutationRun("rejects canonical output exceeding maxUtf8Bytes (via canary small limit simulation)", () => {
     const chunk = "a".repeat(6 * 1024 * 1024)
     const nearLimitArray = [chunk, chunk] // ~12MiB + overhead, under 16MiB
     expect(() => canonicalJsonString(nearLimitArray)).not.toThrow()

@@ -10,9 +10,8 @@
 // Mutation runs execute tests in parallel workers on a busy machine; loosen the wall-clock budgets of timing-sensitive
 // tests (see vitest.config.ts) so that a slow dry run is not mistaken for a failing suite.
 process.env.XONAVA_TIMING_SCALE ??= "4"
-// Tests that push megabytes through hot loops (src/__tests__/mutationRun.ts in core) stay out of mutation runs.
-process.env.XONAVA_MUTATION_RUN = "1"
-// Marks a mutation run: Stryker worker processes inherit it, so heavy tests (e.g. 60 000-iteration loops, 200 kB timing checks) can shrink under instrumentation.
+// Marks a mutation run: Stryker worker processes inherit it. Heavy tests shrink under it (60 000-iteration loops) or stay
+// out of it altogether (megabyte inputs, see itUnlessMutationRun in src/__tests__/mutationRun.ts).
 process.env.XONAVA_MUTATION_RUN = "1"
 
 // Gate from the quality table; XONAVA_MUTATION_BREAK overrides it for baseline measurements.

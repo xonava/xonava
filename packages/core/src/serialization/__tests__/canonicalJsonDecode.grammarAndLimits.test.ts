@@ -329,7 +329,7 @@ describe("decodeCanonicalJson arrays", () => {
     expectDecodeError("[,]", 'unexpected token ","')
   })
 
-  it("allows exactly 100000 items and rejects 100001", () => {
+  itUnlessMutationRun("allows exactly 100000 items and rejects 100001", () => {
     const max = 100_000
     expect(decodeCanonicalJson(`[${new Array<number>(max).fill(0).join(",")}]`)).toHaveLength(max)
     expectDecodeError(`[${new Array<number>(max + 1).fill(0).join(",")}]`, "array items 100001 exceeds maxArrayItems 100000", LIMIT)
@@ -392,7 +392,7 @@ describe("decodeCanonicalJson objects", () => {
     expect(Object.keys(decodeCanonicalJson(`{"${"\u20ac".repeat(341)}":1}`) as object)).toHaveLength(1)
   })
 
-  it("allows exactly 100000 members and rejects 100001", () => {
+  itUnlessMutationRun("allows exactly 100000 members and rejects 100001", () => {
     const build = (count: number) => {
       const parts: string[] = []
       for (let index = 0; index < count; index++) parts.push(`"m${index}":0`)
@@ -415,7 +415,7 @@ describe("decodeCanonicalJson limits", () => {
     expectDecodeError(objects(65), "canonical JSON depth 65 exceeds maxDepth 64", LIMIT)
   })
 
-  it("allows 250000 nodes and rejects 250001", () => {
+  itUnlessMutationRun("allows 250000 nodes and rejects 250001", () => {
     const zeros = (count: number) => `[${new Array<number>(count).fill(0).join(",")}]`
     const atLimit = `[${zeros(99_999)},${zeros(99_999)},${zeros(49_998)}]` // 1 + 3 + 249996 values
     expect(decodeCanonicalJson(atLimit)).toHaveLength(3)

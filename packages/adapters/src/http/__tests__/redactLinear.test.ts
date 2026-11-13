@@ -81,7 +81,7 @@ describe("redactPhi linear-time email scanner", () => {
     })
   }
 
-  it("redacts every email in a large body in linear time", async () => {
+  itUnlessMutationRun("redacts every email in a large body in linear time", async () => {
     const sentence = "contact alice@example.com today. "
     const body = sentence.repeat(30_000)
     await nearLinear((n) => sentence.repeat(Math.round(n / sentence.length)), body.length)
