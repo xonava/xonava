@@ -45,9 +45,9 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | D1         | `0003_job_partition_head_index.sql`    | Yes; without it each job claim candidate rescans the jobs table                                |
 | D1         | `0004_lease_records.sql`               | Only if you use `createD1LeaseStore` / `D1AtomicLeaseBackend`                                  |
 | D1         | `0005_job_scope_key.sql`               | Only for jobs and schedules with a non-default `platformKey` / `systemKey`; map the column as `scopeKey` |
-| PostgreSQL | `0006_schema_version.sql`              | Only if you use the schema version check; apply it after `0001` to `0005`                     |
-| MySQL      | `0007_schema_version.sql`              | Only if you use the schema version check; apply it after `0001` to `0006`                     |
-| D1         | `0006_schema_version.sql`              | Only if you use the schema version check; apply it after `0001` to `0005`                     |
+| PostgreSQL | `0006_schema_version.sql`              | Yes; a compiled plan with a datasource reaches READY only after the schema version check, which reads this table; apply it after `0001` to `0005` |
+| MySQL      | `0007_schema_version.sql`              | Yes; a compiled plan with a datasource reaches READY only after the schema version check, which reads this table; apply it after `0001` to `0006` |
+| D1         | `0006_schema_version.sql`              | Yes; a compiled plan with a datasource reaches READY only after the schema version check, which reads this table; apply it after `0001` to `0005` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -114,9 +114,39 @@ Integration tests check them against the shipped migrations on every database. L
   drizzle-kit migration.
 - **D1 text primary keys** are declared `NOT NULL` by drizzle-kit; the reference files leave them nullable
   (SQLite's legacy rule). The stores never write a `NULL` key, so both behave the same.
-- **The startup check is opt-in.** `assertPgFrameworkSchemaVersion` / `assertMySqlFrameworkSchemaVersion` /
-  `assertD1FrameworkSchemaVersion` run only when you call them or pass `create*FrameworkSchemaCheck` to
-  `FrameworkRuntimeRegistry.readyAfterStartupChecks`. Enforcing the check by default is planned for 0.4.0.
+- **The schema version check gates READY, not every entry point.** A compiled plan that declares a datasource
+  requires `framework-schema-version`, so `FrameworkRuntimeRegistry` reaches READY only after
+  `create*FrameworkSchemaCheck` passes (see [Breaking changes in 0.4.0](#breaking-changes-in-040)). `CRUD()` handlers,
+  stores and providers built without a compiled plan have no READY state and do not run the check; call
+  `assertPgFrameworkSchemaVersion` / `assertMySqlFrameworkSchemaVersion` / `assertD1FrameworkSchemaVersion` before
+  serving. The check reads the recorded migration ids; it does not compare the tables' columns.
+- **One requirement per plan.** A plan with several datasources has one `framework-schema-version` requirement: one
+  passed check satisfies it. Check each database that holds framework tables by running its assert function as well
+  (a startup check key can be used only once per `readyAfterStartupChecks` call).
+
+### Breaking changes in 0.4.0
+
+**What fails now.** `compileFramework` adds the readiness requirement `framework-schema-version` to every plan that
+declares a datasource. Such a runtime no longer becomes READY through `ready()` or `ready(new Set([...]))`: it throws
+`framework readiness requirements missing: framework-schema-version` and stays `SEALED`. Two more things that worked in
+0.3.x now throw a `ConfigurationError`: passing `framework-schema-version` in `satisfiedReadiness` (the key is satisfied
+only by a passed check), and a definition that declares a readiness requirement with that key (the compiler owns it).
+Plans without a datasource are unchanged.
+
+**How to upgrade.**
+
+1. Apply the schema version migration to each database, after every earlier reference file: PostgreSQL
+   `0006_schema_version.sql`, MySQL `0007_schema_version.sql`, D1 `0006_schema_version.sql`. It creates
+   `xonava_schema_version` and records the reference migrations shipped so far, so apply it only once the earlier files
+   are applied. If drizzle-kit manages your framework tables, insert the rows for the migrations your schema matches
+   instead (see [Schema version check](typescript/persistence.md#schema-version-check)).
+2. Replace `runtime.ready(satisfied)` with
+   `await runtime.readyAfterStartupChecks({ satisfiedReadiness: satisfied, startupChecks: [createPgFrameworkSchemaCheck(pool)] })`
+   (or `createMySqlFrameworkSchemaCheck(pool)` / `createD1FrameworkSchemaCheck(env.DB)`), passing the options you give
+   the stores (`schema`, `database`, `table`) when the version table is not in the default place. Remove
+   `framework-schema-version` from `satisfiedReadiness` and from your definitions' `readiness`.
+3. Start the application. If the check fails, its error names the missing table or migration ids; apply those files
+   and start again.
 
 ### Rolling deployment order
 

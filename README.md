@@ -81,12 +81,16 @@ export const projects = defineDrizzleEntity(projectTable, {
 ```ts
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import { createDrizzlePersistenceProvider } from "@xonava/adapters/drizzle-pg";
+import { assertPgFrameworkSchemaVersion, createDrizzlePersistenceProvider } from "@xonava/adapters/drizzle-pg";
 import { registry } from "./entity.js";
 
-const db = drizzle(new Pool({ connectionString: process.env.DATABASE_URL }));
-export const persistence = createDrizzlePersistenceProvider({ db, registry });
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+// Refuses to start against a database without the reference migrations (recorded in xonava_schema_version).
+await assertPgFrameworkSchemaVersion(pool);
+export const persistence = createDrizzlePersistenceProvider({ db: drizzle(pool), registry });
 ```
+
+An application that compiles a plan with `@xonava/core/bootstrap` runs the same check as a startup check: a plan that declares a datasource reaches READY only through `readyAfterStartupChecks({ startupChecks: [createPgFrameworkSchemaCheck(pool)] })` (see [Schema version check](docs/typescript/persistence.md#schema-version-check)).
 
 **3. Mount the routes.**
 
