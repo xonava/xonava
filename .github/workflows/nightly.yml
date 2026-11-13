@@ -1,10 +1,9 @@
 name: Nightly
 
-# Despite the name, this runs weekly (Sunday 02:47 UTC) to save Actions minutes; start it by hand with workflow_dispatch.
+# Manual only: the repository is private and Actions minutes are limited, so nothing runs on a schedule. Start it with
+# workflow_dispatch (Actions > Nightly > Run workflow) before a release, or to re-measure mutation scores.
 
 on:
-  schedule:
-    - cron: "47 2 * * 0"
   workflow_dispatch:
 
 permissions:

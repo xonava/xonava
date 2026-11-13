@@ -22,6 +22,6 @@ updates:
     schedule:
       interval: weekly
     groups:
-      # One pull request for all actions, so paired actions (CodeQL init/analyze, upload/download-artifact) move together.
+      # One pull request for all actions, so paired actions (upload/download-artifact) move together.
       github-actions:
         patterns: ["*"]
