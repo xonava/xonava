@@ -82,7 +82,7 @@ npm run test:crash:d1
 ### When CI runs
 
 - `CI` (lint, typecheck, build, unit tests, docs and D1 checks) runs on every pull request into `dev` or `main` and on pushes to `dev`.
-- The database suites (`Databases` workflow: PostgreSQL and MySQL integration, conformance, race and crash) and `CodeQL` run on pushes to `dev` and on pull requests into `main`, not on every feature pull request into `dev`. For a change that touches database code, run the relevant integration tests locally with the commands above before opening the pull request.
+- The database suites (`Databases` workflow: PostgreSQL and MySQL integration, conformance, race and crash) run on pushes to `dev` and on pull requests into `main`, not on every feature pull request into `dev`. `CodeQL` runs on every pull request (the branch rules require it) and on pushes to `dev`. For a change that touches database code, run the relevant integration tests locally with the commands above before opening the pull request.
 - `Nightly` (coverage, mutation slices, benchmarks, release-volume differentials) runs weekly and can be started by hand. `Release check` is manual only.
 - Superseded runs on a pull request are cancelled when you push again; runs on `dev` and `main` are never cancelled.
 

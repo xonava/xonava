@@ -1,8 +1,9 @@
 name: CodeQL
 
 on:
+  # Pull requests into dev must run it: the dev branch ruleset requires the `analyze` check.
   pull_request:
-    branches: [main]
+    branches: [dev, main]
   push:
     branches: [dev]
   schedule:
