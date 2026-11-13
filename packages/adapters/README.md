@@ -63,7 +63,7 @@ export default app;
 
 ### Create a PostgreSQL persistence provider
 
-Register each entity with its Drizzle table and column map, then create the provider. The MySQL and D1 entry points follow the same shape.
+Register each entity with its Drizzle table and column map, then create the provider. The MySQL and D1 entry points follow the same shape. `defineDrizzleEntity(table, options)` from the same entry points derives the entity, its column map and default validation from the table and registers it in one call; see the [guide](https://github.com/xonava/xonava/blob/main/docs/guides/declare-an-entity-once.md). The hand-written registration looks like this:
 
 ```ts
 import { drizzle } from "drizzle-orm/node-postgres";

@@ -1,4 +1,4 @@
-import type { SQL } from "drizzle-orm"
+import { sql, type SQL } from "drizzle-orm"
 import { MySqlDialect } from "drizzle-orm/mysql-core"
 import { PgDialect } from "drizzle-orm/pg-core"
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core"
@@ -69,7 +69,8 @@ export function createScriptedDb(dialect: Dialect, handler: ScriptedHandler, opt
     const builder: Record<string, unknown> = {
       from: (table: unknown) => next({ table }),
       where: (where: unknown) => next({ ...(where === undefined ? {} : { where: renderSql(dialect, where)! }) }),
-      orderBy: (...order: unknown[]) => next({ orderBy: renderSql(dialect, order[0])! }),
+      // Several order terms render as one comma-separated list, as the query would.
+      orderBy: (...order: unknown[]) => next({ orderBy: order.length === 1 ? renderSql(dialect, order[0])! : renderSql(dialect, sql.join(order as SQL[], sql`, `))! }),
       limit: (limit: number) => next({ limit }),
       offset: (offset: number) => next({ offset }),
       returning: (fields?: unknown) => next({ returning: true, ...(fields === undefined ? {} : { returningFields: fields }) }),

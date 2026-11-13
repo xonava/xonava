@@ -48,9 +48,9 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/adapters/next` | Next.js App Router route handlers (no `next` dependency) |
 | `@xonava/adapters/express` | Express 5 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/server` | Server-side composition/finalization |
-| `@xonava/adapters/drizzle-pg` | PostgreSQL reference persistence/durability implementation |
-| `@xonava/adapters/drizzle-mysql` | MySQL reference persistence/durability implementation |
-| `@xonava/adapters/drizzle-d1` | Cloudflare D1 reference implementation |
+| `@xonava/adapters/drizzle-pg` | PostgreSQL reference persistence/durability implementation; `defineDrizzleEntity` |
+| `@xonava/adapters/drizzle-mysql` | MySQL reference persistence/durability implementation; `defineDrizzleEntity` |
+| `@xonava/adapters/drizzle-d1` | Cloudflare D1 reference implementation; `defineDrizzleEntity` |
 | `@xonava/adapters/cache` | Reference cache adapters |
 | `@xonava/adapters/storage` | Reference object storage |
 
