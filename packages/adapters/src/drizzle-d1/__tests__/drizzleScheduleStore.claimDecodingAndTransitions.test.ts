@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
+import { ConfigurationError, ValidationError } from "@xonava/core/domain"
 import { createDrizzleScheduleStore, type DrizzleScheduleStoreConfig } from "../drizzleScheduleStore"
 import { createScriptedDb, renderSql, type ScriptedHandler } from "../../__tests__/support/scriptedDb"
 
@@ -8,14 +9,14 @@ const schedules = sqliteTable("platform_schedules", {
   id: text("id"), jobType: text("job_type"), jobVersion: integer("job_version"), tenantId: text("tenant_id"), scope: text("scope"), scopeKey: text("scope_key"), payload: text("payload"),
   cronExpression: text("cron_expression"), timezone: text("timezone"), enabled: integer("enabled", { mode: "boolean" }), overlapPolicy: text("overlap_policy"), misfirePolicy: text("misfire_policy"),
   nextRunAt: ts("next_run_at"), lastRunAt: ts("last_run_at"), lastStatus: text("last_status"), lastError: text("last_error"), leaseOwner: text("lease_owner"), leaseExpiresAt: ts("lease_expires_at"),
-  claimToken: text("claim_token"), paused: integer("paused", { mode: "boolean" }), effectiveFrom: ts("effective_from"), effectiveUntil: ts("effective_until"), remainingOccurrences: integer("remaining_occurrences"),
+  claimToken: text("claim_token"), failureCount: integer("failure_count"), paused: integer("paused", { mode: "boolean" }), effectiveFrom: ts("effective_from"), effectiveUntil: ts("effective_until"), remainingOccurrences: integer("remaining_occurrences"),
   calendarExclusionKey: text("calendar_exclusion_key"), owner: text("owner"), description: text("description"),
 })
 const required = {
   id: schedules.id, jobType: schedules.jobType, jobVersion: schedules.jobVersion, tenantId: schedules.tenantId, scope: schedules.scope, scopeKey: schedules.scopeKey, payload: schedules.payload,
   cronExpression: schedules.cronExpression, timezone: schedules.timezone, enabled: schedules.enabled, overlapPolicy: schedules.overlapPolicy, misfirePolicy: schedules.misfirePolicy,
   nextRunAt: schedules.nextRunAt, lastRunAt: schedules.lastRunAt, lastStatus: schedules.lastStatus, lastError: schedules.lastError, leaseOwner: schedules.leaseOwner,
-  leaseExpiresAt: schedules.leaseExpiresAt, claimToken: schedules.claimToken,
+  leaseExpiresAt: schedules.leaseExpiresAt, claimToken: schedules.claimToken, failureCount: schedules.failureCount,
 }
 const lifecycleColumns = { paused: schedules.paused, effectiveFrom: schedules.effectiveFrom, effectiveUntil: schedules.effectiveUntil, remainingOccurrences: schedules.remainingOccurrences }
 const optionalColumns = { ...lifecycleColumns, calendarExclusionKey: schedules.calendarExclusionKey, owner: schedules.owner, description: schedules.description }
@@ -28,7 +29,7 @@ function build(handler: ScriptedHandler, columns: Record<string, unknown> = requ
 }
 const row = (overrides: Record<string, unknown> = {}) => ({
   id: "s1", scope: "system", scopeKey: null, jobType: "mail", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "* * * * *", timezone: "UTC", overlapPolicy: "allow", misfirePolicy: "fire_now",
-  nextRunAt: NOW.getTime(), lastRunAt: null, lastStatus: null, claimToken: "tok", ...overrides,
+  nextRunAt: NOW.getTime(), lastRunAt: null, lastStatus: null, claimToken: "tok", failureCount: 0, ...overrides,
 })
 const changes = (n: number) => ({ meta: { changes: n } })
 const claimHandler = (rows: Record<string, unknown>[]): ScriptedHandler => (op) => (op.kind === "update" ? changes(1) : op.fields ? rows : rows)
@@ -98,7 +99,7 @@ describe("d1 schedule store fenced transitions", () => {
     expect(none.ops).toEqual([])
     const f = build(() => changes(1))
     expect(await f.store.advanceSchedule({ ...(fenceArgs as object), lastError: "e" } as never)).toBe(true)
-    expect(f.ops[0]!.set).toEqual({ nextRunAt: new Date(5_000), lastRunAt: NOW, lastStatus: "succeeded", lastError: "e", leaseOwner: null, leaseExpiresAt: null, claimToken: null })
+    expect(f.ops[0]!.set).toEqual({ nextRunAt: new Date(5_000), lastRunAt: NOW, lastStatus: "succeeded", lastError: "e", leaseOwner: null, leaseExpiresAt: null, claimToken: null, failureCount: 0 })
     expect(f.ops[0]!.where!.params).toEqual(["s1", "w1", "tok", "running"])
     expect(await build(() => changes(0)).store.advanceSchedule(fenceArgs)).toBe(false)
   })
@@ -147,3 +148,46 @@ describe("d1 schedule store fenced transitions", () => {
   })
 })
 
+describe("d1 schedule consecutive-failure counter", () => {
+  it("a failed advance increments the counter, clamped before the addition, in the fenced write that records the failure", async () => {
+    const f = build(() => changes(1))
+    await f.store.advanceSchedule({ ...(fenceArgs as object), lastStatus: "failed", lastError: "boom", retryAt: new Date(9_000) } as never)
+    expect(f.ops).toHaveLength(1)
+    expect(f.ops[0]!.where!.params).toEqual(["s1", "w1", "tok", "running"])
+    const rendered = renderSql("sqlite", (f.ops[0]!.set as Record<string, unknown>).failureCount)
+    expect(norm(rendered!.sql)).toBe('MIN("platform_schedules"."failure_count", ?) + 1')
+    expect(rendered!.params).toEqual([2_147_483_646])
+  })
+
+  it.each(["fired", "skipped", "idle", "succeeded"])("a %s advance resets the counter in the same fenced write", async (lastStatus) => {
+    const f = build(() => changes(1))
+    await f.store.advanceSchedule({ ...(fenceArgs as object), lastStatus } as never)
+    expect(f.ops).toHaveLength(1)
+    expect(f.ops[0]!.where!.params).toEqual(["s1", "w1", "tok", "running"])
+    expect((f.ops[0]!.set as Record<string, unknown>).failureCount).toBe(0)
+  })
+
+  it("release and renew leave the counter alone", async () => {
+    const f = build(() => changes(1))
+    await f.store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "tok" })
+    await f.store.renewScheduleLease({ scheduleId: "s1", workerId: "w1", claimToken: "tok", now: NOW, extendByMs: 1_000 })
+    expect(f.ops.map((op) => Object.keys(op.set as object))).toEqual([["lastStatus", "leaseOwner", "leaseExpiresAt", "claimToken"], ["leaseExpiresAt"]])
+  })
+
+  it("a claim carries the persisted counter as consecutiveFailures", async () => {
+    for (const failureCount of [0, 1, 7, 2_147_483_647]) {
+      const { store } = build(claimHandler([row({ failureCount })]))
+      expect((await store.claimDueSchedules(claimArgs))[0]!.consecutiveFailures).toBe(failureCount)
+    }
+  })
+
+  it.each([null, undefined, -1, 1.5, "2", Number.NaN, 2_147_483_648])("rejects a claimed row whose failure_count is %s", async (failureCount) => {
+    const { store } = build(claimHandler([row({ id: "sx", failureCount })]))
+    await expect(store.claimDueSchedules(claimArgs)).rejects.toThrow(new ValidationError("Schedule sx has a missing or invalid failure_count"))
+  })
+
+  it("requires the failureCount column", () => {
+    const { failureCount: _failureCount, ...withoutFailureCount } = required
+    expect(() => build(() => [], withoutFailureCount)).toThrow(new ConfigurationError("Schedule store is missing the required 'failureCount' column in its column map"))
+  })
+})

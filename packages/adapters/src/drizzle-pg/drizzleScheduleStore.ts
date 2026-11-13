@@ -9,6 +9,7 @@ import type { DrizzleSessionLike } from "./drizzleRepository"
 import { getAffectedRows } from "./pgUtils"
 import { uuidv7 } from "uuidv7"
 import { decodePersistedJobScope, readPersistedScopeKey } from "../drizzle-shared/jobScope"
+import { FAILURE_COUNT_INCREMENT_CEILING, readScheduleFailureCount } from "../drizzle-shared/scheduleFailureCount"
 
 export interface DrizzleScheduleStoreConfig {
   schedulesTable: AnyPgTable
@@ -36,7 +37,7 @@ function toScheduleClaim(row: Record<string, unknown>): ScheduleClaim {
     overlapPolicy: { type: (row.overlapPolicy as string) ?? "allow" } as OverlapPolicy,
     misfirePolicy: { type: (row.misfirePolicy as string) ?? "fire_now" } as MisfirePolicy,
     nextRunAt: new Date(row.nextRunAt as string), lastRunAt: row.lastRunAt ? new Date(row.lastRunAt as string) : null,
-    lastStatus: (row.lastStatus as string) ?? null,
+    lastStatus: (row.lastStatus as string) ?? null, consecutiveFailures: readScheduleFailureCount(row.id, row.failureCount),
     lifecycle: { paused: Boolean(row.paused), ...(row.effectiveFrom ? { effectiveFrom: new Date(row.effectiveFrom as string).toISOString() } : {}), ...(row.effectiveUntil ? { effectiveUntil: new Date(row.effectiveUntil as string).toISOString() } : {}), ...(row.remainingOccurrences === null || row.remainingOccurrences === undefined ? {} : { remainingOccurrences: Number(row.remainingOccurrences) }), ...(row.calendarExclusionKey ? { calendarExclusionKey: row.calendarExclusionKey as string } : {}), ...(row.owner ? { owner: row.owner as string } : {}), ...(row.description ? { description: row.description as string } : {}) },
   }
 }
@@ -45,7 +46,7 @@ export class DrizzleScheduleStore implements ScheduleStore {
   private static readonly REQUIRED_SCHEDULE_COLUMNS = [
     "id", "jobType", "jobVersion", "tenantId", "scope", "payload", "cronExpression", "timezone",
     "enabled", "overlapPolicy", "misfirePolicy", "nextRunAt", "lastRunAt", "lastStatus",
-    "lastError", "leaseOwner", "leaseExpiresAt", "claimToken",
+    "lastError", "leaseOwner", "leaseExpiresAt", "claimToken", "failureCount",
   ] as const
 
   constructor(private readonly db: DrizzleSessionLike, private readonly config: DrizzleScheduleStoreConfig, private readonly platformTimezone = PLATFORM_TZ_FALLBACK) {
@@ -125,7 +126,9 @@ export class DrizzleScheduleStore implements ScheduleStore {
   async advanceSchedule(args: FencedAdvanceScheduleArgs): Promise<boolean> {
     const schedules = this.config.columnMap.schedules
     if (!args.claimToken) return false
-    const values: Record<string, unknown> = { nextRunAt: args.nextRunAt, lastRunAt: args.lastRunAt, lastStatus: args.lastStatus, lastError: args.lastError ?? null, leaseOwner: null, claimToken: null, leaseExpiresAt: null }
+    // The consecutive-failure counter changes in this same fenced write: a failure increments it (clamped), anything else resets it.
+    const failureCount = args.lastStatus === "failed" ? sql`LEAST(${schedules.failureCount!}, ${FAILURE_COUNT_INCREMENT_CEILING}::integer) + 1` : 0
+    const values: Record<string, unknown> = { nextRunAt: args.nextRunAt, lastRunAt: args.lastRunAt, lastStatus: args.lastStatus, lastError: args.lastError ?? null, leaseOwner: null, claimToken: null, leaseExpiresAt: null, failureCount }
     const consumed = scheduleOccurrencesConsumed(args)
     if (schedules.remainingOccurrences && consumed > 0) values.remainingOccurrences = sql`CASE WHEN ${schedules.remainingOccurrences} IS NULL THEN NULL ELSE GREATEST(${schedules.remainingOccurrences} - ${consumed}::integer, 0) END`
     // Failure backoff: no owner or token, so the row is unleased, but it is not claimable before retryAt.

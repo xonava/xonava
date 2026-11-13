@@ -23,6 +23,7 @@ const schedulesTable = sqliteTable("platform_schedules", {
   leaseOwner: text("lease_owner"),
   leaseExpiresAt: integer("lease_expires_at", { mode: "timestamp_ms" }),
   claimToken: text("claim_token"),
+  failureCount: integer("failure_count"),
 })
 
 const config = {
@@ -33,7 +34,7 @@ const config = {
     timezone: schedulesTable.timezone, enabled: schedulesTable.enabled, overlapPolicy: schedulesTable.overlapPolicy,
     misfirePolicy: schedulesTable.misfirePolicy, nextRunAt: schedulesTable.nextRunAt, lastRunAt: schedulesTable.lastRunAt,
     lastStatus: schedulesTable.lastStatus, lastError: schedulesTable.lastError, leaseOwner: schedulesTable.leaseOwner,
-     leaseExpiresAt: schedulesTable.leaseExpiresAt, claimToken: schedulesTable.claimToken,
+     leaseExpiresAt: schedulesTable.leaseExpiresAt, claimToken: schedulesTable.claimToken, failureCount: schedulesTable.failureCount,
   } },
 } satisfies DrizzleScheduleStoreConfig
 
@@ -69,7 +70,7 @@ function schedule(id: string, tenantId: string | null, timezone: string | null, 
   return {
     id, jobType: "test.job", jobVersion: 1, tenantId, scope, payload: "{}", cronExpression: "* * * * *", timezone,
     overlapPolicy: "allow", misfirePolicy: "fire_now", nextRunAt: Date.now(), lastRunAt: null, lastStatus: null,
-    claimToken: `persisted-${id}`,
+    claimToken: `persisted-${id}`, failureCount: 0,
   }
 }
 
@@ -239,7 +240,7 @@ describe("D1 schedule store timezone resolution", () => {
 
   it("uses numeric epoch milliseconds for lease expiry in claimDueSchedules (SQLite compatibility)", async () => {
     let capturedSet: Record<string, unknown> | undefined
-    const eligibleRow = { id: "sched-1", scope: "platform", jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "* * * * *", timezone: "UTC", overlapPolicy: "allow", misfirePolicy: "fire_now", nextRunAt: Date.now(), lastRunAt: null, lastStatus: null, enabled: true }
+    const eligibleRow = { id: "sched-1", scope: "platform", jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "* * * * *", timezone: "UTC", overlapPolicy: "allow", misfirePolicy: "fire_now", nextRunAt: Date.now(), lastRunAt: null, lastStatus: null, enabled: true, failureCount: 0 }
     const db = {
       select: vi.fn(() => ({
         from: vi.fn(() => ({
@@ -278,7 +279,7 @@ describe("D1 schedule store timezone resolution", () => {
     [1001, 1],
   ])("uses the exact %dms duration in schedule lease expiry SQL", async (ms) => {
     let capturedSet: Record<string, unknown> | undefined
-    const eligibleRow = { id: "sched-edge-1", scope: "platform", jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "* * * * *", timezone: "UTC", overlapPolicy: "allow", misfirePolicy: "fire_now", nextRunAt: Date.now(), lastRunAt: null, lastStatus: null, enabled: true }
+    const eligibleRow = { id: "sched-edge-1", scope: "platform", jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "* * * * *", timezone: "UTC", overlapPolicy: "allow", misfirePolicy: "fire_now", nextRunAt: Date.now(), lastRunAt: null, lastStatus: null, enabled: true, failureCount: 0 }
     const db = {
       select: vi.fn(() => ({
         from: vi.fn(() => ({
@@ -374,7 +375,7 @@ describe("D1 schedule store timezone resolution", () => {
   })
 
   it("returns the claims oldest-due first, whatever order the re-read returns them in", async () => {
-    const base = { jobType: "j", jobVersion: 1, tenantId: null, scope: "system", payload: "{}", cronExpression: "* * * * *", timezone: "UTC", overlapPolicy: "allow", misfirePolicy: "fire_now", lastRunAt: null, lastStatus: null, claimToken: "t", leaseOwner: "worker-1" }
+    const base = { jobType: "j", jobVersion: 1, tenantId: null, scope: "system", payload: "{}", cronExpression: "* * * * *", timezone: "UTC", overlapPolicy: "allow", misfirePolicy: "fire_now", lastRunAt: null, lastStatus: null, claimToken: "t", leaseOwner: "worker-1", failureCount: 0 }
     const older = { ...base, id: "older", nextRunAt: 1_000 }
     const newer = { ...base, id: "newer", nextRunAt: 2_000 }
     const { store } = recordingStore([older, newer], [newer, older])
