@@ -34,7 +34,7 @@ There is no code formatter: ESLint enforces the rules that matter, and adopting 
 
 Mutation testing runs one package at a time (`npm run test:mutation -w @xonava/core`) and mutates in place, so do not run two mutation runs, or edit `src/`, in the same checkout at the same time. To measure one module without enforcing the gate, run `XONAVA_MUTATION_BREAK=0 npm run test:mutation -w @xonava/core -- --mutate "src/query/**/*.ts,!src/**/__tests__/**"`. Results are cached in the gitignored `.stryker-tmp/incremental.json` and the JSON report is `.stryker-tmp/reports/mutation.json`. If a run is killed, `git checkout -- src` removes any leftover mutation.
 
-The nightly workflow does not run the whole-package command (it would outgrow GitHub's 6-hour job limit). It mutates each package in slices, one parallel job per slice, defined in `.github/mutation-slices.json` (core: domain, operation and execution, query/serialization/security/entity/events/workflow, the rest; adapters: http, drizzle-pg, drizzle-mysql and drizzle-d1, the rest) and measures only (`XONAVA_MUTATION_BREAK=0`), uploading each slice's `mutation.json` as an artifact. `node scripts/ci/mutationSlices.mjs` fails if a module under `src/` of either package is in no slice or in two, so add a new module to a slice when you create it.
+The `Nightly` workflow (weekly, Sunday, or started by hand) does not run the whole-package command (it would outgrow GitHub's 6-hour job limit). It mutates each package in slices, one parallel job per slice, defined in `.github/mutation-slices.json` (core: domain, operation and execution, query/serialization/security/entity/events/workflow, the rest; adapters: http, drizzle-pg, drizzle-mysql and drizzle-d1, the rest) and measures only (`XONAVA_MUTATION_BREAK=0`), uploading each slice's `mutation.json` as an artifact. `node scripts/ci/mutationSlices.mjs` fails if a module under `src/` of either package is in no slice or in two, so add a new module to a slice when you create it.
 
 Tests that depend on elapsed time scale their budgets and vitest timeouts by `XONAVA_TIMING_SCALE` (default 1, 4 under `--coverage`), so run tests on a loaded machine with `XONAVA_TIMING_SCALE=4`.
 
@@ -78,6 +78,13 @@ npm run test:conformance:d1
 npm run test:race:d1
 npm run test:crash:d1
 ```
+
+### When CI runs
+
+- `CI` (lint, typecheck, build, unit tests, docs and D1 checks) runs on every pull request into `dev` or `main` and on pushes to `dev` and `main`.
+- The database suites (`Databases` workflow: PostgreSQL and MySQL integration, conformance, race and crash) and `CodeQL` run on pushes to `dev` and on pull requests into `main`, not on every feature pull request into `dev`. For a change that touches database code, run the relevant integration tests locally with the commands above before opening the pull request.
+- `Nightly` (coverage, mutation slices, benchmarks, release-volume differentials) runs weekly and can be started by hand. `Release check` is manual only.
+- Superseded runs on a pull request are cancelled when you push again; runs on `dev` and `main` are never cancelled.
 
 ## Soak testing
 

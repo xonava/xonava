@@ -1,21 +1,26 @@
 name: Databases
 
 on:
+  # Feature pull requests into dev do not run the database suites (run them locally, see CONTRIBUTING.md); they run on
+  # pushes to dev and main and on pull requests into main. Documentation-only changes never need them (ci.yml still runs
+  # verify:docs on every pull request).
   pull_request:
-    branches: [dev, main, "release/**"]
-    # Documentation-only pull requests do not need the database jobs (ci.yml still runs verify:docs on every pull request).
+    branches: [main]
     paths-ignore:
       - "docs/**"
       - "**/*.md"
-  schedule:
-    - cron: "17 3 * * *"
+  push:
+    branches: [dev, main]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: databases-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
