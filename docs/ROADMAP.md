@@ -9,6 +9,11 @@ carries only fixes and backward-compatible additions, so every item that can be 
 behind an opt-in. The next minor release then contains only the changes that break, mostly turning those opt-ins
 into the default.
 
+**Pace.** There is no date for `1.0` and no hurry toward it. A release ships when its theme is finished and proven,
+not on a schedule. One theme at a time, each with its tests, mutation scores and database runs green, and a pause
+after each minor release to let the defaults settle before the next one starts. `0.x` minors can keep coming for
+as long as the core still has gaps; `1.0` is a decision taken once the list below is empty, not a target.
+
 ## Direction: core is the specification
 
 Xonava's product is the semantics that `@xonava/core` enforces, not its adapter collection. Adapters translate those
@@ -38,7 +43,7 @@ trust is therefore earned through conformance evidence, not declared.
 | 0.3.5 | Framework schema | Framework tables exported as Drizzle schema; a schema version table and an opt-in startup check | No |
 | 0.4.0 | Breaking changes only | The schema version check is mandatory; schedule backoff counts consecutive failures | Yes |
 
-## Next: core hardening (0.4.x, then 0.5.0)
+## Next: core hardening (0.4.1–0.4.5, then 0.5.0)
 
 Each gap below was checked against the code or [known limitations](KNOWN-LIMITATIONS.md); the evidence column says
 where.
@@ -60,6 +65,7 @@ object works.
 |---|---|---|
 | Calendar dates | A server-written `Date` that is not UTC midnight is evaluated as an instant and can slip past a date-equality deny (known limitations, "Date fields on write"). | Opt-in strict `date` fields: accept only `YYYY-MM-DD` (or a UTC-midnight `Date`, normalized), reject anything else before authorization. |
 | Whole-operation retry | MySQL first sequence allocation can deadlock and callers must retry the transaction themselves (known limitations). | `transaction: { isolation, retry: { maxAttempts, on: ["deadlock", "serialization_failure"], backoff } }` on an operation; the whole attempt, including reads and outbox staging, is replayed, never a single statement. |
+| Classified driver errors | Any non-framework error that escapes a transaction becomes a `PersistenceError` with driver detail removed (known limitations, "Driver errors"), so callers cannot tell a deadlock from a constraint failure. | A stable, detail-free classification on `PersistenceError` (`deadlock`, `serialization_failure`, `lock_timeout`, `unique_violation`, `unknown`) from every adapter; the retry policy above uses it. |
 | Nested atomicity contract | Nested operations join the parent; a failed child fails the parent; no savepoints (known limitations). | State `abort-parent` as the explicit, tested invariant (a nested operation can never commit on its own). Savepoints come later as an opt-in mode that providers without them (D1) refuse at construction. |
 | Operation ordering as a contract | The order idempotency reservation → transaction → pre-image authorization → mutation → post-image check → audit/outbox → commit → idempotency finalize → post-commit effects is implemented but not specified. | Specify it in `docs/spec`, and add crash tests that kill the process after each boundary on every database. |
 
@@ -82,12 +88,31 @@ object works.
 | Invariant manifest | An operation's guarantees are spread across its definition. | A compiled, machine-readable manifest per operation (authorization, tenant scope, transaction, OCC, idempotency, audit, effects, required capabilities) that bootstrap and tests can check. |
 | Query-plan explain | `explain()` covers decisions, not the repository plan. | `explainAuthorizationPlan()`: the normalized predicate, the allowed fields and which policy produced each restriction. |
 
+### 0.4.5 — Close the remaining known limitations
+
+| Item | Gap today (evidence) | Change |
+|---|---|---|
+| Reference migrations for every framework table | PostgreSQL and D1 ship no migrations for jobs, job executions, schedules, idempotency, outbox and audit; applications declare them (known limitations, "Framework schema in drizzle-kit"). MySQL ships them all. | Reference migrations and Drizzle schema exports for those tables on PostgreSQL and D1, proven equal to what the stores expect, as for MySQL. |
+| Schema check beyond READY | `CRUD()` handlers and plain stores have no READY state and never run the check; one passed check satisfies a plan with several datasources; only migration ids are compared, not columns (known limitations). | A startup guard that `CRUD()` and the stores can take; one check per datasource; an opt-in column comparison against the shipped schema. |
+| One bad schedule row stalls a batch | A schedule whose `scope` is missing or invalid makes `claimDueSchedules` throw; the other schedules in the batch wait for their leases to expire (known limitations, "Unknown schedule scope"). | Quarantine the bad row (mark it, release its lease, report it) and return the rest of the batch. |
+| Pending receipts of ended workflows | Pending signal receipts of an instance that becomes terminal or is cancelled are kept forever (known limitations). | Close them when the instance ends, and prune them with the other delivery records. |
+| D1 job-progress retention | D1 job-progress rows are never pruned (known limitations, "Retention is manual"). | A D1 job-progress prune, which needs the job status the fence table lacks. |
+| Retention runs itself | Nothing calls `prune`; applications must schedule it (known limitations). | An opt-in retention runner on the existing schedule machinery that calls every configured `prune` with bounded batches and reports what it deleted. |
+| Cache-prefix check everywhere | Duplicate entity cache prefixes are detected only for entities in a Drizzle registry; `CRUD()` without a registry must call `assertUniqueEntityCachePrefixes` itself (known limitations). | `CRUD()` runs the check on the resources it is given. |
+
+After 0.4.5, what remains in [known limitations](KNOWN-LIMITATIONS.md) is either a provider fact (D1 has no interactive
+transactions, PostgreSQL `text` cannot hold U+0000, MySQL timeouts work through session limits), an operational
+requirement (migration order, rolling deployment, the MySQL session time zone), or a deliberate fail-closed choice
+(cloned trusted scopes are charged to the caller, the in-memory rate limiter refuses when full). Those stay
+documented; they are not defects.
+
 ### 0.5.0 — Breaking changes only
 
 The opt-ins above become the default: strict mutation authority, the `authorized: true` replay boolean removed,
 durable outbox provenance required, strict `date` fields, per-instance signal ids, attempts counted at start, and
 read operations declaring `exposure: "internal" | "protected" | "public"`, where `protected` requires authorization
-and `public` must be declared rather than implied by a missing authorizer.
+and `public` must be declared rather than implied by a missing authorizer. The older `tenant:N:` idempotency scope
+encoding is removed; only `fscope:v1:` remains, with a migration for stored keys.
 
 ## Rules for every release
 
