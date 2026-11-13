@@ -10,7 +10,7 @@
       "./security", "./secrets", "./sequence", "./serialization", "./storage", "./telemetry", "./temporal", "./workflow"
     ],
     "@xonava/adapters": [
-      ".", "./cache", "./drizzle-d1", "./drizzle-mysql", "./drizzle-pg", "./express", "./fastify", "./fetch", "./hono", "./http", "./next", "./server", "./storage"
+      ".", "./cache", "./drizzle-d1", "./drizzle-d1/schema", "./drizzle-mysql", "./drizzle-mysql/schema", "./drizzle-pg", "./drizzle-pg/schema", "./express", "./fastify", "./fetch", "./hono", "./http", "./next", "./server", "./storage"
     ],
     "@xonava/testing": [
       ".", "./abac", "./contracts/atomic-batch", "./contracts/cache-adapter",

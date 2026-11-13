@@ -140,7 +140,10 @@ const publicIndexes = [
   "packages/adapters/src/storage/index.ts",
   "packages/adapters/src/drizzle-d1/index.ts",
   "packages/adapters/src/drizzle-mysql/index.ts",
-  "packages/adapters/src/drizzle-pg/index.ts"
+  "packages/adapters/src/drizzle-pg/index.ts",
+  "packages/adapters/src/drizzle-d1/schema/index.ts",
+  "packages/adapters/src/drizzle-mysql/schema/index.ts",
+  "packages/adapters/src/drizzle-pg/schema/index.ts"
 ]
 async function resolveRelativeModule(from, specifier) {
   const base = join(from, "..", specifier.replace(/\.js$/, ""))

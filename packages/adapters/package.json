@@ -87,13 +87,25 @@
       "types": "./dist/drizzle-d1/index.d.ts",
       "default": "./dist/drizzle-d1/index.js"
     },
+    "./drizzle-d1/schema": {
+      "types": "./dist/drizzle-d1/schema/index.d.ts",
+      "default": "./dist/drizzle-d1/schema/index.js"
+    },
     "./drizzle-pg": {
       "types": "./dist/drizzle-pg/index.d.ts",
       "default": "./dist/drizzle-pg/index.js"
     },
+    "./drizzle-pg/schema": {
+      "types": "./dist/drizzle-pg/schema/index.d.ts",
+      "default": "./dist/drizzle-pg/schema/index.js"
+    },
     "./drizzle-mysql": {
       "types": "./dist/drizzle-mysql/index.d.ts",
       "default": "./dist/drizzle-mysql/index.js"
+    },
+    "./drizzle-mysql/schema": {
+      "types": "./dist/drizzle-mysql/schema/index.d.ts",
+      "default": "./dist/drizzle-mysql/schema/index.js"
     },
     "./cache": {
       "types": "./dist/cache/index.d.ts",
