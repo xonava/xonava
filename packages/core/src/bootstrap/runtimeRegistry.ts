@@ -1,7 +1,12 @@
 import { ConfigurationError } from "../domain/errors.js"
 import type { CompiledFrameworkPlan } from "./compiledPlan.js"
 import type { FrameworkDefinitionRegistry } from "./definitionRegistry.js"
-import { assertFrameworkReady } from "./readiness.js"
+import { assertFrameworkReady, FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, runFrameworkStartupChecks, type FrameworkStartupCheck } from "./readiness.js"
+
+/** Rejects a caller-supplied readiness set that claims the framework schema version check without running it. */
+function assertNoClaimedFrameworkSchemaVersion(satisfied: ReadonlySet<string>): void {
+  if (satisfied.has(FRAMEWORK_SCHEMA_VERSION_CHECK_KEY)) throw new ConfigurationError(`readiness ${FRAMEWORK_SCHEMA_VERSION_CHECK_KEY} is satisfied only by a passed startup check; pass the adapter's framework schema check to readyAfterStartupChecks`)
+}
 
 export class FrameworkRuntimeRegistry {
   #ready = false
@@ -14,7 +19,27 @@ export class FrameworkRuntimeRegistry {
     if (this.#ports.has(key)) throw new ConfigurationError(`duplicate runtime binding ${key}`)
     this.#ports.set(key, value); return this
   }
+  /**
+   * Becomes READY when every required port is bound and every readiness requirement is in `satisfiedReadiness`. A plan that declares
+   * a datasource also requires `framework-schema-version`, which only {@link readyAfterStartupChecks} can satisfy; passing that key
+   * here throws.
+   */
   ready(satisfiedReadiness: ReadonlySet<string> = new Set()): void {
+    assertNoClaimedFrameworkSchemaVersion(satisfiedReadiness)
+    this.#becomeReady(satisfiedReadiness)
+  }
+  /**
+   * Runs `startupChecks` in order, then becomes READY with each passed check's key added to `satisfiedReadiness`. This is how a plan
+   * that declares a datasource satisfies `framework-schema-version`: pass the adapter's check, for example
+   * `createPgFrameworkSchemaCheck(pool)`. A failing check rejects with its error and the runtime stays SEALED.
+   */
+  async readyAfterStartupChecks(options: { readonly satisfiedReadiness?: ReadonlySet<string>; readonly startupChecks?: readonly FrameworkStartupCheck[] } = {}): Promise<void> {
+    const claimed = options.satisfiedReadiness ?? new Set<string>()
+    assertNoClaimedFrameworkSchemaVersion(claimed)
+    const passed = await runFrameworkStartupChecks(options.startupChecks ?? [])
+    this.#becomeReady(new Set([...claimed, ...passed]))
+  }
+  #becomeReady(satisfiedReadiness: ReadonlySet<string>): void {
     for (const requirement of this.plan.runtimeBindings.requiredPorts) {
       if (!requirement.optional && !this.#ports.has(requirement.key)) throw new ConfigurationError(`missing runtime binding ${requirement.key}`)
     }

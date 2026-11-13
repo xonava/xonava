@@ -45,9 +45,12 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | D1         | `0003_job_partition_head_index.sql`    | Yes; without it each job claim candidate rescans the jobs table                                |
 | D1         | `0004_lease_records.sql`               | Only if you use `createD1LeaseStore` / `D1AtomicLeaseBackend`                                  |
 | D1         | `0005_job_scope_key.sql`               | Only for jobs and schedules with a non-default `platformKey` / `systemKey`; map the column as `scopeKey` |
-| PostgreSQL | `0006_schedule_failure_count.sql`      | Yes (0.4.0); map the column as `failureCount`, or the schedule store refuses to start               |
-| MySQL      | `0007_schedule_failure_count.sql`      | Yes (0.4.0); the schedule store reads and writes `failure_count`                                    |
-| D1         | `0006_schedule_failure_count.sql`      | Yes (0.4.0); map the column as `failureCount`, or the schedule store refuses to start               |
+| PostgreSQL | `0006_schema_version.sql`              | Yes; a compiled plan with a datasource reaches READY only after the schema version check, which reads this table; apply it after `0001` to `0005` |
+| MySQL      | `0007_schema_version.sql`              | Yes; a compiled plan with a datasource reaches READY only after the schema version check, which reads this table; apply it after `0001` to `0006` |
+| D1         | `0006_schema_version.sql`              | Yes; a compiled plan with a datasource reaches READY only after the schema version check, which reads this table; apply it after `0001` to `0005` |
+| PostgreSQL | `0007_schedule_failure_count.sql`      | Yes (0.4.0); map the column as `failureCount`, or the schedule store refuses to start; apply it after `0006` |
+| MySQL      | `0008_schedule_failure_count.sql`      | Yes (0.4.0); the schedule store reads and writes `failure_count`; apply it after `0007`              |
+| D1         | `0007_schedule_failure_count.sql`      | Yes (0.4.0); map the column as `failureCount`, or the schedule store refuses to start; apply it after `0006` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -84,13 +87,73 @@ transition, so an un-migrated workflow table breaks every workflow commit, not o
   (`COALESCE(tenant_id, scope_key, '')`), so plan a maintenance window; apply it once.
 - **`failure_count` (0.4.0)** is added with a constant default, so no table is rewritten: PostgreSQL 11 and later
   store the default in the catalog and MySQL 8.0.12 and later add the column `INSTANT`. Every existing row gets 0.
-  PostgreSQL `0006` is safe to re-run; MySQL `0007` and D1 `0006` add a column and must be applied once.
+  Each file also records itself in `xonava_schema_version`. PostgreSQL `0007` is safe to re-run; the column change of
+  MySQL `0008` and D1 `0007` must be applied once (their version-row insert is safe to repeat).
 - **The job partition-head index** covers `(partition_key, scope, tenant_id, status)`. It is partial on
   `partition_key IS NOT NULL` on PostgreSQL and D1.
+- **The schema version migrations** (PostgreSQL and D1 `0006`, MySQL `0007`) create `xonava_schema_version`
+  and insert one row per reference migration shipped so far, including themselves. They are safe to re-run
+  (`IF NOT EXISTS`, and recorded rows are kept). Apply them only after every earlier file: the rows claim that
+  those files were applied. Later reference migrations insert their own row.
 
-### Upgrading to 0.4.0
+### Framework schema in drizzle-kit
 
-0.4.0 contains breaking changes only. Apply the schedule migration on every database before you deploy it.
+`@xonava/adapters/drizzle-pg/schema`, `/drizzle-mysql/schema` and `/drizzle-d1/schema` export the framework
+tables as Drizzle schema objects, so drizzle-kit can create and diff them (see
+[Managing the framework schema with drizzle-kit](typescript/persistence.md#managing-the-framework-schema-with-drizzle-kit)).
+Integration tests check them against the shipped migrations on every database. Limits:
+
+- **The reference migrations stay the source of truth.** drizzle-kit creates a new database directly in the
+  final shape. It does not reproduce data steps or dangerous rebuilds: the workflow signal backfill (`0002` on
+  every database), the MySQL `0002` and `0006` table rebuilds (`MODIFY`, the `scope_hash` primary keys), and the
+  MySQL `0005` generated column change. Bring an existing database up to date with the reference migrations,
+  then let drizzle-kit take over; never let drizzle-kit generate those changes for a populated database.
+- **PostgreSQL and D1 cover the tables the stores read with their own SQL**: workflows, workflow signals, job
+  progress, inbox and outbox delivery records, lease records, temporal history, sequences and the schema
+  version table (and, on D1, `framework_j1_jobs`, which the D1 job progress store fences on). Your jobs, job
+  executions, schedules, idempotency, outbox and audit tables are still yours: those stores take your Drizzle
+  tables. The reference files' fixture-only tables (`records`, the fixture `idempotency`, `outbox`, `audit`,
+  `cache_generations`, `leases`, `finalizers`, `ev1_business_effects`, `j1_jobs` on PostgreSQL) are left out,
+  as is the PostgreSQL fixture key from `job_progress` to `j1_jobs`. MySQL covers every table except the sample
+  `records`.
+- **D1 triggers are not in the Drizzle schema.** Drizzle cannot declare triggers; keep
+  `framework_temporal_heads_initial` and `framework_temporal_heads_transition` from D1 `0001` in a custom
+  drizzle-kit migration.
+- **D1 text primary keys** are declared `NOT NULL` by drizzle-kit; the reference files leave them nullable
+  (SQLite's legacy rule). The stores never write a `NULL` key, so both behave the same.
+- **The schema version check gates READY, not every entry point.** A compiled plan that declares a datasource
+  requires `framework-schema-version`, so `FrameworkRuntimeRegistry` reaches READY only after
+  `create*FrameworkSchemaCheck` passes (see [Breaking changes in 0.4.0](#breaking-changes-in-040)). `CRUD()` handlers,
+  stores and providers built without a compiled plan have no READY state and do not run the check; call
+  `assertPgFrameworkSchemaVersion` / `assertMySqlFrameworkSchemaVersion` / `assertD1FrameworkSchemaVersion` before
+  serving. The check reads the recorded migration ids; it does not compare the tables' columns.
+- **One requirement per plan.** A plan with several datasources has one `framework-schema-version` requirement: one
+  passed check satisfies it. Check each database that holds framework tables by running its assert function as well
+  (a startup check key can be used only once per `readyAfterStartupChecks` call).
+
+### Breaking changes in 0.4.0
+
+**What fails now.** `compileFramework` adds the readiness requirement `framework-schema-version` to every plan that
+declares a datasource. Such a runtime no longer becomes READY through `ready()` or `ready(new Set([...]))`: it throws
+`framework readiness requirements missing: framework-schema-version` and stays `SEALED`. Two more things that worked in
+0.3.x now throw a `ConfigurationError`: passing `framework-schema-version` in `satisfiedReadiness` (the key is satisfied
+only by a passed check), and a definition that declares a readiness requirement with that key (the compiler owns it).
+Plans without a datasource are unchanged.
+
+**How to upgrade.**
+
+1. Apply the schema version migration to each database, after every earlier reference file: PostgreSQL
+   `0006_schema_version.sql`, MySQL `0007_schema_version.sql`, D1 `0006_schema_version.sql`. It creates
+   `xonava_schema_version` and records the reference migrations shipped so far, so apply it only once the earlier files
+   are applied. If drizzle-kit manages your framework tables, insert the rows for the migrations your schema matches
+   instead (see [Schema version check](typescript/persistence.md#schema-version-check)).
+2. Replace `runtime.ready(satisfied)` with
+   `await runtime.readyAfterStartupChecks({ satisfiedReadiness: satisfied, startupChecks: [createPgFrameworkSchemaCheck(pool)] })`
+   (or `createMySqlFrameworkSchemaCheck(pool)` / `createD1FrameworkSchemaCheck(env.DB)`), passing the options you give
+   the stores (`schema`, `database`, `table`) when the version table is not in the default place. Remove
+   `framework-schema-version` from `satisfiedReadiness` and from your definitions' `readiness`.
+3. Start the application. If the check fails, its error names the missing table or migration ids; apply those files
+   and start again.
 
 **Schedule failure backoff counts consecutive failures (breaking: new required column, changed delays).** Until
 0.3.x the delay after a failed materialization was twice the time since the previous failure, so it depended on how
@@ -100,22 +163,28 @@ to the 15-minute maximum). From 0.4.0 the n-th failure in a row waits `min(maxDe
 `failure_count` column on the schedules table. Nothing falls back to the old rule when the column is missing: the
 PostgreSQL and D1 stores refuse a column map without `failureCount`, and MySQL statements fail on the unknown column.
 
-1. Add the column. The shipped files are `postgres/0006_schedule_failure_count.sql`,
-   `mysql/0007_schedule_failure_count.sql` and `d1/0006_schedule_failure_count.sql`. For a schedules table you declared
-   yourself, under your own table name:
+1. Apply the migration after the schema version migration: PostgreSQL `0007_schedule_failure_count.sql`, MySQL
+   `0008_schedule_failure_count.sql`, D1 `0007_schedule_failure_count.sql`. It adds the column and records itself in
+   `xonava_schema_version`, which the schema version check now requires. For a schedules table you declared yourself,
+   under your own table name, run the equivalent and record the migration id:
 
    ```sql
    -- PostgreSQL (safe to re-run)
    ALTER TABLE <schema>.<schedules> ADD COLUMN IF NOT EXISTS failure_count integer NOT NULL DEFAULT 0;
-   -- MySQL (apply once)
+   INSERT INTO <schema>.xonava_schema_version (migration_id) VALUES ('0007_schedule_failure_count') ON CONFLICT (migration_id) DO NOTHING;
+   -- MySQL (apply the ALTER once)
    ALTER TABLE <schedules> ADD COLUMN failure_count INT NOT NULL DEFAULT 0;
-   -- D1 / SQLite (apply once)
+   INSERT IGNORE INTO xonava_schema_version (migration_id) VALUES ('0008_schedule_failure_count');
+   -- D1 / SQLite (apply the ALTER once)
    ALTER TABLE <schedules> ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0;
+   INSERT OR IGNORE INTO xonava_schema_version (migration_id, applied_at_ms) VALUES ('0007_schedule_failure_count', CAST(unixepoch('subsec')*1000 AS INTEGER));
    ```
 
-2. On PostgreSQL and D1, add `failureCount: integer("failure_count").notNull().default(0)` to the Drizzle table you
-   pass as `schedulesTable`; the column map built from it (for example with `getTableColumns`) then carries the
-   `failureCount` entry. A hand-written column map needs the entry too.
+2. On MySQL the framework Drizzle schema (`@xonava/adapters/drizzle-mysql/schema`) now declares `failure_count` on
+   `schedules`. On PostgreSQL and D1, where the schedules table is yours, add
+   `failureCount: integer("failure_count").notNull().default(0)` to the Drizzle table you pass as `schedulesTable`; the
+   column map built from it (for example with `getTableColumns`) then carries the `failureCount` entry. A hand-written
+   column map needs the entry too.
 3. A custom `ScheduleStore` must return `consecutiveFailures` on every claim and follow the increment and reset rules
    in the [execution specification](spec/execution.md).
 4. Deploy. Migrating first is safe: 0.3.x workers ignore the column. While old and new workers run side by side,

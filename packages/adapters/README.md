@@ -125,6 +125,7 @@ const decision = await checkRateLimit({
 | `@xonava/adapters/drizzle-pg` | PostgreSQL persistence and durability implementation |
 | `@xonava/adapters/drizzle-mysql` | MySQL persistence and durability implementation |
 | `@xonava/adapters/drizzle-d1` | Cloudflare D1 persistence and durability implementation |
+| `@xonava/adapters/drizzle-pg/schema`, `/drizzle-mysql/schema`, `/drizzle-d1/schema` | The framework tables as Drizzle schema objects, for drizzle-kit |
 | `@xonava/adapters/cache` | Reference cache adapters and cache-backed rate-limit stores |
 | `@xonava/adapters/storage` | Reference object storage |
 
@@ -136,13 +137,15 @@ The package ships the reference DDL for each database under `node_modules/@xonav
 
 | Database | Files | Re-running |
 | --- | --- | --- |
-| PostgreSQL | `0001` to `0006` | Every file is idempotent and safe to re-run. `0002` holds a lock on `workflow_signals` while it backfills. |
-| MySQL | `0001` to `0007` | `0001` is safe to re-run: the published copy omits the fixture's `DROP TABLE IF EXISTS` resets and creates every table with `IF NOT EXISTS` (the fixture copy keeps the drops so tests start clean). `0002`, `0004`, `0005`, `0007` and the `scope_hash` statements of `0006` add columns or keys that MySQL cannot guard, so apply them once. `0003` and the `MODIFY` statements of `0006` are safe to re-apply. |
-| D1 | `0001` to `0006` | `0001`, `0003` and `0004` use `IF NOT EXISTS` and are safe to re-run. `0002`, `0005` and `0006` add columns, which SQLite cannot guard, so apply them once. |
+| PostgreSQL | `0001` to `0007` | Every file is idempotent and safe to re-run. `0002` holds a lock on `workflow_signals` while it backfills. |
+| MySQL | `0001` to `0008` | `0001` and `0007` are safe to re-run: the published copy omits the fixture's `DROP TABLE IF EXISTS` resets and creates every table with `IF NOT EXISTS` (the fixture copy keeps the drops so tests start clean). `0002`, `0004`, `0005`, the `scope_hash` statements of `0006` and the `ALTER` of `0008` add columns or keys that MySQL cannot guard, so apply them once. `0003` and the `MODIFY` statements of `0006` are safe to re-apply. |
+| D1 | `0001` to `0007` | `0001`, `0003`, `0004` and `0006` use `IF NOT EXISTS` and are safe to re-run. `0002`, `0005` and the `ALTER` of `0007` add columns, which SQLite cannot guard, so apply them once. |
 
-The `@xonava/testing` fixtures guard the statements that cannot be re-run: the MySQL fixture applies `0002` only while `workflow_signals.seq` is missing, `0004` only while `jobs_partition_head_idx` is missing, `0005` only while `jobs.scope_key` is missing, `0007` only while `schedules.failure_count` is missing, and the `scope_hash` statements of `0006` only while that column is missing. The D1 fixture treats a `duplicate column name` error on a file's first statement as already applied. A production migration tool must do the same (or record applied files) because the files themselves do not guard those statements.
+The `@xonava/testing` fixtures guard the statements that cannot be re-run: the MySQL fixture applies `0002` only while `workflow_signals.seq` is missing, `0004` only while `jobs_partition_head_idx` is missing, `0005` only while `jobs.scope_key` is missing, `0008` only while `schedules.failure_count` is missing, and the `scope_hash` statements of `0006` only while that column is missing. The D1 fixture treats a `duplicate column name` error on a file's first statement as already applied. A production migration tool must do the same (or record applied files) because the files themselves do not guard those statements.
 
 The table, schema and column names in the files are fixture defaults (the PostgreSQL files use the schema `framework_test`). The store factories let you change them through their `schema`, `tables` and column-map options; rename them in the files you apply to match. Read [Known limitations](https://github.com/xonava/xonava/blob/main/docs/KNOWN-LIMITATIONS.md#apply-the-migrations-first) for which migrations are required.
+
+The last file of each database (PostgreSQL and D1 `0006`, MySQL `0007`) creates `xonava_schema_version` with one row per applied reference migration; `assertPgFrameworkSchemaVersion`, `assertMySqlFrameworkSchemaVersion` and `assertD1FrameworkSchemaVersion` read it, and `create*FrameworkSchemaCheck` runs that as a startup check. A compiled plan that declares a datasource reaches READY only after that check passes: `await runtime.readyAfterStartupChecks({ startupChecks: [createPgFrameworkSchemaCheck(pool)] })` ([Schema version check](https://github.com/xonava/xonava/blob/main/docs/typescript/persistence.md#schema-version-check)). To manage the framework tables with drizzle-kit, import them from the `/schema` subpaths ([Managing the framework schema with drizzle-kit](https://github.com/xonava/xonava/blob/main/docs/typescript/persistence.md#managing-the-framework-schema-with-drizzle-kit)); the reference migrations remain the way to upgrade an existing database.
 
 ## Verification
 

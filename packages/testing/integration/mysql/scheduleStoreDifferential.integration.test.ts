@@ -6,7 +6,7 @@ import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe, it } from "vitest"
 import { DrizzleMySqlJobStore, DrizzleMySqlScheduleStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl } from "./database.js"
-import { applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration, applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration } from "../../fixtures/mysql/bootstrap.js"
+import { applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration, applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration } from "../../fixtures/mysql/bootstrap.js"
 import { assertConcurrentClaimInvariants, assertScheduleStoreMatchesReference, scaledTimeoutMs, type ScheduleDriver } from "../shared/scheduleStoreDifferential.js"
 import {
   assertClaimWithoutNowUsesTheClock, assertDispatcherEnqueuesEachOccurrenceOnce, assertElapsedLeaseExpiryFencesOldOwner, assertLiveClaimsDoNotConsumeClaimLimit,
@@ -40,6 +40,7 @@ describe("MySQL schedule store differential", () => {
     await applyMySqlScheduleNextRunNullableMigration(pool)
     await applyMySqlJobScopeKeyMigration(pool)
     await applyMySqlByteExactIdentifiersMigration(pool, ["schedules", "jobs", "job_executions"])
+    await applyMySqlSchemaVersionMigration(pool)
     await applyMySqlScheduleFailureCountMigration(pool)
     jobStore = new DrizzleMySqlJobStore(pool)
     driver = {

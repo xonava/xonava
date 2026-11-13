@@ -18,16 +18,17 @@ const schedules = s.table("schedules", {
   misfirePolicy: text("misfire_policy"), nextRunAt: ts("next_run_at"), lastRunAt: ts("last_run_at"), lastStatus: text("last_status"), lastError: text("last_error"),
   leaseOwner: text("lease_owner"), leaseExpiresAt: ts("lease_expires_at"), claimToken: text("claim_token"), failureCount: integer("failure_count"),
 })
-// The schedules table as deployments declared it before 0006 (no failure_count).
-const PRE_0006 = `DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; CREATE SCHEMA ${SCHEMA}; DROP SCHEMA IF EXISTS ${EMPTY_SCHEMA} CASCADE; CREATE SCHEMA ${EMPTY_SCHEMA};
+// The schedules table as deployments declared it before 0007 (no failure_count), with the 0006 schema version table.
+const PRE_0007 = `DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; CREATE SCHEMA ${SCHEMA}; DROP SCHEMA IF EXISTS ${EMPTY_SCHEMA} CASCADE; CREATE SCHEMA ${EMPTY_SCHEMA};
 CREATE TABLE ${SCHEMA}.schedules(id text primary key, job_type text NOT NULL, job_version int NOT NULL, tenant_id text, scope text NOT NULL, scope_key text, payload text NOT NULL, cron_expression text NOT NULL, timezone text NOT NULL, enabled boolean NOT NULL, paused boolean NOT NULL DEFAULT false, overlap_policy text NOT NULL, misfire_policy text NOT NULL, next_run_at timestamptz, last_run_at timestamptz, last_status text, last_error text, lease_owner text, lease_expires_at timestamptz, claim_token text);`
 const insert = (id: string, extra: string) => `INSERT INTO ${SCHEMA}.schedules(id, job_type, job_version, scope, payload, cron_expression, timezone, enabled, overlap_policy, misfire_policy, next_run_at, last_status, last_error, lease_owner, lease_expires_at, claim_token) VALUES ('${id}', 'job', 1, 'system', '{}', '*/5 * * * *', 'UTC', true, 'allow', 'fire_now', ${extra})`
 
-describe("PostgreSQL migration 0006_schedule_failure_count", () => {
+describe("PostgreSQL migration 0007_schedule_failure_count", () => {
   const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 2 })
 
   beforeAll(async () => {
-    await pool.query(PRE_0006)
+    await pool.query(PRE_0007)
+    for (const schema of [SCHEMA, EMPTY_SCHEMA]) await pool.query(await readPostgresMigration("0006_schema_version.sql", schema))
     await pool.query(insert("idle", "now() - interval '1 minute', 'fired', NULL, NULL, NULL, NULL"))
     await pool.query(insert("backing-off", "now() - interval '1 minute', 'failed', 'boom', NULL, now() + interval '1 hour', NULL"))
     await pool.query(insert("held", "now() - interval '1 minute', 'running', NULL, 'worker-9', now() + interval '1 hour', 'tok'"))
@@ -35,7 +36,7 @@ describe("PostgreSQL migration 0006_schedule_failure_count", () => {
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; DROP SCHEMA IF EXISTS ${EMPTY_SCHEMA} CASCADE`); await pool.end() })
 
   it("adds failure_count integer NOT NULL DEFAULT 0, giving every existing row 0, and is safe to re-run", async () => {
-    const migration = await readPostgresMigration("0006_schedule_failure_count.sql", SCHEMA)
+    const migration = await readPostgresMigration("0007_schedule_failure_count.sql", SCHEMA)
     await pool.query(migration)
     await pool.query(migration)
     const column = await pool.query("SELECT data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'schedules' AND column_name = 'failure_count'", [SCHEMA])
@@ -49,11 +50,13 @@ describe("PostgreSQL migration 0006_schedule_failure_count", () => {
     await pool.query(insert("written-later", "now(), NULL, NULL, NULL, NULL, NULL"))
     expect((await pool.query(`SELECT failure_count FROM ${SCHEMA}.schedules WHERE id = 'written-later'`)).rows).toEqual([{ failure_count: 0 }])
     await expect(pool.query(`UPDATE ${SCHEMA}.schedules SET failure_count = NULL WHERE id = 'idle'`)).rejects.toThrow(/null value/)
+    expect((await pool.query(`SELECT migration_id FROM ${SCHEMA}.xonava_schema_version WHERE migration_id = '0007_schedule_failure_count'`)).rows).toHaveLength(1)
   })
 
-  it("is a no-op where the deployment has no schedules table", async () => {
-    await pool.query(await readPostgresMigration("0006_schedule_failure_count.sql", EMPTY_SCHEMA))
-    expect((await pool.query("SELECT count(*)::int AS n FROM information_schema.tables WHERE table_schema = $1", [EMPTY_SCHEMA])).rows).toEqual([{ n: 0 }])
+  it("only records itself where the deployment has no schedules table", async () => {
+    await pool.query(await readPostgresMigration("0007_schedule_failure_count.sql", EMPTY_SCHEMA))
+    expect((await pool.query("SELECT table_name FROM information_schema.tables WHERE table_schema = $1", [EMPTY_SCHEMA])).rows).toEqual([{ table_name: "xonava_schema_version" }])
+    expect((await pool.query(`SELECT migration_id FROM ${EMPTY_SCHEMA}.xonava_schema_version WHERE migration_id = '0007_schedule_failure_count'`)).rows).toHaveLength(1)
   })
 
   it("lets the store count failures on migrated rows", async () => {

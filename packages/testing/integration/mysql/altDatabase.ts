@@ -39,7 +39,8 @@ export async function openAltDatabase():Promise<{pool:Pool;database:string;drop:
     if(table===undefined||!alt.has(table))continue
     await pool.query(statement.replace(`ALTER TABLE ${table}`,`ALTER TABLE \`${database}\`.\`${altName(table as AltTable)}\``))
   }
-  for(const statement of await readMySqlMigrationStatements("0007_schedule_failure_count.sql"))await pool.query(statement.replace(/\bschedules\b/g,`\`${database}\`.\`${altName("schedules")}\``))
+  // The alternate database has no schema version table: only the column change of 0008 applies to it.
+  for(const statement of await readMySqlMigrationStatements("0008_schedule_failure_count.sql"))if(statement.startsWith("ALTER TABLE"))await pool.query(statement.replace(/\bschedules\b/g,`\`${database}\`.\`${altName("schedules")}\``))
   const [failure]=await pool.query("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND COLUMN_NAME='failure'",[database,altName("workflows")])
   if((failure as unknown[]).length===0)await pool.query(`ALTER TABLE \`${database}\`.\`${altName("workflows")}\` ADD failure JSON NULL`)
   return {pool,database,drop:async()=>{try{await pool.query(`DROP DATABASE IF EXISTS \`${database}\``)}finally{await pool.end()}}}

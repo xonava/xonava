@@ -1,0 +1,57 @@
+import { ConfigurationError } from "@xonava/core/domain"
+
+/** Default name of the table that records the applied reference migrations (one row per migration id). */
+export const FRAMEWORK_SCHEMA_VERSION_TABLE = "xonava_schema_version"
+
+/** Readiness key under which the framework schema version startup check reports; the core bootstrap requires it for plans with a datasource. */
+export { FRAMEWORK_SCHEMA_VERSION_CHECK_KEY } from "@xonava/core/bootstrap"
+
+/** Identifiers accepted for framework table and schema names: an ASCII word of at most 63 characters (the PostgreSQL limit). */
+const FRAMEWORK_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/
+
+/** Validates a framework table or schema identifier. The rejected value is never echoed. */
+export function frameworkIdentifier(database: string, value: unknown, label: string): string {
+  if (typeof value !== "string" || !FRAMEWORK_IDENTIFIER.test(value)) throw new ConfigurationError(`Unsafe ${database} ${label}`)
+  return value
+}
+
+/** Merges per-table name overrides into the defaults, rejecting unknown keys and unsafe names. */
+export function resolveFrameworkTableNames<TKey extends string>(database: string, defaults: Readonly<Record<TKey, string>>, overrides: unknown): Readonly<Record<TKey, string>> {
+  if (overrides === undefined) return defaults
+  if (overrides === null || typeof overrides !== "object") throw new ConfigurationError(`${database} framework table overrides must be an object`)
+  for (const key of Object.keys(overrides)) if (!Object.hasOwn(defaults, key)) throw new ConfigurationError(`Unknown ${database} framework table "${key.replace(/[^A-Za-z0-9_]/g, "").slice(0, 64)}"`)
+  const tables = {} as Record<TKey, string>
+  for (const key of Object.keys(defaults) as TKey[]) {
+    const override = (overrides as Partial<Record<TKey, unknown>>)[key]
+    tables[key] = frameworkIdentifier(database, override === undefined ? defaults[key] : override, "table name")
+  }
+  return Object.freeze(tables)
+}
+
+/** Options shared by the per-dialect `assert*FrameworkSchemaVersion` helpers. */
+export interface FrameworkSchemaVersionOptions {
+  /** Name of the schema version table (default `xonava_schema_version`). */
+  readonly table?: string
+  /** Migration ids that must be recorded (default: every reference migration shipped for the database). */
+  readonly requiredMigrations?: readonly string[]
+}
+
+/** Validates the required migration ids (non-empty, distinct strings). */
+export function requiredFrameworkMigrations(database: string, required: unknown, defaults: readonly string[]): readonly string[] {
+  if (required === undefined) return defaults
+  if (!Array.isArray(required) || required.length === 0 || required.some((id) => typeof id !== "string" || id.trim() === "") || new Set(required).size !== required.length) {
+    throw new ConfigurationError(`${database} required framework migrations must be a non-empty list of distinct migration ids`)
+  }
+  return required as readonly string[]
+}
+
+/**
+ * Throws a ConfigurationError naming the required migrations that are not recorded. `applied` is null when the schema version
+ * table does not exist.
+ */
+export function assertAppliedFrameworkMigrations(database: string, table: string, required: readonly string[], applied: readonly unknown[] | null): void {
+  const recorded = new Set(applied ?? [])
+  const missing = required.filter((id) => !recorded.has(id))
+  if (applied === null) throw new ConfigurationError(`${database} framework schema version table ${table} is missing; apply the reference migrations (missing: ${missing.join(", ")})`)
+  if (missing.length > 0) throw new ConfigurationError(`${database} framework schema is missing reference migrations: ${missing.join(", ")} (not recorded in ${table})`)
+}

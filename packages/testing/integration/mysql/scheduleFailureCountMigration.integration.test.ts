@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzleMySqlScheduleStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl } from "./database.js"
 import {
-  applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration, applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, readMySqlMigrationStatements,
+  applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration, applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration, readMySqlMigrationStatements,
 } from "../../fixtures/mysql/bootstrap.js"
 
 // Own databases: other suites share this server.
@@ -22,18 +22,19 @@ async function openDatabase(name: string): Promise<Pool> {
   return mysql.createPool({ uri: url.toString(), connectionLimit: 4 })
 }
 
-describe("MySQL migration 0007_schedule_failure_count", () => {
+describe("MySQL migration 0008_schedule_failure_count", () => {
   let pool: Pool
   let empty: Pool
 
   beforeAll(async () => {
     pool = await openDatabase(DATABASE)
     empty = await openDatabase(EMPTY_DATABASE)
-    // The schedules table exactly as 0001-0006 leave it.
+    // The schedules table exactly as 0001-0007 leave it, with the 0007 schema version table.
     for (const statement of await readMySqlMigrationStatements("0001_framework.sql")) if (/^(DROP TABLE IF EXISTS|CREATE TABLE) schedules\b/.test(statement)) await pool.query(statement)
     await applyMySqlScheduleNextRunNullableMigration(pool)
     await applyMySqlJobScopeKeyMigration(pool)
     await applyMySqlByteExactIdentifiersMigration(pool, ["schedules"])
+    await applyMySqlSchemaVersionMigration(pool)
     await pool.query(insert("idle", "TIMESTAMPADD(MINUTE,-1,CURRENT_TIMESTAMP(3)),'fired',NULL,NULL,NULL,NULL"))
     await pool.query(insert("backing-off", "TIMESTAMPADD(MINUTE,-1,CURRENT_TIMESTAMP(3)),'failed','boom',NULL,TIMESTAMPADD(HOUR,1,CURRENT_TIMESTAMP(3)),NULL"))
     await pool.query(insert("held", "TIMESTAMPADD(MINUTE,-1,CURRENT_TIMESTAMP(3)),'running',NULL,'worker-9',TIMESTAMPADD(HOUR,1,CURRENT_TIMESTAMP(3)),'tok'"))
@@ -60,10 +61,12 @@ describe("MySQL migration 0007_schedule_failure_count", () => {
     const [later] = await pool.query<RowDataPacket[]>("SELECT failure_count FROM schedules WHERE id='written-later'")
     expect(later.map((row) => ({ ...row }))).toEqual([{ failure_count: 0 }])
     await expect(pool.query("UPDATE schedules SET failure_count=NULL WHERE id='idle'")).rejects.toThrow(/cannot be null/)
+    const [recorded] = await pool.query<RowDataPacket[]>("SELECT migration_id FROM xonava_schema_version WHERE migration_id='0008_schedule_failure_count'")
+    expect(recorded).toHaveLength(1)
   })
 
   it("re-applying the raw file fails loudly instead of changing anything (apply it once)", async () => {
-    const [statement] = await readMySqlMigrationStatements("0007_schedule_failure_count.sql")
+    const [statement] = await readMySqlMigrationStatements("0008_schedule_failure_count.sql")
     await expect(pool.query(statement!)).rejects.toThrow(/Duplicate column name/)
   })
 

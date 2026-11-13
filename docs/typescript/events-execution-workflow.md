@@ -87,7 +87,7 @@ export const schedules = pgTable("schedules", {
 })
 ```
 
-The MySQL store reads and writes `failure_count` in the table named by its `tables.schedules` option. Apply the migration for your database first; see [upgrading to 0.4.0](../KNOWN-LIMITATIONS.md#upgrading-to-040).
+The MySQL store reads and writes `failure_count` in the table named by its `tables.schedules` option. Apply the migration for your database first; see [upgrading to 0.4.0](../KNOWN-LIMITATIONS.md#breaking-changes-in-040).
 
 ## Job retention
 
