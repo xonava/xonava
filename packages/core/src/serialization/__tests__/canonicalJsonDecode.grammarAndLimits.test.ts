@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { SERIALIZATION_LIMIT_EXCEEDED_ERROR } from "../../spec/formatVersions"
 import { CanonicalJsonError, canonicalJsonString, decodeCanonicalJson } from "../canonicalJson"
+import { itUnlessMutationRun } from "../../__tests__/mutationRun"
 
 function caught(fn: () => unknown): unknown {
   try {
@@ -298,7 +299,7 @@ describe("decodeCanonicalJson strings", () => {
     expectDecodeError('"\\ud83d"', "string contains lone surrogate")
   })
 
-  it("limits string values to 8 MiB of UTF-8 bytes", () => {
+  itUnlessMutationRun("limits string values to 8 MiB of UTF-8 bytes", () => {
     const max = 8 * 1024 * 1024
     expect((decodeCanonicalJson(`"${"a".repeat(max)}"`) as string).length).toBe(max)
     expectDecodeError(`"${"a".repeat(max + 1)}"`, `string utf8 bytes ${max + 1} exceeds maxStringUtf8Bytes ${max}`, LIMIT)
@@ -422,7 +423,7 @@ describe("decodeCanonicalJson limits", () => {
     expectDecodeError(over, "canonical JSON total nodes 250001 exceeds maxTotalNodes 250000", LIMIT)
   })
 
-  it("limits the input to 16 MiB for strings and bytes, counted in bytes", () => {
+  itUnlessMutationRun("limits the input to 16 MiB for strings and bytes, counted in bytes", () => {
     const half = 8 * 1024 * 1024
     const body = `["${"a".repeat(half)}","${"a".repeat(MAX_BYTES - 7 - half)}"]`
     expect(utf8(body).byteLength).toBe(MAX_BYTES)

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { expectNearLinear } from "../../../../core/src/__tests__/timing"
+import { itUnlessMutationRun } from "../../../../core/src/__tests__/mutationRun"
 import { redactPhi, redactPhiDeep } from "../redact"
 
 // The cost on each input is compared with the cost on a quarter-size input of the same shape, so coverage
@@ -75,7 +76,7 @@ describe("redactPhi linear-time email scanner", () => {
     "spaced digits": (n) => "1 ".repeat(n / 2),
   }
   for (const [name, build] of Object.entries(shapes)) {
-    it(`redacts a ${SIZE / 1000} kB ${name} input in linear time`, async () => {
+    itUnlessMutationRun(`redacts a ${SIZE / 1000} kB ${name} input in linear time`, async () => {
       await nearLinear(build, SIZE)
     })
   }
