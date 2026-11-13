@@ -6,6 +6,9 @@ const timingScale = Number.isFinite(parsedTimingScale) ? Math.max(1, parsedTimin
 export default defineConfig({
   resolve: {
     alias: {
+      "@xonava/adapters/drizzle-d1/schema": path.resolve(import.meta.dirname, "src/drizzle-d1/schema/index.ts"),
+      "@xonava/adapters/drizzle-pg/schema": path.resolve(import.meta.dirname, "src/drizzle-pg/schema/index.ts"),
+      "@xonava/adapters/drizzle-mysql/schema": path.resolve(import.meta.dirname, "src/drizzle-mysql/schema/index.ts"),
       "@xonava/adapters/drizzle-d1": path.resolve(import.meta.dirname, "src/drizzle-d1/index.ts"),
       "@xonava/adapters/drizzle-pg": path.resolve(import.meta.dirname, "src/drizzle-pg/index.ts"),
       "@xonava/testing": path.resolve(import.meta.dirname, "../testing/src/index.ts"),

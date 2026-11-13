@@ -1,0 +1,5 @@
+-- Framework schema version (docs/KNOWN-LIMITATIONS.md, "Apply the migrations first"). One row per applied reference migration, keyed by the file name without `.sql`. One statement per line (D1 exec).
+-- Apply this file after 0001 to 0005: it records them, and itself, as applied. Every later reference migration inserts its own row. assertD1FrameworkSchemaVersion (@xonava/adapters/drizzle-d1) reads the table and names the migrations that are missing.
+-- Safe to re-run: the table is created IF NOT EXISTS and INSERT OR IGNORE keeps recorded rows.
+CREATE TABLE IF NOT EXISTS xonava_schema_version (migration_id TEXT PRIMARY KEY NOT NULL, applied_at_ms INTEGER NOT NULL);
+INSERT OR IGNORE INTO xonava_schema_version (migration_id, applied_at_ms) VALUES ('0001_framework', CAST(unixepoch('subsec')*1000 AS INTEGER)), ('0002_workflow_signal_buffering', CAST(unixepoch('subsec')*1000 AS INTEGER)), ('0003_job_partition_head_index', CAST(unixepoch('subsec')*1000 AS INTEGER)), ('0004_lease_records', CAST(unixepoch('subsec')*1000 AS INTEGER)), ('0005_job_scope_key', CAST(unixepoch('subsec')*1000 AS INTEGER)), ('0006_schema_version', CAST(unixepoch('subsec')*1000 AS INTEGER));

@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest"
 import * as drizzleD1 from "../drizzle-d1"
 import * as drizzlePg from "../drizzle-pg"
 import * as drizzleMySql from "../drizzle-mysql"
+import * as pgSchema from "../drizzle-pg/schema"
+import * as mysqlSchema from "../drizzle-mysql/schema"
+import * as d1Schema from "../drizzle-d1/schema"
 import * as root from "../index"
 import * as fastify from "../fastify"
 import * as hono from "../hono"
@@ -103,4 +106,22 @@ describe("packages/adapters package exports", () => {
   })
 
   it("exports the explicit MySQL adapter surface",()=>{expect(manifest.exports["./drizzle-mysql"]).toEqual({types:"./dist/drizzle-mysql/index.d.ts",default:"./dist/drizzle-mysql/index.js"});for(const symbol of ["createDrizzleMySqlPersistenceProvider","createDrizzleMySqlIdempotencyStore","createDrizzleMySqlAuditSinkFactory","createDrizzleMySqlOutboxSinkFactory","createMySqlInboxStore","createMySqlOutboxStore","createMySqlLeaseStore","createMySqlTagGenerationStore","DrizzleMySqlJobStore","DrizzleMySqlJobProgressStore","DrizzleMySqlScheduleStore","DrizzleMySqlWorkflowStore"] as const)expect(typeof drizzleMySql[symbol]).toBe("function");expect("DrizzlePredicateCompiler" in drizzleMySql).toBe(false)})
+
+  it.each([
+    ["drizzle-pg", pgSchema, drizzlePg, "createPgFrameworkSchema", "assertPgFrameworkSchemaVersion", "createPgFrameworkSchemaCheck"],
+    ["drizzle-mysql", mysqlSchema, drizzleMySql, "createMySqlFrameworkSchema", "assertMySqlFrameworkSchemaVersion", "createMySqlFrameworkSchemaCheck"],
+    ["drizzle-d1", d1Schema, drizzleD1, "createD1FrameworkSchema", "assertD1FrameworkSchemaVersion", "createD1FrameworkSchemaCheck"],
+  ] as const)("exports the %s framework schema from its own subpath and the schema version check from the adapter", async (name, schema, adapter, factory, assertion, check) => {
+    expect(manifest.exports[`./${name}/schema`]).toEqual({ types: `./dist/${name}/schema/index.d.ts`, default: `./dist/${name}/schema/index.js` })
+    expect(typeof (schema as Record<string, unknown>)[factory]).toBe("function")
+    expect((schema as Record<string, unknown>).xonavaSchemaVersion).toBeDefined()
+    expect(schema).not.toHaveProperty(assertion)
+    expect(typeof (adapter as Record<string, unknown>)[assertion]).toBe("function")
+    expect(typeof (adapter as Record<string, unknown>)[check]).toBe("function")
+    expect(adapter).not.toHaveProperty(factory)
+    // The schema entry point only needs drizzle-orm and core: no database driver, so a drizzle-kit config can import it anywhere.
+    const imports = await localImportGraph(path.resolve(process.cwd(), `src/${name}/schema/index.ts`))
+    expect(imports).toContain("drizzle-orm")
+    expect(imports.some(specifier => specifier === "pg" || specifier === "mysql2" || specifier.startsWith("mysql2/") || specifier.startsWith("node:"))).toBe(false)
+  })
 })
