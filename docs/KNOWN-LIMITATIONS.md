@@ -45,6 +45,9 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | D1         | `0003_job_partition_head_index.sql`    | Yes; without it each job claim candidate rescans the jobs table                                |
 | D1         | `0004_lease_records.sql`               | Only if you use `createD1LeaseStore` / `D1AtomicLeaseBackend`                                  |
 | D1         | `0005_job_scope_key.sql`               | Only for jobs and schedules with a non-default `platformKey` / `systemKey`; map the column as `scopeKey` |
+| PostgreSQL | `0006_schema_version.sql`              | Only if you use the schema version check; apply it after `0001` to `0005`                     |
+| MySQL      | `0007_schema_version.sql`              | Only if you use the schema version check; apply it after `0001` to `0006`                     |
+| D1         | `0006_schema_version.sql`              | Only if you use the schema version check; apply it after `0001` to `0005`                     |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -81,6 +84,39 @@ transition, so an un-migrated workflow table breaks every workflow commit, not o
   (`COALESCE(tenant_id, scope_key, '')`), so plan a maintenance window; apply it once.
 - **The job partition-head index** covers `(partition_key, scope, tenant_id, status)`. It is partial on
   `partition_key IS NOT NULL` on PostgreSQL and D1.
+- **The schema version migrations** (PostgreSQL and D1 `0006`, MySQL `0007`) create `xonava_schema_version`
+  and insert one row per reference migration shipped so far, including themselves. They are safe to re-run
+  (`IF NOT EXISTS`, and recorded rows are kept). Apply them only after every earlier file: the rows claim that
+  those files were applied. Later reference migrations insert their own row.
+
+### Framework schema in drizzle-kit
+
+`@xonava/adapters/drizzle-pg/schema`, `/drizzle-mysql/schema` and `/drizzle-d1/schema` export the framework
+tables as Drizzle schema objects, so drizzle-kit can create and diff them (see
+[Managing the framework schema with drizzle-kit](typescript/persistence.md#managing-the-framework-schema-with-drizzle-kit)).
+Integration tests check them against the shipped migrations on every database. Limits:
+
+- **The reference migrations stay the source of truth.** drizzle-kit creates a new database directly in the
+  final shape. It does not reproduce data steps or dangerous rebuilds: the workflow signal backfill (`0002` on
+  every database), the MySQL `0002` and `0006` table rebuilds (`MODIFY`, the `scope_hash` primary keys), and the
+  MySQL `0005` generated column change. Bring an existing database up to date with the reference migrations,
+  then let drizzle-kit take over; never let drizzle-kit generate those changes for a populated database.
+- **PostgreSQL and D1 cover the tables the stores read with their own SQL**: workflows, workflow signals, job
+  progress, inbox and outbox delivery records, lease records, temporal history, sequences and the schema
+  version table (and, on D1, `framework_j1_jobs`, which the D1 job progress store fences on). Your jobs, job
+  executions, schedules, idempotency, outbox and audit tables are still yours: those stores take your Drizzle
+  tables. The reference files' fixture-only tables (`records`, the fixture `idempotency`, `outbox`, `audit`,
+  `cache_generations`, `leases`, `finalizers`, `ev1_business_effects`, `j1_jobs` on PostgreSQL) are left out,
+  as is the PostgreSQL fixture key from `job_progress` to `j1_jobs`. MySQL covers every table except the sample
+  `records`.
+- **D1 triggers are not in the Drizzle schema.** Drizzle cannot declare triggers; keep
+  `framework_temporal_heads_initial` and `framework_temporal_heads_transition` from D1 `0001` in a custom
+  drizzle-kit migration.
+- **D1 text primary keys** are declared `NOT NULL` by drizzle-kit; the reference files leave them nullable
+  (SQLite's legacy rule). The stores never write a `NULL` key, so both behave the same.
+- **The startup check is opt-in.** `assertPgFrameworkSchemaVersion` / `assertMySqlFrameworkSchemaVersion` /
+  `assertD1FrameworkSchemaVersion` run only when you call them or pass `create*FrameworkSchemaCheck` to
+  `FrameworkRuntimeRegistry.readyAfterStartupChecks`. Enforcing the check by default is planned for 0.4.0.
 
 ### Rolling deployment order
 

@@ -57,7 +57,8 @@ for (const [packageName, approvedEntries] of Object.entries(manifest.packages)) 
     failures.push(`${directory}/package.json exports changed: expected ${expectedEntries.join(", ")}; received ${actualEntries.join(", ")}`)
   }
   for (const [entry, targets] of Object.entries(packageJson.exports ?? {})) {
-    if (entry !== "." && entry.split("/").length > 2) failures.push(`${packageName} exposes internal leaf path ${entry}`)
+    // The Drizzle framework schema entries sit under their dialect on purpose (`@xonava/adapters/drizzle-pg/schema`); no other nested entry is allowed.
+    if (entry !== "." && entry.split("/").length > 2 && !(packageName === "@xonava/adapters" && /^\.\/drizzle-(?:pg|mysql|d1)\/schema$/.test(entry))) failures.push(`${packageName} exposes internal leaf path ${entry}`)
     if (!targets || typeof targets !== "object" || typeof targets.types !== "string" || typeof targets.default !== "string") {
       failures.push(`${packageName} export ${entry} must define types and default targets`)
     }
