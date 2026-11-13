@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { ValidationError } from "@xonava/core/domain"
 import { DrizzleMySqlScheduleStore, MYSQL_SCHEDULE_STORE_TABLES } from "../drizzleScheduleStore"
 import { createScriptedMySqlPool, type PoolCall, type PoolResponder } from "../../__tests__/support/scriptedPool"
 
@@ -6,7 +7,7 @@ const NOW = new Date("2026-03-01T10:00:00.000Z")
 const row = (overrides: Record<string, unknown> = {}) => ({
   id: "s1", scope: "system", scope_key: null, tenant_id: null, job_type: "report", job_version: 1, payload: { a: 1 }, cron_expression: "0 * * * *", timezone: "Europe/Berlin",
   overlap_policy: "skip", misfire_policy: "fire_now", next_run_at: NOW, last_run_at: null, last_status: "idle", paused: 0, effective_from: null, effective_until: null,
-  remaining_occurrences: null, calendar_exclusion_key: null, owner: null, description: null, ...overrides,
+  remaining_occurrences: null, calendar_exclusion_key: null, owner: null, description: null, failure_count: 0, ...overrides,
 })
 const header = (affectedRows: number) => ({ affectedRows })
 const build = (respond: PoolResponder, options: Record<string, unknown> = {}) => {
@@ -82,5 +83,44 @@ describe("MySQL schedule store", () => {
     await store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "ct" })
     expect(calls[0]!.sql).toContain("`app`.`app_schedules`")
     expect(MYSQL_SCHEDULE_STORE_TABLES).toEqual({ schedules: "schedules" })
+  })
+})
+
+describe("MySQL schedule consecutive-failure counter", () => {
+  const FENCE = "WHERE id=? AND worker_id=? AND claim_token=? AND last_status='running' AND lease_expires_at>CURRENT_TIMESTAMP(3)"
+  const advance = { scheduleId: "s1", workerId: "w1", claimToken: "ct", nextRunAt: new Date(NOW.getTime() + 1_000), lastRunAt: NOW }
+
+  it("a failed advance increments the counter, clamped before the addition, in the fenced write that records the failure", async () => {
+    const { store, calls } = build(() => header(1))
+    await store.advanceSchedule({ ...advance, lastStatus: "failed", lastError: "boom", retryAt: NOW } as never)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.sql).toContain(`,lease_expires_at=?,failure_count=LEAST(failure_count,2147483646)+1 ${FENCE}`)
+  })
+
+  it.each(["fired", "skipped", "idle"])("a %s advance resets the counter in the same fenced write", async (lastStatus) => {
+    const { store, calls } = build(() => header(1))
+    await store.advanceSchedule({ ...advance, lastStatus } as never)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.sql).toContain(`,lease_expires_at=?,failure_count=0 ${FENCE}`)
+  })
+
+  it("release and renew leave the counter alone", async () => {
+    const { store, calls } = build(() => header(1))
+    await store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "ct" })
+    await store.renewScheduleLease({ scheduleId: "s1", workerId: "w1", claimToken: "ct", now: NOW, extendByMs: 1_000 })
+    for (const call of calls) expect(call.sql).not.toContain("failure_count")
+  })
+
+  it("a claim carries the persisted counter as consecutiveFailures", async () => {
+    for (const failure_count of [0, 1, 7, 2_147_483_647]) {
+      const { store } = build((call) => (isSelect(call) ? [row({ failure_count })] : header(1)))
+      expect((await store.claimDueSchedules(claimArgs))[0]!.consecutiveFailures).toBe(failure_count)
+    }
+  })
+
+  it.each([null, undefined, -1, 1.5, "2", Number.NaN, 2_147_483_648])("rejects a claimed row whose failure_count is %s and rolls the claim back", async (failure_count) => {
+    const { store, events } = build((call) => (isSelect(call) ? [row({ id: "sx", failure_count })] : header(1)))
+    await expect(store.claimDueSchedules(claimArgs)).rejects.toThrow(new ValidationError("Schedule sx has a missing or invalid failure_count"))
+    expect(events).toEqual(["begin", "rollback", "release"])
   })
 })

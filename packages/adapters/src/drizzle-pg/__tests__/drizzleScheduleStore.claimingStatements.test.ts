@@ -11,7 +11,7 @@ const schedules = pgTable("schedules", {
   id: text("id").primaryKey(), jobType: text("job_type"), jobVersion: integer("job_version"), tenantId: text("tenant_id"), scope: text("scope"), scopeKey: text("scope_key"), payload: text("payload"),
   cronExpression: text("cron_expression"), timezone: text("timezone"), enabled: boolean("enabled"), overlapPolicy: text("overlap_policy"), misfirePolicy: text("misfire_policy"),
   nextRunAt: timestamp("next_run_at"), lastRunAt: timestamp("last_run_at"), lastStatus: text("last_status"), lastError: text("last_error"), leaseOwner: text("lease_owner"),
-  leaseExpiresAt: timestamp("lease_expires_at"), claimToken: text("claim_token"),
+  leaseExpiresAt: timestamp("lease_expires_at"), claimToken: text("claim_token"), failureCount: integer("failure_count"),
   paused: boolean("paused"), effectiveFrom: timestamp("effective_from"), effectiveUntil: timestamp("effective_until"), remainingOccurrences: integer("remaining_occurrences"),
   calendarExclusionKey: text("calendar_exclusion_key"), owner: text("owner"), description: text("description"),
 })
@@ -20,7 +20,7 @@ const allColumns = getTableColumns(schedules) as Record<string, unknown>
 const baseColumns = (): Record<string, unknown> => Object.fromEntries(Object.entries(allColumns).filter(([key]) => !(optional as readonly string[]).includes(key)))
 const scheduleRow = (overrides: Record<string, unknown> = {}) => ({
   id: "s1", scope: "system", scopeKey: null, jobType: "report", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "0 * * * *", timezone: "Europe/Berlin",
-  overlapPolicy: "skip", misfirePolicy: "fire_now", nextRunAt: NOW, lastRunAt: null, lastStatus: "idle", claimToken: "ct", ...overrides,
+  overlapPolicy: "skip", misfirePolicy: "fire_now", nextRunAt: NOW, lastRunAt: null, lastStatus: "idle", claimToken: "ct", failureCount: 0, ...overrides,
 })
 const affected = (rowCount: number) => ({ rowCount })
 
@@ -186,7 +186,7 @@ describe("schedule fenced transitions", () => {
     const { store, ops } = build(() => affected(1))
     expect(await store.advanceSchedule({ ...args, lastStatus: "success" } as never)).toBe(true)
     expect(whereOf(ops[0])).toEqual({ sql: FENCE, params: ["s1", "w1", "ct", "running"] })
-    expect(ops[0]!.set).toEqual({ nextRunAt: NOW, lastRunAt: NOW, lastStatus: "success", lastError: null, leaseOwner: null, claimToken: null, leaseExpiresAt: null })
+    expect(ops[0]!.set).toEqual({ nextRunAt: NOW, lastRunAt: NOW, lastStatus: "success", lastError: null, leaseOwner: null, claimToken: null, leaseExpiresAt: null, failureCount: 0 })
     await store.advanceSchedule({ ...args, lastStatus: "failed", lastError: "boom" } as never)
     expect(ops[1]!.set).toMatchObject({ lastError: "boom", leaseExpiresAt: null })
   })
@@ -253,5 +253,52 @@ describe("schedule fenced transitions", () => {
     const { enabled: _enabled, ...withoutEnabled } = allColumns
     expect(() => createDrizzleScheduleStore(createScriptedDb("pg", () => []).db as never, { schedulesTable: schedules as never, columnMap: { schedules: withoutEnabled as never } }))
       .toThrow(new ConfigurationError("Schedule store is missing the required 'enabled' column in its column map"))
+  })
+
+  it("requires the failureCount column: there is no backoff without the persisted counter", () => {
+    const { failureCount: _failureCount, ...withoutFailureCount } = allColumns
+    expect(() => createDrizzleScheduleStore(createScriptedDb("pg", () => []).db as never, { schedulesTable: schedules as never, columnMap: { schedules: withoutFailureCount as never } }))
+      .toThrow(new ConfigurationError("Schedule store is missing the required 'failureCount' column in its column map"))
+  })
+})
+
+describe("schedule consecutive-failure counter", () => {
+  const args = { scheduleId: "s1", workerId: "w1", claimToken: "ct", nextRunAt: NOW, lastRunAt: NOW }
+
+  it("a failed advance increments the counter, clamped before the addition, in the fenced write that records the failure", async () => {
+    const { store, ops } = build(() => affected(1))
+    await store.advanceSchedule({ ...args, lastStatus: "failed", lastError: "boom", retryAt: NOW } as never)
+    expect(ops).toHaveLength(1)
+    expect(whereOf(ops[0])).toEqual({ sql: FENCE, params: ["s1", "w1", "ct", "running"] })
+    expect(renderedSet(ops[0], "failureCount")).toEqual({ sql: 'LEAST("schedules"."failure_count", $1::integer) + 1', params: [2_147_483_646] })
+    await store.advanceSchedule({ ...args, lastStatus: "failed" } as never)
+    expect(renderedSet(ops[1], "failureCount").sql).toBe('LEAST("schedules"."failure_count", $1::integer) + 1')
+  })
+
+  it.each(["fired", "skipped", "idle", "success"])("a %s advance resets the counter in the same fenced write", async (lastStatus) => {
+    const { store, ops } = build(() => affected(1))
+    await store.advanceSchedule({ ...args, lastStatus } as never)
+    expect(ops).toHaveLength(1)
+    expect(whereOf(ops[0])).toEqual({ sql: FENCE, params: ["s1", "w1", "ct", "running"] })
+    expect((ops[0]!.set as Record<string, unknown>).failureCount).toBe(0)
+  })
+
+  it("release and renew leave the counter alone", async () => {
+    const { store, ops } = build(() => affected(1))
+    await store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "ct" })
+    await store.renewScheduleLease({ scheduleId: "s1", workerId: "w1", claimToken: "ct", now: NOW, extendByMs: 1_000 })
+    expect(ops.map((op) => Object.keys(op.set as object))).toEqual([["lastStatus", "leaseOwner", "claimToken", "leaseExpiresAt"], ["leaseExpiresAt"]])
+  })
+
+  it("a claim carries the persisted counter as consecutiveFailures", async () => {
+    for (const failureCount of [0, 1, 7, 2_147_483_647]) {
+      const { store } = build(claimResponder([scheduleRow({ failureCount })]))
+      expect((await store.claimDueSchedules(claimArgs))[0]!.consecutiveFailures).toBe(failureCount)
+    }
+  })
+
+  it.each([null, undefined, -1, 1.5, "2", Number.NaN, 2_147_483_648])("rejects a claimed row whose failure_count is %s", async (failureCount) => {
+    const { store } = build(claimResponder([scheduleRow({ id: "sx", failureCount })]))
+    await expect(store.claimDueSchedules(claimArgs)).rejects.toThrow(new ValidationError("Schedule sx has a missing or invalid failure_count"))
   })
 })

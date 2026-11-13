@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`MySQL framework schema > declares every framework table as the reference migrations leave it after 0007 1`] = `
+exports[`MySQL framework schema > declares every framework table as the reference migrations leave it after 0008 1`] = `
 {
   "atomicRecords": [
     "table atomic_records",
@@ -154,6 +154,7 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "column calendar_exclusion_key varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn]",
     "column owner varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn]",
     "column description varchar(255) [MySqlVarChar]",
+    "column failure_count int [MySqlInt] not null default 0",
     "index schedules_due_idx (enabled, next_run_at)",
   ],
   "schemaVersion": [

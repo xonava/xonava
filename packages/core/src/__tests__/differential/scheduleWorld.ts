@@ -1,6 +1,7 @@
 import type { JobExecutionScope, JobRequester, JobStatus, JobStore, NewJob, StoredJob, AdvanceScheduleArgs } from "../../execution/types"
 import type { FencedAdvanceScheduleArgs, FencedReleaseScheduleArgs, FencedScheduleClaim, RenewScheduleLeaseArgs, ScheduleStore } from "../../execution/scheduleStore"
 import type { ScheduleRenewalClock } from "../../execution/scheduleDispatcher"
+import { MAX_SCHEDULE_FAILURE_COUNT } from "../../execution/types"
 
 /**
  * In-memory world for the schedule dispatcher model test: a fake clock, a
@@ -34,6 +35,8 @@ export interface WorldSchedule {
   leaseOwner: string | null
   claimToken: string | null
   leaseExpiresAt: number | null
+  /** Consecutive failures (the persisted failure_count): a failed advance increments it, any other advance resets it. */
+  failureCount: number
 }
 
 export interface WorldJob {
@@ -187,6 +190,7 @@ export class ScheduleWorld {
       row.leaseOwner = null
       row.claimToken = null
       row.leaseExpiresAt = args.lastStatus === "failed" && args.retryAt ? args.retryAt.getTime() : null
+      row.failureCount = args.lastStatus === "failed" ? Math.min(row.failureCount + 1, MAX_SCHEDULE_FAILURE_COUNT) : 0
       if (row.remaining !== null) row.remaining = Math.max(0, row.remaining - consumed)
       this.events.push({ ...base, outcome: "applied" })
       return true
@@ -230,6 +234,7 @@ export class ScheduleWorld {
       nextRunAt: new Date(row.nextRunAt!),
       lastRunAt: row.lastRunAt === null ? null : new Date(row.lastRunAt),
       lastStatus: priorStatus,
+      consecutiveFailures: row.failureCount,
       lifecycle: {
         paused: row.paused,
         ...(row.effectiveFrom === null ? {} : { effectiveFrom: new Date(row.effectiveFrom).toISOString() }),

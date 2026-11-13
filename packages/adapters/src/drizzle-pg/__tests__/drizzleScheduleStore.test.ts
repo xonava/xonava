@@ -23,6 +23,7 @@ const schedulesTable = pgTable("platform_schedules", {
   leaseOwner: text("lease_owner"),
   leaseExpiresAt: timestamp("lease_expires_at"),
   claimToken: text("claim_token"),
+  failureCount: integer("failure_count"),
 })
 
 const config = {
@@ -33,7 +34,7 @@ const config = {
     timezone: schedulesTable.timezone, enabled: schedulesTable.enabled, overlapPolicy: schedulesTable.overlapPolicy,
     misfirePolicy: schedulesTable.misfirePolicy, nextRunAt: schedulesTable.nextRunAt, lastRunAt: schedulesTable.lastRunAt,
     lastStatus: schedulesTable.lastStatus, lastError: schedulesTable.lastError, leaseOwner: schedulesTable.leaseOwner,
-     leaseExpiresAt: schedulesTable.leaseExpiresAt, claimToken: schedulesTable.claimToken,
+     leaseExpiresAt: schedulesTable.leaseExpiresAt, claimToken: schedulesTable.claimToken, failureCount: schedulesTable.failureCount,
   } },
 } satisfies DrizzleScheduleStoreConfig
 
@@ -65,7 +66,7 @@ function createStore(rows: Record<string, unknown>[], resolveTenantTimezones?: D
 function schedule(id: string, tenantId: string | null, timezone: string | null, scope: string = tenantId ? "tenant" : "platform"): Record<string, unknown> {
   return {
     id, jobType: "test.job", jobVersion: 1, tenantId, scope, payload: "{}", cronExpression: "* * * * *", timezone,
-    overlapPolicy: "allow", misfirePolicy: "fire_now", nextRunAt: new Date(), lastRunAt: null, lastStatus: null,
+    overlapPolicy: "allow", misfirePolicy: "fire_now", nextRunAt: new Date(), lastRunAt: null, lastStatus: null, failureCount: 0,
   }
 }
 

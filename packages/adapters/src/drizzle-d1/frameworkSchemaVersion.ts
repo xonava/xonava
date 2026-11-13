@@ -22,7 +22,10 @@ export async function assertD1FrameworkSchemaVersion(database: D1SchemaVersionDa
   assertAppliedFrameworkMigrations("D1", table, required, applied)
 }
 
-/** An opt-in startup check (see `FrameworkRuntimeRegistry.readyAfterStartupChecks`) that runs {@link assertD1FrameworkSchemaVersion}. */
+/**
+ * The startup check that satisfies the `framework-schema-version` readiness requirement of a plan with a datasource: pass it to
+ * `FrameworkRuntimeRegistry.readyAfterStartupChecks`. It runs {@link assertD1FrameworkSchemaVersion}.
+ */
 export function createD1FrameworkSchemaCheck(database: D1SchemaVersionDatabase, options: FrameworkSchemaVersionOptions = {}): FrameworkStartupCheck {
   return { key: FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, check: () => assertD1FrameworkSchemaVersion(database, options) }
 }

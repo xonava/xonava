@@ -29,7 +29,10 @@ export async function assertMySqlFrameworkSchemaVersion(client: MySqlSchemaVersi
   assertAppliedFrameworkMigrations("MySQL", database === undefined ? table : `${database}.${table}`, required, applied)
 }
 
-/** An opt-in startup check (see `FrameworkRuntimeRegistry.readyAfterStartupChecks`) that runs {@link assertMySqlFrameworkSchemaVersion}. */
+/**
+ * The startup check that satisfies the `framework-schema-version` readiness requirement of a plan with a datasource: pass it to
+ * `FrameworkRuntimeRegistry.readyAfterStartupChecks`. It runs {@link assertMySqlFrameworkSchemaVersion}.
+ */
 export function createMySqlFrameworkSchemaCheck(client: MySqlSchemaVersionClient, options: MySqlFrameworkSchemaVersionOptions = {}): FrameworkStartupCheck {
   return { key: FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, check: () => assertMySqlFrameworkSchemaVersion(client, options) }
 }
