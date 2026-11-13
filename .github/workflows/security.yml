@@ -41,7 +41,7 @@ jobs:
       - name: Static analysis (Semgrep Community Edition)
         run: >-
           docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep:1.95.0
-          semgrep scan --config p/javascript --config p/typescript --metrics off --error
+          semgrep scan --config p/javascript --config p/typescript --metrics=off --error
           --exclude "**/__tests__/**" --exclude "**/*.test.ts" --exclude "packages/testing/**" --exclude "**/dist/**"
 
   dependencies:
