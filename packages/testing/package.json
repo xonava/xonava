@@ -16,7 +16,8 @@
   "bugs": {
     "url": "https://github.com/xonava/xonava/issues"
   },
-  "license": "MIT",
+  "license": "UNLICENSED",
+  "private": true,
   "author": "Suriyaprakash Somu",
   "repository": {
     "type": "git",
@@ -29,9 +30,6 @@
     "README.md",
     "LICENSE"
   ],
-  "publishConfig": {
-    "access": "public"
-  },
   "engines": {
     "node": ">=22"
   },

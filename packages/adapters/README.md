@@ -2,13 +2,12 @@
 
 Reference adapters for the `@xonava/core` contracts: PostgreSQL, MySQL, and Cloudflare D1 persistence through Drizzle, Express, Fastify, and Hono HTTP bindings, server composition, cache, and object storage.
 
-[![npm version](https://img.shields.io/npm/v/@xonava/adapters)](https://www.npmjs.com/package/@xonava/adapters)
-[![license: MIT](https://img.shields.io/npm/l/@xonava/adapters)](https://github.com/xonava/xonava/blob/main/LICENSE)
+[![license: proprietary](https://img.shields.io/badge/license-proprietary-red)](https://github.com/xonava/xonava/blob/main/LICENSE)
 [![node >=22](https://img.shields.io/node/v/@xonava/adapters)](https://nodejs.org)
 
 > **Experimental.** Xonava is in its `0.x` series: a minor release may contain breaking changes until `1.0.0`. Pin an exact version. See [Known limitations](https://github.com/xonava/xonava/blob/main/docs/KNOWN-LIMITATIONS.md) before you adopt it.
 
-Provider-specific behavior lives here, not in [`@xonava/core`](https://www.npmjs.com/package/@xonava/core), which is installed automatically as a dependency.
+Provider-specific behavior lives here, not in [`@xonava/core`](https://github.com/xonava/xonava/tree/main/packages/core), which is installed automatically as a dependency.
 
 ## Install
 
@@ -149,7 +148,7 @@ The last file of each database (PostgreSQL and D1 `0006`, MySQL `0007`) creates 
 
 ## Verification
 
-Type checking alone does not show that a database adapter meets the contract. The adapters are verified by the integration, conformance, race, and crash suites in [`@xonava/testing`](https://www.npmjs.com/package/@xonava/testing), run against real databases. Apply the required migrations and review the deployment requirements in [Known limitations](https://github.com/xonava/xonava/blob/main/docs/KNOWN-LIMITATIONS.md) before you run this release.
+Type checking alone does not show that a database adapter meets the contract. The adapters are verified by the integration, conformance, race, and crash suites in [`@xonava/testing`](https://github.com/xonava/xonava/tree/main/packages/testing), run against real databases. Apply the required migrations and review the deployment requirements in [Known limitations](https://github.com/xonava/xonava/blob/main/docs/KNOWN-LIMITATIONS.md) before you run this release.
 
 ## Documentation
 
@@ -162,4 +161,4 @@ Type checking alone does not show that a database adapter meets the contract. Th
 
 ## License
 
-[MIT](https://github.com/xonava/xonava/blob/main/LICENSE)
+Proprietary. All rights reserved; use requires a written licence agreement. See [LICENSE](https://github.com/xonava/xonava/blob/main/LICENSE).
