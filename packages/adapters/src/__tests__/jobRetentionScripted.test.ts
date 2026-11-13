@@ -115,6 +115,21 @@ describe("MySQL job store prune", () => {
     await expect(new DrizzleMySqlJobStore(refused.pool as never).prune({ completedTtlMs: 1 })).rejects.toBeInstanceOf(ConfigurationError)
     expect(refused.calls).toEqual([])
   })
+  it("repeats the orphan sweep after a deadlock, a bounded number of times, without repeating the committed batch", async () => {
+    const deadlock = () => Object.assign(new Error("sweep deadlock"), { errno: 1213 })
+    const isSweep = (call: PoolCall) => call.sql.includes("orphans)")
+    let failures = 5
+    const flaky = createScriptedMySqlPool((call) => { if (isSweep(call) && failures-- > 0) throw deadlock(); return respond(["a"], 1)(call) })
+    expect(await new DrizzleMySqlJobStore(flaky.pool as never).prune({ completedTtlMs: DAY })).toEqual({ deleted: 1 })
+    expect(flaky.calls.filter(isSweep)).toHaveLength(6)
+    expect(flaky.calls.filter((call) => call.sql.startsWith("SELECT id"))).toHaveLength(1)
+    const stuck = createScriptedMySqlPool((call) => { if (isSweep(call)) throw deadlock(); return respond(["a"], 1)(call) })
+    await expect(new DrizzleMySqlJobStore(stuck.pool as never).prune({ completedTtlMs: DAY })).rejects.toThrow("sweep deadlock")
+    expect(stuck.calls.filter(isSweep)).toHaveLength(6)
+    const broken = createScriptedMySqlPool((call) => { if (isSweep(call)) throw new Error("sweep boom"); return respond(["a"], 1)(call) })
+    await expect(new DrizzleMySqlJobStore(broken.pool as never).prune({ completedTtlMs: DAY })).rejects.toThrow("sweep boom")
+    expect(broken.calls.filter(isSweep)).toHaveLength(1)
+  })
 })
 
 describe("MySQL job progress prune", () => {
@@ -129,6 +144,20 @@ describe("MySQL job progress prune", () => {
     const defaulted = createScriptedMySqlPool(() => ({ affectedRows: 0 }))
     await new DrizzleMySqlJobProgressStore(defaulted.pool as never).prune()
     expect(defaulted.calls[0]!.sql).toContain("LIMIT 1000)")
+  })
+
+  it("repeats the DELETE after a deadlock, a bounded number of times, and rethrows anything else", async () => {
+    const deadlock = () => Object.assign(new Error("progress deadlock"), { code: "ER_LOCK_DEADLOCK" })
+    let failures = 5
+    const flaky = createScriptedMySqlPool(() => { if (failures-- > 0) throw deadlock(); return { affectedRows: 2 } })
+    expect(await new DrizzleMySqlJobProgressStore(flaky.pool as never).prune()).toEqual({ deleted: 2 })
+    expect(flaky.calls).toHaveLength(6)
+    const stuck = createScriptedMySqlPool(() => { throw deadlock() })
+    await expect(new DrizzleMySqlJobProgressStore(stuck.pool as never).prune()).rejects.toThrow("progress deadlock")
+    expect(stuck.calls).toHaveLength(6)
+    const broken = createScriptedMySqlPool(() => { throw new Error("progress boom") })
+    await expect(new DrizzleMySqlJobProgressStore(broken.pool as never).prune()).rejects.toThrow("progress boom")
+    expect(broken.calls).toHaveLength(1)
   })
 })
 

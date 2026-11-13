@@ -1,7 +1,10 @@
 import type {Pool,ResultSetHeader,RowDataPacket} from "mysql2/promise"
 import {ConflictError,StaleClaimError} from "@xonava/core/domain"
 import {resolveMySqlTables,type MySqlTableOptions} from "./mysqlIdentifiers"
+import {retryOnMySqlDeadlock} from "./mysqlUtils"
 import {decodeStoredJobCheckpoint,validateJobProgress,validateJobProgressPrune,type JobProgress,type JobProgressFence,type JobProgressPort,type JobProgressPruneRequest,type JobProgressRetentionPort,type JobPruneResult} from "@xonava/core/execution"
+
+const PRUNE_DEADLOCK_RETRIES=5
 
 /** Production table names; `jobs` is the fence table read under FOR UPDATE. */
 export const MYSQL_JOB_PROGRESS_TABLES=Object.freeze({jobProgress:"job_progress",jobs:"jobs"})
@@ -19,7 +22,8 @@ export class DrizzleMySqlJobProgressStore implements JobProgressPort,JobProgress
   async prune(request?:JobProgressPruneRequest):Promise<JobPruneResult>{
     const {limit}=validateJobProgressPrune(request)
     const idle=(alias:string)=>`NOT EXISTS (SELECT 1 FROM ${this.t.jobs} j WHERE j.id=${alias}.job_id AND j.status IN ('pending','retrying','running'))`
-    const [result]=await this.pool.query<ResultSetHeader>(`DELETE p FROM ${this.t.jobProgress} p JOIN (SELECT job_id FROM (SELECT q.job_id FROM ${this.t.jobProgress} q WHERE ${idle("q")} ORDER BY q.job_id LIMIT ${limit}) picked) chosen ON chosen.job_id=p.job_id WHERE ${idle("p")}`)
+    // Overlapping prunes can deadlock; the DELETE is a single idempotent statement, so it is repeated.
+    const [result]=await retryOnMySqlDeadlock(()=>this.pool.query<ResultSetHeader>(`DELETE p FROM ${this.t.jobProgress} p JOIN (SELECT job_id FROM (SELECT q.job_id FROM ${this.t.jobProgress} q WHERE ${idle("q")} ORDER BY q.job_id LIMIT ${limit}) picked) chosen ON chosen.job_id=p.job_id WHERE ${idle("p")}`),PRUNE_DEADLOCK_RETRIES)
     return {deleted:result.affectedRows}
   }
   /** Reads through `executor`, so a write can return the row it just wrote from inside its own transaction. */

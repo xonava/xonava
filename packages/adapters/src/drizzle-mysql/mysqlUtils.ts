@@ -38,3 +38,13 @@ export function isMySqlDeadlock(error:unknown):boolean{
   }
   return false
 }
+/**
+ * Runs `operation`, running it again when it fails with an InnoDB deadlock, at most `retries` more times. For statements that are
+ * safe to repeat, such as a bounded retention DELETE: InnoDB rolls the deadlocked statement back, so a repeat starts clean.
+ */
+export async function retryOnMySqlDeadlock<T>(operation:()=>Promise<T>,retries:number):Promise<T>{
+  for(let attempt=0;;attempt++){
+    try{return await operation()}
+    catch(error){if(isMySqlDeadlock(error)&&attempt<retries)continue;throw error}
+  }
+}
