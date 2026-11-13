@@ -2,13 +2,12 @@
 
 Zero-dependency core of the Xonava server framework: runtime-neutral semantics and TypeScript contracts for entities, operations, persistence, events, workflows, and access policy.
 
-[![npm version](https://img.shields.io/npm/v/@xonava/core)](https://www.npmjs.com/package/@xonava/core)
-[![license: MIT](https://img.shields.io/npm/l/@xonava/core)](https://github.com/xonava/xonava/blob/main/LICENSE)
+[![license: proprietary](https://img.shields.io/badge/license-proprietary-red)](https://github.com/xonava/xonava/blob/main/LICENSE)
 [![node >=22](https://img.shields.io/node/v/@xonava/core)](https://nodejs.org)
 
 > **Experimental.** Xonava is in its `0.x` series: a minor release may contain breaking changes until `1.0.0`. Pin an exact version. See [Known limitations](https://github.com/xonava/xonava/blob/main/docs/KNOWN-LIMITATIONS.md) before you adopt it.
 
-Core has no runtime dependencies, ships native ES modules, and exposes one subpath per capability. Importing one subpath does not initialize bootstrap, workflow, HTTP, or a database provider. Concrete database, HTTP, cache, and storage implementations live in [`@xonava/adapters`](https://www.npmjs.com/package/@xonava/adapters).
+Core has no runtime dependencies, ships native ES modules, and exposes one subpath per capability. Importing one subpath does not initialize bootstrap, workflow, HTTP, or a database provider. Concrete database, HTTP, cache, and storage implementations live in [`@xonava/adapters`](https://github.com/xonava/xonava/tree/main/packages/adapters).
 
 ## Install
 
@@ -94,4 +93,4 @@ Only the paths in the package `exports` map are public. Do not deep-import `src`
 
 ## License
 
-[MIT](https://github.com/xonava/xonava/blob/main/LICENSE)
+Proprietary. All rights reserved; use requires a written licence agreement. See [LICENSE](https://github.com/xonava/xonava/blob/main/LICENSE).
