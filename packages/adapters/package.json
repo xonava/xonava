@@ -162,12 +162,12 @@
     "arktype": "^2.2.9",
     "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",
-    "fastify": "^5.12.7",
-    "hono": "^4.13.14",
+    "fastify": "^5.12.8",
+    "hono": "^4.13.17",
     "mysql2": "^3.24.6",
     "pg": "^8.23.1",
-    "supertest": "^7.3.1",
+    "supertest": "^7.3.2",
     "valibot": "^1.5.0",
-    "vitest": "^5.0.5"
+    "vitest": "^5.1.0"
   }
 }
