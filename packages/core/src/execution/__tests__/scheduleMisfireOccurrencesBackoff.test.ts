@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from "vitest"
-import { materializeDueSchedules } from "../scheduleDispatcher"
-import type { JobStore, StoredJob } from "../types"
+import { materializeDueSchedules, scheduleFailureBackoffDelayMs, validateScheduleFailureBackoff } from "../scheduleDispatcher"
+import { ConfigurationError } from "../../domain"
+import { MAX_SCHEDULE_FAILURE_COUNT, type JobStore, type StoredJob } from "../types"
 import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
 
 const now = new Date("2026-08-01T10:30:00Z")
 
 function claim(overrides: Partial<FencedScheduleClaim> = {}): FencedScheduleClaim {
-  return { scheduleId: "s1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "*/5 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, claimToken: "claim-1", ...overrides }
+  return { scheduleId: "s1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "*/5 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, claimToken: "claim-1", ...overrides }
 }
 
 function stores(claims: FencedScheduleClaim[]) {
@@ -68,25 +69,96 @@ describe("remainingOccurrences during catch-up", () => {
 })
 
 describe("failing schedules back off", () => {
-  it("keeps the occurrence but defers the next claim with a capped exponential backoff", async () => {
+  it("keeps the occurrence but defers the next claim by the first failure's delay", async () => {
     const first = stores([claim({ payload: "not-json" })])
     await expect(materializeDueSchedules({ ...first, workerId: "w", now })).resolves.toMatchObject({ errors: ["Schedule payload is not valid JSON."] })
-    expect(first.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ nextRunAt: new Date("2026-08-01T10:00:00Z"), lastStatus: "failed", lastError: "Schedule payload is not valid JSON.", retryAt: new Date(now.getTime() + 5_000) }))
+    expect(first.advanceSchedule).toHaveBeenCalledTimes(1)
+    expect(first.advanceSchedule).toHaveBeenCalledWith({ scheduleId: "s1", workerId: "w", claimToken: "claim-1", nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: now, lastStatus: "failed", lastError: "Schedule payload is not valid JSON.", retryAt: new Date(now.getTime() + 5_000) })
+  })
 
-    // A repeat failure doubles the delay since the previous failure...
-    const second = stores([claim({ payload: "not-json", lastStatus: "failed", lastRunAt: new Date(now.getTime() - 5_000) })])
-    await materializeDueSchedules({ ...second, workerId: "w", now })
-    expect(second.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ retryAt: new Date(now.getTime() + 10_000) }))
+  it.each([
+    [0, 5_000], [1, 10_000], [2, 20_000], [3, 40_000], [7, 640_000], [8, 900_000], [9, 900_000], [100, 900_000],
+    [MAX_SCHEDULE_FAILURE_COUNT - 1, 900_000], [MAX_SCHEDULE_FAILURE_COUNT, 900_000],
+  ])("sizes the delay from the persisted count: %i earlier failures in a row wait %i ms", async (earlier, delayMs) => {
+    const s = stores([claim({ payload: "not-json", consecutiveFailures: earlier })])
+    await materializeDueSchedules({ ...s, workerId: "w", now })
+    expect(s.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ lastStatus: "failed", retryAt: new Date(now.getTime() + delayMs) }))
+  })
 
-    // ...up to the configured ceiling.
-    const capped = stores([claim({ payload: "not-json", lastStatus: "failed", lastRunAt: new Date(now.getTime() - 3_600_000) })])
-    await materializeDueSchedules({ ...capped, workerId: "w", now, failureBackoff: { initialDelayMs: 1_000, maxDelayMs: 60_000 } })
-    expect(capped.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ retryAt: new Date(now.getTime() + 60_000) }))
+  it("ignores how long ago the previous failure was", async () => {
+    for (const lastRunAt of [new Date(now.getTime() - 1), new Date(now.getTime() - 5_000), new Date(now.getTime() - 86_400_000), new Date(now.getTime() + 60_000)]) {
+      const s = stores([claim({ payload: "not-json", lastStatus: "failed", lastRunAt, consecutiveFailures: 1 })])
+      await materializeDueSchedules({ ...s, workerId: "w", now })
+      expect(s.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ retryAt: new Date(now.getTime() + 10_000) }))
+    }
+  })
+
+  it("applies a configured backoff and logs the failure number", async () => {
+    const emit = vi.fn()
+    const s = stores([claim({ payload: "not-json", consecutiveFailures: 4 })])
+    await materializeDueSchedules({ ...s, workerId: "w", now, telemetry: { emit }, failureBackoff: { initialDelayMs: 1_000, maxDelayMs: 60_000 } })
+    expect(s.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ retryAt: new Date(now.getTime() + 16_000) }))
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ attributes: expect.objectContaining({ message: "Schedule failure backoff", scheduleId: "s1", consecutiveFailures: 5, retryAt: new Date(now.getTime() + 16_000).toISOString() }) }))
+  })
+
+  it.each([undefined, null, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, MAX_SCHEDULE_FAILURE_COUNT + 1, "2"])("refuses a claim whose consecutiveFailures is %s without writing to it, and still runs the other claims", async (count) => {
+    const broken = { ...claim({ scheduleId: "broken", claimToken: "claim-b" }), consecutiveFailures: count } as unknown as FencedScheduleClaim
+    const s = stores([broken, claim({ scheduleId: "healthy" })])
+    const result = await materializeDueSchedules({ ...s, workerId: "w", now })
+    expect(result.errors).toEqual(["Schedule broken was claimed without a valid consecutiveFailures count; the ScheduleStore must return the persisted failure counter."])
+    expect(result.schedulesProcessed).toBe(1)
+    expect(s.advanceSchedule).toHaveBeenCalledTimes(1)
+    expect(s.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ scheduleId: "healthy", lastStatus: "fired" }))
+    expect(s.enqueue).toHaveBeenCalledTimes(1)
+    expect(s.scheduleStore.renewScheduleLease).not.toHaveBeenCalledWith(expect.objectContaining({ scheduleId: "broken" }))
   })
 
   it("rejects an invalid failure backoff", async () => {
     const s = stores([])
-    await expect(materializeDueSchedules({ ...s, workerId: "w", now, failureBackoff: { initialDelayMs: 0, maxDelayMs: 10 } })).rejects.toThrow(/failureBackoff/)
-    await expect(materializeDueSchedules({ ...s, workerId: "w", now, failureBackoff: { initialDelayMs: 10, maxDelayMs: 5 } })).rejects.toThrow(/failureBackoff/)
+    for (const failureBackoff of [{ initialDelayMs: 0, maxDelayMs: 10 }, { initialDelayMs: 10, maxDelayMs: 5 }, { initialDelayMs: 1.5, maxDelayMs: 5 }, { initialDelayMs: 1, maxDelayMs: 5.5 }, { initialDelayMs: 1, maxDelayMs: Number.MAX_SAFE_INTEGER + 1 }]) {
+      await expect(materializeDueSchedules({ ...s, workerId: "w", now, failureBackoff })).rejects.toThrow(ConfigurationError)
+      await expect(materializeDueSchedules({ ...s, workerId: "w", now, failureBackoff })).rejects.toThrow("Schedule failureBackoff requires positive integer delays with maxDelayMs >= initialDelayMs.")
+    }
+    expect(s.scheduleStore.claimDueSchedules).not.toHaveBeenCalled()
+    await expect(materializeDueSchedules({ ...s, workerId: "w", now, failureBackoff: { initialDelayMs: 7, maxDelayMs: 7 } })).resolves.toMatchObject({ errors: [] })
+  })
+})
+
+describe("scheduleFailureBackoffDelayMs", () => {
+  const backoff = { initialDelayMs: 5_000, maxDelayMs: 900_000 }
+
+  it("doubles the initial delay with each consecutive failure", () => {
+    expect([1, 2, 3, 4, 5, 6, 7, 8].map((n) => scheduleFailureBackoffDelayMs(n, backoff))).toEqual([5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 320_000, 640_000])
+  })
+
+  it("clamps at maxDelayMs, including the exact boundary", () => {
+    expect(scheduleFailureBackoffDelayMs(9, backoff)).toBe(900_000)
+    expect(scheduleFailureBackoffDelayMs(3, { initialDelayMs: 250, maxDelayMs: 1_000 })).toBe(1_000)
+    expect(scheduleFailureBackoffDelayMs(4, { initialDelayMs: 250, maxDelayMs: 1_000 })).toBe(1_000)
+    expect(scheduleFailureBackoffDelayMs(2, { initialDelayMs: 250, maxDelayMs: 1_000 })).toBe(500)
+    expect(scheduleFailureBackoffDelayMs(1, { initialDelayMs: 7, maxDelayMs: 7 })).toBe(7)
+    expect(scheduleFailureBackoffDelayMs(50, { initialDelayMs: 7, maxDelayMs: 7 })).toBe(7)
+  })
+
+  it("never overflows: the exponent is capped, so any count up to the safe-integer limit yields maxDelayMs", () => {
+    const widest = { initialDelayMs: 1, maxDelayMs: Number.MAX_SAFE_INTEGER }
+    expect(scheduleFailureBackoffDelayMs(53, widest)).toBe(2 ** 52)
+    expect(scheduleFailureBackoffDelayMs(54, widest)).toBe(Number.MAX_SAFE_INTEGER)
+    for (const n of [55, 1_024, 1_025, 2_000, MAX_SCHEDULE_FAILURE_COUNT, Number.MAX_SAFE_INTEGER]) {
+      expect(scheduleFailureBackoffDelayMs(n, widest)).toBe(Number.MAX_SAFE_INTEGER)
+      expect(scheduleFailureBackoffDelayMs(n, backoff)).toBe(900_000)
+      expect(scheduleFailureBackoffDelayMs(n, { initialDelayMs: Number.MAX_SAFE_INTEGER, maxDelayMs: Number.MAX_SAFE_INTEGER })).toBe(Number.MAX_SAFE_INTEGER)
+    }
+  })
+
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])("rejects %s consecutive failures", (n) => {
+    expect(() => scheduleFailureBackoffDelayMs(n, backoff)).toThrow(ConfigurationError)
+    expect(() => scheduleFailureBackoffDelayMs(n, backoff)).toThrow("Schedule consecutiveFailures must be a positive integer.")
+  })
+
+  it("rejects an invalid backoff", () => {
+    expect(() => scheduleFailureBackoffDelayMs(1, { initialDelayMs: 0, maxDelayMs: 1 })).toThrow(ConfigurationError)
+    expect(() => scheduleFailureBackoffDelayMs(1, { initialDelayMs: 2, maxDelayMs: 1 })).toThrow(ConfigurationError)
+    expect(validateScheduleFailureBackoff(backoff)).toBe(backoff)
   })
 })

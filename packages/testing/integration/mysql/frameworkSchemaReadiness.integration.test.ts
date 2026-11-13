@@ -4,8 +4,7 @@ import { afterAll, beforeAll, describe } from "vitest"
 import { createMySqlFrameworkSchemaCheck } from "@xonava/adapters/drizzle-mysql"
 import { MYSQL_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-mysql/schema"
 import { mysqlCertificationUrl } from "./database.js"
-import { applyShippedMySqlMigrations, mysqlMigrationStatements, mysqlPoolFor } from "./frameworkMigrations.js"
-import { readShippedMigrations } from "../shared/frameworkSchemaShape.js"
+import { applyShippedMySqlMigrations, mysqlPoolFor } from "./frameworkMigrations.js"
 import { defineFrameworkSchemaReadinessScenarios } from "../shared/frameworkSchemaReadiness.js"
 
 // Throwaway databases: other suites use the regular test database concurrently.
@@ -43,9 +42,7 @@ describe("MySQL: READY requires the framework schema version check", () => {
     missingRowsError: "MySQL framework schema is missing reference migrations: 0006_byte_exact_identifiers, 0007_schema_version (not recorded in xonava_schema_version)",
     beforeVersionTable: () => createMySqlFrameworkSchemaCheck(pool(BEFORE_VERSION_TABLE)),
     beforeVersionTableError: `MySQL framework schema version table xonava_schema_version is missing; apply the reference migrations (missing: ${MYSQL_FRAMEWORK_MIGRATIONS.join(", ")})`,
-    applyVersionMigration: async () => {
-      const versionFile = (await readShippedMigrations("mysql")).at(-1)!
-      for (const statement of mysqlMigrationStatements(versionFile.sql)) await pool(BEFORE_VERSION_TABLE).query(statement)
-    },
+    // The version migration and every later reference file (each records itself).
+    applyVersionMigration: () => applyShippedMySqlMigrations(pool(BEFORE_VERSION_TABLE), Number.POSITIVE_INFINITY, LAST_BEFORE_VERSION_TABLE),
   })
 })

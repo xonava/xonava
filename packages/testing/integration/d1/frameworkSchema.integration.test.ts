@@ -108,6 +108,7 @@ describe("D1 framework schema matches the shipped reference migrations", () => {
       "CREATE INDEX IF NOT EXISTS jobs_partition_head_idx ON jobs (partition_key, scope, tenant_id, status) WHERE partition_key IS NOT NULL;",
       "ALTER TABLE jobs ADD COLUMN scope_key TEXT;",
       "ALTER TABLE schedules ADD COLUMN scope_key TEXT;",
+      "ALTER TABLE schedules ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0;",
     ])
   })
 
@@ -132,15 +133,16 @@ describe("D1 framework schema matches the shipped reference migrations", () => {
     await applyShipped(versions, 5)
     await expect(assertD1FrameworkSchemaVersion(versions)).rejects.toThrow(new ConfigurationError(missingTable))
 
-    const last = (await readShippedMigrations("d1")).at(-1)!
-    for (const statement of statements(last.sql)) await versions.exec(statement)
+    // The version migration and every later file (each records itself; 0007's column change has no schedules table here).
+    await applyShipped(versions, Number.POSITIVE_INFINITY, 5)
     await expect(assertD1FrameworkSchemaVersion(versions)).resolves.toBeUndefined()
 
     await versions.exec("DELETE FROM xonava_schema_version WHERE migration_id IN ('0004_lease_records', '0006_schema_version')")
     await expect(assertD1FrameworkSchemaVersion(versions)).rejects.toThrow(new ConfigurationError("D1 framework schema is missing reference migrations: 0004_lease_records, 0006_schema_version (not recorded in xonava_schema_version)"))
 
+    const versionFile = (await readShippedMigrations("d1")).find((migration) => migration.name === "0006_schema_version.sql")!
     const before = await all(versions, "SELECT applied_at_ms FROM xonava_schema_version WHERE migration_id = '0001_framework'")
-    for (const statement of statements(last.sql)) await versions.exec(statement)
+    for (const statement of statements(versionFile.sql)) await versions.exec(statement)
     await expect(assertD1FrameworkSchemaVersion(versions)).resolves.toBeUndefined()
     expect(await all(versions, "SELECT applied_at_ms FROM xonava_schema_version WHERE migration_id = '0001_framework'")).toEqual(before)
     expect(await all(versions, "SELECT COUNT(*) AS n FROM xonava_schema_version")).toEqual([{ n: D1_FRAMEWORK_MIGRATIONS.length }])

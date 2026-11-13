@@ -211,7 +211,7 @@ function createMemoryScheduleStore(): ScheduleStore {
   let nextToken = 0
   const claim = (token: string): FencedScheduleClaim => ({
     scheduleId: "schedule-1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "contract.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "* * * * *", timezone: "UTC",
-    overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: now, lastRunAt: null, lastStatus: "running", claimToken: token,
+    overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: now, lastRunAt: null, lastStatus: "running", consecutiveFailures: 0, claimToken: token,
   })
   return {
     claimDueSchedules: async ({ workerId, leaseDurationMs, now: requestedNow = now }) => {

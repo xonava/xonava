@@ -4,7 +4,7 @@ import type {CancelJobArgs,ClaimDueJobsArgs,CompleteJobArgs,EnqueueJobArgs,FailJ
 import {assertDurableIdentifier,assertDurableJob,assertJobScopeCanEnqueue,assertRequesterCanEnqueueScope,buildJobFingerprintInput,decodeStoredJobMaxAttempts,encodeStoredJobMaxAttempts,fingerprintJob,jobFingerprintMatches,JobIdempotencyConflictError,requesterJobScope,requesterTenantId,scheduleCorrelationId} from "@xonava/core/execution"
 import {ConfigurationError} from "@xonava/core/domain"
 import {TERMINAL_JOB_STATUSES,validateJobPrune,type JobPruneRequest,type JobPruneResult,type JobRetentionPort} from "@xonava/core/execution"
-import {isMySqlDeadlock} from "./mysqlUtils"
+import {isMySqlDeadlock,retryOnMySqlDeadlock} from "./mysqlUtils"
 import {normalizeDrizzleError} from "../drizzle-shared/errors"
 import {resolveMySqlTables,type MySqlTableOptions} from "./mysqlIdentifiers"
 import {decodePersistedJobFingerprint,decodePersistedJobScope,encodeJobScope,readPersistedScopeKey} from "../drizzle-shared/jobScope"
@@ -126,7 +126,8 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort{
       }finally{connection.release()}
     }
     // MySQL cannot LIMIT a multi-table DELETE, so the orphan ids come from a derived table.
-    await this.pool.query(`DELETE FROM ${this.t.jobExecutions} WHERE id IN (SELECT id FROM (SELECT e.id FROM ${this.t.jobExecutions} e LEFT JOIN ${this.t.jobs} j ON j.id=e.job_id WHERE j.id IS NULL ORDER BY e.id LIMIT ${limit}) orphans)`)
+    // Overlapping prunes can deadlock on this sweep as well; it is a single idempotent statement, so it is repeated.
+    await retryOnMySqlDeadlock(()=>this.pool.query(`DELETE FROM ${this.t.jobExecutions} WHERE id IN (SELECT id FROM (SELECT e.id FROM ${this.t.jobExecutions} e LEFT JOIN ${this.t.jobs} j ON j.id=e.job_id WHERE j.id IS NULL ORDER BY e.id LIMIT ${limit}) orphans)`),PRUNE_DEADLOCK_RETRIES)
     return {deleted}
   }
   markSucceeded(args:CompleteJobArgs){return this.transition({...args,status:"succeeded",set:"status='succeeded',result_payload=?,completed_at=CURRENT_TIMESTAMP(3),worker_id=NULL,claim_token=NULL,lease_expires_at=NULL",values:[args.result?JSON.stringify(args.result):null]})}

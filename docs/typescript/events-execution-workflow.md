@@ -55,6 +55,40 @@ await auditRetention.prune({ olderThanMs: 400 * 24 * 60 * 60 * 1000, limit: 1000
 - The table needs an `id` column and a `createdAt` column: a timestamp on PostgreSQL, a datetime or timestamp on MySQL (with the UTC session every MySQL store requires), and on D1 ISO-8601 UTC text as `toISOString()` writes it, epoch milliseconds, or a drizzle integer timestamp. Another column type is refused when the store is created.
 - Audit records are evidence. Choose `olderThanMs` from your compliance obligations; there is no default retention and nothing is deleted unless you call `prune`.
 
+## Schedule failure backoff
+
+When `materializeDueSchedules` fails to materialize a claimed schedule, it keeps the failing occurrence and records the failure with a retry time: the schedule is not claimed again before it. The delay counts consecutive failures. After the n-th failure in a row it is
+
+```text
+min(maxDelayMs, initialDelayMs * 2^(n-1))
+```
+
+with the default `failureBackoff` of `{ initialDelayMs: 5_000, maxDelayMs: 15 * 60_000 }` (5 s, 10 s, 20 s, ... up to 15 minutes). The time between failures plays no part. `scheduleFailureBackoffDelayMs(n, backoff)` computes the same delay.
+
+```ts
+import { materializeDueSchedules } from "@xonava/core/execution"
+
+await materializeDueSchedules({ scheduleStore, jobStore, workerId, failureBackoff: { initialDelayMs: 1_000, maxDelayMs: 60_000 } })
+```
+
+- The count lives on the schedule row in `failure_count` (`integer NOT NULL DEFAULT 0`) and reaches the dispatcher as `ScheduleClaim.consecutiveFailures`. The store increments it in the same fenced write that records the failure and resets it to 0 on any other advance (`fired`, `skipped`, a retired schedule). A release, a lease renewal and a lost lease leave it alone, and a worker whose claim token no longer fences the lease cannot change it.
+- The counter stops at 2147483647 (`MAX_SCHEDULE_FAILURE_COUNT`) and the exponent is capped, so neither overflows.
+- After you fix a failing schedule, set its `failure_count` to 0 if its next failure should start again from the initial delay; otherwise its first success resets it.
+- A claim whose `consecutiveFailures` is not an integer in 0..`MAX_SCHEDULE_FAILURE_COUNT` is reported in `errors` and left to lapse with its lease; the dispatcher never guesses a delay. A custom `ScheduleStore` must return the persisted counter and follow the same increment and reset rules.
+
+The PostgreSQL and D1 schedule stores read the column through the schedule column map, which must have a `failureCount` entry (the store refuses to start without one). Declare it on the Drizzle table you pass as `schedulesTable`:
+
+```ts
+import { integer, pgTable } from "drizzle-orm/pg-core" // D1: integer from "drizzle-orm/sqlite-core"
+
+export const schedules = pgTable("schedules", {
+  // ...the existing schedule columns
+  failureCount: integer("failure_count").notNull().default(0),
+})
+```
+
+The MySQL store reads and writes `failure_count` in the table named by its `tables.schedules` option. Apply the migration for your database first; see [upgrading to 0.4.0](../KNOWN-LIMITATIONS.md#breaking-changes-in-040).
+
 ## Job retention
 
 The PostgreSQL, MySQL and D1 job stores implement `JobRetentionPort`, and the PostgreSQL and MySQL progress stores implement `JobProgressRetentionPort`. Nothing is deleted unless you call `prune`:

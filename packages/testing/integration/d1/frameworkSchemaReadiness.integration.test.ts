@@ -2,8 +2,7 @@ import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, describe } from "vitest"
 import { createD1FrameworkSchemaCheck } from "@xonava/adapters/drizzle-d1"
 import { D1_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-d1/schema"
-import { applyShippedD1Migrations, d1MigrationStatements } from "./frameworkMigrations.js"
-import { readShippedMigrations } from "../shared/frameworkSchemaShape.js"
+import { applyShippedD1Migrations } from "./frameworkMigrations.js"
 import { defineFrameworkSchemaReadinessScenarios } from "../shared/frameworkSchemaReadiness.js"
 
 type D1 = Awaited<ReturnType<Miniflare["getD1Database"]>>
@@ -32,9 +31,7 @@ describe("D1: READY requires the framework schema version check", () => {
     missingRowsError: "D1 framework schema is missing reference migrations: 0004_lease_records, 0006_schema_version (not recorded in xonava_schema_version)",
     beforeVersionTable: () => createD1FrameworkSchemaCheck(beforeVersionTable),
     beforeVersionTableError: `D1 framework schema version table xonava_schema_version is missing; apply the reference migrations (missing: ${D1_FRAMEWORK_MIGRATIONS.join(", ")})`,
-    applyVersionMigration: async () => {
-      const versionFile = (await readShippedMigrations("d1")).at(-1)!
-      for (const statement of d1MigrationStatements(versionFile.sql)) await beforeVersionTable.exec(statement)
-    },
+    // The version migration and every later reference file (each records itself).
+    applyVersionMigration: async () => { await applyShippedD1Migrations(beforeVersionTable, Number.POSITIVE_INFINITY, LAST_BEFORE_VERSION_TABLE) },
   })
 })

@@ -96,7 +96,7 @@ describe("P1-08 fencing + P2-04 observability", () => {
 
   it("scheduleDispatcher double-fences enqueue and logs occurrence enqueue", async () => {
     const claim: FencedScheduleClaim = {
-      scheduleId: "sched-1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "0 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, claimToken: "claim-1",
+      scheduleId: "sched-1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "0 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, claimToken: "claim-1",
     }
     const renewScheduleLease = vi.fn(async () => true)
     const advanceSchedule = vi.fn(async () => true)
@@ -119,7 +119,7 @@ describe("P1-08 fencing + P2-04 observability", () => {
 
   it("scheduleDispatcher logs best-effort advance failure", async () => {
     const claim: FencedScheduleClaim = {
-      scheduleId: "sched-2", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "not-json", cronExpression: "0 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, claimToken: "claim-2",
+      scheduleId: "sched-2", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "not-json", cronExpression: "0 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, claimToken: "claim-2",
     }
     const scheduleStore: ScheduleStore = {
       claimDueSchedules: vi.fn(async () => [claim]),

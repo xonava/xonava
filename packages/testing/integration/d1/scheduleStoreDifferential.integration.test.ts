@@ -7,7 +7,7 @@ import { openD1Fixture, type D1Fixture } from "./database.js"
 import { assertConcurrentClaimInvariants, assertScheduleStoreMatchesReference, scaledTimeoutMs, type ScheduleDriver } from "../shared/scheduleStoreDifferential.js"
 import {
   assertClaimWithoutNowUsesTheClock, assertDispatcherEnqueuesEachOccurrenceOnce, assertElapsedLeaseExpiryFencesOldOwner, assertLiveClaimsDoNotConsumeClaimLimit,
-  assertNullNextRunAtRetiresSchedule, assertRenewalNeverShortensLease, assertScheduleScopeKeysRoundTrip, assertTenantTimezoneResolution,
+  assertConsecutiveFailuresBackOffAndResetOnSuccess, assertNullNextRunAtRetiresSchedule, assertRenewalNeverShortensLease, assertScheduleScopeKeysRoundTrip, assertStaleOwnerCannotChangeFailureCount, assertTenantTimezoneResolution,
 } from "../shared/scheduleStoreDifferentialScenarios.js"
 
 // Own Miniflare instance (openD1Fixture creates a private in-memory database) with its own tables.
@@ -24,14 +24,14 @@ const schedules = sqliteTable("df_schedules", {
   id: text("id").primaryKey(), jobType: text("job_type"), jobVersion: integer("job_version"), tenantId: text("tenant_id"), scope: text("scope"), scopeKey: text("scope_key"), payload: text("payload"),
   cronExpression: text("cron_expression"), timezone: text("timezone"), enabled: integer("enabled", { mode: "boolean" }), paused: integer("paused", { mode: "boolean" }),
   overlapPolicy: text("overlap_policy"), misfirePolicy: text("misfire_policy"), nextRunAt: ts("next_run_at"), lastRunAt: ts("last_run_at"), lastStatus: text("last_status"),
-  lastError: text("last_error"), leaseOwner: text("lease_owner"), leaseExpiresAt: integer("lease_expires_at"), claimToken: text("claim_token"), remainingOccurrences: integer("remaining_occurrences"),
+  lastError: text("last_error"), leaseOwner: text("lease_owner"), leaseExpiresAt: integer("lease_expires_at"), claimToken: text("claim_token"), failureCount: integer("failure_count"), remainingOccurrences: integer("remaining_occurrences"),
   effectiveFrom: ts("effective_from"), effectiveUntil: ts("effective_until"), calendarExclusionKey: text("calendar_exclusion_key"), owner: text("owner"), description: text("description"),
 })
 const SCHEMA = [
   "CREATE TABLE df_jobs (id TEXT PRIMARY KEY, job_type TEXT, job_version INTEGER, tenant_id TEXT, scope TEXT, scope_key TEXT, payload TEXT, status TEXT, priority INTEGER, attempts INTEGER NOT NULL, max_attempts INTEGER NOT NULL, run_at INTEGER, next_attempt_at INTEGER, lease_owner TEXT, lease_expires_at INTEGER, claim_token TEXT, idempotency_key TEXT, idempotency_scope TEXT, fingerprint TEXT, correlation_id TEXT, last_error TEXT, result_payload TEXT, metadata TEXT, created_at INTEGER, started_at INTEGER, completed_at INTEGER, partition_key TEXT)",
   "CREATE UNIQUE INDEX df_jobs_idem ON df_jobs (idempotency_scope, idempotency_key)",
   "CREATE TABLE df_execs (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, attempt INTEGER, worker_id TEXT, status TEXT, error_message TEXT, started_at INTEGER, finished_at INTEGER)",
-  "CREATE TABLE df_schedules (id TEXT PRIMARY KEY, job_type TEXT NOT NULL, job_version INTEGER NOT NULL, tenant_id TEXT, scope TEXT NOT NULL, scope_key TEXT, payload TEXT NOT NULL, cron_expression TEXT NOT NULL, timezone TEXT NOT NULL, enabled INTEGER NOT NULL, paused INTEGER NOT NULL DEFAULT 0, overlap_policy TEXT NOT NULL, misfire_policy TEXT NOT NULL, next_run_at INTEGER, last_run_at INTEGER, last_status TEXT, last_error TEXT, lease_owner TEXT, lease_expires_at INTEGER, claim_token TEXT, remaining_occurrences INTEGER, effective_from INTEGER, effective_until INTEGER, calendar_exclusion_key TEXT, owner TEXT, description TEXT)",
+  "CREATE TABLE df_schedules (id TEXT PRIMARY KEY, job_type TEXT NOT NULL, job_version INTEGER NOT NULL, tenant_id TEXT, scope TEXT NOT NULL, scope_key TEXT, payload TEXT NOT NULL, cron_expression TEXT NOT NULL, timezone TEXT NOT NULL, enabled INTEGER NOT NULL, paused INTEGER NOT NULL DEFAULT 0, overlap_policy TEXT NOT NULL, misfire_policy TEXT NOT NULL, next_run_at INTEGER, last_run_at INTEGER, last_status TEXT, last_error TEXT, lease_owner TEXT, lease_expires_at INTEGER, claim_token TEXT, failure_count INTEGER NOT NULL DEFAULT 0, remaining_occurrences INTEGER, effective_from INTEGER, effective_until INTEGER, calendar_exclusion_key TEXT, owner TEXT, description TEXT)",
 ]
 
 describe("D1 schedule store differential", () => {
@@ -73,8 +73,12 @@ describe("D1 schedule store differential", () => {
   it("claims by the real clock when no time is given", async () => { await assertClaimWithoutNowUsesTheClock(driver) })
   it("fences the old owner after a lease really runs out", async () => { await assertElapsedLeaseExpiryFencesOldOwner(driver) })
   it("retires a schedule advanced with no next occurrence", async () => { await assertNullNextRunAtRetiresSchedule(driver) })
+  it("never lets a stale owner change the failure counter, and clamps it at the 32-bit maximum", async () => { await assertStaleOwnerCannotChangeFailureCount(driver) })
   it("resolves tenant time zones through the configured resolver", async () => { await assertTenantTimezoneResolution(driver, resolving) })
   it("enqueues each materialized occurrence exactly once across workers and crashes", async () => {
     await assertDispatcherEnqueuesEachOccurrenceOnce({ driver, jobStore, jobKeys, clearJobs })
   }, 120_000)
+  it("backs off by the count of consecutive failures and resets the count on success", async () => {
+    await assertConsecutiveFailuresBackOffAndResetOnSuccess({ driver, jobStore, clearJobs })
+  }, 60_000)
 })

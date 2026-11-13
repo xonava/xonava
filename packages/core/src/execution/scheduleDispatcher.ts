@@ -1,6 +1,6 @@
 import type { TimerClock } from "../kernel/clock"
 import type { JobStore, NewJob, CronTimezoneAdapter, JobRequester, JobStatus, PriorScheduleExecutionStatus } from "./types"
-import { assertTimerDelayWithinLimit, scheduleCorrelationId } from "./types"
+import { assertTimerDelayWithinLimit, MAX_SCHEDULE_FAILURE_COUNT, scheduleCorrelationId } from "./types"
 import type { FencedScheduleClaim, ScheduleStore } from "./scheduleStore"
 import { computeScheduleOccurrences, shouldFireSchedule, calculateNextRun } from "./scheduleCalculator"
 import { ConfigurationError, ValidationError } from "../domain"
@@ -35,10 +35,41 @@ export const MAX_SCHEDULE_CLAIM_LIMIT = 100
 /**
  * Backoff for a schedule whose materialization fails: the failing occurrence
  * is kept, but the schedule is not claimed again until the delay elapses. The
- * delay doubles with each consecutive failure up to maxDelayMs.
+ * delay for the n-th consecutive failure is
+ * `min(maxDelayMs, initialDelayMs * 2^(n-1))`; see scheduleFailureBackoffDelayMs.
  */
 export interface ScheduleFailureBackoff { initialDelayMs: number; maxDelayMs: number }
 export const DEFAULT_SCHEDULE_FAILURE_BACKOFF: Readonly<ScheduleFailureBackoff> = Object.freeze({ initialDelayMs: 5_000, maxDelayMs: 15 * 60_000 })
+
+/**
+ * Exponent cap of the failure backoff. initialDelayMs is at least 1 and maxDelayMs at most Number.MAX_SAFE_INTEGER
+ * (below 2^53), so from this exponent on the delay is maxDelayMs; capping keeps 2^exponent finite for any count.
+ */
+const MAX_SCHEDULE_FAILURE_BACKOFF_EXPONENT = 53
+
+/** Rejects a failure backoff that is not two positive safe integers with maxDelayMs >= initialDelayMs. */
+export function validateScheduleFailureBackoff(backoff: ScheduleFailureBackoff): ScheduleFailureBackoff {
+  if (!Number.isSafeInteger(backoff.initialDelayMs) || backoff.initialDelayMs < 1 || !Number.isSafeInteger(backoff.maxDelayMs) || backoff.maxDelayMs < backoff.initialDelayMs) {
+    throw new ConfigurationError("Schedule failureBackoff requires positive integer delays with maxDelayMs >= initialDelayMs.")
+  }
+  return backoff
+}
+
+/**
+ * The backoff delay after the `consecutiveFailures`-th failure in a row (1 for the first):
+ * `min(maxDelayMs, initialDelayMs * 2^(consecutiveFailures-1))`, with the exponent capped so it never overflows.
+ */
+export function scheduleFailureBackoffDelayMs(consecutiveFailures: number, backoff: ScheduleFailureBackoff): number {
+  validateScheduleFailureBackoff(backoff)
+  if (!Number.isSafeInteger(consecutiveFailures) || consecutiveFailures < 1) throw new ConfigurationError("Schedule consecutiveFailures must be a positive integer.")
+  const exponent = Math.min(consecutiveFailures - 1, MAX_SCHEDULE_FAILURE_BACKOFF_EXPONENT)
+  return Math.min(backoff.maxDelayMs, backoff.initialDelayMs * 2 ** exponent)
+}
+
+/** A claim's persisted failure counter as the ScheduleStore contract defines it (see ScheduleClaim.consecutiveFailures). */
+function isScheduleFailureCount(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= MAX_SCHEDULE_FAILURE_COUNT
+}
 
 /** Upper bound on the failure message recorded on a schedule. */
 const MAX_SCHEDULE_ERROR_LENGTH = 512
@@ -80,10 +111,7 @@ export async function materializeDueSchedules(args: {
   const leaseDurationMs = args.leaseDurationMs ?? 30_000
   if (!Number.isFinite(leaseDurationMs) || leaseDurationMs <= 0) throw new ConfigurationError("Schedule lease duration must be finite and positive.")
   assertTimerDelayWithinLimit("Schedule lease duration", leaseDurationMs)
-  const failureBackoff = args.failureBackoff ?? DEFAULT_SCHEDULE_FAILURE_BACKOFF
-  if (!Number.isSafeInteger(failureBackoff.initialDelayMs) || failureBackoff.initialDelayMs < 1 || !Number.isSafeInteger(failureBackoff.maxDelayMs) || failureBackoff.maxDelayMs < failureBackoff.initialDelayMs) {
-    throw new ConfigurationError("Schedule failureBackoff requires positive integer delays with maxDelayMs >= initialDelayMs.")
-  }
+  const failureBackoff = validateScheduleFailureBackoff(args.failureBackoff ?? DEFAULT_SCHEDULE_FAILURE_BACKOFF)
 
   const claims = await args.scheduleStore.claimDueSchedules({
     workerId: args.workerId,
@@ -95,7 +123,10 @@ export async function materializeDueSchedules(args: {
 
   for (const claim of claims) {
     let renewal: LeaseRenewal | undefined
+    // Without a valid counter the backoff cannot be sized: the claim is reported as failed and its lease left to lapse.
+    const failureCountValid = isScheduleFailureCount(claim.consecutiveFailures)
     try {
+      if (!failureCountValid) throw new ConfigurationError(`Schedule ${claim.scheduleId} was claimed without a valid consecutiveFailures count; the ScheduleStore must return the persisted failure counter.`)
       renewal = startLeaseRenewal({
         scheduleStore: args.scheduleStore,
         claim,
@@ -336,9 +367,11 @@ export async function materializeDueSchedules(args: {
       // P2-04 observability: release lease on failure - don't advance past
       // failed occurrence, but back off so a persistently failing schedule
       // (it sorts first by nextRunAt) cannot starve healthy schedules.
-      if (!isLeaseLost) {
-        const retryAt = scheduleFailureRetryAt(claim, now, failureBackoff)
-        log.warn("Schedule failure backoff", { scheduleId: claim.scheduleId, retryAt: retryAt.toISOString() })
+      if (!isLeaseLost && failureCountValid) {
+        // This failure is the next one in a row; the store increments the persisted counter in the same fenced write.
+        const consecutiveFailures = Math.min(claim.consecutiveFailures + 1, MAX_SCHEDULE_FAILURE_COUNT)
+        const retryAt = new Date(now.getTime() + scheduleFailureBackoffDelayMs(consecutiveFailures, failureBackoff))
+        log.warn("Schedule failure backoff", { scheduleId: claim.scheduleId, consecutiveFailures, retryAt: retryAt.toISOString() })
         await args.scheduleStore.advanceSchedule({
           scheduleId: claim.scheduleId,
           workerId: args.workerId,
@@ -374,18 +407,6 @@ export async function materializeDueSchedules(args: {
     errors: result.errors.length,
   })
   return result
-}
-
-/**
- * The earliest time a failed schedule may be claimed again. Consecutive
- * failures are recognised from the claim's prior state (lastStatus `failed`,
- * lastRunAt = the previous failure), so the delay doubles without any extra
- * persisted counter.
- */
-function scheduleFailureRetryAt(claim: FencedScheduleClaim, now: Date, backoff: ScheduleFailureBackoff): Date {
-  const sincePreviousFailure = claim.lastStatus === "failed" && claim.lastRunAt ? Math.max(0, now.getTime() - claim.lastRunAt.getTime()) : 0
-  const delay = Math.min(backoff.maxDelayMs, Math.max(backoff.initialDelayMs, sincePreviousFailure * 2))
-  return new Date(now.getTime() + delay)
 }
 
 /**

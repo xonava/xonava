@@ -117,8 +117,8 @@ describe("MySQL framework schema matches the shipped reference migrations", () =
   it("records every shipped migration in the schema version table, and re-applying 0007 is harmless", async () => {
     const shipped = (await readShippedMigrations("mysql")).map((migration) => migration.name.replace(/\.sql$/, ""))
     expect([...MYSQL_FRAMEWORK_MIGRATIONS]).toEqual(shipped)
-    const last = (await readShippedMigrations("mysql")).at(-1)!
-    for (const statement of statements(last.sql)) await pool.query(statement)
+    const versionFile = (await readShippedMigrations("mysql")).find((migration) => migration.name === "0007_schema_version.sql")!
+    for (const statement of statements(versionFile.sql)) await pool.query(statement)
     expect((await rows(pool, "SELECT migration_id FROM xonava_schema_version ORDER BY migration_id", [])).map((row) => row.migration_id)).toEqual(shipped)
   })
 
@@ -127,15 +127,16 @@ describe("MySQL framework schema matches the shipped reference migrations", () =
     await expect(assertMySqlFrameworkSchemaVersion(versionPool)).rejects.toThrow(new ConfigurationError(missingTable("xonava_schema_version")))
     await expect(assertMySqlFrameworkSchemaVersion(admin, { database: VERSION_DATABASE })).rejects.toThrow(new ConfigurationError(missingTable(`${VERSION_DATABASE}.xonava_schema_version`)))
 
-    const last = (await readShippedMigrations("mysql")).at(-1)!
-    for (const statement of statements(last.sql)) await versionPool.query(statement)
+    // The version migration and every later file (each records itself).
+    await applyShipped(versionPool, Number.POSITIVE_INFINITY, 6)
     await expect(assertMySqlFrameworkSchemaVersion(versionPool)).resolves.toBeUndefined()
     await expect(assertMySqlFrameworkSchemaVersion(admin, { database: VERSION_DATABASE })).resolves.toBeUndefined()
 
     await versionPool.query("DELETE FROM xonava_schema_version WHERE migration_id IN ('0003_schedule_next_run_nullable', '0007_schema_version')")
     await expect(assertMySqlFrameworkSchemaVersion(versionPool)).rejects.toThrow(new ConfigurationError("MySQL framework schema is missing reference migrations: 0003_schedule_next_run_nullable, 0007_schema_version (not recorded in xonava_schema_version)"))
 
-    for (const statement of statements(last.sql)) await versionPool.query(statement)
+    const versionFile = (await readShippedMigrations("mysql")).find((migration) => migration.name === "0007_schema_version.sql")!
+    for (const statement of statements(versionFile.sql)) await versionPool.query(statement)
     await expect(assertMySqlFrameworkSchemaVersion(versionPool)).resolves.toBeUndefined()
     expect(await rows(versionPool, "SELECT COUNT(*) AS n FROM xonava_schema_version", [])).toEqual([{ n: MYSQL_FRAMEWORK_MIGRATIONS.length }])
   })

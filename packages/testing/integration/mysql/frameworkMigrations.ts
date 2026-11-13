@@ -13,7 +13,10 @@ export function mysqlPoolFor(database: string): Pool {
   return mysql.createPool({ uri: url.toString(), connectionLimit: 2 })
 }
 
-/** Applies the shipped files numbered up to `upTo` to a fresh database. Every statement runs once, as on a new deployment. */
-export async function applyShippedMySqlMigrations(pool: Pool, upTo = Number.POSITIVE_INFINITY): Promise<void> {
-  for (const migration of await readShippedMigrations("mysql")) if (Number.parseInt(migration.name, 10) <= upTo) for (const statement of mysqlMigrationStatements(migration.sql)) await pool.query(statement)
+/** Applies the shipped files numbered after `after` and up to `upTo`. Every statement runs once, as on a new deployment. */
+export async function applyShippedMySqlMigrations(pool: Pool, upTo = Number.POSITIVE_INFINITY, after = 0): Promise<void> {
+  for (const migration of await readShippedMigrations("mysql")) {
+    const number = Number.parseInt(migration.name, 10)
+    if (number <= upTo && number > after) for (const statement of mysqlMigrationStatements(migration.sql)) await pool.query(statement)
+  }
 }
