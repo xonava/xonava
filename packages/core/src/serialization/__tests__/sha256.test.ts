@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { itUnlessMutationRun } from "../../__tests__/mutationRun"
 import { sha256Bytes, sha256Hex } from "../sha256"
 
 const encode = (value: string): Uint8Array => new TextEncoder().encode(value)
@@ -12,7 +13,7 @@ describe("dependency-free SHA-256", () => {
     expect(sha256Hex(encode(message))).toBe(digest)
   })
 
-  it("matches the million-a stress vector", () => {
+  itUnlessMutationRun("matches the million-a stress vector", () => {
     expect(sha256Hex(encode("a".repeat(1_000_000)))).toBe(
       "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
     )
