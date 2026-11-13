@@ -4,7 +4,7 @@
  * when the store regresses. Shared by the PostgreSQL, MySQL and D1 suites.
  */
 import { expect } from "vitest"
-import { materializeDueSchedules, type JobStore, type ScheduleStore } from "@xonava/core/execution"
+import { DEFAULT_SCHEDULE_FAILURE_BACKOFF, materializeDueSchedules, MAX_SCHEDULE_FAILURE_COUNT, type JobStore, type ScheduleStore } from "@xonava/core/execution"
 import { clearRows, insertRow, readRows, updateRow, type RefRow, type ScheduleDriver } from "./scheduleStoreDifferential.js"
 
 const T0 = Date.UTC(2031, 0, 1)
@@ -14,7 +14,7 @@ export function scheduleRow(id: string, overrides: Partial<RefRow> = {}): RefRow
     id, scope: "system", tenantId: null, scopeKey: null, jobType: "sched.job", jobVersion: 1, payload: "{}", cronExpression: "*/5 * * * *", timezone: "UTC",
     enabled: true, paused: false, overlapPolicy: "allow", misfirePolicy: "fire_now", nextRunAt: T0 - 60_000, lastRunAt: null, lastStatus: null,
     lastError: null, leaseOwner: null, claimToken: null, leaseAt: null, effectiveFrom: null, effectiveUntil: null, remaining: null,
-    calendarKey: null, owner: null, description: null, ...overrides,
+    calendarKey: null, owner: null, description: null, failureCount: 0, ...overrides,
   }
 }
 
@@ -223,4 +223,77 @@ export async function assertDispatcherEnqueuesEachOccurrenceOnce(h: DispatcherHa
   expect(await h.jobKeys()).toHaveLength(1)
   await expect(driver.store.advanceSchedule({ scheduleId: "dies", workerId: "dead-worker", claimToken: held!.claimToken, nextRunAt: new Date(NOW), lastRunAt: new Date(NOW), lastStatus: "fired" })).resolves.toBe(false)
   await clearRows(driver); await h.clearJobs()
+}
+
+/**
+ * The failure backoff counts consecutive failures through the persisted failure_count: each failure in a row doubles the
+ * delay from DEFAULT_SCHEDULE_FAILURE_BACKOFF.initialDelayMs (a schedule is held exactly until retryAt), a successful
+ * materialization resets the counter, and the next failure starts again from the initial delay.
+ */
+export async function assertConsecutiveFailuresBackOffAndResetOnSuccess(h: Pick<DispatcherHarness, "driver" | "jobStore" | "clearJobs">): Promise<void> {
+  const { driver, jobStore } = h
+  await clearRows(driver); await h.clearJobs()
+  await insertRow(driver, scheduleRow("flaky", { nextRunAt: ALIGNED - 60_000 }))
+  let failing = true
+  const decode = (input: unknown): Record<string, unknown> => { if (failing) throw new Error("decoder unavailable"); return input as Record<string, unknown> }
+  const materialize = (now: number) => materializeDueSchedules({ scheduleStore: driver.store, jobStore, workerId: "w1", now: new Date(now), decodePayload: decode, leaseDurationMs: 60_000 })
+  const { initialDelayMs } = DEFAULT_SCHEDULE_FAILURE_BACKOFF
+  let now = ALIGNED
+  for (const [index, delay] of [initialDelayMs, initialDelayMs * 2, initialDelayMs * 4, initialDelayMs * 8].entries()) {
+    expect(await materialize(now), `failure ${index + 1}`).toMatchObject({ schedulesProcessed: 0, errors: ["decoder unavailable"] })
+    const row = (await readRows(driver)).get("flaky")!
+    expect(row, `failure ${index + 1} is counted and held for ${delay} ms`).toMatchObject({ lastStatus: "failed", failureCount: index + 1, leaseAt: now + delay, leaseOwner: null, claimToken: null })
+    expect(await materialize(now + delay - 1), `failure ${index + 1}: held until its retry time`).toMatchObject({ schedulesProcessed: 0, errors: [] })
+    now += delay
+  }
+  failing = false
+  expect(await materialize(now)).toMatchObject({ schedulesProcessed: 1, jobsEnqueued: 1, errors: [] })
+  expect((await readRows(driver)).get("flaky"), "a successful materialization resets the counter").toMatchObject({ lastStatus: "fired", failureCount: 0, leaseAt: null })
+  failing = true
+  await updateRow(driver, "flaky", { nextRunAt: now })
+  expect(await materialize(now)).toMatchObject({ errors: ["decoder unavailable"] })
+  expect((await readRows(driver)).get("flaky"), "the next failure starts from the initial delay").toMatchObject({ failureCount: 1, leaseAt: now + initialDelayMs })
+  await clearRows(driver); await h.clearJobs()
+}
+
+/**
+ * Fencing covers the counter: an owner whose lease ran out (or any foreign token) can neither count a failure nor reset
+ * the counter, and a release or renewal leaves it alone. The counter stops at MAX_SCHEDULE_FAILURE_COUNT instead of
+ * overflowing the integer column.
+ */
+export async function assertStaleOwnerCannotChangeFailureCount(driver: ScheduleDriver): Promise<void> {
+  await clearRows(driver)
+  await insertRow(driver, scheduleRow("fenced", { failureCount: 4 }))
+  const [stale] = await driver.store.claimDueSchedules(claimArgs("old-owner", 1, T0))
+  expect(stale!.consecutiveFailures).toBe(4)
+  await updateRow(driver, "fenced", { leaseAt: Date.now() - 3_600_000 })
+  const [fresh] = await driver.store.claimDueSchedules(claimArgs("new-owner", 1, T0))
+  expect(fresh!.consecutiveFailures).toBe(4)
+  const settle = (workerId: string, claimToken: string, lastStatus: string) => driver.store.advanceSchedule({ scheduleId: "fenced", workerId, claimToken, nextRunAt: new Date(T0), lastRunAt: new Date(T0), lastStatus, ...(lastStatus === "failed" ? { lastError: "boom", retryAt: new Date(T0) } : {}) })
+  for (const status of ["failed", "fired"]) {
+    await expect(settle("old-owner", stale!.claimToken, status), `the expired owner's ${status} advance`).resolves.toBe(false)
+    await expect(settle("new-owner", stale!.claimToken, status), `the new owner with the old token: ${status}`).resolves.toBe(false)
+    await expect(settle("old-owner", fresh!.claimToken, status), `the old owner with the new token: ${status}`).resolves.toBe(false)
+  }
+  await expect(driver.store.renewScheduleLease({ scheduleId: "fenced", workerId: "new-owner", claimToken: fresh!.claimToken, now: new Date(T0), extendByMs: 600_000 })).resolves.toBe(true)
+  expect((await readRows(driver)).get("fenced")).toMatchObject({ failureCount: 4, leaseOwner: "new-owner" })
+  await expect(settle("new-owner", fresh!.claimToken, "failed")).resolves.toBe(true)
+  expect((await readRows(driver)).get("fenced")).toMatchObject({ failureCount: 5, lastStatus: "failed" })
+  await expect(settle("new-owner", fresh!.claimToken, "fired"), "a settled claim cannot settle again").resolves.toBe(false)
+  expect((await readRows(driver)).get("fenced")!.failureCount).toBe(5)
+  const [released] = await driver.store.claimDueSchedules(claimArgs("new-owner", 1, T0))
+  expect(released!.consecutiveFailures).toBe(5)
+  await expect(driver.store.releaseSchedule({ scheduleId: "fenced", workerId: "new-owner", claimToken: released!.claimToken })).resolves.toBe(true)
+  expect((await readRows(driver)).get("fenced")).toMatchObject({ failureCount: 5, lastStatus: "idle" })
+
+  // The clamp: the counter reaches the 32-bit maximum and stays there.
+  await clearRows(driver)
+  await insertRow(driver, scheduleRow("saturated", { failureCount: MAX_SCHEDULE_FAILURE_COUNT - 1 }))
+  for (const expected of [MAX_SCHEDULE_FAILURE_COUNT, MAX_SCHEDULE_FAILURE_COUNT]) {
+    const [claim] = await driver.store.claimDueSchedules(claimArgs("worker-1", 1, T0))
+    await expect(driver.store.advanceSchedule({ scheduleId: "saturated", workerId: "worker-1", claimToken: claim!.claimToken, nextRunAt: new Date(T0), lastRunAt: new Date(T0), lastStatus: "failed", retryAt: new Date(T0) })).resolves.toBe(true)
+    expect((await readRows(driver)).get("saturated")!.failureCount).toBe(expected)
+  }
+  expect((await driver.store.claimDueSchedules(claimArgs("worker-1", 1, T0)))[0]!.consecutiveFailures).toBe(MAX_SCHEDULE_FAILURE_COUNT)
+  await clearRows(driver)
 }
