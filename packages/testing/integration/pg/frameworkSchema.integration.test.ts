@@ -7,6 +7,7 @@ import { ConfigurationError } from "@xonava/core/domain"
 import { assertPgFrameworkSchemaVersion, createPgFrameworkSchemaCheck } from "@xonava/adapters/drizzle-pg"
 import { createPgFrameworkSchema, PG_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-pg/schema"
 import { pgCertificationUrl } from "./database.js"
+import { applyShippedPgMigrations as applyShipped } from "./frameworkMigrations.js"
 import { expectSameTables, normalizeSqlExpression, readShippedMigrations, sortedRecord, type ColumnShape, type TableShape } from "../shared/frameworkSchemaShape.js"
 
 // Own schemas: other suites use the same server concurrently. The shipped files are written against `framework_test`.
@@ -19,10 +20,6 @@ const FIXTURE_ONLY_FOREIGN_KEYS = ["job_progress_job_id_fkey"]
 
 const dialect = new PgDialect()
 const render = (value: SQL) => dialect.sqlToQuery(value).sql
-
-async function applyShipped(pool: pg.Pool, schema: string, upTo = Number.POSITIVE_INFINITY): Promise<void> {
-  for (const migration of await readShippedMigrations("postgres")) if (Number.parseInt(migration.name, 10) <= upTo) await pool.query(migration.sql.replaceAll("framework_test", schema))
-}
 
 async function catalogShapes(pool: pg.Pool, schema: string): Promise<Record<string, TableShape>> {
   const tables = (await pool.query<{ table_name: string }>("SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_type = 'BASE TABLE'", [schema])).rows.map((row) => row.table_name).filter((name) => !FIXTURE_ONLY.includes(name))
@@ -145,7 +142,7 @@ describe("PostgreSQL framework schema matches the shipped reference migrations",
     expect((await pool.query(`SELECT count(*)::int AS n FROM ${VERSION_SCHEMA}.xonava_schema_version`)).rows[0].n).toBe(PG_FRAMEWORK_MIGRATIONS.length)
   })
 
-  it("runs as an opt-in startup check", async () => {
+  it("runs as a startup check", async () => {
     await expect(runFrameworkStartupChecks([createPgFrameworkSchemaCheck(pool, { schema: SCHEMA })])).resolves.toEqual(new Set(["framework-schema-version"]))
     await expect(runFrameworkStartupChecks([createPgFrameworkSchemaCheck(pool, { schema: "eq_framework_absent" })])).rejects.toThrow(new ConfigurationError(missingTable("eq_framework_absent")))
   })

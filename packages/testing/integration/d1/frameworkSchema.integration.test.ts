@@ -6,6 +6,7 @@ import { runFrameworkStartupChecks } from "@xonava/core/bootstrap"
 import { ConfigurationError } from "@xonava/core/domain"
 import { assertD1FrameworkSchemaVersion, createD1FrameworkSchemaCheck } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema, D1_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-d1/schema"
+import { applyShippedD1Migrations as applyShipped, d1MigrationStatements as statements } from "./frameworkMigrations.js"
 import { expectSameTables, normalizeSqlExpression, readShippedMigrations, sortedRecord, type ColumnShape, type TableShape } from "../shared/frameworkSchemaShape.js"
 
 /** Tables the reference migrations create for the @xonava/testing fixtures only; no store reads them, so the Drizzle schema omits them. */
@@ -18,25 +19,6 @@ type Row = Record<string, unknown>
 const dialect = new SQLiteSyncDialect()
 const render = (value: SQL) => dialect.sqlToQuery(value).sql
 const all = async (db: D1, sql: string, ...values: unknown[]): Promise<Row[]> => (await db.prepare(sql).bind(...values).all()).results as Row[]
-const statements = (source: string) => source.split("\n").map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("--"))
-
-/**
- * Applies the shipped files statement by statement (D1 exec is one statement per line). The statements on the deployment-owned
- * `jobs` and `schedules` tables (0003, 0005) fail with "no such table" here, as in the fixture bootstrap; they are the only ones skipped.
- */
-async function applyShipped(db: D1, upTo = Number.POSITIVE_INFINITY): Promise<string[]> {
-  const skipped: string[] = []
-  for (const migration of await readShippedMigrations("d1")) {
-    if (Number.parseInt(migration.name, 10) > upTo) continue
-    for (const statement of statements(migration.sql)) {
-      try { await db.exec(statement) } catch (error) {
-        if (!/no such table: main\.(jobs|schedules)|no such table: (jobs|schedules)/i.test(String((error as Error).message) + String((error as { cause?: Error }).cause?.message ?? ""))) throw error
-        skipped.push(statement)
-      }
-    }
-  }
-  return skipped
-}
 
 /** The CHECK expressions written into a CREATE TABLE statement (SQLite keeps no other record of them). */
 function checkExpressions(createSql: string): string[] {
@@ -164,7 +146,7 @@ describe("D1 framework schema matches the shipped reference migrations", () => {
     expect(await all(versions, "SELECT COUNT(*) AS n FROM xonava_schema_version")).toEqual([{ n: D1_FRAMEWORK_MIGRATIONS.length }])
   })
 
-  it("runs as an opt-in startup check", async () => {
+  it("runs as a startup check", async () => {
     await expect(runFrameworkStartupChecks([createD1FrameworkSchemaCheck(db)])).resolves.toEqual(new Set(["framework-schema-version"]))
     await expect(runFrameworkStartupChecks([createD1FrameworkSchemaCheck(db, { table: "absent_versions" })])).rejects.toThrow(new ConfigurationError(missingTable.replace("table xonava_schema_version", "table absent_versions")))
   })
