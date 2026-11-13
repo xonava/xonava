@@ -45,6 +45,9 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | D1         | `0003_job_partition_head_index.sql`    | Yes; without it each job claim candidate rescans the jobs table                                |
 | D1         | `0004_lease_records.sql`               | Only if you use `createD1LeaseStore` / `D1AtomicLeaseBackend`                                  |
 | D1         | `0005_job_scope_key.sql`               | Only for jobs and schedules with a non-default `platformKey` / `systemKey`; map the column as `scopeKey` |
+| PostgreSQL | `0006_schedule_failure_count.sql`      | Yes (0.4.0); map the column as `failureCount`, or the schedule store refuses to start               |
+| MySQL      | `0007_schedule_failure_count.sql`      | Yes (0.4.0); the schedule store reads and writes `failure_count`                                    |
+| D1         | `0006_schedule_failure_count.sql`      | Yes (0.4.0); map the column as `failureCount`, or the schedule store refuses to start               |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -79,8 +82,46 @@ transition, so an un-migrated workflow table breaks every workflow commit, not o
   enqueue a non-default key with a `ConfigurationError` (they never store it under the default). MySQL
   `0005` also rebuilds `jobs` to redefine the generated `active_partition_tenant` column
   (`COALESCE(tenant_id, scope_key, '')`), so plan a maintenance window; apply it once.
+- **`failure_count` (0.4.0)** is added with a constant default, so no table is rewritten: PostgreSQL 11 and later
+  store the default in the catalog and MySQL 8.0.12 and later add the column `INSTANT`. Every existing row gets 0.
+  PostgreSQL `0006` is safe to re-run; MySQL `0007` and D1 `0006` add a column and must be applied once.
 - **The job partition-head index** covers `(partition_key, scope, tenant_id, status)`. It is partial on
   `partition_key IS NOT NULL` on PostgreSQL and D1.
+
+### Upgrading to 0.4.0
+
+0.4.0 contains breaking changes only. Apply the schedule migration on every database before you deploy it.
+
+**Schedule failure backoff counts consecutive failures (breaking: new required column, changed delays).** Until
+0.3.x the delay after a failed materialization was twice the time since the previous failure, so it depended on how
+often workers polled and on how long a schedule sat between failures (two failures twelve hours apart jumped straight
+to the 15-minute maximum). From 0.4.0 the n-th failure in a row waits `min(maxDelayMs, initialDelayMs * 2^(n-1))`
+(see [schedule failure backoff](typescript/events-execution-workflow.md#schedule-failure-backoff)), counted in a new
+`failure_count` column on the schedules table. Nothing falls back to the old rule when the column is missing: the
+PostgreSQL and D1 stores refuse a column map without `failureCount`, and MySQL statements fail on the unknown column.
+
+1. Add the column. The shipped files are `postgres/0006_schedule_failure_count.sql`,
+   `mysql/0007_schedule_failure_count.sql` and `d1/0006_schedule_failure_count.sql`. For a schedules table you declared
+   yourself, under your own table name:
+
+   ```sql
+   -- PostgreSQL (safe to re-run)
+   ALTER TABLE <schema>.<schedules> ADD COLUMN IF NOT EXISTS failure_count integer NOT NULL DEFAULT 0;
+   -- MySQL (apply once)
+   ALTER TABLE <schedules> ADD COLUMN failure_count INT NOT NULL DEFAULT 0;
+   -- D1 / SQLite (apply once)
+   ALTER TABLE <schedules> ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0;
+   ```
+
+2. On PostgreSQL and D1, add `failureCount: integer("failure_count").notNull().default(0)` to the Drizzle table you
+   pass as `schedulesTable`; the column map built from it (for example with `getTableColumns`) then carries the
+   `failureCount` entry. A hand-written column map needs the entry too.
+3. A custom `ScheduleStore` must return `consecutiveFailures` on every claim and follow the increment and reset rules
+   in the [execution specification](spec/execution.md).
+4. Deploy. Migrating first is safe: 0.3.x workers ignore the column. While old and new workers run side by side,
+   failures and successes recorded by old workers do not touch the counter, so a new worker may size a delay from a
+   count that misses them; drain the old workers to end this. Every row starts at 0, so a schedule that is failing
+   during the upgrade restarts at `initialDelayMs`.
 
 ### Rolling deployment order
 
@@ -206,8 +247,6 @@ These differences are intentional. The differential suites accept exactly these 
 - **Dead-lettering on claim.** Dead-lettering an exhausted claim is a separate statement from the claim.
   It is safe and idempotent, but not part of the same transaction, and it writes no execution-history
   row.
-- **Schedule backoff.** Failure backoff grows with the time since the previous failure, not with a
-  failure count.
 - **Job checkpoints and U+0000.** A job checkpoint whose strings or keys contain U+0000 is refused with a
   `ConfigurationError` on every database, because PostgreSQL `jsonb` cannot store it. Unlike failure text, a
   checkpoint is not replaced, so the resumed state is never silently altered. Checkpoints that MySQL or D1 stored
