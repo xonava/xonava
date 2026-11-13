@@ -37,6 +37,9 @@ export function createFastifyHandler(handler: HttpHandler, options: FastifyAdapt
       await response.body?.cancel()
       return reply.send()
     }
+    // Relays the bytes of the Response the framework's handler built (its status and headers, including Content-Type, are
+    // copied above); nothing here renders user input into HTML.
+    // nosemgrep: javascript.express.security.audit.xss.direct-response-write.direct-response-write
     return reply.send(Readable.fromWeb(response.body as ReadableStream<Uint8Array>))
   }
 }
