@@ -32,6 +32,8 @@ export default {
   reporters: ["clear-text", "progress", "json"],
   jsonReporter: { fileName: ".stryker-tmp/reports/mutation.json" },
   thresholds: { high: 90, low: Math.max(gate, 70), break: gate },
+  // The initial (unmutated) run of the largest slice takes about 4 of the default 5 minutes on a 4-core machine; leave room.
+  dryRunTimeoutMinutes: 15,
   timeoutMS: 10000,
   timeoutFactor: 2,
   concurrency: 4,
