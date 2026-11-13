@@ -101,7 +101,8 @@ function deriveField(table: Table, key: string, column: AnyColumn): FieldDescrip
     throw new ConfigurationError(`Column "${key}" of table "${getTableName(table)}" has Drizzle column type "${column.columnType}", which maps to no field type; declare it in entity.fields.`)
   }
   const nullable = column.notNull ? {} : { nullable: true }
-  if (type === "string" && column.enumValues !== undefined) return { type: "enum", enumValues: [...column.enumValues], ...nullable }
+  // Only string columns carry enum values.
+  if (column.enumValues !== undefined) return { type: "enum", enumValues: [...column.enumValues], ...nullable }
   if (type === "decimal") {
     const { precision, scale } = column as AnyColumn & { precision?: number; scale?: number }
     return { type, precision: precision as number, scale: scale ?? 0, ...nullable }
@@ -119,20 +120,20 @@ function derivePrimaryKey(table: Table, columns: Record<string, AnyColumn>): str
 
 /**
  * Default create and update bodies: strict objects of the writable columns. Not writable: the primary key (the
- * framework assigns it), the tenant, application-scope and version fields, immutable and soft-delete fields (the
- * framework refuses or manages them), generated and identity columns, and date or datetime columns with a default (timestamps
- * the database or Drizzle fills). A nullable column or one with a default is optional on create; update is partial.
+ * framework assigns it), the tenant, entity-scope and version fields, immutable and soft-delete fields (the
+ * framework refuses or manages them), generated and identity columns, and date or datetime columns with a default
+ * (timestamps the database or Drizzle fills). A nullable column or one with a default is optional on create; update is partial.
  */
 function defaultValidation(
   entityName: string,
   fields: Readonly<Record<string, FieldDescriptor>>,
   columns: Record<string, AnyColumn>,
-  managed: ReadonlySet<string | undefined>,
+  managed: (key: string) => boolean,
 ): EntityValidationSchemaInputs<unknown, unknown, unknown, unknown> {
   const shape: Record<string, z.ZodType> = {}
   for (const [key, field] of Object.entries(fields)) {
     const column = columns[key]!
-    if (managed.has(key) || column.generated !== undefined || column.generatedIdentity !== undefined || (column.hasDefault && (field.type === "date" || field.type === "datetime"))) continue
+    if (managed(key) || column.generated !== undefined || column.generatedIdentity !== undefined || (column.hasDefault && (field.type === "date" || field.type === "datetime"))) continue
     const build = DEFAULT_FIELD_SCHEMAS[field.type === "number" && INTEGER_COLUMN_TYPES.has(column.columnType) ? "integer" : field.type]
     if (build === undefined) {
       throw new ConfigurationError(`Entity "${entityName}" has no default validation schema for field "${key}" of type "${field.type}"; pass validation.`)
@@ -179,11 +180,13 @@ export function defineDrizzleEntityFromTable<
     ...(version !== undefined ? { versionField: version } : {}),
     fields,
   } as EntityDescriptor<TRow>
-  const validation = input.validation ?? defaultValidation(entity.name, fields, columns, new Set([
-    entity.primaryKey, tenant, version, input.optimisticConcurrency?.versionField, entity.deletedAtField, ...(entity.immutableFields ?? []),
-    input.entityScope.kind === "application" ? input.entityScope.field : undefined,
+  const managed = [
+    entity.primaryKey, tenant, version, input.optimisticConcurrency?.versionField, entity.deletedAtField,
+    // The partition field of a tenant or application scope; platform and system scopes have none.
+    (input.entityScope as { readonly field?: string }).field,
     input.lifecycle?.kind === "soft-delete" ? input.lifecycle.deletedAtField : undefined,
-  ]))
+  ]
+  const validation = input.validation ?? defaultValidation(entity.name, fields, columns, (key) => managed.includes(key) || entity.immutableFields?.includes(key) === true)
   const definition = defineEntity({ ...input, entity, validation } as EntityDefinitionInput<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery>)
   const columnMap = Object.freeze(columns) as Readonly<Record<keyof TRow & string, AnyColumn>>
   registry?.register(definition, table, columnMap, entity.namespace)

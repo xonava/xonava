@@ -413,6 +413,13 @@ describe("defineDrizzleEntity: default validation", () => {
     expect(create.safeParse({ value: 1 }).success).toBe(true)
   })
 
+  it("follows a field overridden away from number on an integer column", () => {
+    const table = pg.pgTable("relabelled", { id: pg.text("id").primaryKey(), value: pg.integer("value").notNull() })
+    const create = definePg(table, { ...DERIVED, entity: { name: "relabelled", fields: { value: { type: "string" } } } }).definition.validation.createBody as z.ZodObject
+    expect(create.safeParse({ value: "abc" }).success).toBe(true)
+    expect(create.safeParse({ value: 1 }).success).toBe(false)
+  })
+
   it("leaves out generated columns, identity columns and timestamps with a default", () => {
     const table = pg.pgTable("managed", {
       id: pg.text("id").primaryKey(),
