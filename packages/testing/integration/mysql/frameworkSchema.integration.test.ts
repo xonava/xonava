@@ -8,6 +8,7 @@ import { ConfigurationError } from "@xonava/core/domain"
 import { assertMySqlFrameworkSchemaVersion, createMySqlFrameworkSchemaCheck } from "@xonava/adapters/drizzle-mysql"
 import { createMySqlFrameworkSchema, MYSQL_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-mysql/schema"
 import { mysqlCertificationUrl } from "./database.js"
+import { applyShippedMySqlMigrations as applyShipped, mysqlMigrationStatements as statements, mysqlPoolFor as poolFor } from "./frameworkMigrations.js"
 import { expectSameTables, normalizeSqlExpression, readShippedMigrations, sortedRecord, type ColumnShape, type TableShape } from "../shared/frameworkSchemaShape.js"
 
 // Throwaway databases: other suites use the regular test database concurrently.
@@ -18,18 +19,6 @@ const FIXTURE_ONLY = ["records"]
 
 const dialect = new MySqlDialect()
 const render = (value: SQL) => dialect.sqlToQuery(value).sql
-const statements = (source: string) => source.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n").split(";").map((value) => value.trim()).filter(Boolean)
-
-function poolFor(database: string): Pool {
-  const url = new URL(mysqlCertificationUrl())
-  url.pathname = `/${database}`
-  return mysql.createPool({ uri: url.toString(), connectionLimit: 2 })
-}
-
-/** Applies the shipped files to a fresh database. Every statement runs once, as on a new deployment. */
-async function applyShipped(pool: Pool, upTo = Number.POSITIVE_INFINITY): Promise<void> {
-  for (const migration of await readShippedMigrations("mysql")) if (Number.parseInt(migration.name, 10) <= upTo) for (const statement of statements(migration.sql)) await pool.query(statement)
-}
 
 type Row = Record<string, unknown>
 const rows = async (pool: Pool, sql: string, values: unknown[]): Promise<Row[]> => (await pool.query(sql, values))[0] as Row[]
@@ -151,7 +140,7 @@ describe("MySQL framework schema matches the shipped reference migrations", () =
     expect(await rows(versionPool, "SELECT COUNT(*) AS n FROM xonava_schema_version", [])).toEqual([{ n: MYSQL_FRAMEWORK_MIGRATIONS.length }])
   })
 
-  it("runs as an opt-in startup check", async () => {
+  it("runs as a startup check", async () => {
     await expect(runFrameworkStartupChecks([createMySqlFrameworkSchemaCheck(pool)])).resolves.toEqual(new Set(["framework-schema-version"]))
     await expect(runFrameworkStartupChecks([createMySqlFrameworkSchemaCheck(pool, { table: "absent_versions" })])).rejects.toThrow(new ConfigurationError(missingTable("absent_versions")))
   })

@@ -33,7 +33,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/workflow` | Workflow definitions, state machine, dispatcher, store |
 | `@xonava/core/security` | Scope resolution and authorized execution plans |
 | `@xonava/core/storage` | Attachment contract |
-| `@xonava/core/bootstrap` | Definition compilation, dependency/readiness/runtime plan |
+| `@xonava/core/bootstrap` | Definition compilation, dependency/readiness/runtime plan, startup checks (`FrameworkStartupCheck`, `FRAMEWORK_SCHEMA_VERSION_CHECK_KEY`) |
 | `@xonava/core/serialization` | Canonical JSON, fingerprints, envelopes, codecs, versions |
 
 ## Adapters

@@ -28,7 +28,10 @@ export async function assertPgFrameworkSchemaVersion(client: PgSchemaVersionClie
   assertAppliedFrameworkMigrations("PostgreSQL", qualified, required, applied)
 }
 
-/** An opt-in startup check (see `FrameworkRuntimeRegistry.readyAfterStartupChecks`) that runs {@link assertPgFrameworkSchemaVersion}. */
+/**
+ * The startup check that satisfies the `framework-schema-version` readiness requirement of a plan with a datasource: pass it to
+ * `FrameworkRuntimeRegistry.readyAfterStartupChecks`. It runs {@link assertPgFrameworkSchemaVersion}.
+ */
 export function createPgFrameworkSchemaCheck(client: PgSchemaVersionClient, options: PgFrameworkSchemaVersionOptions = {}): FrameworkStartupCheck {
   return { key: FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, check: () => assertPgFrameworkSchemaVersion(client, options) }
 }
