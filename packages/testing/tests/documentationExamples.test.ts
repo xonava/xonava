@@ -38,6 +38,7 @@ import {
   type Warehouse,
   type WarehouseOptions,
 } from "./supportingReadsExample"
+import { projects as quickStartProjects, projectTable as quickStartTable, registry as quickStartRegistry } from "./quickStartExample"
 import { adapterDeps, createOrderHandlers, inMemoryOrders, orders, ordersRequestNormalization, type Order, type VerifiedLogin } from "./ownershipGuideExample"
 
 describe("canonical documentation examples", () => {
@@ -256,6 +257,19 @@ describe("canonical documentation examples", () => {
       const readmeBlocks = [...section.matchAll(/```ts\n([\s\S]*?)```/g)].map((match) => match[1]!.trimEnd())
       expect(readmeBlocks.length).toBeGreaterThan(0)
       for (const block of readmeBlocks) expect(example, `README block not found in standaloneGuideExample.ts:\n${block}`).toContain(block)
+    })
+  })
+
+  describe("README quick start", () => {
+    it("keeps the entity block identical to the compiled example, which declares the entity once", () => {
+      const example = readFileSync(new URL("./quickStartExample.ts", import.meta.url), "utf8")
+      const readme = readFileSync(new URL("../../../README.md", import.meta.url), "utf8")
+      const section = readme.match(/## Quick start\n([\s\S]*?)\n## /)?.[1] ?? ""
+      const entityBlock = section.match(/\*\*1\. [^\n]*\n\n```ts\n([\s\S]*?)```/)?.[1]?.trimEnd()
+      expect(entityBlock).toContain("defineDrizzleEntity(projectTable")
+      expect(example).toContain(entityBlock)
+      expect(quickStartProjects.entity).toMatchObject({ name: "project", primaryKey: "id", tenantField: "tenantId", versionField: "version" })
+      expect(quickStartRegistry.get("project")?.table).toBe(quickStartTable)
     })
   })
 
