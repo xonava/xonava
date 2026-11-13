@@ -2,7 +2,7 @@ name: Databases
 
 on:
   # Feature pull requests into dev do not run the database suites (run them locally, see CONTRIBUTING.md); they run on
-  # pushes to dev and main and on pull requests into main. Documentation-only changes never need them (ci.yml still runs
+  # pushes to dev and on pull requests into main (main only receives merges of those pull requests). Documentation-only changes never need them (ci.yml still runs
   # verify:docs on every pull request).
   pull_request:
     branches: [main]
@@ -10,7 +10,7 @@ on:
       - "docs/**"
       - "**/*.md"
   push:
-    branches: [dev, main]
+    branches: [dev]
     paths-ignore:
       - "docs/**"
       - "**/*.md"
