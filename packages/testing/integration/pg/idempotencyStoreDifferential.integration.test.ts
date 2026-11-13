@@ -39,7 +39,7 @@ describe("PostgreSQL idempotency store differential", () => {
     store,
     commit: (item) => provider.runInTransaction((transaction) => store.markCommittedInTransaction(item, transaction)),
     reset: async () => { await pool.query(`TRUNCATE ${SCHEMA}.idempotency`) },
-    expireLease: async (scope, key) => { await pool.query(`UPDATE ${SCHEMA}.idempotency SET created_at = now() - interval '2 hours' WHERE scope = $1 AND key = $2`, [scope, key]) },
+    expireLease: async (scope, key) => { await pool.query(`UPDATE ${SCHEMA}.idempotency SET created_at = LEAST(created_at, now() - interval '2 hours') WHERE scope = $1 AND key = $2`, [scope, key]) },
     expireClaim: async (scope, key) => { await pool.query(`UPDATE ${SCHEMA}.idempotency SET finalizer_claim_expires_at = now() - interval '1 hour' WHERE scope = $1 AND key = $2 AND finalizer_claim_token IS NOT NULL`, [scope, key]) },
     age: async (scope, key) => { await pool.query(`UPDATE ${SCHEMA}.idempotency SET created_at = now() - interval '3 days', completed_at = CASE WHEN completed_at IS NULL THEN NULL ELSE now() - interval '3 days' END WHERE scope = $1 AND key = $2`, [scope, key]) },
     corruptInvalidations: async (scope, key) => { await pool.query(`UPDATE ${SCHEMA}.idempotency SET pending_invalidations = 'not json' WHERE scope = $1 AND key = $2`, [scope, key]) },
