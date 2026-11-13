@@ -25,7 +25,7 @@ so every item that can be additive ships in a patch. `0.4.0` then contains only 
 | 0.3.3 | Retention and explain | Pruning for outbox, inbox, idempotency, job history and audit; `explain()` for authorization decisions and policy test helpers in `@xonava/testing` | No |
 | 0.3.4 | Declare once | `defineDrizzleEntity(table, options)` for PostgreSQL, MySQL and D1, proven equal to the hand-written definition | No |
 | 0.3.5 | Framework schema | Framework tables exported as Drizzle schema; a schema version table and an opt-in startup check | No |
-| 0.4.0 | Breaking changes only | The schema version check becomes mandatory (done: a plan with a datasource reaches READY only after it passes); schedule backoff counts consecutive failures (new column, migration on every database) | Yes |
+| 0.4.0 | Breaking changes only | The schema version check becomes mandatory; schedule backoff counts consecutive failures (new column, migration on every database) | Yes |
 
 A starter (`npm create xonava`) would be a fourth package and change the lockstep rule in
 [governance](governance.md#versioning), so it waits for a separate decision after `0.4.0`.
