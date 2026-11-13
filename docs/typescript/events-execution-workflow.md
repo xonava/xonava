@@ -70,3 +70,19 @@ await jobProgressStore.prune({ limit: 1000 })
 - `completedTtlMs` must be at least `MIN_JOB_RETENTION_MS` (one day). A pruned job no longer deduplicates its idempotency key: enqueueing the same key again creates a new job.
 - The progress store deletes rows whose job is missing or terminal; progress only resumes a runnable job. The reference PostgreSQL schema also deletes them through its foreign key. D1's progress store fences writes with a separate lease table that records no job status, so it has no `prune`.
 - One call deletes at most `limit` jobs (default 1000, at most 10000), and calls are safe to repeat and to run during dispatch.
+
+## Outbox table retention
+
+The transactional outbox table that an outbox sink writes to is read back by your relay, not by the framework, so the framework cannot tell by itself when a row is delivered. `createDrizzlePgOutboxTableRetention`, `createDrizzleMySqlOutboxTableRetention` and `createDrizzleD1OutboxTableRetention` take the fenced outbox delivery store your relay appends to and use it as the proof:
+
+```ts
+import { createDrizzlePgOutboxTableRetention } from "@xonava/adapters/drizzle-pg"
+
+const outboxTableRetention = createDrizzlePgOutboxTableRetention(db, outboxTable, { delivery: outboxStore })
+const { deleted, undelivered } = await outboxTableRetention.prune({ olderThanMs: 24 * 60 * 60 * 1000 })
+```
+
+- Rows whose `createdAt` is older than `olderThanMs` (by the database clock) are examined oldest first, at most `limit` per call (default 1000). A row is deleted only when the delivery store reports its message as `published`; every other row is kept, so no undelivered event is lost.
+- `undelivered` counts the old rows kept. If it keeps growing, your relay is behind or stuck.
+- The delivery key defaults to `{ messageId: row.id, scopeId: row.idempotencyScope }`, which is how the sinks write the event identity. Pass `deliveryKey` for a table without an `idempotencyScope` column.
+- Keep this retention shorter than the outbox delivery-record retention. Once a published delivery record is pruned, its outbox row can no longer be proven delivered and is kept.
