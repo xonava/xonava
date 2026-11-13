@@ -27,3 +27,24 @@ export function validateMySqlConstraintMap(constraintMap:unknown):Readonly<Recor
   }
   return Object.freeze(copy)
 }
+/** Whether an error, or one of the first five errors in its cause chain, is an InnoDB deadlock (errno 1213). */
+export function isMySqlDeadlock(error:unknown):boolean{
+  let current=error
+  for(let depth=0;depth<5;depth++){
+    if(typeof current!=="object"||current===null)return false
+    const value=current as {errno?:number;code?:string;cause?:unknown}
+    if(value.errno===1213||value.code==="ER_LOCK_DEADLOCK")return true
+    current=value.cause
+  }
+  return false
+}
+/**
+ * Runs `operation`, running it again when it fails with an InnoDB deadlock, at most `retries` more times. For statements that are
+ * safe to repeat, such as a bounded retention DELETE: InnoDB rolls the deadlocked statement back, so a repeat starts clean.
+ */
+export async function retryOnMySqlDeadlock<T>(operation:()=>Promise<T>,retries:number):Promise<T>{
+  for(let attempt=0;;attempt++){
+    try{return await operation()}
+    catch(error){if(isMySqlDeadlock(error)&&attempt<retries)continue;throw error}
+  }
+}

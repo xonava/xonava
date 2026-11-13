@@ -2,7 +2,7 @@ import { pgSchemaName } from "./pgSchemaName"
 import type { Pool } from "pg"
 import { ConfigurationError, ConflictError, StaleClaimError } from "@xonava/core/domain"
 import type { DrizzleColumnMap } from "../drizzle-shared/predicateCompiler"
-import { decodeStoredJobCheckpoint, validateJobProgress, type JobProgress, type JobProgressFence, type JobProgressPort } from "@xonava/core/execution"
+import { decodeStoredJobCheckpoint, validateJobProgress, validateJobProgressPrune, type JobProgress, type JobProgressFence, type JobProgressPort, type JobProgressPruneRequest, type JobProgressRetentionPort, type JobPruneResult } from "@xonava/core/execution"
 
 /** Physical jobs-table columns that fence progress writes on the live claim. */
 export interface JobProgressFenceColumns {
@@ -25,19 +25,21 @@ function columnName(columns: DrizzleColumnMap, key: string): string | undefined 
   return (columns[key] as unknown as { name?: string } | undefined)?.name
 }
 
-export class DrizzlePgJobProgressStore implements JobProgressPort {
+export class DrizzlePgJobProgressStore implements JobProgressPort, JobProgressRetentionPort {
   private readonly schema: string
   private readonly jobsTable: string
   private readonly fence: Record<keyof JobProgressFenceColumns, string>
+  private readonly status: string
   /**
    * @param options.schema PostgreSQL schema holding `job_progress` and the jobs table (default `public`).
    * @param options.jobsTable jobs table whose live claim fences progress writes (default `jobs`).
    * @param options.jobColumns the DrizzleJobStore's `columnMap.jobs`; the fence then uses the job
    *   store's own `id`, `leaseOwner`, `claimToken`, `attempts` and `leaseExpiresAt` columns.
    * @param options.fenceColumns explicit physical fence column names (overrides `jobColumns`).
+   * @param options.statusColumn the jobs table's status column, used by `prune` (default from `jobColumns`, else `status`).
    * Without either, the default `worker_id`/`attempt` column names are used.
    */
-  constructor(private readonly pool: Pick<Pool, "query">, options: { schema?: string; jobsTable?: string; jobColumns?: DrizzleColumnMap; fenceColumns?: Partial<JobProgressFenceColumns> } = {}) {
+  constructor(private readonly pool: Pick<Pool, "query">, options: { schema?: string; jobsTable?: string; jobColumns?: DrizzleColumnMap; fenceColumns?: Partial<JobProgressFenceColumns>; statusColumn?: string } = {}) {
     this.schema = pgSchemaName(options.schema ?? "public")
     this.jobsTable = pgSchemaName(options.jobsTable ?? "jobs")
     const fromJobStore: Partial<JobProgressFenceColumns> = options.jobColumns ? {
@@ -49,6 +51,18 @@ export class DrizzlePgJobProgressStore implements JobProgressPort {
       id: quotedColumn(merged.id, "id"), workerId: quotedColumn(merged.workerId, "workerId"), claimToken: quotedColumn(merged.claimToken, "claimToken"),
       attempt: quotedColumn(merged.attempt, "attempt"), leaseExpiresAt: quotedColumn(merged.leaseExpiresAt, "leaseExpiresAt"),
     }
+    this.status = quotedColumn(options.statusColumn ?? (options.jobColumns ? columnName(options.jobColumns, "status") : undefined) ?? "status", "status")
+  }
+
+  /**
+   * Deletes up to `limit` progress rows whose job no longer exists or has reached a terminal status: progress only
+   * resumes a pending, retrying or running job. Rows are locked with SKIP LOCKED and the condition is re-checked.
+   */
+  async prune(request?: JobProgressPruneRequest): Promise<JobPruneResult> {
+    const { limit } = validateJobProgressPrune(request)
+    const idle = (alias: string) => `NOT EXISTS (SELECT 1 FROM ${this.schema}.${this.jobsTable} j WHERE j.${this.fence.id} = ${alias}.job_id AND j.${this.status} IN ('pending', 'retrying', 'running'))`
+    const result = await this.pool.query(`DELETE FROM ${this.schema}.job_progress p WHERE p.job_id = ANY(ARRAY(SELECT q.job_id FROM ${this.schema}.job_progress q WHERE ${idle("q")} LIMIT $1 FOR UPDATE SKIP LOCKED)) AND ${idle("p")}`, [limit])
+    return { deleted: result.rowCount ?? 0 }
   }
   private fenceWhere(): string {
     const fence = this.fence

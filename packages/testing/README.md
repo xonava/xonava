@@ -55,7 +55,7 @@ runPersistenceProviderContractTests("my provider", {
 | `@xonava/testing` | All suite runners |
 | `@xonava/testing/repositories` | Repository contract suite |
 | `@xonava/testing/predicates` | Predicate contract suite |
-| `@xonava/testing/abac` | ABAC invariant suite |
+| `@xonava/testing/abac` | ABAC invariant suite and `expectAbacDecision` for policy tests |
 | `@xonava/testing/contracts/persistence-provider` | Persistence provider contract suite |
 | `@xonava/testing/contracts/atomic-batch` | Atomic batch contract suite |
 | `@xonava/testing/contracts/cache-adapter` | Cache adapter contract suite |

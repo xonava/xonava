@@ -1,16 +1,16 @@
 import { appendFileSync } from "node:fs"
 import { expect, it } from "vitest"
-import type { IdempotencyAcquireResult, IdempotencyCommitItem, IdempotencyFinalizationPort, IdempotencyPort, IdempotencyRequest } from "@xonava/core/events"
+import type { IdempotencyAcquireResult, IdempotencyCommitItem, IdempotencyFinalizationPort, IdempotencyPort, IdempotencyRequest, IdempotencyRetentionPort } from "@xonava/core/events"
 import { forAllAsync, scaledRuns } from "../../../core/src/__tests__/differential/harness.js"
 import { TIMING_SCALE } from "../../../core/src/__tests__/timing.js"
 import {
-  BOGUS_TOKEN, FINGERPRINTS, HOUR, OWNERS, RefStore, SLOTS, canonicalJson, describeOps, generateOps, shrinkOps,
+  BOGUS_TOKEN, FINGERPRINTS, HOUR, OWNERS, PRUNE_RETENTION, RefStore, SLOTS, canonicalJson, describeOps, generateOps, shrinkOps,
   type AcquireOutcome, type Fence, type Json, type Op, type ResourceSpec,
 } from "./idempotencyStoreDifferentialModel.js"
 
 export { HOUR, SLOTS, FINGERPRINTS }
 
-export type IdempotencyStore = IdempotencyPort<unknown> & IdempotencyFinalizationPort<unknown>
+export type IdempotencyStore = IdempotencyPort<unknown> & IdempotencyFinalizationPort<unknown> & IdempotencyRetentionPort
 
 /** Database-normalised view of an idempotency row (raw SQL, independent of the adapter's own decoding). */
 export interface RawIdempotencyRow {
@@ -43,6 +43,8 @@ export interface IdempotencyDifferentialDriver {
   reset(): Promise<void>
   /** Rewrites the reservation's created_at two hours into the DATABASE's past. */
   expireLease(scope: string, key: string): Promise<void>
+  /** Rewrites created_at and a non-null completed_at three days into the DATABASE's past. */
+  age(scope: string, key: string): Promise<void>
   /** Rewrites the finalizer claim expiry one hour into the DATABASE's past. */
   expireClaim(scope: string, key: string): Promise<void>
   dump(): Promise<RawIdempotencyRow[]>
@@ -206,6 +208,18 @@ export class IdempotencyRunner {
         await this.driver.expireClaim(scope, key)
         break
       }
+      case "age": {
+        this.model.age(op.slot)
+        const { scope, key } = SLOTS[op.slot]!
+        await this.driver.age(scope, key)
+        break
+      }
+      case "prune": {
+        const expected = this.model.prune()
+        const result = await this.driver.store.prune({ retention: PRUNE_RETENTION })
+        if (result.deleted !== expected) this.fail(index, op, `prune deleted ${result.deleted}, reference ${expected}`)
+        break
+      }
     }
     if (compareState) await this.compareState(index, op)
   }
@@ -366,5 +380,88 @@ export function defineIdempotencyRegressions(driver: IdempotencyDifferentialDriv
     const again = await driver.store.acquire(REQUEST)
     expect(again.outcome).not.toBe("acquired")
     expect(again.outcome).not.toBe("replay")
+  }, PROPERTY_TIMEOUT_MS)
+}
+
+/**
+ * Directed prune scenarios: each retention rule, the batch limit and request validation, on the real database. The
+ * generated property above interleaves `age` and `prune` with every other operation; these pin each rule down.
+ */
+export function defineIdempotencyPruneScenarios(driver: IdempotencyDifferentialDriver): void {
+  const at = (key: string): IdempotencyRequest => ({ ...REQUEST, key })
+  const completed = async (key: string, result: Json = { ok: key }) => {
+    const token = await acquireOwned(driver, at(key))
+    await driver.commit({ ...at(key), token })
+    await driver.store.complete({ ...at(key), token, result })
+    return token
+  }
+  const keys = async () => (await driver.dump()).map((row) => `${row.key}:${row.status}`).sort()
+
+  it(`prune deletes aged completed and abandoned reservations and keeps everything else (${driver.label})`, async () => {
+    await driver.reset()
+    await completed("done-old")
+    await completed("done-new")
+    await acquireOwned(driver, at("idle-old"))
+    await acquireOwned(driver, at("lapsed-only"))
+    const committedToken = await acquireOwned(driver, at("committed-old"))
+    await driver.commit({ ...at("committed-old"), token: committedToken, invalidations: ["orders"] })
+    await acquireOwned(driver, at("live"))
+    for (const key of ["done-old", "idle-old", "committed-old"]) await driver.age(REQUEST.scope, key)
+    await driver.expireLease(REQUEST.scope, "lapsed-only")
+
+    expect(await driver.store.prune({ retention: PRUNE_RETENTION })).toEqual({ deleted: 2 })
+    expect(await keys()).toEqual(["committed-old:business-committed", "done-new:completed", "lapsed-only:in-progress", "live:in-progress"])
+    expect(await driver.store.prune({ retention: PRUNE_RETENTION })).toEqual({ deleted: 0 })
+  }, PROPERTY_TIMEOUT_MS)
+
+  it(`a pruned completed key is no longer deduplicated, and a kept one still replays (${driver.label})`, async () => {
+    await driver.reset()
+    await completed("old", "first-result")
+    await completed("new", "kept-result")
+    await driver.age(REQUEST.scope, "old")
+    await driver.store.prune({ retention: PRUNE_RETENTION })
+    expect(await driver.store.acquire(at("old"))).toMatchObject({ outcome: "acquired" })
+    expect(await driver.store.acquire({ ...at("old"), fingerprint: "fp-two" })).toEqual({ outcome: "conflict" })
+    expect(await driver.store.acquire(at("new"))).toEqual({ outcome: "replay", result: "kept-result" })
+  }, PROPERTY_TIMEOUT_MS)
+
+  it(`renew, takeover and completion refresh a reservation so prune keeps it (${driver.label})`, async () => {
+    await driver.reset()
+    const renewed = await acquireOwned(driver, at("renewed"))
+    await driver.age(REQUEST.scope, "renewed")
+    await driver.store.renew({ ...at("renewed"), token: renewed, leaseDurationMs: HOUR })
+    await acquireOwned(driver, at("taken-over"))
+    await driver.age(REQUEST.scope, "taken-over")
+    expect(await driver.store.acquire(at("taken-over"))).toMatchObject({ outcome: "acquired" })
+    const finished = await acquireOwned(driver, at("finished"))
+    await driver.age(REQUEST.scope, "finished")
+    await driver.commit({ ...at("finished"), token: finished })
+    await driver.store.complete({ ...at("finished"), token: finished, result: 1 })
+    expect(await driver.store.prune({ retention: PRUNE_RETENTION })).toEqual({ deleted: 0 })
+    expect(await keys()).toEqual(["finished:completed", "renewed:in-progress", "taken-over:in-progress"])
+  }, PROPERTY_TIMEOUT_MS)
+
+  it(`prune deletes at most limit rows per call (${driver.label})`, async () => {
+    await driver.reset()
+    for (const key of ["a", "b", "c", "d", "e"]) { await completed(key); await driver.age(REQUEST.scope, key) }
+    expect(await driver.store.prune({ retention: PRUNE_RETENTION, limit: 2 })).toEqual({ deleted: 2 })
+    expect(await driver.dump()).toHaveLength(3)
+    expect(await driver.store.prune({ retention: PRUNE_RETENTION, limit: 2 })).toEqual({ deleted: 2 })
+    expect(await driver.store.prune({ retention: PRUNE_RETENTION, limit: 2 })).toEqual({ deleted: 1 })
+    expect(await driver.store.prune({ retention: PRUNE_RETENTION, limit: 1 })).toEqual({ deleted: 0 })
+  }, PROPERTY_TIMEOUT_MS)
+
+  it(`prune refuses a retention that could delete a live reservation, and an invalid limit (${driver.label})`, async () => {
+    await driver.reset()
+    await acquireOwned(driver, at("live"))
+    const refused = [
+      { retention: { completedTtlMs: HOUR, abandonedTtlMs: 24 * HOUR - 1 } },
+      { retention: { completedTtlMs: 0, abandonedTtlMs: 24 * HOUR } },
+      { retention: PRUNE_RETENTION, limit: 0 },
+      { retention: PRUNE_RETENTION, limit: 10_001 },
+      { retention: PRUNE_RETENTION, limit: 1.5 },
+    ]
+    for (const request of refused) await expect(driver.store.prune(request), JSON.stringify(request)).rejects.toMatchObject({ code: "CONFIGURATION_ERROR" })
+    expect(await driver.dump()).toHaveLength(1)
   }, PROPERTY_TIMEOUT_MS)
 }

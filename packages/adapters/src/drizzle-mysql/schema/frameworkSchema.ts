@@ -1,0 +1,334 @@
+import { sql } from "drizzle-orm"
+import { bigint, binary, boolean, check, customType, datetime, double, index, int, json, mysqlSchema, mysqlTable, primaryKey, text, unique, varchar } from "drizzle-orm/mysql-core"
+import { FRAMEWORK_SCHEMA_VERSION_TABLE } from "../../drizzle-shared/frameworkSchema"
+import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifiers"
+
+/**
+ * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
+ * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
+ */
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version"])
+
+/**
+ * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
+ * `tables` options). The reference migrations' sample `records` table is not part of the framework schema.
+ */
+export const MYSQL_FRAMEWORK_TABLES = Object.freeze({
+  temporalHeads: "temporal_heads",
+  temporalRevisions: "temporal_revisions",
+  temporalSnapshots: "temporal_snapshots",
+  sequences: "sequences",
+  audit: "audit",
+  outbox: "outbox",
+  cacheGenerations: "cache_generations",
+  idempotency: "idempotency",
+  atomicRecords: "atomic_records",
+  leases: "leases",
+  workflows: "workflows",
+  workflowSignals: "workflow_signals",
+  jobs: "jobs",
+  jobExecutions: "job_executions",
+  jobProgress: "job_progress",
+  schedules: "schedules",
+  schemaVersion: FRAMEWORK_SCHEMA_VERSION_TABLE,
+})
+
+export type MySqlFrameworkTableKey = keyof typeof MYSQL_FRAMEWORK_TABLES
+
+/** `database` qualifies every table (default: the connection's database); `tables` renames tables, as the stores' options do. */
+export type MySqlFrameworkSchemaOptions = MySqlTableOptions<MySqlFrameworkTableKey>
+
+/** VARCHAR with an explicit character set and collation (drizzle's `varchar` has no collation option). */
+const collatedVarchar = (charset: string, collation: string) => (name: string, length: number) => customType<{ data: string; driverData: string }>({ dataType: () => `varchar(${length}) CHARACTER SET ${charset} COLLATE ${collation}` })(name)
+/** Byte-exact identifier column (0006): NO PAD binary collation. */
+const id = collatedVarchar("utf8mb4", "utf8mb4_0900_bin")
+/** Key-pattern identifiers (`[A-Za-z0-9._:-]`), already exact under ascii_bin. */
+const ascii = collatedVarchar("ascii", "ascii_bin")
+const ms = (name: string) => datetime(name, { mode: "date", fsp: 3 })
+const unsigned = (name: string) => bigint(name, { mode: "number", unsigned: true })
+const bigintNumber = (name: string) => bigint(name, { mode: "number" })
+const NOW = sql.raw("CURRENT_TIMESTAMP(3)")
+const SCOPE_HASH = sql.raw("UNHEX(SHA2(scope_id,256))")
+const KINDS = sql.raw("kind IN ('created','updated','deleted','restored')")
+/** Scope id up to 1024 characters; keys use `scope_hash`, its SHA-256 (0006). */
+const scopeColumns = () => ({
+  scopeId: id("scope_id", 1024).notNull(),
+  entityType: ascii("entity_type", 256).notNull(),
+  entityId: ascii("entity_id", 256).notNull(),
+  revision: unsigned("revision").notNull(),
+  occurredAt: ms("occurred_at").notNull(),
+})
+
+/**
+ * Drizzle definitions of the MySQL framework tables, matching the reference migrations after `0007` column for column (names,
+ * types, character sets and collations, nullability, defaults, generated columns, keys, indexes and checks). Include the tables in
+ * your drizzle-kit schema to have drizzle-kit manage them. drizzle-kit creates a new database directly in its final shape; an
+ * existing database must still be brought there with the reference migrations (MySQL `0002` and `0006` rebuild tables).
+ */
+export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions = {}) {
+  const { database, tables: names } = resolveMySqlTableNames(MYSQL_FRAMEWORK_TABLES, options)
+  const table = database === undefined ? mysqlTable : mysqlSchema(database).table as unknown as typeof mysqlTable
+
+  const temporalHeads = table(names.temporalHeads, {
+    ...scopeColumns(),
+    kind: ascii("kind", 16).notNull(),
+    scopeHash: binary("scope_hash", { length: 32 }).generatedAlwaysAs(SCOPE_HASH, { mode: "stored" }).notNull(),
+  }, (t) => [
+    primaryKey({ columns: [t.scopeHash, t.entityType, t.entityId] }),
+    check(`${names.temporalHeads}_chk_1`, sql.raw("revision > 0")),
+    check(`${names.temporalHeads}_chk_2`, KINDS),
+    check(`${names.temporalHeads}_chk_3`, sql.raw("revision > 1 OR kind = 'created'")),
+  ])
+
+  const temporalRevisions = table(names.temporalRevisions, {
+    ...scopeColumns(),
+    kind: ascii("kind", 16).notNull(),
+    state: json("state"),
+    entityVersion: unsigned("entity_version"),
+    eventId: ascii("event_id", 256),
+    auditId: ascii("audit_id", 256),
+    scopeHash: binary("scope_hash", { length: 32 }).generatedAlwaysAs(SCOPE_HASH, { mode: "stored" }).notNull(),
+  }, (t) => [
+    primaryKey({ columns: [t.scopeHash, t.entityType, t.entityId, t.revision] }),
+    index(`${names.temporalRevisions}_time_idx`).on(t.scopeHash, t.entityType, t.entityId, t.occurredAt, t.revision),
+    check(`${names.temporalRevisions}_chk_1`, KINDS),
+    check(`${names.temporalRevisions}_chk_2`, sql.raw("(kind = 'deleted' AND state IS NULL) OR (kind <> 'deleted' AND state IS NOT NULL)")),
+  ])
+
+  const temporalSnapshots = table(names.temporalSnapshots, {
+    ...scopeColumns(),
+    state: json("state"),
+    scopeHash: binary("scope_hash", { length: 32 }).generatedAlwaysAs(SCOPE_HASH, { mode: "stored" }).notNull(),
+  }, (t) => [primaryKey({ columns: [t.scopeHash, t.entityType, t.entityId, t.revision] })])
+
+  const sequences = table(names.sequences, {
+    scopeId: id("scope_id", 1024).notNull(),
+    name: ascii("name", 128).notNull(),
+    period: ascii("period", 10).notNull(),
+    value: unsigned("value").notNull(),
+    scopeHash: binary("scope_hash", { length: 32 }).generatedAlwaysAs(SCOPE_HASH, { mode: "stored" }).notNull(),
+  }, (t) => [
+    primaryKey({ columns: [t.scopeHash, t.name, t.period] }),
+    check(`${names.sequences}_chk_1`, sql.raw("value > 0")),
+  ])
+
+  const audit = table(names.audit, {
+    id: id("id", 100).primaryKey(),
+    createdAt: ms("created_at").notNull(),
+    tenantId: id("tenant_id", 100),
+    action: id("action", 100).notNull(),
+    resourceType: id("resource_type", 100).notNull(),
+    resourceId: id("resource_id", 100).notNull(),
+    actorId: id("actor_id", 100).notNull(),
+    actorType: id("actor_type", 50).notNull(),
+    oldValue: json("old_value"),
+    newValue: json("new_value"),
+    metadata: json("metadata"),
+  })
+
+  const outbox = table(names.outbox, {
+    id: id("id", 100).primaryKey(),
+    tenantId: id("tenant_id", 100),
+    idempotencyScope: id("idempotency_scope", 255).notNull(),
+    idempotencyKey: id("idempotency_key", 255).notNull(),
+    eventFingerprint: id("event_fingerprint", 128).notNull(),
+    eventType: id("event_type", 100).notNull(),
+    eventVersion: int("event_version").notNull(),
+    aggregateType: id("aggregate_type", 100).notNull(),
+    aggregateId: id("aggregate_id", 100).notNull(),
+    payload: json("payload").notNull(),
+    occurredAt: ms("occurred_at").notNull(),
+  }, (t) => [unique(`${names.outbox}_scope_key_uq`).on(t.idempotencyScope, t.idempotencyKey)])
+
+  const cacheGenerations = table(names.cacheGenerations, {
+    scope: id("scope", 256).primaryKey(),
+    generation: bigintNumber("generation").notNull(),
+  })
+
+  const idempotency = table(names.idempotency, {
+    id: id("id", 100).notNull(),
+    scope: id("scope", 255).notNull(),
+    key: id("key", 255).notNull(),
+    fingerprint: id("fingerprint", 128).notNull(),
+    token: id("token", 100).notNull(),
+    status: id("status", 30).notNull(),
+    result: json("result"),
+    resourceEntity: id("resource_entity", 255),
+    resourceId: id("resource_id", 255),
+    resourceVersion: id("resource_version", 100),
+    pendingInvalidations: json("pending_invalidations"),
+    finalizerClaimOwner: id("finalizer_claim_owner", 100),
+    finalizerClaimToken: id("finalizer_claim_token", 100),
+    finalizerClaimExpiresAt: ms("finalizer_claim_expires_at"),
+    createdAt: ms("created_at").notNull().default(NOW),
+    completedAt: ms("completed_at"),
+  }, (t) => [
+    primaryKey({ columns: [t.scope, t.key] }),
+    unique(`${names.idempotency}_id_uq`).on(t.id),
+  ])
+
+  const atomicRecords = table(names.atomicRecords, {
+    recordKey: id("record_key", 512).primaryKey(),
+    record: json("record"),
+    revision: bigintNumber("revision").notNull().default(0),
+  })
+
+  const leases = table(names.leases, {
+    resourceKey: id("resource_key", 512).primaryKey(),
+    lease: json("lease"),
+    revision: bigintNumber("revision").notNull().default(0),
+  })
+
+  const workflows = table(names.workflows, {
+    id: id("id", 100).primaryKey(),
+    workflowType: id("workflow_type", 100).notNull(),
+    workflowVersion: int("workflow_version").notNull(),
+    executionScope: json("execution_scope").notNull(),
+    status: id("status", 30).notNull(),
+    currentStep: id("current_step", 100).notNull(),
+    variables: json("variables").notNull(),
+    stepAttempt: int("step_attempt").notNull().default(0),
+    compensationStack: json("compensation_stack").notNull(),
+    waitingSignal: id("waiting_signal", 100),
+    wakeAt: ms("wake_at"),
+    outcome: id("outcome", 30),
+    failure: json("failure"),
+    revision: bigintNumber("revision").notNull().default(0),
+    leaseOwner: id("lease_owner", 100),
+    claimToken: id("claim_token", 100),
+    leaseExpiresAt: ms("lease_expires_at"),
+    createdAt: ms("created_at").notNull().default(NOW),
+    updatedAt: ms("updated_at").notNull().default(NOW),
+    resumeSignalId: id("resume_signal_id", 100),
+  })
+
+  const workflowSignals = table(names.workflowSignals, {
+    id: id("id", 100).primaryKey(),
+    instanceId: id("instance_id", 100).notNull(),
+    name: id("name", 100).notNull(),
+    payload: json("payload").notNull(),
+    deliveredAt: ms("delivered_at").notNull().default(NOW),
+    seq: bigintNumber("seq").notNull().autoincrement(),
+    consumedAt: ms("consumed_at"),
+    consumedRevision: bigintNumber("consumed_revision"),
+  }, (t) => [
+    unique(`${names.workflowSignals}_seq_uq`).on(t.seq),
+    index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.consumedAt, t.seq),
+  ])
+
+  const jobs = table(names.jobs, {
+    id: id("id", 100).primaryKey(),
+    jobType: id("job_type", 100).notNull(),
+    jobVersion: int("job_version").notNull(),
+    tenantId: id("tenant_id", 100),
+    scope: id("scope", 10).notNull(),
+    scopeKey: id("scope_key", 100),
+    payload: json("payload").notNull(),
+    status: id("status", 30).notNull(),
+    priority: int("priority").notNull().default(0),
+    attempt: int("attempt").notNull().default(0),
+    maxAttempts: int("max_attempts").notNull().default(3),
+    runAt: ms("run_at").notNull(),
+    nextAttemptAt: ms("next_attempt_at"),
+    workerId: id("worker_id", 100),
+    leaseExpiresAt: ms("lease_expires_at"),
+    claimToken: id("claim_token", 100),
+    idempotencyKey: id("idempotency_key", 255),
+    idempotencyScope: id("idempotency_scope", 255).notNull(),
+    fingerprint: id("fingerprint", 128).notNull(),
+    correlationId: id("correlation_id", 100),
+    lastError: text("last_error"),
+    resultPayload: json("result_payload"),
+    metadata: json("metadata"),
+    partitionKey: id("partition_key", 255),
+    createdAt: ms("created_at").notNull().default(NOW),
+    startedAt: ms("started_at"),
+    completedAt: ms("completed_at"),
+    activePartition: id("active_partition", 255).generatedAlwaysAs(sql.raw("CASE WHEN status='running' THEN partition_key ELSE NULL END"), { mode: "stored" }),
+    activePartitionTenant: id("active_partition_tenant", 100).generatedAlwaysAs(sql.raw("CASE WHEN status='running' AND partition_key IS NOT NULL THEN COALESCE(tenant_id,scope_key,'') ELSE NULL END"), { mode: "stored" }),
+  }, (t) => [
+    unique(`${names.jobs}_idempotency_uq`).on(t.idempotencyScope, t.idempotencyKey),
+    unique(`${names.jobs}_active_partition_uq`).on(t.activePartition, t.scope, t.activePartitionTenant),
+    index(`${names.jobs}_due_idx`).on(t.status, t.nextAttemptAt, t.priority),
+    index(`${names.jobs}_correlation_idx`).on(t.correlationId, t.runAt),
+    index(`${names.jobs}_partition_head_idx`).on(t.partitionKey, t.scope, t.tenantId, t.status),
+  ])
+
+  const jobExecutions = table(names.jobExecutions, {
+    id: id("id", 100).primaryKey(),
+    jobId: id("job_id", 100).notNull(),
+    attempt: int("attempt").notNull(),
+    workerId: id("worker_id", 100).notNull(),
+    status: id("status", 30).notNull(),
+    errorMessage: text("error_message"),
+    startedAt: ms("started_at").notNull(),
+    finishedAt: ms("finished_at").notNull(),
+  })
+
+  const jobProgress = table(names.jobProgress, {
+    jobId: id("job_id", 100).primaryKey(),
+    attempt: int("attempt").notNull(),
+    sequence: bigintNumber("sequence").notNull(),
+    percent: double("percent"),
+    checkpoint: json("checkpoint"),
+    updatedAt: ms("updated_at").notNull(),
+  })
+
+  const schedules = table(names.schedules, {
+    id: id("id", 100).primaryKey(),
+    scope: id("scope", 10).notNull(),
+    scopeKey: id("scope_key", 100),
+    jobType: id("job_type", 100).notNull(),
+    jobVersion: int("job_version").notNull(),
+    tenantId: id("tenant_id", 100),
+    payload: json("payload").notNull(),
+    cronExpression: varchar("cron_expression", { length: 100 }).notNull(),
+    timezone: id("timezone", 100).notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    overlapPolicy: id("overlap_policy", 20).notNull(),
+    misfirePolicy: id("misfire_policy", 20).notNull(),
+    nextRunAt: ms("next_run_at"),
+    lastRunAt: ms("last_run_at"),
+    lastStatus: id("last_status", 30),
+    lastError: text("last_error"),
+    workerId: id("worker_id", 100),
+    leaseExpiresAt: ms("lease_expires_at"),
+    claimToken: id("claim_token", 100),
+    paused: boolean("paused").notNull().default(false),
+    effectiveFrom: ms("effective_from"),
+    effectiveUntil: ms("effective_until"),
+    remainingOccurrences: int("remaining_occurrences"),
+    calendarExclusionKey: id("calendar_exclusion_key", 100),
+    owner: id("owner", 100),
+    description: varchar("description", { length: 255 }),
+  }, (t) => [index(`${names.schedules}_due_idx`).on(t.enabled, t.nextRunAt)])
+
+  const schemaVersion = table(names.schemaVersion, {
+    migrationId: id("migration_id", 100).primaryKey(),
+    appliedAt: ms("applied_at").notNull().default(NOW),
+  })
+
+  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, audit, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, schemaVersion }
+}
+
+export type MySqlFrameworkSchema = ReturnType<typeof createMySqlFrameworkSchema>
+
+const defaults: MySqlFrameworkSchema = createMySqlFrameworkSchema()
+/** The framework tables under their default names; `export * from "@xonava/adapters/drizzle-mysql/schema"` in a drizzle-kit schema file picks them up. */
+export const xonavaTemporalHeads: MySqlFrameworkSchema["temporalHeads"] = defaults.temporalHeads
+export const xonavaTemporalRevisions: MySqlFrameworkSchema["temporalRevisions"] = defaults.temporalRevisions
+export const xonavaTemporalSnapshots: MySqlFrameworkSchema["temporalSnapshots"] = defaults.temporalSnapshots
+export const xonavaSequences: MySqlFrameworkSchema["sequences"] = defaults.sequences
+export const xonavaAudit: MySqlFrameworkSchema["audit"] = defaults.audit
+export const xonavaOutbox: MySqlFrameworkSchema["outbox"] = defaults.outbox
+export const xonavaCacheGenerations: MySqlFrameworkSchema["cacheGenerations"] = defaults.cacheGenerations
+export const xonavaIdempotency: MySqlFrameworkSchema["idempotency"] = defaults.idempotency
+export const xonavaAtomicRecords: MySqlFrameworkSchema["atomicRecords"] = defaults.atomicRecords
+export const xonavaLeases: MySqlFrameworkSchema["leases"] = defaults.leases
+export const xonavaWorkflows: MySqlFrameworkSchema["workflows"] = defaults.workflows
+export const xonavaWorkflowSignals: MySqlFrameworkSchema["workflowSignals"] = defaults.workflowSignals
+export const xonavaJobs: MySqlFrameworkSchema["jobs"] = defaults.jobs
+export const xonavaJobExecutions: MySqlFrameworkSchema["jobExecutions"] = defaults.jobExecutions
+export const xonavaJobProgress: MySqlFrameworkSchema["jobProgress"] = defaults.jobProgress
+export const xonavaSchedules: MySqlFrameworkSchema["schedules"] = defaults.schedules
+export const xonavaSchemaVersion: MySqlFrameworkSchema["schemaVersion"] = defaults.schemaVersion

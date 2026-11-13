@@ -1,7 +1,7 @@
 import { expect, it } from "vitest"
 import { forAllAsync } from "../../../core/src/__tests__/differential/harness.js"
 import type { InboxRecord, OutboxDeliveryRecord } from "@xonava/core/events"
-import { INBOX_KEYS, OUTBOX_KEYS, inboxRecordFor, inboxView, outboxRecordFor, outboxView } from "./deliveryStoreDifferentialModel.js"
+import { INBOX_KEYS, OUTBOX_KEYS, PAST_RETENTION_MS, PRUNE_TTL_MS, inboxRecordFor, inboxView, outboxRecordFor, outboxView } from "./deliveryStoreDifferentialModel.js"
 import { HOUR, MINUTE, PROPERTY_TIMEOUT_MS, classify, type DeliveryDriver } from "./deliveryStoreDifferential.js"
 
 /**
@@ -162,8 +162,45 @@ function defineCreationRace(driver: DeliveryDriver): void {
   }, PROPERTY_TIMEOUT_MS)
 }
 
+/**
+ * Prune racing re-creation of an aged terminal record: whichever runs first, no call fails, at most one record is
+ * deleted, and the key ends either absent (pruned last), terminal (re-creation saw it first and prune lost), or freshly
+ * pending (pruned first, then created anew). The record is never left half-written.
+ */
+function definePruneRace(driver: DeliveryDriver): void {
+  it(`prune racing re-creation never fails or corrupts a record (${driver.label})`, async () => {
+    await forAllAsync(`delivery concurrent prune (${driver.label})`, (rng) => ({ kind: rng.pick<Kind>(["inbox", "outbox"]), creators: 1 + rng.int(3), pruners: 1 + rng.int(2) }), async (test) => {
+      await create(driver, test.kind)
+      if (test.kind === "inbox") {
+        const claimed = await driver.inbox.claim(inboxKey, "w1", MINUTE)
+        await driver.acknowledgeWithEffect(inboxKey, claimed!.claim!.token, "effect", false)
+      } else {
+        const claimed = await driver.outbox.claim(outboxKey, "w1", MINUTE)
+        await driver.outbox.markPublished(outboxKey, claimed!.claim!.token)
+      }
+      await driver.advance(PAST_RETENTION_MS)
+      const prune = () => (test.kind === "inbox" ? driver.inbox.prune({ processedTtlMs: PRUNE_TTL_MS }) : driver.outbox.prune({ publishedTtlMs: PRUNE_TTL_MS }))
+      const recreate = () => (test.kind === "inbox" ? driver.inbox.observe(inboxRecordFor(0)) : driver.outbox.append(outboxRecordFor(0)))
+      const settled = await race([
+        ...Array.from({ length: test.pruners }, (_, index): Racer => ({ name: `prune${index}`, run: prune })),
+        ...Array.from({ length: test.creators }, (_, index): Racer => ({ name: `create${index}`, run: recreate })),
+      ])
+      expect(settled.filter((result) => !result.ok), JSON.stringify(settled)).toEqual([])
+      const deleted = settled.filter((result) => result.name.startsWith("prune")).reduce((sum, result) => sum + ((result as { value: { deleted: number } }).value.deleted), 0)
+      expect(deleted).toBeLessThanOrEqual(1)
+      const stored = test.kind === "inbox" ? await driver.inbox.get(inboxKey) : await driver.outbox.get(outboxKey)
+      const terminal = test.kind === "inbox" ? "processed" : "published"
+      if (stored === null) expect(deleted).toBe(1)
+      else expect([terminal, "pending"], JSON.stringify(stored)).toContain(stored.state)
+      if (stored?.state === "pending") expect(deleted).toBe(1)
+      if (stored?.state === terminal) expect(deleted).toBe(0)
+    }, { runs: driver.concurrencyRuns ?? 40, describe: (value) => JSON.stringify(value) })
+  }, PROPERTY_TIMEOUT_MS)
+}
+
 export function defineDeliveryConcurrency(driver: DeliveryDriver): void {
   defineClaimRace(driver)
   defineFinishRace(driver)
   defineCreationRace(driver)
+  definePruneRace(driver)
 }
