@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import type { FencedLease, LeaseResourceKey } from "@xonava/core/events"
 import { createPgLeaseStore, PgAtomicLeaseBackend } from "../pgAtomicLeaseBackend"
 import { PgAtomicRecordBackend } from "../pgAtomicRecordBackend"
@@ -167,12 +167,24 @@ describe("PgAtomicRecordBackend statements", () => {
     expect(scripted.events.at(-1)).toBe("release")
   })
 
-  it("passes null when the locked row is missing and rolls back the same error", async () => {
-    const scripted = createScriptedPgPool((call: PoolCall) => (call.sql.startsWith("SELECT clock_timestamp()") ? [{ now: NOW }] : []))
+  it("passes null for the placeholder row, re-locks a row pruned before the lock, and rolls back the same error", async () => {
+    const placeholder = (call: PoolCall) => (call.sql.startsWith("SELECT clock_timestamp()") ? [{ now: NOW }] : call.sql.startsWith("SELECT record") ? [{ record: null }] : call.sql.startsWith("UPDATE") ? { rowCount: 1 } : [])
+    const scripted = createScriptedPgPool(placeholder)
     const backend = new PgAtomicRecordBackend<Key, { n: number }>({ pool: scripted.pool, table: "recs", encodeKey })
     let seen: unknown = "unset"
     await backend.transact({ id: "a" }, (current) => { seen = current; return { record: { n: 1 }, result: 0 } })
     expect(seen).toBeNull()
+    let missing = 2
+    const pruned = createScriptedPgPool((call: PoolCall) => (call.sql.startsWith("SELECT record") && missing-- > 0 ? [] : placeholder(call)))
+    expect(await new PgAtomicRecordBackend<Key, { n: number }>({ pool: pruned.pool, table: "recs", encodeKey }).transact({ id: "a" }, () => ({ record: { n: 2 }, result: 3 }))).toBe(3)
+    expect(pruned.calls.filter((c) => c.sql.startsWith("INSERT")).length).toBe(3)
+    const gone = createScriptedPgPool((call: PoolCall) => (call.sql.startsWith("SELECT clock_timestamp()") ? [{ now: NOW }] : []))
+    const never = vi.fn()
+    await expect(new PgAtomicRecordBackend<Key, { n: number }>({ pool: gone.pool, table: "recs", encodeKey }).transact({ id: "a" }, never as never)).rejects.toThrow("Atomic-record row could not be locked")
+    expect(never).not.toHaveBeenCalled()
+    expect(gone.calls.map((c) => squash(c.sql).split(" ")[0])).toEqual(["BEGIN", "INSERT", "SELECT", "INSERT", "SELECT", "INSERT", "SELECT", "ROLLBACK"])
+    const lost = createScriptedPgPool((call: PoolCall) => (call.sql.startsWith("UPDATE") ? { rows: [], rowCount: 0 } : placeholder(call)))
+    await expect(new PgAtomicRecordBackend<Key, { n: number }>({ pool: lost.pool, table: "recs", encodeKey }).transact({ id: "a" }, () => ({ record: { n: 1 }, result: 1 }))).rejects.toThrow("Atomic-record row vanished while locked")
     const failure = new Error("stale")
     const failing = createScriptedPgPool(() => [{ now: NOW }])
     await expect(new PgAtomicRecordBackend<Key, { n: number }>({ pool: failing.pool, table: "recs", encodeKey })

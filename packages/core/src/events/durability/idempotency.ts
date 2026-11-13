@@ -1,4 +1,5 @@
 import { encodeExecutionScopeId, type ExecutionScope } from "../../domain/executionScope"
+import { ConfigurationError } from "../../domain/errors"
 
 export interface IdempotencyRetentionPolicy { readonly completedTtlMs: number; readonly abandonedTtlMs: number }
 export interface IdempotencyNamespace { readonly value: string; readonly scopeId: string; readonly operationKey: string; readonly retention: IdempotencyRetentionPolicy }
@@ -162,6 +163,57 @@ export interface IdempotencyFinalizationPort<TResult = unknown> {
   }): Promise<void>
   /** Completes a claimed invalidation obligation with a replayable result (lease-guarded). */
   completeClaimedInvalidation(completion: IdempotencyCompletion<TResult> & { claimToken: string }): Promise<void>
+}
+
+/** The longest reservation lease a store accepts; an abandoned reservation is only prunable after it. */
+export const MAX_IDEMPOTENCY_LEASE_MS = 24 * 60 * 60 * 1000
+export const DEFAULT_IDEMPOTENCY_PRUNE_LIMIT = 1000
+export const MAX_IDEMPOTENCY_PRUNE_LIMIT = 10_000
+
+/**
+ * What one prune call may delete. Times are measured by the store's database clock.
+ * - `completedTtlMs`: completed reservations whose completion is older than this. A key is deduplicated only while
+ *   its reservation exists: a request repeated after its row is pruned runs again instead of replaying.
+ * - `abandonedTtlMs`: in-progress reservations whose last acquire or renew is older than this. It must be at least
+ *   `MAX_IDEMPOTENCY_LEASE_MS`, so no live reservation can be pruned.
+ * Business-committed reservations (their finalization may still be pending) and poisoned ones are never pruned.
+ */
+export interface IdempotencyPruneRequest {
+  readonly retention: IdempotencyRetentionPolicy
+  /** Rows deleted at most by this call; defaults to `DEFAULT_IDEMPOTENCY_PRUNE_LIMIT`. */
+  readonly limit?: number
+}
+
+export interface IdempotencyPruneResult {
+  /** Rows deleted. Fewer than the limit means nothing else was prunable when the call ran. */
+  readonly deleted: number
+}
+
+/** A store that can delete expired reservations. Run it on a schedule; calls are safe to repeat and to overlap. */
+export interface IdempotencyRetentionPort {
+  prune(request: IdempotencyPruneRequest): Promise<IdempotencyPruneResult>
+}
+
+export interface ValidatedIdempotencyPrune {
+  readonly completedTtlMs: number
+  readonly abandonedTtlMs: number
+  readonly limit: number
+}
+
+/** Validates a prune request for a store; throws `ConfigurationError` when it could delete live or invalid data. */
+export function validateIdempotencyPrune(request: IdempotencyPruneRequest): ValidatedIdempotencyPrune {
+  const { completedTtlMs, abandonedTtlMs } = request.retention ?? ({} as Partial<IdempotencyRetentionPolicy>)
+  if (!Number.isSafeInteger(completedTtlMs) || completedTtlMs < 1) throw new ConfigurationError("Idempotency prune completedTtlMs must be a positive safe integer")
+  if (!Number.isSafeInteger(abandonedTtlMs) || abandonedTtlMs < MAX_IDEMPOTENCY_LEASE_MS) {
+    throw new ConfigurationError(`Idempotency prune abandonedTtlMs must be a safe integer of at least ${MAX_IDEMPOTENCY_LEASE_MS} ms, the longest lease`)
+  }
+  const limit = request.limit ?? DEFAULT_IDEMPOTENCY_PRUNE_LIMIT
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_IDEMPOTENCY_PRUNE_LIMIT) throw new ConfigurationError(`Idempotency prune limit must be an integer from 1 to ${MAX_IDEMPOTENCY_PRUNE_LIMIT}`)
+  return Object.freeze({ completedTtlMs, abandonedTtlMs, limit })
+}
+
+export function isIdempotencyRetentionPort(port: unknown): port is IdempotencyRetentionPort {
+  return typeof port === "object" && port !== null && typeof (port as Partial<IdempotencyRetentionPort>).prune === "function"
 }
 
 /** Intersection helper for stores that serve both mutation and finalization. */

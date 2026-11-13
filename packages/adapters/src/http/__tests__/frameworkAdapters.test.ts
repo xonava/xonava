@@ -7,6 +7,8 @@ import { z } from "zod"
 import { ForbiddenError, ValidationError } from "@xonava/core/domain"
 import { createFastifyHandler, fastifyCrudPlugin } from "../../fastify"
 import { createHonoHandler, createHonoCrudApp } from "../../hono"
+import { createFetchHandler, createFetchCrudRouter } from "../../fetch"
+import { createNextRouteHandler, createNextCrudRoutes } from "../../next"
 import { createExpressHandler, createExpressCrudRouter } from "../../express"
 import { parseJsonBodySafely, parseUniqueQueryParameters } from "../requestBody"
 import { resolveAdapterHttpMetadata, type HttpHandler, type HttpCrudHandlers } from "../frameworkAdapter"
@@ -52,6 +54,36 @@ async function harness(kind: string, handler: HttpHandler, maxBodyBytes = 1024, 
       return { status: res.status, headers: res.headers, bytes, text: new TextDecoder().decode(bytes) }
     }
   }
+  if (kind === 'fetch') {
+    const route = crud ? createFetchCrudRouter({ '/api/people': crud }) : undefined
+    const custom = createFetchHandler(handler, { resolveHttpMetadata: () => ({ peerAddress: '127.0.0.1' }) })
+    return async (method, path, body, headers) => {
+      const request = new Request(origin + path, { method, ...(body !== undefined ? { body } : {}), ...(headers ? { headers } : {}) })
+      const res = route ? await route(request) : await custom(request, { id: decodeURIComponent(new URL(request.url).pathname.split('/')[3] ?? '') })
+      // Bun, Deno, Workers and Next.js strip the body of a HEAD response themselves.
+      const bytes = method === 'HEAD' ? new Uint8Array() : new Uint8Array(await res.arrayBuffer())
+      return { status: res.status, headers: res.headers, bytes, text: new TextDecoder().decode(bytes) }
+    }
+  }
+  if (kind === 'next') {
+    const routes = crud ? createNextCrudRoutes(crud) : undefined
+    const custom = createNextRouteHandler(handler, { resolveHttpMetadata: () => ({ peerAddress: '127.0.0.1' }) })
+    return async (method, path, body, headers) => {
+      const request = new Request(origin + path, { method, ...(body !== undefined ? { body } : {}), ...(headers ? { headers } : {}) })
+      const segments = new URL(request.url).pathname.split('/').slice(3)
+      const context = { params: Promise.resolve({ id: decodeURIComponent(segments[0] ?? '') }) }
+      let res: Response
+      if (!routes) res = await custom(request, context)
+      else {
+        const table = (segments.length === 0 || (segments.length === 1 && segments[0] === '') ? routes.collection : routes.item) as Record<string, ((r: Request, c: typeof context) => Promise<Response>) | undefined>
+        const entry = table[method]
+        res = entry ? await entry(request, context) : new Response(null, { status: 405 })
+      }
+      // Bun, Deno, Workers and Next.js strip the body of a HEAD response themselves.
+      const bytes = method === 'HEAD' ? new Uint8Array() : new Uint8Array(await res.arrayBuffer())
+      return { status: res.status, headers: res.headers, bytes, text: new TextDecoder().decode(bytes) }
+    }
+  }
   const app = express()
   if (crud) app.use('/api/people', createExpressCrudRouter(crud, { origin, maxBodyBytes }))
   else {
@@ -74,7 +106,7 @@ async function harness(kind: string, handler: HttpHandler, maxBodyBytes = 1024, 
   }
 }
 
-describe.each(['fastify', 'hono', 'express'])('%s HTTP adapter', kind => {
+describe.each(['fastify', 'hono', 'express', 'fetch', 'next'])('%s HTTP adapter', kind => {
   it('replays an actual idempotent framework write without executing it', async () => {
     const execute = vi.fn()
     const acquire = vi.fn(async () => ({ outcome: 'replay' as const, result: { version: 'v1', body: '{"id":"existing"}', status: 201, headers: [['content-type', 'application/json']] } }))
@@ -132,7 +164,7 @@ describe.each(['fastify', 'hono', 'express'])('%s HTTP adapter', kind => {
   })
 
   // The Fetch Request API rejects a body on GET, so the Hono harness cannot send one; Fastify and Express can.
-  it.skipIf(kind === 'hono')('answers list and detail GET requests normally when a body is sent, because they never read one', async () => {
+  it.skipIf(kind === 'hono' || kind === 'fetch' || kind === 'next')('answers list and detail GET requests normally when a body is sent, because they never read one', async () => {
     const { handlers, rows } = httpCrudFixture()
     rows.set('person-1', { id: 'person-1', tenantId: 'tenant-1', name: 'Ada', version: 1 })
     const send = await harness(kind, handlers.list, 1024, handlers)
@@ -146,7 +178,7 @@ describe.each(['fastify', 'hono', 'express'])('%s HTTP adapter', kind => {
   })
 
   // The Node transports buffer and size-check every method's body before routing, so an oversize GET body is refused.
-  it.skipIf(kind === 'hono')('refuses an oversize GET body at the Node transport with 413 before the handler runs', async () => {
+  it.skipIf(kind === 'hono' || kind === 'fetch' || kind === 'next')('refuses an oversize GET body at the Node transport with 413 before the handler runs', async () => {
     const { handlers, repository } = httpCrudFixture()
     const send = await harness(kind, handlers.list, 1024, handlers)
     const res = await send('GET', '/api/people', 'x'.repeat(2048), { 'content-type': 'application/json' })
@@ -277,7 +309,8 @@ describe.each(['fastify', 'hono', 'express'])('%s HTTP adapter', kind => {
       expect(res.status).toBe(status)
       expect(JSON.parse(res.text)).toEqual({ op, ...(['detail', 'update', 'delete'].includes(op) ? { params: { id: 'a b' } } : {}) })
     }
-    expect((await send('PUT', '/api/people/1')).status).toBe(404)
+    // Fetch and Next answer an unsupported method on a known path with 405, as their runtimes do; the others answer 404.
+    expect((await send('PUT', '/api/people/1')).status).toBe(kind === 'fetch' || kind === 'next' ? 405 : 404)
   })
 })
 

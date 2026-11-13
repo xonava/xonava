@@ -259,8 +259,8 @@ export function assertPolicyWritableFields(args: {
   moduleKey: string
   action: string
   record: Record<string, unknown>
-  existing?: Record<string, unknown>
-  changedFields?: string[]
+  existing?: Record<string, unknown> | undefined
+  changedFields?: string[] | undefined
 }): void {
   const fields = args.changedFields ?? Object.keys(args.record)
   const images = args.existing !== undefined ? [args.existing, args.record] : [args.record]

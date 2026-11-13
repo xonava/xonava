@@ -115,10 +115,10 @@ export function parityProblems(observations: readonly Observation[]): string[] {
   const problems: string[] = []
   // Node transports buffer and refuse a body over the limit (413) before the handler runs; a Fetch handler validates
   // path and query parameters first (docs/typescript/http-adapters.md, "Method and body matrix"), so on such a body
-  // Hono may answer an earlier 4xx. Express and Fastify must still agree with each other.
+  // Hono, Fetch and Next may answer an earlier 4xx. Express and Fastify must still agree with each other.
   const oversize = (first.request.body?.byteLength ?? 0) > DEFAULT_MAX_JSON_BODY_BYTES
   for (const other of rest) {
-    if (oversize && other.transport === "hono" && other.response.status !== 413 && other.response.status < 500) continue
+    if (oversize && (other.transport === "hono" || other.transport === "fetch" || other.transport === "next") && other.response.status !== 413 && other.response.status < 500) continue
     if (summary(other) !== summary(first)) problems.push(`adapters disagree: ${first.transport} answered ${summary(first)} but ${other.transport} answered ${summary(other)}`)
     else if (other.rowsAfter !== first.rowsAfter) problems.push(`adapters left different state: ${first.transport} vs ${other.transport}`)
   }

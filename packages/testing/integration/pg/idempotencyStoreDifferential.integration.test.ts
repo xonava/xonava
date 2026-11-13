@@ -4,9 +4,9 @@ import { drizzle } from "drizzle-orm/node-postgres"
 import { pgSchema, text, timestamp } from "drizzle-orm/pg-core"
 import { createDrizzlePersistenceProvider, createDrizzlePgIdempotencyStore } from "@xonava/adapters/drizzle-pg"
 import { pgCertificationUrl } from "./database.js"
-import { defineConcurrentAcquireRaces, defineConcurrentFinalizerClaims, defineConcurrentOwnershipRaces } from "../shared/idempotencyStoreDifferentialConcurrency.js"
+import { defineConcurrentAcquireRaces, defineConcurrentFinalizerClaims, defineConcurrentOwnershipRaces, defineConcurrentPruneRaces } from "../shared/idempotencyStoreDifferentialConcurrency.js"
 import { canonicalJson } from "../shared/idempotencyStoreDifferentialModel.js"
-import { defineIdempotencyDifferential, defineIdempotencyRegressions, printCoverage, type IdempotencyDifferentialDriver, type RawIdempotencyRow } from "../shared/idempotencyStoreDifferential.js"
+import { defineIdempotencyDifferential, defineIdempotencyPruneScenarios, defineIdempotencyRegressions, printCoverage, type IdempotencyDifferentialDriver, type RawIdempotencyRow } from "../shared/idempotencyStoreDifferential.js"
 
 const SCHEMA = "df_idempotency"
 const table = pgSchema(SCHEMA).table("idempotency", {
@@ -41,6 +41,7 @@ describe("PostgreSQL idempotency store differential", () => {
     reset: async () => { await pool.query(`TRUNCATE ${SCHEMA}.idempotency`) },
     expireLease: async (scope, key) => { await pool.query(`UPDATE ${SCHEMA}.idempotency SET created_at = now() - interval '2 hours' WHERE scope = $1 AND key = $2`, [scope, key]) },
     expireClaim: async (scope, key) => { await pool.query(`UPDATE ${SCHEMA}.idempotency SET finalizer_claim_expires_at = now() - interval '1 hour' WHERE scope = $1 AND key = $2 AND finalizer_claim_token IS NOT NULL`, [scope, key]) },
+    age: async (scope, key) => { await pool.query(`UPDATE ${SCHEMA}.idempotency SET created_at = now() - interval '3 days', completed_at = CASE WHEN completed_at IS NULL THEN NULL ELSE now() - interval '3 days' END WHERE scope = $1 AND key = $2`, [scope, key]) },
     corruptInvalidations: async (scope, key) => { await pool.query(`UPDATE ${SCHEMA}.idempotency SET pending_invalidations = 'not json' WHERE scope = $1 AND key = $2`, [scope, key]) },
     dump: async (): Promise<RawIdempotencyRow[]> => (await q(`SELECT * FROM ${SCHEMA}.idempotency`)).map((r) => ({
       scope: r.scope as string, key: r.key as string, fingerprint: r.fingerprint as string, token: r.token as string, status: r.status as string,
@@ -59,4 +60,6 @@ describe("PostgreSQL idempotency store differential", () => {
   defineConcurrentAcquireRaces(driver)
   defineConcurrentOwnershipRaces(driver)
   defineConcurrentFinalizerClaims(driver)
+  defineIdempotencyPruneScenarios(driver)
+  defineConcurrentPruneRaces(driver)
 })

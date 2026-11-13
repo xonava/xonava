@@ -5,9 +5,9 @@ import { afterAll, beforeAll, describe } from "vitest"
 import { createDrizzleMySqlIdempotencyStore, createDrizzleMySqlPersistenceProvider, DrizzleMySqlEntityRegistry } from "@xonava/adapters/drizzle-mysql"
 import { mysqlIdempotency } from "../../fixtures/mysql/schema.js"
 import { mysqlCertificationUrl } from "./database.js"
-import { defineConcurrentAcquireRaces, defineConcurrentFinalizerClaims, defineConcurrentOwnershipRaces } from "../shared/idempotencyStoreDifferentialConcurrency.js"
+import { defineConcurrentAcquireRaces, defineConcurrentFinalizerClaims, defineConcurrentOwnershipRaces, defineConcurrentPruneRaces } from "../shared/idempotencyStoreDifferentialConcurrency.js"
 import { canonicalJson } from "../shared/idempotencyStoreDifferentialModel.js"
-import { defineIdempotencyDifferential, defineIdempotencyRegressions, printCoverage, type IdempotencyDifferentialDriver, type RawIdempotencyRow } from "../shared/idempotencyStoreDifferential.js"
+import { defineIdempotencyDifferential, defineIdempotencyPruneScenarios, defineIdempotencyRegressions, printCoverage, type IdempotencyDifferentialDriver, type RawIdempotencyRow } from "../shared/idempotencyStoreDifferential.js"
 
 const DATABASE = "framework_df_idempotency"
 // The fixture table of 0001_framework.sql with 0006_byte_exact_identifiers.sql in an isolated database. scope and key use a NO PAD binary collation (utf8mb4_bin is PAD SPACE): identities are
@@ -49,6 +49,7 @@ describe("MySQL idempotency store differential", () => {
     reset: async () => { await pool.query("DELETE FROM idempotency") },
     expireLease: async (scope, key) => { await pool.query("UPDATE idempotency SET created_at = CURRENT_TIMESTAMP(3) - INTERVAL 2 HOUR WHERE `scope` = ? AND `key` = ?", [scope, key]) },
     expireClaim: async (scope, key) => { await pool.query("UPDATE idempotency SET finalizer_claim_expires_at = CURRENT_TIMESTAMP(3) - INTERVAL 1 HOUR WHERE `scope` = ? AND `key` = ? AND finalizer_claim_token IS NOT NULL", [scope, key]) },
+    age: async (scope, key) => { await pool.query("UPDATE idempotency SET created_at = CURRENT_TIMESTAMP(3) - INTERVAL 3 DAY, completed_at = CASE WHEN completed_at IS NULL THEN NULL ELSE CURRENT_TIMESTAMP(3) - INTERVAL 3 DAY END WHERE `scope` = ? AND `key` = ?", [scope, key]) },
     corruptInvalidations: async (scope, key) => { await pool.query("UPDATE idempotency SET pending_invalidations = CAST('\"not json\"' AS JSON) WHERE `scope` = ? AND `key` = ?", [scope, key]) },
     dump: async (): Promise<RawIdempotencyRow[]> => (await q("SELECT *, JSON_TYPE(result) AS result_type FROM idempotency")).map((r) => ({
       scope: r.scope as string, key: r.key as string, fingerprint: r.fingerprint as string, token: r.token as string, status: r.status as string,
@@ -79,4 +80,6 @@ describe("MySQL idempotency store differential", () => {
   defineConcurrentAcquireRaces(driver)
   defineConcurrentOwnershipRaces(driver)
   defineConcurrentFinalizerClaims(driver)
+  defineIdempotencyPruneScenarios(driver)
+  defineConcurrentPruneRaces(driver)
 })
