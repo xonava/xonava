@@ -41,7 +41,10 @@ export interface IdempotencyDifferentialDriver {
   commit(item: IdempotencyCommitItem): Promise<void>
   /** Deletes every row. */
   reset(): Promise<void>
-  /** Rewrites the reservation's created_at two hours into the DATABASE's past. */
+  /**
+   * Moves the reservation's created_at to at least two hours into the DATABASE's past. It never moves it forward: an
+   * aged row (`age`) must stay aged, as the reference model keeps it.
+   */
   expireLease(scope: string, key: string): Promise<void>
   /** Rewrites created_at and a non-null completed_at three days into the DATABASE's past. */
   age(scope: string, key: string): Promise<void>

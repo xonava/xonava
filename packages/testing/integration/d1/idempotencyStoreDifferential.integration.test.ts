@@ -46,7 +46,7 @@ describe("D1 idempotency store differential", () => {
     store,
     commit: async (item) => { await provider.executeAtomicBatch({ items: [realStore.createCommitBatchItem(item) as never] }) },
     reset: async () => { await run("DELETE FROM df_idempotency") },
-    expireLease: async (scope, key) => { await run(`UPDATE df_idempotency SET created_at = ${NOW_MS} - 7200000 WHERE scope = ? AND key = ?`, scope, key) },
+    expireLease: async (scope, key) => { await run(`UPDATE df_idempotency SET created_at = MIN(created_at, ${NOW_MS} - 7200000) WHERE scope = ? AND key = ?`, scope, key) },
     expireClaim: async (scope, key) => { await run(`UPDATE df_idempotency SET finalizer_claim_expires_at = ${NOW_MS} - 3600000 WHERE scope = ? AND key = ? AND finalizer_claim_token IS NOT NULL`, scope, key) },
     age: async (scope, key) => { await run(`UPDATE df_idempotency SET created_at = ${NOW_MS} - 259200000, completed_at = CASE WHEN completed_at IS NULL THEN NULL ELSE ${NOW_MS} - 259200000 END WHERE scope = ? AND key = ?`, scope, key) },
     corruptInvalidations: async (scope, key) => { await run("UPDATE df_idempotency SET pending_invalidations = 'not json' WHERE scope = ? AND key = ?", scope, key) },
