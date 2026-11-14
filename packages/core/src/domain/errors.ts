@@ -65,6 +65,13 @@ const ERROR_DEFAULTS: Readonly<Record<FrameworkCoreErrorCode, ErrorDefaults>> = 
   EFFECTS_ALREADY_DRAINED: internalState,
 })
 
+/**
+ * Stable, detail-free class of a database failure, set by persistence adapters. It never carries a driver
+ * message, SQL text or values. Anything an adapter does not positively recognise is `unknown`.
+ */
+export type PersistenceFailureClassification = "deadlock" | "serialization_failure" | "lock_timeout" | "unique_violation" | "unknown"
+export const PERSISTENCE_FAILURE_CLASSIFICATIONS: readonly PersistenceFailureClassification[] = Object.freeze(["deadlock", "serialization_failure", "lock_timeout", "unique_violation", "unknown"] as const)
+
 export interface FrameworkErrorOptions {
   /** Underlying error. When omitted and `details` is an Error, it becomes the cause. */
   readonly cause?: unknown
@@ -120,8 +127,11 @@ export class PreconditionRequiredError extends FrameworkCoreError {
 
 /** A deadline elapsed before the work completed. The work's outcome may be unknown. */
 export class TimeoutError extends FrameworkCoreError {
-  constructor(message: string = "The operation timed out", details?: unknown) {
+  /** Set when an adapter recognised the database failure behind the timeout (for example `lock_timeout`). */
+  readonly classification?: PersistenceFailureClassification
+  constructor(message: string = "The operation timed out", details?: unknown, classification?: PersistenceFailureClassification) {
     super(message, "TIMEOUT", details)
+    if (classification !== undefined) this.classification = classification
   }
 }
 
@@ -152,8 +162,11 @@ export class UnauthorizedError extends FrameworkCoreError {
 }
 
 export class ConflictError extends FrameworkCoreError {
-  constructor(message: string = "Conflict", details?: unknown) {
+  /** Set when an adapter recognised the database failure behind the conflict (`unique_violation`). */
+  readonly classification?: PersistenceFailureClassification
+  constructor(message: string = "Conflict", details?: unknown, classification?: PersistenceFailureClassification) {
     super(message, "CONFLICT", details)
+    if (classification !== undefined) this.classification = classification
   }
 }
 
@@ -165,9 +178,12 @@ export class StaleClaimError extends FrameworkCoreError {
 
 export class RetryablePersistenceError extends FrameworkCoreError {
   readonly kind = "retryable" as const
+  /** Stable class of the database failure; `unknown` when no adapter recognised it. */
+  readonly classification: PersistenceFailureClassification
 
-  constructor(message: string = "A transient persistence failure occurred", details?: unknown) {
+  constructor(message: string = "A transient persistence failure occurred", details?: unknown, classification: PersistenceFailureClassification = "unknown") {
     super(message, "RETRYABLE_PERSISTENCE_ERROR", details)
+    this.classification = classification
   }
 }
 
@@ -177,8 +193,8 @@ export class RetryablePersistenceError extends FrameworkCoreError {
  * commit outcome, the whole transaction may safely be re-run.
  */
 export class TransactionRolledBackError extends RetryablePersistenceError {
-  constructor(message: string = "The transaction was rolled back by the database", details?: unknown) {
-    super(message, details)
+  constructor(message: string = "The transaction was rolled back by the database", details?: unknown, classification: PersistenceFailureClassification = "unknown") {
+    super(message, details, classification)
   }
 }
 
@@ -261,7 +277,9 @@ export class RateLimitError extends FrameworkCoreError {
 }
 
 export class PersistenceError extends FrameworkCoreError {
-  constructor(message:string="Persistence operation failed",details?:unknown){super(message,"PERSISTENCE_ERROR",details)}
+  /** Stable, detail-free class of the database failure; `unknown` when no adapter recognised it. */
+  readonly classification: PersistenceFailureClassification
+  constructor(message:string="Persistence operation failed",details?:unknown,classification:PersistenceFailureClassification="unknown"){super(message,"PERSISTENCE_ERROR",details);this.classification=classification}
 }
 
 export class AuditSinkMissingError extends FrameworkCoreError {

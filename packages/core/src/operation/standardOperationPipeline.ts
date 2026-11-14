@@ -13,6 +13,7 @@ import { abortSignalError, assertExecutionActive } from "./deadline"
 import { applyAuthorizationPlanToResult, authorizeOperation, createPlanConstrainedPersistenceProvider, revalidateAuthorizationFacts } from "./authorizationPlanEnforcement"
 import { emitTelemetry, explicitlySafeTelemetryAttributes } from "../telemetry/telemetry"
 import { reportCommittedEffectFailure } from "./committedEffectFailure"
+import { isRetryableTransactionFailure, resolveTransactionRetry, transactionRetryDelayMs, waitForRetry, type ResolvedTransactionRetry } from "./transactionRetry"
 import { guardPersistence, trackNestedInvocations, type NestedInvocationTracker, type NestedInvokeFactory } from "./nestedOperationScope"
 
 type ExecutableStandardOperationDefinition<TInput, TResult> = StandardOperationDefinition<TInput, TResult> | RetryableMutationOperationDefinition<TInput, TResult>
@@ -169,13 +170,20 @@ export async function runStandardOperation<TInput, TResult>(args: {
   if (mode !== "none" && supportsTransactions) {
     const provider = args.operation.persistence as InteractiveTransactionProvider
     const execution = args.definition.execution
+    // Retry replays an interactive transaction, so a provider without them (D1 atomic batch) never gets here:
+    // it is refused above with a ConfigurationError rather than silently not retrying. A joined child returned
+    // earlier: it never retries on its own, its failure reaches the root.
+    const transactionRetry = args.definition.atomicity?.kind === "standard" && args.definition.atomicity.retry !== undefined
+      ? resolveTransactionRetry(args.definition.atomicity.retry, args.definition.key)
+      : undefined
     const completed = await runTransactionWithRetry({
       provider,
       operation: args.operation,
       definition: args.definition,
       input: args.input,
       run,
-       ...(execution?.kind === "retryable-transaction" ? { retryPolicy: execution } : {}),
+      ...(execution?.kind === "retryable-transaction" ? { retryPolicy: execution } : {}),
+      ...(transactionRetry !== undefined ? { retry: transactionRetry } : {}),
       ...(args.definition.atomicity?.transactionOptions !== undefined ? { transactionOptions: args.definition.atomicity.transactionOptions } : {}),
     })
     const pendingEffects = completed.operation.takePreCommitEffects()
@@ -289,6 +297,8 @@ async function runTransactionWithRetry<TInput, TResult>(args: {
   input: TInput
   run: (operation: InternalOperationRunContext) => Promise<{ input: TInput; result: TResult; operation: InternalOperationRunContext }>
   retryPolicy?: RetryableTransactionExecution
+  /** Whole-operation retry (the operation's `atomicity.retry`). */
+  retry?: ResolvedTransactionRetry
   transactionOptions?: import("../persistence/provider").TransactionOptions
 }): Promise<{ operation: InternalOperationRunContext; result: { input: TInput; result: TResult; operation: InternalOperationRunContext } }> {
   // Transaction retry safety (P1-07, revised).
@@ -306,10 +316,16 @@ async function runTransactionWithRetry<TInput, TResult>(args: {
   // retryable execute context exposes no effect registration, and best-effort
   // effects only run after commit. External calls made directly by user code
   // are the operation author's responsibility, which is why retry is opt-in.
-  const maxAttempts = args.retryPolicy?.maxAttempts ?? 1
+  //
+  // `args.retry` (the operation's declared whole-operation retry) decides only
+  // from the error's `classification`. Every attempt gets a fresh run context,
+  // so the effect collector (outbox records, best-effort effects, commit
+  // markers) and the nested-invocation tracker never carry state from a
+  // failed attempt into the next one; audit records are rebuilt per attempt.
+  const maxAttempts = args.retry?.maxAttempts ?? args.retryPolicy?.maxAttempts ?? 1
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     let callbackFailed = false
-    const attemptContext = args.retryPolicy
+    const attemptContext = args.retryPolicy || args.retry
       ? createOperationRunContext(args.operation, {
           operationId: args.operation.operationId,
           effectFailures: args.operation.effectFailures,
@@ -330,6 +346,15 @@ async function runTransactionWithRetry<TInput, TResult>(args: {
         : args.transactionOptions))
     } catch (error) {
       attemptContext.dispose()
+      if (args.retry) {
+        if (attempt >= maxAttempts || !isRetryableTransactionFailure(args.retry, error, callbackFailed)) throw error
+        const delayMs = transactionRetryDelayMs(args.retry, attempt, args.operation.services.clock, args.operation.deadline)
+        // Waiting would cross the deadline: surface the last failure now.
+        if (delayMs === undefined) throw error
+        emitTelemetry(args.operation.services.telemetry, { name: "operation.transaction.retry", severity: "warn", timestamp: args.operation.services.clock.now(), attributes: explicitlySafeTelemetryAttributes({ operationKey: args.definition.key, operationId: args.operation.operationId, attempt, nextAttempt: attempt + 1, maxAttempts, classification: (error as { classification: string }).classification, delayMs }) })
+        await waitForRetry(delayMs, args.operation.signal, args.operation.services.clock)
+        continue
+      }
       const rolledBack = callbackFailed || error instanceof TransactionRolledBackError
       if (!rolledBack || !(error instanceof RetryablePersistenceError) || attempt >= maxAttempts) throw error
       await waitBeforeRetry(args.operation, args.retryPolicy!, attempt, error)

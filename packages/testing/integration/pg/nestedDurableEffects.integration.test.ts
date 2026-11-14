@@ -4,7 +4,8 @@ import { drizzle } from "drizzle-orm/node-postgres"
 import { integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core"
 import { createDrizzleAuditSinkFactory, createDrizzleOutboxSinkFactory, createDrizzlePersistenceProvider } from "@xonava/adapters/drizzle-pg"
 import { pgCertificationUrl } from "./database.js"
-import { assertNestedDurableEffects, mapNestedOutboxRecord } from "../shared/nestedDurableEffects.js"
+import { assertNestedAbortParent } from "../shared/nestedAbortParent.js"
+import { type NestedDurableEffectsHarness, assertNestedDurableEffects, mapNestedOutboxRecord } from "../shared/nestedDurableEffects.js"
 
 const items = pgTable("framework_nested_items", { id: text("id").primaryKey(), name: text("name").notNull() })
 const audit = pgTable("framework_nested_audit", {
@@ -35,7 +36,7 @@ describe("PostgreSQL nested operations with durable effects", () => {
   it("commits a joined child's row, outbox record and audit with the parent and discards them on rollback", async () => {
     const registry = { get: (name: string) => name === "nestedItem" ? { table: items, columnMap: { id: items.id, name: items.name } } : undefined }
     const count = async (sql: string, id: string) => Number((await pool.query<{ n: string }>(sql, [id])).rows[0]!.n)
-    await assertNestedDurableEffects({
+    const harness: NestedDurableEffectsHarness = {
       persistence: createDrizzlePersistenceProvider({ db: drizzle(pool), registry: registry as never }),
       auditSinkFactory: createDrizzleAuditSinkFactory(audit),
       outboxSinkFactory: createDrizzleOutboxSinkFactory(outbox, mapNestedOutboxRecord),
@@ -44,6 +45,8 @@ describe("PostgreSQL nested operations with durable effects", () => {
         audit: await count("SELECT count(*) AS n FROM framework_nested_audit WHERE resource_id = $1", id),
         outbox: await count("SELECT count(*) AS n FROM framework_nested_outbox WHERE aggregate_id = $1", id),
       }),
-    }, `nested-pg-${Date.now()}`)
+    }
+      await assertNestedDurableEffects(harness, `nested-pg-${Date.now()}`)
+      await assertNestedAbortParent(harness, `${`nested-pg-${Date.now()}`}-abort`)
   })
 })

@@ -20,7 +20,17 @@ Nested operations MUST consume from the enclosing budget/deadline and MUST NOT a
 
 An operation's `execute` context exposes `invoke(definition, input)`. The child inherits identity, scope, correlation, signal, and deadline, runs its own authorization against the unconstrained persistence of the parent's run, and counts against `maxNestingDepth`. When the parent runs in a transaction the child joins it: the child's writes and durable effects commit or roll back with the parent, and the child's post-commit work (its `afterCommit` hooks and best-effort effects) runs only after the parent commits, reporting failures on the parent's outcome. A child that manages its own transaction retries or uses an atomic batch cannot join a transaction. A parent whose child failed, or is still running when `execute` returns, MUST NOT commit. When the parent's `execute` fails, its running children are cancelled through their signal and awaited (bounded by the parent's deadline) before the transaction ends. Once the parent's `execute` has ended, a joined child's persistence fails closed with `OperationContextInactiveError` and new `invoke` calls are refused. A child's `afterCommit` runs after the parent commits under the same rules as a top-level `afterCommit`; re-queuing a child's post-commit work never throws after commit. Read operations may invoke only read operations. `createOperationInvoker(environment)` composes top-level operations that each own their transaction.
 
-Savepoints are not provided: a joined child cannot roll back its own writes while the parent continues. A child that must be able to fail without failing the parent runs as a separate top-level operation through `createOperationInvoker`. Adding opt-in savepoints on PostgreSQL and MySQL later would not change this contract, because D1 cannot offer them.
+### Nested atomicity: abort-parent (normative)
+
+A nested operation MUST NOT open its own transaction and MUST NOT commit on its own: its writes, audit rows, outbox records and commit markers become durable only when the root operation's transaction commits. The invariant is `abort-parent`: any failure of a nested operation aborts the root operation, and the root transaction rolls back, discarding the writes of the root, of every nested operation and of every post-commit effect they registered. This holds at every nesting depth.
+
+Catching a nested failure does not change this. A parent whose `execute` catches a child's error and continues still fails when `execute` returns, with `ConfigurationError` ("cannot complete after a nested operation failed"), and the root rolls back, including writes the parent itself made before or after the child ran. A parent that wants to survive a failing child MUST run it as a separate top-level operation through `createOperationInvoker`. A provider without interactive transactions (D1) cannot join a parent's transaction, so such a nested composition is refused before anything is written.
+
+Savepoints are not provided: a joined child cannot roll back its own writes while the parent continues. Adding opt-in savepoints on PostgreSQL and MySQL later would not change this contract for operations that do not opt in, and a provider without them (D1) would refuse the opt-in at construction.
+
+Traceability: `nestedAtomicityContract.test.ts` (core) and the nested-atomicity integration suites on PostgreSQL, MySQL and D1.
+
+The order of an operation's boundaries, including idempotency, commit and post-commit work, is specified in [operation ordering](operation-ordering.md).
 
 The request's `signal` and `deadline` bound the operation together with the environment's: the run aborts when either signal aborts and expires at the earlier deadline.
 
@@ -38,7 +48,21 @@ When an atomic-batch `after` (representation) hook fails after the batch committ
 
 ## Transaction retry (normative)
 
+**Deprecated:** `execution: { kind: "retryable-transaction" }` is superseded by [whole-operation retry](#whole-operation-retry-normative) (`atomicity.retry`) and is removed in 0.5.0.
+
 `execution: { kind: "retryable-transaction" }` re-runs the whole transaction callback, with a fresh effect scope, only when the failed attempt is known not to have committed: the callback threw a `RetryablePersistenceError` (the provider rolls the transaction back, including every outbox record, audit row, and commit marker it wrote), or the provider reports `TransactionRolledBackError` at commit. Any other failure after the callback returned has an unknown commit outcome and is never retried. Retries use jittered exponential backoff (`delay`, `backoff`, `maxDelay`), stop immediately when the operation signal aborts, and give up with the last error rather than wait past the execution deadline.
+
+## Whole-operation retry (normative)
+
+`atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on, backoff } }` replays the whole attempt when it fails before its transaction commits. It is separate from `execution: { kind: "retryable-transaction" }` above (which restricts `execute` to a context without effect registration) and the two cannot be combined; `retry` leaves the full `execute` context available because everything an attempt stages is discarded.
+
+- `maxAttempts` is an integer from 1 to 10 and counts the first attempt. `on` is a non-empty subset of `deadlock`, `serialization_failure` and `lock_timeout`; `unique_violation` and `unknown` are never retry triggers. A malformed declaration, `retry` without `mode: "required"`, or `retry` combined with an atomic-batch fallback or atomic-batch atomicity is a `ConfigurationError` at definition time. `backoff` is `{ initialMs, maxMs, multiplier, jitter }` (defaults 25, 500, 2 and `"equal"`) and reuses the resilience backoff policy (`computeBackoffDelayMs`).
+- The decision reads only the failure's `classification` (see [errors](../reference/errors.md)); core holds no driver knowledge. An attempt is retried only when it certainly did not commit: `execute` or any earlier or later in-transaction step threw (the provider rolled the transaction back), or the provider reported `TransactionRolledBackError` at COMMIT. Any other failure after the callback returned has an unknown commit outcome and is never retried; a retry never follows a commit.
+- The retry loop wraps steps 3 to 11 of the [operation ordering](operation-ordering.md): each attempt begins a new transaction and re-runs authorization, `before` hooks, `execute` (reads included), post-image checks, `after` hooks, audit, outbox append and commit markers. Per-attempt state is rebuilt, so an outbox record, audit record, best-effort effect, commit marker or nested-invocation state staged by a failed attempt cannot reach the next one or run after commit. A single statement is never retried on its own.
+- The idempotency reservation (step 1) is held across attempts, never re-acquired. Post-commit work (step 12: `onBusinessResult`, `afterCommit`, best-effort effects) runs once, after the attempt that committed.
+- Between attempts the operation waits the backoff delay on the injected clock when it is a `TimerClock` (otherwise the global timer). It stops at once when the signal is aborted (rejecting with the cancellation error) and surfaces the last failure instead of waiting when the delay would reach the deadline. Each retry emits an `operation.transaction.retry` telemetry event carrying `attempt`, `nextAttempt`, `maxAttempts`, `classification` and `delayMs`.
+- A nested operation joined to its root never retries on its own and its own `retry` declaration is ignored there: its failure aborts the root, and the root's retry replays the root and every child. A composed top-level operation (`createOperationInvoker`) retries as a root.
+- A provider without interactive transactions (D1 atomic batch) is refused with a `ConfigurationError` when the operation runs, rather than silently not retrying. An atomic batch has no transaction to replay, deadlocks and serialization failures do not occur there, and re-submitting a batch that carries an idempotency-reservation fence could not be proven safe.
 
 ## Business actions (normative)
 

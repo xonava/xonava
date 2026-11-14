@@ -36,6 +36,7 @@ export type {
   TransactionExecution,
   RetryableTransactionExecution,
 } from "./operationDefinition"
+export type { TransactionRetryConfig, TransactionRetryBackoff, RetryableTransactionClassification } from "./transactionRetry"
 export { createOperation, type OperationRunner } from "./createOperation"
 export { createOperationServices, type OperationServices } from "./operationServices"
 export { runOperation, runOperationDetailed } from "./operationPipeline"

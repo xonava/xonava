@@ -267,13 +267,28 @@ These differences are intentional. The differential suites accept exactly these 
 
 - **MySQL sequence first allocation can deadlock.** Concurrent first allocations of one `sequences` key
   can deadlock (InnoDB error 1213) when the transaction holding the key rolls back. The database aborts one
-  caller, so callers must retry the whole transaction. Committed numbers stay gapless and unique; a rolled-back
-  allocation restores the counter.
-- **No savepoints.** A failed nested operation fails its parent, but its own writes are not rolled back
-  individually. The parent's whole transaction rolls back.
+  caller, which sees a `RetryablePersistenceError` with `classification: "deadlock"`. Declare
+  `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 5, on: ["deadlock"] } }` on the operation so the
+  framework replays the whole attempt (see
+  [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); without it callers must retry the
+  whole transaction themselves. Committed numbers stay gapless and unique; a rolled-back allocation restores the
+  counter.
+- **No savepoints.** A nested operation can never commit on its own: a failed child aborts the whole root
+  transaction, even when the parent catches the error (the `abort-parent` invariant in
+  [operations](spec/operations.md#nested-atomicity-abort-parent-normative)). A child that must be able to fail
+  independently runs as a separate top-level operation. Opt-in savepoints on PostgreSQL and MySQL remain
+  future work.
 - **Driver errors.** Drizzle adapters report any non-framework error that escapes a transaction as
-  `PersistenceError`, with driver detail removed. Business code should throw framework errors (for
-  example `BusinessRuleError`) so its own failures reach the caller.
+  a framework error with driver detail removed (`PersistenceError` when the failure is not recognised).
+  Persistence errors carry a stable `classification` (`deadlock`, `serialization_failure`, `lock_timeout`,
+  `unique_violation`, `unknown`), derived from engine codes along the cause chain; it never carries
+  driver text, and anything unrecognised is `unknown`. Recognised failures keep their existing error
+  type (a deadlock is a `RetryablePersistenceError`, a unique violation a `ConflictError`, a PostgreSQL
+  lock timeout a `TimeoutError`), so read `classification` on those as well. Business code should throw
+  framework errors (for example `BusinessRuleError`) so its own failures reach the caller.
+- **D1 primary-key violations.** A D1 primary-key violation is not mapped to `ConflictError`; it surfaces as a
+  `PersistenceError` whose `classification` is `unique_violation`, while a unique-index violation is a
+  `ConflictError` with the same classification.
 - **Telemetry redaction is broad by design.** The `token` pattern also matches keys such as `maxTokens`.
 - **Deadlines.** Database-enforced deadlines are available only where the adapter reports the
   `transactionTimeouts` capability.
@@ -292,7 +307,12 @@ These differences are intentional. The differential suites accept exactly these 
   `Date` that is not UTC midnight is evaluated as that instant. If the database casts it to a calendar
   date, a date-equality deny can be bypassed. JSON request bodies cannot produce `Date` values, so this
   affects only server-side hooks that write `Date`s. Write `date` values as `YYYY-MM-DD` strings in those
-  hooks.
+  hooks, or opt the field in to strict calendar dates with `strictDate: true` in its ABAC catalog entry
+  (`{ key: "dueOn", type: "date", operators: [...], strictDate: true }`). A strict field accepts only a real
+  `YYYY-MM-DD` string and rejects every `Date` (even at UTC midnight: a driver serializes a `Date` in the
+  process's local time zone, so storage could write a different day than the one authorized), number or other
+  type with a `ValidationError` before the write is authorized. Strict becomes the
+  default in 0.5.0.
 - **Trusted scopes.** Trusted ABAC and structural scopes are exempt from the caller's query budget by
   identity brand. A cloned scope loses the brand and is charged to the caller, which fails closed.
 - **RFC 3339 parsing.** The parser rejects lowercase `t` and `z` and the leap second `:60`. An unknown
@@ -305,6 +325,10 @@ These differences are intentional. The differential suites accept exactly these 
   grant is given and is removed in 0.5.0. A request with neither is refused.
 - **`defineInfrastructureRawDataAccess`.** Its structural result no longer opens raw access. Use
   `issueRawDataAccessGrant` and `openRawDataAccess` from `@xonava/core/operation`; the function is removed
+  in 0.5.0.
+- **`execution: { kind: "retryable-transaction" }`.** It overlaps with whole-operation retry. Declare
+  `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } }` instead (see
+  [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); the execution mode is removed
   in 0.5.0.
 
 ## Entities, queries, and idempotency
