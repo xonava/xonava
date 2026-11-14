@@ -68,7 +68,10 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
     if (args.definition.kind === "mutation" && (!args.definition.authorization || typeof args.definition.authorization.authorize !== "function")) {
       throw new ConfigurationError(`Atomic-batch mutation ${args.definition.key} requires authorization.`)
     }
-    const authorizationPlan = await authorizeOperation({ operation: createAuthorizationOperationContext(operation), definition: args.definition, input: args.input, ...(args.operation.requireMutationPlan === true ? { requireMutationPlan: true } : {}) })
+    if (args.definition.kind === "mutation" && operation.requireMutationPlan === true) {
+      throw new ConfigurationError(`Atomic-batch mutation ${args.definition.key} cannot run with requireMutationPlan: atomic-batch mutations need adapter-bound command plans, which are not available yet.`)
+    }
+    const authorizationPlan = await authorizeOperation({ operation: createAuthorizationOperationContext(operation), definition: args.definition, input: args.input })
     assertAtomicBatchPlanSupported(authorizationPlan, args.definition.key)
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     const input = await runBeforeHooks({ operation: createPreparationOperationContext(operation), input: args.input, ...(args.definition.before !== undefined ? { hooks: args.definition.before } : {}) })

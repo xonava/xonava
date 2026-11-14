@@ -134,7 +134,7 @@ function assertObligationBeforeExecution<TInput>(
  * mutation plans rather than allowing a broader batch mutation to proceed.
  */
 export function assertAtomicBatchPlanSupported(plan: AuthorizedExecutionPlan | undefined, operationKey: string): void {
-  if (!plan || plan.operationKind !== "mutation" || isUnrestrictedMutationPlan(plan)) return
+  if (!plan || plan.operationKind !== "mutation") return
   throw new ConfigurationError(`Atomic-batch operation ${operationKey} cannot execute a mutation authorization plan without an adapter-bound command plan.`)
 }
 

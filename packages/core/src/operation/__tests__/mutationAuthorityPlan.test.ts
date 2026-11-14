@@ -228,11 +228,15 @@ describe("mandatory mutation authority", () => {
       return { run, prepare, executeAtomicBatch }
     }
 
-    it("strict mode rejects allowed-without-plan before preparing", async () => {
-      const { run, prepare, executeAtomicBatch } = batchRun({ allowed: true }, true)
-      await expect(run()).rejects.toBeInstanceOf(ForbiddenError)
-      expect(prepare).not.toHaveBeenCalled()
-      expect(executeAtomicBatch).not.toHaveBeenCalled()
+    it("strict mode refuses an atomic-batch mutation with a clear limitation error, before authorizing or preparing", async () => {
+      for (const decision of [{ allowed: true }, { allowed: true, plan: unrestricted() }]) {
+        const { run, prepare, executeAtomicBatch } = batchRun(decision, true)
+        const error = await run().catch((e: unknown) => e)
+        expect(error).toBeInstanceOf(ConfigurationError)
+        expect((error as Error).message).toMatch(/batch.*requireMutationPlan.*adapter-bound command plans/)
+        expect(prepare).not.toHaveBeenCalled()
+        expect(executeAtomicBatch).not.toHaveBeenCalled()
+      }
     })
 
     it("non-strict mode is unchanged", async () => {
@@ -241,12 +245,12 @@ describe("mandatory mutation authority", () => {
       expect(executeAtomicBatch).toHaveBeenCalledTimes(1)
     })
 
-    it("strict mode accepts the unrestricted plan, while other mutation plans stay unsupported", async () => {
-      const ok = batchRun({ allowed: true, plan: unrestricted() }, true)
-      await expect(ok.run()).resolves.toEqual({ status: "changed" })
-      const bad = batchRun({ allowed: true, plan: restrictedPlan() }, true)
-      await expect(bad.run()).rejects.toBeInstanceOf(ConfigurationError)
-      expect(bad.executeAtomicBatch).not.toHaveBeenCalled()
+    it("every mutation plan, including the unrestricted one, is unsupported without strict mode", async () => {
+      for (const plan of [unrestricted(), restrictedPlan()]) {
+        const bad = batchRun({ allowed: true, plan })
+        await expect(bad.run()).rejects.toBeInstanceOf(ConfigurationError)
+        expect(bad.executeAtomicBatch).not.toHaveBeenCalled()
+      }
     })
   })
 

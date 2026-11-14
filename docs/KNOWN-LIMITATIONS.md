@@ -280,6 +280,10 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Authorization
 
+- **Strict mutation-plan mode and atomic-batch.** `requireMutationPlan` does not support atomic-batch
+  mutations yet: they cannot carry a mutation plan (their commands are opaque), so the pipeline refuses
+  them with a `ConfigurationError` before authorizing. Keep the option off for environments that run
+  atomic-batch mutations.
 - **Read allowlists in the lowest tier.** A lowest-tier allow with a read map narrows the readable
   fields even when a higher tier decides the row, because read maps are allowlists.
 - **Soft deletes.** If an ABAC policy condition references a soft-delete field, plan-constrained soft
