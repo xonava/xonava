@@ -47,6 +47,9 @@ export { DEFAULT_EXECUTION_BUDGET, validateExecutionBudget, type ExecutionBudget
 export {
   defineInfrastructureRawDataAccess,
   defineOperationDataAccess,
+  issueRawDataAccessGrant,
+  openRawDataAccess,
+  type RawDataAccessGrant,
   type InfrastructureRawDataAccessCapability,
   type OperationDataAccessDeclaration,
   type OperationResourceAccess,
