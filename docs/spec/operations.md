@@ -6,6 +6,8 @@ An operation definition declares identity, input/output validation, authorizatio
 
 Inputs are validated before handler behavior. Authorization plans are created from trusted context and attenuated for nested operations. A repository constrained by an authorization plan passes the underlying `rowCount` through unchanged when its re-check keeps every row of the page, and omits it when the re-check drops a row; applying a plan to a list result keeps `rowCount` as the result returned it. Required services are capability-checked before use. Hooks receive only their declared context and MUST NOT gain mutable privileged persistence accidentally.
 
+Raw provider access is not part of an operation definition. Infrastructure code obtains it with `issueRawDataAccessGrant({ kind: "infrastructure-raw", datasourceKey, justification, reviewKey })`, which returns a frozen grant registered in a module-private set and bound to one datasource; `openRawDataAccess(grant, datasourceKey)` opens it and throws `ForbiddenError` for anything that is not a core-issued grant (plain objects, spread copies, JSON round-trips, `Object.create(grant)`, casts) or for a grant bound to another datasource. No operation context exposes the issuing factory. `defineInfrastructureRawDataAccess` is deprecated until 0.5.0 and its structural result grants nothing.
+
 ## Execution and effects
 
 Execution MUST use an active attenuated context. Deadlines, cancellation, nested budgets, and authorization MUST be checked at defined boundaries. Effects MUST be registered only while the collector is active and drained at most once. A committed primary mutation followed by a non-atomic effect failure MUST be distinguishable from an uncommitted operation failure.
