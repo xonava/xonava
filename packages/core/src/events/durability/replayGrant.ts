@@ -1,4 +1,4 @@
-import { ConfigurationError } from "../../domain"
+import { ConfigurationError, ForbiddenError, encodeExecutionScopeId } from "../../domain"
 import { isAuthorizedExecutionPlan, type AuthorizedExecutionPlan } from "../../security/authorizedExecutionPlan"
 import type { InboxKey } from "./inbox"
 
@@ -18,8 +18,8 @@ const sameKey = (a: InboxKey, b: InboxKey): boolean => a.consumerKey === b.consu
 
 /**
  * Issues a frozen grant to replay `target`. `plan` must be a mutation plan
- * created by `createAuthorizedExecutionPlan`; the grant is bound to the exact
- * inbox key and cannot be reused for another record.
+ * created by `createAuthorizedExecutionPlan` for the same execution scope as
+ * the key; the grant is bound to the exact inbox key and cannot be reused.
  */
 export function issueReplayGrant(plan: AuthorizedExecutionPlan, target: InboxKey): ReplayGrant {
   if (!isAuthorizedExecutionPlan(plan)) throw new ConfigurationError("Replay grant requires an authorized execution plan")
@@ -27,6 +27,7 @@ export function issueReplayGrant(plan: AuthorizedExecutionPlan, target: InboxKey
   if (!target || typeof target.consumerKey !== "string" || typeof target.messageId !== "string" || typeof target.scopeId !== "string") {
     throw new ConfigurationError("Replay grant requires an inbox key")
   }
+  if (target.scopeId !== encodeExecutionScopeId(plan.scope)) throw new ForbiddenError("Replay grant plan scope does not match the inbox record scope")
   const grant: ReplayGrant = Object.freeze({
     kind: "framework.replay-grant" as const,
     key: Object.freeze({ consumerKey: target.consumerKey, messageId: target.messageId, scopeId: target.scopeId }),
@@ -39,9 +40,9 @@ export function issueReplayGrant(plan: AuthorizedExecutionPlan, target: InboxKey
 /** Adapters call this before replaying `key`: rejects unissued grants and grants bound to another key. */
 export function assertReplayGrant(grant: unknown, key: InboxKey): asserts grant is ReplayGrant {
   if (typeof grant !== "object" || grant === null || !issuedReplayGrants.has(grant) || !Object.isFrozen(grant)) {
-    throw new ConfigurationError("Replay requires a grant issued by issueReplayGrant")
+    throw new ForbiddenError("Replay requires a grant issued by issueReplayGrant")
   }
-  if (!sameKey((grant as ReplayGrant).key, key)) throw new ConfigurationError("Replay grant is bound to a different inbox record")
+  if (!sameKey((grant as ReplayGrant).key, key)) throw new ForbiddenError("Replay grant is bound to a different inbox record")
 }
 
 /** Shared adapter gate: a verified grant, or the deprecated `authorized: true` boolean; otherwise fails closed. */

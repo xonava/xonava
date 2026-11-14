@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { createDrizzleD1InboxStore, createDrizzleD1OutboxStore } from "../../drizzle-d1/drizzleInboxStore"
 import { createDrizzlePgInboxStore } from "../../drizzle-pg/drizzleInboxStore"
-import { ConfigurationError } from "@xonava/core/domain"
+import { ConfigurationError, ForbiddenError, encodeExecutionScopeId } from "@xonava/core/domain"
 import { createAuthorizedExecutionPlan } from "@xonava/core/security"
 import { issueReplayGrant, type InboxKey, type InboxRecord, type OutboxDeliveryKey, type OutboxDeliveryRecord } from "@xonava/core/events"
 import type { AtomicRecordBackend } from "../fencedDeliveryStateMachine"
@@ -25,11 +25,12 @@ class MemoryBackend<K, R> implements AtomicRecordBackend<K, R> {
     return task
   }
 }
-const scopeId = "scope-1" as never
+const appScope = { kind: "application", applicationKey: "app" } as const
+const scopeId = encodeExecutionScopeId(appScope)
 const provenance = { format: "framework.authority-provenance", formatVersion: 1 } as never
 const key: InboxKey = { consumerKey: "ledger", messageId: "m1", scopeId }
 const principal = { id: "op", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2026-09-17T00:00:00Z" } } as const
-const grantFor = (target: InboxKey) => issueReplayGrant(createAuthorizedExecutionPlan({ identity: { actor: principal, subject: principal }, scope: { kind: "application", applicationKey: "app" }, action: "replay", operationKind: "mutation", readableFields: new Set(), writableFields: new Set(), obligations: [], dynamicFacts: [], policy: { key: "p", version: 1, digest: "d" } }), target)
+const grantFor = (target: InboxKey) => issueReplayGrant(createAuthorizedExecutionPlan({ identity: { actor: principal, subject: principal }, scope: appScope, action: "replay", operationKind: "mutation", readableFields: new Set(), writableFields: new Set(), obligations: [], dynamicFacts: [], policy: { key: "p", version: 1, digest: "d" } }), target)
 const record: InboxRecord = { ...key, consumerDefinitionVersion: 1, state: "pending", attempt: 0, replayGeneration: 0, claim: null, firstObservedAt: "2026-09-11T00:00:00.000Z", lastObservedAt: "2026-09-11T00:00:00.000Z", eventFormatVersion: 1, eventPayloadVersion: 1, originalProvenance: provenance, replay: { kind: "original-delivery" }, history: [] }
 
 describe.each([["PG", createDrizzlePgInboxStore], ["D1", createDrizzleD1InboxStore]] as const)("%s EV1 inbox conformance", (_name, factory) => {
@@ -58,8 +59,8 @@ describe.each([["PG", createDrizzlePgInboxStore], ["D1", createDrizzleD1InboxSto
     const base = { requestedBy: provenance, reason: "r", validateReplayEligibility: () => { checked.push("x") } }
     const store = await dead()
     const forged: unknown[] = [{ ...grant }, JSON.parse(JSON.stringify(grant)), Object.create(grant), { kind: grant.kind, key, plan: grant.plan }, Object.freeze({ ...grant }), grantFor({ ...key, messageId: "other" })]
-    for (const bad of forged) { expect(() => store.replay(key, { ...base, grant: bad as never })).toThrow(ConfigurationError); expect(() => store.replay(key, { ...base, grant: bad as never, authorized: true })).toThrow(ConfigurationError) }
-    expect(() => store.replay(key, base)).toThrow("Replay requires authorization")
+    for (const bad of forged) { expect(() => store.replay(key, { ...base, grant: bad as never })).toThrow(ForbiddenError); expect(() => store.replay(key, { ...base, grant: bad as never, authorized: true })).toThrow(ForbiddenError) }
+    expect(() => store.replay(key, base)).toThrow(ConfigurationError)
     expect(checked).toEqual([]); expect((await store.get(key))!.state).toBe("dead_lettered")
     expect(await store.replay(key, { ...base, grant })).toMatchObject({ state: "pending", replayGeneration: 1 })
     expect(await (await dead()).replay(key, { ...base, authorized: true })).toMatchObject({ state: "pending", replayGeneration: 1 })

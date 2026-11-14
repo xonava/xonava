@@ -52,5 +52,5 @@ export interface InboxPort {
   acknowledge<T>(key: InboxKey, token: string, localMutation: (transaction?: unknown) => Promise<T>): Promise<{ record: InboxRecord; result: T }>
   scheduleRetry(key: InboxKey, token: string, failureCode: string, delayMs: number, maxAttempts: number): Promise<InboxRecord>
   deadLetter(key: InboxKey, token: string, failureCode: string): Promise<InboxRecord>
-  replay(key: InboxKey, request: InboxReplayRequest):Promise<InboxRecord>
+  replay(key: InboxKey, request: InboxReplayRequest): Promise<InboxRecord>
 }

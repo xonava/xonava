@@ -1,15 +1,16 @@
 import { describe, expect, it } from "vitest"
-import { ConfigurationError, type ExecutionScopeId } from "../../../domain"
+import { ConfigurationError, ForbiddenError, encodeExecutionScopeId, type ExecutionScope, type ExecutionScopeId } from "../../../domain"
 import { createAuthorizedExecutionPlan, type AuthorizedExecutionPlan } from "../../../security/authorizedExecutionPlan"
 import { assertReplayAuthorization, assertReplayGrant, issueReplayGrant } from "../replayGrant"
 import type { InboxKey } from "../inbox"
 
 const principal = { id: "op", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2026-09-17T00:00:00Z" } } as const
-const planOf = (operationKind: "read" | "mutation" = "mutation"): AuthorizedExecutionPlan => createAuthorizedExecutionPlan({
-  identity: { actor: principal, subject: principal }, scope: { kind: "application", applicationKey: "app" }, action: "replay", operationKind,
+const scopeA: ExecutionScope = { kind: "application", applicationKey: "app" }
+const planOf = (operationKind: "read" | "mutation" = "mutation", scope: ExecutionScope = scopeA): AuthorizedExecutionPlan => createAuthorizedExecutionPlan({
+  identity: { actor: principal, subject: principal }, scope, action: "replay", operationKind,
   readableFields: new Set(), writableFields: new Set(), obligations: [], dynamicFacts: [], policy: { key: "p", version: 1, digest: "d" },
 })
-const key: InboxKey = { consumerKey: "c", messageId: "m", scopeId: "s" as ExecutionScopeId }
+const key: InboxKey = { consumerKey: "c", messageId: "m", scopeId: encodeExecutionScopeId(scopeA) }
 
 describe("replay grant", () => {
   it("issues a frozen grant bound to a copy of the key and the plan", () => {
@@ -28,8 +29,15 @@ describe("replay grant", () => {
   it("rejects a grant presented for another key, one field at a time", () => {
     const grant = issueReplayGrant(planOf(), key)
     for (const other of [{ ...key, consumerKey: "x" }, { ...key, messageId: "x" }, { ...key, scopeId: "x" as ExecutionScopeId }]) {
-      expect(() => assertReplayGrant(grant, other)).toThrow("bound to a different inbox record")
+      expect(() => assertReplayGrant(grant, other)).toThrow("Replay grant is bound to a different inbox record")
     }
+  })
+
+  it("refuses to issue a grant for a key in another scope than the plan's", () => {
+    const tenantB: ExecutionScope = { kind: "application", applicationKey: "other" }
+    expect(() => issueReplayGrant(planOf("mutation", tenantB), key)).toThrow(ForbiddenError)
+    expect(() => issueReplayGrant(planOf(), { ...key, scopeId: encodeExecutionScopeId(tenantB) })).toThrow("scope does not match")
+    expect(() => issueReplayGrant(planOf("mutation", tenantB), { ...key, scopeId: encodeExecutionScopeId(tenantB) })).not.toThrow()
   })
 
   it("refuses to issue without a genuine mutation plan or a valid key", () => {
@@ -56,15 +64,15 @@ describe("replay grant", () => {
       null, undefined, "grant", 1, true,
     ]
     for (const candidate of forged) {
-      expect(() => assertReplayGrant(candidate, key)).toThrow("issued by issueReplayGrant")
-      if (candidate !== undefined) expect(() => assertReplayAuthorization({ grant: candidate as never, authorized: true }, key)).toThrow("issued by issueReplayGrant")
+      expect(() => assertReplayGrant(candidate, key)).toThrow("Replay requires a grant issued by issueReplayGrant")
+      if (candidate !== undefined) expect(() => assertReplayAuthorization({ grant: candidate as never, authorized: true }, key)).toThrow(ForbiddenError)
     }
   })
 
   it("authorization gate: grant verified, deprecated boolean accepted, neither fails closed", () => {
     const grant = issueReplayGrant(planOf(), key)
     expect(() => assertReplayAuthorization({ grant }, key)).not.toThrow()
-    expect(() => assertReplayAuthorization({ grant }, { ...key, messageId: "o" })).toThrow("different inbox record")
+    expect(() => assertReplayAuthorization({ grant }, { ...key, messageId: "o" })).toThrow(ForbiddenError)
     expect(() => assertReplayAuthorization({ authorized: true }, key)).not.toThrow()
     expect(() => assertReplayAuthorization({}, key)).toThrow("Replay requires authorization")
     expect(() => assertReplayAuthorization({ authorized: false as never }, key)).toThrow("Replay requires authorization")
