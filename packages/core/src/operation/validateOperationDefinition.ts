@@ -3,6 +3,7 @@ import type { AtomicBatchOperationDefinition, OperationDefinition, StandardOpera
 import type { RuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 import { defineOperationDataAccess } from "./operationResources"
+import { resolveTransactionRetry } from "./transactionRetry"
 
 const AUDIT_GUARANTEES = new Set(["atomic", "durable", "best-effort"])
 const RUNTIME_CAPABILITIES = new Set<RuntimeCapability>(["deferredExecution", "objectStore", "cache"])
@@ -67,12 +68,18 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
   }
 
   if (atomicity.kind === "standard") {
-    assertExactKeys(atomicity, ["kind", "mode", "transactionOptions"], `standard atomicity for operation ${definition.key}`)
+    assertExactKeys(atomicity, ["kind", "mode", "transactionOptions", "retry"], `standard atomicity for operation ${definition.key}`)
     assertFunction("execute", (definition as Partial<StandardOperationDefinition<TInput, TResult>>).execute)
     if (!["none", "preferred", "required"].includes(atomicity.mode)) {
       throw new ValidationError(`Invalid standard atomicity mode for operation ${definition.key}.`)
     }
     validateTransactionOptions(atomicity.transactionOptions, definition.key)
+    if (atomicity.retry !== undefined) {
+      resolveTransactionRetry(atomicity.retry, definition.key)
+      if (atomicity.mode !== "required") throw new ConfigurationError(`Transaction retry requires required atomicity for operation ${definition.key}.`)
+      if (definition.execution?.kind === "retryable-transaction") throw new ConfigurationError(`Transaction retry cannot be combined with retryable-transaction execution for operation ${definition.key}.`)
+      if ("atomicBatch" in definition && definition.atomicBatch !== undefined) throw new ConfigurationError(`Transaction retry cannot be combined with an atomic-batch fallback for operation ${definition.key}: atomic batches have no interactive transaction to replay.`)
+    }
     validateExecution(definition.execution, definition.key, atomicity.mode)
     validateAuditAndOutbox(definition, atomicity.mode)
     return cloneAndFreezeDefinition(definition)
@@ -84,6 +91,7 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
   if (definition.execution !== undefined) {
     throw new ConfigurationError(`Execution modes cannot be combined with atomic-batch atomicity for operation ${definition.key}.`)
   }
+  if ("retry" in atomicity) throw new ConfigurationError(`Transaction retry is not supported for atomic-batch operation ${definition.key}: it requires an interactive transaction.`)
   assertExactKeys(atomicity, ["kind"], `atomic-batch atomicity for operation ${definition.key}`)
   const batch = definition as AtomicBatchOperationDefinition<TInput, TResult, TCommand>
   if (batch.kind !== "mutation") {

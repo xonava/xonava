@@ -2,6 +2,7 @@ import type { AuthorizationOperationContext, PreparationOperationContext, ReadOp
 import type { AfterCommitHook, OperationHooks } from "./hooks"
 import type { RuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import type { TransactionOptions } from "../persistence/provider"
+import type { TransactionRetryConfig } from "./transactionRetry"
 import type { AuditFieldClassifications } from "../events/durability/audit"
 import type { OperationDataAccessDeclaration } from "./operationResources"
 import type { AuthorizedExecutionPlan } from "../security"
@@ -36,6 +37,12 @@ export interface StandardAtomicity {
   kind: "standard"
   mode: StandardAtomicityMode
   transactionOptions?: TransactionOptions
+  /**
+   * Whole-operation retry on classified pre-commit failures (deadlock,
+   * serialization failure, lock timeout). Requires `mode: "required"` and a
+   * provider with interactive transactions; the whole attempt is replayed.
+   */
+  retry?: TransactionRetryConfig
 }
 
 export interface AtomicBatchAtomicity {

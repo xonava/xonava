@@ -24,6 +24,8 @@ For a mutation with required idempotency on a provider with interactive transact
 | 14 | Idempotency finalization (`complete`) | The replayable response; the reservation is `completed`. |
 | 15 | Response returned | As step 14. |
 
+Whole-operation retry (see [operations](operations.md#whole-operation-retry-normative)) wraps steps 3 to 11. When an attempt fails before commit with a configured classification, or the provider reports `TransactionRolledBackError` at commit, the run repeats steps 3 to 11 on a new transaction with fresh effect, audit, commit-marker and nested-invocation state, after a backoff bounded by the signal and deadline. Step 1 (the idempotency reservation) is held across attempts and not re-acquired, step 12 runs once after the attempt that committed, and an unknown commit outcome is never retried.
+
 Consequences the implementation MUST preserve:
 
 - Nothing durable beyond the reservation exists before step 11. A failure or crash at steps 3 to 10 leaves no business, audit, outbox or receipt row.

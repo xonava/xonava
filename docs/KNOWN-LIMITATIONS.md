@@ -267,8 +267,12 @@ These differences are intentional. The differential suites accept exactly these 
 
 - **MySQL sequence first allocation can deadlock.** Concurrent first allocations of one `sequences` key
   can deadlock (InnoDB error 1213) when the transaction holding the key rolls back. The database aborts one
-  caller, so callers must retry the whole transaction. Committed numbers stay gapless and unique; a rolled-back
-  allocation restores the counter.
+  caller, which sees a `RetryablePersistenceError` with `classification: "deadlock"`. Declare
+  `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 5, on: ["deadlock"] } }` on the operation so the
+  framework replays the whole attempt (see
+  [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); without it callers must retry the
+  whole transaction themselves. Committed numbers stay gapless and unique; a rolled-back allocation restores the
+  counter.
 - **No savepoints.** A nested operation can never commit on its own: a failed child aborts the whole root
   transaction, even when the parent catches the error (the `abort-parent` invariant in
   [operations](spec/operations.md#nested-atomicity-abort-parent-normative)). A child that must be able to fail
