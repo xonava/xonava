@@ -1,4 +1,5 @@
-import { BusinessRuleError, ConflictError, FrameworkCoreError, PersistenceError, RetryablePersistenceError, TimeoutError, ValidationError } from "@xonava/core/domain"
+import { BusinessRuleError, ConflictError, FrameworkCoreError, PersistenceError, RetryablePersistenceError, TimeoutError, ValidationError, type PersistenceFailureClassification } from "@xonava/core/domain"
+import { isMySqlDeadlock } from "../drizzle-mysql/mysqlUtils"
 export type DrizzleDialect="postgresql"|"d1"|"mysql"
 const MAX_CAUSE_DEPTH=6
 /** Yields the error and each object in its `cause` chain (bounded). */
@@ -26,42 +27,76 @@ function classifyD1Message(error:unknown):D1MessageClass|undefined{
   }
   return undefined
 }
+/** Every string or numeric `code`/`errno` found along the (bounded) cause chain, so a wrapper's own code cannot hide the driver's. */
+function chainCodes(error:unknown):(string|number)[]{const codes:(string|number)[]=[];for(const current of causeChain(error))for(const code of [current.code,current.errno])if(typeof code==="string"||typeof code==="number")codes.push(code);return codes}
+const MYSQL_LOCK_WAIT_CODES:readonly (string|number)[]=["ER_LOCK_WAIT_TIMEOUT",1205,"1205"]
+const MYSQL_DUPLICATE_CODES:readonly (string|number)[]=["ER_DUP_ENTRY",1062,"1062"]
+const SQLITE_LOCK_CODES:readonly (string|number)[]=["SQLITE_BUSY","SQLITE_LOCKED",5,6]
+const SQLITE_UNIQUE_CODES:readonly (string|number)[]=["SQLITE_CONSTRAINT_UNIQUE",2067,"SQLITE_CONSTRAINT_PRIMARYKEY",1555]
+/**
+ * Detail-free class of a database failure, from machine codes along the cause chain (drizzle wraps driver errors) and,
+ * for D1, stable SQLite message markers. Provider text is inspected but never copied. Anything not positively
+ * recognised is `unknown`. PostgreSQL: SQLSTATE 40P01, 40001, 55P03, 23505. MySQL: errno 1213 (InnoDB reports it
+ * with SQLSTATE 40001, so it is a deadlock, not a serialization failure), 1205, 1062.
+ */
+export function classifyPersistenceFailure(error:unknown,dialect:DrizzleDialect):PersistenceFailureClassification{
+  if(error instanceof FrameworkCoreError)return (error as {classification?:PersistenceFailureClassification}).classification??"unknown"
+  const codes=chainCodes(error)
+  if(dialect==="postgresql"){
+    if(codes.includes("40P01"))return "deadlock"
+    if(codes.includes("40001"))return "serialization_failure"
+    if(codes.includes("55P03"))return "lock_timeout"
+    if(codes.includes("23505"))return "unique_violation"
+  }else if(dialect==="mysql"){
+    if(isMySqlDeadlock(error))return "deadlock"
+    if(codes.some(code=>MYSQL_LOCK_WAIT_CODES.includes(code)))return "lock_timeout"
+    if(codes.some(code=>MYSQL_DUPLICATE_CODES.includes(code)))return "unique_violation"
+  }else{
+    if(codes.some(code=>SQLITE_LOCK_CODES.includes(code)))return "lock_timeout"
+    if(codes.some(code=>SQLITE_UNIQUE_CODES.includes(code)))return "unique_violation"
+    for(const message of providerMessages(error)){
+      if(message.includes("UNIQUE constraint failed"))return "unique_violation"
+      if(message.includes("SQLITE_BUSY")||message.includes("database is locked"))return "lock_timeout"
+    }
+  }
+  return "unknown"
+}
 /** Converts provider failures using machine codes (and, for D1, stable SQLite markers); SQL text and provider messages are never copied. */
 export function normalizeDrizzleError(error:unknown,dialect:DrizzleDialect):FrameworkCoreError{
   if(error instanceof FrameworkCoreError)return error
-  const code=machineCode(error);const details=code===undefined?{dialect}:{dialect,providerCode:String(code)}
+  const code=machineCode(error);const classification=classifyPersistenceFailure(error,dialect);const details=code===undefined?{dialect}:{dialect,providerCode:String(code)}
   if(dialect==="postgresql"){
-    if(code==="23505")return new ConflictError("A record with this value already exists",details)
+    if(code==="23505")return new ConflictError("A record with this value already exists",details,classification)
     if(code==="23503")return new BusinessRuleError("Referenced record not found",details)
     if(code==="23502")return new ValidationError("A required field is missing",details)
     if(code==="23514")return new BusinessRuleError("A validation check failed",details)
-    if(code==="40001")return new RetryablePersistenceError("Serialization failure detected — retry the operation",{postgresCode:code})
-    if(code==="40P01")return new RetryablePersistenceError("Deadlock detected — retry the operation",{postgresCode:code})
+    if(code==="40001")return new RetryablePersistenceError("Serialization failure detected — retry the operation",{postgresCode:code},classification)
+    if(code==="40P01")return new RetryablePersistenceError("Deadlock detected — retry the operation",{postgresCode:code},classification)
     if(code==="57014")return new TimeoutError("The database statement exceeded its deadline",details)
-    if(code==="55P03")return new TimeoutError("The database could not acquire a lock in time",details)
+    if(code==="55P03")return new TimeoutError("The database could not acquire a lock in time",details,classification)
   }else if(dialect==="d1"){
-    if(code==="SQLITE_CONSTRAINT_UNIQUE"||code===2067)return new ConflictError("A record with this value already exists",details)
+    if(code==="SQLITE_CONSTRAINT_UNIQUE"||code===2067)return new ConflictError("A record with this value already exists",details,classification)
     if(code==="SQLITE_CONSTRAINT_FOREIGNKEY"||code===787)return new BusinessRuleError("Referenced record not found",details)
     if(code==="SQLITE_CONSTRAINT_NOTNULL"||code===1299)return new ValidationError("A required field is missing",details)
     if(code==="SQLITE_CONSTRAINT_CHECK"||code===275)return new BusinessRuleError("A validation check failed",details)
-    if(code==="SQLITE_BUSY"||code==="SQLITE_LOCKED"||code===5||code===6)return new RetryablePersistenceError("Persistence is temporarily unavailable",details)
+    if(code==="SQLITE_BUSY"||code==="SQLITE_LOCKED"||code===5||code===6)return new RetryablePersistenceError("Persistence is temporarily unavailable",details,classification)
     switch(classifyD1Message(error)){
-      case "conflict":return new ConflictError("A record with this value already exists",details)
+      case "conflict":return new ConflictError("A record with this value already exists",details,classification)
       case "foreign_key":return new BusinessRuleError("Referenced record not found",details)
       case "not_null":return new ValidationError("A required field is missing",details)
       case "check":return new BusinessRuleError("A validation check failed",details)
-      case "retryable":return new RetryablePersistenceError("Persistence is temporarily unavailable",details)
+      case "retryable":return new RetryablePersistenceError("Persistence is temporarily unavailable",details,classification)
       default:break
     }
   }else{
-    if(code==="ER_DUP_ENTRY"||code===1062)return new ConflictError("A record with this value already exists",details)
+    if(code==="ER_DUP_ENTRY"||code===1062)return new ConflictError("A record with this value already exists",details,classification)
     if(code==="ER_NO_REFERENCED_ROW_2"||code===1452)return new BusinessRuleError("Referenced record not found",details)
     if(code==="ER_BAD_NULL_ERROR"||code===1048)return new ValidationError("A required field is missing",details)
     if(code==="ER_CHECK_CONSTRAINT_VIOLATED"||code===3819)return new BusinessRuleError("A validation check failed",details)
-    if(code==="ER_LOCK_DEADLOCK"||code===1213||code==="ER_LOCK_WAIT_TIMEOUT"||code===1205)return new RetryablePersistenceError("Persistence is temporarily unavailable",details)
+    if(code==="ER_LOCK_DEADLOCK"||code===1213||code==="ER_LOCK_WAIT_TIMEOUT"||code===1205)return new RetryablePersistenceError("Persistence is temporarily unavailable",details,classification)
     if(code==="ER_QUERY_TIMEOUT"||code===3024)return new TimeoutError("The database statement exceeded its deadline",details)
   }
-  return new PersistenceError("Persistence operation failed",details)
+  return new PersistenceError("Persistence operation failed",details,classification)
 }
 export function rethrowNormalizedDrizzleError(error:unknown,dialect:DrizzleDialect):never{throw normalizeDrizzleError(error,dialect)}
 /** True when the failure (or any wrapped cause, e.g. a DrizzleQueryError) is a unique-constraint violation. */

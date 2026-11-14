@@ -275,8 +275,16 @@ These differences are intentional. The differential suites accept exactly these 
   independently runs as a separate top-level operation. Opt-in savepoints on PostgreSQL and MySQL remain
   future work.
 - **Driver errors.** Drizzle adapters report any non-framework error that escapes a transaction as
-  `PersistenceError`, with driver detail removed. Business code should throw framework errors (for
-  example `BusinessRuleError`) so its own failures reach the caller.
+  a framework error with driver detail removed (`PersistenceError` when the failure is not recognised).
+  Persistence errors carry a stable `classification` (`deadlock`, `serialization_failure`, `lock_timeout`,
+  `unique_violation`, `unknown`), derived from engine codes along the cause chain; it never carries
+  driver text, and anything unrecognised is `unknown`. Recognised failures keep their existing error
+  type (a deadlock is a `RetryablePersistenceError`, a unique violation a `ConflictError`, a PostgreSQL
+  lock timeout a `TimeoutError`), so read `classification` on those as well. Business code should throw
+  framework errors (for example `BusinessRuleError`) so its own failures reach the caller.
+- **D1 primary-key violations.** A D1 primary-key violation is not mapped to `ConflictError`; it surfaces as a
+  `PersistenceError` whose `classification` is `unique_violation`, while a unique-index violation is a
+  `ConflictError` with the same classification.
 - **Telemetry redaction is broad by design.** The `token` pattern also matches keys such as `maxTokens`.
 - **Deadlines.** Database-enforced deadlines are available only where the adapter reports the
   `transactionTimeouts` capability.
