@@ -348,6 +348,9 @@ These differences are intentional. The differential suites accept exactly these 
   `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } }` instead (see
   [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); the execution mode is removed
   in 0.5.0.
+- **A `JobStore` without `start`.** A store that counts the attempt at claim time is a compatibility fallback and is
+  deprecated (see [reservation and start](spec/execution.md#reservation-and-start-normative)). `JobStore.start` and
+  `JobStore.capabilities` become required in 0.5.0.
 
 ## Entities, queries, and idempotency
 

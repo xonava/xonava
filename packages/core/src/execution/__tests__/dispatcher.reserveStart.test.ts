@@ -137,7 +137,8 @@ describe("dispatcher with a reserve/start store", () => {
 
   it("reports a reserved job from a store without start as lease lost instead of running it", async () => {
     const store = new ReservingStore()
-    const bare: JobStore = { ...store, claimDue: store.claimDue.bind(store), renewLease: store.renewLease.bind(store), markSucceeded: store.markSucceeded.bind(store), markRetrying: store.markRetrying.bind(store), markFailed: store.markFailed.bind(store), start: undefined }
+    const bare: JobStore = { ...store, claimDue: store.claimDue.bind(store), renewLease: store.renewLease.bind(store), markSucceeded: store.markSucceeded.bind(store), markRetrying: store.markRetrying.bind(store), markFailed: store.markFailed.bind(store) }
+    delete (bare as { start?: unknown }).start
     const execute = vi.fn(async () => ({ success: true as const }))
     const registry = createJobRegistry()
     registry.register(definition(execute))

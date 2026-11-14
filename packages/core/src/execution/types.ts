@@ -489,9 +489,13 @@ export interface JobStore {
    * lease: it increments the attempt counter once and stamps `startedAt` (`reserved` becomes false). A stale token, a
    * lapsed lease or a job that is already started is not applied. A reservation whose lease lapses before `start` is
    * claimable again with its attempt counter unchanged. A store that does not implement it counts the attempt at claim.
+   * @deprecated Optional only as a compatibility fallback: `start` becomes required in 0.5.0.
    */
   start?(args: StartJobArgs): Promise<JobStartResult>
-  /** Optional: what this store guarantees; absent means the conservative reading (counted at claim, history best effort). */
+  /**
+   * Optional: what this store guarantees; absent means the conservative reading (counted at claim, history best effort).
+   * @deprecated Optional only as a compatibility fallback: `capabilities` becomes required in 0.5.0.
+   */
   readonly capabilities?: JobStoreCapabilities
   renewLease(args: RenewLeaseArgs): Promise<boolean>
   markSucceeded(args: CompleteJobArgs): Promise<JobTransitionResult>
