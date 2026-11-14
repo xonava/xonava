@@ -6,7 +6,7 @@ import type { AuthorizationFactRevalidator } from "../security/authorizationFact
 import { supportsInteractiveTransactions, isTenantScopedPersistenceProvider, type EntityDescriptor, type PersistenceProvider, type TransactionOptions } from "../persistence/provider"
 import type { QueryOptions } from "../query"
 import { canonicalJsonBytes, hmacSha256Hex } from "../serialization"
-import { isAuthorizedExecutionPlan, type AuthorizationObligation, type AuthorizedExecutionPlan, type DynamicFactEvidence } from "../security"
+import { isAuthorizedExecutionPlan, isUnrestrictedMutationPlan, type AuthorizationObligation, type AuthorizedExecutionPlan, type DynamicFactEvidence } from "../security"
 import type { AuthorizationOperationContext } from "./operationContext"
 import type { AuthorizationDecision, OperationAuthorizationPort, OperationKind } from "./operationDefinition"
 import type { InternalOperationRunContext } from "./operationRunContext"
@@ -27,6 +27,8 @@ export async function authorizeOperation<TInput>(args: {
   readonly operation: AuthorizationOperationContext
   readonly definition: AuthorizedDefinition<TInput>
   readonly input: TInput
+  /** Strict mode: an allowed mutation must carry a plan (restricted or explicitly unrestricted). */
+  readonly requireMutationPlan?: boolean
 }): Promise<AuthorizedExecutionPlan | undefined> {
   const authorizer = args.definition.authorization
   if (authorizer === undefined) return undefined
@@ -38,7 +40,12 @@ export async function authorizeOperation<TInput>(args: {
   if (validated.allowed !== true) {
     throw new ForbiddenError(validated.reason ?? `Operation is not allowed: ${args.definition.key}. Operation ${args.definition.key} is not allowed.`)
   }
-  if (validated.plan === undefined) return undefined
+  if (validated.plan === undefined) {
+    if (args.requireMutationPlan === true && args.definition.kind === "mutation") {
+      throw new ForbiddenError(`Operation ${args.definition.key} is a mutation and its authorization allowed it without an execution plan.`)
+    }
+    return undefined
+  }
   assertPlanMatchesOperation(validated.plan, args.definition, args.operation)
   return validated.plan
 }
@@ -408,7 +415,8 @@ const MASK_DOMAIN = new TextEncoder().encode("framework.authorization-mask:v2\u0
 
 /** Applies field visibility and masking at the final representation boundary. */
 export function applyAuthorizationPlanToResult<TResult>(plan: AuthorizedExecutionPlan | undefined, result: TResult, options: MaskingOptions = {}): TResult {
-  if (!plan) return result
+  // An unrestricted mutation plan constrains nothing, including the representation.
+  if (!plan || isUnrestrictedMutationPlan(plan)) return result
   const key = options.maskingKey
   if (key !== undefined && (!(key instanceof Uint8Array) || key.byteLength < MIN_MASKING_KEY_BYTES)) throw new ConfigurationError(`Masking key must be at least ${MIN_MASKING_KEY_BYTES} bytes`)
   const masks = new Map<string, Extract<AuthorizationObligation, { kind: "mask" }>["strategy"]>()
