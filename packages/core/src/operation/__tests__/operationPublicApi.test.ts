@@ -33,7 +33,7 @@ describe("operation public API", () => {
 
   it("exposes the operation definition contracts", () => {
     expectTypeOf<OperationAtomicity>().toEqualTypeOf<
-       | { kind: "standard"; mode: StandardAtomicityMode; transactionOptions?: import("../../persistence").TransactionOptions }
+       | { kind: "standard"; mode: StandardAtomicityMode; transactionOptions?: import("../../persistence").TransactionOptions; retry?: import("../transactionRetry").TransactionRetryConfig }
       | AtomicBatchAtomicity
     >()
     expectTypeOf<StandardOperationDefinition<{ input: string }, string>>().toMatchTypeOf<OperationDefinition<{ input: string }, string>>()
