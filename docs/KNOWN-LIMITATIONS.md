@@ -326,6 +326,10 @@ These differences are intentional. The differential suites accept exactly these 
 - **`defineInfrastructureRawDataAccess`.** Its structural result no longer opens raw access. Use
   `issueRawDataAccessGrant` and `openRawDataAccess` from `@xonava/core/operation`; the function is removed
   in 0.5.0.
+- **`execution: { kind: "retryable-transaction" }`.** It overlaps with whole-operation retry. Declare
+  `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } }` instead (see
+  [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); the execution mode is removed
+  in 0.5.0.
 
 ## Entities, queries, and idempotency
 

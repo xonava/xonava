@@ -23,6 +23,10 @@ export interface TransactionExecution {
   kind: "transaction"
 }
 
+/**
+ * @deprecated Use `atomicity.retry` (`TransactionRetryConfig`), which retries on classified failures and keeps the
+ * full `execute` context. Removed in 0.5.0.
+ */
 export interface RetryableTransactionExecution {
   kind: "retryable-transaction"
   maxAttempts: number

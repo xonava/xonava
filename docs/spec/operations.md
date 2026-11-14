@@ -48,6 +48,8 @@ When an atomic-batch `after` (representation) hook fails after the batch committ
 
 ## Transaction retry (normative)
 
+**Deprecated:** `execution: { kind: "retryable-transaction" }` is superseded by [whole-operation retry](#whole-operation-retry-normative) (`atomicity.retry`) and is removed in 0.5.0.
+
 `execution: { kind: "retryable-transaction" }` re-runs the whole transaction callback, with a fresh effect scope, only when the failed attempt is known not to have committed: the callback threw a `RetryablePersistenceError` (the provider rolls the transaction back, including every outbox record, audit row, and commit marker it wrote), or the provider reports `TransactionRolledBackError` at commit. Any other failure after the callback returned has an unknown commit outcome and is never retried. Retries use jittered exponential backoff (`delay`, `backoff`, `maxDelay`), stop immediately when the operation signal aborts, and give up with the last error rather than wait past the execution deadline.
 
 ## Whole-operation retry (normative)
