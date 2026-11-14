@@ -259,8 +259,9 @@ registry, or registered as bare descriptors, must call `assertUniqueEntityCacheP
 These differences are intentional. The differential suites accept exactly these behaviours.
 
 - **D1 claim read-back.** D1 reads a claimed job back in a separate statement after the claim `UPDATE`.
-  A `cancel` that lands between the two can leave the claim result without a job whose attempt it
-  consumed. The job ends `cancelled` either way.
+  A `cancel` that lands between the two can leave the claim result without a job it reserved (no
+  attempt was counted for it). The job ends `cancelled` either way. `start` has no such gap: it reads the
+  started job back in the same `UPDATE ... RETURNING`.
 - **Transactions on D1.** D1 has no interactive transactions. Commit-outcome classification is proven
   on PostgreSQL and MySQL only.
 - **MySQL transaction timeouts.** Timeouts use a session `max_execution_time` and
@@ -347,6 +348,9 @@ These differences are intentional. The differential suites accept exactly these 
   `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } }` instead (see
   [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); the execution mode is removed
   in 0.5.0.
+- **A `JobStore` without `start`.** A store that counts the attempt at claim time is a compatibility fallback and is
+  deprecated (see [reservation and start](spec/execution.md#reservation-and-start-normative)). `JobStore.start` and
+  `JobStore.capabilities` become required in 0.5.0.
 
 ## Entities, queries, and idempotency
 
@@ -365,11 +369,19 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Jobs and schedules
 
-- **Lease expiry while queued.** A claimed job that waits behind a slow earlier job in the same batch can
-  lose its lease before it starts. Its attempt was counted at claim time.
-- **Dead-lettering on claim.** Dead-lettering an exhausted claim is a separate statement from the claim.
-  It is safe and idempotent, but not part of the same transaction, and it writes no execution-history
-  row.
+- **Reservation versus start.** A claim only reserves a job; the attempt counts when the dispatcher calls `start`
+  (see [reservation and start](spec/execution.md#reservation-and-start-normative)). A claimed job that waits behind a slow
+  earlier job in the same batch, or whose worker dies before `start`, loses its lease without spending an attempt, and
+  is claimable again with its attempts unchanged. The lease of a reservation is still bounded: the dispatcher renews it
+  right before `start`, so a job that waits longer than one lease duration is reported as `lease_lost` and re-claimed
+  rather than run late. A custom `JobStore` without `start` keeps counting the attempt at claim time, and its jobs can
+  still lose a lease before they start.
+- **Terminal job history.** Every terminal transition writes one execution-history row, including the dead-lettering of
+  an exhausted expired lease inside `claimDue`. The row is atomic with the state change only for a store configured
+  with `executionHistory: "required"` (the MySQL default; `store.capabilities.atomicTerminalHistory` is `true`). With
+  `"best_effort"` (the PostgreSQL and D1 default) the row is written after the change and a failure to write it is
+  reported as `historyError`, not rolled back; check `capabilities.atomicTerminalHistory` before relying on it. A claim
+  dead-letters at most 100 exhausted leases per call, one at a time; the rest wait for the next claim.
 - **Job checkpoints and U+0000.** A job checkpoint whose strings or keys contain U+0000 is refused with a
   `ConfigurationError` on every database, because PostgreSQL `jsonb` cannot store it. Unlike failure text, a
   checkpoint is not replaced, so the resumed state is never silently altered. Checkpoints that MySQL or D1 stored

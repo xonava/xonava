@@ -30,8 +30,9 @@ describe("configurable database and table names",()=>{
     expect((await jobs.getById({id:job.id,requester:system} as never))?.id).toBe(job.id)
     expect(await count(pool,"SELECT COUNT(*) n FROM jobs WHERE id=?",[job.id])).toBe(0)
     expect(await count(pool,`SELECT COUNT(*) n FROM ${q("jobs")} WHERE id=?`,[job.id])).toBe(1)
-    const [claimed]=await jobs.claimDue({requester:system,workerId:"w1",limit:5,leaseDurationMs:60_000})
-    expect(claimed?.id).toBe(job.id)
+    const [reserved]=await jobs.claimDue({requester:system,workerId:"w1",limit:5,leaseDurationMs:60_000})
+    expect(reserved?.id).toBe(job.id)
+    const claimed=(await jobs.start({jobId:job.id,workerId:"w1",claimToken:reserved!.claimToken!})).job
     const progress=new DrizzleMySqlJobProgressStore(pool,{database,tables:{jobs:altName("jobs"),jobProgress:altName("job_progress")}})
     const fence={jobId:job.id,workerId:"w1",claimToken:claimed!.claimToken!,attempt:claimed!.currentAttempt}
     expect((await progress.write(fence,0,{percent:40})).sequence).toBe(1)

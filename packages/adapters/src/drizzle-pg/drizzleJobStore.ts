@@ -1,4 +1,4 @@
-import { and, desc, eq, getTableColumns, gt, inArray, isNull, lte, lt, ne, or, sql, asc, type AnyColumn, type SQL } from "drizzle-orm"
+import { and, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lte, lt, ne, or, sql, asc, type AnyColumn, type SQL } from "drizzle-orm"
 import { ConfigurationError, ConflictError } from "@xonava/core/domain"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import type {
@@ -7,7 +7,7 @@ import type {
   RenewLeaseArgs,
   CompleteJobArgs,
   RetryJobArgs,
-  FailJobArgs, ReleaseJobArgs,
+  FailJobArgs, ReleaseJobArgs, StartJobArgs, JobStartResult, JobStoreCapabilities,
   CancelJobArgs,
   GetJobByIdArgs,
   GetByCorrelationIdArgs,
@@ -61,6 +61,9 @@ function pgText(value: string): string {
   return value.includes("\u0000") ? value.replaceAll("\u0000", "\uFFFD") : value
 }
 
+/** Most exhausted expired leases dead-lettered by one claimDue call; the rest wait for the next call. */
+const DEAD_LETTER_SWEEP_LIMIT = 100
+
 /** Stable, sanitized reason recorded when a final attempt's lease expires. */
 export const LEASE_EXPIRED_ON_FINAL_ATTEMPT = "Lease expired on final attempt"
 
@@ -91,6 +94,8 @@ function readJobScope(row: Record<string, unknown>): StoredJob["scope"] {
 function toStoredJob(row: Record<string, unknown>): StoredJob {
   const scope = readJobScope(row)
   const tenantId = (row.tenantId as string) ?? null
+  // A running row without startedAt is a reservation: claimDue leaves startedAt empty and `start` stamps it.
+  const reserved = row.status === "running" && !row.startedAt
   return {
     id: row.id as string,
     jobType: row.jobType as string,
@@ -102,7 +107,8 @@ function toStoredJob(row: Record<string, unknown>): StoredJob {
     status: row.status as StoredJob["status"],
     priority: row.priority as number,
     currentAttempt: row.attempts as number,
-    attemptsCompleted: Math.max(0, (row.attempts as number) - 1),
+    attemptsCompleted: reserved ? (row.attempts as number) : Math.max(0, (row.attempts as number) - 1),
+    reserved,
     maxAttempts: decodeStoredJobMaxAttempts(row.maxAttempts),
     runAt: new Date(row.runAt as string),
     nextAttemptAt: row.nextAttemptAt ? new Date(row.nextAttemptAt as string) : null,
@@ -168,6 +174,11 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
     this.execStartedAt = this.executions.startedAt!
     this.execFinishedAt = this.executions.finishedAt!
     this.execKeys = Object.fromEntries(REQUIRED_EXEC_COLUMNS.map((col) => [col, propertyKeyFor(this.executionsTable, this.executions[col]!, col)])) as Record<(typeof REQUIRED_EXEC_COLUMNS)[number], string>
+  }
+
+  /** Reserve/start is always on; terminal history is atomic exactly when `executionHistory` is "required". */
+  get capabilities(): JobStoreCapabilities {
+    return { reserveStart: true, atomicTerminalHistory: this.executionHistory === "required" }
   }
 
   private readonly jobsTable: AnyPgTable
@@ -340,12 +351,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
     const requesterScope = this.requesterFilters(args.requester)
     const scope = requesterScope.length > 0 ? and(...requesterScope) : undefined
 
-    // A running job whose lease expired on its final attempt can never be
-    // reclaimed; move it to dead_letter (DB clock) so it is not stuck forever.
-    await this.db.update(this.jobsTable).set({
-      status: "dead_letter", lastError: LEASE_EXPIRED_ON_FINAL_ATTEMPT, completedAt: sql`now()`,
-      leaseOwner: null, claimToken: null, leaseExpiresAt: null,
-    }).where(and(eq(j.status!, "running"), lt(j.leaseExpiresAt!, sql`now()`), sql`${j.attempts!} >= ${j.maxAttempts!}`, ...(scope ? [scope] : [])))
+    await this.deadLetterExhaustedLeases(scope)
 
     const due = or(
       and(inArray(j.status!, ["pending", "retrying"]), lt(j.attempts!, j.maxAttempts!), lte(j.nextAttemptAt ?? j.runAt!, now)),
@@ -367,9 +373,52 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
     const candidates = sql`SELECT ${j.id!} FROM ${this.jobsTable} WHERE ${eligible} ORDER BY ${j.priority!} ASC, ${j.runAt!} ASC, ${j.id!} ASC LIMIT ${args.limit} FOR UPDATE SKIP LOCKED`
     const claimed = await this.db.update(this.jobsTable).set({
       status: "running", leaseOwner: args.workerId, claimToken: sql`gen_random_uuid()::text`, leaseExpiresAt,
-      attempts: sql`${j.attempts!} + 1`, startedAt: now, nextAttemptAt: null,
+      // Reserve only: the attempt counts at `start`, which also stamps startedAt.
+      startedAt: null, nextAttemptAt: null,
     }).where(and(sql`${j.id!} = ANY(ARRAY(${candidates}))`, due, ...(scope ? [scope] : []), noRunningSibling)).returning<Record<string, unknown>>()
     return claimed.map((row) => toStoredJob(row)).sort((left, right) => left.priority - right.priority || left.runAt.getTime() - right.runAt.getTime() || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+  }
+
+  /**
+   * A running job whose lease expired on its final attempt can never be reclaimed; move it to dead_letter (DB clock) so
+   * it is not stuck forever, and write its execution-history row with the state change: in "required" mode through the
+   * session's atomic transition (one transaction), otherwise as a best-effort insert after the fenced UPDATE. Rows are
+   * handled one by one, each fenced on the token it was read with, so a failure leaves only that row for the next call.
+   */
+  private async deadLetterExhaustedLeases(scope: SQL | undefined): Promise<void> {
+    const j = this.jobs
+    const expired = and(eq(j.status!, "running"), lt(j.leaseExpiresAt!, sql`now()`), sql`${j.attempts!} >= ${j.maxAttempts!}`, ...(scope ? [scope] : []))
+    const rows = await this.db.select().from(this.jobsTable).where(expired).limit(DEAD_LETTER_SWEEP_LIMIT) as Record<string, unknown>[]
+    for (const row of rows) {
+      const token = uuidv7()
+      const attempt = row.attempts as number
+      const workerId = (row.leaseOwner as string | null) ?? "lease-expiry"
+      const fence = and(expired, eq(j.id!, row.id as string), row.claimToken == null ? isNull(j.claimToken!) : eq(j.claimToken!, row.claimToken as string))
+      const set = { status: "dead_letter", lastError: LEASE_EXPIRED_ON_FINAL_ATTEMPT, completedAt: sql`now()`, leaseOwner: null, claimToken: null, leaseExpiresAt: null }
+      if (this.executionHistory === "required") {
+        // A history failure leaves the job running (the whole transition rolled back); the next claim retries it.
+        await this.atomicTransition({ where: fence, token, set: { ...set, claimToken: token }, status: "dead_letter", attempt, workerId, error: LEASE_EXPIRED_ON_FINAL_ATTEMPT, jobId: row.id as string, now: new Date() })
+        continue
+      }
+      const result = await this.db.update(this.jobsTable).set(set).where(fence)
+      if (getAffectedRows(result) > 0) await this.recordExecution(row.id as string, "dead_letter", attempt, workerId, LEASE_EXPIRED_ON_FINAL_ATTEMPT, new Date())
+    }
+  }
+
+  /**
+   * Begins the attempt of a reservation: counts it and stamps startedAt, fenced on worker, token, a live lease and an
+   * unstarted reservation, so it applies once and never for a stale claim.
+   */
+  async start(args: StartJobArgs): Promise<JobStartResult> {
+    assertDurableIdentifier(args.workerId, "workerId", 100)
+    const j = this.jobs
+    const owned = and(eq(j.id!, args.jobId), eq(j.leaseOwner!, args.workerId), eq(j.claimToken!, args.claimToken), eq(j.status!, "running"))
+    const rows = await this.db.update(this.jobsTable).set({ attempts: sql`${j.attempts!} + 1`, startedAt: args.now ?? sql`now()` })
+      .where(and(owned, isNull(j.startedAt!), lt(j.attempts!, j.maxAttempts!), gt(j.leaseExpiresAt!, sql`now()`))).returning<Record<string, unknown>>()
+    if (rows[0]) return { applied: true, job: toStoredJob(rows[0]) }
+    // Not applied: the claim is current but already started (or has no attempt left) versus lost.
+    const current = await this.db.select().from(this.jobsTable).where(and(owned, gt(j.leaseExpiresAt!, sql`now()`))).limit(1)
+    return { applied: false, reason: current[0] ? "INVALID_STATE" : "LEASE_LOST" }
   }
 
   async renewLease(args: RenewLeaseArgs): Promise<boolean> {
@@ -405,7 +454,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
   async markSucceeded(args: CompleteJobArgs): Promise<JobTransitionResult> {
     const now = new Date()
     const token = uuidv7()
-    const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, args.workerId), eq(this.jobs.claimToken!, args.claimToken), eq(this.jobs.attempts!, args.attempt), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, sql`now()`))
+    const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, args.workerId), eq(this.jobs.claimToken!, args.claimToken), eq(this.jobs.attempts!, args.attempt), isNotNull(this.jobs.startedAt!), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, sql`now()`))
     if (this.executionHistory === "required") return this.atomicTransition({ where, token, set: { status: "succeeded", resultPayload: args.result ? JSON.stringify(args.result) : null, completedAt: now, leaseOwner: null, claimToken: token, leaseExpiresAt: null }, status: "succeeded", attempt: args.attempt, workerId: args.workerId, jobId: args.jobId, now })
     const result = await this.db.update(this.jobsTable).set({ status: "succeeded", resultPayload: args.result ? JSON.stringify(args.result) : null, completedAt: now, leaseOwner: null, claimToken: null, leaseExpiresAt: null }).where(where)
     const affected = getAffectedRows(result) > 0
@@ -416,7 +465,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
 
   async markRetrying(args: RetryJobArgs): Promise<JobTransitionResult> {
       const now = new Date()
-       const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, args.workerId), eq(this.jobs.claimToken!, args.claimToken), eq(this.jobs.attempts!, args.attempt), lt(this.jobs.attempts!, this.jobs.maxAttempts!), inArray(this.jobs.status!, ["running"]), gt(this.jobs.leaseExpiresAt!, sql`now()`))
+       const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, args.workerId), eq(this.jobs.claimToken!, args.claimToken), eq(this.jobs.attempts!, args.attempt), isNotNull(this.jobs.startedAt!), lt(this.jobs.attempts!, this.jobs.maxAttempts!), inArray(this.jobs.status!, ["running"]), gt(this.jobs.leaseExpiresAt!, sql`now()`))
        const token = uuidv7()
        if (this.executionHistory === "required") return this.atomicTransition({ where, token, set: { status: "retrying", nextAttemptAt: args.nextAttemptAt, lastError: pgText(args.error), leaseOwner: null, claimToken: token, leaseExpiresAt: null }, status: "retrying", attempt: args.attempt, workerId: args.workerId, error: args.error, jobId: args.jobId, now })
        const result = await this.db.update(this.jobsTable).set({ status: "retrying", nextAttemptAt: args.nextAttemptAt, lastError: pgText(args.error), leaseOwner: null, claimToken: null, leaseExpiresAt: null }).where(where)
@@ -426,16 +475,16 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
      return { applied: true, transitionToken: history.token }
   }
 
-  /** Gives a live claim back without consuming the attempt counted at claim time. */
+  /** Gives a live claim back without consuming an attempt: a started claim's attempt is returned, a reservation had none. */
   async release(args: ReleaseJobArgs): Promise<JobTransitionResult> {
     const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, args.workerId), eq(this.jobs.claimToken!, args.claimToken), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, sql`now()`))
-    const result = await this.db.update(this.jobsTable).set({ status: "retrying", attempts: sql`CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END`, nextAttemptAt: args.nextAttemptAt, lastError: pgText(args.reason.slice(0, 512)), leaseOwner: null, leaseExpiresAt: null, claimToken: null }).where(where)
+    const result = await this.db.update(this.jobsTable).set({ status: "retrying", attempts: sql`CASE WHEN ${this.jobs.startedAt!} IS NOT NULL AND ${this.jobs.attempts!} > 0 THEN ${this.jobs.attempts!} - 1 ELSE ${this.jobs.attempts!} END`, nextAttemptAt: args.nextAttemptAt, lastError: pgText(args.reason.slice(0, 512)), leaseOwner: null, leaseExpiresAt: null, claimToken: null }).where(where)
     return getAffectedRows(result) > 0 ? { applied: true } : { applied: false, reason: "LEASE_LOST" }
   }
 
   async markFailed(args: FailJobArgs): Promise<JobTransitionResult> {
     const now = new Date()
-       const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, args.workerId), eq(this.jobs.claimToken!, args.claimToken), eq(this.jobs.attempts!, args.attempt), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, sql`now()`))
+       const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, args.workerId), eq(this.jobs.claimToken!, args.claimToken), eq(this.jobs.attempts!, args.attempt), isNotNull(this.jobs.startedAt!), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, sql`now()`))
        const token = uuidv7()
        if (this.executionHistory === "required") return this.atomicTransition({ where, token, set: { status: args.status, lastError: pgText(args.error), completedAt: now, leaseOwner: null, claimToken: token, leaseExpiresAt: null }, status: args.status, attempt: args.attempt, workerId: args.workerId, error: args.error, jobId: args.jobId, now })
        const result = await this.db.update(this.jobsTable).set({ status: args.status, lastError: pgText(args.error), completedAt: now, leaseOwner: null, claimToken: null, leaseExpiresAt: null }).where(where)
@@ -471,12 +520,13 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
            return historyFailure(error)
          }
        }
-       const rows = await this.db.select().from(this.jobsTable).where(and(...conditions)).limit(1)
-      const row = rows[0] as Record<string, unknown> | undefined
-      if (!row) return { applied: false, reason: "INVALID_STATE" }
-      const history = await this.recordExecution(args.jobId, "cancelled", (row.attempts as number) ?? 0, "cancellation", args.reason, now)
+       // Best effort: the fenced UPDATE decides first, so a lost race never leaves a history row for a state that did not
+      // change. The cancelled row is terminal and immutable, so the attempt read after it is exact.
       const result = await this.db.update(this.jobsTable).set({ status: "cancelled", completedAt: now, lastError: args.reason === undefined ? null : pgText(args.reason), leaseOwner: null, claimToken: null, leaseExpiresAt: null }).where(and(...conditions))
       if (getAffectedRows(result) === 0) return { applied: false, reason: "INVALID_STATE" }
+      const rows = await this.db.select().from(this.jobsTable).where(eq(this.jobs.id!, args.jobId)).limit(1)
+      const attempt = ((rows[0] as Record<string, unknown> | undefined)?.attempts as number | undefined) ?? 0
+      const history = await this.recordExecution(args.jobId, "cancelled", attempt, "cancellation", args.reason, now)
       return { applied: true, transitionToken: history.token }
   }
 

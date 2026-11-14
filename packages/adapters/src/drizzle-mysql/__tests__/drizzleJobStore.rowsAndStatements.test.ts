@@ -18,14 +18,14 @@ const jobRow = (overrides: Record<string, unknown> = {}) => ({
   last_error: null, result_payload: null, metadata: null, partition_key: null, created_at: RUN_AT, started_at: null, completed_at: null, ...overrides,
 })
 const HISTORY_INSERT = "INSERT INTO `job_executions`(id,job_id,attempt,worker_id,status,error_message,started_at,finished_at) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP(3),CURRENT_TIMESTAMP(3))"
-const transitionSql = (set: string, guard = "") => `UPDATE \`jobs\` SET ${set} WHERE id=? AND worker_id=? AND claim_token=? AND attempt=? AND status='running' AND lease_expires_at>CURRENT_TIMESTAMP(3)${guard}`
+const transitionSql = (set: string, guard = "") => `UPDATE \`jobs\` SET ${set} WHERE id=? AND worker_id=? AND claim_token=? AND attempt=? AND status='running' AND started_at IS NOT NULL AND lease_expires_at>CURRENT_TIMESTAMP(3)${guard}`
 const ENQUEUE_INSERT = "INSERT INTO `jobs`(id,job_type,job_version,tenant_id,scope,scope_key,payload,status,priority,attempt,max_attempts,run_at,next_attempt_at,idempotency_key,idempotency_scope,fingerprint,correlation_id,metadata,partition_key) VALUES(?,?,?,?,?,?,?,'pending',?,0,?,?,?,?,?,?,?,?,?)"
 const CLAIM_SELECT = "SELECT j.* FROM `jobs` j WHERE scope=? AND tenant_id IS NULL AND ((status IN ('pending','retrying') AND attempt<max_attempts AND COALESCE(next_attempt_at,run_at)<=?) OR (status='running' AND attempt<max_attempts AND lease_expires_at<CURRENT_TIMESTAMP(3))) AND (partition_key IS NULL OR (NOT EXISTS(SELECT 1 FROM `jobs` sibling WHERE sibling.partition_key=j.partition_key AND sibling.scope=j.scope AND sibling.tenant_id<=>j.tenant_id AND sibling.scope_key<=>j.scope_key AND sibling.status='running' AND sibling.lease_expires_at>CURRENT_TIMESTAMP(3) AND sibling.id<>j.id) AND NOT EXISTS(SELECT 1 FROM `jobs` ahead WHERE ahead.partition_key=j.partition_key AND ahead.scope=j.scope AND ahead.tenant_id<=>j.tenant_id AND ahead.scope_key<=>j.scope_key AND ahead.id<>j.id AND ((ahead.status IN ('pending','retrying') AND ahead.attempt<ahead.max_attempts AND COALESCE(ahead.next_attempt_at,ahead.run_at)<=?) OR (ahead.status='running' AND ahead.attempt<ahead.max_attempts AND ahead.lease_expires_at<CURRENT_TIMESTAMP(3))) AND ((ahead.status='running')>(j.status='running') OR ((ahead.status='running')=(j.status='running') AND (ahead.priority,ahead.run_at,ahead.id)<(j.priority,j.run_at,j.id)))))) ORDER BY priority,run_at,id LIMIT ? FOR UPDATE SKIP LOCKED"
-const CLAIM_UPDATE = "UPDATE `jobs` SET status='running',worker_id=?,claim_token=?,lease_expires_at=TIMESTAMPADD(MICROSECOND,?*1000,CURRENT_TIMESTAMP(3)),attempt=attempt+1,started_at=?,next_attempt_at=NULL WHERE id=? AND (status<>'running' OR lease_expires_at<CURRENT_TIMESTAMP(3))"
+const CLAIM_UPDATE = "UPDATE `jobs` SET status='running',worker_id=?,claim_token=?,lease_expires_at=TIMESTAMPADD(MICROSECOND,?*1000,CURRENT_TIMESTAMP(3)),started_at=NULL,next_attempt_at=NULL WHERE id=? AND (status<>'running' OR lease_expires_at<CURRENT_TIMESTAMP(3))"
 const SWEEP_SELECT = "SELECT id,attempt,worker_id FROM `jobs` WHERE scope=? AND tenant_id IS NULL AND status='running' AND attempt>=max_attempts AND lease_expires_at<CURRENT_TIMESTAMP(3) LIMIT ? FOR UPDATE SKIP LOCKED"
 const DEAD_LETTER_UPDATE = "UPDATE `jobs` SET status='dead_letter',last_error=?,completed_at=CURRENT_TIMESTAMP(3),worker_id=NULL,claim_token=NULL,lease_expires_at=NULL WHERE id=? AND status='running' AND attempt>=max_attempts AND lease_expires_at<CURRENT_TIMESTAMP(3)"
 const RENEW_UPDATE = "UPDATE `jobs` SET lease_expires_at=GREATEST(lease_expires_at,TIMESTAMPADD(MICROSECOND,?*1000,CURRENT_TIMESTAMP(3))) WHERE id=? AND worker_id=? AND claim_token=? AND status='running' AND lease_expires_at>CURRENT_TIMESTAMP(3)"
-const RELEASE_UPDATE = "UPDATE `jobs` SET status='retrying',attempt=GREATEST(attempt-1,0),next_attempt_at=?,last_error=?,worker_id=NULL,claim_token=NULL,lease_expires_at=NULL WHERE id=? AND worker_id=? AND claim_token=? AND status='running' AND lease_expires_at>CURRENT_TIMESTAMP(3)"
+const RELEASE_UPDATE = "UPDATE `jobs` SET status='retrying',attempt=IF(started_at IS NOT NULL,GREATEST(attempt-1,0),attempt),next_attempt_at=?,last_error=?,worker_id=NULL,claim_token=NULL,lease_expires_at=NULL WHERE id=? AND worker_id=? AND claim_token=? AND status='running' AND lease_expires_at>CURRENT_TIMESTAMP(3)"
 const CANCEL_UPDATE = "UPDATE `jobs` SET status='cancelled',completed_at=CURRENT_TIMESTAMP(3),last_error=?,worker_id=NULL,claim_token=NULL,lease_expires_at=NULL WHERE id=? AND scope=? AND tenant_id IS NULL AND status NOT IN ('succeeded','failed','cancelled','dead_letter')"
 const CANCEL_SELECT_LOCK = "SELECT attempt FROM `jobs` WHERE id=? AND scope=? AND tenant_id IS NULL AND status NOT IN ('succeeded','failed','cancelled','dead_letter') FOR UPDATE"
 const PENDING_SELECT = (filter: string) => "SELECT * FROM `jobs` WHERE status IN ('pending','retrying') AND scope=? AND tenant_id IS NULL" + filter + " ORDER BY priority,created_at LIMIT ?"
@@ -42,7 +42,7 @@ describe("MySQL job store: row decoding", () => {
     expect(job).toEqual({
       id: "j1", jobType: "mail", jobVersion: 2, tenantId: "t1", scope: "tenant", executionScope: { kind: "tenant", tenantId: "t1" }, payload: '{"a":2}', status: "running", priority: 7, currentAttempt: 3, attemptsCompleted: 2, maxAttempts: 5,
       runAt: RUN_AT, nextAttemptAt: stamp(1), leaseOwner: "w1", leaseExpiresAt: stamp(2), claimToken: "tok", idempotencyKey: "ik", fingerprint: "v1:abc", correlationId: "corr", lastError: "boom", resultPayload: '{"r":1}',
-      metadata: { m: 1 }, partitionKey: "pk", createdAt: RUN_AT, startedAt: stamp(3), completedAt: stamp(4),
+      metadata: { m: 1 }, partitionKey: "pk", createdAt: RUN_AT, startedAt: stamp(3), completedAt: stamp(4), reserved: false,
     })
   })
 
@@ -191,7 +191,7 @@ describe("MySQL job store: exact statements", () => {
     expect(scripted.calls.map((call) => [call.sql, call.params])).toEqual([
       [SWEEP_SELECT, ["system", 100]],
       [CLAIM_SELECT, ["system", LATER, LATER, 5]],
-      [CLAIM_UPDATE, ["w", expect.any(String), 1_500, LATER, "a"]],
+      [CLAIM_UPDATE, ["w", expect.any(String), 1_500, "a"]],
       ["SELECT * FROM `jobs` WHERE id=?", ["a"]],
     ])
     expect(scripted.events).toEqual(["begin", "commit", "release"])

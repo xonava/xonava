@@ -302,7 +302,8 @@ async function releaseAfterSetupFailure(args: DispatcherConfig & { job: StoredJo
 }
 
 async function executeJob(args: DispatcherConfig & { job: StoredJob; log: DispatcherLogger; clock: DispatcherClock }): Promise<JobOutcome> {
-  const { job, store, registry, workerId, leaseDurationMs, log, clock } = args
+  const { store, registry, workerId, leaseDurationMs, log, clock } = args
+  let job = args.job
   if (!job.claimToken) {
     log.warn?.("Claimed job missing claim token", { jobId: job.id, jobType: job.jobType })
     return { kind: "lease_lost", error: "Claimed job has no claim token" }
@@ -328,15 +329,36 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
     return { kind: "lease_lost", error: errorMessage(error) }
   }
 
+  // Reserve versus start: a reserved job holds a lease but has spent no attempt. The attempt counts here, fenced on
+  // the reservation's token, so a reservation that lapses while queued (or whose worker dies first) costs nothing.
+  if (job.reserved === true) {
+    if (typeof store.start !== "function") {
+      log.error("Job store returned a reserved job but has no start", { jobId: job.id, jobType: job.jobType })
+      return { kind: "lease_lost", error: "Job store cannot start a reserved job" }
+    }
+    let started: Awaited<ReturnType<NonNullable<JobStore["start"]>>>
+    try {
+      started = await store.start({ jobId: job.id, workerId, claimToken, now: clock.now() })
+    } catch (error) {
+      log.warn?.("Job start threw", { jobId: job.id, workerId, error: errorMessage(error) })
+      return { kind: "lease_lost", error: errorMessage(error) }
+    }
+    if (!started.applied || !started.job) {
+      log.warn?.("Job start rejected; reservation lost", { jobId: job.id, workerId, claimToken, reason: started.reason })
+      return { kind: "lease_lost", error: "Job lease was lost" }
+    }
+    job = started.job
+  }
+
   const resolved = resolveJobDefinition(registry, job)
-  if (!resolved) return deferUnrunnableJob(args, claimToken, `Unknown job definition: ${job.jobType}@${job.jobVersion}`)
+  if (!resolved) return deferUnrunnableJob({ ...args, job }, claimToken, `Unknown job definition: ${job.jobType}@${job.jobVersion}`)
   const def = resolved.definition
 
   try {
     assertJobScopeMatches(job.executionScope, def.scope)
   } catch (error) {
     const message = errorMessage(error)
-    const status = await markFailedState({ jobId: job.id, workerId, claimToken: job.claimToken, error: message, status: "dead_letter", attempt: job.currentAttempt }, store)
+    const status = await markFailedState({ jobId: job.id, workerId, claimToken, error: message, status: "dead_letter", attempt: job.currentAttempt }, store)
     return status.applied ? { kind: "dead_letter", error: message } : { kind: "lease_lost", error: status.error ?? message }
   }
 
@@ -350,13 +372,13 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
     validateRetryPolicy(retryPolicy)
   } catch (validationError) {
     const error = `Invalid retry policy: ${errorMessage(validationError)}`
-    const status = await markFailedState({ jobId: job.id, workerId, claimToken: job.claimToken, error, status: "dead_letter", attempt: job.currentAttempt }, store)
+    const status = await markFailedState({ jobId: job.id, workerId, claimToken, error, status: "dead_letter", attempt: job.currentAttempt }, store)
     return status.applied ? { kind: "dead_letter", error } : { kind: "lease_lost", error: status.error ?? error }
   }
 
   if (job.currentAttempt > retryPolicy.maxAttempts) {
     const error = `Job attempt ${job.currentAttempt} exceeds maxAttempts ${retryPolicy.maxAttempts}`
-    const status = await markFailedState({ jobId: job.id, workerId, claimToken: job.claimToken, error, status: "dead_letter", attempt: job.currentAttempt }, store)
+    const status = await markFailedState({ jobId: job.id, workerId, claimToken, error, status: "dead_letter", attempt: job.currentAttempt }, store)
     return status.applied ? { kind: "dead_letter", error } : { kind: "lease_lost", error: status.error ?? error }
   }
 
@@ -375,9 +397,9 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
   } catch (error) {
     // No upcaster path from the stored version on this worker: another worker
     // may still hold the stored version's definition.
-    if (unavailable) return deferUnrunnableJob(args, claimToken, unavailable.message)
+    if (unavailable) return deferUnrunnableJob({ ...args, job }, claimToken, unavailable.message)
     const message = errorMessage(error)
-    const status = await markFailedState({ jobId: job.id, workerId, claimToken: job.claimToken, error: message, status: "dead_letter", attempt: job.currentAttempt }, store)
+    const status = await markFailedState({ jobId: job.id, workerId, claimToken, error: message, status: "dead_letter", attempt: job.currentAttempt }, store)
     return status.applied ? { kind: "dead_letter", error: message } : { kind: "lease_lost", error: status.error ?? message }
   }
 
@@ -505,7 +527,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
       const error = resultError(executionResult)
       // Awaited inside the try so the heartbeat keeps the lease alive until the
       // retry/dead-letter transition has committed.
-      return await handleJobError({ job, store, def, retryPolicy, workerId, claimToken: job.claimToken, execution, error: errorMessage(error), failureKind: classifyFailure(error), now: () => clock.now(), log, onTransitionSettled: stopHeartbeat })
+      return await handleJobError({ job, store, def, retryPolicy, workerId, claimToken, execution, error: errorMessage(error), failureKind: classifyFailure(error), now: () => clock.now(), log, onTransitionSettled: stopHeartbeat })
     }
     const completeArgs: CompleteJobArgs = { jobId: job.id, workerId, claimToken, attempt: job.currentAttempt }
     if (executionResult.data) {
@@ -515,7 +537,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
       try {
         JSON.stringify(executionResult.data)
       } catch (serializationError) {
-        return await handleJobError({ job, store, def, retryPolicy, workerId, claimToken: job.claimToken, execution, error: `Job result is not JSON-serializable: ${errorMessage(serializationError)}`, failureKind: "permanent", now: () => clock.now(), log, onTransitionSettled: stopHeartbeat })
+        return await handleJobError({ job, store, def, retryPolicy, workerId, claimToken, execution, error: `Job result is not JSON-serializable: ${errorMessage(serializationError)}`, failureKind: "permanent", now: () => clock.now(), log, onTransitionSettled: stopHeartbeat })
       }
       completeArgs.result = executionResult.data
     }
@@ -547,7 +569,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
       return { kind: "lease_lost", error: "Job lease was lost" }
     }
     const message = timedOut ? `Job ${job.id} timed out after ${timeoutMs}ms` : errorMessage(error)
-    return await handleJobError({ job, store, def, retryPolicy, workerId, claimToken: job.claimToken, execution, error: message, failureKind: timedOut ? "retryable" : classifyFailure(error), now: () => clock.now(), log, onTransitionSettled: stopHeartbeat })
+    return await handleJobError({ job, store, def, retryPolicy, workerId, claimToken, execution, error: message, failureKind: timedOut ? "retryable" : classifyFailure(error), now: () => clock.now(), log, onTransitionSettled: stopHeartbeat })
   } finally {
     await stopHeartbeat()
     if (timeoutId !== undefined) {

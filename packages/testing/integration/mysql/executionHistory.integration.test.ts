@@ -19,7 +19,7 @@ describe("job store executionHistory modes",()=>{
   const store=(executionHistory:DrizzleMySqlJobStoreOptions["executionHistory"],broken=false)=>new DrizzleMySqlJobStore(pool,{database,...(executionHistory?{executionHistory}:{}),tables:{jobs:altName("jobs"),jobExecutions:broken?"missing_job_executions":altName("job_executions")}})
   const jobRow=async(id:string)=>{const [rows]=await pool.query(`SELECT status,worker_id,claim_token,attempt,last_error,lease_expires_at FROM ${q("jobs")} WHERE id=?`,[id]);return (rows as Record<string,unknown>[])[0]!}
   const history=async(id:string)=>{const [rows]=await pool.query(`SELECT id,status,attempt,error_message FROM ${q("job_executions")} WHERE job_id=? ORDER BY finished_at,id`,[id]);return rows as Record<string,unknown>[]}
-  const claimOne=async(target:DrizzleMySqlJobStore,overrides:Record<string,unknown>={},leaseDurationMs=60_000)=>{const job=await target.enqueue({requester:system,job:systemJob(overrides)} as never);const [claimed]=await target.claimDue({requester:system,workerId:"w1",limit:1,leaseDurationMs});expect(claimed?.id).toBe(job.id);return claimed!}
+  const claimOne=async(target:DrizzleMySqlJobStore,overrides:Record<string,unknown>={},leaseDurationMs=60_000)=>{const job=await target.enqueue({requester:system,job:systemJob(overrides)} as never);const [reserved]=await target.claimDue({requester:system,workerId:"w1",limit:1,leaseDurationMs});expect(reserved?.id).toBe(job.id);expect(reserved).toMatchObject({reserved:true,currentAttempt:0});const started=await target.start({jobId:job.id,workerId:"w1",claimToken:reserved!.claimToken!});expect(started.applied).toBe(true);return started.job!}
   const fence=(job:{id:string;claimToken:string|null;currentAttempt:number})=>({jobId:job.id,workerId:"w1",claimToken:job.claimToken!,attempt:job.currentAttempt})
 
   it("required (the default) commits each transition together with its history row",async()=>{
@@ -86,8 +86,8 @@ describe("job store executionHistory modes",()=>{
     for(const mode of ["required","best_effort"] as const){
       await clearAltDatabase(pool,database)
       const target=store(mode)
-      const stuck=await claimOne(target,{maxAttempts:1,partitionKey:"P"},50)
-      await pause(150)
+      const stuck=await claimOne(target,{maxAttempts:1,partitionKey:"P"},300)
+      await pause(500)
       const next=await target.enqueue({requester:system,job:systemJob({partitionKey:"P",idempotencyKey:"next"})} as never)
       const claimed=await target.claimDue({requester:system,workerId:"w2",limit:10,leaseDurationMs:60_000})
       expect(claimed.map(job=>job.id)).toEqual([next.id])
@@ -98,8 +98,8 @@ describe("job store executionHistory modes",()=>{
 
   it("dead-letter history failure: required keeps the job un-swept atomically, best_effort sweeps it; claims proceed",async()=>{
     const required=store("required",true)
-    const stuck=await claimOne(required,{maxAttempts:1},50)
-    await pause(150)
+    const stuck=await claimOne(required,{maxAttempts:1},300)
+    await pause(500)
     const fresh=await required.enqueue({requester:system,job:systemJob({idempotencyKey:"fresh"})} as never)
     expect((await required.claimDue({requester:system,workerId:"w2",limit:10,leaseDurationMs:60_000})).map(job=>job.id)).toEqual([fresh.id])
     expect(await jobRow(stuck.id)).toMatchObject({status:"running",worker_id:"w1"})

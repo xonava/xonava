@@ -115,7 +115,7 @@ describe("MySQL job store: claiming", () => {
     const scripted = createScriptedMySqlPool((call) => {
       if (call.sql.startsWith("SELECT id,attempt,worker_id")) return []
       if (call.sql.startsWith("SELECT j.*")) return [jobRow({ id: "a" }), jobRow({ id: "b" }), jobRow({ id: "c" })]
-      if (call.sql.startsWith("UPDATE")) return header(call.params[4] === "c" ? 0 : 1)
+      if (call.sql.startsWith("UPDATE")) return header(call.params[3] === "c" ? 0 : 1)
       return [jobRow({ id: String(call.params[0]), status: "running", attempt: 1, worker_id: "w" })]
     })
     const store = new DrizzleMySqlJobStore(scripted.pool as never)
