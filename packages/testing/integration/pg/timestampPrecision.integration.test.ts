@@ -18,6 +18,8 @@ describe("PostgreSQL timestamp precision", () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`)
     await pool.query(await readPostgresMigration("0001_framework.sql", SCHEMA))
     await pool.query(await readPostgresMigration("0002_workflow_signal_buffering.sql", SCHEMA))
+    await pool.query(await readPostgresMigration("0006_schema_version.sql", SCHEMA))
+    await pool.query(await readPostgresMigration("0008_workflow_signal_scope.sql", SCHEMA))
   })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`).catch(() => undefined); await pool.end() })
 

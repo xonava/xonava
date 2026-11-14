@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -203,7 +203,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
   })
 
   const workflowSignals = table(names.workflowSignals, {
-    id: id("id", 100).primaryKey(),
+    id: id("id", 100).notNull(),
     instanceId: id("instance_id", 100).notNull(),
     name: id("name", 100).notNull(),
     payload: json("payload").notNull(),
@@ -213,6 +213,8 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     consumedRevision: bigintNumber("consumed_revision"),
   }, (t) => [
     unique(`${names.workflowSignals}_seq_uq`).on(t.seq),
+    unique(`${names.workflowSignals}_instance_signal_uq`).on(t.instanceId, t.id),
+    index(`${names.workflowSignals}_id_idx`).on(t.id),
     index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.consumedAt, t.seq),
   ])
 

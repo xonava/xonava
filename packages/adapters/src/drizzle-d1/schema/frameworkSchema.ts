@@ -6,7 +6,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../.
  * The D1 reference migrations (`migrations/d1/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count"])
+export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope"])
 
 /**
  * Default physical names of the framework tables the D1 stores read and write with their own SQL, as the reference migrations
@@ -76,7 +76,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
   }, (t) => [index(`${names.workflows}_due_idx`).on(t.status, t.wakeAtMs, t.leaseExpiresAtMs, t.updatedAtMs)])
 
   const workflowSignals = sqliteTable(names.workflowSignals, {
-    id: text("id").primaryKey(),
+    id: text("id").notNull(),
     instanceId: text("instance_id").notNull(),
     name: text("name").notNull(),
     payload: text("payload").notNull(),
@@ -87,6 +87,8 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
   }, (t) => [
     foreignKey({ name: `${names.workflowSignals}_instance_id_fk`, columns: [t.instanceId], foreignColumns: [workflows.id] }).onDelete("cascade"),
     uniqueIndex(`${names.workflowSignals}_seq_uq`).on(t.seq),
+    uniqueIndex(`${names.workflowSignals}_instance_signal_uq`).on(t.instanceId, t.id),
+    index(`${names.workflowSignals}_id_idx`).on(t.id),
     index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.seq).where(sql.raw("consumed_at_ms IS NULL")),
   ])
 

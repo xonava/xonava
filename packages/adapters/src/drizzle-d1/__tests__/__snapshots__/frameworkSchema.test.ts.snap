@@ -95,7 +95,7 @@ exports[`D1 framework schema > declares every framework table as the reference m
   ],
   "workflowSignals": [
     "table framework_workflow_signals",
-    "column id text [SQLiteText] not null primary key",
+    "column id text [SQLiteText] not null",
     "column instance_id text [SQLiteText] not null",
     "column name text [SQLiteText] not null",
     "column payload text [SQLiteText] not null",
@@ -104,6 +104,8 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column consumed_at_ms integer [SQLiteInteger]",
     "column consumed_revision integer [SQLiteInteger]",
     "unique index framework_workflow_signals_seq_uq (seq)",
+    "unique index framework_workflow_signals_instance_signal_uq (instance_id, id)",
+    "index framework_workflow_signals_id_idx (id)",
     "index framework_workflow_signals_pending_idx (instance_id, name, seq) where consumed_at_ms IS NULL",
     "foreign key framework_workflow_signals_instance_id_fk (instance_id) references framework_workflows(id) on delete cascade",
   ],

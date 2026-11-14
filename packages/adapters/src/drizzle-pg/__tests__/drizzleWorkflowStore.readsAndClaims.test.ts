@@ -26,7 +26,7 @@ const none: PoolResponder = () => ({ rows: [], rowCount: 0 })
 const one: PoolResponder = () => ({ rows: [{}], rowCount: 1 })
 
 const LOCK = "SELECT 1 FROM public.workflows WHERE id=$1 AND lease_owner=$2 AND claim_token=$3 AND revision=$4 AND lease_expires_at>clock_timestamp() FOR UPDATE"
-const CONSUME = "UPDATE public.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE id=(SELECT id FROM public.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id"
+const CONSUME = "UPDATE public.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE seq=(SELECT seq FROM public.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id"
 const COMMIT_UPDATE = "UPDATE public.workflows SET workflow_version=$1,status=$2,current_step=$3,variables=$4,step_attempt=$5,compensation_stack=$6,waiting_signal=$7,wake_at=$8,outcome=$9,failure=$14,resume_signal_id=$15,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id=$10 AND lease_owner=$11 AND claim_token=$12 AND revision=$13"
 
 describe("workflow store reads and claims", () => {
@@ -234,15 +234,17 @@ describe("workflow store commit", () => {
 describe("workflow store signal delivery", () => {
   const signal = { id: "sig1", instanceId: "wf1", name: "go", payload: { a: 1 } }
   const INSTANCE = "SELECT status,wake_at,waiting_signal,revision FROM public.workflows WHERE id=$1 FOR UPDATE"
-  const DUPLICATE = "SELECT 1 FROM public.workflow_signals WHERE id=$1"
-  const INSERT = "INSERT INTO public.workflow_signals (id,instance_id,name,payload) VALUES ($1,$2,$3,$4) ON CONFLICT (id) DO NOTHING RETURNING id"
+  const DUPLICATE = "SELECT 1 FROM public.workflow_signals WHERE id=$1 AND instance_id=$2 LIMIT 1"
+  const DUPLICATE_GLOBAL = "SELECT 1 FROM public.workflow_signals WHERE id=$1 LIMIT 1"
+  const LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
+  const INSERT = "INSERT INTO public.workflow_signals (id,instance_id,name,payload) VALUES ($1,$2,$3,$4) ON CONFLICT (instance_id,id) DO NOTHING RETURNING id"
   const WAKE = "UPDATE public.workflows SET status='pending',wake_at=NULL,step_attempt=0,resume_signal_id=$2,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1"
 
   interface Script { instance?: Record<string, unknown> | null; duplicate?: boolean; inserted?: boolean }
   const respond = (script: Script): PoolResponder => (call) => {
     const text = norm(call.sql)
     if (text === INSTANCE) return script.instance === null ? { rows: [], rowCount: 0 } : { rows: [script.instance ?? { status: "pending", wake_at: null, waiting_signal: null, revision: 5 }], rowCount: 1 }
-    if (text === DUPLICATE) return { rows: [], rowCount: script.duplicate ? 1 : 0 }
+    if (text === DUPLICATE || text === DUPLICATE_GLOBAL) return { rows: [], rowCount: script.duplicate ? 1 : 0 }
     if (text === INSERT) return { rows: [], rowCount: script.inserted === false ? 0 : 1 }
     if (text === CONSUME) return { rows: [{ id: "sig1" }], rowCount: 1 }
     return { rows: [], rowCount: 1 }
@@ -254,7 +256,7 @@ describe("workflow store signal delivery", () => {
     expect(statements(calls)).toEqual([
       ["BEGIN", []],
       [INSTANCE, ["wf1"]],
-      [DUPLICATE, ["sig1"]],
+      [DUPLICATE, ["sig1", "wf1"]],
       [INSERT, ["sig1", "wf1", "go", '{"a":1}']],
       ["COMMIT", []],
     ])
@@ -278,6 +280,33 @@ describe("workflow store signal delivery", () => {
     expect(calls.some((call) => norm(call.sql) === WAKE)).toBe(false)
   })
 
+  it("global dedupe takes an advisory lock and looks the id up across every instance", async () => {
+    const { store, calls } = build(respond({}))
+    expect(await store.deliverSignal({ ...signal, dedupe: "global" })).toEqual({ delivered: true, duplicate: false })
+    expect(statements(calls)).toEqual([
+      ["BEGIN", []],
+      [INSTANCE, ["wf1"]],
+      [LOCK, ["public.workflow_signals:sig1"]],
+      [DUPLICATE_GLOBAL, ["sig1"]],
+      [INSERT, ["sig1", "wf1", "go", '{"a":1}']],
+      ["COMMIT", []],
+    ])
+    const dup = build(respond({ duplicate: true }))
+    expect(await dup.store.deliverSignal({ ...signal, dedupe: "global" })).toEqual({ delivered: false, duplicate: true })
+    expect(statements(dup.calls).at(-1)).toEqual(["ROLLBACK", []])
+  })
+
+  it("instance dedupe (the default and the explicit value) takes no lock; an unknown dedupe value is rejected before any statement", async () => {
+    for (const dedupe of [undefined, "instance"] as const) {
+      const { store, calls } = build(respond({}))
+      await store.deliverSignal({ ...signal, ...(dedupe ? { dedupe } : {}) })
+      expect(calls.some((call) => norm(call.sql) === LOCK)).toBe(false)
+    }
+    const { store, calls } = build(respond({}))
+    await expect(store.deliverSignal({ ...signal, dedupe: "everywhere" as never })).rejects.toThrow('Workflow signal dedupe must be "instance" or "global"')
+    expect(calls).toEqual([])
+  })
+
   it("reports an unknown instance without storing anything", async () => {
     const { store, calls } = build(respond({ instance: null }))
     expect(await store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: false })
@@ -287,13 +316,13 @@ describe("workflow store signal delivery", () => {
   it("reports a receipt id that already exists as a duplicate, even for a terminal instance", async () => {
     const dup = build(respond({ duplicate: true, instance: { status: "succeeded", wake_at: null, waiting_signal: null, revision: 1 } }))
     expect(await dup.store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: true })
-    expect(statements(dup.calls)).toEqual([["BEGIN", []], [INSTANCE, ["wf1"]], [DUPLICATE, ["sig1"]], ["ROLLBACK", []]])
+    expect(statements(dup.calls)).toEqual([["BEGIN", []], [INSTANCE, ["wf1"]], [DUPLICATE, ["sig1", "wf1"]], ["ROLLBACK", []]])
   })
 
   it.each(["succeeded", "failed", "cancelled", "compensation_failed"])("stores nothing for a %s instance", async (status) => {
     const { store, calls } = build(respond({ instance: { status, wake_at: null, waiting_signal: null, revision: 1 } }))
     expect(await store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: false })
-    expect(statements(calls)).toEqual([["BEGIN", []], [INSTANCE, ["wf1"]], [DUPLICATE, ["sig1"]], ["ROLLBACK", []]])
+    expect(statements(calls)).toEqual([["BEGIN", []], [INSTANCE, ["wf1"]], [DUPLICATE, ["sig1", "wf1"]], ["ROLLBACK", []]])
   })
 
   it("keeps compensating and waiting instances open for signals", async () => {

@@ -1,8 +1,25 @@
 import type { ExecutionScope } from "../domain/executionScope"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal } from "../workflow/types"
+import { WorkflowDefinitionError } from "./workflowErrors"
 
 export interface StartWorkflowInput { readonly id: string; readonly workflowType: string; readonly workflowVersion: number; readonly executionScope: ExecutionScope; readonly initialStep: string; readonly variables: Readonly<Record<string, unknown>> }
 export interface WorkflowFence { readonly instanceId: string; readonly workerId: string; readonly claimToken: string; readonly revision: number }
+
+/**
+ * How a receipt id is deduplicated. `"instance"` (the default): the id is unique per workflow instance, so the same id on
+ * another instance (or another tenant) is a separate receipt. `"global"` (explicit opt-in): the id is unique across every
+ * instance and tenant of the store, and an id already stored for any instance is a duplicate.
+ */
+export type WorkflowSignalDedupe = "instance" | "global"
+/** A signal to deliver: the receipt without its delivery time, plus the optional dedupe scope (default `"instance"`). */
+export type WorkflowSignalDelivery = Omit<WorkflowSignal, "deliveredAt"> & { readonly dedupe?: WorkflowSignalDedupe }
+
+/** The dedupe scope of a delivery: `undefined` means `"instance"`; anything but `"instance"` or `"global"` is a configuration error. */
+export function resolveWorkflowSignalDedupe(value: unknown): WorkflowSignalDedupe {
+  if (value === undefined || value === "instance") return "instance"
+  if (value === "global") return "global"
+  throw new WorkflowDefinitionError('Workflow signal dedupe must be "instance" or "global"')
+}
 
 /**
  * Signal receipt contract (normative text: docs/spec/workflow.md, "Signals").
@@ -30,12 +47,13 @@ export interface WorkflowStore {
    */
   commit(fence: WorkflowFence, next: WorkflowInstance): Promise<boolean>
   /**
-   * Records a signal receipt. Idempotent by signal id (`{ delivered: false, duplicate: true }`); an unknown or
+   * Records a signal receipt. Idempotent by signal id within the instance (`{ delivered: false, duplicate: true }`; the same id on
+   * another instance, or in another tenant, is a different receipt unless `dedupe: "global"` is requested); an unknown or
    * terminal instance yields `{ delivered: false, duplicate: false }` and stores nothing. Otherwise the receipt is
    * stored (pending) and, when the instance is waiting for that name, the oldest pending receipt of that name is
    * consumed and the instance made pending (`deliverWorkflowSignal`).
    */
-  deliverSignal(signal: Omit<WorkflowSignal, "deliveredAt">, now?: Date): Promise<{ delivered: boolean; duplicate: boolean }>
+  deliverSignal(signal: WorkflowSignalDelivery, now?: Date): Promise<{ delivered: boolean; duplicate: boolean }>
   cancel(instanceId: string, now?: Date): Promise<boolean>
   /**
    * Optional: the most recently delivered receipt with this name, whether pending or consumed. It is NOT

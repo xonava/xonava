@@ -10,6 +10,8 @@ import { applyShippedD1Migrations as applyShipped, d1MigrationStatements as stat
 import { expectSameTables, normalizeSqlExpression, readShippedMigrations, sortedRecord, type ColumnShape, type TableShape } from "../shared/frameworkSchemaShape.js"
 
 /** Tables the reference migrations create for the @xonava/testing fixtures only; no store reads them, so the Drizzle schema omits them. */
+// 0008 keeps the pre-0008 signal table (a published migration never drops a table); it is outside the schema the stores use.
+const RETAINED_LEGACY = ["framework_workflow_signals_before_0008"]
 const FIXTURE_ONLY = ["framework_records", "framework_idempotency", "framework_outbox", "framework_audit", "framework_cache_generations", "framework_leases", "framework_finalizers", "framework_ev1_business_effects"]
 /** Drizzle cannot declare triggers; these stay in reference migration 0001 (a custom drizzle-kit migration for drizzle-kit users). */
 const TRIGGERS = ["framework_temporal_heads_initial", "framework_temporal_heads_transition"]
@@ -36,7 +38,7 @@ function checkExpressions(createSql: string): string[] {
 const foreignKey = (columns: readonly string[], table: string, foreignColumns: readonly string[], onDelete: string) => `(${columns.join(",")}) -> ${table}(${foreignColumns.join(",")}) on delete ${onDelete.toLowerCase()}`
 
 async function catalogShapes(db: D1): Promise<Record<string, TableShape>> {
-  const tables = (await all(db, "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'")).filter((row) => !FIXTURE_ONLY.includes(String(row.name)))
+  const tables = (await all(db, "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'")).filter((row) => !FIXTURE_ONLY.includes(String(row.name)) && !RETAINED_LEGACY.includes(String(row.name)))
   const shapes: [string, TableShape][] = []
   for (const { name, sql } of tables) {
     const table = String(name)

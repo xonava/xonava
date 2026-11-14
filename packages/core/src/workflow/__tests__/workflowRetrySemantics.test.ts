@@ -66,7 +66,7 @@ class MemoryWorkflowStore implements WorkflowStore {
     return true
   }
   async deliverSignal(signal: Omit<WorkflowSignal, "deliveredAt">) {
-    if (this.signals.some((existing) => existing.id === signal.id)) return { delivered: false, duplicate: true }
+    if (this.signals.some((existing) => existing.id === signal.id && existing.instanceId === signal.instanceId)) return { delivered: false, duplicate: true }
     const delivered = { ...signal, deliveredAt: this.clock.now() }
     this.signals.push(delivered)
     const row = this.rows.get(signal.instanceId)
