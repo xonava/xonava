@@ -1,6 +1,6 @@
 import type { StartWorkflowInput, WorkflowFence, WorkflowStore } from "@xonava/core/workflow"
-import type { WorkflowClaim, WorkflowInstance, WorkflowSignal } from "@xonava/core/workflow"
-import { assertWorkflowDurableValue, isWorkflowSignalWait } from "@xonava/core/workflow"
+import type { WorkflowClaim, WorkflowInstance, WorkflowSignal, WorkflowSignalDelivery } from "@xonava/core/workflow"
+import { assertWorkflowDurableValue, isWorkflowSignalWait, resolveWorkflowSignalDedupe } from "@xonava/core/workflow"
 import { pgSchemaName } from "./pgSchemaName"
 import { pgDate } from "./pgUtils"
 import { normalizeDrizzleError } from "../drizzle-shared/errors"
@@ -49,7 +49,7 @@ export class DrizzlePgWorkflowStore implements WorkflowStore {
       if (locked.rowCount !== 1) { await client.query("ROLLBACK"); return false }
       let buffered: string | null = null
       if (isWorkflowSignalWait(next)) {
-        const consumed = await client.query(`UPDATE ${this.schema}.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE id=(SELECT id FROM ${this.schema}.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id`, [fence.instanceId, next.waitingSignal, fence.revision + 1])
+        const consumed = await client.query(`UPDATE ${this.schema}.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE seq=(SELECT seq FROM ${this.schema}.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id`, [fence.instanceId, next.waitingSignal, fence.revision + 1])
         buffered = consumed.rows[0] ? String(consumed.rows[0].id) : null
       }
       // A consumed receipt stores the resumed shape (resumeWorkflowFromBufferedSignal): pending, attempt 0, no timer, resume receipt set.
@@ -68,21 +68,25 @@ export class DrizzlePgWorkflowStore implements WorkflowStore {
    * delivery can never miss a concurrent wait commit. A missing instance yields `{ delivered: false, duplicate: false }`
    * instead of a foreign-key failure, as does a terminal one (nothing is stored). Other provider failures are normalized.
    */
-  async deliverSignal(signal: Omit<WorkflowSignal,"deliveredAt">): Promise<{delivered:boolean;duplicate:boolean}> {
+  async deliverSignal(signal: WorkflowSignalDelivery): Promise<{delivered:boolean;duplicate:boolean}> {
+    const global = resolveWorkflowSignalDedupe(signal.dedupe) === "global"
     const client = await this.pool.connect()
     try {
       await client.query("BEGIN")
       const instance = await client.query(`SELECT status,wake_at,waiting_signal,revision FROM ${this.schema}.workflows WHERE id=$1 FOR UPDATE`, [signal.instanceId])
       const row = instance.rows[0]
       if (!row) { await client.query("ROLLBACK"); return { delivered: false, duplicate: false } }
-      // The receipt id is global: an id stored for any instance is a duplicate, even when this instance is terminal.
-      if ((await client.query(`SELECT 1 FROM ${this.schema}.workflow_signals WHERE id=$1`, [signal.id])).rowCount === 1) { await client.query("ROLLBACK"); return { delivered: false, duplicate: true } }
+      // A receipt id is unique per instance (the unique key), even when this instance is terminal. `dedupe: "global"` widens the
+      // check to every instance; concurrent global deliveries of one id serialize on a transaction-scoped advisory lock, so the
+      // loser sees the winner's committed row.
+      if (global) await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`${this.schema}.workflow_signals:${signal.id}`])
+      if ((await client.query(`SELECT 1 FROM ${this.schema}.workflow_signals WHERE id=$1${global ? "" : " AND instance_id=$2"} LIMIT 1`, global ? [signal.id] : [signal.id, signal.instanceId])).rowCount === 1) { await client.query("ROLLBACK"); return { delivered: false, duplicate: true } }
       if (TERMINAL_STATUSES.has(String(row.status))) { await client.query("ROLLBACK"); return { delivered: false, duplicate: false } }
-      const inserted = await client.query(`INSERT INTO ${this.schema}.workflow_signals (id,instance_id,name,payload) VALUES ($1,$2,$3,$4) ON CONFLICT (id) DO NOTHING RETURNING id`, [signal.id, signal.instanceId, signal.name, JSON.stringify(signal.payload)])
-      // Same id inserted concurrently for another instance (that row's lock is not ours): the loser is a duplicate.
+      const inserted = await client.query(`INSERT INTO ${this.schema}.workflow_signals (id,instance_id,name,payload) VALUES ($1,$2,$3,$4) ON CONFLICT (instance_id,id) DO NOTHING RETURNING id`, [signal.id, signal.instanceId, signal.name, JSON.stringify(signal.payload)])
+      // Same (instance, id) inserted concurrently by a delivery that did not hold our row lock: the loser is a duplicate.
       if (inserted.rowCount !== 1) { await client.query("ROLLBACK"); return { delivered: false, duplicate: true } }
       if (row.status === "waiting" && row.wake_at == null && row.waiting_signal === signal.name) {
-        const consumed = await client.query(`UPDATE ${this.schema}.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE id=(SELECT id FROM ${this.schema}.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id`, [signal.instanceId, signal.name, Number(row.revision) + 1])
+        const consumed = await client.query(`UPDATE ${this.schema}.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE seq=(SELECT seq FROM ${this.schema}.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id`, [signal.instanceId, signal.name, Number(row.revision) + 1])
         await client.query(`UPDATE ${this.schema}.workflows SET status='pending',wake_at=NULL,step_attempt=0,resume_signal_id=$2,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1`, [signal.instanceId, consumed.rows[0]!.id])
       }
       await client.query("COMMIT")

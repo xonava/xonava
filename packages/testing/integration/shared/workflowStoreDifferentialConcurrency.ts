@@ -4,7 +4,7 @@ import {
   type WorkflowDispatchResult, type WorkflowFence, type WorkflowInstance, type WorkflowStepContext, type WorkflowStepDefinition, type WorkflowStepResult, type WorkflowStore,
 } from "@xonava/core/workflow"
 import { forAllAsync, type Rng } from "../../../core/src/__tests__/differential/harness.js"
-import { drive, ManualClock, MemoryWorkflowStore, signalLedgerViolations } from "../../../core/src/__tests__/differential/workflowFixtures.js"
+import { drive, ManualClock, MemoryWorkflowStore, signalKey, signalLedgerViolations } from "../../../core/src/__tests__/differential/workflowFixtures.js"
 import { canonical, coverage, coverageCount, PROPERTY_TIMEOUT_MS, runIndexer, SCOPE, type WorkflowStoreDriver } from "./workflowStoreDifferential.js"
 
 /**
@@ -255,7 +255,7 @@ async function runChain(driver: WorkflowStoreDriver, input: ChainCase): Promise<
   for (const id of ids) rows.push((await control.get(id))!)
   const mine = new Set(ids)
   const receipts = (await driver.receipts()).filter((receipt) => mine.has(receipt.instanceId))
-  expect(signalLedgerViolations({ receipts, consumed: new Set(receipts.filter((receipt) => receipt.consumed).map((receipt) => receipt.id)), rows }), "ledger invariants on the database rows").toEqual([])
+  expect(signalLedgerViolations({ receipts, consumed: new Set(receipts.filter((receipt) => receipt.consumed).map(signalKey)), rows }), "ledger invariants on the database rows").toEqual([])
   expect(new Set(receipts.map((receipt) => receipt.seq)).size, "seq is unique").toBe(receipts.length)
 
   // Every delivery result agrees with the database: stored exactly when delivered, never twice, duplicates only for a stored receipt.
@@ -304,7 +304,7 @@ async function runChain(driver: WorkflowStoreDriver, input: ChainCase): Promise<
     }
   }
   const view = (list: typeof receipts) => list.map((receipt) => ({ id: receipt.id, instanceId: receipt.instanceId, name: receipt.name, consumed: receipt.consumed }))
-  expect(view(receipts), `the consumed / pending split of the ledger matches the sequential replay\n${label}`).toEqual(reference.receipts.map((receipt) => ({ id: receipt.id, instanceId: receipt.instanceId, name: receipt.name, consumed: reference.consumed.has(receipt.id) })))
+  expect(view(receipts), `the consumed / pending split of the ledger matches the sequential replay\n${label}`).toEqual(reference.receipts.map((receipt) => ({ id: receipt.id, instanceId: receipt.instanceId, name: receipt.name, consumed: reference.consumed.has(signalKey(receipt)) })))
   expect({ ...totals }, `dispatch counters match the sequential replay\n${label}`).toEqual({ ...referenceTotals })
 
   // Coverage of the interleavings the run really produced.

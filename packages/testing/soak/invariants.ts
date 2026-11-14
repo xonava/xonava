@@ -1,5 +1,5 @@
 import type { WorkflowInstance } from "@xonava/core/workflow"
-import { signalLedgerViolations } from "../../core/src/__tests__/differential/workflowFixtures.js"
+import { signalKey, signalLedgerViolations } from "../../core/src/__tests__/differential/workflowFixtures.js"
 import type { DbReceipt } from "../integration/shared/workflowSignalBuffering.js"
 
 /**
@@ -96,7 +96,7 @@ export function nonTerminalWorkflows(ids: readonly string[], instances: readonly
 /** The store's signal ledger, plus: a receipt resumes at most one wait, consumed receipts carry a revision, succeeded instances used every signal once. */
 export function signalViolations(input: WorkflowObservation): string[] {
   const { receipts, instances, useCount } = input
-  const consumed = new Set(receipts.filter((receipt) => receipt.consumed).map((receipt) => receipt.id))
+  const consumed = new Set(receipts.filter((receipt) => receipt.consumed).map(signalKey))
   const found = signalLedgerViolations({ receipts, consumed, rows: instances })
   for (const [signalId, uses] of useCount) if (uses > 1) found.push(`receipt ${signalId} resumed ${uses} different waits`)
   for (const receipt of receipts) {
