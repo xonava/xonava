@@ -87,7 +87,7 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
   ],
   "workflowSignals": [
     "table workflow_signals",
-    "column id text [PgText] not null primary key",
+    "column id text [PgText] not null",
     "column instance_id text [PgText] not null",
     "column name text [PgText] not null",
     "column payload jsonb [PgJsonb] not null",
@@ -95,8 +95,10 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column seq bigint [PgBigInt53] not null identity always",
     "column consumed_at timestamp with time zone [PgTimestamp]",
     "column consumed_revision bigint [PgBigInt53]",
+    "index workflow_signals_id_idx (id)",
     "index workflow_signals_pending_idx (instance_id, name, seq) where consumed_at IS NULL",
     "unique workflow_signals_seq_uq (seq)",
+    "unique workflow_signals_instance_signal_uq (instance_id, id)",
     "foreign key workflow_signals_instance_id_fkey (instance_id) references workflows(id) on delete cascade",
   ],
   "workflows": [

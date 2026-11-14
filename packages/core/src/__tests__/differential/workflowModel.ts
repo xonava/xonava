@@ -251,7 +251,7 @@ export class ModelDispatcher {
 
   signal(instanceId: string, name: string, id: string): void {
     const row = this.rows.get(instanceId)
-    if (!row || this.receipts.some((receipt) => receipt.id === id) || isTerminalStatus(row.status)) return
+    if (!row || this.receipts.some((receipt) => receipt.id === id && receipt.instanceId === instanceId) || isTerminalStatus(row.status)) return
     this.receipts.push({ id, instanceId, name, consumed: false })
     // A waiting instance consumes the oldest pending receipt of the awaited name (the new one, unless legacy state left an older one).
     const oldest = this.pending(instanceId, name)[0]!

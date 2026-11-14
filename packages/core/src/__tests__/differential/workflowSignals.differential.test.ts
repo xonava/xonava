@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { forAllAsync, scaledRuns, type Rng } from "./harness"
-import { drive, flush, ManualClock, MemoryWorkflowStore, signalLedgerViolations } from "./workflowFixtures"
+import { drive, flush, ManualClock, MemoryWorkflowStore, signalKey, signalLedgerViolations } from "./workflowFixtures"
 import { buildWorld, generateSignalWorld, LEASE_MS, STEP_TIMEOUT_MS, stableJson, type Behavior, type StepSpec, type World, type WorldSpec } from "./workflowWorld"
 import { ModelDispatcher, type ModelRow } from "./workflowModel"
 import { dispatchWorkflows, type WorkflowDispatchOptions } from "../../workflow/workflowDispatcher"
@@ -113,7 +113,7 @@ async function checkSignalCase(value: SignalCase): Promise<void> {
       case "advance": await clock.jumpTo(clock.current + op.ms); model.time += op.ms; break
       case "signal": {
         const row = model.rows.get(op.id)
-        const known = model.receipts.some((receipt) => receipt.id === op.sid)
+        const known = model.receipts.some((receipt) => receipt.id === op.sid && receipt.instanceId === op.id)
         const expected = !row ? { delivered: false, duplicate: false } : known ? { delivered: false, duplicate: true } : ["succeeded", "failed", "cancelled", "compensation_failed"].includes(row.status) ? { delivered: false, duplicate: false } : { delivered: true, duplicate: false }
         const before = store.receipts.length
         expect(await store.deliverSignal({ id: op.sid, instanceId: op.id, name: op.name, payload: { n: index } }), `${label}: delivery result`).toEqual(expected)
@@ -144,7 +144,7 @@ async function checkSignalCase(value: SignalCase): Promise<void> {
     } else {
       expect(store.receipts.map((receipt) => receipt.id), `${label}: receipts in delivery order`).toEqual(model.receipts.map((receipt) => receipt.id))
     }
-    expect([...store.consumed.keys()].sort(), `${label}: consumed receipts`).toEqual(model.receipts.filter((receipt) => receipt.consumed).map((receipt) => receipt.id).sort())
+    expect([...store.consumed.values()].map((entry) => entry.signalId).sort(), `${label}: consumed receipts`).toEqual(model.receipts.filter((receipt) => receipt.consumed).map((receipt) => receipt.id).sort())
     expectNoViolations(store, label)
   }
   // The resumed step saw exactly the receipt that resumed it: a claim's resume id is the latest consumption of that instance before the claim.
@@ -155,11 +155,11 @@ async function checkSignalCase(value: SignalCase): Promise<void> {
   }
   for (const entry of world.log) if (entry.signalId !== null) {
     coverage.resumedWithSignal++
-    expect(store.receipts.find((receipt) => receipt.id === entry.signalId)?.instanceId, "a step only sees receipts of its own instance").toBe(entry.id)
-    expect(store.consumed.has(entry.signalId), "a step only sees consumed receipts").toBe(true)
+    expect(store.receipts.some((receipt) => receipt.id === entry.signalId && receipt.instanceId === entry.id), "a step only sees receipts of its own instance").toBe(true)
+    expect(store.consumed.has(`${entry.id}\u0000${entry.signalId}`), "a step only sees consumed receipts").toBe(true)
   }
   for (const record of store.consumptions) coverage[record.via === "commit" ? "viaCommit" : "viaDeliver"]++
-  coverage.leftPending += store.receipts.filter((receipt) => !store.consumed.has(receipt.id)).length
+  coverage.leftPending += store.receipts.filter((receipt) => !store.consumed.has(signalKey(receipt))).length
 }
 
 describe("workflow signal buffering — model equivalence", () => {
@@ -248,7 +248,7 @@ describe("workflow signal buffering — delivery contract", () => {
         const revisionBefore = store.rows.get(op.id)?.revision
         const result = await store.deliverSignal({ id: op.sid, instanceId: op.id, name: op.name, payload: {} })
         if (!o) { expect(result, label).toEqual({ delivered: false, duplicate: false }); expect(store.receipts.length, label).toBe(before); continue }
-        if (seen.has(op.sid)) {
+        if (seen.has(`${op.id}:${op.sid}`)) {
           expect(result, `${label}: duplicate id`).toEqual({ delivered: false, duplicate: true })
           expect(store.receipts.length, `${label}: nothing stored`).toBe(before)
           expect(store.rows.get(op.id)!.revision, `${label}: no effect`).toBe(revisionBefore)
@@ -259,7 +259,7 @@ describe("workflow signal buffering — delivery contract", () => {
           expect(store.receipts.length, `${label}: nothing stored for a terminal instance`).toBe(before)
           continue
         }
-        seen.add(op.sid)
+        seen.add(`${op.id}:${op.sid}`)
         expect(result, `${label}: stored`).toEqual({ delivered: true, duplicate: false })
         o.receipts.push({ id: op.sid, name: op.name, consumed: false })
         if (o.wait === op.name) {
@@ -348,7 +348,7 @@ describe("workflow signal buffering — FIFO and no lost signal", () => {
         if (item.t === "deliver") {
           const sid = item.dup && last !== undefined ? last : `s${serial++}`
           const target = store.rows.get(item.id)!
-          const known = store.receipts.some((receipt) => receipt.id === sid)
+          const known = store.receipts.some((receipt) => receipt.id === sid && receipt.instanceId === item.id)
           const result = await store.deliverSignal({ id: sid, instanceId: item.id, name: item.name, payload: { sid } })
           expect(result, "delivery result").toEqual(known ? { delivered: false, duplicate: true } : TERMINAL.includes(target.status) ? { delivered: false, duplicate: false } : { delivered: true, duplicate: false })
           last = sid
@@ -363,7 +363,7 @@ describe("workflow signal buffering — FIFO and no lost signal", () => {
       }
       for (const id of ["i0", "i1"]) expectScriptedFinal(store, world, id, value.script, "drained")
       for (const record of store.consumptions) coverage[record.via === "commit" ? "viaCommit" : "viaDeliver"]++
-      coverage.leftPending += store.receipts.filter((receipt) => !store.consumed.has(receipt.id)).length
+      coverage.leftPending += store.receipts.filter((receipt) => !store.consumed.has(signalKey(receipt))).length
     }, { runs: 200, describe: (value) => JSON.stringify(value) })
   })
 
@@ -420,7 +420,7 @@ describe("workflow signal buffering — FIFO and no lost signal", () => {
       for (const record of base.consumptions.filter((candidate) => candidate.via === "commit")) {
         expect(base.commits.some((commit) => commit.instanceId === record.instanceId && commit.accepted && commit.fenceRevision + 1 === record.revision), "a commit consumption belongs to an accepted fenced commit").toBe(true)
       }
-      coverage.leftPending += base.receipts.filter((receipt) => !base.consumed.has(receipt.id)).length
+      coverage.leftPending += base.receipts.filter((receipt) => !base.consumed.has(signalKey(receipt))).length
     }, { runs: 250, describe: (value) => JSON.stringify(value) })
   })
 })

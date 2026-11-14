@@ -51,6 +51,9 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0007_schedule_failure_count.sql`      | Yes (0.4.0); map the column as `failureCount`, or the schedule store refuses to start; apply it after `0006` |
 | MySQL      | `0008_schedule_failure_count.sql`      | Yes (0.4.0); the schedule store reads and writes `failure_count`; apply it after `0007`              |
 | D1         | `0007_schedule_failure_count.sql`      | Yes (0.4.0); map the column as `failureCount`, or the schedule store refuses to start; apply it after `0006` |
+| PostgreSQL | `0008_workflow_signal_scope.sql`       | Yes (0.4.3); signal ids become unique per instance; the store's insert targets `(instance_id, id)`, so it fails without the new key; apply it after `0007` |
+| MySQL      | `0009_workflow_signal_scope.sql`       | Yes (0.4.3); signal ids become unique per instance (the store works on the old key but keeps dropping a reused id until it is applied); apply it after `0008` |
+| D1         | `0008_workflow_signal_scope.sql`       | Yes (0.4.3); signal ids become unique per instance (the store works on the old key but keeps dropping a reused id until it is applied); apply it after `0007` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -62,6 +65,14 @@ transition, so an un-migrated workflow table breaks every workflow commit, not o
 - **PostgreSQL `0002` is safe to re-run**, but it holds an exclusive lock on `workflow_signals`
   during its backfill and unique-index build.
 - **MySQL `0002` rebuilds tables** through `MODIFY` statements. Plan a maintenance window.
+- **Workflow signal scope (PostgreSQL `0008`, MySQL `0009`, D1 `0008`)** swaps the primary key of `workflow_signals`
+  for a unique `(instance_id, id)` key and adds a plain index on `id`. Existing rows need no change (the old key made
+  every id unique, so every pair is unique). PostgreSQL adds the new constraint before it drops the old one and is safe
+  to re-run; it builds the index under an exclusive lock. MySQL rebuilds the table in one `ALTER`; apply it once. D1
+  (SQLite) cannot drop a primary key, so the file renames the old table to `framework_workflow_signals_before_0008`,
+  creates the new table and copies the rows into it (a published migration never drops a table); apply it once, and
+  `DROP TABLE framework_workflow_signals_before_0008` yourself when you have checked the copy. The old PostgreSQL key is named `workflow_signals_pkey`; a
+  renamed table needs its own constraint name in the file.
 - **Create PostgreSQL indexes with `CREATE INDEX CONCURRENTLY`** in production. It cannot run inside a
   transaction or a `DO` block.
 - **MySQL `0006` rebuilds every framework table** (`MODIFY` of identifier columns to `utf8mb4_0900_bin`, plus a new
@@ -225,11 +236,17 @@ MySQL `TIMESTAMP` columns compare in the session time zone, so every MySQL sessi
 every pooled connection use a UTC session (for example, set `time_zone` to `'+00:00'` when a connection
 opens). `DATE` and `DATETIME` columns are not affected.
 
-### Globally unique signal identifiers
+### Workflow signal identifiers are per instance
 
-Workflow signal identifiers are deduplicated across all instances and tenants. Use globally unique
-identifiers such as UUIDs. A signal whose identifier was already used for another instance returns
-`duplicate: true` and is dropped.
+A signal is identified by its instance and its identifier. Delivering the same identifier to another instance, or in
+another tenant, stores a separate receipt, and delivering it twice to one instance returns `duplicate: true` and
+stores nothing (PostgreSQL `0008`, MySQL `0009`, D1 `0008`). Before 0.4.3 an identifier was unique across all
+instances and tenants, so reusing one on another instance silently dropped the signal; reusing identifiers across
+instances therefore starts delivering after the upgrade. Pass `dedupe: "global"` to `deliverSignal` to keep the old
+rule for one delivery: an identifier already stored for any instance is a duplicate. The option is checked per
+delivery, so it only sees receipts that exist: a default delivery of the same identifier to another instance stays
+accepted. The global check is a lookup in the same transaction (an advisory lock on PostgreSQL, a named lock on MySQL,
+and a conditional insert in D1's atomic batch) and costs one extra index probe on `workflow_signals.id`.
 
 ### Entity cache prefixes
 
