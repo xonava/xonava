@@ -288,7 +288,11 @@ These differences are intentional. The differential suites accept exactly these 
   `Date` that is not UTC midnight is evaluated as that instant. If the database casts it to a calendar
   date, a date-equality deny can be bypassed. JSON request bodies cannot produce `Date` values, so this
   affects only server-side hooks that write `Date`s. Write `date` values as `YYYY-MM-DD` strings in those
-  hooks.
+  hooks, or opt the field in to strict calendar dates with `strictDate: true` in its ABAC catalog entry
+  (`{ key: "dueOn", type: "date", operators: [...], strictDate: true }`). A strict field accepts only a real
+  `YYYY-MM-DD` string or a `Date` at exactly UTC midnight (evaluated as its calendar date) and rejects any
+  other `Date`, number or type with a `ValidationError` before the write is authorized. Strict becomes the
+  default in 0.5.0.
 - **Trusted scopes.** Trusted ABAC and structural scopes are exempt from the caller's query budget by
   identity brand. A cloned scope loses the brand and is charged to the caller, which fails closed.
 - **RFC 3339 parsing.** The parser rejects lowercase `t` and `z` and the leap second `:60`. An unknown

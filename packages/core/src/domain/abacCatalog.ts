@@ -5,6 +5,14 @@ export interface AbacFieldDefinition {
   key: string
   type: AbacFieldType
   operators: PolicyOperator[]
+  /**
+   * `date` fields only. Opt in to strict calendar dates on write: the field
+   * accepts only a real `YYYY-MM-DD` string or a `Date` at exactly UTC midnight
+   * (evaluated as its calendar date); any other `Date`, an invalid `Date`, a
+   * number or another type is a `ValidationError` raised before authorization.
+   * Off by default.
+   */
+  strictDate?: boolean
 }
 
 export interface AbacModuleCatalog {
