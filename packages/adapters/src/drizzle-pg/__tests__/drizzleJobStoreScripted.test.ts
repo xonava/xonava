@@ -150,10 +150,10 @@ describe("PostgreSQL job store: lookups and row decoding", () => {
 
 describe("PostgreSQL job store: claiming and leases", () => {
   it("dead-letters expired final attempts, claims with row locks and orders the result", async () => {
-    const { store, ops } = build((op) => (op.returning ? [jobRow({ id: "b", priority: 2, attempts: 1 }), jobRow({ id: "a", priority: 1, attempts: 1 }), jobRow({ id: "c", priority: 1, attempts: 1, runAt: new Date(RUN_AT.getTime() - 1000) })] : affected(0)))
+    const { store, ops } = build((op) => (op.kind === "select" ? [] : op.returning ? [jobRow({ id: "b", priority: 2, attempts: 1 }), jobRow({ id: "a", priority: 1, attempts: 1 }), jobRow({ id: "c", priority: 1, attempts: 1, runAt: new Date(RUN_AT.getTime() - 1000) })] : affected(0)))
     const claimed = await store.claimDue({ workerId: "w", leaseDurationMs: 5_000, limit: 3, requester: tenant("t1"), now: RUN_AT })
     expect(claimed.map((job) => job.id)).toEqual(["c", "a", "b"])
-    expect(ops[0]!.set).toMatchObject({ status: "dead_letter", lastError: LEASE_EXPIRED_ON_FINAL_ATTEMPT })
+    expect(ops[0]).toMatchObject({ kind: "select", limit: 100 })
     expect(ops[0]!.where!.params).toEqual(expect.arrayContaining(["running", "tenant", "t1"]))
     const claim = ops[1]!
     expect(claim.where!.sql).toContain("FOR UPDATE SKIP LOCKED")
@@ -164,7 +164,7 @@ describe("PostgreSQL job store: claiming and leases", () => {
 
   it("sorts claimed jobs with equal priority and run time by id", async () => {
     const same = [jobRow({ id: "z" }), jobRow({ id: "m" }), jobRow({ id: "a" })]
-    const { store } = build((op) => (op.returning ? same : affected(0)))
+    const { store } = build((op) => (op.kind === "select" ? [] : op.returning ? same : affected(0)))
     expect((await store.claimDue({ workerId: "w", leaseDurationMs: 1, limit: 3, requester: system })).map((job) => job.id)).toEqual(["a", "m", "z"])
   })
 
@@ -223,14 +223,17 @@ describe("PostgreSQL job store: best-effort transitions", () => {
   it("cancels live jobs once, recording history with the observed attempt", async () => {
     const { store, ops } = build((op) => (op.kind === "select" ? [jobRow({ attempts: 2 })] : affected(1)))
     expect(await store.cancel({ jobId: "j", requester: system, reason: "stop\u0000" })).toMatchObject({ applied: true })
-    expect(ops.map(kindOf)).toEqual(["select", "insert", "update"])
-    expect(ops[1]!.values).toMatchObject({ attempt: 2, workerId: "cancellation", status: "cancelled" })
-    expect(ops[2]!.set).toMatchObject({ status: "cancelled", lastError: "stop�" })
+    expect(ops.map(kindOf)).toEqual(["update", "select", "insert"])
+    expect(ops[2]!.values).toMatchObject({ attempt: 2, workerId: "cancellation", status: "cancelled" })
+    expect(ops[0]!.set).toMatchObject({ status: "cancelled", lastError: "stop�" })
     const noReason = build((op) => (op.kind === "select" ? [jobRow({ attempts: null })] : affected(1)))
     await noReason.store.cancel({ jobId: "j", requester: system })
-    expect(noReason.ops[1]!.values).toMatchObject({ attempt: 0, errorMessage: null })
-    expect(noReason.ops[2]!.set).toMatchObject({ lastError: null })
-    expect(await build(() => []).store.cancel({ jobId: "j", requester: system })).toEqual({ applied: false, reason: "INVALID_STATE" })
+    expect(noReason.ops[2]!.values).toMatchObject({ attempt: 0, errorMessage: null })
+    expect(noReason.ops[0]!.set).toMatchObject({ lastError: null })
+    // Nothing to cancel (terminal, missing or out of scope): the fenced UPDATE changes no row and no history is written.
+    const none = build(() => affected(0))
+    expect(await none.store.cancel({ jobId: "j", requester: system })).toEqual({ applied: false, reason: "INVALID_STATE" })
+    expect(none.ops.map(kindOf)).toEqual(["update"])
     const raced = build((op) => (op.kind === "select" ? [jobRow()] : affected(0)))
     expect(await raced.store.cancel({ jobId: "j", requester: system })).toEqual({ applied: false, reason: "INVALID_STATE" })
   })

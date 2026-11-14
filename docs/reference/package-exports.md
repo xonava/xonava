@@ -29,7 +29,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/read-model` | Read-model definition/execution |
 | `@xonava/core/events` | Events plus audit/idempotency/inbox/outbox/lease contracts; `issueReplayGrant`, `assertReplayGrant` and `ReplayGrant` for inbox replay |
 | `@xonava/core/operation` | Operations, services, context, budgets, deadlines, execution, raw-access grants (`issueRawDataAccessGrant`, `openRawDataAccess`) |
-| `@xonava/core/execution` | Jobs, schedules, retry, progress, dispatch |
+| `@xonava/core/execution` | Jobs, schedules, retry, progress, dispatch; the `JobStore` port with its reserve/start transition (`StartJobArgs`, `JobStartResult`, `StoredJob.reserved`) and `JobStoreCapabilities` |
 | `@xonava/core/workflow` | Workflow definitions, state machine, dispatcher, store |
 | `@xonava/core/security` | Scope resolution and authorized execution plans (`createAuthorizedExecutionPlan`, `createUnrestrictedMutationPlan`) |
 | `@xonava/core/storage` | Attachment contract |
@@ -58,7 +58,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 
 | Subpath | Purpose |
 |---|---|
-| `@xonava/testing` | All suite runners |
+| `@xonava/testing` | All suite runners, including `runJobStoreReserveStartContractTests` for a `JobStore` that reserves on claim and counts the attempt at `start` |
 | `@xonava/testing/repositories` | Repository contract suite |
 | `@xonava/testing/predicates` | Predicate contract suite |
 | `@xonava/testing/abac` | ABAC invariant suite |

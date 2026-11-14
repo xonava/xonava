@@ -180,16 +180,22 @@ describe("D1 adapter defect regressions", () => {
     expect(await count("dx_audit")).toBe(0)
   })
 
+  /** Claims one job and starts the reservation (the attempt counts at start), like the dispatcher. */
+  const claimStarted = async (store: ReturnType<typeof jobStore>, workerId = "w1", leaseDurationMs = 60_000) => {
+    const [reserved] = await store.claimDue({ workerId, leaseDurationMs, limit: 10, requester })
+    return (await store.start!({ jobId: reserved!.id, workerId, claimToken: reserved!.claimToken! })).job!
+  }
+
   it("D1-4: required execution history applies transitions and writes complete history rows", async () => {
     const { d1, db } = await setup()
     const store = jobStore(db, "required")
     await store.enqueue({ job: newJob(), requester })
-    const [claimed] = await store.claimDue({ workerId: "w1", leaseDurationMs: 60_000, limit: 10, requester })
-    const result = await store.markSucceeded({ jobId: claimed!.id, workerId: "w1", claimToken: claimed!.claimToken!, attempt: claimed!.currentAttempt, result: { ok: 1 } })
+    const claimed = await claimStarted(store)
+    const result = await store.markSucceeded({ jobId: claimed.id, workerId: "w1", claimToken: claimed.claimToken!, attempt: claimed.currentAttempt, result: { ok: 1 } })
     expect(result, JSON.stringify(result)).toMatchObject({ applied: true })
     expect(await d1.prepare("SELECT status, claim_token FROM dx_jobs").first()).toMatchObject({ status: "succeeded", claim_token: null })
     const history = await d1.prepare("SELECT * FROM dx_execs").first<Record<string, unknown>>()
-    expect(history).toMatchObject({ job_id: claimed!.id, status: "succeeded", worker_id: "w1", attempt: 1 })
+    expect(history).toMatchObject({ job_id: claimed.id, status: "succeeded", worker_id: "w1", attempt: 1 })
     expect(typeof history!.started_at).toBe("number")
     const second = await store.enqueue({ job: newJob({ idempotencyKey: "cancel-me" }), requester })
     expect(await store.cancel({ jobId: second.id, requester, reason: "stop" } as never)).toMatchObject({ applied: true })
@@ -200,9 +206,9 @@ describe("D1 adapter defect regressions", () => {
     const { d1, db } = await setup()
     const store = jobStore(db)
     await store.enqueue({ job: newJob(), requester })
-    const [claimed] = await store.claimDue({ workerId: "w1", leaseDurationMs: 60_000, limit: 10, requester })
-    expect(await store.markSucceeded({ jobId: claimed!.id, workerId: "w1", claimToken: claimed!.claimToken!, attempt: claimed!.currentAttempt })).toMatchObject({ applied: true })
-    expect(await d1.prepare("SELECT job_id, worker_id, status, typeof(started_at) AS t FROM dx_execs").first()).toMatchObject({ job_id: claimed!.id, worker_id: "w1", status: "succeeded", t: "integer" })
+    const claimed = await claimStarted(store)
+    expect(await store.markSucceeded({ jobId: claimed.id, workerId: "w1", claimToken: claimed.claimToken!, attempt: claimed.currentAttempt })).toMatchObject({ applied: true })
+    expect(await d1.prepare("SELECT job_id, worker_id, status, typeof(started_at) AS t FROM dx_execs").first()).toMatchObject({ job_id: claimed.id, worker_id: "w1", status: "succeeded", t: "integer" })
   })
 
   it("D1-4: historyError never carries raw provider messages", async () => {
@@ -210,8 +216,8 @@ describe("D1 adapter defect regressions", () => {
     await d1.exec("CREATE TRIGGER dx_execs_secret BEFORE INSERT ON dx_execs BEGIN SELECT RAISE(ABORT, 'secret internal detail dx_execs'); END")
     const store = jobStore(db, "required")
     await store.enqueue({ job: newJob(), requester })
-    const [claimed] = await store.claimDue({ workerId: "w1", leaseDurationMs: 60_000, limit: 10, requester })
-    const result = await store.markSucceeded({ jobId: claimed!.id, workerId: "w1", claimToken: claimed!.claimToken!, attempt: claimed!.currentAttempt })
+    const claimed = await claimStarted(store)
+    const result = await store.markSucceeded({ jobId: claimed.id, workerId: "w1", claimToken: claimed.claimToken!, attempt: claimed.currentAttempt })
     expect(result).toMatchObject({ applied: false, reason: "HISTORY_FAILED" })
     expect(JSON.stringify(result)).not.toMatch(/secret|dx_execs|D1_ERROR/)
   })
@@ -222,11 +228,19 @@ describe("D1 adapter defect regressions", () => {
     await store.enqueue({ job: newJob({ maxAttempts: 1 }), requester })
     const claimed = await store.claimDue({ workerId: "w1", leaseDurationMs: 60_000, limit: 10, requester })
     expect(claimed).toHaveLength(1)
+    // A reservation that lapses before start spent no attempt: the job is claimable again, not dead-lettered.
+    await d1.prepare("UPDATE dx_jobs SET lease_expires_at = 1").run()
+    const reclaimed = await store.claimDue({ workerId: "w1b", leaseDurationMs: 60_000, limit: 10, requester })
+    expect(reclaimed).toHaveLength(1)
+    expect(reclaimed[0]).toMatchObject({ reserved: true, currentAttempt: 0 })
+    // A started final attempt that lapses can never be reclaimed: the claim dead-letters it, with its history row.
+    await store.start!({ jobId: reclaimed[0]!.id, workerId: "w1b", claimToken: reclaimed[0]!.claimToken! })
     await d1.prepare("UPDATE dx_jobs SET lease_expires_at = 1").run()
     expect(await store.claimDue({ workerId: "w2", leaseDurationMs: 60_000, limit: 10, requester })).toHaveLength(0)
     const row = await d1.prepare("SELECT status, lease_owner, lease_expires_at, claim_token, last_error FROM dx_jobs").first<Record<string, unknown>>()
     expect(row).toMatchObject({ status: "dead_letter", lease_owner: null, lease_expires_at: null, claim_token: null })
     expect(typeof row!.last_error).toBe("string")
+    expect(await d1.prepare("SELECT status, attempt, worker_id FROM dx_execs").all()).toMatchObject({ results: [{ status: "dead_letter", attempt: 1, worker_id: "w1b" }] })
   })
 
   it("D1-5: a claimed job is returned even when its short lease has already elapsed", async () => {
@@ -235,7 +249,7 @@ describe("D1 adapter defect regressions", () => {
     await store.enqueue({ job: newJob(), requester })
     const claimed = await store.claimDue({ workerId: "w1", leaseDurationMs: 1, limit: 10, requester })
     expect(claimed).toHaveLength(1)
-    expect(claimed[0]!.currentAttempt).toBe(1)
+    expect(claimed[0]).toMatchObject({ reserved: true, currentAttempt: 0 })
   })
 
   it("D1-6: atomic outbox rows carry provenance and enforce scope identity", async () => {

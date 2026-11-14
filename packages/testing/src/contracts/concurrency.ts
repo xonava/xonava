@@ -25,8 +25,11 @@ export function runJobStoreConcurrencyContractTests(label: string, options: JobS
       expect(second?.claimToken).not.toBe(first?.claimToken)
 
       await expect(store.renewLease({ jobId: first!.id, workerId: "worker-1", claimToken: first!.claimToken!, extendByMs: 10_000 })).resolves.toBe(false)
+      // A store that only reserves on claim counts the attempt at start, fenced like every other transition.
+      if (first!.reserved === true && store.start) await expect(store.start({ jobId: first!.id, workerId: "worker-1", claimToken: first!.claimToken! })).resolves.toMatchObject({ applied: false, reason: "LEASE_LOST" })
       await expect(store.markSucceeded({ jobId: first!.id, workerId: "worker-1", claimToken: first!.claimToken!, attempt: first!.currentAttempt })).resolves.toMatchObject({ applied: false, reason: "LEASE_LOST" })
-      await expect(store.markSucceeded({ jobId: second!.id, workerId: "worker-2", claimToken: second!.claimToken!, attempt: second!.currentAttempt })).resolves.toMatchObject({ applied: true })
+      const startedSecond = second!.reserved === true && store.start ? (await store.start({ jobId: second!.id, workerId: "worker-2", claimToken: second!.claimToken! })).job : second
+      await expect(store.markSucceeded({ jobId: second!.id, workerId: "worker-2", claimToken: second!.claimToken!, attempt: startedSecond!.currentAttempt })).resolves.toMatchObject({ applied: true })
     })
   })
 }

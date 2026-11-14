@@ -87,8 +87,18 @@ export interface StoredJob {
   /** Serialization partition; at most one job per non-null partition runs at a time. */
   partitionKey: string | null
   createdAt: Date
+  /**
+   * When the current attempt began: set by `start`, never by `claimDue`. A running job without a `startedAt` is only a
+   * reservation (see `reserved`).
+   */
   startedAt: Date | null
   completedAt: Date | null
+  /**
+   * True on a job that `claimDue` reserved and `start` has not yet begun: it holds a lease but no attempt is counted
+   * (`currentAttempt` is the number of attempts already started), and an expired reservation spends nothing. Absent or
+   * false means the claim already counts its attempt (a store without `start`, or a started job).
+   */
+  reserved?: boolean
 }
 
 export type JobResult =
@@ -176,6 +186,35 @@ export class CorruptJobMetadataError extends PermanentJobError {
     super(message, options)
     this.name = "CorruptJobMetadataError"
   }
+}
+
+/** Begins the attempt of a reserved job: counts it and records the start, fenced on the reservation's token. */
+export interface StartJobArgs {
+  jobId: string
+  workerId: string
+  claimToken: string
+  /** Recorded as `startedAt`; the store's clock when omitted. */
+  now?: Date
+}
+
+export interface JobStartResult {
+  applied: boolean
+  /** LEASE_LOST: stale token, wrong worker or expired lease. INVALID_STATE: the job is not a pending reservation. */
+  reason?: "LEASE_LOST" | "INVALID_STATE"
+  /** The started job: same claim token, `currentAttempt` incremented, `reserved` false. Present when applied. */
+  job?: StoredJob
+}
+
+/** What a job store guarantees beyond the base port. */
+export interface JobStoreCapabilities {
+  /** `claimDue` only reserves; `start` counts the attempt. A store without it counts the attempt at claim. */
+  readonly reserveStart: boolean
+  /**
+   * Every terminal transition (succeeded, failed, dead_letter, cancelled), including the dead-lettering of an exhausted
+   * expired lease inside `claimDue`, commits its execution-history row in the same transaction or batch as the state
+   * change. False: history is written after the transition and a failure to write it is reported, not rolled back.
+   */
+  readonly atomicTerminalHistory: boolean
 }
 
 export interface CompleteJobArgs {
@@ -445,14 +484,23 @@ export interface JobStore {
   getByIdempotencyKey(args: GetByIdempotencyKeyArgs): Promise<StoredJob | null>
   /** Every returned running job must carry a fresh, opaque claimToken. */
   claimDue(args: ClaimDueJobsArgs): Promise<StoredJob[]>
+  /**
+   * Optional: begins the attempt of a job `claimDue` returned with `reserved: true`. Fenced on worker, token and a live
+   * lease: it increments the attempt counter once and stamps `startedAt` (`reserved` becomes false). A stale token, a
+   * lapsed lease or a job that is already started is not applied. A reservation whose lease lapses before `start` is
+   * claimable again with its attempt counter unchanged. A store that does not implement it counts the attempt at claim.
+   */
+  start?(args: StartJobArgs): Promise<JobStartResult>
+  /** Optional: what this store guarantees; absent means the conservative reading (counted at claim, history best effort). */
+  readonly capabilities?: JobStoreCapabilities
   renewLease(args: RenewLeaseArgs): Promise<boolean>
   markSucceeded(args: CompleteJobArgs): Promise<JobTransitionResult>
   markRetrying(args: RetryJobArgs): Promise<JobTransitionResult>
   markFailed(args: FailJobArgs): Promise<JobTransitionResult>
   /**
    * Optional: release a live claim without consuming an attempt. The attempt
-   * counted at claim time is given back, the lease is cleared, and the job is
-   * claimable again at `nextAttemptAt`. Fenced on worker, token, and lease.
+   * counted for this claim (when it was started; a reservation has none) is given back, the lease is cleared, and the
+   * job is claimable again at `nextAttemptAt`. Fenced on worker, token, and lease.
    */
   release?(args: ReleaseJobArgs): Promise<JobTransitionResult>
   cancel(args: CancelJobArgs): Promise<JobTransitionResult>
