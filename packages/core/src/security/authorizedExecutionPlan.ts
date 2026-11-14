@@ -8,6 +8,8 @@ import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 // sufficient to make an arbitrary object look like one at an execution
 // boundary, so only this module can register the issued object identity.
 const authorizedExecutionPlans = new WeakSet<object>()
+// Plans issued by `createUnrestrictedMutationPlan` only; same unforgeable-identity rule.
+const unrestrictedMutationPlans = new WeakSet<object>()
 
 export type DynamicFactRevalidation =
   | { readonly kind: "mutation-predicate"; readonly field: string; readonly expectedValue: unknown }
@@ -30,6 +32,37 @@ export function isAuthorizedExecutionPlan(value: unknown): value is AuthorizedEx
   return typeof value === "object" && value !== null &&
     authorizedExecutionPlans.has(value) &&
     Object.isFrozen(value)
+}
+
+/** True only for a plan issued by `createUnrestrictedMutationPlan`. */
+export function isUnrestrictedMutationPlan(value: unknown): boolean {
+  return isAuthorizedExecutionPlan(value) && unrestrictedMutationPlans.has(value)
+}
+
+/**
+ * Issues a plan for a mutation that is deliberately not row-constrained: no
+ * resource predicate and no result projection, only the identity, scope and
+ * `writableFields` allow-list. Use it to make "full row authority" an explicit
+ * decision instead of the absence of a plan.
+ */
+export function createUnrestrictedMutationPlan(args: {
+  readonly identity: ExecutionIdentity
+  readonly scope: ExecutionScope
+  readonly writableFields: ReadonlySet<string>
+}): AuthorizedExecutionPlan {
+  const plan = createAuthorizedExecutionPlan({
+    identity: args.identity,
+    scope: args.scope,
+    action: "unrestricted-mutation",
+    operationKind: "mutation",
+    readableFields: new Set(),
+    writableFields: args.writableFields,
+    obligations: [],
+    dynamicFacts: [],
+    policy: { key: "core.unrestricted-mutation", version: 1, digest: "unrestricted-mutation" },
+  })
+  unrestrictedMutationPlans.add(plan)
+  return plan
 }
 
 function immutableSet<T>(values: ReadonlySet<T>): ReadonlySet<T> {

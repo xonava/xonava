@@ -30,6 +30,8 @@ export interface OperationEnvironment<TPersistence extends PersistenceProvider =
    */
   /** Secret for keyed `hash` masking of authorized results (>= 16 bytes). */
   readonly maskingKey?: Uint8Array
+  /** Strict mutation authority: allowed mutations without an authorization plan fail closed. */
+  readonly requireMutationPlan?: boolean
   readonly onCommittedEffectFailure?: import("./committedEffectFailure").CommittedEffectFailureHandler
 }
 

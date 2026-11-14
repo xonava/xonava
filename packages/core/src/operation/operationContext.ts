@@ -108,6 +108,12 @@ export interface CreateOperationContextArgs {
   outboxSinkFactory?: OutboxSinkFactory
   /** Secret for keyed `hash` masking (>= 16 bytes); without it `hash` masks redact. */
   maskingKey?: Uint8Array
+  /**
+   * Strict mutation authority: an allowed mutation whose authorizer returns no
+   * plan fails closed with a ForbiddenError. Use `createUnrestrictedMutationPlan`
+   * for deliberately unconstrained mutations. Off by default.
+   */
+  requireMutationPlan?: boolean
   /** Alerting hook for best-effort post-commit failures; see OperationEnvironment. */
   onCommittedEffectFailure?: import("./committedEffectFailure").CommittedEffectFailureHandler
   /** Adapter-only commit participants. Never exposed on callback contexts. */
@@ -157,6 +163,7 @@ export function createOperationContext<TPersistence extends PersistenceProvider>
     ...(args.outboxSinkFactory !== undefined ? { outboxSinkFactory: args.outboxSinkFactory } : {}),
     ...(args.onCommittedEffectFailure !== undefined ? { onCommittedEffectFailure: args.onCommittedEffectFailure } : {}),
     ...(args.maskingKey !== undefined ? { maskingKey: args.maskingKey } : {}),
+    ...(args.requireMutationPlan !== undefined ? { requireMutationPlan: args.requireMutationPlan } : {}),
     ...(args.commitMarkers !== undefined ? { commitMarkers: args.commitMarkers } : {}),
   }
 }
