@@ -1,4 +1,4 @@
-import { ConfigurationError } from "../domain"
+import { ConfigurationError, ForbiddenError } from "../domain"
 
 export type OperationResourceKind = "entity" | "read-model" | "port"
 export type OperationResourceAccess = "read" | "write"
@@ -31,6 +31,18 @@ export interface InfrastructureRawDataAccessCapability {
   readonly reviewKey: string
 }
 
+declare const rawDataAccessGrantBrand: unique symbol
+
+/**
+ * Core-issued authority to open raw provider access for exactly one datasource.
+ * Only `issueRawDataAccessGrant` produces one; a structurally identical object, a copy or a cast is refused.
+ */
+export interface RawDataAccessGrant extends InfrastructureRawDataAccessCapability {
+  readonly [rawDataAccessGrantBrand]: true
+}
+
+const issuedGrants = new WeakSet<object>()
+
 export function defineOperationDataAccess(
   declaration: OperationDataAccessDeclaration,
 ): OperationDataAccessDeclaration {
@@ -58,6 +70,10 @@ export function defineOperationDataAccess(
   return Object.freeze({ kind: "declared", datasourceKey: declaration.datasourceKey, resources: Object.freeze(resources) })
 }
 
+/**
+ * @deprecated Returns a validated structural description that no longer opens raw access on its own;
+ * use `issueRawDataAccessGrant` and `openRawDataAccess`. Removed in 0.5.0.
+ */
 export function defineInfrastructureRawDataAccess(
   capability: InfrastructureRawDataAccessCapability,
 ): InfrastructureRawDataAccessCapability {
@@ -66,6 +82,20 @@ export function defineInfrastructureRawDataAccess(
   assertNonEmpty(capability.justification, "Infrastructure raw-access justification")
   assertNonEmpty(capability.reviewKey, "Infrastructure raw-access review key")
   return Object.freeze({ ...capability })
+}
+
+/** Issues a frozen grant bound to `capability.datasourceKey`. Infrastructure code only: never hand this factory to operation code. */
+export function issueRawDataAccessGrant(capability: InfrastructureRawDataAccessCapability): RawDataAccessGrant {
+  const grant = Object.freeze({ ...defineInfrastructureRawDataAccess(capability) }) as RawDataAccessGrant
+  issuedGrants.add(grant)
+  return grant
+}
+
+/** Opens raw access for `datasourceKey`, only by presenting a core-issued grant for that same datasource. */
+export function openRawDataAccess(grant: RawDataAccessGrant, datasourceKey: string): InfrastructureRawDataAccessCapability {
+  if (!grant || typeof grant !== "object" || !issuedGrants.has(grant)) throw new ForbiddenError("Raw data access requires a core-issued grant.")
+  if (grant.datasourceKey !== datasourceKey) throw new ForbiddenError("Raw data access grant is bound to a different datasource.")
+  return grant
 }
 
 function assertNonEmpty(value: string, label: string): void {

@@ -53,6 +53,8 @@ describe("operation public API", () => {
       "createOperationServices",
       "defineInfrastructureRawDataAccess",
       "defineOperationDataAccess",
+      "issueRawDataAccessGrant",
+      "openRawDataAccess",
       "runOperation",
       "runOperationDetailed",
       "validateExecutionBudget",

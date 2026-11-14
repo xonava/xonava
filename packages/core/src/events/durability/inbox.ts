@@ -1,4 +1,5 @@
 import type { DurableAuthorityProvenanceV1, ExecutionScopeId } from "../../domain"
+import type { ReplayGrant } from "./replayGrant"
 
 export type InboxState = "pending" | "claimed" | "retry_scheduled" | "processed" | "dead_lettered"
 export interface InboxClaim { readonly token: string; readonly owner: string; readonly claimedAt: string; readonly leaseExpiresAt: string }
@@ -26,6 +27,18 @@ export interface InboxRecord {
   readonly history: readonly InboxHistoryEntry[]
 }
 export interface InboxKey { readonly consumerKey: string; readonly messageId: string; readonly scopeId: ExecutionScopeId }
+export interface InboxReplayRequest {
+  readonly requestedBy: DurableAuthorityProvenanceV1
+  readonly reason: string
+  /** Core-issued grant from `issueReplayGrant(plan, key)`; verified by the store. Preferred. */
+  readonly grant?: ReplayGrant
+  /**
+   * @deprecated Any caller can pass this boolean. Use `grant` instead. Still
+   * accepted when no grant is given; removed in 0.5.0. With neither, replay fails closed.
+   */
+  readonly authorized?: true
+  readonly validateReplayEligibility: () => void
+}
 export interface InboxPort {
   observe(record: InboxRecord): Promise<InboxRecord>
   get(key: InboxKey): Promise<InboxRecord | null>
@@ -39,5 +52,5 @@ export interface InboxPort {
   acknowledge<T>(key: InboxKey, token: string, localMutation: (transaction?: unknown) => Promise<T>): Promise<{ record: InboxRecord; result: T }>
   scheduleRetry(key: InboxKey, token: string, failureCode: string, delayMs: number, maxAttempts: number): Promise<InboxRecord>
   deadLetter(key: InboxKey, token: string, failureCode: string): Promise<InboxRecord>
-  replay(key: InboxKey, request: { requestedBy: DurableAuthorityProvenanceV1; reason: string; authorized: true; validateReplayEligibility: () => void }): Promise<InboxRecord>
+  replay(key: InboxKey, request: InboxReplayRequest): Promise<InboxRecord>
 }

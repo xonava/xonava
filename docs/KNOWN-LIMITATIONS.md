@@ -280,6 +280,10 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Authorization
 
+- **Strict mutation-plan mode and atomic-batch.** `requireMutationPlan` does not support atomic-batch
+  mutations yet: they cannot carry a mutation plan (their commands are opaque), so the pipeline refuses
+  them with a `ConfigurationError` before authorizing. Keep the option off for environments that run
+  atomic-batch mutations.
 - **Read allowlists in the lowest tier.** A lowest-tier allow with a read map narrows the readable
   fields even when a higher tier decides the row, because read maps are allowlists.
 - **Soft deletes.** If an ABAC policy condition references a soft-delete field, plan-constrained soft
@@ -293,6 +297,15 @@ These differences are intentional. The differential suites accept exactly these 
   identity brand. A cloned scope loses the brand and is charged to the caller, which fails closed.
 - **RFC 3339 parsing.** The parser rejects lowercase `t` and `z` and the leap second `:60`. An unknown
   operator evaluates to `FALSE`; validated inputs never reach it.
+
+## Deprecations
+
+- **`InboxPort.replay()` `authorized: true`.** Any caller can pass this boolean. Pass `grant`, from
+  `issueReplayGrant(plan, key)` in `@xonava/core/events`, instead. The boolean is still accepted when no
+  grant is given and is removed in 0.5.0. A request with neither is refused.
+- **`defineInfrastructureRawDataAccess`.** Its structural result no longer opens raw access. Use
+  `issueRawDataAccessGrant` and `openRawDataAccess` from `@xonava/core/operation`; the function is removed
+  in 0.5.0.
 
 ## Entities, queries, and idempotency
 
