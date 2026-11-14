@@ -18,9 +18,9 @@ export interface NestedDurableEffectsHarness {
   counts(id: string): Promise<{ items: number; audit: number; outbox: number }>
 }
 
-const scope = { kind: "platform", platformKey: "nested" } as const
+export const scope = { kind: "platform", platformKey: "nested" } as const
 const actor = { id: "nested-user", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2026-09-10T00:00:00.000Z" } }
-const allow = { authorize: async () => ({ allowed: true }) }
+export const allow = { authorize: async () => ({ allowed: true }) }
 
 /**
  * A joined child writes a row, registers a durable outbox effect and has
@@ -50,7 +50,7 @@ export async function assertNestedDurableEffectsRefusedWithoutTransactions(harne
   expect(await harness.counts(id)).toEqual({ items: 0, audit: 0, outbox: 0 })
 }
 
-function nestedOperations(harness: NestedDurableEffectsHarness, prefix: string) {
+export function nestedOperations(harness: NestedDurableEffectsHarness, prefix: string) {
   const environment = () => ({
     ...createOperationContext({ persistence: harness.persistence, runtimeCapabilities: { deferredExecution: false, cache: false }, auditSinkFactory: harness.auditSinkFactory, outboxSinkFactory: harness.outboxSinkFactory }),
     request: { requestId: `${prefix}-request`, correlationId: `${prefix}-correlation`, identity: { actor, subject: actor }, scope, scopeId: encodeExecutionScopeId(scope) } as never,
