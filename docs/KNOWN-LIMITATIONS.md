@@ -303,6 +303,9 @@ These differences are intentional. The differential suites accept exactly these 
 - **`InboxPort.replay()` `authorized: true`.** Any caller can pass this boolean. Pass `grant`, from
   `issueReplayGrant(plan, key)` in `@xonava/core/events`, instead. The boolean is still accepted when no
   grant is given and is removed in 0.5.0. A request with neither is refused.
+- **`defineInfrastructureRawDataAccess`.** Its structural result no longer opens raw access. Use
+  `issueRawDataAccessGrant` and `openRawDataAccess` from `@xonava/core/operation`; the function is removed
+  in 0.5.0.
 
 ## Entities, queries, and idempotency
 
