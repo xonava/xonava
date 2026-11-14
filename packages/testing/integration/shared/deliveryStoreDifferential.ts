@@ -5,7 +5,7 @@ import { consumeInboxMessage, defineConsumer, deliverOutboxMessage, type InboxRe
 import type { BackoffPolicy } from "@xonava/core/resilience"
 import { forAllAsync, scaledRuns } from "../../../core/src/__tests__/differential/harness.js"
 import {
-  EVENT_TYPE, HOUR, INBOX_KEYS, MINUTE, OPERATOR, OUTBOX_KEYS, POLICIES, PROVENANCE, T0, describeOps, generateOps, inboxRecordFor, inboxView, outboxRecordFor, outboxView, shrinkOps,
+  EVENT_TYPE, HOUR, INBOX_KEYS, MINUTE, OPERATOR, OUTBOX_KEYS, POLICIES, PROVENANCE, T0, replayGrantFor, describeOps, generateOps, inboxRecordFor, inboxView, outboxRecordFor, outboxView, shrinkOps,
   ModelDelivery, type Behaviour, type DeliverySide, type Op, type TokenRef,
   PAST_RETENTION_MS, PRUNE_TTL_MS,
 } from "./deliveryStoreDifferentialModel.js"
@@ -101,8 +101,9 @@ async function perform(ctx: Ctx, op: Exclude<Op, { t: "advance" } | { t: "prune"
     case "deadLetter": return { record: await side.inbox.deadLetter(ikey(op.cell), tokenFor(ctx, "i", op.cell, op.token), op.code) }
     case "replay": {
       const reason = op.variant === "emptyReason" ? "" : op.variant === "longReason" ? "x".repeat(1025) : op.reason
-      const authorized = (op.variant === "unauthorized" ? false : true) as true
-      return { record: await side.inbox.replay(ikey(op.cell), { requestedBy: OPERATOR, reason, authorized, validateReplayEligibility: () => { if (op.variant === "ineligible") throw new Error("ineligible") } }) }
+      // "unauthorized" presents a forged, structurally identical grant (never issued by core).
+      const grant = op.variant === "unauthorized" ? ({ ...replayGrantFor(ikey(op.cell)) }) as never : replayGrantFor(ikey(op.cell))
+      return { record: await side.inbox.replay(ikey(op.cell), { requestedBy: OPERATOR, reason, grant, validateReplayEligibility: () => { if (op.variant === "ineligible") throw new Error("ineligible") } }) }
     }
     case "consume": {
       const key = ikey(op.cell)
@@ -242,6 +243,7 @@ export function defineDeliveryRegressions(driver: DeliveryDriver): void {
     await expect(driver.inbox.scheduleRetry(unseen, "t", "E", 0, 3)).rejects.toMatchObject({ code: "CONFLICT" })
     await expect(driver.inbox.deadLetter(unseen, "t", "E")).rejects.toMatchObject({ code: "CONFLICT" })
     await expect(driver.inbox.replay(unseen, { requestedBy: OPERATOR, reason: "r", authorized: true, validateReplayEligibility: () => undefined })).rejects.toMatchObject({ code: "CONFLICT" })
+    await expect(driver.inbox.replay(unseen, { requestedBy: OPERATOR, reason: "r", grant: replayGrantFor(unseen), validateReplayEligibility: () => undefined })).rejects.toMatchObject({ code: "CONFLICT" })
     expect(await driver.inbox.get(unseen)).toBeNull()
     const unsent = OUTBOX_KEYS[3]!
     await expect(driver.outbox.claim(unsent, "w1", MINUTE)).rejects.toMatchObject({ code: "CONFLICT" })
@@ -275,7 +277,7 @@ export function defineDeliveryRegressions(driver: DeliveryDriver): void {
     expect(again.nextAttemptAt).toBeUndefined()
     const dead = await driver.inbox.scheduleRetry(key, again.claim!.token, "BROKER_DOWN", 0, 2)
     expect(dead).toMatchObject({ state: "dead_lettered", history: [{ generation: 0, terminalState: "dead_lettered", failure: { code: "BROKER_DOWN", retryable: false } }] })
-    const replayed = await driver.inbox.replay(key, { requestedBy: OPERATOR, reason: "fixed", authorized: true, validateReplayEligibility: () => undefined })
+    const replayed = await driver.inbox.replay(key, { requestedBy: OPERATOR, reason: "fixed", grant: replayGrantFor(key), validateReplayEligibility: () => undefined })
     expect(replayed).toMatchObject({ state: "pending", attempt: 0, replayGeneration: 1, replay: { kind: "replayed", replayGeneration: 1, reason: "fixed" }, history: [{ generation: 0 }] })
   })
 

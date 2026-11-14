@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest"
 import { ConfigurationError, ConflictError, StaleClaimError } from "@xonava/core/domain"
-import type { InboxKey, InboxRecord, OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
+import { createAuthorizedExecutionPlan } from "@xonava/core/security"
+import { issueReplayGrant, type InboxKey, type InboxRecord, type OutboxDeliveryKey, type OutboxDeliveryRecord } from "@xonava/core/events"
 import type { WorkflowFence, WorkflowInstance } from "@xonava/core/workflow"
 import {
   createD1LeaseStore, createDrizzleD1InboxStore, createDrizzleD1OutboxStore, D1AtomicLeaseBackend, D1AtomicRecordBackend, DrizzleD1InboxStore,
@@ -25,6 +26,8 @@ const row = (query: string) => d1.sqlite.prepare(query).get() as Record<string, 
 
 const SCOPE = "fscope:v1:a" as never
 const PROVENANCE = { format: "framework.authority-provenance", formatVersion: 1, correlationId: "corr-1" } as never
+const OPERATOR_PRINCIPAL = { id: "op", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2026-09-17T00:00:00Z" } } as const
+const replayGrant = (target: InboxKey) => issueReplayGrant(createAuthorizedExecutionPlan({ identity: { actor: OPERATOR_PRINCIPAL, subject: OPERATOR_PRINCIPAL }, scope: { kind: "application", applicationKey: "app" }, action: "replay", operationKind: "mutation", readableFields: new Set(), writableFields: new Set(), obligations: [], dynamicFacts: [], policy: { key: "p", version: 1, digest: "d" } }), target)
 const inboxKey: InboxKey = { consumerKey: "c1", messageId: "m1", scopeId: SCOPE }
 const inboxRecord = (key: InboxKey = inboxKey): InboxRecord => {
   const at = new Date().toISOString()
@@ -69,14 +72,17 @@ describe("D1 atomic record backend, inbox and outbox stores", () => {
     expect(dead.state).toBe("dead_lettered")
     const operator = { format: "framework.authority-provenance", formatVersion: 1, correlationId: "operator" } as never
     const eligibility: string[] = []
-    const request = { requestedBy: operator, reason: "retry after fix", authorized: true as const, validateReplayEligibility: () => { eligibility.push("checked") } }
-    expect(() => store.replay(inboxKey, { ...request, authorized: false as never })).toThrow(ConfigurationError)
+    const request = { requestedBy: operator, reason: "retry after fix", grant: replayGrant(inboxKey), validateReplayEligibility: () => { eligibility.push("checked") } }
+    expect(() => store.replay(inboxKey, { ...request, grant: { ...request.grant } })).toThrow(ConfigurationError)
+    expect(() => store.replay(inboxKey, { requestedBy: operator, reason: "r", authorized: false as never, validateReplayEligibility: () => undefined })).toThrow(ConfigurationError)
     expect(eligibility).toEqual([])
     const replayed = await store.replay(inboxKey, request)
     expect(replayed).toMatchObject({ state: "pending", replayGeneration: 1 })
     expect(eligibility).toEqual(["checked"])
     await expect(store.replay(inboxKey, request)).rejects.toThrow()
-    await expect(store.replay({ ...inboxKey, messageId: "never" }, request)).rejects.toBeInstanceOf(ConflictError)
+    const never = { ...inboxKey, messageId: "never" }
+    expect(() => store.replay(never, request)).toThrow("different inbox record")
+    await expect(store.replay(never, { ...request, grant: replayGrant(never) })).rejects.toBeInstanceOf(ConflictError)
     expect(row("SELECT revision FROM inbox_records")!.revision).toBeGreaterThanOrEqual(5)
   })
 

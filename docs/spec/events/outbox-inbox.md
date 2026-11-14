@@ -12,7 +12,7 @@ The transitions are defined once as pure functions in `@xonava/core/events` (`cl
 - **Fencing:** every transition after a claim requires the live, unexpired token; otherwise it fails with `STALE_CLAIM`.
 - **Failure:** a failure schedules a retry after the given delay, or dead-letters once `attempt ≥ maxAttempts`. Failure codes are stable identifiers (`[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}`); anything else is recorded as `DELIVERY_FAILED`, so no free text reaches durable state.
 - **Append:** idempotent; reusing a message id with a different idempotency key is a conflict.
-- **Replay:** only `dead_lettered` inbox records replay, under a new generation, with a non-empty reason; history is preserved.
+- **Replay:** only `dead_lettered` inbox records replay, under a new generation, with a non-empty reason; history is preserved. A replay request carries `grant`, issued by `issueReplayGrant(plan, key)` from a mutation `AuthorizedExecutionPlan`. The grant is frozen, registered in core, and bound to one inbox key; stores MUST verify it with `assertReplayGrant` and reject plain, copied, serialized, prototype-derived or cast objects and grants for another key. The boolean `authorized: true` is deprecated, accepted only when no `grant` is given, and removed in 0.5.0. A request with neither fails closed.
 
 ## Retention (normative)
 

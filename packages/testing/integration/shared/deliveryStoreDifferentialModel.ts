@@ -1,10 +1,11 @@
 import {
-  acknowledgeInboxRecord, appendOutboxDelivery, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord, markOutboxDeliveryPublished,
+  acknowledgeInboxRecord, appendOutboxDelivery, assertReplayAuthorization, issueReplayGrant, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord, markOutboxDeliveryPublished,
   observeInboxRecord, recordOutboxDeliveryFailure, renewInboxClaim, replayInboxRecord, scheduleInboxRetry,
   validateInboxPrune, validateOutboxPrune,
   type InboxKey, type InboxPort, type InboxRecord, type InboxRetentionPort, type OutboxDeliveryKey, type OutboxDeliveryRecord, type OutboxRetentionPort, type OutboxStore,
 } from "@xonava/core/events"
 import { ConfigurationError, ConflictError, type DurableAuthorityProvenanceV1 } from "@xonava/core/domain"
+import { createAuthorizedExecutionPlan } from "@xonava/core/security"
 import type { Rng } from "../../../core/src/__tests__/differential/harness.js"
 
 /**
@@ -39,6 +40,12 @@ export const SCOPE_A = "fscope:v1:a" as never
 export const SCOPE_B = "fscope:v1:b" as never
 export const PROVENANCE = { format: "framework.authority-provenance", formatVersion: 1, correlationId: "corr-1" } as unknown as DurableAuthorityProvenanceV1
 export const OPERATOR = { format: "framework.authority-provenance", formatVersion: 1, correlationId: "operator" } as unknown as DurableAuthorityProvenanceV1
+const OPERATOR_PRINCIPAL = { id: "operator", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2026-09-17T00:00:00Z" } } as const
+/** A core-issued replay grant for `key`, backed by a real mutation plan. */
+export const replayGrantFor = (key: InboxKey) => issueReplayGrant(createAuthorizedExecutionPlan({
+  identity: { actor: OPERATOR_PRINCIPAL, subject: OPERATOR_PRINCIPAL }, scope: { kind: "application", applicationKey: "ops" }, action: "inbox.replay", operationKind: "mutation",
+  readableFields: new Set(), writableFields: new Set(), obligations: [], dynamicFacts: [], policy: { key: "replay", version: 1, digest: "d" },
+}), key)
 export const EVENT_TYPE = "order.placed"
 
 /** Inbox cells: a key is consumer + message + scope; the cells share message ids across scopes and consumers. */
@@ -189,7 +196,7 @@ export class ModelDelivery implements DeliverySide {
       return next
     },
     replay: async (key, request) => {
-      if (request.authorized !== true) throw new ConfigurationError("Replay requires authorization")
+      assertReplayAuthorization(request, key)
       request.validateReplayEligibility()
       const next = replayInboxRecord(existing(this.inboxRecords.get(inboxKeyOf(key)), "Only dead-lettered delivery may be replayed"), { requestedBy: request.requestedBy, reason: request.reason, now: this.now() })
       this.inboxRecords.set(inboxKeyOf(key), next)

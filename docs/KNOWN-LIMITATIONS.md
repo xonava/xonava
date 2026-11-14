@@ -294,6 +294,12 @@ These differences are intentional. The differential suites accept exactly these 
 - **RFC 3339 parsing.** The parser rejects lowercase `t` and `z` and the leap second `:60`. An unknown
   operator evaluates to `FALSE`; validated inputs never reach it.
 
+## Deprecations
+
+- **`InboxPort.replay()` `authorized: true`.** Any caller can pass this boolean. Pass `grant`, from
+  `issueReplayGrant(plan, key)` in `@xonava/core/events`, instead. The boolean is still accepted when no
+  grant is given and is removed in 0.5.0. A request with neither is refused.
+
 ## Entities, queries, and idempotency
 
 - **Custom fields with durable codecs** are rejected. Persistence does not apply the codecs on write or read.
