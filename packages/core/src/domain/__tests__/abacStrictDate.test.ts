@@ -59,24 +59,8 @@ describe("strict date fields", () => {
     for (const action of ["create", "update"]) expect(write(b, v, action)).toThrow(ValidationError)
   })
 
-  it("normalizes a UTC-midnight Date to its calendar date for evaluation", async () => {
-    const b = await bundle(true)
-    expect(write(b, new Date("2024-01-01T00:00:00.000Z"))).toThrow(ForbiddenError)
-    expect(write(b, new Date("2024-01-02T00:00:00.000Z"))).not.toThrow()
-    expect(write(b, new Date("0000-01-01T00:00:00.000Z"))).not.toThrow()
-    expect(write(b, new Date("9999-12-31T00:00:00.000Z"))).not.toThrow()
-    expect(write(b, new Date("1969-12-31T00:00:00.000Z"))).not.toThrow()
-  })
-
-  it("does not mutate the caller's record", async () => {
-    const b = await bundle(true)
-    const date = new Date("2024-01-02T00:00:00.000Z")
-    const record = { dueOn: date }
-    enforceAbacWrite({ bundle: b, action: "create", record, changedFields: ["dueOn"] })
-    expect(record.dueOn).toBe(date)
-  })
-
   it.each([
+    ["UTC-midnight Date (a driver would serialize it in local time)", new Date("2024-01-02T00:00:00.000Z")],
     ["non-midnight Date", new Date("2024-01-01T12:00:00.000Z")],
     ["one millisecond past midnight", new Date("2024-01-02T00:00:00.001Z")],
     ["one millisecond before midnight", new Date("2024-01-01T23:59:59.999Z")],
@@ -122,7 +106,7 @@ describe("strict date validation errors", () => {
         expect.unreachable()
       } catch (error) {
         expect(error).toBeInstanceOf(ValidationError)
-        expect((error as ValidationError).message).toBe("strict date fields take YYYY-MM-DD or a UTC-midnight Date")
+        expect((error as ValidationError).message).toBe("strict date fields take a YYYY-MM-DD string")
         expect((error as ValidationError).details).toEqual({ field: "dueOn" })
       }
     }
@@ -146,7 +130,7 @@ describe("non-strict date fields (default, unchanged)", () => {
 })
 
 describe("the date-equality deny gap", () => {
-  // A server-side hook writes a Date that is not UTC midnight. Storage casts it
+  // A server-side hook writes a Date (here not UTC midnight; a UTC-midnight one is also unsafe under a non-UTC TZ). Storage casts it
   // to the forbidden calendar date 2024-01-01 (for example when the session
   // zone is UTC), while the policy compares the instant with the literal and
   // the deny does not match.

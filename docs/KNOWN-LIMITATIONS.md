@@ -290,8 +290,9 @@ These differences are intentional. The differential suites accept exactly these 
   affects only server-side hooks that write `Date`s. Write `date` values as `YYYY-MM-DD` strings in those
   hooks, or opt the field in to strict calendar dates with `strictDate: true` in its ABAC catalog entry
   (`{ key: "dueOn", type: "date", operators: [...], strictDate: true }`). A strict field accepts only a real
-  `YYYY-MM-DD` string or a `Date` at exactly UTC midnight (evaluated as its calendar date) and rejects any
-  other `Date`, number or type with a `ValidationError` before the write is authorized. Strict becomes the
+  `YYYY-MM-DD` string and rejects every `Date` (even at UTC midnight: a driver serializes a `Date` in the
+  process's local time zone, so storage could write a different day than the one authorized), number or other
+  type with a `ValidationError` before the write is authorized. Strict becomes the
   default in 0.5.0.
 - **Trusted scopes.** Trusted ABAC and structural scopes are exempt from the caller's query budget by
   identity brand. A cloned scope loses the brand and is charged to the caller, which fails closed.
