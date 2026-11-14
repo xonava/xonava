@@ -195,7 +195,7 @@ describe("MySQL workflow store: signals and cancellation", () => {
 
   it("fails (and releases nothing it does not hold) when the global lock cannot be taken; rejects an unknown dedupe value", async () => {
     const f = build(delivery({ status: "running", revision: 1 }, { lock: 0 }))
-    await expect(f.store.deliverSignal({ ...signal, dedupe: "global" })).rejects.toThrow("Could not serialize the global workflow signal delivery")
+    await expect(f.store.deliverSignal({ ...signal, dedupe: "global" })).rejects.toMatchObject({ name: "TimeoutError", code: "TIMEOUT", classification: "lock_timeout" })
     expect(f.calls.some((call) => has(call, "RELEASE_LOCK"))).toBe(false)
     expect(f.events).toEqual(["begin", "rollback", "release"])
     const g = build(delivery({ status: "running", revision: 1 }))

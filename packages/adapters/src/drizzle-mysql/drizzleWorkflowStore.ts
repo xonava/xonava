@@ -1,5 +1,6 @@
 import type {Pool,PoolConnection,RowDataPacket,ResultSetHeader} from "mysql2/promise"
 import {uuidv7} from "uuidv7"
+import { TimeoutError } from "@xonava/core/domain"
 import type { StartWorkflowInput, WorkflowFence, WorkflowStore } from "@xonava/core/workflow"
 import type {WorkflowClaim,WorkflowInstance,WorkflowSignal,WorkflowSignalDelivery} from "@xonava/core/workflow"
 import {assertWorkflowDurableValue,isWorkflowSignalWait,resolveWorkflowSignalDedupe} from "@xonava/core/workflow"
@@ -43,7 +44,7 @@ export class DrizzleMySqlWorkflowStore implements WorkflowStore{
   async deliverSignal(signal:WorkflowSignalDelivery){const global=resolveWorkflowSignalDedupe(signal.dedupe)==="global";const lockKey=`${this.t.workflowSignals}:${signal.id}`;let locked=false;const connection=await this.pool.getConnection();try{await connection.beginTransaction();const [instance]=await connection.query<Row[]>(`SELECT status,wake_at,waiting_signal,revision FROM ${this.t.workflows} WHERE id=? FOR UPDATE`,[signal.instanceId]);const row=instance[0];if(!row){await connection.rollback();return {delivered:false,duplicate:false}}
     // A receipt id is unique per instance (the unique key), even when this instance is terminal. `dedupe: "global"` widens the check
     // to every instance; concurrent global deliveries of one id serialize on a named lock held until after the commit.
-    if(global){const [lock]=await connection.query<Row[]>("SELECT GET_LOCK(CONCAT('xonava:wfsig:',SHA1(?)),10) AS got",[lockKey]);if(Number(lock[0]?.got)!==1)throw new Error("Could not serialize the global workflow signal delivery");locked=true}
+    if(global){const [lock]=await connection.query<Row[]>("SELECT GET_LOCK(CONCAT('xonava:wfsig:',SHA1(?)),10) AS got",[lockKey]);if(Number(lock[0]?.got)!==1)throw new TimeoutError("Could not serialize the global workflow signal delivery",undefined,"lock_timeout");locked=true}
     const [existing]=await connection.query<Row[]>(`SELECT id FROM ${this.t.workflowSignals} WHERE id=?${global?"":" AND instance_id=?"}`,global?[signal.id]:[signal.id,signal.instanceId]);if(existing.length>0){await connection.rollback();return {delivered:false,duplicate:true}}
     if(TERMINAL_STATUSES.has(String(row.status))){await connection.rollback();return {delivered:false,duplicate:false}}
     try{await connection.query(`INSERT INTO ${this.t.workflowSignals}(id,instance_id,name,payload) VALUES(?,?,?,?)`,[signal.id,signal.instanceId,signal.name,JSON.stringify(signal.payload)])}catch(error){if((error as {errno?:number}).errno!==1062)throw error;await connection.rollback();return {delivered:false,duplicate:true}}
