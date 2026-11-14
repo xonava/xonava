@@ -269,8 +269,11 @@ These differences are intentional. The differential suites accept exactly these 
   can deadlock (InnoDB error 1213) when the transaction holding the key rolls back. The database aborts one
   caller, so callers must retry the whole transaction. Committed numbers stay gapless and unique; a rolled-back
   allocation restores the counter.
-- **No savepoints.** A failed nested operation fails its parent, but its own writes are not rolled back
-  individually. The parent's whole transaction rolls back.
+- **No savepoints.** A nested operation can never commit on its own: a failed child aborts the whole root
+  transaction, even when the parent catches the error (the `abort-parent` invariant in
+  [operations](spec/operations.md#nested-atomicity-abort-parent-normative)). A child that must be able to fail
+  independently runs as a separate top-level operation. Opt-in savepoints on PostgreSQL and MySQL remain
+  future work.
 - **Driver errors.** Drizzle adapters report any non-framework error that escapes a transaction as
   `PersistenceError`, with driver detail removed. Business code should throw framework errors (for
   example `BusinessRuleError`) so its own failures reach the caller.
