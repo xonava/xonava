@@ -91,7 +91,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
   }, (t) => [
     foreignKey({ name: `${names.workflowSignals}_instance_id_fkey`, columns: [t.instanceId], foreignColumns: [workflows.id] }).onDelete("cascade"),
     unique(`${names.workflowSignals}_seq_uq`).on(t.seq),
-    unique(`${names.workflowSignals}_instance_signal_uq`).on(t.instanceId, t.id),
+    primaryKey({ name: `${names.workflowSignals}_pkey`, columns: [t.instanceId, t.id] }),
     index(`${names.workflowSignals}_id_idx`).on(t.id),
     index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.seq).where(sql.raw("consumed_at IS NULL")),
   ])

@@ -41,10 +41,10 @@ describe("D1 migration 0008_workflow_signal_scope", () => {
     // A second application is detected at its first statement and changes nothing.
     expect(await applyD1Migration(db, "0008_workflow_signal_scope.sql")).toBe(false)
     expect(await all(SELECT)).toEqual(before)
-    expect(await indexes()).toEqual(["framework_workflow_signals_id_idx", "framework_workflow_signals_instance_signal_uq", "framework_workflow_signals_pending_idx", "framework_workflow_signals_seq_uq"])
+    expect(await indexes()).toEqual(["framework_workflow_signals_id_idx", "framework_workflow_signals_pending_idx", "framework_workflow_signals_seq_uq"])
     const columns = await all("SELECT name, \"notnull\" AS required, pk FROM pragma_table_info('framework_workflow_signals') ORDER BY cid")
     expect(columns.map((column) => [column.name, column.required, column.pk])).toEqual([
-      ["id", 1, 0], ["instance_id", 1, 0], ["name", 1, 0], ["payload", 1, 0], ["delivered_at_ms", 1, 0], ["seq", 0, 0], ["consumed_at_ms", 0, 0], ["consumed_revision", 0, 0],
+      ["id", 1, 2], ["instance_id", 1, 1], ["name", 1, 0], ["payload", 1, 0], ["delivered_at_ms", 1, 0], ["seq", 0, 0], ["consumed_at_ms", 0, 0], ["consumed_revision", 0, 0],
     ])
     expect(await all("SELECT \"table\" AS parent, \"on_delete\" AS onDelete FROM pragma_foreign_key_list('framework_workflow_signals')")).toEqual([{ parent: "framework_workflows", onDelete: "CASCADE" }])
         expect(await all("SELECT migration_id FROM xonava_schema_version WHERE migration_id = '0008_workflow_signal_scope'")).toHaveLength(1)

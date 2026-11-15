@@ -84,13 +84,13 @@ export async function applyMySqlScheduleFailureCountMigration(pool:Pool):Promise
 }
 
 /**
- * Applies 0009 once: MySQL cannot guard DROP PRIMARY KEY, so the migration runs only while `workflow_signals_instance_signal_uq` is
+ * Applies 0009 once: MySQL cannot guard DROP PRIMARY KEY, so the migration runs only while `workflow_signals_id_idx` is
  * missing. Returns false when it was already applied or when this database has no `workflow_signals` table.
  */
 export async function applyMySqlWorkflowSignalScopeMigration(pool:Pool):Promise<boolean>{
   const [table]=await pool.query("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='workflow_signals'")
   if((table as unknown[]).length===0)return false
-  const [existing]=await pool.query("SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='workflow_signals' AND INDEX_NAME='workflow_signals_instance_signal_uq'")
+  const [existing]=await pool.query("SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='workflow_signals' AND INDEX_NAME='workflow_signals_id_idx'")
   if((existing as unknown[]).length>0)return false
   for(const statement of await readMySqlMigrationStatements("0009_workflow_signal_scope.sql"))await pool.query(statement)
   return true

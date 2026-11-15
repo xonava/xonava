@@ -67,8 +67,8 @@ describe("MySQL migration 0009_workflow_signal_scope", () => {
     expect(await applyMySqlWorkflowSignalScopeMigration(pool)).toBe(false)
     expect((await pool.query<RowDataPacket[]>(select))[0]).toEqual(before)
     expect(await indexes()).toEqual([
+      ["PRIMARY", 0, "instance_id,id"],
       ["workflow_signals_id_idx", 1, "id"],
-      ["workflow_signals_instance_signal_uq", 0, "instance_id,id"],
       ["workflow_signals_pending_idx", 1, "instance_id,name,consumed_at,seq"],
       ["workflow_signals_seq_uq", 0, "seq"],
     ])

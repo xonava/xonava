@@ -133,7 +133,7 @@ describe("MySQL workflow store: signals and cancellation", () => {
     if (has(call, "FROM `workflows`") && has(call, "FOR UPDATE")) return state ? [state] : []
     if (call.sql.startsWith("SELECT id FROM `workflow_signals` WHERE id=?")) return options.duplicateId ? [{ id: "s1" }] : []
     if (call.sql.startsWith("INSERT INTO `workflow_signals`")) { if (options.insertError) throw options.insertError; return header(1) }
-    if (has(call, "ORDER BY seq LIMIT 1 FOR UPDATE")) return [{ id: "s1", seq: 7 }]
+    if (has(call, "ORDER BY consumed_at,seq LIMIT 1 FOR UPDATE")) return [{ id: "s1", seq: 7 }]
     if (has(call, "GET_LOCK")) return [{ got: options.lock ?? 1 }]
     return header(1)
   }
