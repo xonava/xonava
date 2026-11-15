@@ -2,6 +2,7 @@ import { dispatchDueJobs, materializeDueSchedules } from "@xonava/core/execution
 import { dispatchWorkflows } from "@xonava/core/workflow"
 import { connectSoak, type SoakDescriptor } from "./backends.js"
 import { createSoakJobRegistry, createSoakWorkflowRegistry } from "./workload.js"
+import { LEGACY_AUTHORITY } from "../integration/shared/executionAuthority.js"
 
 /**
  * One soak worker process: dispatches jobs, materializes schedules and advances workflows in a loop against the shared
@@ -52,7 +53,7 @@ async function loop(source: string, idleMs: number, tick: () => Promise<number>)
 
 const loops = [
   loop("jobs", 150, async () => {
-    const result = await dispatchDueJobs({ store: connection.jobStore, registry: jobRegistry, workerId, leaseDurationMs: leaseMs, claimLimit: 3, requester: { scope: "system" }, clock })
+    const result = await dispatchDueJobs({ legacyAuthority: LEGACY_AUTHORITY, store: connection.jobStore, registry: jobRegistry, workerId, leaseDurationMs: leaseMs, claimLimit: 3, requester: { scope: "system" }, clock })
     for (const error of result.errors) report({ type: "dispatch-error", source: "jobs", message: `${error.action}: ${error.error}`.slice(0, 300) })
     return result.claimed
   }),
@@ -63,7 +64,7 @@ const loops = [
     return result.schedulesProcessed
   }),
   loop("workflows", 200, async () => {
-    const result = await dispatchWorkflows({ store: connection.workflowStore, registry: workflowRegistry, workerId, claimLimit: 3, concurrency: 2, leaseDurationMs: leaseMs, clock })
+    const result = await dispatchWorkflows({ legacyAuthority: LEGACY_AUTHORITY, store: connection.workflowStore, registry: workflowRegistry, workerId, claimLimit: 3, concurrency: 2, leaseDurationMs: leaseMs, clock })
     return result.claimed
   }),
 ]

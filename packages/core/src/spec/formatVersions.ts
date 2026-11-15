@@ -32,6 +32,11 @@ export const DURABLE_FORMAT_REGISTRY_V1: readonly DurableFormatRegistration[] = 
     kind: "framework-envelope",
   },
   {
+    formatId: "framework.execution-authority",
+    formatVersion: 1,
+    kind: "framework-envelope",
+  },
+  {
     formatId: "framework.execution-scope-id",
     formatVersion: 1,
     kind: "identity-encoding",
@@ -41,6 +46,7 @@ export const DURABLE_FORMAT_REGISTRY_V1: readonly DurableFormatRegistration[] = 
 export const FORMAT_DEFAULT_MAX_CANONICAL_BYTES = Object.freeze({
   executionScopeIdentitySource: 4 * 1024,
   authorityProvenance: 64 * 1024,
+  durableExecutionAuthority: 128 * 1024,
   cursorEnvelopeBeforeEncodingOrSigning: 16 * 1024,
   idempotencyFingerprintInputOwnedByFramework: 1024 * 1024,
   eventOutboxEnvelope: 1024 * 1024,

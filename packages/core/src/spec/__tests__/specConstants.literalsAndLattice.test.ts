@@ -26,6 +26,7 @@ describe("spec literal constants", () => {
     expect(DURABLE_FORMAT_REGISTRY_V1).toEqual([
       { formatId: "framework.event-envelope", formatVersion: 1, kind: "framework-envelope" },
       { formatId: "framework.authority-provenance", formatVersion: 1, kind: "framework-envelope" },
+      { formatId: "framework.execution-authority", formatVersion: 1, kind: "framework-envelope" },
       { formatId: "framework.execution-scope-id", formatVersion: 1, kind: "identity-encoding" },
     ])
   })

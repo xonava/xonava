@@ -1,6 +1,7 @@
 import type { Clock } from "../kernel/clock"
 import { ConfigurationError, TenantScopeViolationError } from "../domain/errors"
-import { validateExecutionScope, type ExecutionScope } from "../domain/executionScope"
+import { executionScopesEqual, validateExecutionScope, type ExecutionScope } from "../domain/executionScope"
+import { assertIssuedDurableExecutionAuthority, encodeDurableExecutionAuthority, type DurableExecutionAuthorityV1, type ExecutionAuthorityContext } from "../security/durableExecutionAuthority"
 
 export type JobStatus = "pending" | "running" | "succeeded" | "retrying" | "failed" | "dead_letter" | "cancelled"
 
@@ -86,6 +87,11 @@ export interface StoredJob {
   metadata: Record<string, unknown> | null
   /** Serialization partition; at most one job per non-null partition runs at a time. */
   partitionKey: string | null
+  /**
+   * The execution authority captured when the job was enqueued (the only source of the identity a worker runs it as). Null or
+   * absent for a row written before 0.4.3 or enqueued without one: such a job fails closed (see `DispatcherConfig.legacyAuthority`).
+   */
+  authority?: DurableExecutionAuthorityV1 | null | undefined
   createdAt: Date
   /**
    * When the current attempt began: set by `start`, never by `claimDue`. A running job without a `startedAt` is only a
@@ -166,6 +172,12 @@ export class InvalidJobPayloadError extends PermanentJobError {
 }
 
 export interface ClaimDueJobsArgs {
+  /**
+   * Claim only jobs that carry a stored execution authority. The dispatcher sets it unless `legacyAuthority` is configured, so
+   * jobs written before authority existed stay pending, untouched, until the operator opts in or re-enqueues them, instead of
+   * being claimed and dead-lettered. A store that cannot filter (no authority column) fails with a ConfigurationError.
+   */
+  requireAuthority?: boolean
   limit: number
   workerId: string
   leaseDurationMs: number
@@ -399,6 +411,8 @@ export interface ScheduleDefinition {
   lastStatus: string | null
   createdAt: Date
   updatedAt: Date
+  /** Authority captured when the schedule was created; see `ScheduleClaim.authority`. */
+  authority?: DurableExecutionAuthorityV1 | null | undefined
 }
 
 export type JobRequester =
@@ -453,9 +467,40 @@ export interface FindPendingArgs {
   limit?: number
 }
 
+/**
+ * The text to store in a schedule's `authority` column when the schedule is created. Schedules are written by the host, so this is
+ * the schedule create path's authority gate: the authority must be core-issued (from the creating operation's
+ * `captureExecutionAuthority`), for the schedule's exact scope and `jobVersion`. Returns null when the schedule has none.
+ */
+export function encodeScheduleAuthority(authority: DurableExecutionAuthorityV1 | undefined, schedule: Pick<NewJob, "executionScope" | "jobVersion">): string | null {
+  return encodeEnqueueAuthority(authority, schedule)
+}
+
 export interface EnqueueJobArgs {
   requester: JobRequester
   job: NewJob
+  /**
+   * The authority the job runs under, captured from the enqueuing operation (`MutationOperationContext.captureExecutionAuthority`)
+   * or derived from stored work (`deriveDurableExecutionAuthority`). Only an authority issued by core is accepted, and it must
+   * be for the job's exact scope and `jobVersion`. Omitting it stores no authority: the job then fails closed when it runs.
+   */
+  authority?: DurableExecutionAuthorityV1
+}
+
+/**
+ * The enqueue-time authority gate shared by every store: the authority must be core-issued (never caller data), for exactly the
+ * job's scope and definition version. Returns the canonical JSON to persist, or null when the job carries none.
+ */
+export function encodeEnqueueAuthority(authority: DurableExecutionAuthorityV1 | undefined, job: Pick<NewJob, "executionScope" | "jobVersion">): string | null {
+  if (authority === undefined) return null
+  assertIssuedDurableExecutionAuthority(authority, "Job authority")
+  if (!executionScopesEqual(authority.scope, job.executionScope)) {
+    throw new TenantScopeViolationError("Job authority was issued for a different execution scope than the job", { authorityScope: authority.scope.kind, jobScope: job.executionScope.kind })
+  }
+  if (authority.definitionVersion !== job.jobVersion) {
+    throw new ConfigurationError(`Job authority was issued for definition version ${authority.definitionVersion}, but the job is version ${job.jobVersion}`)
+  }
+  return encodeDurableExecutionAuthority(authority)
 }
 
 export function assertJobRequesterCanEnqueue(requester: JobRequester, jobTenantId: string | null | undefined): void {
@@ -509,6 +554,11 @@ export interface JobStore {
   release?(args: ReleaseJobArgs): Promise<JobTransitionResult>
   cancel(args: CancelJobArgs): Promise<JobTransitionResult>
   findPending(args: FindPendingArgs): Promise<StoredJob[]>
+  /**
+   * Optional: how many claimable-in-principle jobs (pending or retrying) have no stored execution authority. The dispatcher
+   * warns with this count while it is not opting in to `legacyAuthority`; operators can read it to see what is waiting.
+   */
+  countWithoutAuthority?(args: { requester: JobRequester }): Promise<number>
 }
 
 export class JobIdempotencyConflictError extends Error {
@@ -577,6 +627,11 @@ export interface JobExecutionContext {
   attempt: number
   tenantId: string | null
   executionScope: JobExecutionScope
+  /**
+   * The authority this run executes under, derived only from the job's stored authority (or, for a row without one, the
+   * explicit deprecated `legacyAuthority` opt-in). There is no ambient identity.
+   */
+  authority: ExecutionAuthorityContext
   correlationId: string
   startedAt: Date
   deadline?: number
@@ -660,6 +715,12 @@ export interface ScheduleClaim {
    * dispatcher sizes the failure backoff from it; it is a non-negative integer no larger than MAX_SCHEDULE_FAILURE_COUNT.
    */
   consecutiveFailures: number
+  /**
+   * The authority captured when the schedule was created. Each occurrence job runs under an authority derived from it (same
+   * identity, scope and basis; causation: this schedule). Null or absent for a schedule created before 0.4.3: its occurrence
+   * jobs carry no authority and fail closed when they run (see `DispatcherConfig.legacyAuthority`).
+   */
+  authority?: DurableExecutionAuthorityV1 | null | undefined
   lifecycle?: import("./scheduleLifecycle").ScheduleLifecycle
 }
 

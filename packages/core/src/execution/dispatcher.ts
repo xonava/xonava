@@ -17,6 +17,7 @@ import { InvalidJobPayloadError, MalformedJobPayloadError } from "./types"
 import { assertJobScopeMatches, assertTimerDelayWithinLimit } from "./types"
 import { createExecutionContext } from "./executionContext"
 import { ConfigurationError } from "../domain"
+import { resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator, type LegacyExecutionAuthorityOptIn } from "../security/durableExecutionAuthority"
 import { createTelemetryLogger, type TelemetryLogger, type TelemetryPort } from "../telemetry/telemetry"
 
 export const MAX_STORED_JOB_PAYLOAD_BYTES = 1024 * 1024
@@ -82,6 +83,18 @@ export interface DispatcherConfig {
   idGenerator?: () => string
   /** See DEFAULT_UNKNOWN_DEFINITION_MAX_DEFERRAL_MS. */
   unknownDefinitionMaxDeferralMs?: number
+  /**
+   * Rechecks a job's stored authority before its handler runs when the authority's policy is `revalidate-on-run`. A job that
+   * requires revalidation with no revalidator configured is dead-lettered (AUTHORITY_REVALIDATOR_MISSING), never run.
+   */
+  authorityRevalidator?: ExecutionAuthorityRevalidator
+  /**
+   * Deprecated migration opt-in, removed in 0.5.0. By default a job with no stored authority (a row written before 0.4.3, or
+   * enqueued without one) is dead-lettered with AUTHORITY_MISSING. Setting this runs such rows as the named system identity,
+   * scoped to the row's own scope, and logs a warning for each one. Rows that carry authority are unaffected.
+   * @deprecated Removed in 0.5.0: re-enqueue the work from a trusted operation or backfill the authority column.
+   */
+  legacyAuthority?: LegacyExecutionAuthorityOptIn
 }
 
 export interface JobTimeoutPolicy {
@@ -206,7 +219,11 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   const clock = config.clock ?? systemClock
   const result: DispatchResult = { claimed: 0, succeeded: 0, failed: 0, retried: 0, deadLettered: 0, leaseLost: 0, stalled: 0, errors: [] }
   const log = createTelemetryLogger(config.telemetry, "execution.dispatch", () => clock.now())
+  // Without the legacy opt-in, jobs that have no stored authority are not claimed at all: they wait, untouched, instead of being
+  // dead-lettered. (A job that reaches the worker without authority anyway still fails closed with AUTHORITY_MISSING.)
+  const requireAuthority = config.legacyAuthority === undefined
   const jobs = await config.store.claimDue({
+    ...(requireAuthority ? { requireAuthority: true } : {}),
     limit: config.claimLimit,
     workerId: config.workerId,
     leaseDurationMs: config.leaseDurationMs,
@@ -214,6 +231,10 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
     now: clock.now(),
   })
   result.claimed = jobs.length
+  if (requireAuthority && typeof config.store.countWithoutAuthority === "function") {
+    const waiting = await config.store.countWithoutAuthority({ requester: config.requester }).catch(() => 0)
+    if (waiting > 0) log.warn("Jobs without execution authority are waiting: they are not claimed until legacyAuthority is set or they are re-enqueued from a trusted operation", { workerId: config.workerId, waiting })
+  }
   log.info("Dispatch claimed jobs", { workerId: config.workerId, claimed: jobs.length, claimLimit: config.claimLimit })
   if (jobs.length === 0) log.debug?.("No jobs to dispatch", { workerId: config.workerId })
 
@@ -362,6 +383,28 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
     return status.applied ? { kind: "dead_letter", error: message } : { kind: "lease_lost", error: status.error ?? message }
   }
 
+  // The run context comes only from the job's stored authority. A job with none, with one for another scope, or for a definition
+  // version it may not run under, fails closed and is never handed to the handler.
+  let runAuthority: ExecutionAuthorityContext
+  try {
+    runAuthority = resolveRunAuthority({
+      stored: job.authority,
+      recordScope: job.executionScope,
+      recordDefinitionVersion: job.jobVersion,
+      runDefinitionVersion: def.version,
+      ...(args.legacyAuthority ? { legacy: args.legacyAuthority } : {}),
+      now: () => clock.now(),
+    })
+    if (runAuthority.source === "legacy-system") {
+      log.warn("Job has no stored authority and runs under the deprecated legacyAuthority opt-in", { jobId: job.id, jobType: job.jobType, identityId: runAuthority.identity.actor.id, scopeKind: runAuthority.scope.kind })
+    }
+    await revalidateStoredExecutionAuthority(runAuthority, { kind: "job", id: job.id, type: job.jobType, version: job.jobVersion }, args.authorityRevalidator)
+  } catch (error) {
+    const message = errorMessage(error)
+    const status = await markFailedState({ jobId: job.id, workerId, claimToken, error: message, status: "dead_letter", attempt: job.currentAttempt }, store)
+    return status.applied ? { kind: "dead_letter", error: message } : { kind: "lease_lost", error: status.error ?? message }
+  }
+
   const retryPolicy: RetryPolicy = {
     // Persisted job settings take precedence; undefined means no job override.
     maxAttempts: job.maxAttempts === undefined ? def.maxAttempts : job.maxAttempts,
@@ -452,6 +495,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
       attempt: job.currentAttempt,
       tenantId: job.executionScope.kind === "tenant" ? job.executionScope.tenantId : null,
       executionScope: job.executionScope,
+      authority: runAuthority,
       correlationId: job.correlationId ?? "",
       startedAt,
       deadline: startedAt.getTime() + timeoutMs,

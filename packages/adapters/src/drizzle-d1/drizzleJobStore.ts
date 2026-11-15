@@ -21,6 +21,8 @@ import type {
 import { assertRequesterCanEnqueueScope, assertJobScopeCanEnqueue, assertDurableJob, assertDurableIdentifier, requesterJobScope, requesterTenantId, scheduleCorrelationId, CorruptJobMetadataError, JobIdempotencyConflictError } from "@xonava/core/execution"
 import { TERMINAL_JOB_STATUSES, validateJobPrune, type JobPruneRequest, type JobPruneResult, type JobRetentionPort } from "@xonava/core/execution"
 import { buildJobFingerprintInput, decodeStoredJobMaxAttempts, encodeStoredJobMaxAttempts, fingerprintJob, jobFingerprintMatches } from "@xonava/core/execution"
+import { assertAuthorityColumn, readStoredAuthority } from "../drizzle-shared/executionAuthority"
+import { encodeEnqueueAuthority } from "@xonava/core/execution"
 import { decodePersistedJobFingerprint, decodePersistedJobScope, encodeJobScope, readPersistedScopeKey } from "../drizzle-shared/jobScope"
 import { uuidv7 } from "uuidv7"
 import type { DrizzleColumnMap } from "../drizzle-shared/predicateCompiler"
@@ -103,6 +105,7 @@ function toStoredJob(row: Record<string, unknown>): StoredJob {
     resultPayload: (row.resultPayload as string) ?? null,
     metadata: row.metadata ? parseMetadata(row.metadata) : null,
     partitionKey: (row.partitionKey as string | null) ?? null,
+    authority: readStoredAuthority(row.authority),
     createdAt: new Date(row.createdAt as number),
     startedAt: row.startedAt ? new Date(row.startedAt as number) : null,
     completedAt: row.completedAt ? new Date(row.completedAt as number) : null,
@@ -184,6 +187,13 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
     return { scopeKey }
   }
 
+  /** The authority column value for an insert. The column is optional in the column map so unmigrated tables keep working for authority-less jobs; authority is never dropped silently. */
+  private authorityValue(authorityJson: string | null): { authority?: string } {
+    if (authorityJson === null) return {}
+    assertAuthorityColumn(Boolean(this.jobs.authority), "Job store column map")
+    return { authority: authorityJson }
+  }
+
   private tenantFilter(tenantId: string | null) {
      return tenantId === null ? isNull(this.jobs.tenantId!) : eq(this.jobs.tenantId!, tenantId)
   }
@@ -206,6 +216,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
     const scopeKeyValue = this.scopeKeyValue(scopeKey)
     const runAt = job.runAt ?? new Date()
     assertDurableJob(job, runAt)
+    const authorityValue = this.authorityValue(encodeEnqueueAuthority(args.authority, job))
     assertRequesterCanEnqueueScope(args.requester, scope, tenantId)
     assertJobScopeCanEnqueue(scope, tenantId)
     const now = new Date()
@@ -215,7 +226,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
     if (job.idempotencyKey) {
       const id = uuidv7()
       const insertion = this.db.insert(this.jobsTable).values({
-        id, jobType: job.jobType, jobVersion: job.jobVersion, tenantId, scope, ...scopeKeyValue,
+        id, jobType: job.jobType, jobVersion: job.jobVersion, tenantId, scope, ...scopeKeyValue, ...authorityValue,
         payload: JSON.stringify(job.payload), status: "pending", priority: job.priority ?? 0,
         attempts: 0, maxAttempts: encodeStoredJobMaxAttempts(job.maxAttempts), runAt, nextAttemptAt: runAt,
         idempotencyKey: job.idempotencyKey, idempotencyScope, ...(this.jobs.fingerprint ? { fingerprint } : {}), correlationId: job.correlationId ?? null,
@@ -248,7 +259,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
     const id = uuidv7()
     try {
     await this.db.insert(this.jobsTable).values({
-      id, jobType: job.jobType, jobVersion: job.jobVersion, tenantId, scope, ...scopeKeyValue,
+      id, jobType: job.jobType, jobVersion: job.jobVersion, tenantId, scope, ...scopeKeyValue, ...authorityValue,
       payload: JSON.stringify(job.payload), status: "pending", priority: job.priority ?? 0,
       attempts: 0, maxAttempts: encodeStoredJobMaxAttempts(job.maxAttempts), runAt, nextAttemptAt: runAt,
       idempotencyKey: job.idempotencyKey ?? null, idempotencyScope, ...(this.jobs.fingerprint ? { fingerprint } : {}), correlationId: job.correlationId ?? null,
@@ -310,10 +321,12 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
     const now = args.now ?? new Date()
     const leaseExpiresAt = d1EpochMillisecondsAfter(args.leaseDurationMs)
     const j = this.jobs
-     const due = or(
+    const needAuthority = args.requireAuthority === true
+    if (needAuthority) assertAuthorityColumn(Boolean(j.authority), "Job store column map")
+     const due = and(or(
        and(inArray(this.jobs.status!, ["pending", "retrying"]), lte(this.jobs.nextAttemptAt ?? this.jobs.runAt!, now), lt(this.jobs.attempts!, this.jobs.maxAttempts!)),
         and(eq(this.jobs.status!, "running"), lt(this.jobs.attempts!, this.jobs.maxAttempts!), lt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds())),
-      )
+      ), ...(needAuthority ? [isNotNull(j.authority!)] : []))
      const requesterScope = this.requesterFilters(args.requester)
      const scope = requesterScope.length > 0 ? and(...requesterScope) : undefined
     await this.deadLetterExhaustedLeases(scope, now)
@@ -322,7 +335,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
     // racing to claim the same partition.
     const noRunningSibling = sql`NOT EXISTS (SELECT 1 FROM ${this.jobsTable} sibling WHERE ${this.samePartition("sibling")} AND ${this.aliased("sibling", j.status!)} = 'running' AND ${this.aliased("sibling", j.leaseExpiresAt!)} > ${d1CurrentEpochMilliseconds()})`
     const dueNow = d1DriverValue(j.nextAttemptAt ?? j.runAt!, now)
-    const dueFor = (alias: string) => sql`((${this.aliased(alias, j.status!)} IN ('pending', 'retrying') AND ${this.aliased(alias, j.attempts!)} < ${this.aliased(alias, j.maxAttempts!)} AND ${this.aliased(alias, j.nextAttemptAt ?? j.runAt!)} <= ${dueNow})
+    const dueFor = (alias: string) => sql`${needAuthority ? sql`${this.aliased(alias, j.authority!)} IS NOT NULL AND ` : sql``}((${this.aliased(alias, j.status!)} IN ('pending', 'retrying') AND ${this.aliased(alias, j.attempts!)} < ${this.aliased(alias, j.maxAttempts!)} AND ${this.aliased(alias, j.nextAttemptAt ?? j.runAt!)} <= ${dueNow})
       OR (${this.aliased(alias, j.status!)} = 'running' AND ${this.aliased(alias, j.attempts!)} < ${this.aliased(alias, j.maxAttempts!)} AND ${this.aliased(alias, j.leaseExpiresAt!)} < ${d1CurrentEpochMilliseconds()}))`
     // Only the head of each partition is a candidate, so a busy partition can neither fill the LIMIT (starving jobs
     // of other partitions behind it) nor have two of its jobs selected in one batch.
@@ -511,6 +524,12 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
       const attempt = ((rows[0] as Record<string, unknown> | undefined)?.attempts as number | undefined) ?? 0
       const history = await this.recordExecution(args.jobId, "cancelled", attempt, "cancellation", args.reason, now)
       return { applied: true, transitionToken: history.token }
+  }
+
+  async countWithoutAuthority(args: { requester: GetJobByIdArgs["requester"] }): Promise<number> {
+    if (!this.jobs.authority) return 0
+    const rows = await this.db.select({ waiting: sql<number>`count(*)` }).from(this.jobsTable).where(and(inArray(this.jobs.status!, ["pending", "retrying"]), isNull(this.jobs.authority), ...this.requesterFilters(args.requester))).limit(1)
+    return Number((rows[0] as { waiting?: unknown } | undefined)?.waiting ?? 0)
   }
 
   async findPending(args: FindPendingArgs): Promise<StoredJob[]> {

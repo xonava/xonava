@@ -3,13 +3,14 @@ import { dispatchDueJobs, type DispatchResult, type DispatcherConfig } from "../
 import { createJobRegistry, type JobPayloadUpcaster, type JobRegistry } from "../jobRegistry"
 import type { TelemetryEvent, TelemetryPort } from "../../telemetry/telemetry"
 import type { ExecutionClock, JobDefinition, JobStore, JobTransitionResult, StoredJob } from "../types"
+import { withTestAuthority } from "./authorityFixtures"
 
 /** Shared fixtures for the execution test suites (not a test file). */
 
 export const NOW = new Date("2026-03-10T12:00:00.000Z")
 
 export function storedJob(over: Partial<StoredJob> = {}): StoredJob {
-  return {
+  return withTestAuthority({
     id: "job-1",
     jobType: "job",
     jobVersion: 1,
@@ -38,7 +39,7 @@ export function storedJob(over: Partial<StoredJob> = {}): StoredJob {
     startedAt: NOW,
     completedAt: null,
     ...over,
-  }
+  })
 }
 
 export function definition(over: Partial<JobDefinition> = {}): JobDefinition {

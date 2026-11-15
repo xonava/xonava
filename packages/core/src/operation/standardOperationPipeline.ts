@@ -86,7 +86,7 @@ export async function runStandardOperation<TInput, TResult>(args: {
     } else if (args.definition.kind === "read") {
       result = await args.definition.execute({ operation: createReadExecutionContext(executionOperation, nested.invoke), input })
     } else {
-      result = await args.definition.execute({ operation: createMutationOperationContext(executionOperation, nested.invoke), input })
+      result = await args.definition.execute({ operation: createMutationOperationContext(executionOperation, nested.invoke, plan), input })
     }
     nested.assertSettled(args.definition.key)
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)

@@ -4,11 +4,12 @@ import { dispatchWorkflows, type WorkflowDispatcherClock } from "../workflowDisp
 import { createWorkflowRegistry } from "../workflowRegistry"
 import type { WorkflowInstance } from "../types"
 import type { WorkflowStore } from "../store"
+import { testAuthority } from "../../execution/__tests__/authorityFixtures"
 
 const instant = new Date("2026-09-25T00:00:00.000Z")
 
 function workflowInstance(): WorkflowInstance {
-  return { id: "wf", workflowType: "order", workflowVersion: 1, executionScope: { kind: "tenant", tenantId: "t1" }, status: "running", currentStep: "run", variables: {}, stepAttempt: 1, compensationStack: [], waitingSignal: null, wakeAt: null, outcome: null, revision: 1, leaseOwner: "worker", claimToken: "token", leaseExpiresAt: new Date(instant.getTime() + 1_000), createdAt: instant, updatedAt: instant }
+  return { id: "wf", workflowType: "order", workflowVersion: 1, executionScope: { kind: "tenant", tenantId: "t1" }, status: "running", currentStep: "run", variables: {}, stepAttempt: 1, compensationStack: [], waitingSignal: null, wakeAt: null, outcome: null, revision: 1, leaseOwner: "worker", claimToken: "token", leaseExpiresAt: new Date(instant.getTime() + 1_000), createdAt: instant, updatedAt: instant, authority: testAuthority({ kind: "tenant", tenantId: "t1" }) }
 }
 
 class ManualClock implements WorkflowDispatcherClock {

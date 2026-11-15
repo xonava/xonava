@@ -20,6 +20,7 @@ import {
   CorruptJobMetadataError,
   type JobRequester,
 } from "../types"
+import { testRunAuthority } from "./authorityFixtures"
 
 describe("execution context and scope helpers", () => {
   it("creates contexts with defaults and optional execution values", () => {
@@ -28,11 +29,11 @@ describe("execution context and scope helpers", () => {
     const clock = { now: vi.fn(() => startedAt), sleep: vi.fn(async () => {}) }
     const context = createExecutionContext({
       executionId: "execution-1", jobId: "job-1", jobType: "email", jobVersion: 2, attempt: 1,
-      tenantId: "tenant-1", executionScope: { kind: "tenant", tenantId: "tenant-1" }, correlationId: "correlation-1", startedAt, signal, deadline: 123,
+      tenantId: "tenant-1", executionScope: { kind: "tenant", tenantId: "tenant-1" }, authority: testRunAuthority({ kind: "tenant", tenantId: "tenant-1" }), correlationId: "correlation-1", startedAt, signal, deadline: 123,
       metadata: { source: "test" }, clock, assertLease: async () => {},
     })
     expect(context).toMatchObject({ executionId: "execution-1", tenantId: "tenant-1", metadata: { source: "test" }, signal, deadline: 123, clock })
-    expect(createExecutionContext({ jobId: "job", jobType: "test", jobVersion: 1, attempt: 1, tenantId: null, executionScope: { kind: "system", systemKey: "framework" }, correlationId: "c", startedAt, assertLease: async () => {} }).executionScope.kind).toBe("system")
+    expect(createExecutionContext({ jobId: "job", jobType: "test", jobVersion: 1, attempt: 1, tenantId: null, executionScope: { kind: "system", systemKey: "framework" }, authority: testRunAuthority({ kind: "system", systemKey: "framework" }), correlationId: "c", startedAt, assertLease: async () => {} }).executionScope.kind).toBe("system")
   })
 
   it("enforces stored job scope and requester tenant boundaries", () => {
@@ -177,6 +178,7 @@ describe("fencedEffect lease assertion", () => {
     attempt: 1,
     tenantId: null,
     executionScope: { kind: "system" as const, systemKey: "framework" },
+    authority: testRunAuthority({ kind: "system", systemKey: "framework" }),
     correlationId: "c",
     startedAt: new Date(),
   }

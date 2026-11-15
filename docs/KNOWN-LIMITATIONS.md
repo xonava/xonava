@@ -54,6 +54,9 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0008_workflow_signal_scope.sql`       | Yes (0.4.3); signal ids become unique per instance; the store's insert targets `(instance_id, id)`, so it fails without the new key; apply it after `0007` |
 | MySQL      | `0009_workflow_signal_scope.sql`       | Yes (0.4.3); signal ids become unique per instance (the store works on the old key but keeps dropping a reused id until it is applied); apply it after `0008` |
 | D1         | `0008_workflow_signal_scope.sql`       | Yes (0.4.3); signal ids become unique per instance (the store works on the old key but keeps dropping a reused id until it is applied); apply it after `0007` |
+| PostgreSQL | `0009_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` text column to `jobs`, `schedules` and `workflows`; map it as `authority` in the job and schedule column maps. Without it a job or workflow cannot be enqueued with authority (the store throws), and rows without authority fail closed; apply it after `0008` |
+| MySQL      | `0010_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` MEDIUMTEXT column to `jobs`, `schedules` and `workflows`; apply it after `0009` |
+| D1         | `0009_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` TEXT column to `framework_workflows`, `jobs` and `schedules`; map it as `authority` in the job and schedule tables; apply it after `0008` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -351,6 +354,9 @@ These differences are intentional. The differential suites accept exactly these 
 - **A `JobStore` without `start`.** A store that counts the attempt at claim time is a compatibility fallback and is
   deprecated (see [reservation and start](spec/execution.md#reservation-and-start-normative)). `JobStore.start` and
   `JobStore.capabilities` become required in 0.5.0.
+- **`legacyAuthority` on the job and workflow dispatchers.** It claims and runs records that have no stored execution authority
+  as a named system identity during migration. It is removed in 0.5.0; from then on a record without authority is never run.
+  See [Jobs and schedules](#jobs-and-schedules).
 - **`NewOutboxRecord`.** Use `NewDurableOutboxRecord` (provenance required) or `NewInternalOutboxRecord`
   (`kind: "internal"`) from `@xonava/core/events`; see [outbox provenance](spec/events/outbox-inbox.md#provenance).
   The alias is the classified union, so a record without provenance and without `kind: "internal"` is now rejected at
@@ -392,6 +398,29 @@ These differences are intentional. The differential suites accept exactly these 
   with U+0000 still read back, so their jobs resume; only new writes are refused.
 - **Unknown job definitions** are held for at most `unknownDefinitionMaxDeferralMs` (24 hours by default)
   from their first deferral, then dead-lettered.
+- **Rows written before 0.4.3 have no execution authority, and wait until you opt in or re-enqueue them.** Jobs, workflow
+  instances and schedules carry a `DurableExecutionAuthority` (see
+  [durable execution authority](spec/execution.md#durable-execution-authority-normative)). Rows that predate the `authority`
+  column have `NULL`. A dispatcher without `legacyAuthority` does not claim them: the job and workflow `claimDue` filter on a
+  non-null authority, so your existing queue and in-flight workflows stay pending, untouched, rather than being dead-lettered
+  or failed. The dispatcher logs a warning with the number of waiting rows. To see them yourself:
+  `SELECT count(*) FROM jobs WHERE authority IS NULL AND status IN ('pending','retrying')` (and the same on the workflows table
+  for non-terminal statuses), or call `countWithoutAuthority()` on the stores. Drain them by backfilling the column from a
+  trusted source, re-enqueuing the work from a trusted operation, or opting in to the deprecated `legacyAuthority` (next
+  bullet). A job store whose column map has no `authority` column cannot claim without the opt-in (a `ConfigurationError`
+  names the migration).
+- **`legacyAuthority` (deprecated, removed in 0.5.0).** `dispatchDueJobs({ legacyAuthority: { mode: "system-identity",
+  identityId: "migration-bot" } })` and the same option on `dispatchWorkflows` claim the authority-less rows and run them as that
+  named system principal, in the row's own scope, with a warning per job. It never applies to a row that has authority, and a
+  corrupt authority column is `AUTHORITY_INVALID` (terminal), not legacy. Use it only while draining pre-migration rows. A row
+  that somehow reaches a worker without authority and without the opt-in still fails closed with `AUTHORITY_MISSING`.
+- **Idempotent re-enqueue keeps the first authority.** An enqueue that returns an existing job for the same idempotency key
+  returns that job with its original authority; the authority is not part of the job fingerprint.
+- **Schedules have no framework create path.** The host writes the `authority` column; use `encodeScheduleAuthority` for the
+  text. A schedule without authority materializes jobs without authority, which fail closed.
+- **Replay authority is recorded, not enforced at run time.** `InboxReplayRequest.authority` (causation `replay`, for the
+  record's scope, provenance equal to `requestedBy`) is validated and stored on the replayed record. The inbox consumer is
+  your handler, so the framework does not derive its run context from it; read it from the record.
 
 ## Workflows
 

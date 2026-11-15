@@ -1,6 +1,7 @@
 import { ConfigurationError, ConflictError, StaleClaimError } from "../../domain/errors"
 import { canonicalJsonString } from "../../serialization/canonicalJson"
 import type { DurableAuthorityProvenanceV1 } from "../../domain"
+import { assertIssuedDurableExecutionAuthority, type DurableExecutionAuthorityV1 } from "../../security/durableExecutionAuthority"
 import type { InboxClaim, InboxFailure, InboxRecord } from "./inbox"
 import type { OutboxDeliveryRecord } from "./outboxStore"
 
@@ -213,10 +214,20 @@ export function deadLetterInboxRecord(record: InboxRecord, args: { token: string
   return deadLettered(record, args.code, args.now)
 }
 
+/** The replay authority gate: issued by core, for the record's scope, caused by this replay, and for the requester's provenance. */
+function assertReplayAuthority(record: InboxRecord, authority: DurableExecutionAuthorityV1, requestedBy: DurableAuthorityProvenanceV1): void {
+  assertIssuedDurableExecutionAuthority(authority, "Replay authority")
+  if (authority.scopeId !== record.scopeId) throw new ConfigurationError("Replay authority was issued for a different scope than the inbox record")
+  const cause = authority.causation
+  if (cause.kind !== "replay" || cause.consumerKey !== record.consumerKey || cause.messageId !== record.messageId) throw new ConfigurationError("Replay authority must be caused by this replay of this inbox record")
+  if (canonicalJsonString(authority.provenance) !== canonicalJsonString(requestedBy)) throw new ConfigurationError("Replay authority provenance must be the replay requester's provenance")
+}
+
 /** Operator replay of a dead-lettered delivery under a new generation; history is preserved. */
-export function replayInboxRecord(record: InboxRecord, request: { requestedBy: DurableAuthorityProvenanceV1; reason: string; now: Date }): InboxRecord {
+export function replayInboxRecord(record: InboxRecord, request: { requestedBy: DurableAuthorityProvenanceV1; reason: string; now: Date; authority?: DurableExecutionAuthorityV1 }): InboxRecord {
   if (record.state !== "dead_lettered") throw new ConflictError("Only dead-lettered delivery may be replayed")
   if (typeof request.reason !== "string" || !request.reason.trim() || request.reason.length > 1024) throw new ConfigurationError("Replay requires a reason of 1 to 1024 characters")
   const generation = record.replayGeneration + 1
-  return { ...withoutRetryTime(record), state: "pending", attempt: 0, replayGeneration: generation, claim: null, replay: { kind: "replayed", replayGeneration: generation, requestedAt: iso(request.now), requestedBy: request.requestedBy, reason: request.reason }, lastObservedAt: iso(request.now) }
+  if (request.authority !== undefined) assertReplayAuthority(record, request.authority, request.requestedBy)
+  return { ...withoutRetryTime(record), state: "pending", attempt: 0, replayGeneration: generation, claim: null, replay: { kind: "replayed", replayGeneration: generation, requestedAt: iso(request.now), requestedBy: request.requestedBy, reason: request.reason, ...(request.authority !== undefined ? { authority: request.authority } : {}) }, lastObservedAt: iso(request.now) }
 }

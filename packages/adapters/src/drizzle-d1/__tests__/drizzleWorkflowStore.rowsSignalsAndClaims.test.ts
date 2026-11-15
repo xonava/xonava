@@ -36,7 +36,7 @@ const baseRow = {
 const fence: WorkflowFence = { instanceId: "wf1", workerId: "w1", claimToken: "tok", revision: 4 }
 const instance = (overrides: Partial<WorkflowInstance> = {}): WorkflowInstance => ({
   id: "wf1", workflowType: "order", workflowVersion: 2, executionScope: { kind: "system", systemKey: "framework" }, status: "pending", currentStep: "next", variables: { n: 2 }, stepAttempt: 1,
-  compensationStack: ["undo"], waitingSignal: null, wakeAt: null, outcome: null, revision: 4, resumeSignalId: null, failure: null, leaseOwner: "w1", claimToken: "tok", leaseExpiresAt: null,
+  compensationStack: ["undo"], waitingSignal: null, wakeAt: null, outcome: null, revision: 4, resumeSignalId: null, failure: null, authority: null, leaseOwner: "w1", claimToken: "tok", leaseExpiresAt: null,
   createdAt: new Date(1_000), updatedAt: new Date(2_000), ...overrides,
 }) as WorkflowInstance
 const NOW = "CAST(unixepoch('subsec')*1000 AS INTEGER)"
@@ -46,7 +46,7 @@ describe("d1 workflow store row decoding", () => {
     const bare = await stub({ first: () => baseRow }).store.get("wf1")
     expect(bare).toEqual({
       id: "wf1", workflowType: "order", workflowVersion: 2, executionScope: { kind: "system", systemKey: "framework" }, status: "pending", currentStep: "reserve", variables: { n: 1 },
-      stepAttempt: 3, compensationStack: ["undo"], waitingSignal: null, wakeAt: null, outcome: null, revision: 5, resumeSignalId: null, failure: null, leaseOwner: null, claimToken: null,
+      stepAttempt: 3, compensationStack: ["undo"], waitingSignal: null, wakeAt: null, outcome: null, revision: 5, resumeSignalId: null, failure: null, authority: null, leaseOwner: null, claimToken: null,
       leaseExpiresAt: null, createdAt: new Date(1_000), updatedAt: new Date(2_000),
     })
     const nulls = await stub({ first: () => ({ ...baseRow, waiting_signal: null, wake_at_ms: null, outcome: null, resume_signal_id: null, lease_owner: null, claim_token: null, lease_expires_at_ms: null }) }).store.get("wf1")

@@ -6,6 +6,7 @@ import { computeScheduleOccurrences, shouldFireSchedule, calculateNextRun } from
 import { ConfigurationError, ValidationError } from "../domain"
 import { isScheduleEffective } from "./scheduleLifecycle"
 import { createTelemetryLogger, type TelemetryPort } from "../telemetry/telemetry"
+import { deriveDurableExecutionAuthority, resolveRunAuthority, type DurableExecutionAuthorityV1 } from "../security/durableExecutionAuthority"
 
 export interface MaterializeResult {
   schedulesProcessed: number
@@ -82,6 +83,23 @@ class ScheduleLeaseLostError extends Error {
     super(`Schedule ${scheduleId} lease was lost.`)
     this.name = "ScheduleLeaseLostError"
   }
+}
+
+/**
+ * The authority an occurrence job runs under: derived from the schedule's stored authority (same identity, scope and basis;
+ * causation is this schedule). It fails closed (a permanent authority error that fails the schedule's advance) when the stored
+ * authority is for another scope, or for a job version this schedule may not use. A schedule with no authority (created before
+ * 0.4.3) returns undefined, so its jobs carry none and fail closed when they run.
+ */
+function scheduleOccurrenceAuthority(claim: FencedScheduleClaim, now: Date): DurableExecutionAuthorityV1 | undefined {
+  const stored = claim.authority
+  if (stored === null || stored === undefined) return undefined
+  const checked = resolveRunAuthority({ stored, recordScope: claim.executionScope, recordDefinitionVersion: stored.definitionVersion, runDefinitionVersion: claim.jobVersion, now: () => now })
+  return deriveDurableExecutionAuthority(checked.authority!, {
+    causation: { kind: "schedule", scheduleId: claim.scheduleId },
+    definitionVersion: claim.jobVersion,
+    now,
+  })
 }
 
 export async function materializeDueSchedules(args: {
@@ -300,6 +318,7 @@ export async function materializeDueSchedules(args: {
           continue
         }
 
+        const occurrenceAuthority = scheduleOccurrenceAuthority(claim, now)
         const job: NewJob = {
           executionScope: claim.executionScope,
           jobType: claim.jobType,
@@ -321,6 +340,7 @@ export async function materializeDueSchedules(args: {
         await args.jobStore.enqueue({
           requester,
           job,
+          ...(occurrenceAuthority ? { authority: occurrenceAuthority } : {}),
         })
         result.jobsEnqueued++
         occurrencesFired++

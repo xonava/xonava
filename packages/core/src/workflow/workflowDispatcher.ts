@@ -6,6 +6,8 @@ import { WorkflowDefinitionError, WorkflowLeaseLostError, WorkflowStateError, Wo
 import type { WorkflowRegistry } from "./workflowRegistry"
 import type { WorkflowDefinition, WorkflowInstance, WorkflowSignal, WorkflowStepDefinition, WorkflowStepResult } from "./types"
 import { TimeoutError } from "../domain/errors"
+import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
+import { DurableExecutionAuthorityError, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator, type LegacyExecutionAuthorityOptIn } from "../security/durableExecutionAuthority"
 import { assertTimerDelayWithinLimit } from "../execution/types"
 import { canRetryAfter, computeBackoffDelayMs, DEFAULT_BACKOFF_POLICY, type BackoffPolicy } from "../resilience/backoff"
 
@@ -49,6 +51,20 @@ export interface WorkflowDispatchOptions {
   cancellationGraceMs?: number
   /** Source of jitter in [0, 1); injectable for deterministic tests. */
   random?: () => number
+  /** Receives a warning when instances without stored authority are waiting (see `legacyAuthority`). */
+  telemetry?: TelemetryPort
+  /**
+   * Rechecks an instance's stored authority before each step (and compensation) runs when the authority's policy is
+   * `revalidate-on-run`. An instance that requires revalidation with none configured fails closed (AUTHORITY_REVALIDATOR_MISSING).
+   */
+  authorityRevalidator?: ExecutionAuthorityRevalidator
+  /**
+   * Deprecated migration opt-in, removed in 0.5.0. By default an instance with no stored authority fails with AUTHORITY_MISSING
+   * before its step runs. Setting this runs such instances as the named system identity, in the instance's own scope, and logs
+   * nothing but a `legacy-system` authority source on the step context. Instances that carry authority are unaffected.
+   * @deprecated Removed in 0.5.0: restart the work from a trusted operation or backfill the authority column.
+   */
+  legacyAuthority?: LegacyExecutionAuthorityOptIn
 }
 
 
@@ -305,6 +321,22 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
       }
       return await failOrRetry(false, "DECODE_FAILED", error)
     }
+    // The run context comes only from the instance's stored authority; none, another scope, or a definition version it may not
+    // run under fails the step closed, with the authority error code, before any step code runs.
+    let runAuthority: ExecutionAuthorityContext
+    try {
+      runAuthority = resolveRunAuthority({
+        stored: instance.authority,
+        recordScope: instance.executionScope,
+        runDefinitionVersion: definition.version,
+        ...(args.legacyAuthority ? { legacy: args.legacyAuthority } : {}),
+        now: () => validNow(now),
+      })
+      await bounded(revalidateStoredExecutionAuthority(runAuthority, { kind: "workflow", id: instance.id, type: instance.workflowType, version: instance.workflowVersion }, args.authorityRevalidator, controller.signal))
+    } catch (error) {
+      if (error instanceof DurableExecutionAuthorityError) return await failOrRetry(false, error.code, error.message)
+      throw error
+    }
     current = { ...instance, workflowVersion: definition.version, variables }
     // Own properties only: a step named "constructor" or "__proto__" must not resolve to something inherited from Object.prototype.
     step = Object.hasOwn(definition.steps, stepName) ? definition.steps[stepName] : undefined
@@ -337,7 +369,7 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
       }
     }
     const context = createWorkflowContext({
-      instanceId: instance.id, executionScope: instance.executionScope, attempt, variables,
+      instanceId: instance.id, executionScope: instance.executionScope, authority: runAuthority, attempt, variables,
       ...(signal !== undefined ? { signal } : {}),
       datasource: step.datasource, executionSignal: controller.signal, deadline: validNow(now).getTime() + timeoutMs, assertLease: lifecycle.assertHeld,
     })
@@ -397,7 +429,13 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
   const now = args.now ?? (() => clock.now())
   const result: WorkflowDispatchResult = { claimed: 0, advanced: 0, compensated: 0, retried: 0, deferred: 0, stalled: 0, leaseLost: 0, failed: 0 }
   if (args.signal?.aborted) return result
-  const claims = await args.store.claimDue({ workerId: args.workerId, limit: args.claimLimit, leaseDurationMs: args.leaseDurationMs, now: validNow(now) })
+  // Instances without a stored authority are not claimed unless the operator opts in: they wait, untouched, instead of failing.
+  const requireAuthority = args.legacyAuthority === undefined
+  const claims = await args.store.claimDue({ workerId: args.workerId, limit: args.claimLimit, leaseDurationMs: args.leaseDurationMs, now: validNow(now), ...(requireAuthority ? { requireAuthority: true } : {}) })
+  if (requireAuthority && typeof args.store.countWithoutAuthority === "function") {
+    const waiting = await args.store.countWithoutAuthority().catch(() => 0)
+    if (waiting > 0 && args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.instances_without_authority", severity: "warn", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", waiting }) })
+  }
   if (!Array.isArray(claims) || claims.length > args.claimLimit) throw new WorkflowStateError("Workflow store returned an invalid claim batch")
   result.claimed = claims.length
   let next = 0

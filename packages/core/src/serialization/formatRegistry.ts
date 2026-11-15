@@ -150,6 +150,7 @@ export function assertEnvelopeSupported(envelope: {
 export const FORMAT_DEFAULT_MAX_BYTES_BY_FORMAT: Readonly<Record<string, number>> = Object.freeze({
   "framework.event-envelope": FORMAT_DEFAULT_MAX_CANONICAL_BYTES.eventOutboxEnvelope,
   "framework.authority-provenance": FORMAT_DEFAULT_MAX_CANONICAL_BYTES.authorityProvenance,
+  "framework.execution-authority": FORMAT_DEFAULT_MAX_CANONICAL_BYTES.durableExecutionAuthority,
   "framework.execution-scope-id": FORMAT_DEFAULT_MAX_CANONICAL_BYTES.executionScopeIdentitySource,
 } as const);
 
