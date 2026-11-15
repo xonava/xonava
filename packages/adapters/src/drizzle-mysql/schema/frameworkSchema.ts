@@ -214,7 +214,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     consumedRevision: bigintNumber("consumed_revision"),
   }, (t) => [
     unique(`${names.workflowSignals}_seq_uq`).on(t.seq),
-    unique(`${names.workflowSignals}_instance_signal_uq`).on(t.instanceId, t.id),
+    primaryKey({ columns: [t.instanceId, t.id] }),
     index(`${names.workflowSignals}_id_idx`).on(t.id),
     index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.consumedAt, t.seq),
   ])

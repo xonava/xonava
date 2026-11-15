@@ -1,5 +1,5 @@
 -- Workflow signal identity is per instance (0.4.3, docs/spec/workflow.md, "Signals"). A signal id used to be the primary key of
--- framework_workflow_signals, so the same id on another instance (or in another tenant) was dropped as a duplicate. The unique key is now
+-- framework_workflow_signals, so the same id on another instance (or in another tenant) was dropped as a duplicate. The primary key is now
 -- (instance_id, id): an instance id belongs to exactly one execution scope (framework_workflows.id is the primary key), so the key also
 -- separates tenants. Global deduplication is an explicit per-delivery option (`dedupe: "global"`); the store enforces it with a
 -- lookup, for which framework_workflow_signals_id_idx makes the id lookup an index probe.
@@ -12,10 +12,9 @@
 ALTER TABLE framework_workflow_signals RENAME TO framework_workflow_signals_before_0008;
 DROP INDEX IF EXISTS framework_workflow_signals_seq_uq;
 DROP INDEX IF EXISTS framework_workflow_signals_pending_idx;
-CREATE TABLE framework_workflow_signals (id TEXT NOT NULL, instance_id TEXT NOT NULL REFERENCES framework_workflows(id) ON DELETE CASCADE, name TEXT NOT NULL, payload TEXT NOT NULL, delivered_at_ms INTEGER NOT NULL, seq INTEGER, consumed_at_ms INTEGER, consumed_revision INTEGER);
+CREATE TABLE framework_workflow_signals (id TEXT NOT NULL, instance_id TEXT NOT NULL REFERENCES framework_workflows(id) ON DELETE CASCADE, name TEXT NOT NULL, payload TEXT NOT NULL, delivered_at_ms INTEGER NOT NULL, seq INTEGER, consumed_at_ms INTEGER, consumed_revision INTEGER, PRIMARY KEY (instance_id, id));
 INSERT INTO framework_workflow_signals (id, instance_id, name, payload, delivered_at_ms, seq, consumed_at_ms, consumed_revision) SELECT id, instance_id, name, payload, delivered_at_ms, seq, consumed_at_ms, consumed_revision FROM framework_workflow_signals_before_0008;
 CREATE UNIQUE INDEX framework_workflow_signals_seq_uq ON framework_workflow_signals (seq);
-CREATE UNIQUE INDEX framework_workflow_signals_instance_signal_uq ON framework_workflow_signals (instance_id, id);
 CREATE INDEX framework_workflow_signals_id_idx ON framework_workflow_signals (id);
 CREATE INDEX framework_workflow_signals_pending_idx ON framework_workflow_signals (instance_id, name, seq) WHERE consumed_at_ms IS NULL;
 INSERT OR IGNORE INTO xonava_schema_version (migration_id, applied_at_ms) VALUES ('0008_workflow_signal_scope', CAST(unixepoch('subsec')*1000 AS INTEGER));

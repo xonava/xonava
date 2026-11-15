@@ -88,7 +88,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
   }, (t) => [
     foreignKey({ name: `${names.workflowSignals}_instance_id_fk`, columns: [t.instanceId], foreignColumns: [workflows.id] }).onDelete("cascade"),
     uniqueIndex(`${names.workflowSignals}_seq_uq`).on(t.seq),
-    uniqueIndex(`${names.workflowSignals}_instance_signal_uq`).on(t.instanceId, t.id),
+    primaryKey({ columns: [t.instanceId, t.id] }),
     index(`${names.workflowSignals}_id_idx`).on(t.id),
     index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.seq).where(sql.raw("consumed_at_ms IS NULL")),
   ])

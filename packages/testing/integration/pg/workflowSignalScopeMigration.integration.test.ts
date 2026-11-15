@@ -39,13 +39,13 @@ describe("PostgreSQL migration 0008_workflow_signal_scope", () => {
     expect((await pool.query(`SELECT id,instance_id,name,payload,seq,delivered_at,consumed_at,consumed_revision FROM ${SCHEMA}.workflow_signals ORDER BY seq`)).rows).toEqual(before)
     expect(await keys()).toEqual([
       { conname: "workflow_signals_instance_id_fkey", contype: "f" },
-      { conname: "workflow_signals_instance_signal_uq", contype: "u" },
+      { conname: "workflow_signals_pkey", contype: "p" },
       { conname: "workflow_signals_seq_uq", contype: "u" },
     ])
     const column = await pool.query("SELECT is_nullable FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'workflow_signals' AND column_name = 'id'", [SCHEMA])
     expect(column.rows).toEqual([{ is_nullable: "NO" }])
     const indexes = await pool.query("SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = 'workflow_signals' ORDER BY indexname", [SCHEMA])
-    expect(indexes.rows.map((row) => row.indexname)).toEqual(["workflow_signals_id_idx", "workflow_signals_instance_signal_uq", "workflow_signals_pending_idx", "workflow_signals_seq_uq"])
+    expect(indexes.rows.map((row) => row.indexname)).toEqual(["workflow_signals_id_idx", "workflow_signals_pending_idx", "workflow_signals_pkey", "workflow_signals_seq_uq"])
     expect((await pool.query(`SELECT migration_id FROM ${SCHEMA}.xonava_schema_version WHERE migration_id = '0008_workflow_signal_scope'`)).rows).toHaveLength(1)
   })
 

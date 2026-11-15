@@ -69,8 +69,8 @@ transition, so an un-migrated workflow table breaks every workflow commit, not o
   during its backfill and unique-index build.
 - **MySQL `0002` rebuilds tables** through `MODIFY` statements. Plan a maintenance window.
 - **Workflow signal scope (PostgreSQL `0008`, MySQL `0009`, D1 `0008`)** swaps the primary key of `workflow_signals`
-  for a unique `(instance_id, id)` key and adds a plain index on `id`. Existing rows need no change (the old key made
-  every id unique, so every pair is unique). PostgreSQL adds the new constraint before it drops the old one and is safe
+  for a composite primary key `(instance_id, id)` and adds a plain index on `id`. Existing rows need no change (the old key made
+  every id unique, so every pair is unique). PostgreSQL swaps `workflow_signals_pkey` in one statement and is safe
   to re-run; it builds the index under an exclusive lock. MySQL rebuilds the table in one `ALTER`; apply it once. D1
   (SQLite) cannot drop a primary key, so the file renames the old table to `framework_workflow_signals_before_0008`,
   creates the new table and copies the rows into it (a published migration never drops a table); apply it once, and
