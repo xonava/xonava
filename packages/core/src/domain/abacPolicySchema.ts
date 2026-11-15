@@ -393,6 +393,11 @@ function parseClauseStrict(
     }
   }
 
+  // An omitted operator means "equals". A present operator of any other type is rejected: defaulting it to
+  // "equals" would silently change what the clause matches (a deny would stop matching).
+  if (input.operator !== undefined && typeof input.operator !== "string") {
+    errors.push({ path: `${path}.operator`, message: "operator must be a string", value: input.operator })
+  }
   const operator = typeof input.operator === "string" ? input.operator : "equals"
   const validOperators: PolicyOperator[] = [
     "equals", "notEquals", "contains", "startsWith", "endsWith",

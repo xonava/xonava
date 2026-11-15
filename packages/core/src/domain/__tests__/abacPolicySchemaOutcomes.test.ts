@@ -325,7 +325,7 @@ describe("clause parsing outcomes", () => {
     })
   })
 
-  it("validates operators and defaults a non-string operator to equals", () => {
+  it("validates operators, rejects a non-string operator and defaults an omitted one to equals", () => {
     expect(parseClause({ field: "a", operator: "nope" })).toEqual({
       success: false,
       errors: [{ path: `${CLAUSE_PATH}.operator`, message: "Unknown operator: nope", value: "nope" }],
@@ -335,6 +335,10 @@ describe("clause parsing outcomes", () => {
       errors: [{ path: `${CLAUSE_PATH}.operator`, message: "includesAll is not supported by persistence adapters", value: "includesAll" }],
     })
     expect(parseClause({ field: "a", operator: 5 })).toEqual({
+      success: false,
+      errors: [{ path: `${CLAUSE_PATH}.operator`, message: "operator must be a string", value: 5 }],
+    })
+    expect(parseClause({ field: "a" })).toEqual({
       success: true,
       payload: { actions: [], capabilities: [], conditions: { ...emptyConditions, systemScope: { logic: "AND", conditions: [{ field: "a", operator: "equals" }] } } },
     })

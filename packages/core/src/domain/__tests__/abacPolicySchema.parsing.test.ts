@@ -256,7 +256,11 @@ describe("clause parsing", () => {
     expect(parsedClause({ field: "f", operator: "between", value: [1, 2] })).toStrictEqual({ field: "f", operator: "between", value: [1, 2] })
     expect(parsedClause({ field: "f", value: "x" })).toStrictEqual({ field: "f", operator: "equals", value: "x" })
     expect(parsedClause({ field: "f", operator: "equals", userAttr: "user.id" })).toStrictEqual({ field: "f", operator: "equals", userAttr: "user.id" })
-    expect(parsedClause({ field: "f", operator: 5, value: "x" } as never).operator).toBe("equals")
+  })
+
+  it("rejects a present operator that is not a string instead of defaulting it to equals", () => {
+    expect(clauseErrors({ field: "f", operator: 5, value: "x" })).toEqual([{ path: `${base}.operator`, message: "operator must be a string", value: 5 }])
+    expect(clauseErrors({ field: "f", operator: null, value: "x" })).toEqual([{ path: `${base}.operator`, message: "operator must be a string", value: null }])
   })
 
   it("rejects bad shapes with exact messages", () => {
