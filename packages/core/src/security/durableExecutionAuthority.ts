@@ -299,9 +299,11 @@ function assertIssuable(authority: DurableExecutionAuthorityV1, now: Date): void
   if (expiresAt !== undefined && Date.parse(expiresAt) <= now.getTime()) throw new ConfigurationError("The originating authority grant has expired; it cannot issue deferred execution authority")
 }
 
-function issue(candidate: DurableExecutionAuthorityV1, now: Date): DurableExecutionAuthorityV1 {
+function issue(candidate: DurableExecutionAuthorityV1, now: Date | "inherited"): DurableExecutionAuthorityV1 {
   validateDurableExecutionAuthority(candidate)
-  assertIssuable(candidate, now)
+  // An authority derived from stored work inherits a grant that was live when its parent was issued. It is not a new
+  // act by the grant holder, so the grant's expiry is not re-checked (see deriveDurableExecutionAuthority).
+  if (now !== "inherited") assertIssuable(candidate, now)
   // Re-materialise as plain frozen JSON so later mutation of the caller's inputs cannot change an issued authority.
   const frozen = freezeData(decodeCanonicalJson(canonicalJsonString(candidate)) as DurableExecutionAuthorityV1)
   issuedAuthorities.add(frozen)
@@ -340,12 +342,27 @@ export interface DeriveDurableExecutionAuthorityArgs {
 
 /**
  * Authority for work that stored work spawns (a schedule's occurrence job, a job's follow-up job): the same identity, scope,
- * provenance and basis, a new causation and definition version. Authority never widens: the scope is the parent's.
+ * provenance and basis, a new causation and definition version.
+ *
+ * Authority never widens. The scope is the parent's; a parent that must be revalidated on run cannot spawn work that
+ * skips or changes that revalidation; and an `exact` definition-version rule cannot be relaxed to `at-least`. A parent
+ * without revalidation may gain it.
+ *
+ * The parent's grant is not required to be live. The parent was issued while it was, and a stored authority is a
+ * historical fact: a schedule keeps materializing its occurrences after the grant that created it expires. Whether the
+ * work may still run is answered at run time by the revalidation policy, which every derived authority inherits.
  */
 export function deriveDurableExecutionAuthority(parent: DurableExecutionAuthorityV1, args: DeriveDurableExecutionAuthorityArgs): DurableExecutionAuthorityV1 {
   validateDurableExecutionAuthority(parent)
   const now = args.now ?? new Date()
   if (!Number.isFinite(now.getTime())) throw new ConfigurationError("execution authority issue time is invalid")
+  if (parent.revalidation.kind === "revalidate-on-run" && args.revalidation !== undefined
+    && (args.revalidation.kind !== "revalidate-on-run" || args.revalidation.method !== parent.revalidation.method)) {
+    throw new ConfigurationError("A derived execution authority cannot drop or change its parent's revalidation")
+  }
+  if (parent.definitionVersionRule === "exact" && args.definitionVersionRule === "at-least") {
+    throw new ConfigurationError("A derived execution authority cannot relax its parent's exact definition version rule")
+  }
   return issue({
     format: DURABLE_EXECUTION_AUTHORITY_FORMAT,
     formatVersion: DURABLE_EXECUTION_AUTHORITY_FORMAT_VERSION,
@@ -358,7 +375,7 @@ export function deriveDurableExecutionAuthority(parent: DurableExecutionAuthorit
     revalidation: args.revalidation ?? parent.revalidation,
     definitionVersion: args.definitionVersion,
     definitionVersionRule: args.definitionVersionRule ?? parent.definitionVersionRule,
-  }, now)
+  }, "inherited")
 }
 
 /** Builds the basis recorded for a mutation that an authorization plan allowed. */

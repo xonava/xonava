@@ -4,6 +4,7 @@ import {
   DurableExecutionAuthorityError,
   createDurableExecutionAuthority,
   createFactBackedAuthorityRevalidator,
+  deriveDurableExecutionAuthority,
   decodeDurableExecutionAuthority,
   decodeStoredExecutionAuthority,
   durableProvenanceFromRequest,
@@ -183,6 +184,29 @@ describe("issuing", () => {
     expect(() => issue(new Date("2026-03-10T11:59:59.999Z"))).not.toThrow()
     expect(() => issue(new Date("2026-03-10T12:00:00.000Z"))).toThrow(/grant has expired/)
     expect(() => issue(new Date("2026-03-10T12:00:00.001Z"))).toThrow(/grant has expired/)
+  })
+  it("derives from a stored authority after the grant expired: the parent was issued while it was live", () => {
+    const parent = decodeDurableExecutionAuthority(encodeDurableExecutionAuthority(issue(new Date("2026-03-10T11:00:00.000Z"))))
+    const later = new Date("2026-06-01T00:00:00.000Z")
+    const child = deriveDurableExecutionAuthority(parent, { causation: { kind: "schedule", scheduleId: "s" }, definitionVersion: 1, now: later })
+    expect(child.provenance).toEqual(parent.provenance)
+    expect(child.issuedAt).toBe(later.toISOString())
+    expect(isIssuedDurableExecutionAuthority(child)).toBe(true)
+    // A new authority from the same expired grant is still refused.
+    expect(() => issue(later)).toThrow(/grant has expired/)
+  })
+  it("never lets a derived authority drop, change or relax what its parent requires", () => {
+    const from = { provenance: testProvenance(TENANT) }
+    const strict = createDurableExecutionAuthority({ from, causation: { kind: "operation", operationId: "o" }, basis: { kind: "grant" }, definitionVersion: 1, revalidation: { kind: "revalidate-on-run", method: "authorizer" }, now: NOW })
+    const derive = (args: Partial<Parameters<typeof deriveDurableExecutionAuthority>[1]>, parent = strict) => deriveDurableExecutionAuthority(parent, { causation: { kind: "job", jobId: "j" }, definitionVersion: 1, now: NOW, ...args })
+    expect(() => derive({ revalidation: { kind: "none" } })).toThrow("A derived execution authority cannot drop or change its parent's revalidation")
+    expect(() => derive({ revalidation: { kind: "revalidate-on-run", method: "identity-active" } })).toThrow("A derived execution authority cannot drop or change its parent's revalidation")
+    expect(() => derive({ definitionVersionRule: "at-least" })).toThrow("A derived execution authority cannot relax its parent's exact definition version rule")
+    expect(derive({}).revalidation).toEqual({ kind: "revalidate-on-run", method: "authorizer" })
+    expect(derive({ revalidation: { kind: "revalidate-on-run", method: "authorizer" } }).definitionVersionRule).toBe("exact")
+    // Tightening is allowed: a parent without revalidation may gain it, and at-least may become exact.
+    const loose = createDurableExecutionAuthority({ from, causation: { kind: "operation", operationId: "o" }, basis: { kind: "grant" }, definitionVersion: 1, definitionVersionRule: "at-least", now: NOW })
+    expect(derive({ revalidation: { kind: "revalidate-on-run", method: "authorizer" }, definitionVersionRule: "exact" }, loose)).toMatchObject({ revalidation: { kind: "revalidate-on-run", method: "authorizer" }, definitionVersionRule: "exact" })
   })
   it("uses the clock when no time is given", () => {
     const authority = createDurableExecutionAuthority({ from: { provenance: testProvenance(TENANT) }, causation: { kind: "operation", operationId: "o" }, basis: { kind: "grant" }, definitionVersion: 1 })
