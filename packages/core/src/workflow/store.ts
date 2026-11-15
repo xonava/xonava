@@ -1,8 +1,41 @@
 import type { ExecutionScope } from "../domain/executionScope"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal } from "../workflow/types"
 import { WorkflowDefinitionError } from "./workflowErrors"
+import { executionScopesEqual } from "../domain/executionScope"
+import { TenantScopeViolationError } from "../domain/errors"
+import { assertIssuedDurableExecutionAuthority, encodeDurableExecutionAuthority, type DurableExecutionAuthorityV1 } from "../security/durableExecutionAuthority"
 
-export interface StartWorkflowInput { readonly id: string; readonly workflowType: string; readonly workflowVersion: number; readonly executionScope: ExecutionScope; readonly initialStep: string; readonly variables: Readonly<Record<string, unknown>> }
+export interface StartWorkflowInput {
+  readonly id: string
+  readonly workflowType: string
+  readonly workflowVersion: number
+  readonly executionScope: ExecutionScope
+  readonly initialStep: string
+  readonly variables: Readonly<Record<string, unknown>>
+  /**
+   * The authority the instance runs under, captured from the starting operation (`MutationOperationContext.captureExecutionAuthority`).
+   * Only an authority issued by core is accepted, for exactly this scope and `workflowVersion`. Omitting it stores none: the
+   * instance then fails closed when a worker claims it.
+   */
+  readonly authority?: DurableExecutionAuthorityV1
+}
+
+/**
+ * The start-time authority gate shared by every store: the authority must be core-issued (never caller data), for exactly the
+ * instance's scope and definition version. Returns the canonical JSON to persist, or null when the instance carries none.
+ */
+export function encodeStartAuthority(input: Pick<StartWorkflowInput, "authority" | "executionScope" | "workflowVersion">): string | null {
+  const authority = input.authority
+  if (authority === undefined) return null
+  assertIssuedDurableExecutionAuthority(authority, "Workflow authority")
+  if (!executionScopesEqual(authority.scope, input.executionScope)) {
+    throw new TenantScopeViolationError("Workflow authority was issued for a different execution scope than the instance", { authorityScope: authority.scope.kind, workflowScope: input.executionScope.kind })
+  }
+  if (authority.definitionVersion !== input.workflowVersion) {
+    throw new WorkflowDefinitionError(`Workflow authority was issued for definition version ${authority.definitionVersion}, but the instance is version ${input.workflowVersion}`)
+  }
+  return encodeDurableExecutionAuthority(authority)
+}
 export interface WorkflowFence { readonly instanceId: string; readonly workerId: string; readonly claimToken: string; readonly revision: number }
 
 /**

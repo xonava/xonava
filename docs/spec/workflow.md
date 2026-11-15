@@ -6,6 +6,10 @@ A workflow declares a versioned state machine, inputs, transitions, activities, 
 
 Instance identity, definition/version, current state, revision, scoped data, pending timers/activities, signal receipts, and claim/fencing state are durable. Each transition conditions on current revision/claim so concurrent stale workers cannot overwrite state.
 
+## Durable execution authority (normative)
+
+A workflow instance carries the `DurableExecutionAuthorityV1` captured when it was started (`StartWorkflowInput.authority`, see [durable execution authority](execution.md#durable-execution-authority-normative)); the store persists it in the `authority` column and a transition never rewrites it. Before each step or compensation the dispatcher derives the step's `authority` context only from that stored value: an instance without one fails with `AUTHORITY_MISSING` unless `legacyAuthority` is set, and a scope mismatch, a definition version that the authority's rule does not allow (the instance's `workflowVersion` moves with upcasts; the rule is checked against the definition that runs) or a denied revalidation fails the step with the authority code, before any step code runs. Revalidation runs before every step, so a long workflow is rechecked as it goes.
+
 ## Runtime requirements
 
 Claims MUST be fenced. A worker MUST renew its claim immediately before invoking activity or compensation code, renew it periodically while work is active, and re-fence before commit. Renewals for one claim MUST be serialized and monotonically extend expiry. Every durable transition MUST condition on the same worker/token/revision fence and an unexpired lease. The dispatcher MUST bound step execution, propagate cooperative cancellation and an absolute deadline, stop and await its renewal lifecycle, and reject oversized claim batches. Signals MUST be idempotent where retry is possible. Timers MUST survive process restart. Compensation order/outcomes MUST be explicit. Version migration MUST be deterministic and reject unsupported state versions.

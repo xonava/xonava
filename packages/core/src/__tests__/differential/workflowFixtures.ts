@@ -9,6 +9,7 @@ import type { StartWorkflowInput, WorkflowFence, WorkflowSignalDelivery, Workflo
 import { resolveWorkflowSignalDedupe } from "../../workflow/store"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal } from "../../workflow/types"
 import { deliverWorkflowSignal, isWaitingForWorkflowSignal, isWorkflowSignalWait, isWorkflowTerminal, resumeWorkflowFromBufferedSignal } from "../../workflow/workflowStateMachine"
+import { testAuthority } from "../../execution/__tests__/authorityFixtures"
 
 export const EPOCH = Date.UTC(2026, 9, 1)
 
@@ -157,6 +158,7 @@ export class MemoryWorkflowStore implements WorkflowStore {
       id: input.id, workflowType: input.workflowType, workflowVersion: input.workflowVersion, executionScope: input.executionScope, status: "pending",
       currentStep: input.initialStep, variables: input.variables, stepAttempt: 0, compensationStack: [], waitingSignal: null, resumeSignalId: null, wakeAt: null, outcome: null,
       revision: 0, failure: null, leaseOwner: null, claimToken: null, leaseExpiresAt: null, createdAt: at, updatedAt: at,
+      authority: input.authority ?? testAuthority(input.executionScope, { definitionVersion: input.workflowVersion }),
     }
     this.rows.set(row.id, row)
     return row

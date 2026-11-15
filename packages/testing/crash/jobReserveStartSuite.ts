@@ -2,6 +2,8 @@ import { expect, it } from "vitest"
 import type { StoredJob } from "@xonava/core/execution"
 import type { ReserveStartFixture } from "../integration/shared/reserveStartFixture.js"
 import { crashWorkerAfter } from "./jobReserveStartHarness.js"
+import { resolveRunAuthority } from "@xonava/core/security"
+import { authorityFor } from "../integration/shared/executionAuthority.js"
 
 const SYSTEM = { scope: "system" as const }
 const SCOPE = { kind: "system" as const, systemKey: "framework" }
@@ -23,9 +25,9 @@ export interface JobCrashDriver {
  */
 export function defineJobReserveStartCrashTests(driver: () => JobCrashDriver): void {
   const label = (): string => driver().label
-  const enqueue = async (maxAttempts: number): Promise<string> => {
+  const enqueue = async (maxAttempts: number, authority?: ReturnType<typeof authorityFor>): Promise<string> => {
     const { store } = driver().fixture()
-    return (await store.enqueue({ requester: SYSTEM, job: { executionScope: SCOPE, jobType: "crash", jobVersion: 1, payload: {}, runAt: new Date(0), maxAttempts } })).id
+    return (await store.enqueue({ requester: SYSTEM, job: { executionScope: SCOPE, jobType: "crash", jobVersion: 1, payload: {}, runAt: new Date(0), maxAttempts }, ...(authority ? { authority } : {}) })).id
   }
   const crash = (phase: "reserve" | "start") => driver().whileDetached(() => crashWorkerAfter({
     dialect: driver().dialect, phase, workerId: "crashed", leaseMs: 600_000, ...(driver().persistPath ? { persistPath: driver().persistPath! } : {}),
@@ -50,6 +52,22 @@ export function defineJobReserveStartCrashTests(driver: () => JobCrashDriver): v
     expect(await store.start!({ jobId: id, workerId: "survivor", claimToken: reserved!.claimToken! })).toMatchObject({ applied: true, job: { currentAttempt: 1 } })
     expect(await store.markSucceeded({ jobId: id, workerId: "survivor", claimToken: reserved!.claimToken!, attempt: 1 })).toMatchObject({ applied: true })
     expect(await history(id)).toEqual([{ attempt: 1, workerId: "survivor", status: "succeeded" }])
+  })
+
+  it(`a job's authority survives the killed worker: the survivor derives the same identity and scope (${label()})`, async () => {
+    await driver().fixture().reset()
+    const authority = authorityFor(SCOPE, { actorId: "enqueuing-operation" })
+    const id = await enqueue(2, authority)
+    const { token } = await crash("start")
+    const { store, row, expireLease } = driver().fixture()
+    expect(await row(id)).toMatchObject({ status: "running", attempts: 1, claimToken: token })
+    await expireLease(id)
+    const [reserved] = await claim("survivor")
+    expect(reserved!.authority).toEqual(authority)
+    const context = resolveRunAuthority({ stored: reserved!.authority, recordScope: reserved!.executionScope, recordDefinitionVersion: reserved!.jobVersion, runDefinitionVersion: 1, now: () => new Date() })
+    expect(context).toMatchObject({ source: "stored", identity: { actor: { id: "enqueuing-operation" }, subject: { id: "enqueuing-operation" } }, scope: SCOPE })
+    expect(await store.start!({ jobId: id, workerId: "survivor", claimToken: reserved!.claimToken! })).toMatchObject({ applied: true, job: { authority } })
+    expect(await store.markSucceeded({ jobId: id, workerId: "survivor", claimToken: reserved!.claimToken!, attempt: 2 })).toMatchObject({ applied: true })
   })
 
   it(`a worker killed after start: the attempt stays counted and the survivor reserves the next one (${label()})`, async () => {

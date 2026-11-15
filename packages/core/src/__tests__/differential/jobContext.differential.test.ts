@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { forAllAsync, type Rng } from "./harness"
 import { createExecutionContext } from "../../execution/executionContext"
 import type { TelemetryEvent } from "../../telemetry/telemetry"
+import { testRunAuthority } from "../../execution/__tests__/authorityFixtures"
 
 /** The execution context's fencedEffect: the lease is asserted before every effect, and an effect never runs on a lost lease. */
 
@@ -22,7 +23,7 @@ describe("job execution context properties", () => {
       const clock = { now: () => new Date(0), sleep: async () => undefined }
       const context = createExecutionContext({
         ...(c.withExecutionId ? { executionId: "exec-fixed" } : {}),
-        jobId: "j", jobType: "t", jobVersion: 2, attempt: 3, tenantId: null, executionScope: { kind: "system", systemKey: "framework" }, correlationId: "corr",
+        jobId: "j", jobType: "t", jobVersion: 2, attempt: 3, tenantId: null, executionScope: { kind: "system", systemKey: "framework" }, authority: testRunAuthority({ kind: "system", systemKey: "framework" }), correlationId: "corr",
         startedAt: new Date(5), ...(c.withTelemetry ? { telemetry: { emit: (event: TelemetryEvent) => { events.push(event); if (events.length % 3 === 0) throw new Error("sink down") } } } : {}),
         ...(c.withSignal ? { signal: controller.signal } : {}), ...(c.withDeadline ? { deadline: 99 } : {}), ...(c.withClock ? { clock } : {}),
         assertLease: async () => {
@@ -80,7 +81,7 @@ describe("job execution context properties", () => {
     await forAllAsync("job context: generated execution ids are unique", (rng) => 2 + rng.int(20), async (count) => {
       const ids = new Set<string>()
       for (let index = 0; index < count; index++) {
-        ids.add(createExecutionContext({ jobId: "j", jobType: "t", jobVersion: 1, attempt: 1, tenantId: null, executionScope: { kind: "system", systemKey: "framework" }, correlationId: "", startedAt: new Date(0), assertLease: async () => undefined }).executionId)
+        ids.add(createExecutionContext({ jobId: "j", jobType: "t", jobVersion: 1, attempt: 1, tenantId: null, executionScope: { kind: "system", systemKey: "framework" }, authority: testRunAuthority({ kind: "system", systemKey: "framework" }), correlationId: "", startedAt: new Date(0), assertLease: async () => undefined }).executionId)
       }
       expect(ids.size).toBe(count)
     }, { runs: 50 })

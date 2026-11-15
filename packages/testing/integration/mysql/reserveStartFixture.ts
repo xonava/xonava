@@ -5,7 +5,7 @@ import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { DrizzleMySqlJobStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl } from "./database.js"
-import { applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration } from "../../fixtures/mysql/bootstrap.js"
+import { applyMySqlByteExactIdentifiersMigration, applyMySqlDurableExecutionAuthorityMigration, applyMySqlJobScopeKeyMigration } from "../../fixtures/mysql/bootstrap.js"
 import type { ReserveStartFixture } from "../shared/reserveStartFixture.js"
 
 export const RESERVE_START_MYSQL_DATABASE = "framework_rs_jobs"
@@ -49,6 +49,7 @@ export function openMySqlReserveStartFixture(history: "best_effort" | "required"
       }
       await applyMySqlJobScopeKeyMigration(pool)
       await applyMySqlByteExactIdentifiersMigration(pool, ["jobs", "job_executions"])
+      await applyMySqlDurableExecutionAuthorityMigration(pool)
     },
     dropDatabase: async () => { await admin(async (adminPool) => { await adminPool.query(`DROP DATABASE IF EXISTS \`${RESERVE_START_MYSQL_DATABASE}\``) }) },
     reset: async () => { await pool.query("DELETE FROM job_executions"); await pool.query("DELETE FROM jobs") },

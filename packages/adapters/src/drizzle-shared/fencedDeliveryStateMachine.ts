@@ -88,7 +88,7 @@ export class FencedInboxStore implements InboxPort, InboxRetentionPort {
     assertReplayAuthorization(request, key)
     request.validateReplayEligibility()
     return this.backend.transact<InboxRecord>(key, (current, now) => {
-      const next = replayInboxRecord(existing(current, "Only dead-lettered delivery may be replayed"), { requestedBy: request.requestedBy, reason: request.reason, now })
+      const next = replayInboxRecord(existing(current, "Only dead-lettered delivery may be replayed"), { requestedBy: request.requestedBy, reason: request.reason, now, ...(request.authority !== undefined ? { authority: request.authority } : {}) })
       return { record: next, result: next }
     })
   }

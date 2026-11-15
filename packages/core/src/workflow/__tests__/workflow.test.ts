@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest"
 import { applyWorkflowStep, assertWorkflowDurableValue, cancelWorkflow, completeCompensation, createWorkflowRegistry, defineWorkflow, deliverWorkflowSignal, dispatchWorkflows, WorkflowDefinitionError, WorkflowLeaseLostError, WorkflowStateError, WorkflowVersionError, type WorkflowInstance } from ".."
+import { testAuthority } from "../../execution/__tests__/authorityFixtures"
 
 const now = new Date("2026-09-12T00:00:00Z")
-function instance(overrides: Partial<WorkflowInstance> = {}): WorkflowInstance { return { id:"wf",workflowType:"order",workflowVersion:1,executionScope:{kind:"tenant",tenantId:"t1"},status:"running",currentStep:"reserve",variables:{},stepAttempt:1,compensationStack:[],waitingSignal:null,wakeAt:null,outcome:null,revision:1,leaseOwner:"worker",claimToken:"token",leaseExpiresAt:new Date(now.getTime()+1000),createdAt:now,updatedAt:now,...overrides } }
+function instance(overrides: Partial<WorkflowInstance> = {}): WorkflowInstance { return { id:"wf",workflowType:"order",workflowVersion:1,executionScope:{kind:"tenant",tenantId:"t1"},status:"running",currentStep:"reserve",variables:{},stepAttempt:1,compensationStack:[],waitingSignal:null,wakeAt:null,outcome:null,revision:1,leaseOwner:"worker",claimToken:"token",leaseExpiresAt:new Date(now.getTime()+1000),createdAt:now,updatedAt:now,authority:testAuthority({ kind: "tenant", tenantId: "t1" }),...overrides } }
 
 describe("W1 workflow contracts",()=>{
   it("atomically advances a completed step and records compensation",()=>{ const next=applyWorkflowStep(instance(),{kind:"next",step:"charge",variables:{reserved:true},compensation:"reserve"},now); expect(next).toMatchObject({status:"pending",currentStep:"charge",variables:{reserved:true},compensationStack:["reserve"]}) })

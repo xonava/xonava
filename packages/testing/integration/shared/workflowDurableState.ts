@@ -1,5 +1,6 @@
 import { expect } from "vitest"
 import { applyWorkflowStep, createWorkflowRegistry, defineWorkflow, dispatchWorkflows, type WorkflowStepContext, type WorkflowStepResult, type WorkflowStore } from "@xonava/core/workflow"
+import { LEGACY_AUTHORITY } from "./executionAuthority.js"
 
 const scope = { kind: "tenant", tenantId: "t1" } as const
 const decode = (value: unknown) => value as Record<string, unknown>
@@ -8,7 +9,7 @@ const noRetry = { maxAttempts: 1, initialDelayMs: 10, backoffMultiplier: 2, maxD
 
 async function drain(store: WorkflowStore, registry: ReturnType<typeof createWorkflowRegistry>, id: string, workerId: string): Promise<void> {
   for (let index = 0; index < 5; index++) {
-    await dispatchWorkflows({ store, registry, workerId, claimLimit: 100, leaseDurationMs: 30_000 })
+    await dispatchWorkflows({ legacyAuthority: LEGACY_AUTHORITY, store, registry, workerId, claimLimit: 100, leaseDurationMs: 30_000 })
     const current = await store.get(id)
     if (current?.status !== "pending") return
   }
@@ -58,7 +59,7 @@ export async function assertWorkflowDurableState(store: WorkflowStore, prefix: s
   } }))
   const upcastId = `${prefix}-upcast-1`
   await store.start({ id: upcastId, workflowType: upcastType, workflowVersion: 1, executionScope: scope, initialStep: "a", variables: { amount: 5 } })
-  await dispatchWorkflows({ store, registry: upcasting, workerId: `${prefix}-u`, claimLimit: 100, leaseDurationMs: 30_000 })
+  await dispatchWorkflows({ legacyAuthority: LEGACY_AUTHORITY, store, registry: upcasting, workerId: `${prefix}-u`, claimLimit: 100, leaseDurationMs: 30_000 })
   const advanced = await store.get(upcastId)
   expect(advanced).toMatchObject({ workflowVersion: 2, currentStep: "b", variables: { amountCents: 600 } })
   expect(advanced!.variables).not.toHaveProperty("amount")

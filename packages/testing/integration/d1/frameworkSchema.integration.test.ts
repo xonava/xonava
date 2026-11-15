@@ -111,6 +111,8 @@ describe("D1 framework schema matches the shipped reference migrations", () => {
       "ALTER TABLE jobs ADD COLUMN scope_key TEXT;",
       "ALTER TABLE schedules ADD COLUMN scope_key TEXT;",
       "ALTER TABLE schedules ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0;",
+      "ALTER TABLE jobs ADD COLUMN authority TEXT;",
+      "ALTER TABLE schedules ADD COLUMN authority TEXT;",
     ])
   })
 

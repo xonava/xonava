@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import { dispatchDueJobs } from "../dispatcher"
 import { createJobRegistry } from "../jobRegistry"
 import type { ClaimDueJobsArgs, JobDefinition, JobStore, JobTransitionResult, StartJobArgs, JobStartResult, StoredJob } from "../types"
+import { withTestAuthority } from "./authorityFixtures"
 
 const requester = { scope: "system" as const }
 const T0 = new Date("2030-01-01T00:00:00.000Z")
@@ -17,12 +18,12 @@ class ReservingStore implements JobStore {
   job: StoredJob
   private seq = 0
   constructor(maxAttempts = 3, overrides: Partial<StoredJob> = {}) {
-    this.job = {
+    this.job = withTestAuthority({
       id: "job-1", jobType: "job", jobVersion: 1, tenantId: null, scope: "system", executionScope: { kind: "system", systemKey: "framework" }, payload: "{}",
       status: "pending", priority: 0, attemptsCompleted: 0, currentAttempt: 0, maxAttempts, runAt: T0, nextAttemptAt: T0, leaseOwner: null, leaseExpiresAt: null, claimToken: null,
       idempotencyKey: null, fingerprint: "fp", correlationId: null, lastError: null, resultPayload: null, metadata: null, partitionKey: null, createdAt: T0, startedAt: null, completedAt: null,
       ...overrides,
-    }
+    })
   }
   private live(token: string, worker: string): boolean {
     return this.job.status === "running" && this.job.claimToken === token && this.job.leaseOwner === worker && this.job.leaseExpiresAt!.getTime() > this.clock

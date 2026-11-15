@@ -46,12 +46,13 @@ const entry = (formatId: string, formatVersion = 1, kind: string = "framework-en
 
 describe("compiled registry", () => {
   it("compiles every registration with readable versions [1], frozen", () => {
-    expect(DURABLE_FORMAT_REGISTRY_V1.length).toBe(3)
+    expect(DURABLE_FORMAT_REGISTRY_V1.length).toBe(4)
     const entries = COMPILED_DURABLE_FORMAT_REGISTRY_V1.entries
     expect(entries).toEqual(DURABLE_FORMAT_REGISTRY_V1.map((registration) => ({ ...registration, readableVersions: [1] })))
     expect(entries.map((compiled) => compiled.formatId)).toEqual([
       "framework.event-envelope",
       "framework.authority-provenance",
+      "framework.execution-authority",
       "framework.execution-scope-id",
     ])
     expect(Object.isFrozen(COMPILED_DURABLE_FORMAT_REGISTRY_V1)).toBe(true)
@@ -62,7 +63,7 @@ describe("compiled registry", () => {
       expect(compiled.readableVersions).toEqual([1])
       expect(COMPILED_DURABLE_FORMAT_REGISTRY_V1.byFormatId.get(compiled.formatId)).toBe(compiled)
     }
-    expect(COMPILED_DURABLE_FORMAT_REGISTRY_V1.byFormatId.size).toBe(3)
+    expect(COMPILED_DURABLE_FORMAT_REGISTRY_V1.byFormatId.size).toBe(4)
     expect(COMPILED_DURABLE_FORMAT_REGISTRY_V1.byFormatId.get("framework.unknown")).toBeUndefined()
   })
 
@@ -161,6 +162,7 @@ describe("default byte limits", () => {
     expect(FORMAT_DEFAULT_MAX_BYTES_BY_FORMAT).toEqual({
       "framework.event-envelope": 1024 * 1024,
       "framework.authority-provenance": 64 * 1024,
+      "framework.execution-authority": 128 * 1024,
       "framework.execution-scope-id": 4 * 1024,
     })
     expect(Object.isFrozen(FORMAT_DEFAULT_MAX_BYTES_BY_FORMAT)).toBe(true)

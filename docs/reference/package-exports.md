@@ -28,10 +28,10 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/query` | Plans, budgets, projection, consistency, pagination/cursors/search |
 | `@xonava/core/read-model` | Read-model definition/execution |
 | `@xonava/core/events` | Events plus audit/idempotency/inbox/outbox/lease contracts; `issueReplayGrant`, `assertReplayGrant` and `ReplayGrant` for inbox replay |
-| `@xonava/core/operation` | Operations, services, context, budgets, deadlines, execution, raw-access grants (`issueRawDataAccessGrant`, `openRawDataAccess`) |
-| `@xonava/core/execution` | Jobs, schedules, retry, progress, dispatch; the `JobStore` port with its reserve/start transition (`StartJobArgs`, `JobStartResult`, `StoredJob.reserved`) and `JobStoreCapabilities` |
-| `@xonava/core/workflow` | Workflow definitions, state machine, dispatcher, store |
-| `@xonava/core/security` | Scope resolution and authorized execution plans (`createAuthorizedExecutionPlan`, `createUnrestrictedMutationPlan`) |
+| `@xonava/core/operation` | Operations, services, context, budgets, deadlines, execution, raw-access grants (`issueRawDataAccessGrant`, `openRawDataAccess`); `MutationOperationContext.captureExecutionAuthority` |
+| `@xonava/core/execution` | Jobs, schedules, retry, progress, dispatch; the `JobStore` port with its reserve/start transition (`StartJobArgs`, `JobStartResult`, `StoredJob.reserved`) and `JobStoreCapabilities`; `EnqueueJobArgs.authority`, `StoredJob.authority`, `JobExecutionContext.authority`, `ScheduleClaim.authority`, `encodeScheduleAuthority`; `DispatcherConfig.legacyAuthority` and `authorityRevalidator` |
+| `@xonava/core/workflow` | Workflow definitions, state machine, dispatcher, store; `StartWorkflowInput.authority`, `WorkflowInstance.authority`, `WorkflowStepContext.authority`, `WorkflowDispatchOptions.legacyAuthority` and `authorityRevalidator` |
+| `@xonava/core/security` | Scope resolution and authorized execution plans (`createAuthorizedExecutionPlan`, `createUnrestrictedMutationPlan`); durable execution authority for deferred work (`DurableExecutionAuthorityV1`, `createDurableExecutionAuthority`, `deriveDurableExecutionAuthority`, `validateDurableExecutionAuthority`, `encodeDurableExecutionAuthority`, `decodeDurableExecutionAuthority`, `resolveRunAuthority`, `ExecutionAuthorityRevalidator`, `createFactBackedAuthorityRevalidator`, `LegacyExecutionAuthorityOptIn`) |
 | `@xonava/core/storage` | Attachment contract |
 | `@xonava/core/bootstrap` | Definition compilation, dependency/readiness/runtime plan, startup checks (`FrameworkStartupCheck`, `FRAMEWORK_SCHEMA_VERSION_CHECK_KEY`) |
 | `@xonava/core/serialization` | Canonical JSON, fingerprints, envelopes, codecs, versions |
