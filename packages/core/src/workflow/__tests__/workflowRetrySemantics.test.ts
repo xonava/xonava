@@ -6,7 +6,7 @@ import { cancelWorkflow, completeCompensation, createWorkflowFailure, isWorkflow
 import { WorkflowDefinitionError } from "../workflowErrors"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal, WorkflowStepDefinition, WorkflowStepResult } from "../types"
 import type { WorkflowFence, WorkflowStore } from "../store"
-import { RetryablePersistenceError, ValidationError } from "../../domain/errors"
+import { RetryablePersistenceError, UnavailableError, ValidationError } from "../../domain/errors"
 import type { BackoffPolicy } from "../../resilience/backoff"
 import { testAuthority } from "../../execution/__tests__/authorityFixtures"
 
@@ -91,6 +91,36 @@ function harness(steps: Record<string, Omit<WorkflowStepDefinition, "name" | "da
   const dispatch = () => dispatchWorkflows({ store, registry, workerId: "worker", claimLimit: 10, leaseDurationMs: 600, stepTimeoutMs: 50, clock, random: () => 0.5, ...options })
   return { clock, store, registry, dispatch }
 }
+
+describe("workflow authority revalidation", () => {
+  const revalidated = testAuthority({ kind: "tenant", tenantId: "t1" }, { revalidation: { kind: "revalidate-on-run", method: "authorizer" } })
+
+  it("retries the step, without running it, while the revalidator cannot answer, then runs it once it can", async () => {
+    const execute = vi.fn(async (): Promise<WorkflowStepResult> => ({ kind: "complete" }))
+    let available = false
+    const authorityRevalidator = { revalidate: async () => { if (!available) throw new UnavailableError("facts store is down"); return true } }
+    const { clock, store, dispatch } = harness({ reserve: { execute, retry: fastRetry } }, { authorityRevalidator })
+    store.add({ id: "wf", currentStep: "reserve", authority: revalidated })
+
+    await expect(dispatch()).resolves.toMatchObject({ claimed: 1, retried: 1 })
+    expect(execute).not.toHaveBeenCalled()
+    expect(store.rows.get("wf")).toMatchObject({ status: "waiting", wakeAt: new Date(start + 100) })
+    available = true
+    clock.current += 100
+    await dispatch()
+    expect(execute).toHaveBeenCalledOnce()
+    expect(store.rows.get("wf")!.failure).toBeNull()
+  })
+
+  it("fails the step for good, without running it, when the revalidator denies", async () => {
+    const execute = vi.fn(async (): Promise<WorkflowStepResult> => ({ kind: "complete" }))
+    const { store, dispatch } = harness({ reserve: { execute, retry: fastRetry } }, { authorityRevalidator: { revalidate: async () => false } })
+    store.add({ id: "wf", currentStep: "reserve", authority: revalidated })
+    await expect(dispatch()).resolves.toMatchObject({ failed: 1, retried: 0 })
+    expect(execute).not.toHaveBeenCalled()
+    expect(store.rows.get("wf")).toMatchObject({ status: "failed", failure: { code: "AUTHORITY_REVALIDATION_DENIED" } })
+  })
+})
 
 describe("workflow retry, failure, and compensation semantics", () => {
   it("retries a `retry` result with backoff, then fails with RETRY_EXHAUSTED after maxAttempts", async () => {

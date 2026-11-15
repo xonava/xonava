@@ -17,7 +17,7 @@ import { InvalidJobPayloadError, MalformedJobPayloadError } from "./types"
 import { assertJobScopeMatches, assertTimerDelayWithinLimit } from "./types"
 import { createExecutionContext } from "./executionContext"
 import { ConfigurationError } from "../domain"
-import { resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator, type LegacyExecutionAuthorityOptIn } from "../security/durableExecutionAuthority"
+import { DurableExecutionAuthorityError, requiresExecutionAuthorityRevalidation, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator, type ExecutionAuthorityWork, type LegacyExecutionAuthorityOptIn } from "../security/durableExecutionAuthority"
 import { createTelemetryLogger, type TelemetryLogger, type TelemetryPort } from "../telemetry/telemetry"
 
 export const MAX_STORED_JOB_PAYLOAD_BYTES = 1024 * 1024
@@ -197,6 +197,34 @@ async function renewWithDeadline(operation: Promise<boolean>, leaseDurationMs: n
   })
   try {
     return await Promise.race([operation, timeout])
+  } finally {
+    if (timeoutId !== undefined) {
+      if (clock.clearTimeout) clock.clearTimeout(timeoutId)
+      else clearTimeout(timeoutId as ReturnType<typeof setTimeout>)
+    }
+  }
+}
+
+/** Runs the authority revalidation with an abort signal and a deadline of half the lease. Exceeding it is "unavailable", not a denial. */
+async function revalidateWithDeadline(authority: ExecutionAuthorityContext, work: ExecutionAuthorityWork, revalidator: ExecutionAuthorityRevalidator | undefined, leaseDurationMs: number, clock: DispatcherClock): Promise<void> {
+  // Nothing to ask: no timer either.
+  if (!requiresExecutionAuthorityRevalidation(authority)) return
+  const controller = new AbortController()
+  let timeoutId: unknown
+  const timeout = new Promise<never>((_resolve, reject) => {
+    const callback = () => {
+      const error = new DurableExecutionAuthorityError("AUTHORITY_REVALIDATION_UNAVAILABLE", "revalidation did not answer in time")
+      controller.abort(error)
+      reject(error)
+    }
+    timeoutId = clock.setTimeout?.(callback, Math.max(1, Math.floor(leaseDurationMs / 2)))
+    if (timeoutId === undefined) timeoutId = setTimeout(callback, Math.max(1, Math.floor(leaseDurationMs / 2)))
+  })
+  const operation = revalidateStoredExecutionAuthority(authority, work, revalidator, controller.signal)
+  // The race settles on the deadline; a late rejection from the abandoned call must not surface as unhandled.
+  operation.catch(() => undefined)
+  try {
+    await Promise.race([operation, timeout])
   } finally {
     if (timeoutId !== undefined) {
       if (clock.clearTimeout) clock.clearTimeout(timeoutId)
@@ -398,7 +426,6 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
     if (runAuthority.source === "legacy-system") {
       log.warn("Job has no stored authority and runs under the deprecated legacyAuthority opt-in", { jobId: job.id, jobType: job.jobType, identityId: runAuthority.identity.actor.id, scopeKind: runAuthority.scope.kind })
     }
-    await revalidateStoredExecutionAuthority(runAuthority, { kind: "job", id: job.id, type: job.jobType, version: job.jobVersion }, args.authorityRevalidator)
   } catch (error) {
     const message = errorMessage(error)
     const status = await markFailedState({ jobId: job.id, workerId, claimToken, error: message, status: "dead_letter", attempt: job.currentAttempt }, store)
@@ -423,6 +450,30 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
     const error = `Job attempt ${job.currentAttempt} exceeds maxAttempts ${retryPolicy.maxAttempts}`
     const status = await markFailedState({ jobId: job.id, workerId, claimToken, error, status: "dead_letter", attempt: job.currentAttempt }, store)
     return status.applied ? { kind: "dead_letter", error } : { kind: "lease_lost", error: status.error ?? error }
+  }
+
+  // Revalidation is a host call made before the heartbeat exists, so it is bounded by half the lease, like a renewal.
+  // A denial is permanent. A revalidator that could not answer (a retryable error, or the bound) says nothing about the
+  // authority: the handler does not run and the attempt is retried within the retry policy, never dead-lettered on a blip.
+  try {
+    await revalidateWithDeadline(runAuthority, { kind: "job", id: job.id, type: job.jobType, version: job.jobVersion }, args.authorityRevalidator, leaseDurationMs, clock)
+  } catch (error) {
+    const message = boundJobErrorMessage(errorMessage(error))
+    const attempt = job.attemptsCompleted + 1
+    if (error instanceof DurableExecutionAuthorityError && error.kind === "retryable" && shouldRetry({ policy: retryPolicy, attempt })) {
+      const nextAttemptAt = computeNextAttemptAt({ policy: retryPolicy, attempt, now: clock.now() })
+      if (nextAttemptAt) {
+        try {
+          const status = await store.markRetrying({ jobId: job.id, workerId, claimToken, nextAttemptAt, error: message, attempt })
+          if (status.applied) log.info("Job will retry: its authority could not be revalidated", { jobId: job.id, jobType: job.jobType, attempt, nextAttemptAt })
+          return status.applied ? { kind: "retried", error: message } : { kind: "lease_lost", error: message }
+        } catch (statusError) {
+          return { kind: "lease_lost", error: errorMessage(statusError) }
+        }
+      }
+    }
+    const status = await markFailedState({ jobId: job.id, workerId, claimToken, error: message, status: "dead_letter", attempt: job.currentAttempt }, store)
+    return status.applied ? { kind: "dead_letter", error: message } : { kind: "lease_lost", error: status.error ?? message }
   }
 
   let payload: Record<string, unknown>

@@ -19,6 +19,7 @@ import {
   type DurableExecutionAuthorityV1,
 } from "../durableExecutionAuthority"
 import { createAuthorizedExecutionPlan } from "../authorizedExecutionPlan"
+import { ForbiddenError, UnavailableError } from "../../domain/errors"
 
 const TENANT = { kind: "tenant", tenantId: "a" } as const
 const NOW = new Date("2026-03-10T12:00:00.000Z")
@@ -298,6 +299,19 @@ describe("revalidation details", () => {
     expect(revalidate).toHaveBeenCalledWith(expect.objectContaining({ method: "authorizer", work, signal: controller.signal, authority: expect.objectContaining({ definitionVersion: 1 }) }))
     await revalidateStoredExecutionAuthority(context(policy), work, { revalidate })
     expect("signal" in (revalidate.mock.calls[1]![0] as object)).toBe(false)
+  })
+  it("reports a revalidator that could not answer as retryable, and every real denial as permanent", async () => {
+    const unavailable = await denial(revalidateStoredExecutionAuthority(context(policy), work, { revalidate: async () => { throw new UnavailableError("facts store is down") } }))
+    expect(unavailable).toMatchObject({ code: "AUTHORITY_REVALIDATION_UNAVAILABLE", kind: "retryable" })
+    expect(unavailable.message).toBe("AUTHORITY_REVALIDATION_UNAVAILABLE: revalidation (authorizer) failed: facts store is down")
+    const aborted = new AbortController()
+    aborted.abort()
+    expect(await denial(revalidateStoredExecutionAuthority(context(policy), work, { revalidate: async () => { throw new Error("cancelled") } }, aborted.signal))).toMatchObject({ code: "AUTHORITY_REVALIDATION_UNAVAILABLE", kind: "retryable" })
+    // An ordinary throw, a non-retryable framework error and a false answer still deny for good.
+    expect(await denial(revalidateStoredExecutionAuthority(context(policy), work, { revalidate: async () => { throw new Error("bug") } }))).toMatchObject({ code: "AUTHORITY_REVALIDATION_DENIED", kind: "permanent" })
+    expect(await denial(revalidateStoredExecutionAuthority(context(policy), work, { revalidate: async () => { throw new ForbiddenError("no") } }))).toMatchObject({ code: "AUTHORITY_REVALIDATION_DENIED", kind: "permanent" })
+    expect(await denial(revalidateStoredExecutionAuthority(context(policy), work, { revalidate: async () => false }))).toMatchObject({ code: "AUTHORITY_REVALIDATION_DENIED", kind: "permanent" })
+    expect(await denial(revalidateStoredExecutionAuthority(context(policy), work, undefined))).toMatchObject({ code: "AUTHORITY_REVALIDATOR_MISSING", kind: "permanent" })
   })
   it("denies with a coded error for false, non-true, thrown and missing", async () => {
     const missing = await denial(revalidateStoredExecutionAuthority(context(policy), work, undefined))

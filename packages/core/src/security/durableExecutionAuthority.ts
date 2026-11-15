@@ -1,5 +1,6 @@
 import {
   ConfigurationError,
+  FrameworkCoreError,
   assertDurableAuthorityProvenance,
   encodeExecutionScopeId,
   executionScopesEqual,
@@ -404,15 +405,22 @@ export type DurableExecutionAuthorityErrorCode =
   | "AUTHORITY_SCOPE_MISMATCH"
   | "AUTHORITY_DEFINITION_VERSION_MISMATCH"
   | "AUTHORITY_REVALIDATION_DENIED"
+  | "AUTHORITY_REVALIDATION_UNAVAILABLE"
   | "AUTHORITY_REVALIDATOR_MISSING"
 
-/** A deferred-work authority failure. It is permanent: the work is dead-lettered or failed, never retried into a different identity. */
+/**
+ * A deferred-work authority failure. The work never runs under it. Every code is permanent (the work is dead-lettered or
+ * failed, never retried into a different identity) except `AUTHORITY_REVALIDATION_UNAVAILABLE`: the revalidation could
+ * not be carried out (a retryable infrastructure error, or it did not answer in time), so nothing is known about the
+ * authority and the work is retried within its retry policy.
+ */
 export class DurableExecutionAuthorityError extends Error {
-  /** Classified as permanent by the job dispatcher. */
-  readonly kind = "permanent" as const
+  /** How the dispatchers classify it. */
+  readonly kind: "permanent" | "retryable"
   constructor(readonly code: DurableExecutionAuthorityErrorCode, message: string, options?: ErrorOptions) {
     super(`${code}: ${message}`, options)
     this.name = "DurableExecutionAuthorityError"
+    this.kind = code === "AUTHORITY_REVALIDATION_UNAVAILABLE" ? "retryable" : "permanent"
   }
 }
 
@@ -512,23 +520,35 @@ export interface ExecutionAuthorityWork {
 
 /** Host port that rechecks stored authority before deferred work runs. */
 export interface ExecutionAuthorityRevalidator {
-  /** True when the authority still holds. False (or a throw) denies, and the work fails closed. */
+  /**
+   * True when the authority still holds. False denies, and the work fails closed for good. A throw also fails closed:
+   * permanently, unless the error is a retryable framework error (`FrameworkCoreError.retryable`, such as a
+   * `RetryablePersistenceError` or `UnavailableError`), which means "could not check" and has the work retried.
+   */
   revalidate(args: { readonly authority: DurableExecutionAuthorityV1; readonly method: ExecutionAuthorityRevalidationMethod; readonly work: ExecutionAuthorityWork; readonly signal?: AbortSignal }): Promise<boolean>
+}
+
+/** Whether running under this context calls the revalidator at all (a stored authority with `revalidate-on-run`). */
+export function requiresExecutionAuthorityRevalidation(context: ExecutionAuthorityContext): boolean {
+  return context.source === "stored" && context.authority !== undefined && context.authority.revalidation.kind !== "none"
 }
 
 /**
  * Applies the authority's revalidation policy. `none` returns; `revalidate-on-run` calls the revalidator and denies (throws a
- * permanent `DurableExecutionAuthorityError`) on a false answer, a thrown error, or a missing revalidator.
+ * permanent `DurableExecutionAuthorityError`) on a false answer, a thrown error, or a missing revalidator. The one
+ * exception is a revalidator that could not answer: a retryable framework error, or an aborted `signal`, throws the
+ * retryable `AUTHORITY_REVALIDATION_UNAVAILABLE`. The handler runs in neither case.
  */
 export async function revalidateStoredExecutionAuthority(context: ExecutionAuthorityContext, work: ExecutionAuthorityWork, revalidator: ExecutionAuthorityRevalidator | undefined, signal?: AbortSignal): Promise<void> {
   const authority = context.authority
-  if (context.source !== "stored" || !authority || authority.revalidation.kind === "none") return
+  if (!requiresExecutionAuthorityRevalidation(context) || !authority || authority.revalidation.kind === "none") return
   if (!revalidator) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATOR_MISSING", `the authority requires ${authority.revalidation.method} revalidation but no authorityRevalidator is configured`)
   let allowed: boolean
   try {
     allowed = await revalidator.revalidate({ authority, method: authority.revalidation.method, work, ...(signal ? { signal } : {}) })
   } catch (error) {
-    throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATION_DENIED", `revalidation (${authority.revalidation.method}) failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+    const unavailable = signal?.aborted === true || (error instanceof FrameworkCoreError && error.retryable === true)
+    throw new DurableExecutionAuthorityError(unavailable ? "AUTHORITY_REVALIDATION_UNAVAILABLE" : "AUTHORITY_REVALIDATION_DENIED", `revalidation (${authority.revalidation.method}) failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
   }
   if (allowed !== true) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATION_DENIED", `revalidation (${authority.revalidation.method}) denied the authority`)
 }

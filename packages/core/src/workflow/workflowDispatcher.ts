@@ -334,7 +334,15 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
       })
       await bounded(revalidateStoredExecutionAuthority(runAuthority, { kind: "workflow", id: instance.id, type: instance.workflowType, version: instance.workflowVersion }, args.authorityRevalidator, controller.signal))
     } catch (error) {
-      if (error instanceof DurableExecutionAuthorityError) return await failOrRetry(false, error.code, error.message)
+      // "Could not revalidate" is retried within the step's retry policy; every other authority failure is permanent.
+      if (error instanceof DurableExecutionAuthorityError) {
+        if (error.kind === "retryable") {
+          // The retry is governed by the step's own policy, which is otherwise resolved only after this point.
+          const pending = Object.hasOwn(definition.steps, stepName) ? definition.steps[stepName] : undefined
+          if (pending) policy = (phase === "compensate" ? pending.compensationRetry : pending.retry) ?? DEFAULT_BACKOFF_POLICY
+        }
+        return await failOrRetry(error.kind === "retryable", error.code, error.message)
+      }
       throw error
     }
     current = { ...instance, workflowVersion: definition.version, variables }
