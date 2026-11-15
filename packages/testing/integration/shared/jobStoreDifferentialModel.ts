@@ -9,6 +9,9 @@ import type { Rng } from "../../../core/src/__tests__/differential/harness.js"
  * any SQL adapter. Time handling:
  *
  *  - Due-ness of pending/retrying jobs is driven by the `now` argument of claimDue, so it uses a virtual clock (`vnow`).
+ *  - Reserve versus start: claimDue only RESERVES (lease and token; no attempt is counted, startedAt stays empty). `start`,
+ *    fenced on the reservation's token, counts the attempt and stamps startedAt. A reservation whose lease lapses spends nothing;
+ *    completing, retrying or failing needs a started attempt.
  *  - Lease liveness is decided by the DATABASE clock in every adapter. The reference therefore never lets a lease lapse
  *    on its own: claims use one-hour leases and a lease only "expires" through an explicit `expire` op, which the driver
  *    realises by rewriting lease_expires_at one hour into the database's past. No real waiting is involved.
@@ -80,6 +83,7 @@ export interface Fence { job: number; who: WhoChoice; tok: TokenChoice; att: Att
 export type Op =
   | { k: "enqueue"; spec: EnqueueSpec }
   | { k: "claim"; w: number; view: ViewReq; limit: number }
+  | { k: "start"; fence: Fence }
   | { k: "renew"; fence: Fence; extendMs: number }
   | { k: "succeed"; fence: Fence; result?: Record<string, unknown> | undefined }
   | { k: "retry"; fence: Fence; error: string; delta: number }
@@ -153,6 +157,8 @@ export interface RefJob {
   leaseOwner: string | null
   token: string | null
   leaseLive: boolean
+  /** Claimed but not started: holds a lease, no attempt counted. */
+  reserved: boolean
   lastError: string | null
   result: Record<string, unknown> | null
   startedAt: number | null
@@ -204,7 +210,7 @@ export class RefStore {
     }
     const job: RefJob = {
       slot: this.jobs.length, spec, scope: parts.scope, tenantId: parts.tenantId, scopeKey: parts.scopeKey, idemScope, status: "pending", attempts: 0,
-      storedMax: spec.maxAttempts ?? Number.POSITIVE_INFINITY, nextAttemptAt: spec.runAt, leaseOwner: null, token: null, leaseLive: false,
+      storedMax: spec.maxAttempts ?? Number.POSITIVE_INFINITY, nextAttemptAt: spec.runAt, leaseOwner: null, token: null, leaseLive: false, reserved: false,
       lastError: null, result: null, startedAt: null, completed: false, tokenHistory: [], lastOwner: null,
     }
     this.jobs.push(job)
@@ -213,7 +219,7 @@ export class RefStore {
 
   private visible(view: ViewReq): RefJob[] { return this.jobs.filter((job) => viewMatches(view, job)) }
 
-  private clearLease(job: RefJob): void { job.leaseOwner = null; job.token = null; job.leaseLive = false }
+  private clearLease(job: RefJob): void { job.leaseOwner = null; job.token = null; job.leaseLive = false; job.reserved = false }
 
   private order(left: RefJob, right: RefJob): number {
     return left.spec.priority - right.spec.priority || left.spec.runAt - right.spec.runAt || left.slot - right.slot
@@ -282,11 +288,21 @@ export class RefStore {
     if (job.status === "running") this.onEvent?.("claim:reclaimed-expired-lease")
     else if (job.attempts > 0) this.onEvent?.("claim:after-retry")
     job.status = "running"; job.leaseOwner = worker; job.token = `tok-${++this.tokenSeq}`; job.leaseLive = true
-    job.attempts += 1; job.startedAt = vnow; job.nextAttemptAt = null; job.tokenHistory.push(job.token); job.lastOwner = worker
+    // Reserve only: the attempt counts at start, which also stamps startedAt.
+    job.reserved = true; job.startedAt = null; job.nextAttemptAt = null; job.tokenHistory.push(job.token); job.lastOwner = worker
   }
 
   private fenced(job: RefJob | undefined, worker: string, token: string): job is RefJob {
     return job !== undefined && job.status === "running" && job.leaseLive && job.leaseOwner === worker && job.token === token
+  }
+
+  /** Counts the attempt of a reservation: fenced like every transition; INVALID_STATE for a live claim that is already started. */
+  start(slot: number | undefined, worker: string, token: string, now: number): TransitionOutcome {
+    const job = slot === undefined ? undefined : this.jobs[slot]
+    if (!this.fenced(job, worker, token)) return { applied: false, reason: "LEASE_LOST" }
+    if (!job.reserved || job.attempts >= job.storedMax) return { applied: false, reason: "INVALID_STATE" }
+    job.attempts += 1; job.reserved = false; job.startedAt = now
+    return { applied: true }
   }
 
   renew(slot: number | undefined, worker: string, token: string, extendMs: number): boolean {
@@ -297,21 +313,21 @@ export class RefStore {
 
   succeed(slot: number | undefined, worker: string, token: string, attempt: number, result: Record<string, unknown> | undefined): TransitionOutcome {
     const job = slot === undefined ? undefined : this.jobs[slot]
-    if (!this.fenced(job, worker, token) || job.attempts !== attempt) return { applied: false, reason: "LEASE_LOST" }
+    if (!this.fenced(job, worker, token) || job.reserved || job.attempts !== attempt) return { applied: false, reason: "LEASE_LOST" }
     job.status = "succeeded"; job.result = result ? result : null; this.clearLease(job); job.completed = true
     return { applied: true }
   }
 
   retry(slot: number | undefined, worker: string, token: string, attempt: number, nextAttemptAt: number, error: string): TransitionOutcome {
     const job = slot === undefined ? undefined : this.jobs[slot]
-    if (!this.fenced(job, worker, token) || job.attempts !== attempt || job.attempts >= job.storedMax) return { applied: false, reason: "LEASE_LOST" }
+    if (!this.fenced(job, worker, token) || job.reserved || job.attempts !== attempt || job.attempts >= job.storedMax) return { applied: false, reason: "LEASE_LOST" }
     job.status = "retrying"; job.nextAttemptAt = nextAttemptAt; job.lastError = error; this.clearLease(job)
     return { applied: true }
   }
 
   fail(slot: number | undefined, worker: string, token: string, attempt: number, status: FailStatus, error: string): TransitionOutcome {
     const job = slot === undefined ? undefined : this.jobs[slot]
-    if (!this.fenced(job, worker, token) || job.attempts !== attempt) return { applied: false, reason: "LEASE_LOST" }
+    if (!this.fenced(job, worker, token) || job.reserved || job.attempts !== attempt) return { applied: false, reason: "LEASE_LOST" }
     job.status = status; job.lastError = error; this.clearLease(job); job.completed = true
     return { applied: true }
   }
@@ -319,7 +335,8 @@ export class RefStore {
   release(slot: number | undefined, worker: string, token: string, nextAttemptAt: number, reason: string): TransitionOutcome {
     const job = slot === undefined ? undefined : this.jobs[slot]
     if (!this.fenced(job, worker, token)) return { applied: false, reason: "LEASE_LOST" }
-    job.status = "retrying"; job.attempts = Math.max(0, job.attempts - 1); job.nextAttemptAt = nextAttemptAt
+    // A started claim gives its attempt back; a reservation never counted one.
+    job.status = "retrying"; job.attempts = job.reserved ? job.attempts : Math.max(0, job.attempts - 1); job.nextAttemptAt = nextAttemptAt
     job.lastError = reason.slice(0, 512); this.clearLease(job)
     return { applied: true }
   }
@@ -445,6 +462,7 @@ function advanceReference(ref: RefStore, op: Op): void {
   switch (op.k) {
     case "enqueue": ref.enqueue(op.spec); break
     case "claim": ref.claim(op.view, `w${op.w + 1}`, op.limit, ref.vnow); break
+    case "start": { const r = ref.resolve(op.fence); ref.start(r.slot, r.worker, r.token, ref.vnow); break }
     case "renew": { const r = ref.resolve(op.fence); ref.renew(r.slot, r.worker, r.token, op.extendMs); break }
     case "succeed": { const r = ref.resolve(op.fence); ref.succeed(r.slot, r.worker, r.token, r.attempt, op.result); break }
     case "retry": { const r = ref.resolve(op.fence); ref.retry(r.slot, r.worker, r.token, r.attempt, ref.vnow + op.delta, op.error); break }
@@ -493,11 +511,12 @@ export function generateOps(rng: Rng, size: { min: number; max: number; dense?: 
         if (spec.idem !== undefined) specs.push(spec)
         op = { k: "enqueue", spec }
       }
-    } else if (roll < 42) op = { k: "claim", w: rng.int(3), view: viewFor(true), limit: rng.pick([1, 1, 2, 3, 5]) }
-    else if (roll < 51) op = { k: "succeed", fence: fence("running"), result: rng.pick(RESULTS) }
-    else if (roll < 60) op = { k: "retry", fence: fence("running"), error: rng.pick(ERRORS), delta: rng.pick([-1000, 0, 0, 1000, 2500, 6000]) }
-    else if (roll < 66) op = { k: "fail", fence: fence("running"), error: rng.pick(ERRORS), status: rng.pick(["failed", "failed", "dead_letter", "cancelled"] as const) }
-    else if (roll < 72) op = { k: "release", fence: fence("running"), reason: rng.pick(ERRORS), delta: rng.pick([-1000, 0, 1000, 5000]) }
+    } else if (roll < 38) op = { k: "claim", w: rng.int(3), view: viewFor(true), limit: rng.pick([1, 1, 2, 3, 5]) }
+    else if (roll < 50) op = { k: "start", fence: fence("running") }
+    else if (roll < 56) op = { k: "succeed", fence: fence("running"), result: rng.pick(RESULTS) }
+    else if (roll < 63) op = { k: "retry", fence: fence("running"), error: rng.pick(ERRORS), delta: rng.pick([-1000, 0, 0, 1000, 2500, 6000]) }
+    else if (roll < 68) op = { k: "fail", fence: fence("running"), error: rng.pick(ERRORS), status: rng.pick(["failed", "failed", "dead_letter", "cancelled"] as const) }
+    else if (roll < 73) op = { k: "release", fence: fence("running"), reason: rng.pick(ERRORS), delta: rng.pick([-1000, 0, 1000, 5000]) }
     else if (roll < 75) op = { k: "renew", fence: fence("running"), extendMs: rng.pick([HOUR, 2 * HOUR, 1_000, 60_000, 0, -5, Number.NaN]) }
     else if (roll < 80) {
       const job = aimedJob(rng.pick(["running", "pending", "retrying", "failed", "failed", "dead_letter", "succeeded", null] as const))

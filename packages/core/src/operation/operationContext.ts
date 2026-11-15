@@ -1,9 +1,11 @@
 import { assertMatchingPersistenceScope, createReadOnlyPersistenceProvider, type PersistenceProvider, type ReadOnlyPersistenceProvider } from "../persistence/provider"
 import { defaultAuditSanitizer, type AuditSink, type AuditSinkFactory } from "../events/durability/audit"
 import { requireCapability, requireRuntimeCapability, type RuntimeCapabilities } from "../bootstrap/runtimeCapabilities"
-import { normalizeOutboxRecord, type NewOutboxRecord, type OutboxSinkFactory } from "../events/durability/outbox"
+import { normalizeOutboxRecord, type ClassifiedNewOutboxRecord, type OutboxSinkFactory } from "../events/durability/outbox"
 import type { AbacWriteEnforcer } from "../security/abac"
 import type { AuthorizationFactRevalidator } from "../security/authorizationFacts"
+import type { AuthorizedExecutionPlan } from "../security/authorizedExecutionPlan"
+import { createDurableExecutionAuthority, executionAuthorityBasisFromPlan, type CreateDurableExecutionAuthorityArgs, type DurableExecutionAuthorityV1 } from "../security/durableExecutionAuthority"
 import type { RequestContext } from "../domain"
 import { ConfigurationError } from "../domain"
 import { OperationEffectCollector, type CommitMarkerEntry } from "./operationEffectCollector"
@@ -49,6 +51,21 @@ export interface AuthorizationOperationContext extends ReadOperationContext {
 /** Minimal read-only surface used by deterministic input preparation hooks. */
 export interface PreparationOperationContext extends ReadOperationContext {}
 
+/**
+ * What a mutation chooses when it hands work to a worker. The identity, scope, causation (this operation) and basis (the
+ * operation's authorization plan) always come from the running operation, never from the caller.
+ */
+export interface CaptureExecutionAuthorityArgs {
+  /** Version of the job or workflow definition the work is enqueued for. */
+  readonly definitionVersion: number
+  /** Default `exact`; `at-least` lets a newer definition (an upcast job) run it. */
+  readonly definitionVersionRule?: CreateDurableExecutionAuthorityArgs["definitionVersionRule"]
+  /** Default `{ kind: "none" }`. */
+  readonly revalidation?: CreateDurableExecutionAuthorityArgs["revalidation"]
+  /** Default: the request scope. May only narrow it (platform or system to a tenant). */
+  readonly scope?: CreateDurableExecutionAuthorityArgs["scope"]
+}
+
 export interface MutationOperationContext {
   readonly operationId: string
   readonly correlationId?: string
@@ -59,8 +76,14 @@ export interface MutationOperationContext {
   readonly deadline: ExecutionDeadline
   readonly enforceAbac?: AbacWriteEnforcer
   readonly invoke: NestedOperationInvoke
-  addDurableEffect(entry: { name: string; outbox: NewOutboxRecord }): void
+  addDurableEffect(entry: { name: string; outbox: ClassifiedNewOutboxRecord }): void
   addBestEffortEffect(name: string, execute: (operation?: PostCommitContext) => Promise<void>): void
+  /**
+   * Captures the authority deferred work (a job, a workflow instance, a schedule) will run under, from THIS operation's trusted
+   * request and authorization plan. Pass the result to the job store's `enqueue`, the workflow store's `start`, or a schedule
+   * record. Throws when the operation has no request context: there is no ambient fallback.
+   */
+  captureExecutionAuthority(args: CaptureExecutionAuthorityArgs): DurableExecutionAuthorityV1
 }
 
 /** Transaction context for retryable operations. It intentionally has no effect APIs. */
@@ -357,7 +380,7 @@ export function createPreparationOperationContext(operation: InternalOperationRu
   })
 }
 
-export function createMutationOperationContext(operation: InternalOperationRunContext, invoke: NestedOperationInvoke = unavailableInvoke): MutationOperationContext {
+export function createMutationOperationContext(operation: InternalOperationRunContext, invoke: NestedOperationInvoke = unavailableInvoke, plan?: AuthorizedExecutionPlan): MutationOperationContext {
   return Object.freeze({
     operationId: operation.operationId,
     ...(operation.correlationId !== undefined ? { correlationId: operation.correlationId } : {}),
@@ -370,6 +393,23 @@ export function createMutationOperationContext(operation: InternalOperationRunCo
     invoke,
     addDurableEffect: operation.addDurableEffect.bind(operation),
     addBestEffortEffect: operation.addBestEffortEffect.bind(operation),
+    captureExecutionAuthority: (args: CaptureExecutionAuthorityArgs) => captureOperationExecutionAuthority(operation, plan, args),
+  })
+}
+
+/** Captures deferred-work authority from a running operation's request and (optional) authorization plan; see MutationOperationContext. */
+export function captureOperationExecutionAuthority(operation: Pick<InternalOperationRunContext, "request" | "operationId" | "services">, plan: AuthorizedExecutionPlan | undefined, args: CaptureExecutionAuthorityArgs): DurableExecutionAuthorityV1 {
+  const request = operation.request
+  if (!request) throw new ConfigurationError("captureExecutionAuthority requires an operation with a request context; deferred work never runs on ambient authority")
+  return createDurableExecutionAuthority({
+    from: { request },
+    causation: { kind: "operation", operationId: operation.operationId, operationKey: request.route.operationKey },
+    basis: executionAuthorityBasisFromPlan(plan),
+    definitionVersion: args.definitionVersion,
+    ...(args.definitionVersionRule !== undefined ? { definitionVersionRule: args.definitionVersionRule } : {}),
+    ...(args.revalidation !== undefined ? { revalidation: args.revalidation } : {}),
+    ...(args.scope !== undefined ? { scope: args.scope } : {}),
+    now: operation.services.clock.now(),
   })
 }
 

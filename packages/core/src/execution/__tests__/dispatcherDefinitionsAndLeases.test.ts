@@ -4,11 +4,12 @@ import { createJobRegistry, JobDefinitionUnavailableError, type JobPayloadUpcast
 import { decodeStoredJobMaxAttempts, encodeStoredJobMaxAttempts, JOB_MAX_ATTEMPTS_FROM_DEFINITION } from "../types"
 import type { JobDefinition, JobExecution, JobStore, StoredJob } from "../types"
 import { buildJobFingerprintInput } from "../jobFingerprint"
+import { withTestAuthority } from "./authorityFixtures"
 
 const now = new Date("2026-10-01T00:00:00.000Z")
 
 function storedJob(overrides: Partial<StoredJob> = {}): StoredJob {
-  return { id: "j", jobType: "invoice", jobVersion: 1, tenantId: null, scope: "system", executionScope: { kind: "system", systemKey: "framework" }, payload: "{\"amount\":5}", status: "running", priority: 0, attemptsCompleted: 0, currentAttempt: 1, maxAttempts: 3, runAt: now, nextAttemptAt: null, leaseOwner: "w", leaseExpiresAt: new Date(now.getTime() + 1_000), claimToken: "claim-1", idempotencyKey: null, fingerprint: "fp", correlationId: null, lastError: null, resultPayload: null, metadata: null, partitionKey: null, createdAt: now, startedAt: now, completedAt: null, ...overrides }
+  return withTestAuthority({ id: "j", jobType: "invoice", jobVersion: 1, tenantId: null, scope: "system", executionScope: { kind: "system", systemKey: "framework" }, payload: "{\"amount\":5}", status: "running", priority: 0, attemptsCompleted: 0, currentAttempt: 1, maxAttempts: 3, runAt: now, nextAttemptAt: null, leaseOwner: "w", leaseExpiresAt: new Date(now.getTime() + 1_000), claimToken: "claim-1", idempotencyKey: null, fingerprint: "fp", correlationId: null, lastError: null, resultPayload: null, metadata: null, partitionKey: null, createdAt: now, startedAt: now, completedAt: null, ...overrides })
 }
 
 function memoryStore(job: StoredJob) {

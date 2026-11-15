@@ -115,7 +115,7 @@ function audit(id: string, resourceId: string): AuditRecord {
 }
 
 function outbox(id: string, aggregateId: string): OutboxRecord {
-  return {
+  return { kind: "internal",
     id,
     type: "framework.cache.atomicity",
     version: 1,

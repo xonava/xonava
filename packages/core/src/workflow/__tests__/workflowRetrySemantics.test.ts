@@ -8,6 +8,7 @@ import type { WorkflowClaim, WorkflowInstance, WorkflowSignal, WorkflowStepDefin
 import type { WorkflowFence, WorkflowStore } from "../store"
 import { RetryablePersistenceError, ValidationError } from "../../domain/errors"
 import type { BackoffPolicy } from "../../resilience/backoff"
+import { testAuthority } from "../../execution/__tests__/authorityFixtures"
 
 const start = new Date("2026-10-01T00:00:00.000Z").getTime()
 
@@ -33,7 +34,7 @@ class MemoryWorkflowStore implements WorkflowStore {
   constructor(private readonly clock: ManualClock) {}
   add(instance: Partial<WorkflowInstance> & { id: string; currentStep: string }): void {
     const at = this.clock.now()
-    this.rows.set(instance.id, { workflowType: "order", workflowVersion: 1, executionScope: { kind: "tenant", tenantId: "t1" }, status: "pending", variables: {}, stepAttempt: 0, compensationStack: [], waitingSignal: null, wakeAt: null, outcome: null, revision: 0, leaseOwner: null, claimToken: null, leaseExpiresAt: null, createdAt: at, updatedAt: at, failure: null, ...instance })
+    this.rows.set(instance.id, { workflowType: "order", workflowVersion: 1, executionScope: { kind: "tenant", tenantId: "t1" }, status: "pending", variables: {}, stepAttempt: 0, compensationStack: [], waitingSignal: null, wakeAt: null, outcome: null, revision: 0, leaseOwner: null, claimToken: null, leaseExpiresAt: null, createdAt: at, updatedAt: at, failure: null, authority: testAuthority({ kind: "tenant", tenantId: "t1" }), ...instance })
   }
   async start(): Promise<WorkflowInstance> { throw new Error("unused") }
   async get(id: string) { return this.rows.get(id) ?? null }
@@ -66,7 +67,7 @@ class MemoryWorkflowStore implements WorkflowStore {
     return true
   }
   async deliverSignal(signal: Omit<WorkflowSignal, "deliveredAt">) {
-    if (this.signals.some((existing) => existing.id === signal.id)) return { delivered: false, duplicate: true }
+    if (this.signals.some((existing) => existing.id === signal.id && existing.instanceId === signal.instanceId)) return { delivered: false, duplicate: true }
     const delivered = { ...signal, deliveredAt: this.clock.now() }
     this.signals.push(delivered)
     const row = this.rows.get(signal.instanceId)

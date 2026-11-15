@@ -9,6 +9,7 @@ import type { DrizzleSessionLike } from "./drizzleRepository"
 import { getAffectedRows } from "./pgUtils"
 import { uuidv7 } from "uuidv7"
 import { decodePersistedJobScope, readPersistedScopeKey } from "../drizzle-shared/jobScope"
+import { readStoredAuthority } from "../drizzle-shared/executionAuthority"
 import { FAILURE_COUNT_INCREMENT_CEILING, readScheduleFailureCount } from "../drizzle-shared/scheduleFailureCount"
 
 export interface DrizzleScheduleStoreConfig {
@@ -37,7 +38,7 @@ function toScheduleClaim(row: Record<string, unknown>): ScheduleClaim {
     overlapPolicy: { type: (row.overlapPolicy as string) ?? "allow" } as OverlapPolicy,
     misfirePolicy: { type: (row.misfirePolicy as string) ?? "fire_now" } as MisfirePolicy,
     nextRunAt: new Date(row.nextRunAt as string), lastRunAt: row.lastRunAt ? new Date(row.lastRunAt as string) : null,
-    lastStatus: (row.lastStatus as string) ?? null, consecutiveFailures: readScheduleFailureCount(row.id, row.failureCount),
+    lastStatus: (row.lastStatus as string) ?? null, consecutiveFailures: readScheduleFailureCount(row.id, row.failureCount), authority: readStoredAuthority(row.authority),
     lifecycle: { paused: Boolean(row.paused), ...(row.effectiveFrom ? { effectiveFrom: new Date(row.effectiveFrom as string).toISOString() } : {}), ...(row.effectiveUntil ? { effectiveUntil: new Date(row.effectiveUntil as string).toISOString() } : {}), ...(row.remainingOccurrences === null || row.remainingOccurrences === undefined ? {} : { remainingOccurrences: Number(row.remainingOccurrences) }), ...(row.calendarExclusionKey ? { calendarExclusionKey: row.calendarExclusionKey as string } : {}), ...(row.owner ? { owner: row.owner as string } : {}), ...(row.description ? { description: row.description as string } : {}) },
   }
 }

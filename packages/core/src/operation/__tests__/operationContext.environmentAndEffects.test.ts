@@ -45,7 +45,7 @@ function request(overrides: Record<string, unknown> = {}): RequestContext {
 const contextScope = { kind: "application", applicationKey: "ctx-tests" } as const
 
 function outbox(extra: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
+  return { kind: "internal",
     scope: contextScope, scopeId: encodeExecutionScopeId(contextScope), tenantId: null,
     aggregateType: "order", aggregateId: "o-1", payload: {}, idempotencyKey: "k-1",
     ...extra,
@@ -193,6 +193,16 @@ describe("run context effects", () => {
     run.addOutboxRecord(outbox({ type: "defaulted", version: 1 }) as never)
     expect(run.outboxRecords[0]).toMatchObject({ id: "given", occurredAt })
     expect(run.outboxRecords[1]).toMatchObject({ id: "gen-1", occurredAt: fixedNow })
+  })
+
+  it("rejects an unclassified outbox record at registration instead of failing at publication", () => {
+    const run = createOperationRunContext(environment())
+    const { kind: _kind, ...unclassified } = outbox({ type: "orders.created", version: 1 })
+    expect(() => run.addOutboxRecord(unclassified as never)).toThrow(/requires authority provenance/)
+    expect(() => run.addDurableEffect({ name: "notify", outbox: unclassified } as never)).toThrow(/requires authority provenance/)
+    expect(() => run.addOutboxRecord(outbox({ type: "bad", version: 1, kind: "durable", provenance: { format: "x" } }) as never)).toThrow(/durable authority provenance format is invalid/)
+    expect(() => run.addOutboxRecord(outbox({ type: "bad", version: 1, provenance: { format: "x" } }) as never)).toThrow(/must not carry authority provenance/)
+    expect(run.outboxRecords).toEqual([])
   })
 
   it("requires deferred execution for best-effort effects", () => {

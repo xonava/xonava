@@ -2,7 +2,7 @@
 
 ## Scope and requirements
 
-Domain defines principal, authority, execution scope, predicates, data classification, field access, ABAC policy/decisions, and canonical errors. Principal/scope facts MUST originate from trusted resolution. Predicates and policy values MUST be normalized/validated before evaluation. Decision combination MUST be deterministic, fail closed on invalid policy, and preserve denial reasons only at safe diagnostic boundaries.
+Domain defines principal, authority, execution scope, predicates, data classification, field access, ABAC policy/decisions, and canonical errors. Deferred work carries a `DurableExecutionAuthorityV1` (the durable provenance plus scope, causation, basis, issue time, revalidation policy and definition version; see [execution](execution.md#durable-execution-authority-normative)). Principal/scope facts MUST originate from trusted resolution. Predicates and policy values MUST be normalized/validated before evaluation. Decision combination MUST be deterministic, fail closed on invalid policy, and preserve denial reasons only at safe diagnostic boundaries.
 
 ## ABAC decision rules
 

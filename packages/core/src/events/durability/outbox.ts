@@ -1,9 +1,9 @@
 import type { PersistenceProvider } from "../../persistence/provider"
 import type { EventEnvelope } from "../eventEnvelope"
-import { ConfigurationError, encodeExecutionScopeId, type DurableAuthorityProvenanceV1, type ExecutionScope, type ExecutionScopeId } from "../../domain"
+import { ConfigurationError, assertDurableAuthorityProvenance, encodeExecutionScopeId, type DurableAuthorityProvenanceV1, type ExecutionScope, type ExecutionScopeId } from "../../domain"
 import { createEventEnvelope } from "../eventEnvelope"
 
-export interface NewOutboxRecord {
+interface OutboxRecordFields {
   id?: string
   type: string
   version: number
@@ -18,20 +18,89 @@ export interface NewOutboxRecord {
   correlationId?: string
   causationId?: string
   producer?: EventEnvelope["producer"]
-  /** Authority under which the event was produced; required to publish it as an envelope. */
-  provenance?: DurableAuthorityProvenanceV1
 }
 
-export interface OutboxRecord extends NewOutboxRecord {
-  id: string
-  occurredAt: Date
+/**
+ * An outbox record that may be published to external consumers as an event
+ * envelope. The authority it was produced under is required at construction;
+ * a missing or invalid provenance is a type error and a construction-time
+ * `ConfigurationError`, never a late publication failure.
+ */
+export interface NewDurableOutboxRecord extends OutboxRecordFields {
+  /** Optional discriminant; a record without `kind` is durable. */
+  kind?: "durable"
+  provenance: DurableAuthorityProvenanceV1
 }
 
-export function assertOutboxScope(record: Pick<NewOutboxRecord, "scope" | "scopeId">): void {
+/**
+ * An outbox record for framework-internal consumers only (for example the
+ * transactional audit write). It carries no authority provenance and can never
+ * be rebuilt into an event envelope or published externally.
+ */
+export interface NewInternalOutboxRecord extends OutboxRecordFields {
+  kind: "internal"
+  provenance?: never
+}
+
+/** A new outbox record that is explicitly classified as durable or internal. */
+export type ClassifiedNewOutboxRecord = NewDurableOutboxRecord | NewInternalOutboxRecord
+
+/**
+ * @deprecated Since 0.4.3; removed in 0.5.0. Use `NewDurableOutboxRecord` or
+ * `NewInternalOutboxRecord`. A record is now classified explicitly: one with
+ * neither `provenance` nor `kind: "internal"` is rejected rather than being
+ * accepted as durable.
+ */
+export type NewOutboxRecord = ClassifiedNewOutboxRecord
+
+export type DurableOutboxRecord = NewDurableOutboxRecord & { id: string; occurredAt: Date }
+export type InternalOutboxRecord = NewInternalOutboxRecord & { id: string; occurredAt: Date }
+export type OutboxRecord = DurableOutboxRecord | InternalOutboxRecord
+
+export function isInternalOutboxRecord(record: Pick<ClassifiedNewOutboxRecord, "kind">): record is Pick<NewInternalOutboxRecord, "kind"> {
+  return record.kind === "internal"
+}
+
+/**
+ * Classifies a record explicitly and validates it: an internal record must not
+ * carry provenance; any other record must carry a valid
+ * `DurableAuthorityProvenanceV1`. Throws `ConfigurationError` otherwise.
+ */
+export function assertOutboxRecordClassified(record: ClassifiedNewOutboxRecord): void {
+  const kind: unknown = record.kind
+  if (kind !== undefined && kind !== "durable" && kind !== "internal") throw new ConfigurationError("outbox record kind must be \"durable\" or \"internal\"")
+  if (kind === "internal") {
+    if (record.provenance !== undefined) throw new ConfigurationError("An internal outbox record must not carry authority provenance")
+    return
+  }
+  const provenance: unknown = record.provenance
+  if (typeof provenance !== "object" || provenance === null) {
+    throw new ConfigurationError("A durable outbox record requires authority provenance; mark framework-internal records with kind \"internal\"")
+  }
+  assertDurableAuthorityProvenance(provenance as DurableAuthorityProvenanceV1)
+}
+
+/** Builds a durable outbox record, throwing `ConfigurationError` when provenance is missing or invalid. */
+export function createDurableOutboxRecord(input: Omit<NewDurableOutboxRecord, "kind">): NewDurableOutboxRecord {
+  const record: NewDurableOutboxRecord = { ...input, kind: "durable" }
+  assertOutboxScope(record)
+  assertOutboxRecordClassified(record)
+  return record
+}
+
+/** Builds an internal-only outbox record; it can never be published as an event envelope. */
+export function createInternalOutboxRecord(input: Omit<NewInternalOutboxRecord, "kind" | "provenance">): NewInternalOutboxRecord {
+  const record: NewInternalOutboxRecord = { ...input, kind: "internal" }
+  assertOutboxScope(record)
+  assertOutboxRecordClassified(record)
+  return record
+}
+
+export function assertOutboxScope(record: Pick<OutboxRecordFields, "scope" | "scopeId">): void {
   if (encodeExecutionScopeId(record.scope) !== record.scopeId) throw new ConfigurationError("outbox scope identity mismatch")
 }
 
-export function createOutboxRecordFromEnvelope(envelope: EventEnvelope, idempotencyKey: string, aggregate: { type: string; id: string }): OutboxRecord {
+export function createOutboxRecordFromEnvelope(envelope: EventEnvelope, idempotencyKey: string, aggregate: { type: string; id: string }): DurableOutboxRecord {
   return {
     id: envelope.messageId,
     type: envelope.eventType,
@@ -56,6 +125,7 @@ export function createOutboxRecordFromEnvelope(envelope: EventEnvelope, idempote
  * authority for an event.
  */
 export function createEnvelopeFromOutboxRecord(record: OutboxRecord): EventEnvelope {
+  if (record.kind === "internal") throw new ConfigurationError("An internal outbox record cannot be published as an event envelope")
   if (!record.provenance) throw new ConfigurationError("Outbox record has no authority provenance; it cannot be published as an event envelope")
   if (!record.producer) throw new ConfigurationError("Outbox record has no producer identity")
   const correlationId = record.correlationId ?? record.provenance.correlationId
@@ -67,8 +137,12 @@ export function createEnvelopeFromOutboxRecord(record: OutboxRecord): EventEnvel
   })
 }
 
-export function normalizeOutboxRecord(record: NewOutboxRecord, defaults: { id: string; occurredAt: Date }): OutboxRecord {
+export function normalizeOutboxRecord(record: NewDurableOutboxRecord, defaults: { id: string; occurredAt: Date }): DurableOutboxRecord
+export function normalizeOutboxRecord(record: NewInternalOutboxRecord, defaults: { id: string; occurredAt: Date }): InternalOutboxRecord
+export function normalizeOutboxRecord(record: ClassifiedNewOutboxRecord, defaults: { id: string; occurredAt: Date }): OutboxRecord
+export function normalizeOutboxRecord(record: ClassifiedNewOutboxRecord, defaults: { id: string; occurredAt: Date }): OutboxRecord {
   assertOutboxScope(record)
+  assertOutboxRecordClassified(record)
   return {
     ...record,
     id: record.id ?? defaults.id,

@@ -4,6 +4,7 @@ import { buildJobFingerprintInput, fingerprintJob, jobFingerprintMatches } from 
 import { canonicalJsonString } from "../../serialization/canonicalJson"
 import { createJobRegistry } from "../../execution/jobRegistry"
 import type { JobDefinition, JobStore, NewJob, StoredJob } from "../../execution/types"
+import { withTestAuthority } from "../../execution/__tests__/authorityFixtures"
 
 /** Minimal deterministic regressions found by the job lifecycle differential suites (jobLifecycle / jobRetry / jobFingerprint). */
 
@@ -11,11 +12,11 @@ const NOW = new Date("2030-01-01T00:00:00.000Z")
 const clock = { now: () => NOW, sleep: async () => undefined }
 
 function claimed(overrides: Partial<StoredJob> = {}): StoredJob {
-  return {
+  return withTestAuthority({
     id: "job-1", jobType: "job", jobVersion: 1, tenantId: null, scope: "system", executionScope: { kind: "system", systemKey: "framework" }, payload: "{}", status: "running", priority: 0,
     attemptsCompleted: 0, currentAttempt: 1, runAt: NOW, nextAttemptAt: null, leaseOwner: "w", leaseExpiresAt: new Date(NOW.getTime() + 60_000), claimToken: "tok-1",
     idempotencyKey: null, fingerprint: "fp", correlationId: null, lastError: null, resultPayload: null, metadata: null, partitionKey: null, createdAt: NOW, startedAt: NOW, completedAt: null, ...overrides,
-  }
+  })
 }
 
 /** A store that, like the SQL adapters, serializes the result and rejects over-long error text before touching the row. */
@@ -345,7 +346,7 @@ describe("job failure text is bounded on every store write", () => {
 
   it("dead-letters a scope mismatch whose validation error is oversized", async () => {
     const scope = { kind: "system", get systemKey(): string { throw new Error(`corrupt scope: ${"x".repeat(LONG)}`) } } as unknown as StoredJob["executionScope"]
-    const { store, dispatch } = strictSetup(claimed({ executionScope: scope }))
+    const { store, dispatch } = strictSetup(claimed({ executionScope: scope, authority: null }))
     expect(await dispatch()).toMatchObject({ deadLettered: 1, leaseLost: 0 })
     stored(store.markFailed.mock.calls[0]![0].error)
   })

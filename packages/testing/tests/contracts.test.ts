@@ -4,6 +4,7 @@ import { pageInMemoryRows } from "./inMemoryPaging"
 import {
   runAtomicBatchContractTests,
   runJobStoreConcurrencyContractTests,
+  runJobStoreReserveStartContractTests,
   runOutboxConcurrencyContractTests,
   runPersistenceProviderContractTests,
   runScheduleConcurrencyContractTests,
@@ -203,6 +204,95 @@ function createMemoryJobStore(): JobStore {
   return store
 }
 
+/** A caller-clocked in-memory store that follows the reserve/start port: claimDue reserves, start counts the attempt. */
+function createReservingMemoryJobStore(): JobStore {
+  const jobs = new Map<string, StoredJob>()
+  let nextId = 0
+  let nextToken = 0
+  let clock = 0
+  const view = (job: StoredJob): StoredJob => {
+    const reserved = job.status === "running" && job.startedAt === null
+    return { ...job, reserved, attemptsCompleted: reserved ? job.currentAttempt : Math.max(0, job.currentAttempt - 1) }
+  }
+  const live = (job: StoredJob | undefined, workerId: string, claimToken: string): job is StoredJob =>
+    job !== undefined && job.status === "running" && job.leaseOwner === workerId && job.claimToken === claimToken && (job.leaseExpiresAt?.getTime() ?? 0) > clock
+  const finish = (job: StoredJob, status: StoredJob["status"]): void => {
+    Object.assign(job, { status, leaseOwner: null, claimToken: null, leaseExpiresAt: null, completedAt: status === "retrying" ? null : new Date(clock) })
+  }
+  const store: JobStore = {
+    ...createMemoryJobStore(),
+    capabilities: { reserveStart: true, atomicTerminalHistory: false },
+    enqueue: async ({ job }) => {
+      const id = `job-${++nextId}`
+      const stored: StoredJob = {
+        id, jobType: job.jobType, jobVersion: job.jobVersion, tenantId: null, scope: job.executionScope.kind, executionScope: job.executionScope, payload: JSON.stringify(job.payload), status: "pending",
+        priority: 0, attemptsCompleted: 0, currentAttempt: 0, maxAttempts: job.maxAttempts ?? 3, runAt: job.runAt ?? new Date(0), nextAttemptAt: job.runAt ?? new Date(0), partitionKey: null,
+        leaseOwner: null, leaseExpiresAt: null, claimToken: null, idempotencyKey: null, fingerprint: "memory-reserve-v1", correlationId: null,
+        lastError: null, resultPayload: null, metadata: null, createdAt: new Date(0), startedAt: null, completedAt: null,
+      }
+      jobs.set(id, stored)
+      return view(stored)
+    },
+    getById: async ({ id }) => (jobs.has(id) ? view(jobs.get(id)!) : null),
+    claimDue: async ({ workerId, leaseDurationMs, now = new Date() }) => {
+      clock = Math.max(clock, now.getTime())
+      const job = [...jobs.values()].find((candidate) => candidate.currentAttempt < (candidate.maxAttempts ?? 3) && (
+        ((candidate.status === "pending" || candidate.status === "retrying") && (candidate.nextAttemptAt?.getTime() ?? 0) <= now.getTime())
+        || (candidate.status === "running" && (candidate.leaseExpiresAt?.getTime() ?? 0) <= now.getTime())))
+      if (!job) return []
+      Object.assign(job, { status: "running", leaseOwner: workerId, claimToken: `claim-${++nextToken}`, leaseExpiresAt: new Date(now.getTime() + leaseDurationMs), startedAt: null, nextAttemptAt: null })
+      return [view(job)]
+    },
+    start: async ({ jobId, workerId, claimToken, now }) => {
+      const job = jobs.get(jobId)
+      if (!live(job, workerId, claimToken)) return { applied: false, reason: "LEASE_LOST" }
+      if (job.startedAt !== null) return { applied: false, reason: "INVALID_STATE" }
+      Object.assign(job, { currentAttempt: job.currentAttempt + 1, startedAt: now ?? new Date(clock) })
+      return { applied: true, job: view(job) }
+    },
+    renewLease: async ({ jobId, workerId, claimToken, extendByMs }) => {
+      const job = jobs.get(jobId)
+      if (!live(job, workerId, claimToken)) return false
+      job.leaseExpiresAt = new Date(clock + extendByMs)
+      return true
+    },
+    markSucceeded: async ({ jobId, workerId, claimToken, attempt }) => {
+      const job = jobs.get(jobId)
+      if (!live(job, workerId, claimToken) || job.startedAt === null || job.currentAttempt !== attempt) return { applied: false, reason: "LEASE_LOST" as const }
+      finish(job, "succeeded")
+      return { applied: true }
+    },
+    markRetrying: async ({ jobId, workerId, claimToken, attempt, nextAttemptAt, error }) => {
+      const job = jobs.get(jobId)
+      if (!live(job, workerId, claimToken) || job.startedAt === null || job.currentAttempt !== attempt || attempt >= (job.maxAttempts ?? 3)) return { applied: false, reason: "LEASE_LOST" as const }
+      Object.assign(job, { nextAttemptAt, lastError: error })
+      finish(job, "retrying")
+      return { applied: true }
+    },
+    markFailed: async ({ jobId, workerId, claimToken, attempt, status, error }) => {
+      const job = jobs.get(jobId)
+      if (!live(job, workerId, claimToken) || job.startedAt === null || job.currentAttempt !== attempt) return { applied: false, reason: "LEASE_LOST" as const }
+      job.lastError = error
+      finish(job, status)
+      return { applied: true }
+    },
+    release: async ({ jobId, workerId, claimToken, nextAttemptAt, reason }) => {
+      const job = jobs.get(jobId)
+      if (!live(job, workerId, claimToken)) return { applied: false, reason: "LEASE_LOST" as const }
+      Object.assign(job, { currentAttempt: job.startedAt !== null ? Math.max(0, job.currentAttempt - 1) : job.currentAttempt, nextAttemptAt, lastError: reason })
+      finish(job, "retrying")
+      return { applied: true }
+    },
+    cancel: async ({ jobId }) => {
+      const job = jobs.get(jobId)
+      if (!job || ["succeeded", "failed", "dead_letter", "cancelled"].includes(job.status)) return { applied: false, reason: "INVALID_STATE" as const }
+      finish(job, "cancelled")
+      return { applied: true }
+    },
+  }
+  return store
+}
+
 function createMemoryScheduleStore(): ScheduleStore {
   const now = new Date("2026-08-10T12:00:00.000Z")
   let claimToken = ""
@@ -265,15 +355,17 @@ runAtomicBatchContractTests("local memory provider", {
   createAtomicPlan: (): AtomicBatchPlan<Command> => ({ items: [
     { kind: "command", command: { kind: "write", id: "row-1" } },
     { kind: "audit", record: auditRecord },
-    { kind: "outbox", record: { id: "outbox-1", type: "row.created", version: 1, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "row", aggregateId: "row-1", payload: {}, idempotencyKey: "row-1", occurredAt: new Date("2026-01-01T00:00:00.000Z") } },
+    { kind: "outbox", record: { kind: "internal", id: "outbox-1", type: "row.created", version: 1, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "row", aggregateId: "row-1", payload: {}, idempotencyKey: "row-1", occurredAt: new Date("2026-01-01T00:00:00.000Z") } },
   ] }),
 })
 
-const concurrencyRecord: OutboxRecord = {
+const concurrencyRecord: OutboxRecord = { kind: "internal",
   id: "outbox-contract-1", type: "row.created", version: 1, tenantId: "tenant-a", scope: { kind: "tenant", tenantId: "tenant-a" }, scopeId: "fscope:v1:eyJraW5kIjoidGVuYW50IiwidGVuYW50SWQiOiJ0ZW5hbnQtYSJ9" as never, aggregateType: "row", aggregateId: "row-1", payload: { value: "created" }, idempotencyKey: "row-1-created", occurredAt: new Date("2026-01-01T00:00:00.000Z"),
 }
 
 runJobStoreConcurrencyContractTests("local memory job store", { createStore: createMemoryJobStore })
+runJobStoreConcurrencyContractTests("local memory reserve/start job store", { createStore: createReservingMemoryJobStore })
+runJobStoreReserveStartContractTests("local memory reserve/start job store", { createStore: createReservingMemoryJobStore })
 runScheduleConcurrencyContractTests("local memory schedule store", { createStore: createMemoryScheduleStore })
 runOutboxConcurrencyContractTests("local memory outbox", { createSink: createMemoryOutboxSink, record: concurrencyRecord, conflictingRecord: { ...concurrencyRecord, aggregateId: "row-2" } })
 runReleaseInvariantTests("local deterministic harness")

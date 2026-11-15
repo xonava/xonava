@@ -2,6 +2,7 @@ import pg from "pg"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzlePgWorkflowStore } from "@xonava/adapters/drizzle-pg"
 import { bootstrapPostgresFixture, readPostgresMigration } from "../../fixtures/postgres/bootstrap.js"
+import { POSTGRES_FIXTURE_MIGRATIONS } from "../../fixtures/postgres/schema.js"
 import { openPgFixture, pgCertificationUrl } from "./database.js"
 import { registerWorkflowSignalBufferingTests, type DbReceipt, type SignalBufferingHarness } from "../shared/workflowSignalBuffering.js"
 
@@ -31,6 +32,8 @@ describe("PostgreSQL buffered workflow signals", () => {
       // Inserted out of delivery order on purpose: the backfilled seq follows delivered_at, not the primary key.
       await admin.query(`INSERT INTO ${schema}.workflow_signals (id,instance_id,name,payload,delivered_at) VALUES ('z-first','legacy','go','{"n":1}','2026-01-01T00:00:01Z'),('a-second','legacy','go','{"n":2}','2026-01-01T00:00:02Z'),('m-third','legacy','other','{"n":3}','2026-01-01T00:00:03Z')`)
       await admin.query(await readPostgresMigration("0002_workflow_signal_buffering.sql", schema))
+      // The store needs the current keys: apply the migrations that follow 0002 (0008 swaps the signal primary key for (instance_id, id)).
+      for (const name of POSTGRES_FIXTURE_MIGRATIONS.slice(2)) await admin.query(await readPostgresMigration(name, schema))
       const migrated = await admin.query(`SELECT id,seq,consumed_at,delivered_at,consumed_revision FROM ${schema}.workflow_signals ORDER BY seq`)
       expect(migrated.rows.map((row) => row.id)).toEqual(["z-first", "a-second", "m-third"])
       for (const row of migrated.rows) { expect(row.consumed_at).toEqual(row.delivered_at); expect(row.consumed_revision).toBeNull() }

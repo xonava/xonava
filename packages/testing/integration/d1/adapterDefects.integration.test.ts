@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest"
 import { drizzle } from "drizzle-orm/d1"
 import { integer, sqliteTable, text, uniqueIndex, type AnySQLiteTable } from "drizzle-orm/sqlite-core"
-import { ConfigurationError, ConflictError, encodeExecutionScopeId, Predicate } from "@xonava/core/domain"
-import type { AuditRecord, OutboxRecord } from "@xonava/core/events"
+import { ConfigurationError, ConflictError, encodeExecutionScopeId, Predicate, type DurableAuthorityProvenanceV1 } from "@xonava/core/domain"
+import { createDurableOutboxRecord, createEnvelopeFromOutboxRecord, createInternalOutboxRecord, normalizeOutboxRecord, type AuditRecord, type OutboxRecord } from "@xonava/core/events"
 import { JobIdempotencyConflictError } from "@xonava/core/execution"
 import {
   createDrizzleD1Adapter, createDrizzleJobStore, createDrizzlePersistenceProvider, D1_IDEMPOTENCY_ASSERTION_CAPABILITY,
@@ -180,16 +180,22 @@ describe("D1 adapter defect regressions", () => {
     expect(await count("dx_audit")).toBe(0)
   })
 
+  /** Claims one job and starts the reservation (the attempt counts at start), like the dispatcher. */
+  const claimStarted = async (store: ReturnType<typeof jobStore>, workerId = "w1", leaseDurationMs = 60_000) => {
+    const [reserved] = await store.claimDue({ workerId, leaseDurationMs, limit: 10, requester })
+    return (await store.start!({ jobId: reserved!.id, workerId, claimToken: reserved!.claimToken! })).job!
+  }
+
   it("D1-4: required execution history applies transitions and writes complete history rows", async () => {
     const { d1, db } = await setup()
     const store = jobStore(db, "required")
     await store.enqueue({ job: newJob(), requester })
-    const [claimed] = await store.claimDue({ workerId: "w1", leaseDurationMs: 60_000, limit: 10, requester })
-    const result = await store.markSucceeded({ jobId: claimed!.id, workerId: "w1", claimToken: claimed!.claimToken!, attempt: claimed!.currentAttempt, result: { ok: 1 } })
+    const claimed = await claimStarted(store)
+    const result = await store.markSucceeded({ jobId: claimed.id, workerId: "w1", claimToken: claimed.claimToken!, attempt: claimed.currentAttempt, result: { ok: 1 } })
     expect(result, JSON.stringify(result)).toMatchObject({ applied: true })
     expect(await d1.prepare("SELECT status, claim_token FROM dx_jobs").first()).toMatchObject({ status: "succeeded", claim_token: null })
     const history = await d1.prepare("SELECT * FROM dx_execs").first<Record<string, unknown>>()
-    expect(history).toMatchObject({ job_id: claimed!.id, status: "succeeded", worker_id: "w1", attempt: 1 })
+    expect(history).toMatchObject({ job_id: claimed.id, status: "succeeded", worker_id: "w1", attempt: 1 })
     expect(typeof history!.started_at).toBe("number")
     const second = await store.enqueue({ job: newJob({ idempotencyKey: "cancel-me" }), requester })
     expect(await store.cancel({ jobId: second.id, requester, reason: "stop" } as never)).toMatchObject({ applied: true })
@@ -200,9 +206,9 @@ describe("D1 adapter defect regressions", () => {
     const { d1, db } = await setup()
     const store = jobStore(db)
     await store.enqueue({ job: newJob(), requester })
-    const [claimed] = await store.claimDue({ workerId: "w1", leaseDurationMs: 60_000, limit: 10, requester })
-    expect(await store.markSucceeded({ jobId: claimed!.id, workerId: "w1", claimToken: claimed!.claimToken!, attempt: claimed!.currentAttempt })).toMatchObject({ applied: true })
-    expect(await d1.prepare("SELECT job_id, worker_id, status, typeof(started_at) AS t FROM dx_execs").first()).toMatchObject({ job_id: claimed!.id, worker_id: "w1", status: "succeeded", t: "integer" })
+    const claimed = await claimStarted(store)
+    expect(await store.markSucceeded({ jobId: claimed.id, workerId: "w1", claimToken: claimed.claimToken!, attempt: claimed.currentAttempt })).toMatchObject({ applied: true })
+    expect(await d1.prepare("SELECT job_id, worker_id, status, typeof(started_at) AS t FROM dx_execs").first()).toMatchObject({ job_id: claimed.id, worker_id: "w1", status: "succeeded", t: "integer" })
   })
 
   it("D1-4: historyError never carries raw provider messages", async () => {
@@ -210,8 +216,8 @@ describe("D1 adapter defect regressions", () => {
     await d1.exec("CREATE TRIGGER dx_execs_secret BEFORE INSERT ON dx_execs BEGIN SELECT RAISE(ABORT, 'secret internal detail dx_execs'); END")
     const store = jobStore(db, "required")
     await store.enqueue({ job: newJob(), requester })
-    const [claimed] = await store.claimDue({ workerId: "w1", leaseDurationMs: 60_000, limit: 10, requester })
-    const result = await store.markSucceeded({ jobId: claimed!.id, workerId: "w1", claimToken: claimed!.claimToken!, attempt: claimed!.currentAttempt })
+    const claimed = await claimStarted(store)
+    const result = await store.markSucceeded({ jobId: claimed.id, workerId: "w1", claimToken: claimed.claimToken!, attempt: claimed.currentAttempt })
     expect(result).toMatchObject({ applied: false, reason: "HISTORY_FAILED" })
     expect(JSON.stringify(result)).not.toMatch(/secret|dx_execs|D1_ERROR/)
   })
@@ -222,11 +228,19 @@ describe("D1 adapter defect regressions", () => {
     await store.enqueue({ job: newJob({ maxAttempts: 1 }), requester })
     const claimed = await store.claimDue({ workerId: "w1", leaseDurationMs: 60_000, limit: 10, requester })
     expect(claimed).toHaveLength(1)
+    // A reservation that lapses before start spent no attempt: the job is claimable again, not dead-lettered.
+    await d1.prepare("UPDATE dx_jobs SET lease_expires_at = 1").run()
+    const reclaimed = await store.claimDue({ workerId: "w1b", leaseDurationMs: 60_000, limit: 10, requester })
+    expect(reclaimed).toHaveLength(1)
+    expect(reclaimed[0]).toMatchObject({ reserved: true, currentAttempt: 0 })
+    // A started final attempt that lapses can never be reclaimed: the claim dead-letters it, with its history row.
+    await store.start!({ jobId: reclaimed[0]!.id, workerId: "w1b", claimToken: reclaimed[0]!.claimToken! })
     await d1.prepare("UPDATE dx_jobs SET lease_expires_at = 1").run()
     expect(await store.claimDue({ workerId: "w2", leaseDurationMs: 60_000, limit: 10, requester })).toHaveLength(0)
     const row = await d1.prepare("SELECT status, lease_owner, lease_expires_at, claim_token, last_error FROM dx_jobs").first<Record<string, unknown>>()
     expect(row).toMatchObject({ status: "dead_letter", lease_owner: null, lease_expires_at: null, claim_token: null })
     expect(typeof row!.last_error).toBe("string")
+    expect(await d1.prepare("SELECT status, attempt, worker_id FROM dx_execs").all()).toMatchObject({ results: [{ status: "dead_letter", attempt: 1, worker_id: "w1b" }] })
   })
 
   it("D1-5: a claimed job is returned even when its short lease has already elapsed", async () => {
@@ -235,7 +249,7 @@ describe("D1 adapter defect regressions", () => {
     await store.enqueue({ job: newJob(), requester })
     const claimed = await store.claimDue({ workerId: "w1", leaseDurationMs: 1, limit: 10, requester })
     expect(claimed).toHaveLength(1)
-    expect(claimed[0]!.currentAttempt).toBe(1)
+    expect(claimed[0]).toMatchObject({ reserved: true, currentAttempt: 0 })
   })
 
   it("D1-6: atomic outbox rows carry provenance and enforce scope identity", async () => {
@@ -245,6 +259,36 @@ describe("D1 adapter defect regressions", () => {
     expect(JSON.parse(row!.provenance!)).toMatchObject({ marker: "prov" })
     const mismatched = { ...outboxRecord("o2", "key-2"), scopeId: encodeExecutionScopeId({ kind: "platform", platformKey: "other" }) }
     await expect(provider.executeAtomicBatch({ items: [{ kind: "outbox", record: mismatched }] })).rejects.toBeInstanceOf(ConfigurationError)
+  })
+
+  it("outbox provenance: a durable record round-trips to a publishable envelope; internal and unclassified records are classified explicitly", async () => {
+    const { d1, provider, count } = await setup()
+    const provenance = {
+      format: "framework.authority-provenance", formatVersion: 1, actor, subject: actor, source: { kind: "route", routeKey: "dx.update" },
+      target: { scope: platformScope, scopeId: encodeExecutionScopeId(platformScope) }, grantId: "g1", purpose: "update", reason: "request", delegationChain: [],
+      policy: { policyKey: "p1", policyVersion: 1, policyDigest: "d", evaluatedAt: "2026-09-10T00:00:00.000Z", authorizationModel: "snapshot" },
+      issuedAt: "2026-09-10T00:00:00.000Z", correlationId: "corr-1",
+    } as unknown as DurableAuthorityProvenanceV1
+    const durable = normalizeOutboxRecord(createDurableOutboxRecord({
+      id: "od", type: "dx.updated", version: 1, scope: platformScope, scopeId: encodeExecutionScopeId(platformScope), aggregateType: "DxItem", aggregateId: "a",
+      payload: { n: 1 }, idempotencyKey: "durable-1", producer: { service: "dx" }, provenance,
+    }), { id: "od", occurredAt: new Date("2026-09-10T00:00:00.000Z") })
+    const internal = normalizeOutboxRecord(createInternalOutboxRecord({
+      id: "oi", type: "framework.audit.write", version: 1, scope: platformScope, scopeId: encodeExecutionScopeId(platformScope), aggregateType: "DxItem", aggregateId: "a",
+      payload: {}, idempotencyKey: "internal-1",
+    }), { id: "oi", occurredAt: new Date() })
+    await provider.executeAtomicBatch({ items: [{ kind: "outbox", record: durable }, { kind: "outbox", record: internal }] })
+    const rows = await d1.prepare("SELECT id, provenance FROM dx_outbox WHERE id IN ('od','oi') ORDER BY id").all<{ id: string; provenance: string | null }>()
+    const byId = Object.fromEntries((rows.results as { id: string; provenance: string | null }[]).map((row) => [row.id, row.provenance]))
+    expect(byId.oi).toBeNull()
+    const stored: OutboxRecord = { ...durable, provenance: JSON.parse(byId.od!) }
+    expect(createEnvelopeFromOutboxRecord(stored)).toMatchObject({ messageId: "od", eventType: "dx.updated", provenance: { grantId: "g1" } })
+    expect(() => createEnvelopeFromOutboxRecord(internal)).toThrow(/internal outbox record cannot be published/)
+    const before = await count("dx_outbox")
+    const unclassified = { ...internal, id: "ou", idempotencyKey: "unclassified-1" } as Record<string, unknown>
+    delete unclassified.kind
+    await expect(provider.executeAtomicBatch({ items: [{ kind: "outbox", record: unclassified as never }] })).rejects.toThrow(/requires authority provenance/)
+    expect(await count("dx_outbox")).toBe(before)
   })
 
   it("D1-7: a failed idempotency-fence verification is not cached forever", async () => {

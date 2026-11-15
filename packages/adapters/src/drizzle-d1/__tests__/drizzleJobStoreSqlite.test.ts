@@ -10,6 +10,12 @@ const tenantJob = (tenantId: string, overrides: Record<string, unknown> = {}) =>
 const claim = (store: ReturnType<typeof jobStore>, overrides: Record<string, unknown> = {}) =>
   store.claimDue({ workerId: "w1", leaseDurationMs: 60_000, limit: 10, requester, ...overrides } as never)
 
+/** Claims then starts every reservation, like the dispatcher does, so the attempts count. */
+const claimStarted = async (store: ReturnType<typeof jobStore>, overrides: Record<string, unknown> = {}) => {
+  const reserved = await claim(store, overrides)
+  return Promise.all(reserved.map(async (job) => (await store.start!({ jobId: job.id, workerId: (overrides.workerId as string | undefined) ?? "w1", claimToken: job.claimToken! })).job!))
+}
+
 describe("D1 job store on a real SQLite engine: enqueue and lookups", () => {
   it("enqueues a job without an idempotency key and reads it back with defaults", async () => {
     const { db, count } = await setup()
@@ -117,7 +123,7 @@ describe("D1 job store on a real SQLite engine: enqueue and lookups", () => {
 })
 
 describe("D1 job store on a real SQLite engine: claiming and transitions", () => {
-  it("claims due jobs in priority order within the limit, bumping attempts and issuing claim tokens", async () => {
+  it("claims due jobs in priority order within the limit, reserving without counting attempts and issuing claim tokens", async () => {
     const { db, row } = await setup()
     const store = jobStore(db)
     const low = await store.enqueue({ job: newJob({ priority: 9 }), requester })
@@ -127,7 +133,7 @@ describe("D1 job store on a real SQLite engine: claiming and transitions", () =>
     expect(claimed).toHaveLength(2)
     expect(claimed[0]!.id).not.toBe(low.id)
     expect(claimed.map((job) => job.id)).toContain(high.id)
-    expect(claimed.every((job) => job.status === "running" && job.currentAttempt === 1 && job.leaseOwner === "w1" && typeof job.claimToken === "string")).toBe(true)
+    expect(claimed.every((job) => job.status === "running" && job.currentAttempt === 0 && job.reserved === true && job.startedAt === null && job.leaseOwner === "w1" && typeof job.claimToken === "string")).toBe(true)
     expect(row("SELECT count(*) AS c FROM dx_jobs WHERE status = 'running'")).toEqual({ c: 2 })
   })
 
@@ -157,7 +163,7 @@ describe("D1 job store on a real SQLite engine: claiming and transitions", () =>
     await store.enqueue({ job: newJob({ partitionKey: "p1" }), requester })
     await store.enqueue({ job: newJob({ partitionKey: "p1" }), requester })
     await store.enqueue({ job: newJob({ partitionKey: "p2" }), requester })
-    const first = await claim(store)
+    const first = await claimStarted(store)
     expect(first.map((job) => job.partitionKey).sort()).toEqual(["p1", "p2"])
     expect(await claim(store, { workerId: "w2" })).toEqual([])
     const p1 = first.find((job) => job.partitionKey === "p1")!
@@ -187,12 +193,12 @@ describe("D1 job store on a real SQLite engine: claiming and transitions", () =>
     const { db, row } = await setup()
     const store = jobStore(db)
     await store.enqueue({ job: newJob({ maxAttempts: 2 }), requester })
-    const [first] = await claim(store)
+    const [first] = await claimStarted(store)
     expect(await store.markRetrying({ jobId: first!.id, workerId: "w1", claimToken: "stale", attempt: 1, error: "e", nextAttemptAt: new Date() })).toEqual({ applied: false, reason: "LEASE_LOST" })
     const retry = await store.markRetrying({ jobId: first!.id, workerId: "w1", claimToken: first!.claimToken!, attempt: 1, error: "boom", nextAttemptAt: new Date(Date.now() - 1) })
     expect(retry).toMatchObject({ applied: true })
     expect(row("SELECT status, last_error, lease_owner FROM dx_jobs")).toEqual({ status: "retrying", last_error: "boom", lease_owner: null })
-    const [second] = await claim(store)
+    const [second] = await claimStarted(store)
     expect(second!.currentAttempt).toBe(2)
     expect(await store.markRetrying({ jobId: second!.id, workerId: "w1", claimToken: second!.claimToken!, attempt: 2, error: "again", nextAttemptAt: new Date() })).toEqual({ applied: false, reason: "LEASE_LOST" })
     expect(await store.markFailed({ jobId: second!.id, workerId: "w1", claimToken: "stale", attempt: 2, error: "x", status: "failed" })).toEqual({ applied: false, reason: "LEASE_LOST" })
@@ -218,11 +224,11 @@ describe("D1 job store on a real SQLite engine: claiming and transitions", () =>
     const store = jobStore(db)
     await store.enqueue({ job: newJob({ maxAttempts: 1 }), requester })
     await store.enqueue({ job: newJob({ maxAttempts: 3 }), requester })
-    expect(await claim(store)).toHaveLength(2)
+    expect(await claimStarted(store)).toHaveLength(2)
     d1.sqlite.exec("UPDATE dx_jobs SET lease_expires_at = 1")
     const reclaimed = await claim(store, { workerId: "w2" })
     expect(reclaimed).toHaveLength(1)
-    expect(reclaimed[0]!.currentAttempt).toBe(2)
+    expect(reclaimed[0]).toMatchObject({ currentAttempt: 1, reserved: true })
     expect(row("SELECT status, last_error, claim_token FROM dx_jobs WHERE max_attempts = 1")).toEqual({ status: "dead_letter", last_error: "LEASE_EXPIRED_AFTER_FINAL_ATTEMPT", claim_token: null })
   })
 
@@ -244,10 +250,10 @@ describe("D1 job store on a real SQLite engine: required execution history", () 
     const { db, row, rows } = await setup()
     const store = jobStore(db, "required")
     await store.enqueue({ job: newJob({ maxAttempts: 3 }), requester })
-    const [first] = await claim(store)
+    const [first] = await claimStarted(store)
     const retry = await store.markRetrying({ jobId: first!.id, workerId: "w1", claimToken: first!.claimToken!, attempt: 1, error: "boom", nextAttemptAt: new Date(Date.now() - 1) })
     expect(retry).toMatchObject({ applied: true })
-    const [second] = await claim(store)
+    const [second] = await claimStarted(store)
     expect(await store.markFailed({ jobId: second!.id, workerId: "w1", claimToken: "stale", attempt: 2, error: "x", status: "failed" })).toEqual({ applied: false, reason: "LEASE_LOST" })
     expect(await store.markFailed({ jobId: second!.id, workerId: "w1", claimToken: second!.claimToken!, attempt: 2, error: "fatal", status: "failed" })).toMatchObject({ applied: true })
     expect(rows("SELECT status, attempt, worker_id FROM dx_execs ORDER BY attempt")).toEqual([
@@ -262,7 +268,7 @@ describe("D1 job store on a real SQLite engine: required execution history", () 
     d1.sqlite.exec("CREATE TRIGGER dx_execs_secret BEFORE INSERT ON dx_execs BEGIN SELECT RAISE(ABORT, 'secret internal detail dx_execs'); END")
     const store = jobStore(db, "required")
     await store.enqueue({ job: newJob(), requester })
-    const [job] = await claim(store)
+    const [job] = await claimStarted(store)
     const result = await store.markSucceeded({ jobId: job!.id, workerId: "w1", claimToken: job!.claimToken!, attempt: 1 })
     expect(result).toMatchObject({ applied: false, reason: "HISTORY_FAILED" })
     expect(JSON.stringify(result)).not.toMatch(/secret|dx_execs|D1_ERROR/)
@@ -285,8 +291,112 @@ describe("D1 job store on a real SQLite engine: required execution history", () 
     d1.sqlite.exec("CREATE TRIGGER dx_execs_fail BEFORE INSERT ON dx_execs BEGIN SELECT RAISE(ABORT, 'nope'); END")
     const store = jobStore(db, "best_effort")
     await store.enqueue({ job: newJob(), requester })
-    const [job] = await claim(store)
+    const [job] = await claimStarted(store)
     expect(await store.markSucceeded({ jobId: job!.id, workerId: "w1", claimToken: job!.claimToken!, attempt: 1, result: { ok: true } })).toMatchObject({ applied: true })
     expect(row("SELECT status, result_payload FROM dx_jobs")).toEqual({ status: "succeeded", result_payload: '{"ok":true}' })
+  })
+})
+
+describe("D1 job store on a real SQLite engine: reservations and start", () => {
+  it("an expired reservation spends no attempt and start is fenced on the token", async () => {
+    const { d1, db, row } = await setup()
+    const store = jobStore(db)
+    await store.enqueue({ job: newJob({ maxAttempts: 1 }), requester })
+    const [first] = await claim(store)
+    expect(first).toMatchObject({ reserved: true, currentAttempt: 0, startedAt: null })
+    expect(await store.start!({ jobId: first!.id, workerId: "w1", claimToken: "stale" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await store.start!({ jobId: first!.id, workerId: "w2", claimToken: first!.claimToken! })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    d1.sqlite.exec("UPDATE dx_jobs SET lease_expires_at = 1")
+    expect(await store.start!({ jobId: first!.id, workerId: "w1", claimToken: first!.claimToken! })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(row("SELECT status, attempts, started_at FROM dx_jobs")).toEqual({ status: "running", attempts: 0, started_at: null })
+    // maxAttempts 1: were the attempt spent, the job would now be dead-lettered instead of claimable.
+    const [second] = await claim(store, { workerId: "w2" })
+    expect(second).toMatchObject({ id: first!.id, reserved: true, currentAttempt: 0, leaseOwner: "w2" })
+    const started = await store.start!({ jobId: first!.id, workerId: "w2", claimToken: second!.claimToken!, now: new Date(5_000) })
+    expect(started).toMatchObject({ applied: true, job: { reserved: false, currentAttempt: 1, claimToken: second!.claimToken } })
+    expect(started.job!.startedAt).toEqual(new Date(5_000))
+    expect(row("SELECT status, attempts, started_at FROM dx_jobs")).toEqual({ status: "running", attempts: 1, started_at: 5_000 })
+    expect(await store.start!({ jobId: first!.id, workerId: "w2", claimToken: second!.claimToken! })).toEqual({ applied: false, reason: "INVALID_STATE" })
+    expect(row("SELECT attempts FROM dx_jobs")).toEqual({ attempts: 1 })
+  })
+
+  it("completing needs a started attempt and release only returns an attempt a start counted", async () => {
+    const { db, row } = await setup()
+    const store = jobStore(db)
+    await store.enqueue({ job: newJob({ maxAttempts: 3 }), requester })
+    const [reserved] = await claim(store)
+    const fence = { jobId: reserved!.id, workerId: "w1", claimToken: reserved!.claimToken! }
+    expect(await store.markSucceeded({ ...fence, attempt: 0 })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await store.markFailed({ ...fence, attempt: 0, error: "x", status: "failed" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await store.markRetrying({ ...fence, attempt: 0, error: "x", nextAttemptAt: new Date() })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await store.release!({ ...fence, nextAttemptAt: new Date(0), reason: "back" })).toEqual({ applied: true })
+    expect(row("SELECT status, attempts FROM dx_jobs")).toEqual({ status: "retrying", attempts: 0 })
+    const [again] = await claimStarted(store)
+    expect(row("SELECT attempts FROM dx_jobs")).toEqual({ attempts: 1 })
+    expect(await store.release!({ jobId: again!.id, workerId: "w1", claimToken: again!.claimToken!, nextAttemptAt: new Date(0), reason: "back" })).toEqual({ applied: true })
+    expect(row("SELECT status, attempts FROM dx_jobs")).toEqual({ status: "retrying", attempts: 0 })
+  })
+
+  it("rows an older release left running (attempt counted at claim) keep their attempt", async () => {
+    const { d1, db, row } = await setup()
+    const store = jobStore(db)
+    const job = await store.enqueue({ job: newJob({ maxAttempts: 3 }), requester })
+    d1.sqlite.exec(`UPDATE dx_jobs SET status = 'running', attempts = 1, started_at = 1, lease_owner = 'w-old', claim_token = 'legacy', lease_expires_at = ${Date.now() + 3_600_000}`)
+    expect(await store.getById({ id: job.id, requester })).toMatchObject({ reserved: false, currentAttempt: 1, attemptsCompleted: 0 })
+    expect(await store.start!({ jobId: job.id, workerId: "w-old", claimToken: "legacy" })).toEqual({ applied: false, reason: "INVALID_STATE" })
+    expect(await store.markSucceeded({ jobId: job.id, workerId: "w-old", claimToken: "legacy", attempt: 1 })).toMatchObject({ applied: true })
+    expect(row("SELECT status, attempts FROM dx_jobs")).toEqual({ status: "succeeded", attempts: 1 })
+  })
+})
+
+describe("D1 job store on a real SQLite engine: terminal history of claim-time dead-lettering", () => {
+  const expire = (d1: { sqlite: { exec(sql: string): void } }) => d1.sqlite.exec("UPDATE dx_jobs SET lease_expires_at = 1")
+
+  it("writes one history row in both modes, naming the lapsed worker and attempt", async () => {
+    for (const mode of ["best_effort", "required"] as const) {
+      const { d1, db, row, rows } = await setup()
+      const store = jobStore(db, mode)
+      await store.enqueue({ job: newJob({ maxAttempts: 1 }), requester })
+      await claimStarted(store)
+      expire(d1)
+      expect(await claim(store, { workerId: "w2" })).toEqual([])
+      expect(row("SELECT status, claim_token, lease_owner FROM dx_jobs")).toEqual({ status: "dead_letter", claim_token: null, lease_owner: null })
+      expect(rows("SELECT status, attempt, worker_id, error_message FROM dx_execs")).toEqual([{ status: "dead_letter", attempt: 1, worker_id: "w1", error_message: "LEASE_EXPIRED_AFTER_FINAL_ATTEMPT" }])
+      // Nothing is left to dead-letter, so another claim adds no row.
+      expect(await claim(store, { workerId: "w3" })).toEqual([])
+      expect(rows("SELECT status FROM dx_execs")).toHaveLength(1)
+    }
+  })
+
+  it("required: a failing history write rolls the dead-lettering back as one batch and the claim proceeds", async () => {
+    const { d1, db, row, rows } = await setup()
+    const store = jobStore(db, "required")
+    expect(store.capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: true })
+    await store.enqueue({ job: newJob({ maxAttempts: 1 }), requester })
+    await store.enqueue({ job: newJob({ maxAttempts: 3, idempotencyKey: "fresh" }), requester })
+    const started = await claimStarted(store, { limit: 1 })
+    expect(started).toHaveLength(1)
+    await store.release!({ jobId: started[0]!.id, workerId: "w1", claimToken: started[0]!.claimToken!, nextAttemptAt: new Date(Date.now() + 3_600_000), reason: "park" })
+    d1.sqlite.exec("UPDATE dx_jobs SET status = 'running', attempts = 1, started_at = 1, lease_owner = 'w-old', claim_token = 'tok', lease_expires_at = 1 WHERE max_attempts = 1")
+    d1.sqlite.exec("CREATE TRIGGER dx_execs_block BEFORE INSERT ON dx_execs WHEN NEW.status = 'dead_letter' BEGIN SELECT RAISE(ABORT, 'history unavailable'); END")
+    const claimed = await claim(store, { workerId: "w2" })
+    // The fresh job is still claimed ...
+    expect(claimed.map((job) => job.maxAttempts)).toEqual([3])
+    // ... while the exhausted one stays running and expired, with no history row: both or neither.
+    expect(row("SELECT status, claim_token, attempts FROM dx_jobs WHERE max_attempts = 1")).toEqual({ status: "running", claim_token: "tok", attempts: 1 })
+    expect(rows("SELECT status FROM dx_execs WHERE status = 'dead_letter'")).toEqual([])
+    d1.sqlite.exec("DROP TRIGGER dx_execs_block")
+    expect(await claim(store, { workerId: "w3" })).toEqual([])
+    expect(row("SELECT status FROM dx_jobs WHERE max_attempts = 1")).toEqual({ status: "dead_letter" })
+    expect(rows("SELECT status, attempt, worker_id FROM dx_execs WHERE status = 'dead_letter'")).toEqual([{ status: "dead_letter", attempt: 1, worker_id: "w-old" }])
+  })
+
+  it("best effort: a lost cancel race writes no history row", async () => {
+    const { db, rows } = await setup()
+    const store = jobStore(db)
+    const job = await store.enqueue({ job: newJob(), requester })
+    await store.cancel({ jobId: job.id, requester })
+    expect(await store.cancel({ jobId: job.id, requester })).toEqual({ applied: false, reason: "INVALID_STATE" })
+    expect(rows("SELECT status FROM dx_execs")).toEqual([{ status: "cancelled" }])
   })
 })

@@ -1,7 +1,8 @@
 import { expect, it } from "vitest"
 import { applyWorkflowStep, cancelWorkflow, scheduleWorkflowRetry, type WorkflowInstance, type WorkflowStore } from "@xonava/core/workflow"
+import type { ExecutionScope } from "@xonava/core/domain"
 import { createRng, hashSeed, scaledRuns } from "../../../core/src/__tests__/differential/harness.js"
-import { signalLedgerViolations } from "../../../core/src/__tests__/differential/workflowFixtures.js"
+import { signalKey, signalLedgerViolations } from "../../../core/src/__tests__/differential/workflowFixtures.js"
 
 /**
  * Buffered workflow signals on a real database (docs/spec/workflow.md, "Signals"): a receipt delivered before the
@@ -33,8 +34,8 @@ const scope = { kind: "tenant", tenantId: "t1" } as const
 /** Race iterations that are ordered instead: one where the delivery wins and one where the commit does. */
 const ORDERED_ITERATIONS = 2
 
-export async function startInstance(store: WorkflowStore, id: string): Promise<void> {
-  await store.start({ id, workflowType: "signals", workflowVersion: 1, executionScope: scope, initialStep: "approve", variables: {} })
+export async function startInstance(store: WorkflowStore, id: string, executionScope: ExecutionScope = scope): Promise<void> {
+  await store.start({ id, workflowType: "signals", workflowVersion: 1, executionScope, initialStep: "approve", variables: {} })
 }
 
 /** Claims the instance (and, harmlessly, any other due ones) and returns its claim with the fence for it. */
@@ -53,7 +54,7 @@ export async function ledgerViolations(harness: SignalBufferingHarness, instance
   const receipts = await harness.receipts(instanceIds)
   const rows: WorkflowInstance[] = []
   for (const id of instanceIds) { const row = await harness.store.get(id); if (row) rows.push(row) }
-  return signalLedgerViolations({ receipts, consumed: new Set(receipts.filter((receipt) => receipt.consumed).map((receipt) => receipt.id)), rows })
+  return signalLedgerViolations({ receipts, consumed: new Set(receipts.filter((receipt) => receipt.consumed).map(signalKey)), rows })
 }
 
 /** Registers the tests; `open` is called once per test file, lazily. */
@@ -105,7 +106,7 @@ export function registerWorkflowSignalBufferingTests(getHarness: () => SignalBuf
     expect(await ledgerViolations(harness, [id])).toEqual([])
   })
 
-  it("answers duplicate ids idempotently, also across instances and after consumption, without a second consumption", async () => {
+  it("answers duplicate ids idempotently within an instance, also after consumption, without a second consumption", async () => {
     const harness = getHarness()
     const { store } = harness
     const a = `${prefix}-dup-a`
@@ -116,10 +117,10 @@ export function registerWorkflowSignalBufferingTests(getHarness: () => SignalBuf
     const bBefore = await store.get(b)
     expect(await store.deliverSignal({ id: `${a}-sig`, instanceId: a, name: "go", payload: {} })).toEqual({ delivered: true, duplicate: false })
     expect(await store.deliverSignal({ id: `${a}-sig`, instanceId: a, name: "go", payload: {} })).toEqual({ delivered: false, duplicate: true })
-    expect(await store.deliverSignal({ id: `${a}-sig`, instanceId: b, name: "go", payload: {} })).toEqual({ delivered: false, duplicate: true })
     expect(await store.commit(fence, waitFor(running.instance, "go"))).toBe(true)
     const consumed = await store.get(a)
     expect(await store.deliverSignal({ id: `${a}-sig`, instanceId: a, name: "go", payload: {} })).toEqual({ delivered: false, duplicate: true })
+    expect(await store.deliverSignal({ id: `${a}-sig`, instanceId: a, name: "go", payload: {}, dedupe: "instance" })).toEqual({ delivered: false, duplicate: true })
     expect(await store.get(a)).toEqual(consumed)
     expect(await store.get(b)).toEqual(bBefore)
     expect((await harness.receipts([a, b])).map((receipt) => [receipt.id, receipt.consumed])).toEqual([[`${a}-sig`, true]])
@@ -128,6 +129,85 @@ export function registerWorkflowSignalBufferingTests(getHarness: () => SignalBuf
     expect(results.filter((result) => result.delivered)).toEqual([{ delivered: true, duplicate: false }])
     expect(results.filter((result) => !result.delivered)).toEqual([{ delivered: false, duplicate: true }])
     expect(await ledgerViolations(harness, [a, b])).toEqual([])
+  })
+
+  it("keys a receipt by (instance, id): the same id on two instances, and in two tenants, is two receipts, each consumed by its own wait", async () => {
+    const harness = getHarness()
+    const { store } = harness
+    const a = `${prefix}-scope-a`
+    const b = `${prefix}-scope-b`
+    const other = `${prefix}-scope-other-tenant`
+    await startInstance(store, a)
+    await startInstance(store, b)
+    await startInstance(store, other, { kind: "tenant", tenantId: `${prefix}-t2` })
+    const shared = `${prefix}-scope-shared`
+    expect(await store.deliverSignal({ id: shared, instanceId: a, name: "go", payload: { to: "a" } })).toEqual({ delivered: true, duplicate: false })
+    expect(await store.deliverSignal({ id: shared, instanceId: b, name: "go", payload: { to: "b" } })).toEqual({ delivered: true, duplicate: false })
+    expect(await store.deliverSignal({ id: shared, instanceId: other, name: "go", payload: { to: "other" } })).toEqual({ delivered: true, duplicate: false })
+    // Each is still deduplicated on its own instance.
+    for (const id of [a, b, other]) expect(await store.deliverSignal({ id: shared, instanceId: id, name: "go", payload: {} })).toEqual({ delivered: false, duplicate: true })
+    expect((await harness.receipts([a, b, other])).map((receipt) => [receipt.id, receipt.instanceId, receipt.consumed])).toEqual([[shared, a, false], [shared, b, false], [shared, other, false]])
+    expect(await store.getSignalById!(a, shared)).toMatchObject({ instanceId: a, payload: { to: "a" } })
+    expect(await store.getSignalById!(b, shared)).toMatchObject({ instanceId: b, payload: { to: "b" } })
+    expect(await store.getSignalById!(other, shared)).toMatchObject({ instanceId: other, payload: { to: "other" } })
+    // Each instance's wait consumes its own receipt (the consuming statements address one row, not "the row with this id").
+    const claims = await store.claimDue({ workerId: `${prefix}-scope`, limit: 1000, leaseDurationMs: 60_000 })
+    for (const id of [a, b, other]) {
+      const running = claims.find((entry) => entry.instance.id === id)!
+      expect(running, `claim ${id}`).toBeDefined()
+      const fence = { instanceId: id, workerId: `${prefix}-scope`, claimToken: running.claimToken, revision: running.instance.revision }
+      expect(await store.commit(fence, waitFor(running.instance, "go"))).toBe(true)
+      expect(await store.get(id)).toMatchObject({ status: "pending", resumeSignalId: shared })
+    }
+    expect((await harness.receipts([a, b, other])).map((receipt) => [receipt.instanceId, receipt.consumed])).toEqual([[a, true], [b, true], [other, true]])
+    expect(await ledgerViolations(harness, [a, b, other])).toEqual([])
+    // A wake-up by delivery consumes only the receipt of that instance too.
+    const c = `${prefix}-scope-c`
+    const d = `${prefix}-scope-d`
+    await startInstance(store, c)
+    await startInstance(store, d)
+    const waits = await store.claimDue({ workerId: `${prefix}-scope-wait`, limit: 1000, leaseDurationMs: 60_000 })
+    for (const id of [c, d]) {
+      const running = waits.find((entry) => entry.instance.id === id)!
+      expect(running, `claim ${id}`).toBeDefined()
+      const fence = { instanceId: id, workerId: `${prefix}-scope-wait`, claimToken: running.claimToken, revision: running.instance.revision }
+      expect(await store.commit(fence, waitFor(running.instance, "go"))).toBe(true)
+    }
+    expect(await store.deliverSignal({ id: shared, instanceId: c, name: "go", payload: {} })).toEqual({ delivered: true, duplicate: false })
+    expect(await store.get(c)).toMatchObject({ status: "pending", resumeSignalId: shared })
+    expect(await store.get(d)).toMatchObject({ status: "waiting" })
+    expect(await store.deliverSignal({ id: shared, instanceId: d, name: "go", payload: {} })).toEqual({ delivered: true, duplicate: false })
+    expect(await store.get(d)).toMatchObject({ status: "pending", resumeSignalId: shared })
+    expect(await ledgerViolations(harness, [c, d])).toEqual([])
+  })
+
+  it('dedupe: "global" (explicit opt-in) drops an id already stored for any instance or tenant, including under concurrency', async () => {
+    const harness = getHarness()
+    const { store } = harness
+    const a = `${prefix}-global-a`
+    const b = `${prefix}-global-b`
+    const other = `${prefix}-global-other-tenant`
+    await startInstance(store, a)
+    await startInstance(store, b)
+    await startInstance(store, other, { kind: "tenant", tenantId: `${prefix}-t3` })
+    const shared = `${prefix}-global-shared`
+    expect(await store.deliverSignal({ id: shared, instanceId: a, name: "go", payload: {}, dedupe: "global" })).toEqual({ delivered: true, duplicate: false })
+    expect(await store.deliverSignal({ id: shared, instanceId: b, name: "go", payload: {}, dedupe: "global" })).toEqual({ delivered: false, duplicate: true })
+    expect(await store.deliverSignal({ id: shared, instanceId: other, name: "go", payload: {}, dedupe: "global" })).toEqual({ delivered: false, duplicate: true })
+    expect(await store.deliverSignal({ id: shared, instanceId: a, name: "go", payload: {}, dedupe: "global" })).toEqual({ delivered: false, duplicate: true })
+    expect((await harness.receipts([a, b, other])).map((receipt) => [receipt.id, receipt.instanceId])).toEqual([[shared, a]])
+    // The opt-in is per delivery: without it the same id is accepted by the other instance.
+    expect(await store.deliverSignal({ id: shared, instanceId: b, name: "go", payload: {} })).toEqual({ delivered: true, duplicate: false })
+    // An unknown instance is not a duplicate; a terminal one with a stored id is.
+    expect(await store.deliverSignal({ id: shared, instanceId: `${prefix}-global-ghost`, name: "go", payload: {}, dedupe: "global" })).toEqual({ delivered: false, duplicate: false })
+    // Concurrent global deliveries of one new id to different instances: exactly one stores it.
+    const raced = `${prefix}-global-raced`
+    const results = await Promise.all([a, b, other].map((instanceId) => store.deliverSignal({ id: raced, instanceId, name: "go", payload: {}, dedupe: "global" })))
+    expect(results.filter((result) => result.delivered)).toHaveLength(1)
+    expect(results.filter((result) => result.duplicate)).toHaveLength(2)
+    expect((await harness.receipts([a, b, other])).filter((receipt) => receipt.id === raced)).toHaveLength(1)
+    await expect(store.deliverSignal({ id: `${prefix}-global-bad`, instanceId: a, name: "go", payload: {}, dedupe: "everywhere" as never })).rejects.toThrow('Workflow signal dedupe must be "instance" or "global"')
+    expect(await ledgerViolations(harness, [a, b, other])).toEqual([])
   })
 
   it("keeps receipts of other names pending until a wait for that name, and does not wake a sleep or a retry backoff", async () => {

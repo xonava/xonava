@@ -4,8 +4,9 @@ import { decodeJobPayload, dispatchDueJobs } from "../dispatcher"
 import { createJobRegistry } from "../jobRegistry"
 import { InvalidJobPayloadError, MalformedJobPayloadError } from "../types"
 import type { JobDefinition, JobExecution, JobStore, StoredJob } from "../types"
+import { withTestAuthority } from "./authorityFixtures"
 
-function job(): StoredJob { return { id: "j", jobType: "job", jobVersion: 1, tenantId: null, scope: "system", executionScope: { kind: "system", systemKey: "framework" }, payload: "{}", status: "pending", priority: 0, attemptsCompleted: 0, currentAttempt: 1, maxAttempts: 1, runAt: new Date(), nextAttemptAt: null, leaseOwner: "w", leaseExpiresAt: new Date(), claimToken: "claim-1", idempotencyKey: null, fingerprint: "fp", correlationId: null, lastError: null, resultPayload: null, metadata: null, partitionKey: null, createdAt: new Date(), startedAt: new Date(), completedAt: null } }
+function job(): StoredJob { return withTestAuthority({ id: "j", jobType: "job", jobVersion: 1, tenantId: null, scope: "system", executionScope: { kind: "system", systemKey: "framework" }, payload: "{}", status: "pending", priority: 0, attemptsCompleted: 0, currentAttempt: 1, maxAttempts: 1, runAt: new Date(), nextAttemptAt: null, leaseOwner: "w", leaseExpiresAt: new Date(), claimToken: "claim-1", idempotencyKey: null, fingerprint: "fp", correlationId: null, lastError: null, resultPayload: null, metadata: null, partitionKey: null, createdAt: new Date(), startedAt: new Date(), completedAt: null }) }
 function setup(execute: JobDefinition["execute"], definition: Partial<JobDefinition> = {}) {
   const stored = job()
   const markFailed = vi.fn(async () => ({ applied: true as const }))

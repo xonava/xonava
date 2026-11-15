@@ -5,9 +5,11 @@
  * completion by firing fake timers in order.
  */
 import type { TimerClock } from "../../kernel/clock"
-import type { StartWorkflowInput, WorkflowFence, WorkflowStore } from "../../workflow/store"
+import type { StartWorkflowInput, WorkflowFence, WorkflowSignalDelivery, WorkflowStore } from "../../workflow/store"
+import { resolveWorkflowSignalDedupe } from "../../workflow/store"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal } from "../../workflow/types"
 import { deliverWorkflowSignal, isWaitingForWorkflowSignal, isWorkflowSignalWait, isWorkflowTerminal, resumeWorkflowFromBufferedSignal } from "../../workflow/workflowStateMachine"
+import { testAuthority } from "../../execution/__tests__/authorityFixtures"
 
 export const EPOCH = Date.UTC(2026, 9, 1)
 
@@ -81,7 +83,7 @@ export async function drive<T>(work: Promise<T>, clock: ManualClock, options: { 
 export interface SignalLedgerView {
   /** Every stored receipt in delivery order (the store's monotonic order). */
   readonly receipts: readonly { readonly id: string; readonly instanceId: string; readonly name: string }[]
-  /** Ids of consumed receipts (each at most once). */
+  /** `signalKey`s (instance and id) of consumed receipts (each at most once). */
   readonly consumed: ReadonlySet<string>
   readonly rows: Iterable<{ readonly id: string; readonly status: string; readonly wakeAt: Date | null; readonly waitingSignal: string | null; readonly resumeSignalId?: string | null }>
 }
@@ -93,28 +95,28 @@ export interface SignalLedgerView {
  */
 export function signalLedgerViolations(view: SignalLedgerView): string[] {
   const violations: string[] = []
-  const ids = new Set(view.receipts.map((receipt) => receipt.id))
-  if (ids.size !== view.receipts.length) violations.push("a receipt id is stored twice")
-  for (const id of view.consumed) if (!ids.has(id)) violations.push(`consumed receipt ${id} does not exist`)
+  const ids = new Set(view.receipts.map(signalKey))
+  if (ids.size !== view.receipts.length) violations.push("a receipt id is stored twice for one instance")
+  for (const id of view.consumed) if (!ids.has(id)) violations.push(`consumed receipt ${id.replace("\u0000", "/")} does not exist`)
   const byKey = new Map<string, boolean[]>()
   for (const receipt of view.receipts) {
     const key = JSON.stringify([receipt.instanceId, receipt.name])
-    byKey.set(key, [...(byKey.get(key) ?? []), view.consumed.has(receipt.id)])
+    byKey.set(key, [...(byKey.get(key) ?? []), view.consumed.has(signalKey(receipt))])
   }
   for (const [key, flags] of byKey) {
     const firstPending = flags.indexOf(false)
     if (firstPending !== -1 && flags.slice(firstPending).includes(true)) violations.push(`${key}: a later receipt was consumed while an older one is still pending`)
   }
-  const byId = new Map(view.receipts.map((receipt) => [receipt.id, receipt]))
+  const byId = new Map(view.receipts.map((receipt) => [signalKey(receipt), receipt]))
   for (const row of view.rows) {
     if (row.status === "waiting" && row.wakeAt === null && row.waitingSignal !== null) {
-      const stuck = view.receipts.find((receipt) => receipt.instanceId === row.id && receipt.name === row.waitingSignal && !view.consumed.has(receipt.id))
+      const stuck = view.receipts.find((receipt) => receipt.instanceId === row.id && receipt.name === row.waitingSignal && !view.consumed.has(signalKey(receipt)))
       if (stuck) violations.push(`${row.id}: waiting for "${row.waitingSignal}" while receipt ${stuck.id} is pending (lost signal)`)
     }
     if (row.resumeSignalId !== undefined && row.resumeSignalId !== null) {
-      const receipt = byId.get(row.resumeSignalId)
+      const receipt = byId.get(signalKey({ instanceId: row.id, id: row.resumeSignalId }))
       if (!receipt || receipt.instanceId !== row.id) violations.push(`${row.id}: resumeSignalId ${row.resumeSignalId} is not a receipt of this instance`)
-      else if (!view.consumed.has(receipt.id)) violations.push(`${row.id}: resumeSignalId ${receipt.id} is not consumed`)
+      else if (!view.consumed.has(signalKey(receipt))) violations.push(`${row.id}: resumeSignalId ${receipt.id} is not consumed`)
       else if (row.waitingSignal !== receipt.name) violations.push(`${row.id}: resumeSignalId ${receipt.id} (${receipt.name}) does not match waitingSignal ${String(row.waitingSignal)}`)
     }
   }
@@ -133,10 +135,13 @@ export interface Consumption { readonly signalId: string; readonly instanceId: s
  * only inside `deliverSignal` (a waiting instance) or `commit` (a `wait` result with a pending receipt), always for the oldest
  * pending receipt of the awaited name.
  */
+/** A receipt is identified by (instance, id): the same id on two instances is two receipts. */
+export const signalKey = (receipt: { readonly instanceId: string; readonly id: string }): string => `${receipt.instanceId}\u0000${receipt.id}`
+
 export class MemoryWorkflowStore implements WorkflowStore {
   readonly rows = new Map<string, WorkflowInstance>()
   readonly receipts: WorkflowSignal[] = []
-  /** Consumed receipts by id. A receipt id appears here at most once (the store throws on a second consumption). */
+  /** Consumed receipts by `signalKey` (instance and id). A receipt appears here at most once (the store throws on a second consumption). */
   readonly consumed = new Map<string, Consumption>()
   readonly consumptions: Consumption[] = []
   readonly commits: CommitRecord[] = []
@@ -153,6 +158,7 @@ export class MemoryWorkflowStore implements WorkflowStore {
       id: input.id, workflowType: input.workflowType, workflowVersion: input.workflowVersion, executionScope: input.executionScope, status: "pending",
       currentStep: input.initialStep, variables: input.variables, stepAttempt: 0, compensationStack: [], waitingSignal: null, resumeSignalId: null, wakeAt: null, outcome: null,
       revision: 0, failure: null, leaseOwner: null, claimToken: null, leaseExpiresAt: null, createdAt: at, updatedAt: at,
+      authority: input.authority ?? testAuthority(input.executionScope, { definitionVersion: input.workflowVersion }),
     }
     this.rows.set(row.id, row)
     return row
@@ -191,14 +197,14 @@ export class MemoryWorkflowStore implements WorkflowStore {
   }
   /** The pending (unconsumed) receipts of one instance, optionally of one name, oldest first. */
   pending(instanceId: string, name?: string): WorkflowSignal[] {
-    return this.receipts.filter((receipt) => receipt.instanceId === instanceId && (name === undefined || receipt.name === name) && !this.consumed.has(receipt.id))
+    return this.receipts.filter((receipt) => receipt.instanceId === instanceId && (name === undefined || receipt.name === name) && !this.consumed.has(signalKey(receipt)))
   }
   /** The signal ledger as plain data (see signalLedgerViolations). */
   ledger(): SignalLedgerView { return { receipts: this.receipts, consumed: new Set(this.consumed.keys()), rows: this.rows.values() } }
   #consume(receipt: WorkflowSignal, via: Consumption["via"], revision: number): void {
-    if (this.consumed.has(receipt.id)) throw new Error(`receipt ${receipt.id} consumed twice`)
+    if (this.consumed.has(signalKey(receipt))) throw new Error(`receipt ${receipt.id} consumed twice`)
     const record: Consumption = { signalId: receipt.id, instanceId: receipt.instanceId, via, revision }
-    this.consumed.set(receipt.id, record)
+    this.consumed.set(signalKey(receipt), record)
     this.consumptions.push(record)
   }
   async commit(fence: WorkflowFence, next: WorkflowInstance): Promise<boolean> {
@@ -218,13 +224,16 @@ export class MemoryWorkflowStore implements WorkflowStore {
     if (buffered) this.#consume(buffered, "commit", revision)
     return true
   }
-  async deliverSignal(signal: Omit<WorkflowSignal, "deliveredAt">): Promise<{ delivered: boolean; duplicate: boolean }> {
+  async deliverSignal(signal: WorkflowSignalDelivery): Promise<{ delivered: boolean; duplicate: boolean }> {
+    const global = resolveWorkflowSignalDedupe(signal.dedupe) === "global"
     const row = this.rows.get(signal.instanceId)
     if (!row) return { delivered: false, duplicate: false }
-    if (this.receipts.some((receipt) => receipt.id === signal.id)) return { delivered: false, duplicate: true }
+    // Per-instance identity: the id is unique within the instance; `dedupe: "global"` extends that to every instance.
+    if (this.receipts.some((receipt) => receipt.id === signal.id && (global || receipt.instanceId === signal.instanceId))) return { delivered: false, duplicate: true }
     if (isWorkflowTerminal(row)) return { delivered: false, duplicate: false }
     const at = new Date(this.clock.current)
-    this.receipts.push({ ...signal, deliveredAt: at })
+    const { dedupe: _dedupe, ...receipt } = signal
+    this.receipts.push({ ...receipt, deliveredAt: at })
     if (isWaitingForWorkflowSignal(row, signal.name)) {
       const oldest = this.pending(row.id, signal.name)[0]!
       const woken = deliverWorkflowSignal(row, oldest, at)

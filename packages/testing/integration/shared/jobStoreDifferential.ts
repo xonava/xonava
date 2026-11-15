@@ -59,7 +59,7 @@ export interface JobStoreDifferentialDriver {
   expiredFinalAttemptError: string
   /**
    * D1 reads a claimed row back in a separate statement after the claim UPDATE. A concurrent cancel can land in between,
-   * leaving the claim's return value without a job whose attempt it consumed (the job ends cancelled either way).
+   * leaving the claim's return value without a job it reserved (the job ends cancelled either way).
    */
   claimReadbackMayLoseToCancel?: boolean
   /** Partition heads prefer a lease-lapsed running job (MySQL's unique active-partition index). */
@@ -136,6 +136,8 @@ interface ObservedState {
   resultPayload: unknown
   startedAt: number | null
   completed: boolean
+  /** A running row without startedAt: reserved by a claim, not started. */
+  reserved: boolean
   partitionKey: string | null
   correlationId: string | null
   idempotencyKey: string | null
@@ -161,7 +163,7 @@ function fromStored(job: StoredJob): ObservedState & { maxAttempts: number | und
     status: job.status, attempts: job.currentAttempt, priority: job.priority, runAt: job.runAt.getTime(),
     nextAttemptAt: job.nextAttemptAt?.getTime() ?? null, leaseOwner: job.leaseOwner, claimToken: job.claimToken,
     leaseExpiresAt: job.leaseExpiresAt?.getTime() ?? null, lastError: job.lastError, resultPayload: job.resultPayload,
-    startedAt: job.startedAt?.getTime() ?? null, completed: job.completedAt !== null, partitionKey: job.partitionKey,
+    startedAt: job.startedAt?.getTime() ?? null, completed: job.completedAt !== null, reserved: job.reserved === true, partitionKey: job.partitionKey,
     correlationId: job.correlationId, idempotencyKey: job.idempotencyKey, tenantId: job.tenantId, scopeKey: scopeKeyOf(job.executionScope), scope: job.scope,
     jobType: job.jobType, jobVersion: job.jobVersion, payload: job.payload, metadata: job.metadata, maxAttempts: job.maxAttempts,
   }
@@ -173,7 +175,7 @@ function fromRaw(row: RawJobRow): ObservedState & { maxAttempts: number | undefi
   return {
     status: row.status, attempts: row.attempts, priority: row.priority, runAt: row.runAt, nextAttemptAt: row.nextAttemptAt,
     leaseOwner: row.leaseOwner, claimToken: row.claimToken, leaseExpiresAt: row.leaseExpiresAt, lastError: row.lastError,
-    resultPayload: row.resultPayload, startedAt: row.startedAt, completed: row.completedAt !== null, partitionKey: row.partitionKey,
+    resultPayload: row.resultPayload, startedAt: row.startedAt, completed: row.completedAt !== null, reserved: row.status === "running" && row.startedAt === null, partitionKey: row.partitionKey,
     correlationId: row.correlationId, idempotencyKey: row.idempotencyKey, tenantId: row.tenantId, scopeKey: row.scopeKey, scope: row.scope,
     jobType: row.jobType, jobVersion: row.jobVersion, payload: row.payload, metadata: row.metadata,
     maxAttempts: row.maxAttempts === SENTINEL_MAX ? undefined : row.maxAttempts,
@@ -217,6 +219,7 @@ export class LifecycleRunner {
     check("lastError", ref.lastError, observed.lastError)
     check("startedAt", ref.startedAt, observed.startedAt)
     check("completed", ref.completed, observed.completed)
+    check("reserved", ref.status === "running" && ref.reserved, observed.reserved)
     check("partitionKey", ref.spec.partition ?? null, observed.partitionKey)
     check("correlationId", ref.spec.corr ?? null, observed.correlationId)
     check("idempotencyKey", ref.spec.idem ?? null, observed.idempotencyKey)
@@ -254,7 +257,8 @@ export class LifecycleRunner {
     const execScope = JSON.stringify(real.executionScope)
     const wantScope = JSON.stringify(executionScopeOf(this.model.jobs[slot]!.spec.scope))
     if (execScope !== wantScope) problems.push(`${source}.executionScope: expected ${wantScope}, got ${execScope}`)
-    if (real.attemptsCompleted !== Math.max(0, real.currentAttempt - 1)) problems.push(`${source}.attemptsCompleted inconsistent with currentAttempt`)
+    const completedAttempts = real.reserved === true ? real.currentAttempt : Math.max(0, real.currentAttempt - 1)
+    if (real.attemptsCompleted !== completedAttempts) problems.push(`${source}.attemptsCompleted inconsistent with currentAttempt`)
     if (problems.length > 0) this.fail(index, op, problems)
   }
 
@@ -377,6 +381,20 @@ export class LifecycleRunner {
         for (const job of jobs) this.compareStored(index, op, this.slotByRealId.get(job.id)!, job, "claim")
         break
       }
+      case "start": {
+        const { slot, worker, token } = model.resolve(op.fence)
+        const expected = model.start(slot, worker, token, model.vnow)
+        const actual = await store.start!({ jobId: this.realId(slot), workerId: worker, claimToken: this.realToken(token), now: new Date(model.vnow) })
+        coverage(`start:${expected.applied ? "applied" : (expected.reason ?? "rejected")}`)
+        const problems: string[] = []
+        if (expected.applied !== actual.applied) problems.push(`start applied: expected ${expected.applied}, got ${actual.applied}`)
+        else if (!expected.applied && expected.reason !== actual.reason) problems.push(`start reason: expected ${expected.reason}, got ${actual.reason}`)
+        if (actual.applied !== (actual.job !== undefined)) problems.push("start returns a job exactly when it is applied")
+        if (problems.length > 0) this.fail(index, op, problems)
+        if (slot !== undefined && actual.job) this.compareStored(index, op, slot, actual.job, "start")
+        if (slot !== undefined) touched.push(slot)
+        break
+      }
       case "renew": {
         const { slot, worker, token } = model.resolve(op.fence)
         const expected = model.renew(slot, worker, token, op.extendMs)
@@ -494,8 +512,33 @@ export class LifecycleRunner {
     if (op.k !== "advance" && op.k !== "getById" && op.k !== "getByIdem" && op.k !== "getByCorr" && op.k !== "prior" && op.k !== "pending") await this.compareDump(index, op)
   }
 
+  /**
+   * Terminal history: every job that ended terminal (succeeded, failed, dead_letter, cancelled), however it got there
+   * (a transition, a cancel, or the dead-lettering of an exhausted expired lease inside a claim), has exactly one history
+   * row of its final status, and no job that is not terminal has one.
+   */
+  async terminalHistoryProblems(model: RefStore): Promise<string[]> {
+    const ids = model.jobs.map((job) => this.realIdBySlot[job.slot]!).filter((id) => id !== undefined)
+    if (ids.length === 0) return []
+    const rows = await this.driver.executionsFor(ids)
+    const terminal = new Set(["succeeded", "failed", "dead_letter", "cancelled"])
+    const problems: string[] = []
+    for (const job of model.jobs) {
+      const id = this.realIdBySlot[job.slot]
+      if (id === undefined) continue
+      const own = rows.filter((row) => row.jobId === id && terminal.has(row.status))
+      if (terminal.has(job.status)) {
+        if (own.length !== 1) problems.push(`slot ${job.slot} ended ${job.status} with ${own.length} terminal history rows (expected exactly 1)`)
+        else if (own[0]!.status !== job.status) problems.push(`slot ${job.slot} ended ${job.status} but its terminal history row says ${own[0]!.status}`)
+      } else if (own.length > 0) problems.push(`slot ${job.slot} is ${job.status} but has ${own.length} terminal history rows`)
+    }
+    return problems
+  }
+
   async finish(lastIndex: number, lastOp: Op | undefined): Promise<void> {
     if (this.driver.light && lastOp) await this.compareDump(lastIndex, lastOp)
+    const historyProblems = await this.terminalHistoryProblems(this.model)
+    if (historyProblems.length > 0) throw new Error(`terminal history\n  ${historyProblems.join("\n  ")}`)
     if (this.transitions.length === 0) return
     const rows = await this.driver.executions(this.transitions.map((entry) => entry.token))
     const byId = new Map(rows.map((row) => [row.id, row]))
@@ -528,7 +571,21 @@ export function defineLifecycleDifferential(driver: JobStoreDifferentialDriver):
 
 const SYSTEM = requesterOf("sys")
 
+/** Begins the attempt of a reservation; the started job (same claim token, attempt counted) is returned. */
+async function startReserved(driver: JobStoreDifferentialDriver, job: StoredJob, worker: string, now = new Date(T0 + 2)): Promise<StoredJob> {
+  const started = await driver.store.start!({ jobId: job.id, workerId: worker, claimToken: job.claimToken!, now })
+  if (!started.applied || !started.job) throw new Error(`expected the reservation of ${job.id} to start, got ${JSON.stringify({ applied: started.applied, reason: started.reason })}`)
+  return started.job
+}
+
+/** Enqueues one job, claims it (a reservation) and starts it, like the dispatcher does before running a handler. */
 async function enqueueClaimed(driver: JobStoreDifferentialDriver, worker: string, overrides: { maxAttempts?: number; partitionKey?: string } = {}): Promise<StoredJob> {
+  const reserved = await enqueueReserved(driver, worker, overrides)
+  return startReserved(driver, reserved, worker)
+}
+
+/** Enqueues one job and claims it; the claim is only a reservation (no attempt counted yet). */
+async function enqueueReserved(driver: JobStoreDifferentialDriver, worker: string, overrides: { maxAttempts?: number; partitionKey?: string } = {}): Promise<StoredJob> {
   await driver.store.enqueue({
     requester: SYSTEM,
     job: { executionScope: executionScopeOf("system"), jobType: "regression", jobVersion: 1, payload: {}, runAt: new Date(T0), ...overrides },
@@ -569,7 +626,8 @@ export function defineLifecycleRegressions(driver: JobStoreDifferentialDriver): 
     expect([crashed.id, queued.id]).toContain(winner.id)
     // Only one job of the partition runs at a time, and the other becomes claimable once the first finishes.
     expect(await store.claimDue({ limit: 5, workerId: "w3", leaseDurationMs: HOUR, requester: SYSTEM, now: new Date(T0 + 3_000) })).toEqual([])
-    expect(await store.markSucceeded({ jobId: winner.id, workerId: "w2", claimToken: winner.claimToken!, attempt: winner.currentAttempt })).toMatchObject({ applied: true })
+    const startedWinner = await startReserved(driver, winner, "w2")
+    expect(await store.markSucceeded({ jobId: winner.id, workerId: "w2", claimToken: winner.claimToken!, attempt: startedWinner.currentAttempt })).toMatchObject({ applied: true })
     const rest = await store.claimDue({ limit: 5, workerId: "w3", leaseDurationMs: HOUR, requester: SYSTEM, now: new Date(T0 + 3_000) })
     expect(rest.map((job) => job.id)).toEqual([winner.id === crashed.id ? queued.id : crashed.id])
   })
@@ -612,7 +670,8 @@ export function defineLifecycleRegressions(driver: JobStoreDifferentialDriver): 
     })
     expect(await store.claimDue({ limit: 10, workerId: "w2", leaseDurationMs: HOUR, requester: PLATFORM, now: new Date(T0 + 10) })).toEqual([])
     const doneA = claimed.find((job) => job.id === platformA.id)!
-    expect(await store.markSucceeded({ jobId: doneA.id, workerId: "w1", claimToken: doneA.claimToken!, attempt: doneA.currentAttempt })).toMatchObject({ applied: true })
+    const startedA = await startReserved(driver, doneA, "w1")
+    expect(await store.markSucceeded({ jobId: doneA.id, workerId: "w1", claimToken: doneA.claimToken!, attempt: startedA.currentAttempt })).toMatchObject({ applied: true })
     const next = await store.claimDue({ limit: 10, workerId: "w2", leaseDurationMs: HOUR, requester: PLATFORM, now: new Date(T0 + 10) })
     expect(next.map((job) => job.id)).toEqual([platformASecond.id])
     expect(next[0]!.executionScope).toEqual({ kind: "platform", platformKey: "tenantless-a" })
@@ -691,10 +750,89 @@ export function defineLifecycleRegressions(driver: JobStoreDifferentialDriver): 
     expect(stored?.lastError).toMatch(/^bad.text$/)
   })
 
-  it(`claimDue stamps startedAt with the claim instant it was given (${driver.label})`, async () => {
+  it(`claimDue only reserves: no attempt is counted and startedAt is empty until start stamps the instant it was given (${driver.label})`, async () => {
     await driver.reset()
-    const claimed = await enqueueClaimed(driver, "w1")
-    expect(claimed.startedAt?.getTime()).toBe(T0 + 1)
+    const reserved = await enqueueReserved(driver, "w1")
+    expect(reserved).toMatchObject({ status: "running", reserved: true, currentAttempt: 0, attemptsCompleted: 0, startedAt: null })
+    const started = await startReserved(driver, reserved, "w1", new Date(T0 + 7))
+    expect(started).toMatchObject({ status: "running", reserved: false, currentAttempt: 1, claimToken: reserved.claimToken })
+    expect(started.startedAt?.getTime()).toBe(T0 + 7)
+    expect(await driver.store.getById({ id: reserved.id, requester: SYSTEM })).toMatchObject({ reserved: false, currentAttempt: 1, attemptsCompleted: 0 })
+  })
+
+  it(`start is fenced: a stale or foreign token never starts, and an attempt counts once per start (${driver.label})`, async () => {
+    await driver.reset()
+    const { store } = driver
+    const reserved = await enqueueReserved(driver, "w1", { maxAttempts: 3 })
+    const base = { jobId: reserved.id, now: new Date(T0 + 2) }
+    expect(await store.start!({ ...base, workerId: "w1", claimToken: "stale" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await store.start!({ ...base, workerId: "w2", claimToken: reserved.claimToken! })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await store.start!({ jobId: "no-such-job", workerId: "w1", claimToken: reserved.claimToken! })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await store.getById({ id: reserved.id, requester: SYSTEM })).toMatchObject({ reserved: true, currentAttempt: 0 })
+    await startReserved(driver, reserved, "w1")
+    // A second start of the same claim is refused and counts nothing.
+    expect(await store.start!({ ...base, workerId: "w1", claimToken: reserved.claimToken! })).toEqual({ applied: false, reason: "INVALID_STATE" })
+    expect(await store.getById({ id: reserved.id, requester: SYSTEM })).toMatchObject({ reserved: false, currentAttempt: 1 })
+    // A completion needs a started attempt: the reservation of a retried job cannot be completed before its start.
+    expect(await store.markRetrying({ jobId: reserved.id, workerId: "w1", claimToken: reserved.claimToken!, attempt: 1, nextAttemptAt: new Date(T0), error: "again" })).toMatchObject({ applied: true })
+    const [second] = await store.claimDue({ limit: 1, workerId: "w1", leaseDurationMs: HOUR, requester: SYSTEM, now: new Date(T0 + 10) })
+    expect(second).toMatchObject({ id: reserved.id, reserved: true, currentAttempt: 1 })
+    expect(await store.markSucceeded({ jobId: reserved.id, workerId: "w1", claimToken: second!.claimToken!, attempt: 1 })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await store.markSucceeded({ jobId: reserved.id, workerId: "w1", claimToken: second!.claimToken!, attempt: 2 })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    const startedSecond = await startReserved(driver, second!, "w1")
+    expect(startedSecond.currentAttempt).toBe(2)
+    expect(await store.markSucceeded({ jobId: reserved.id, workerId: "w1", claimToken: second!.claimToken!, attempt: 2 })).toMatchObject({ applied: true })
+  })
+
+  it(`a reservation that expires spends no attempt: the job is due again with its attempts unchanged (${driver.label})`, async () => {
+    await driver.reset()
+    const { store } = driver
+    const reserved = await enqueueReserved(driver, "w1", { maxAttempts: 1 })
+    expect(reserved).toMatchObject({ reserved: true, currentAttempt: 0 })
+    await driver.expireLease(reserved.id)
+    // The lease lapsed before start: it can no longer start, and nothing was spent.
+    expect(await store.start!({ jobId: reserved.id, workerId: "w1", claimToken: reserved.claimToken!, now: new Date(T0 + 2) })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await store.renewLease({ jobId: reserved.id, workerId: "w1", claimToken: reserved.claimToken!, extendByMs: 1_000 })).toBe(false)
+    // maxAttempts 1: were the reservation to have spent the attempt, the job would now be dead-lettered instead of claimable.
+    const again = await store.claimDue({ limit: 1, workerId: "w2", leaseDurationMs: HOUR, requester: SYSTEM, now: new Date(T0 + 3) })
+    expect(again).toHaveLength(1)
+    expect(again[0]).toMatchObject({ id: reserved.id, reserved: true, currentAttempt: 0, leaseOwner: "w2" })
+    expect(again[0]!.claimToken).not.toBe(reserved.claimToken)
+    expect(await store.start!({ jobId: reserved.id, workerId: "w1", claimToken: reserved.claimToken!, now: new Date(T0 + 4) })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect((await startReserved(driver, again[0]!, "w2")).currentAttempt).toBe(1)
+    expect(await driver.executionsFor([reserved.id])).toEqual([])
+  })
+
+  it(`an exhausted expired lease is dead-lettered by claimDue with exactly one history row (${driver.label})`, async () => {
+    await driver.reset()
+    const { store } = driver
+    const started = await enqueueClaimed(driver, "w1", { maxAttempts: 1 })
+    await driver.expireLease(started.id)
+    expect(await store.claimDue({ limit: 1, workerId: "w2", leaseDurationMs: HOUR, requester: SYSTEM, now: new Date(T0 + 3) })).toEqual([])
+    expect(await store.getById({ id: started.id, requester: SYSTEM })).toMatchObject({ status: "dead_letter", lastError: driver.expiredFinalAttemptError, currentAttempt: 1, leaseOwner: null })
+    // A second sweep finds nothing to dead-letter again.
+    expect(await store.claimDue({ limit: 1, workerId: "w3", leaseDurationMs: HOUR, requester: SYSTEM, now: new Date(T0 + 4) })).toEqual([])
+    expect(await driver.executionsFor([started.id])).toEqual([expect.objectContaining({ jobId: started.id, status: "dead_letter", attempt: 1, workerId: "w1" })])
+  })
+
+  it(`every terminal transition writes exactly one history row of its status (${driver.label})`, async () => {
+    await driver.reset()
+    const { store } = driver
+    const finish = async (status: "succeeded" | "failed" | "dead_letter" | "cancelled"): Promise<string> => {
+      const started = await enqueueClaimed(driver, "w1")
+      if (status === "succeeded") await store.markSucceeded({ jobId: started.id, workerId: "w1", claimToken: started.claimToken!, attempt: 1 })
+      else if (status === "cancelled") await store.cancel({ jobId: started.id, requester: SYSTEM, reason: "stop" })
+      else await store.markFailed({ jobId: started.id, workerId: "w1", claimToken: started.claimToken!, attempt: 1, error: "x", status })
+      return started.id
+    }
+    for (const status of ["succeeded", "failed", "dead_letter", "cancelled"] as const) {
+      const id = await finish(status)
+      expect(await store.getById({ id, requester: SYSTEM }), status).toMatchObject({ status })
+      expect(await driver.executionsFor([id]), status).toEqual([expect.objectContaining({ jobId: id, status, attempt: 1 })])
+      // A terminal job takes no further transition, so the history stays at one row.
+      await store.cancel({ jobId: id, requester: SYSTEM })
+      expect((await driver.executionsFor([id])).length, status).toBe(1)
+    }
   })
 
   it(`leases expire on the database clock, not the caller's now (${driver.label})`, async () => {
@@ -708,7 +846,7 @@ export function defineLifecycleRegressions(driver: JobStoreDifferentialDriver): 
     const farFuture = new Date(T0 + 365 * 24 * HOUR)
     const first = (await store.claimDue({ limit: 1, workerId: "w1", leaseDurationMs: HOUR, requester: SYSTEM, now: farFuture }))[0]!
     expect(first.id).toBe(job.id)
-    expect(first.currentAttempt).toBe(1)
+    expect(first).toMatchObject({ currentAttempt: 0, reserved: true })
     // A live lease is neither reclaimable nor stealable, and renewing it moves its expiry past the original one.
     expect(await store.claimDue({ limit: 1, workerId: "w2", leaseDurationMs: HOUR, requester: SYSTEM, now: farFuture })).toEqual([])
     const firstExpiry = (await store.getById({ id: job.id, requester: SYSTEM }))!.leaseExpiresAt!.getTime()
@@ -719,16 +857,29 @@ export function defineLifecycleRegressions(driver: JobStoreDifferentialDriver): 
     await driver.expireLease(job.id)
     expect(await store.renewLease({ jobId: job.id, workerId: "w1", claimToken: first.claimToken!, extendByMs: 1_000 })).toBe(false)
     expect(await store.markSucceeded({ jobId: job.id, workerId: "w1", claimToken: first.claimToken!, attempt: 1 })).toEqual({ applied: false, reason: "LEASE_LOST" })
-    // The second lease is short and really runs out: the database clock, not the caller's now, decides when.
+    // The second reservation is short and really runs out: the database clock, not the caller's now, decides when. A
+    // lapsed reservation never starts and spent nothing.
     const second = (await store.claimDue({ limit: 1, workerId: "w2", leaseDurationMs: tick, requester: SYSTEM, now: farFuture }))[0]!
-    expect(second).toMatchObject({ id: job.id, currentAttempt: 2, leaseOwner: "w2" })
+    expect(second).toMatchObject({ id: job.id, currentAttempt: 0, reserved: true, leaseOwner: "w2" })
     expect(second.claimToken).not.toBe(first.claimToken)
     expect(await store.markSucceeded({ jobId: job.id, workerId: "w1", claimToken: first.claimToken!, attempt: 1 })).toEqual({ applied: false, reason: "LEASE_LOST" })
-    expect(await store.markRetrying({ jobId: job.id, workerId: "w2", claimToken: second.claimToken!, attempt: 2, nextAttemptAt: farFuture, error: "x" })).toEqual({ applied: false, reason: "LEASE_LOST" })
-    // The final attempt (2 of 2) lapses: nothing can reclaim it, so the next claim dead-letters it instead of leaving it running.
     await waitForLeaseToLapse(driver, job.id, tick)
-    expect(await store.claimDue({ limit: 1, workerId: "w3", leaseDurationMs: tick, requester: SYSTEM, now: farFuture })).toEqual([])
+    expect(await store.start!({ jobId: job.id, workerId: "w2", claimToken: second.claimToken!, now: farFuture })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    const third = (await store.claimDue({ limit: 1, workerId: "w3", leaseDurationMs: HOUR, requester: SYSTEM, now: farFuture }))[0]!
+    expect(third).toMatchObject({ id: job.id, currentAttempt: 0, reserved: true, leaseOwner: "w3" })
+    expect(await store.start!({ jobId: job.id, workerId: "w3", claimToken: third.claimToken!, now: farFuture })).toMatchObject({ applied: true, job: { currentAttempt: 1, reserved: false } })
+    await driver.expireLease(job.id)
+    expect(await store.markRetrying({ jobId: job.id, workerId: "w3", claimToken: third.claimToken!, attempt: 1, nextAttemptAt: farFuture, error: "x" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    // The lapsed started attempt did count: the reclaim is a reservation for the second (final) attempt.
+    const fourth = (await store.claimDue({ limit: 1, workerId: "w4", leaseDurationMs: HOUR, requester: SYSTEM, now: farFuture }))[0]!
+    expect(fourth).toMatchObject({ id: job.id, currentAttempt: 1, reserved: true, leaseOwner: "w4" })
+    expect(await store.start!({ jobId: job.id, workerId: "w4", claimToken: fourth.claimToken!, now: farFuture })).toMatchObject({ applied: true, job: { currentAttempt: 2 } })
+    // Attempt 2 of 2 cannot be retried.
+    expect(await store.markRetrying({ jobId: job.id, workerId: "w4", claimToken: fourth.claimToken!, attempt: 2, nextAttemptAt: farFuture, error: "x" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    // The final attempt lapses: nothing can reclaim it, so the next claim dead-letters it instead of leaving it running.
+    await driver.expireLease(job.id)
+    expect(await store.claimDue({ limit: 1, workerId: "w5", leaseDurationMs: tick, requester: SYSTEM, now: farFuture })).toEqual([])
     expect(await store.getById({ id: job.id, requester: SYSTEM })).toMatchObject({ status: "dead_letter", lastError: driver.expiredFinalAttemptError, leaseOwner: null, claimToken: null, currentAttempt: 2 })
-    expect(await store.markSucceeded({ jobId: job.id, workerId: "w2", claimToken: second.claimToken!, attempt: 2 })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await store.markSucceeded({ jobId: job.id, workerId: "w4", claimToken: fourth.claimToken!, attempt: 2 })).toEqual({ applied: false, reason: "LEASE_LOST" })
   })
 }

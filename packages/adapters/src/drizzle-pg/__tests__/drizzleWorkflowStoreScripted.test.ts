@@ -127,7 +127,7 @@ describe("PostgreSQL workflow store: signals and cancellation", () => {
   const delivery = (state: Record<string, unknown> | null, options: { duplicateId?: boolean; inserted?: number } = {}): PoolResponder => (call) => {
     if (matches(call, "FOR UPDATE")) return { rows: state ? [state] : [], rowCount: state ? 1 : 0 }
     if (matches(call, "SELECT 1 FROM public.workflow_signals WHERE id=$1")) return { rows: [], rowCount: options.duplicateId ? 1 : 0 }
-    if (matches(call, "ON CONFLICT (id) DO NOTHING")) return { rows: [], rowCount: options.inserted ?? 1 }
+    if (matches(call, "ON CONFLICT (instance_id,id) DO NOTHING")) return { rows: [], rowCount: options.inserted ?? 1 }
     if (matches(call, "RETURNING id")) return { rows: [{ id: "s1" }], rowCount: 1 }
     return { rows: [], rowCount: 1 }
   }
@@ -159,6 +159,25 @@ describe("PostgreSQL workflow store: signals and cancellation", () => {
     expect(await build(delivery({ status: "running", revision: 1 }, { duplicateId: true })).store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: true })
     expect(await build(delivery({ status: "failed", revision: 1 })).store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: false })
     expect(await build(delivery({ status: "running", revision: 1 }, { inserted: 0 })).store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: true })
+  })
+
+  it("looks the id up per instance by default and across every instance, under an advisory lock, for global dedupe", async () => {
+    const state = { status: "running", wake_at: null, waiting_signal: null, revision: 1 }
+    const plain = build(delivery(state))
+    await plain.store.deliverSignal(signal)
+    const scoped = plain.calls.find((c) => matches(c, "SELECT 1 FROM public.workflow_signals"))!
+    expect(scoped.sql).toContain("AND instance_id=$2")
+    expect(scoped.params).toEqual(["s1", "wf1"])
+    expect(plain.calls.some((c) => matches(c, "pg_advisory_xact_lock"))).toBe(false)
+    const global = build(delivery(state))
+    await global.store.deliverSignal({ ...signal, dedupe: "global" })
+    const lookup = global.calls.find((c) => matches(c, "SELECT 1 FROM public.workflow_signals"))!
+    expect(lookup.sql).not.toContain("instance_id")
+    expect(lookup.params).toEqual(["s1"])
+    expect(global.calls.find((c) => matches(c, "pg_advisory_xact_lock"))!.params).toEqual(["public.workflow_signals:s1"])
+    expect(global.calls.findIndex((c) => matches(c, "pg_advisory_xact_lock"))).toBeLessThan(global.calls.indexOf(lookup))
+    expect(await build(delivery(state, { duplicateId: true })).store.deliverSignal({ ...signal, dedupe: "global" })).toEqual({ delivered: false, duplicate: true })
+    await expect(build(delivery(state)).store.deliverSignal({ ...signal, dedupe: "x" as never })).rejects.toThrow('Workflow signal dedupe must be "instance" or "global"')
   })
 
   it("normalizes provider failures during delivery", async () => {

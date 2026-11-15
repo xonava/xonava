@@ -1,4 +1,5 @@
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
+import type { ExecutionAuthorityContext } from "../security/durableExecutionAuthority"
 import type { ExecutionClock, FencedExternalEffect, JobExecutionContext, JobDefinition, JobExecutionScope } from "./types"
 
 export type { ExecutionClock, FencedExternalEffect, JobExecutionContext }
@@ -21,6 +22,7 @@ export function createExecutionContext(args: {
   attempt: number
   tenantId: string | null
   executionScope: JobExecutionScope
+  authority: ExecutionAuthorityContext
   correlationId: string
   startedAt: Date
   telemetry?: TelemetryPort
@@ -71,6 +73,7 @@ export function createExecutionContext(args: {
     attempt: args.attempt,
     tenantId: args.tenantId,
     executionScope: args.executionScope,
+    authority: args.authority,
     correlationId: args.correlationId,
     startedAt: args.startedAt,
     ...(args.telemetry ? { telemetry: args.telemetry } : {}),

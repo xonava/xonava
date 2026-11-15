@@ -268,7 +268,7 @@ describe("dispatcher configuration validation", () => {
     const clock = fakeClock()
     await dispatchDueJobs(baseConfig(store, createJobRegistry(), { clock, claimLimit: 7, leaseDurationMs: 1234, workerId: "worker-x", requester: { scope: "platform", actorId: "actor-1" } }))
     expect(mocks.claimDue).toHaveBeenCalledOnce()
-    expect(mocks.claimDue).toHaveBeenCalledWith({ limit: 7, workerId: "worker-x", leaseDurationMs: 1234, requester: { scope: "platform", actorId: "actor-1" }, now: new Date("2026-03-10T12:00:00.000Z") })
+    expect(mocks.claimDue).toHaveBeenCalledWith({ requireAuthority: true, limit: 7, workerId: "worker-x", leaseDurationMs: 1234, requester: { scope: "platform", actorId: "actor-1" }, now: new Date("2026-03-10T12:00:00.000Z") })
   })
 })
 

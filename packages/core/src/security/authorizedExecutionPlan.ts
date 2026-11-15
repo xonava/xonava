@@ -215,7 +215,7 @@ function assertAuthorizationObligation(obligation: AuthorizationObligation): voi
   }
 }
 
-function assertDynamicFactEvidence(fact: DynamicFactEvidence, operationKind: AuthorizedExecutionPlan["operationKind"]): void {
+export function assertDynamicFactEvidence(fact: DynamicFactEvidence, operationKind: AuthorizedExecutionPlan["operationKind"]): void {
   if (!fact || typeof fact !== "object" || typeof fact.factKey !== "string" || fact.factKey.trim().length === 0 ||
     typeof fact.version !== "string" || fact.version.trim().length === 0 || !isRfc3339UtcInstant(fact.observedAt)) {
     throw new ConfigurationError("Authorization plan dynamic fact evidence is invalid")

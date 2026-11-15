@@ -1,4 +1,5 @@
 import type { DurableAuthorityProvenanceV1, ExecutionScopeId } from "../../domain"
+import type { DurableExecutionAuthorityV1 } from "../../security/durableExecutionAuthority"
 import type { ReplayGrant } from "./replayGrant"
 
 export type InboxState = "pending" | "claimed" | "retry_scheduled" | "processed" | "dead_lettered"
@@ -23,13 +24,19 @@ export interface InboxRecord {
   readonly eventFormatVersion: number
   readonly eventPayloadVersion: number
   readonly originalProvenance: DurableAuthorityProvenanceV1
-  readonly replay: { readonly kind: "original-delivery" } | { readonly kind: "replayed"; readonly replayGeneration: number; readonly requestedAt: string; readonly requestedBy: DurableAuthorityProvenanceV1; readonly reason: string }
+  readonly replay: { readonly kind: "original-delivery" } | { readonly kind: "replayed"; readonly replayGeneration: number; readonly requestedAt: string; readonly requestedBy: DurableAuthorityProvenanceV1; readonly reason: string; readonly authority?: DurableExecutionAuthorityV1 }
   readonly history: readonly InboxHistoryEntry[]
 }
 export interface InboxKey { readonly consumerKey: string; readonly messageId: string; readonly scopeId: ExecutionScopeId }
 export interface InboxReplayRequest {
   readonly requestedBy: DurableAuthorityProvenanceV1
   readonly reason: string
+  /**
+   * The authority the replay runs under, captured from the replaying operation (`MutationOperationContext.captureExecutionAuthority`)
+   * with causation `{ kind: "replay", consumerKey, messageId }`. Only an authority issued by core is accepted; it must be for the
+   * record's scope and its provenance must be `requestedBy`. It is recorded on the replayed record.
+   */
+  readonly authority?: DurableExecutionAuthorityV1
   /** Core-issued grant from `issueReplayGrant(plan, key)`; verified by the store. Preferred. */
   readonly grant?: ReplayGrant
   /**

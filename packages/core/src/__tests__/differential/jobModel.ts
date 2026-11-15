@@ -8,6 +8,7 @@ import {
   type RetryJobArgs, type StoredJob,
 } from "../../execution/types"
 import { createRng } from "./harness"
+import { withTestAuthority } from "../../execution/__tests__/authorityFixtures"
 
 /**
  * Model-based harness for the job dispatcher.
@@ -265,7 +266,7 @@ export class JobStoreModel {
 
   private toStored(row: Row): StoredJob {
     const tenant = row.spec.scope === "tenant"
-    return {
+    return withTestAuthority({
       id: row.id, jobType: row.spec.type, jobVersion: row.spec.version, tenantId: tenant ? "t1" : null,
       executionScope: tenant ? { kind: "tenant", tenantId: "t1" } : { kind: "system", systemKey: "framework" },
       scope: row.spec.scope, payload: row.payload, status: row.status, priority: row.spec.priority,
@@ -275,7 +276,7 @@ export class JobStoreModel {
       leaseOwner: row.leaseOwner, leaseExpiresAt: row.leaseExpiresAt === null ? null : new Date(row.leaseExpiresAt),
       claimToken: row.claimToken, idempotencyKey: null, fingerprint: `fp-${row.id}`, correlationId: null, lastError: row.lastError,
       resultPayload: null, metadata: null, partitionKey: null, createdAt: new Date(row.createdAt), startedAt: null, completedAt: null,
-    }
+    })
   }
 
   private leaseLive(row: Row, worker: string, token: string): boolean {

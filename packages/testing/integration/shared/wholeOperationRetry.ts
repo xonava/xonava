@@ -27,7 +27,7 @@ export const environmentFor = (harness: WholeOperationRetryHarness, prefix: stri
   request: { requestId: `${prefix}-request`, correlationId: `${prefix}-correlation`, identity: { actor, subject: actor }, scope, scopeId: encodeExecutionScopeId(scope) } as never,
 })
 
-export const effectFor = (key: string) => ({ name: key, outbox: { type: "retry.test", version: 1, tenantId: null, scope, scopeId: encodeExecutionScopeId(scope), aggregateType: "retryItem", aggregateId: key, payload: { key }, idempotencyKey: `retry-${key}` } })
+export const effectFor = (key: string) => ({ name: key, outbox: { kind: "internal" as const, type: "retry.test", version: 1, tenantId: null, scope, scopeId: encodeExecutionScopeId(scope), aggregateType: "retryItem", aggregateId: key, payload: { key }, idempotencyKey: `retry-${key}` } })
 
 /** Resolves once `parties` callers have arrived. */
 export function createBarrier(parties: number) {

@@ -127,7 +127,7 @@ export interface ListQueryInput {
 
 export type CrudMutationHookOperation = Omit<
   MutationOperationContext,
-  "persistence" | "enforceAbac" | "invoke" | "addDurableEffect" | "addBestEffortEffect"
+  "persistence" | "enforceAbac" | "invoke" | "addDurableEffect" | "addBestEffortEffect" | "captureExecutionAuthority"
 > & { readonly persistence: ReadOnlyPersistenceProvider }
 
 export type CrudReadHookOperation = Pick<

@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm"
-import { bigint, binary, boolean, check, customType, datetime, double, index, int, json, mysqlSchema, mysqlTable, primaryKey, text, unique, varchar } from "drizzle-orm/mysql-core"
+import { bigint, binary, boolean, check, customType, datetime, double, index, int, json, mediumtext, mysqlSchema, mysqlTable, primaryKey, text, unique, varchar } from "drizzle-orm/mysql-core"
 import { FRAMEWORK_SCHEMA_VERSION_TABLE } from "../../drizzle-shared/frameworkSchema"
 import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifiers"
 
@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -200,10 +200,11 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     createdAt: ms("created_at").notNull().default(NOW),
     updatedAt: ms("updated_at").notNull().default(NOW),
     resumeSignalId: id("resume_signal_id", 100),
+    authority: mediumtext("authority"),
   })
 
   const workflowSignals = table(names.workflowSignals, {
-    id: id("id", 100).primaryKey(),
+    id: id("id", 100).notNull(),
     instanceId: id("instance_id", 100).notNull(),
     name: id("name", 100).notNull(),
     payload: json("payload").notNull(),
@@ -213,6 +214,8 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     consumedRevision: bigintNumber("consumed_revision"),
   }, (t) => [
     unique(`${names.workflowSignals}_seq_uq`).on(t.seq),
+    primaryKey({ columns: [t.instanceId, t.id] }),
+    index(`${names.workflowSignals}_id_idx`).on(t.id),
     index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.consumedAt, t.seq),
   ])
 
@@ -241,6 +244,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     resultPayload: json("result_payload"),
     metadata: json("metadata"),
     partitionKey: id("partition_key", 255),
+    authority: mediumtext("authority"),
     createdAt: ms("created_at").notNull().default(NOW),
     startedAt: ms("started_at"),
     completedAt: ms("completed_at"),
@@ -302,6 +306,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     owner: id("owner", 100),
     description: varchar("description", { length: 255 }),
     failureCount: int("failure_count").notNull().default(0),
+    authority: mediumtext("authority"),
   }, (t) => [index(`${names.schedules}_due_idx`).on(t.enabled, t.nextRunAt)])
 
   const schemaVersion = table(names.schemaVersion, {

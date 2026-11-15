@@ -48,6 +48,12 @@ describe("PostgreSQL DrizzleJobStore against a real database", () => {
   const store = (history: "best_effort" | "required" = "best_effort", on: DrizzleSessionLike = session) =>
     createDrizzleJobStore(on, { jobsTable: jobs, executionsTable: execs, executionHistory: history, columnMap: { jobs: jobColumns, executions: execColumns } })
   const q = async (text: string, params: unknown[] = []) => (await pool.query(text, params)).rows
+  /** Claims one job and starts its reservation (the attempt counts at start), like the dispatcher. */
+  const claimStarted = async (jobStore: ReturnType<typeof store>, workerId: string) => {
+    const [reserved] = await jobStore.claimDue({ limit: 1, workerId, leaseDurationMs: 60_000, requester: sys })
+    const started = await jobStore.start!({ jobId: reserved!.id, workerId, claimToken: reserved!.claimToken! })
+    return started.job!
+  }
 
   beforeAll(async () => { await pool.query(DDL) })
   beforeEach(async () => { await pool.query(`TRUNCATE ${SCHEMA}.jobs, ${SCHEMA}.job_executions, ${SCHEMA}.job_progress, ${SCHEMA}.schedules`) })
@@ -68,7 +74,7 @@ describe("PostgreSQL DrizzleJobStore against a real database", () => {
       await pool.query(`TRUNCATE ${SCHEMA}.jobs, ${SCHEMA}.job_executions CASCADE`)
       const jobStore = store(mode)
       const enqueued = await jobStore.enqueue({ job: job(), requester: sys })
-      const [claimed] = await jobStore.claimDue({ limit: 1, workerId: "w1", leaseDurationMs: 60_000, requester: sys })
+      const claimed = await claimStarted(jobStore, "w1")
       const result = await jobStore.markRetrying({ jobId: enqueued.id, workerId: "w1", claimToken: claimed!.claimToken!, attempt: 1, error: "boom", nextAttemptAt: new Date() })
       expect(result).toMatchObject({ applied: true })
       const rows = await q(`SELECT job_id, attempt, worker_id, status, error_message, started_at, finished_at FROM ${SCHEMA}.job_executions`)
@@ -105,12 +111,34 @@ describe("PostgreSQL DrizzleJobStore against a real database", () => {
   it("D5: a running job whose lease expired on its final attempt is dead-lettered", async () => {
     const jobStore = store()
     const enqueued = await jobStore.enqueue({ job: job({ maxAttempts: 1 }), requester: sys })
-    expect(await jobStore.claimDue({ limit: 1, workerId: "w1", leaseDurationMs: 60_000, requester: sys })).toHaveLength(1)
+    await claimStarted(jobStore, "w1")
     await pool.query(`UPDATE ${SCHEMA}.jobs SET lease_expires_at = now() - interval '1 second'`)
     expect(await jobStore.claimDue({ limit: 10, workerId: "w2", leaseDurationMs: 60_000, requester: sys })).toHaveLength(0)
     const [row] = await q(`SELECT status, lease_owner, claim_token, lease_expires_at, last_error, attempts FROM ${SCHEMA}.jobs WHERE id=$1`, [enqueued.id])
     expect(row).toMatchObject({ status: "dead_letter", lease_owner: null, claim_token: null, lease_expires_at: null, attempts: 1 })
     expect(row.last_error).toMatch(/lease expired/i)
+    // The dead-lettering writes its history row (best-effort mode here; the required mode is atomic, see D5b).
+    expect(await q(`SELECT job_id, attempt, worker_id, status, error_message FROM ${SCHEMA}.job_executions`)).toEqual([{ job_id: enqueued.id, attempt: 1, worker_id: "w1", status: "dead_letter", error_message: row.last_error }])
+  })
+
+  it("D5b: with required history the dead-lettering of an exhausted lease and its history row commit together or not at all", async () => {
+    const jobStore = store("required")
+    expect(jobStore.capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: true })
+    const enqueued = await jobStore.enqueue({ job: job({ maxAttempts: 1 }), requester: sys })
+    await claimStarted(jobStore, "w1")
+    await pool.query(`UPDATE ${SCHEMA}.jobs SET lease_expires_at = now() - interval '1 second'`)
+    // A failing history insert rolls the dead-lettering back: the job stays running and expired for the next claim.
+    await pool.query(`ALTER TABLE ${SCHEMA}.job_executions ADD CONSTRAINT sweep_history_guard CHECK (status <> 'dead_letter')`)
+    try {
+      expect(await jobStore.claimDue({ limit: 10, workerId: "w2", leaseDurationMs: 60_000, requester: sys })).toHaveLength(0)
+      expect((await q(`SELECT status, attempts FROM ${SCHEMA}.jobs WHERE id=$1`, [enqueued.id]))[0]).toEqual({ status: "running", attempts: 1 })
+      expect(await q(`SELECT id FROM ${SCHEMA}.job_executions`)).toHaveLength(0)
+    } finally {
+      await pool.query(`ALTER TABLE ${SCHEMA}.job_executions DROP CONSTRAINT sweep_history_guard`)
+    }
+    expect(await jobStore.claimDue({ limit: 10, workerId: "w2", leaseDurationMs: 60_000, requester: sys })).toHaveLength(0)
+    expect((await q(`SELECT status, claim_token FROM ${SCHEMA}.jobs WHERE id=$1`, [enqueued.id]))[0]).toEqual({ status: "dead_letter", claim_token: null })
+    expect(await q(`SELECT job_id, attempt, status FROM ${SCHEMA}.job_executions`)).toEqual([{ job_id: enqueued.id, attempt: 1, status: "dead_letter" }])
   })
 
   it("D6: a busy partition does not starve other due jobs under a limit", async () => {
@@ -147,7 +175,7 @@ describe("PostgreSQL DrizzleJobStore against a real database", () => {
     try {
       const jobStore = store("required")
       const enqueued = await jobStore.enqueue({ job: job(), requester: sys })
-      const [claimed] = await jobStore.claimDue({ limit: 1, workerId: "w-secret", leaseDurationMs: 60_000, requester: sys })
+      const claimed = await claimStarted(jobStore, "w-secret")
       const result = await jobStore.markSucceeded({ jobId: enqueued.id, workerId: "w-secret", claimToken: claimed!.claimToken!, attempt: 1 })
       expect(result).toMatchObject({ applied: false, reason: "HISTORY_FAILED" })
       expect(result.historyError).not.toMatch(/secret|job_executions|insert|constraint/i)
@@ -160,7 +188,7 @@ describe("PostgreSQL DrizzleJobStore against a real database", () => {
   it("progress store fences on the job store's own column names", async () => {
     const jobStore = store()
     const enqueued = await jobStore.enqueue({ job: job(), requester: sys })
-    const [claimed] = await jobStore.claimDue({ limit: 1, workerId: "w1", leaseDurationMs: 60_000, requester: sys })
+    const claimed = await claimStarted(jobStore, "w1")
     const progress = new DrizzlePgJobProgressStore(pool, { schema: SCHEMA, jobsTable: "jobs", jobColumns })
     await expect(progress.write({ jobId: enqueued.id, workerId: "w1", claimToken: claimed!.claimToken!, attempt: 1 }, 0, { percent: 10 })).resolves.toMatchObject({ sequence: 1, percent: 10 })
     await expect(progress.write({ jobId: enqueued.id, workerId: "w1", claimToken: "stale", attempt: 1 }, 1, { percent: 20 })).rejects.toMatchObject({ code: "STALE_CLAIM" })

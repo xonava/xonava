@@ -7,16 +7,17 @@ import { materializeDueSchedules } from "../scheduleDispatcher"
 import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
 import { MAX_TIMER_DELAY_MS } from "../types"
 import type { JobDefinition, JobStore, StoredJob } from "../types"
+import { withTestAuthority } from "./authorityFixtures"
 
 const TOO_LONG = MAX_TIMER_DELAY_MS + 1
 
 function makeJob(): StoredJob {
-  return {
+  return withTestAuthority({
     id: "job-1", jobType: "test", jobVersion: 1, tenantId: null, executionScope: { kind: "system", systemKey: "framework" }, scope: "system",
     payload: "{}", status: "pending", priority: 0, attemptsCompleted: 0, currentAttempt: 1, maxAttempts: 3, runAt: new Date(), nextAttemptAt: null,
     partitionKey: null, leaseOwner: "worker-1", leaseExpiresAt: new Date(Date.now() + 1_000), claimToken: "claim-1", idempotencyKey: null,
     fingerprint: "fp", correlationId: null, lastError: null, resultPayload: null, metadata: null, createdAt: new Date(), startedAt: new Date(), completedAt: null,
-  }
+  })
 }
 
 function makeJobStore(job: StoredJob): JobStore {
