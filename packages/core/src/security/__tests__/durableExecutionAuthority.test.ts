@@ -425,7 +425,9 @@ describe("captureExecutionAuthority on a mutation operation context", () => {
   it("captures the identity, scope and causation from the operation's request, never from the caller", () => {
     const run = createOperationRunContext(createOperationContext({ persistence: provider, runtimeCapabilities: { deferredExecution: true, cache: false }, request: request() }), { operationId: "op-77" })
     const plan = createUnrestrictedMutationPlan({ identity: { actor, subject: actor }, scope, writableFields: new Set(["a"]) })
-    const authority = createMutationOperationContext(run, undefined, plan).captureExecutionAuthority({ definitionVersion: 2, revalidation: { kind: "revalidate-on-run", method: "authorization-facts" } })
+    const authority = createMutationOperationContext(run, undefined, plan).captureExecutionAuthority({ definitionVersion: 2, revalidation: { kind: "revalidate-on-run", method: "authorizer" } })
+    // The unrestricted plan records no dynamic fact, so fact revalidation would have nothing to recheck: refused at capture.
+    expect(() => createMutationOperationContext(run, undefined, plan).captureExecutionAuthority({ definitionVersion: 2, revalidation: { kind: "revalidate-on-run", method: "authorization-facts" } })).toThrow(/requires a dynamic fact that can be rechecked at run time/)
     expect(authority.provenance.actor.id).toBe("u1")
     expect(authority.scope).toEqual(scope)
     expect(authority.causation).toEqual({ kind: "operation", operationId: "op-77", operationKey: "orders.ship" })

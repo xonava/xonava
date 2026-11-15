@@ -300,11 +300,24 @@ function assertIssuable(authority: DurableExecutionAuthorityV1, now: Date): void
   if (expiresAt !== undefined && Date.parse(expiresAt) <= now.getTime()) throw new ConfigurationError("The originating authority grant has expired; it cannot issue deferred execution authority")
 }
 
+/** A recorded fact the worker can recheck. `mutation-predicate` facts constrain writes inside the originating transaction only. */
+function isRecheckableFact(fact: DynamicFactEvidence): boolean {
+  return fact.revalidation?.kind !== "mutation-predicate"
+}
+
 function issue(candidate: DurableExecutionAuthorityV1, now: Date | "inherited"): DurableExecutionAuthorityV1 {
   validateDurableExecutionAuthority(candidate)
   // An authority derived from stored work inherits a grant that was live when its parent was issued. It is not a new
   // act by the grant holder, so the grant's expiry is not re-checked (see deriveDurableExecutionAuthority).
-  if (now !== "inherited") assertIssuable(candidate, now)
+  if (now !== "inherited") {
+    assertIssuable(candidate, now)
+    // Asking for authorization-facts revalidation when the plan recorded no fact that can be rechecked later would be a
+    // check that checks nothing. Refuse it where the developer sees it, at capture.
+    if (candidate.revalidation.kind === "revalidate-on-run" && candidate.revalidation.method === "authorization-facts"
+      && candidate.basis.kind === "authorization-plan" && !candidate.basis.dynamicFacts.some(isRecheckableFact)) {
+      throw new ConfigurationError("authorization-facts revalidation requires a dynamic fact that can be rechecked at run time; the plan recorded none (mutation-predicate facts only constrain the originating transaction)")
+    }
+  }
   // Re-materialise as plain frozen JSON so later mutation of the caller's inputs cannot change an issued authority.
   const frozen = freezeData(decodeCanonicalJson(canonicalJsonString(candidate)) as DurableExecutionAuthorityV1)
   issuedAuthorities.add(frozen)
@@ -557,7 +570,7 @@ export async function revalidateStoredExecutionAuthority(context: ExecutionAutho
  * The revalidator for `authorization-facts`: it replays the plan's recorded dynamic facts through the existing
  * `AuthorizationFactRevalidator` (the same one that rechecks them at mutation commit), so there is no second authorization
  * path. `mutation-predicate` facts constrain writes inside the originating transaction and cannot be rechecked here; they are
- * skipped. The `authorizer` and `identity-active` methods are answered by `hostRevalidator`, or denied when it is absent.
+ * skipped, and an authority with no other fact is denied, since nothing was rechecked. The `authorizer` and `identity-active` methods are answered by `hostRevalidator`, or denied when it is absent.
  */
 export function createFactBackedAuthorityRevalidator(args: {
   readonly facts: AuthorizationFactRevalidator
@@ -584,12 +597,16 @@ export function createFactBackedAuthorityRevalidator(args: {
         policy: basis.policy,
       })
       const operationId = authority.causation.kind === "operation" ? authority.causation.operationId : `${request.work.kind}:${request.work.id}`
+      let checked = 0
       for (const fact of plan.dynamicFacts) {
-        if (fact.revalidation?.kind === "mutation-predicate") continue
+        if (!isRecheckableFact(fact)) continue
         const valid = await args.facts.revalidate({ fact, plan, persistence: args.persistence, operationId, signal: request.signal ?? new AbortController().signal })
         if (valid !== true) return false
+        checked++
       }
-      return true
+      // "The authority still holds" must rest on at least one fact that was actually rechecked. With none there is
+      // nothing to vouch for it, and the answer is no.
+      return checked > 0
     },
   }
 }

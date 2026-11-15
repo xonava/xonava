@@ -357,6 +357,18 @@ describe("fact-backed revalidator details", () => {
     expect(ok).toBe(true)
     expect(seen).toEqual(["c"])
   })
+  it("does not vouch for an authority when no fact could be rechecked", async () => {
+    const basis = (dynamicFacts: readonly unknown[]) => ({ kind: "authorization-plan", action: "a", policy: { key: "p", version: 1, digest: "d" }, dynamicFacts }) as never
+    const factsOnRun = { kind: "revalidate-on-run", method: "authorization-facts" } as const
+    // Capture refuses the combination outright: a mutation-predicate fact cannot be rechecked by a worker.
+    expect(() => testAuthority(TENANT, { basis: basis([predicate]), revalidation: factsOnRun })).toThrow(/requires a dynamic fact that can be rechecked at run time/)
+    expect(() => testAuthority(TENANT, { basis: basis([]), revalidation: factsOnRun })).toThrow(/requires a dynamic fact that can be rechecked at run time/)
+    // An authority stored before that rule still decodes, and the revalidator answers no without calling the host.
+    const stored = decodeDurableExecutionAuthority(JSON.stringify({ ...raw(authority), basis: { ...(raw(authority).basis as object), dynamicFacts: [predicate] } }))
+    const revalidate = vi.fn(async () => true)
+    expect(await createFactBackedAuthorityRevalidator({ facts: { revalidate }, persistence: {} as never }).revalidate({ authority: stored, method: "authorization-facts", work })).toBe(false)
+    expect(revalidate).not.toHaveBeenCalled()
+  })
   it("requires strict true from the fact revalidator", async () => {
     expect(await createFactBackedAuthorityRevalidator({ facts: { revalidate: async () => 1 as never }, persistence: {} as never }).revalidate({ authority, method: "authorization-facts", work })).toBe(false)
   })
