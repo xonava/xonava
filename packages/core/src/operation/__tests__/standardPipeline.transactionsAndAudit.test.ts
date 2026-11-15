@@ -351,6 +351,7 @@ describe("audit record construction", () => {
       input: {},
     })
     expect(append).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "internal",
       type: "framework.audit.write",
       version: 1,
       tenantId: "tenant-1",

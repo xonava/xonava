@@ -121,7 +121,7 @@ function createBatchProvider(generations: Map<string, number>): AtomicBatchProvi
   }
 }
 
-const outboxRecord: OutboxRecord = {
+const outboxRecord: OutboxRecord = { kind: "internal",
   id: "outbox-shared-1",
   type: "row.created",
   version: 1,

@@ -60,7 +60,7 @@ export function nestedOperations(harness: NestedDurableEffectsHarness, prefix: s
     audit: { action: "nested.child.create", resourceType: "nestedItem", auditGuarantee: "atomic", resolveResourceId: ({ input }) => input },
     execute: async ({ operation, input }) => {
       await operation.persistence.repository(nestedItemEntity).insert({ id: input, name: "child" })
-      operation.addDurableEffect({ name: "child-created", outbox: { type: "nested.child.created", version: 1, tenantId: null, scope, scopeId: encodeExecutionScopeId(scope), aggregateType: "nestedItem", aggregateId: input, payload: { id: input }, idempotencyKey: `nested-${input}` } })
+      operation.addDurableEffect({ name: "child-created", outbox: { kind: "internal", type: "nested.child.created", version: 1, tenantId: null, scope, scopeId: encodeExecutionScopeId(scope), aggregateType: "nestedItem", aggregateId: input, payload: { id: input }, idempotencyKey: `nested-${input}` } })
       return input
     },
   }

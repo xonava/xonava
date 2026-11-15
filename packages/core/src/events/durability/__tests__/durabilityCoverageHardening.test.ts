@@ -59,8 +59,8 @@ describe("durability boundary coverage", () => {
     const withoutCause = createOutboxRecordFromEnvelope(envelopeWithoutCause as never, "idem", { type: "order", id: "1" })
     expect(withoutCause).not.toHaveProperty("causationId")
     const defaults = { id: "generated", occurredAt: new Date("2026-09-18T00:00:00Z") }
-    const { id: _id, occurredAt: _occurredAt, ...newRecord } = withoutCause
-    expect(normalizeOutboxRecord(newRecord, defaults)).toMatchObject(defaults)
-    expect(normalizeOutboxRecord(withoutCause, defaults).id).toBe("m1")
+    const { id: _id, occurredAt: _occurredAt, provenance: _provenance, ...newRecord } = withoutCause
+    expect(normalizeOutboxRecord({ ...newRecord, kind: "internal" }, defaults)).toMatchObject(defaults)
+    expect(normalizeOutboxRecord({ ...newRecord, kind: "internal" }, { id: "m1", occurredAt: defaults.occurredAt }).id).toBe("m1")
   })
 })

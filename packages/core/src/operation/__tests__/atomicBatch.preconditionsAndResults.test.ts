@@ -76,7 +76,7 @@ function environment(overrides: Record<string, unknown> = {}, persistence?: Pers
 const applicationScope = { kind: "application", applicationKey: "operation-tests" } as const
 
 function outbox(extra: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
+  return { kind: "internal",
     scope: applicationScope, scopeId: encodeExecutionScopeId(applicationScope), tenantId: null,
     aggregateType: "order", aggregateId: "o-1", payload: {}, idempotencyKey: "k-1",
     ...extra,

@@ -27,7 +27,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/persistence` | Provider/repository, routing, scoping, bulk/streaming/capabilities |
 | `@xonava/core/query` | Plans, budgets, projection, consistency, pagination/cursors/search |
 | `@xonava/core/read-model` | Read-model definition/execution |
-| `@xonava/core/events` | Events plus audit/idempotency/inbox/outbox/lease contracts; `issueReplayGrant`, `assertReplayGrant` and `ReplayGrant` for inbox replay |
+| `@xonava/core/events` | Events plus audit/idempotency/inbox/outbox/lease contracts; `issueReplayGrant`, `assertReplayGrant` and `ReplayGrant` for inbox replay; `NewDurableOutboxRecord`/`createDurableOutboxRecord` (provenance required) and `NewInternalOutboxRecord`/`createInternalOutboxRecord` (`kind: "internal"`); `NewOutboxRecord` is deprecated until 0.5.0 |
 | `@xonava/core/operation` | Operations, services, context, budgets, deadlines, execution, raw-access grants (`issueRawDataAccessGrant`, `openRawDataAccess`) |
 | `@xonava/core/execution` | Jobs, schedules, retry, progress, dispatch; the `JobStore` port with its reserve/start transition (`StartJobArgs`, `JobStartResult`, `StoredJob.reserved`) and `JobStoreCapabilities` |
 | `@xonava/core/workflow` | Workflow definitions, state machine, dispatcher, store |

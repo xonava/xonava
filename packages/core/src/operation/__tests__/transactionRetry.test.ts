@@ -61,7 +61,7 @@ function environment(root: InteractiveTransactionProvider, extra: Partial<Parame
   })
 }
 
-const outboxEffect = (key: string) => ({ name: key, outbox: { type: "retry.test", version: 1, tenantId: null, scope, scopeId, aggregateType: "row", aggregateId: "r1", payload: {}, idempotencyKey: key } })
+const outboxEffect = (key: string) => ({ name: key, outbox: { kind: "internal" as const, type: "retry.test", version: 1, tenantId: null, scope, scopeId, aggregateType: "row", aggregateId: "r1", payload: {}, idempotencyKey: key } })
 
 function timerClock() {
   const delays: number[] = []

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest"
 import { drizzle } from "drizzle-orm/d1"
 import { integer, sqliteTable, text, uniqueIndex, type AnySQLiteTable } from "drizzle-orm/sqlite-core"
-import { ConfigurationError, ConflictError, encodeExecutionScopeId, Predicate } from "@xonava/core/domain"
-import type { AuditRecord, OutboxRecord } from "@xonava/core/events"
+import { ConfigurationError, ConflictError, encodeExecutionScopeId, Predicate, type DurableAuthorityProvenanceV1 } from "@xonava/core/domain"
+import { createDurableOutboxRecord, createEnvelopeFromOutboxRecord, createInternalOutboxRecord, normalizeOutboxRecord, type AuditRecord, type OutboxRecord } from "@xonava/core/events"
 import { JobIdempotencyConflictError } from "@xonava/core/execution"
 import {
   createDrizzleD1Adapter, createDrizzleJobStore, createDrizzlePersistenceProvider, D1_IDEMPOTENCY_ASSERTION_CAPABILITY,
@@ -259,6 +259,36 @@ describe("D1 adapter defect regressions", () => {
     expect(JSON.parse(row!.provenance!)).toMatchObject({ marker: "prov" })
     const mismatched = { ...outboxRecord("o2", "key-2"), scopeId: encodeExecutionScopeId({ kind: "platform", platformKey: "other" }) }
     await expect(provider.executeAtomicBatch({ items: [{ kind: "outbox", record: mismatched }] })).rejects.toBeInstanceOf(ConfigurationError)
+  })
+
+  it("outbox provenance: a durable record round-trips to a publishable envelope; internal and unclassified records are classified explicitly", async () => {
+    const { d1, provider, count } = await setup()
+    const provenance = {
+      format: "framework.authority-provenance", formatVersion: 1, actor, subject: actor, source: { kind: "route", routeKey: "dx.update" },
+      target: { scope: platformScope, scopeId: encodeExecutionScopeId(platformScope) }, grantId: "g1", purpose: "update", reason: "request", delegationChain: [],
+      policy: { policyKey: "p1", policyVersion: 1, policyDigest: "d", evaluatedAt: "2026-09-10T00:00:00.000Z", authorizationModel: "snapshot" },
+      issuedAt: "2026-09-10T00:00:00.000Z", correlationId: "corr-1",
+    } as unknown as DurableAuthorityProvenanceV1
+    const durable = normalizeOutboxRecord(createDurableOutboxRecord({
+      id: "od", type: "dx.updated", version: 1, scope: platformScope, scopeId: encodeExecutionScopeId(platformScope), aggregateType: "DxItem", aggregateId: "a",
+      payload: { n: 1 }, idempotencyKey: "durable-1", producer: { service: "dx" }, provenance,
+    }), { id: "od", occurredAt: new Date("2026-09-10T00:00:00.000Z") })
+    const internal = normalizeOutboxRecord(createInternalOutboxRecord({
+      id: "oi", type: "framework.audit.write", version: 1, scope: platformScope, scopeId: encodeExecutionScopeId(platformScope), aggregateType: "DxItem", aggregateId: "a",
+      payload: {}, idempotencyKey: "internal-1",
+    }), { id: "oi", occurredAt: new Date() })
+    await provider.executeAtomicBatch({ items: [{ kind: "outbox", record: durable }, { kind: "outbox", record: internal }] })
+    const rows = await d1.prepare("SELECT id, provenance FROM dx_outbox WHERE id IN ('od','oi') ORDER BY id").all<{ id: string; provenance: string | null }>()
+    const byId = Object.fromEntries((rows.results as { id: string; provenance: string | null }[]).map((row) => [row.id, row.provenance]))
+    expect(byId.oi).toBeNull()
+    const stored: OutboxRecord = { ...durable, provenance: JSON.parse(byId.od!) }
+    expect(createEnvelopeFromOutboxRecord(stored)).toMatchObject({ messageId: "od", eventType: "dx.updated", provenance: { grantId: "g1" } })
+    expect(() => createEnvelopeFromOutboxRecord(internal)).toThrow(/internal outbox record cannot be published/)
+    const before = await count("dx_outbox")
+    const unclassified = { ...internal, id: "ou", idempotencyKey: "unclassified-1" } as Record<string, unknown>
+    delete unclassified.kind
+    await expect(provider.executeAtomicBatch({ items: [{ kind: "outbox", record: unclassified as never }] })).rejects.toThrow(/requires authority provenance/)
+    expect(await count("dx_outbox")).toBe(before)
   })
 
   it("D1-7: a failed idempotency-fence verification is not cached forever", async () => {
