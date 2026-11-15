@@ -602,14 +602,16 @@ describe("circuit breaker ≡ reference state machine", () => {
       let fails = 0
       let openedAt = 0
       let trial = false
+      let trialAt = 0
       let epoch = 0
       const admitted: { complete: (o: "success" | "failure" | "cancelled") => void; epoch: number; done: boolean }[] = []
       for (const op of c.ops) {
         if (op.op === "advance") now += op.ms
         else if (op.op === "admit") {
           let expectOpen = false
-          if (status === "open") { if (now - openedAt >= c.reset) { status = "half_open"; trial = true; epoch++ } else expectOpen = true }
-          else if (status === "half_open") { if (trial) expectOpen = true; else trial = true }
+          if (status === "open") { if (now - openedAt >= c.reset) { status = "half_open"; trial = true; trialAt = now; epoch++ } else expectOpen = true }
+          // A probe in flight for resetAfterMs is abandoned: the next call is the probe, in a new epoch.
+          else if (status === "half_open") { if (!trial) { trial = true; trialAt = now } else if (now - trialAt >= c.reset) { trialAt = now; epoch++ } else expectOpen = true }
           if (expectOpen) expect(() => breaker.admit()).toThrow(UnavailableError)
           else admitted.push({ complete: breaker.admit(), epoch, done: false })
         } else if (admitted.length > 0) {
