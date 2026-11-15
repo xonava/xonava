@@ -147,7 +147,7 @@ export interface AtomicBatchPreparationContext<TCommand = unknown> {
   readonly signal: AbortSignal
   readonly deadline: ReadOperationContext["deadline"]
   addCommand(command: TCommand): void
-  addOutboxRecord: (record: import("../events/durability/outbox").NewOutboxRecord) => void
+  addOutboxRecord: (record: import("../events/durability/outbox").ClassifiedNewOutboxRecord) => void
   addDurableEffect: MutationOperationContext["addDurableEffect"]
   addBestEffortEffect: (name: string, execute: (operation?: PostCommitContext) => Promise<void>) => void
 }

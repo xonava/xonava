@@ -52,10 +52,17 @@ export async function assertOutboxFingerprintMatches(stored: unknown, expected: 
  * Framework-owned provenance column: when the outbox table declares a
  * `provenance` column, the record's authority provenance is always written
  * (mappers cannot replace it), so the envelope can be rebuilt for publishing.
+ * A record that is not explicitly `kind: "internal"` must carry provenance and
+ * only internal records store a null provenance (defence in depth behind the
+ * construction-time check in `@xonava/core/events`).
  */
-export function outboxProvenanceColumn(columns: object, record: { provenance?: unknown }): Record<string, unknown> {
+export function outboxProvenanceColumn(columns: object, record: { kind?: string; provenance?: unknown }): Record<string, unknown> {
+  const internal = record.kind === "internal"
+  const hasProvenance = record.provenance !== undefined && record.provenance !== null
+  if (internal && hasProvenance) throw new ConfigurationError("An internal outbox record must not carry authority provenance")
+  if (!internal && !hasProvenance) throw new ConfigurationError("A durable outbox record requires authority provenance; mark framework-internal records with kind \"internal\"")
   const column = (columns as Record<string, { dataType?: unknown } | undefined>).provenance
   if (!column) return {}
-  if (record.provenance === undefined || record.provenance === null) return { provenance: null }
+  if (!hasProvenance) return { provenance: null }
   return { provenance: column.dataType === "json" ? record.provenance : JSON.stringify(record.provenance) }
 }

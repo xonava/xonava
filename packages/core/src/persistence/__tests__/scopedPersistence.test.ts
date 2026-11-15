@@ -236,6 +236,7 @@ describe("tenant-scoped persistence protections", () => {
       newValue: null,
     }
     const outbox = {
+      kind: "internal" as const,
       id: "outbox-1",
       occurredAt: new Date(),
       type: "row.created",

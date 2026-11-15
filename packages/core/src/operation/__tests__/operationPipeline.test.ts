@@ -1211,7 +1211,7 @@ describe("atomic-batch operations", () => {
           commands: ["insert"],
           result: { ok: true },
           verify: async () => {
-            operation.addOutboxRecord({ type: "late", version: 1, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "x", aggregateId: "1", payload: {}, idempotencyKey: "late" })
+            operation.addOutboxRecord({ kind: "internal", type: "late", version: 1, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "x", aggregateId: "1", payload: {}, idempotencyKey: "late" })
           },
         }),
       },
@@ -1313,7 +1313,7 @@ describe("atomic-batch operations", () => {
         key: "atomic-create",
         atomicity: { kind: "atomic-batch" },
          prepare: ({ operation }) => {
-          operation.addOutboxRecord({
+          operation.addOutboxRecord({ kind: "internal",
             id: "",
             type: "entity.created",
             version: 1,
@@ -1373,7 +1373,7 @@ describe("atomic-batch operations", () => {
         prepare: ({ operation }) => {
           operation.addDurableEffect({
             name: "notify-billing",
-            outbox: {
+            outbox: { kind: "internal",
               id: "durable-effect-id",
               type: "billing.invoice.generated",
               version: 1,
@@ -1620,7 +1620,7 @@ describe("atomic-batch operations", () => {
         key: "tenant-atomic",
         atomicity: { kind: "atomic-batch" },
         prepare: ({ operation }) => {
-          operation.addOutboxRecord({
+          operation.addOutboxRecord({ kind: "internal",
             id: "outbox-1",
             occurredAt: new Date("2026-01-01T00:00:00.000Z"),
             type: "row.created",
@@ -2486,7 +2486,7 @@ describe("lifecycle event ordering", () => {
         before: () => { events.push("BEGIN"); return {} },
         execute: async ({ operation }) => {
           events.push("MUTATION")
-           operation.addDurableEffect({ name: "event-outbox", outbox: {
+           operation.addDurableEffect({ name: "event-outbox", outbox: { kind: "internal",
              id: "",
              type: "test", version: 1, tenantId: null,
              scope: operation.request!.scope, scopeId: operation.request!.scopeId,
@@ -2841,8 +2841,8 @@ describe("P1-09/10/11 pipeline hardening", () => {
         key: "outbox-order",
         atomicity: { kind: "standard", mode: "required" },
         execute: async ({ operation }) => {
-           operation.addDurableEffect({ name: "a", outbox: { type: "a", version: 1, tenantId: null, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "x", aggregateId: "1", payload: {}, idempotencyKey: "k1" } })
-           operation.addDurableEffect({ name: "b", outbox: { type: "b", version: 1, tenantId: null, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "x", aggregateId: "2", payload: {}, idempotencyKey: "k2" } })
+           operation.addDurableEffect({ name: "a", outbox: { kind: "internal", type: "a", version: 1, tenantId: null, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "x", aggregateId: "1", payload: {}, idempotencyKey: "k1" } })
+           operation.addDurableEffect({ name: "b", outbox: { kind: "internal", type: "b", version: 1, tenantId: null, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "x", aggregateId: "2", payload: {}, idempotencyKey: "k2" } })
           return {}
         },
       },

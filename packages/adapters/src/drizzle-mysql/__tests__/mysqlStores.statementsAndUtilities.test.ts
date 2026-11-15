@@ -546,7 +546,7 @@ describe("MySQL outbox sink guards", () => {
   const noFingerprint = mysqlTable("outbox", { id: varchar("id", { length: 36 }), tenantId: varchar("tenant_id", { length: 64 }), idempotencyKey: varchar("idempotency_key", { length: 255 }) })
   const noScope = mysqlTable("outbox", { id: varchar("id", { length: 36 }), idempotencyKey: varchar("idempotency_key", { length: 255 }), eventFingerprint: varchar("event_fingerprint", { length: 128 }) })
   const record = {
-    id: "event-1", type: "a.created", version: 1, tenantId: "tenant-1", scope: { kind: "tenant", tenantId: "tenant-1" }, scopeId: "fscope:v1:eyJraW5kIjoidGVuYW50IiwidGVuYW50SWQiOiJ0ZW5hbnQtMSJ9",
+    kind: "internal" as const, id: "event-1", type: "a.created", version: 1, tenantId: "tenant-1", scope: { kind: "tenant", tenantId: "tenant-1" }, scopeId: "fscope:v1:eyJraW5kIjoidGVuYW50IiwidGVuYW50SWQiOiJ0ZW5hbnQtMSJ9",
     aggregateType: "a", aggregateId: "a1", payload: { a: 1 }, idempotencyKey: "key-1", occurredAt: new Date("2026-08-10T00:00:00Z"),
   } as unknown as OutboxRecord
 

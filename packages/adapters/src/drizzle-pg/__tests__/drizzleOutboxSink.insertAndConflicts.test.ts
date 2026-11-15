@@ -28,7 +28,7 @@ const scopeTable = pgTable("outbox_events", {
   eventFingerprint: text("event_fingerprint"),
 })
 
-const record: OutboxRecord = {
+const record: OutboxRecord = { kind: "internal",
   id: "event-1",
   type: "appointment.created",
   version: 1,

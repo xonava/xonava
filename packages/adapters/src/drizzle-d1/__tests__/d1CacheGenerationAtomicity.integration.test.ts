@@ -120,7 +120,7 @@ describe("D1 cache-generation atomicity proof", () => {
       { kind: "command", command: command("UPDATE business SET value = ? WHERE id = ?", ["new", "row-1"]) },
       { kind: "cache-generation", tag: "rows" },
       { kind: "audit", record: { id: "audit-1", occurredAt: new Date(), action: "update", resourceType: "business", resourceId: "row-1", actor: { id: "actor", kind: "human", authentication: { kind: "authenticated", method: "test", authenticatedAt: "2026-09-10T00:00:00.000Z" } }, tenantId: null, oldValue: null, newValue: null } },
-      { kind: "outbox", record: { id: "outbox-1", type: "business.updated", version: 1, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "business", aggregateId: "row-1", payload: {}, idempotencyKey: "event-1", occurredAt: new Date() } },
+      { kind: "outbox", record: { kind: "internal", id: "outbox-1", type: "business.updated", version: 1, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "business", aggregateId: "row-1", payload: {}, idempotencyKey: "event-1", occurredAt: new Date() } },
       { kind: "idempotency", commit: { scope: "scope", key: "key-1", fingerprint: "fp-1", token: "token-1", invalidations: ["rows"] } },
     ] })
 

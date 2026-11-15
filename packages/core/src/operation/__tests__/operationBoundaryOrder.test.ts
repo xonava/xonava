@@ -71,7 +71,7 @@ function setup(log: string[], failAt?: FailAt) {
     execute: async ({ operation }: { operation: { addDurableEffect(effect: unknown): void; addBestEffortEffect(name: string, run: () => Promise<void>): void } }) => {
       log.push("mutation")
       fail("execute")
-      operation.addDurableEffect({ name: "durable", outbox: { type: "ordered.done", version: 1, tenantId: "tenant-1", scope, scopeId: encodeExecutionScopeId(scope), aggregateType: "record", aggregateId: "r", payload: {}, idempotencyKey: "k" } })
+      operation.addDurableEffect({ name: "durable", outbox: { kind: "internal", type: "ordered.done", version: 1, tenantId: "tenant-1", scope, scopeId: encodeExecutionScopeId(scope), aggregateType: "record", aggregateId: "r", payload: {}, idempotencyKey: "k" } })
       operation.addBestEffortEffect("best-effort", async () => { log.push("effect.best-effort") })
       return { ok: true }
     },

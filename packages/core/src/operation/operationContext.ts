@@ -1,7 +1,7 @@
 import { assertMatchingPersistenceScope, createReadOnlyPersistenceProvider, type PersistenceProvider, type ReadOnlyPersistenceProvider } from "../persistence/provider"
 import { defaultAuditSanitizer, type AuditSink, type AuditSinkFactory } from "../events/durability/audit"
 import { requireCapability, requireRuntimeCapability, type RuntimeCapabilities } from "../bootstrap/runtimeCapabilities"
-import { normalizeOutboxRecord, type NewOutboxRecord, type OutboxSinkFactory } from "../events/durability/outbox"
+import { normalizeOutboxRecord, type ClassifiedNewOutboxRecord, type OutboxSinkFactory } from "../events/durability/outbox"
 import type { AbacWriteEnforcer } from "../security/abac"
 import type { AuthorizationFactRevalidator } from "../security/authorizationFacts"
 import type { RequestContext } from "../domain"
@@ -59,7 +59,7 @@ export interface MutationOperationContext {
   readonly deadline: ExecutionDeadline
   readonly enforceAbac?: AbacWriteEnforcer
   readonly invoke: NestedOperationInvoke
-  addDurableEffect(entry: { name: string; outbox: NewOutboxRecord }): void
+  addDurableEffect(entry: { name: string; outbox: ClassifiedNewOutboxRecord }): void
   addBestEffortEffect(name: string, execute: (operation?: PostCommitContext) => Promise<void>): void
 }
 

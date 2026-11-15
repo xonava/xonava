@@ -351,6 +351,10 @@ These differences are intentional. The differential suites accept exactly these 
 - **A `JobStore` without `start`.** A store that counts the attempt at claim time is a compatibility fallback and is
   deprecated (see [reservation and start](spec/execution.md#reservation-and-start-normative)). `JobStore.start` and
   `JobStore.capabilities` become required in 0.5.0.
+- **`NewOutboxRecord`.** Use `NewDurableOutboxRecord` (provenance required) or `NewInternalOutboxRecord`
+  (`kind: "internal"`) from `@xonava/core/events`; see [outbox provenance](spec/events/outbox-inbox.md#provenance).
+  The alias is the classified union, so a record without provenance and without `kind: "internal"` is now rejected at
+  registration. The alias is removed in 0.5.0.
 
 ## Entities, queries, and idempotency
 
