@@ -260,6 +260,27 @@ describe("audit and outbox preflight", () => {
     })).resolves.toEqual({ value: 1 })
   })
 
+  it("never writes an outbox audit outside a transaction when the provider has transactions but the run opens none", async () => {
+    const audit = { action: "records.read", resourceType: "record", resolveResourceId: () => "r", auditGuarantee: "durable", required: false }
+    // With the declared fallback, the audit is delivered best-effort and the outbox is untouched.
+    const append = vi.fn(async () => undefined)
+    const write = vi.fn(async (_record: unknown) => undefined)
+    await expect(runOperation({
+      operation: environment({ outboxSinkFactory: { create: () => ({ append }) }, auditSink: { write } }),
+      definition: read({ audit: { ...audit, fallbackAuditGuarantee: "best-effort" } }),
+      input: {},
+    })).resolves.toEqual({ value: 1 })
+    expect(append).not.toHaveBeenCalled()
+    expect(write).toHaveBeenCalledTimes(1)
+    // Without a fallback the definition is refused, and nothing is appended.
+    await expect(runOperation({
+      operation: environment({ outboxSinkFactory: { create: () => ({ append }) }, auditSink: { write } }),
+      definition: read({ audit }),
+      input: {},
+    })).rejects.toThrow(new ConfigurationError("Durable audit requires required standard atomicity for operation m."))
+    expect(append).not.toHaveBeenCalled()
+  })
+
   it("requires an outbox sink and required atomicity for required outboxes", async () => {
     await expect(runOperation({ operation: environment(), definition: mutation({ outbox: { required: true } }), input: {} })).rejects.toThrow(
       new ConfigurationError("Required outbox needs a required standard atomicity and an outbox sink."),
