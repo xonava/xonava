@@ -5,7 +5,16 @@ import type { ReplayGrant } from "./replayGrant"
 export type InboxState = "pending" | "claimed" | "retry_scheduled" | "processed" | "dead_lettered"
 export interface InboxClaim { readonly token: string; readonly owner: string; readonly claimedAt: string; readonly leaseExpiresAt: string }
 export interface InboxFailure { readonly code: string; readonly retryable: boolean; readonly occurredAt: string }
-export interface InboxHistoryEntry { readonly generation: number; readonly terminalState: "processed" | "dead_lettered"; readonly at: string; readonly failure?: InboxFailure }
+/** Who asked for the replay that produced a generation, and why. Kept in history so a later replay does not erase it. */
+export interface InboxReplayAttribution { readonly requestedAt: string; readonly requestedBy: DurableAuthorityProvenanceV1; readonly reason: string }
+export interface InboxHistoryEntry {
+  readonly generation: number
+  readonly terminalState: "processed" | "dead_lettered"
+  readonly at: string
+  readonly failure?: InboxFailure
+  /** Present when this generation was an operator replay. */
+  readonly replay?: InboxReplayAttribution
+}
 export interface InboxRecord {
   readonly messageId: string
   readonly consumerKey: string

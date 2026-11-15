@@ -2,7 +2,7 @@ import { ConfigurationError, ConflictError, StaleClaimError } from "../../domain
 import { canonicalJsonString } from "../../serialization/canonicalJson"
 import type { DurableAuthorityProvenanceV1 } from "../../domain"
 import { assertIssuedDurableExecutionAuthority, type DurableExecutionAuthorityV1 } from "../../security/durableExecutionAuthority"
-import type { InboxClaim, InboxFailure, InboxRecord } from "./inbox"
+import type { InboxClaim, InboxFailure, InboxRecord, InboxReplayAttribution } from "./inbox"
 import type { OutboxDeliveryRecord } from "./outboxStore"
 
 /**
@@ -191,15 +191,24 @@ export function renewInboxClaim(record: InboxRecord, args: { token: string; leas
   return { ...record, claim: { ...record.claim!, leaseExpiresAt: iso(new Date(validTime(args.now) + leaseDuration(args.leaseMs))) }, lastObservedAt: iso(args.now) }
 }
 
+/**
+ * The history entry of a replayed generation records who requested the replay and why. `record.replay` holds only the
+ * latest request and is overwritten by the next replay; the history is what keeps every operator's attribution.
+ */
+function replayAttribution(record: InboxRecord): { replay?: InboxReplayAttribution } {
+  if (record.replay.kind !== "replayed") return {}
+  return { replay: { requestedAt: record.replay.requestedAt, requestedBy: record.replay.requestedBy, reason: record.replay.reason } }
+}
+
 /** The local mutation committed in the same transaction: mark processed and record history. */
 export function acknowledgeInboxRecord(record: InboxRecord, token: string, now: Date): InboxRecord {
   assertDeliveryClaimAlive(record, token, now)
-  return { ...withoutRetryTime(record), state: "processed", claim: null, processedAt: iso(now), lastObservedAt: iso(now), history: [...record.history, { generation: record.replayGeneration, terminalState: "processed", at: iso(now) }] }
+  return { ...withoutRetryTime(record), state: "processed", claim: null, processedAt: iso(now), lastObservedAt: iso(now), history: [...record.history, { generation: record.replayGeneration, terminalState: "processed", at: iso(now), ...replayAttribution(record) }] }
 }
 
 function deadLettered(record: InboxRecord, code: string, now: Date): InboxRecord {
   const failure: InboxFailure = { code: normalizeDeliveryFailureCode(code), retryable: false, occurredAt: iso(now) }
-  return { ...withoutRetryTime(record), state: "dead_lettered", claim: null, deadLetteredAt: iso(now), lastFailure: failure, lastObservedAt: iso(now), history: [...record.history, { generation: record.replayGeneration, terminalState: "dead_lettered", at: iso(now), failure }] }
+  return { ...withoutRetryTime(record), state: "dead_lettered", claim: null, deadLetteredAt: iso(now), lastFailure: failure, lastObservedAt: iso(now), history: [...record.history, { generation: record.replayGeneration, terminalState: "dead_lettered", at: iso(now), failure, ...replayAttribution(record) }] }
 }
 
 export function scheduleInboxRetry(record: InboxRecord, args: { token: string; code: string; delayMs: number; maxAttempts: number; now: Date }): InboxRecord {
@@ -223,7 +232,10 @@ function assertReplayAuthority(record: InboxRecord, authority: DurableExecutionA
   if (canonicalJsonString(authority.provenance) !== canonicalJsonString(requestedBy)) throw new ConfigurationError("Replay authority provenance must be the replay requester's provenance")
 }
 
-/** Operator replay of a dead-lettered delivery under a new generation; history is preserved. */
+/**
+ * Operator replay of a dead-lettered delivery under a new generation. History is preserved: each terminal entry of a
+ * replayed generation carries that replay's requester and reason, so a second replay does not lose the first.
+ */
 export function replayInboxRecord(record: InboxRecord, request: { requestedBy: DurableAuthorityProvenanceV1; reason: string; now: Date; authority?: DurableExecutionAuthorityV1 }): InboxRecord {
   if (record.state !== "dead_lettered") throw new ConflictError("Only dead-lettered delivery may be replayed")
   if (typeof request.reason !== "string" || !request.reason.trim() || request.reason.length > 1024) throw new ConfigurationError("Replay requires a reason of 1 to 1024 characters")

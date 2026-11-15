@@ -30,6 +30,8 @@ const scopeId = encodeExecutionScopeId(appScope)
 const provenance = { format: "framework.authority-provenance", formatVersion: 1 } as never
 const key: InboxKey = { consumerKey: "ledger", messageId: "m1", scopeId }
 const principal = { id: "op", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2026-09-17T00:00:00Z" } } as const
+/** The replay requester: the identity the grant's plan was authorized for. */
+const requester = { format: "framework.authority-provenance", formatVersion: 1, actor: principal, subject: principal } as never
 const grantFor = (target: InboxKey) => issueReplayGrant(createAuthorizedExecutionPlan({ identity: { actor: principal, subject: principal }, scope: appScope, action: "replay", operationKind: "mutation", readableFields: new Set(), writableFields: new Set(), obligations: [], dynamicFacts: [], policy: { key: "p", version: 1, digest: "d" } }), target)
 const record: InboxRecord = { ...key, consumerDefinitionVersion: 1, state: "pending", attempt: 0, replayGeneration: 0, claim: null, firstObservedAt: "2026-09-11T00:00:00.000Z", lastObservedAt: "2026-09-11T00:00:00.000Z", eventFormatVersion: 1, eventPayloadVersion: 1, originalProvenance: provenance, replay: { kind: "original-delivery" }, history: [] }
 
@@ -48,7 +50,7 @@ describe.each([["PG", createDrizzlePgInboxStore], ["D1", createDrizzleD1InboxSto
     expect((await store.get(key))!.state).toBe("claimed")
     await store.scheduleRetry(key, claim!.claim!.token, "TEMP", 100, 2); backend.now = new Date("2026-09-11T00:00:00.100Z"); claim = await store.claim(key, "b", 1000)
     const dead = await store.scheduleRetry(key, claim!.claim!.token, "MAX", 100, 2); expect(dead.state).toBe("dead_lettered"); expect(dead.history).toHaveLength(1)
-    const replayed = await store.replay(key, { requestedBy: provenance, reason: "operator approved", grant: grantFor(key), validateReplayEligibility: () => {} }); expect(replayed).toMatchObject({ state: "pending", attempt: 0, replayGeneration: 1 }); expect(replayed.history).toHaveLength(1)
+    const replayed = await store.replay(key, { requestedBy: requester, reason: "operator approved", grant: grantFor(key), validateReplayEligibility: () => {} }); expect(replayed).toMatchObject({ state: "pending", attempt: 0, replayGeneration: 1 }); expect(replayed.history).toHaveLength(1)
   })
   it("replay accepts only the issued grant for the same key; the deprecated boolean still works; neither fails closed", async () => {
     const dead = async () => {
@@ -56,13 +58,15 @@ describe.each([["PG", createDrizzlePgInboxStore], ["D1", createDrizzleD1InboxSto
       const claim = await store.claim(key, "a", 1000); await store.deadLetter(key, claim!.claim!.token, "FATAL"); return store
     }
     const grant = grantFor(key); const checked: string[] = []
-    const base = { requestedBy: provenance, reason: "r", validateReplayEligibility: () => { checked.push("x") } }
+    const base = { requestedBy: requester, reason: "r", validateReplayEligibility: () => { checked.push("x") } }
     const store = await dead()
     const forged: unknown[] = [{ ...grant }, JSON.parse(JSON.stringify(grant)), Object.create(grant), { kind: grant.kind, key, plan: grant.plan }, Object.freeze({ ...grant }), grantFor({ ...key, messageId: "other" })]
     for (const bad of forged) { expect(() => store.replay(key, { ...base, grant: bad as never })).toThrow(ForbiddenError); expect(() => store.replay(key, { ...base, grant: bad as never, authorized: true })).toThrow(ForbiddenError) }
     expect(() => store.replay(key, base)).toThrow(ConfigurationError)
     expect(checked).toEqual([]); expect((await store.get(key))!.state).toBe("dead_lettered")
     expect(await store.replay(key, { ...base, grant })).toMatchObject({ state: "pending", replayGeneration: 1 })
+    // The grant authorized that one replay; presenting it again is refused before any storage access.
+    expect(() => store.replay(key, { ...base, grant })).toThrow(ForbiddenError)
     expect(await (await dead()).replay(key, { ...base, authorized: true })).toMatchObject({ state: "pending", replayGeneration: 1 })
   })
 })

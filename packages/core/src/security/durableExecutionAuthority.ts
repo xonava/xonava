@@ -22,7 +22,7 @@ import type { AuthorizationFactRevalidator } from "./authorizationFacts"
 import type { PersistenceProvider } from "../persistence/provider"
 
 /*
- * Durable execution authority (docs/spec/authority.md, "Durable execution authority").
+ * Durable execution authority (docs/spec/execution.md, "Durable execution authority").
  *
  * Deferred work (a job, a workflow instance, a schedule occurrence, an inbox replay) runs later, on a worker that has no request.
  * The authority it runs under is captured once, from the trusted operation that created the work, stored with the record, and is

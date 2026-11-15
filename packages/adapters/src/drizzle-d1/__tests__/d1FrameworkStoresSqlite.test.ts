@@ -70,7 +70,7 @@ describe("D1 atomic record backend, inbox and outbox stores", () => {
     expect(second.attempt).toBe(2)
     const dead = await store.deadLetter(inboxKey, second.claim!.token, "FATAL")
     expect(dead.state).toBe("dead_lettered")
-    const operator = { format: "framework.authority-provenance", formatVersion: 1, correlationId: "operator" } as never
+    const operator = { format: "framework.authority-provenance", formatVersion: 1, correlationId: "operator", actor: OPERATOR_PRINCIPAL, subject: OPERATOR_PRINCIPAL } as never
     const eligibility: string[] = []
     const request = { requestedBy: operator, reason: "retry after fix", grant: replayGrant(inboxKey), validateReplayEligibility: () => { eligibility.push("checked") } }
     expect(() => store.replay(inboxKey, { ...request, grant: { ...request.grant } })).toThrow(ForbiddenError)
@@ -79,7 +79,9 @@ describe("D1 atomic record backend, inbox and outbox stores", () => {
     const replayed = await store.replay(inboxKey, request)
     expect(replayed).toMatchObject({ state: "pending", replayGeneration: 1 })
     expect(eligibility).toEqual(["checked"])
-    await expect(store.replay(inboxKey, request)).rejects.toThrow()
+    // The grant was consumed by that replay, and the record is no longer dead-lettered.
+    expect(() => store.replay(inboxKey, request)).toThrow(ForbiddenError)
+    await expect(store.replay(inboxKey, { ...request, grant: replayGrant(inboxKey) })).rejects.toBeInstanceOf(ConflictError)
     const never = { ...inboxKey, messageId: "never" }
     expect(() => store.replay(never, request)).toThrow(ForbiddenError)
     await expect(store.replay(never, { ...request, grant: replayGrant(never) })).rejects.toBeInstanceOf(ConflictError)
