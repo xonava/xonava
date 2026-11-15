@@ -1,4 +1,5 @@
 import { CanonicalJsonError } from "../serialization/canonicalJson"
+import { sha256Hex } from "../serialization/sha256"
 import { ConfigurationError, ValidationError } from "../domain"
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
 
@@ -274,6 +275,8 @@ export interface CacheTelemetry {
 interface InFlightLookup {
   readonly work: Promise<unknown>
   readonly fence: { invalidated: boolean }
+  /** The key this lookup is joined under in `inFlight`. */
+  readonly inFlightKey: string
 }
 
 export class CacheService {
@@ -288,6 +291,11 @@ export class CacheService {
    * boundary, never a correctness mechanism. A miss simply recomputes the value.
    */
   private readonly inFlight = new Map<string, InFlightLookup>()
+  /**
+   * The same lookups indexed by the caller's key (`<clear epoch>:<key>`). A tagged lookup is joined under its
+   * generation-qualified storage key, which delete() and set() cannot derive, so they fence through this index.
+   */
+  private readonly inFlightByKey = new Map<string, Set<InFlightLookup>>()
   /** Unsettled resolver calls, including ones detached from `inFlight` by delete, set or clear. */
   private activeResolvers = 0
   /** One process-local fence shared by every tag; cardinality does not depend on caller input. */
@@ -379,14 +387,20 @@ export class CacheService {
       return value
     })
 
-    const lookup: InFlightLookup = { work, fence }
+    const lookup: InFlightLookup = { work, fence, inFlightKey }
     this.inFlight.set(inFlightKey, lookup)
+    const callerKey = `${clearEpoch}:${key}`
+    let sameKey = this.inFlightByKey.get(callerKey)
+    if (!sameKey) this.inFlightByKey.set(callerKey, sameKey = new Set())
+    sameKey.add(lookup)
     this.activeResolvers++
     try {
       return await work
     } finally {
       this.activeResolvers--
       if (this.inFlight.get(inFlightKey) === lookup) this.inFlight.delete(inFlightKey)
+      sameKey.delete(lookup)
+      if (sameKey.size === 0 && this.inFlightByKey.get(callerKey) === sameKey) this.inFlightByKey.delete(callerKey)
     }
   }
 
@@ -453,17 +467,21 @@ export class CacheService {
   }
 
   /**
-   * Marks the current single-flight lookup for `key` stale and removes it from
-   * the join map. Its waiters still settle with the resolver's result, its
-   * write is skipped, and new callers start a fresh lookup. Lookups from an
-   * earlier clear epoch are already fenced by `localClearEpoch`.
+   * Marks every current single-flight lookup for `key` stale, tagged or not,
+   * and removes it from the join map. Its waiters still settle with the
+   * resolver's result, its write is skipped, and new callers start a fresh
+   * lookup. Lookups from an earlier clear epoch are already fenced by
+   * `localClearEpoch`.
    */
   private detachInFlight(key: string): void {
-    const inFlightKey = `${this.localClearEpoch}:${key}`
-    const lookup = this.inFlight.get(inFlightKey)
-    if (!lookup) return
-    lookup.fence.invalidated = true
-    this.inFlight.delete(inFlightKey)
+    const callerKey = `${this.localClearEpoch}:${key}`
+    const lookups = this.inFlightByKey.get(callerKey)
+    if (!lookups) return
+    for (const lookup of lookups) {
+      lookup.fence.invalidated = true
+      if (this.inFlight.get(lookup.inFlightKey) === lookup) this.inFlight.delete(lookup.inFlightKey)
+    }
+    this.inFlightByKey.delete(callerKey)
   }
 
   async clear(): Promise<void> {
@@ -581,7 +599,13 @@ export class CacheService {
   }
 
   private remoteGeneration(tags: readonly string[], generations: readonly (string | undefined)[], epoch: bigint): string {
-    return serializeCacheKeyPart([`local:${epoch}`, ...tags.flatMap((tag, index) => [tag, generations[index] ?? "0"])])
+    const parts = [`local:${epoch}`, ...tags.flatMap((tag, index) => [tag, generations[index] ?? "0"])]
+    const plain = JSON.stringify(parts)
+    // A valid tag set (up to 100 tags of 256 bytes) can exceed the key-part limit. Past the limit the generation is
+    // its SHA-256: still a function of every tag and generation, but bounded. The limit is measured as generationKey
+    // will encode it, so smaller tag sets keep their readable form.
+    if (utf8Bytes(JSON.stringify(plain)) <= MAX_CACHE_KEY_BYTES) return serializeCacheKeyPart(parts)
+    return `sha256:${sha256Hex(textEncoder.encode(plain))}`
   }
 
   private requireSharedGeneration(tags: string[]): void {

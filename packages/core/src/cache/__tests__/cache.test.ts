@@ -137,8 +137,9 @@ describe("cache ports", () => {
     for (let index = 0; index < 100_000; index++) await cache.invalidateTag(`tag-${index}`)
 
     const retainedMaps = Object.values(cache).filter((value): value is Map<unknown, unknown> => value instanceof Map)
-    expect(retainedMaps).toHaveLength(1)
-    expect(retainedMaps[0]?.size).toBe(0)
+    // The two in-flight indexes (by storage key and by caller key); both are empty once lookups settle.
+    expect(retainedMaps).toHaveLength(2)
+    expect(retainedMaps.map((map) => map.size)).toEqual([0, 0])
   })
 
   it("conservatively invalidates every local tagged key when one tag changes", async () => {

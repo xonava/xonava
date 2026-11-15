@@ -27,6 +27,48 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 }
 
 describe("cache in-flight invalidation", () => {
+  it.each(["delete", "set"] as const)("fences a tagged in-flight lookup on %s, so its stale value is neither written nor joined", async (operation) => {
+    const adapter = memoryAdapter()
+    const cache = new CacheService({ adapter })
+    const oldRow = deferred<string>()
+    const staleResolver = vi.fn(() => oldRow.promise)
+    const stale = cache.getOrSet("acct:1", staleResolver, ["accounts"])
+    await vi.waitFor(() => expect(staleResolver).toHaveBeenCalledOnce())
+
+    if (operation === "delete") await cache.delete("acct:1")
+    else await cache.set("acct:1", "direct")
+    // A caller arriving after the invalidation starts its own lookup instead of joining the stale one.
+    const fresh = deferred<string>()
+    const freshResolver = vi.fn(() => fresh.promise)
+    const next = cache.getOrSet("acct:1", freshResolver, ["accounts"])
+    await vi.waitFor(() => expect(freshResolver).toHaveBeenCalledOnce())
+
+    oldRow.resolve("old")
+    await expect(stale).resolves.toBe("old")
+    expect([...adapter.values.values()]).not.toContain("old")
+    fresh.resolve("new")
+    await expect(next).resolves.toBe("new")
+    expect([...adapter.values.values()]).toContain("new")
+  })
+
+  it("caches under a bounded generation key when a valid tag set is too large for a readable one", async () => {
+    const tags = Array.from({ length: 100 }, (_unused, index) => `${index}`.padStart(3, "0") + "t".repeat(253))
+    for (const config of [{}, { correctnessCritical: true }]) {
+      const adapter = memoryAdapter({ tagGenerationConsistency: "linearizable", coherenceScope: "shared" } as CacheAdapter["capabilities"])
+      const cache = new CacheService({ adapter, ...config })
+      const resolver = vi.fn(async () => "value")
+      await expect(cache.getOrSet("k", resolver, tags)).resolves.toBe("value")
+      await expect(cache.getOrSet("k", resolver, tags)).resolves.toBe("value")
+      expect(resolver).toHaveBeenCalledOnce()
+      const [storageKey] = [...adapter.values.keys()]
+      expect(storageKey).toMatch(/^__generation__:"sha256:[0-9a-f]{64}":k$/)
+      // Invalidating any one tag still changes the generation, so the entry is no longer served.
+      await cache.invalidateTag(tags[57]!)
+      await expect(cache.getOrSet("k", resolver, tags)).resolves.toBe("value")
+      expect(resolver).toHaveBeenCalledTimes(2)
+    }
+  })
+
   it("does not write a stale in-flight lookup back after delete", async () => {
     const adapter = memoryAdapter()
     const cache = new CacheService({ adapter })
