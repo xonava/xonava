@@ -315,8 +315,13 @@ describe("cache keys (cache/cache.ts)", () => {
         getTagGeneration: async (tag) => `${generation}${tag.length}`, advanceTagGeneration: async () => "1",
       }
       await new CacheService({ adapter }).getOrSet(key, async () => 1, tags)
-      expect(writes).toHaveLength(1)
-      const storageKey = writes[0]!
+      // Two writes: the key's nonce, then the entry stored under that nonce and the generation.
+      expect(writes).toHaveLength(2)
+      expect(writes[0]).toBe(`__generation__:"nonce":${key}`)
+      expect(writes[1]).toMatch(/^__generation__:"[0-9a-f-]{36}\|/)
+      // The nonce is random per key, which alone would make every storage key unique. Strip it, so the property
+      // still checks that (generation, key) is encoded injectively.
+      const storageKey = writes[1]!.replace(/^(__generation__:")[0-9a-f-]{36}\|/, "$1")
       expect(storageKey.startsWith("__generation__:\"")).toBe(true)
       const identity = JSON.stringify([key, tags, generation])
       const previous = storageOwner.get(storageKey)

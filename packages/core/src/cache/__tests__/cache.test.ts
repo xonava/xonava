@@ -110,8 +110,7 @@ describe("cache ports", () => {
     const cache = new CacheService({ adapter })
 
     const stale = cache.getOrSet("key", () => new Promise<string>((done) => { resolve = done }), ["rows"])
-    await Promise.resolve()
-    await Promise.resolve()
+    await vi.waitFor(() => expect(resolve).toBeTypeOf("function"))
     await cache.invalidateTag("rows")
     resolve("stale")
     await expect(stale).resolves.toBe("stale")
@@ -166,8 +165,7 @@ describe("cache ports", () => {
     const cache = new CacheService({ adapter })
     let finish!: (value: string) => void
     const stale = cache.getOrSet("key", () => new Promise<string>((resolve) => { finish = resolve }), ["tag"])
-    await Promise.resolve()
-    await Promise.resolve()
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"))
 
     await cache.clear()
     finish("stale")

@@ -26,6 +26,64 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   return { promise, resolve }
 }
 
+describe("delete and set reach stored tagged entries", () => {
+  it("delete removes a tagged entry and reports it, so the next tagged lookup reloads", async () => {
+    const adapter = memoryAdapter()
+    const cache = new CacheService({ adapter })
+    await expect(cache.getOrSet("user:1", async () => "old", ["users"])).resolves.toBe("old")
+    await expect(cache.getOrSet("user:1", async () => "unused", ["users"])).resolves.toBe("old")
+    await expect(cache.delete("user:1")).resolves.toBe(true)
+    await expect(cache.getOrSet("user:1", async () => "fresh", ["users"])).resolves.toBe("fresh")
+    await expect(cache.delete("missing")).resolves.toBe(false)
+  })
+
+  it("a delete on one instance retires the entry for every instance on the same backend", async () => {
+    const adapter = memoryAdapter()
+    const first = new CacheService({ adapter })
+    const second = new CacheService({ adapter })
+    await first.getOrSet("user:1", async () => "old", ["users"])
+    await expect(second.getOrSet("user:1", async () => "unused", ["users"])).resolves.toBe("old")
+    await second.delete("user:1")
+    await expect(first.getOrSet("user:1", async () => "fresh", ["users"])).resolves.toBe("fresh")
+  })
+
+  it("set supersedes a tagged entry instead of leaving the old value served", async () => {
+    const adapter = memoryAdapter()
+    const cache = new CacheService({ adapter })
+    await cache.getOrSet("cfg", async () => "v1", ["config"])
+    await cache.set("cfg", "v2")
+    await expect(cache.get("cfg")).resolves.toBe("v2")
+    await expect(cache.getOrSet("cfg", async () => "v3", ["config"])).resolves.toBe("v3")
+  })
+
+  it("does not write a tagged value when the key was deleted on another instance while the resolver ran", async () => {
+    const adapter = memoryAdapter()
+    const first = new CacheService({ adapter })
+    const second = new CacheService({ adapter })
+    await first.getOrSet("user:1", async () => "seed", ["users"])
+    await first.invalidateTag("users")
+    const oldRow = deferred<string>()
+    const staleResolver = vi.fn(() => oldRow.promise)
+    const stale = first.getOrSet("user:1", staleResolver, ["users"])
+    await vi.waitFor(() => expect(staleResolver).toHaveBeenCalledOnce())
+    await second.delete("user:1")
+    oldRow.resolve("old")
+    await expect(stale).resolves.toBe("old")
+    expect([...adapter.values.values()]).not.toContain("old")
+  })
+
+  it("never reuses a retired nonce, so an entry orphaned by delete stays unreadable", async () => {
+    const adapter = memoryAdapter()
+    const cache = new CacheService({ adapter })
+    await cache.getOrSet("k", async () => "old", ["t"])
+    const before = adapter.values.get('__generation__:"nonce":k')
+    await cache.delete("k")
+    await cache.getOrSet("k", async () => "new", ["t"])
+    expect(adapter.values.get('__generation__:"nonce":k')).not.toBe(before)
+    await expect(cache.getOrSet("k", async () => "unused", ["t"])).resolves.toBe("new")
+  })
+})
+
 describe("cache in-flight invalidation", () => {
   it.each(["delete", "set"] as const)("fences a tagged in-flight lookup on %s, so its stale value is neither written nor joined", async (operation) => {
     const adapter = memoryAdapter()
@@ -60,8 +118,8 @@ describe("cache in-flight invalidation", () => {
       await expect(cache.getOrSet("k", resolver, tags)).resolves.toBe("value")
       await expect(cache.getOrSet("k", resolver, tags)).resolves.toBe("value")
       expect(resolver).toHaveBeenCalledOnce()
-      const [storageKey] = [...adapter.values.keys()]
-      expect(storageKey).toMatch(/^__generation__:"sha256:[0-9a-f]{64}":k$/)
+      const [storageKey] = [...adapter.values.keys()].filter((stored) => stored !== '__generation__:"nonce":k')
+      expect(storageKey).toMatch(/^__generation__:"[0-9a-f-]{36}\|sha256:[0-9a-f]{64}":k$/)
       // Invalidating any one tag still changes the generation, so the entry is no longer served.
       await cache.invalidateTag(tags[57]!)
       await expect(cache.getOrSet("k", resolver, tags)).resolves.toBe("value")
@@ -215,7 +273,8 @@ describe("correctness-critical delete and has", () => {
     const onError = vi.fn()
     const cache = new CacheService({ adapter, correctnessCritical: true, telemetry: { onError } })
     await expect(cache.delete("key")).rejects.toThrow("delete unavailable")
-    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ operation: "delete", key: "key" }))
+    // The first backend delete (the key's nonce) fails and is rethrown.
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ operation: "delete", key: '__generation__:"nonce":key' }))
   })
 
   it("rethrows has backend failures instead of reporting absence", async () => {
