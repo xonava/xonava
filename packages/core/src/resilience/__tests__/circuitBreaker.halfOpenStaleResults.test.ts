@@ -7,6 +7,33 @@ import { ConfigurationError, UnavailableError } from "../../domain/errors"
 const policy = { failureThreshold: 1, resetAfterMs: 1_000 }
 
 describe("circuit breaker admission generations", () => {
+  it("abandons a half-open probe that never settles after resetAfterMs, and ignores its late result", () => {
+    let now = 0
+    const breaker = createCircuitBreaker(policy, () => now)
+    breaker.admit()("failure")
+    now = 1_000
+    const hung = breaker.admit()
+    now = 1_999
+    expect(() => breaker.admit()).toThrow(UnavailableError)
+    now = 2_000
+    const next = breaker.admit()
+    expect(breaker.state).toMatchObject({ status: "half_open", trialInFlight: true, trialStartedAt: 2_000 })
+    expect(() => breaker.admit()).toThrow(UnavailableError)
+    hung("failure")
+    expect(breaker.state).toMatchObject({ status: "half_open", trialInFlight: true })
+    next("success")
+    expect(breaker.state).toEqual({ status: "closed", consecutiveFailures: 0, openedAt: null, trialInFlight: false, generation: 4 })
+  })
+
+  it("drops the probe timestamp when a cancelled probe releases its slot", () => {
+    let now = 0
+    const breaker = createCircuitBreaker(policy, () => now)
+    breaker.admit()("failure")
+    now = 1_000
+    breaker.admit()("cancelled")
+    expect(breaker.state).toEqual({ status: "half_open", consecutiveFailures: 1, openedAt: 0, trialInFlight: false, generation: 2 })
+  })
+
   it("ignores a stale closed-state failure that completes while half-open (no second probe)", () => {
     let now = 0
     const breaker = createCircuitBreaker(policy, () => now)

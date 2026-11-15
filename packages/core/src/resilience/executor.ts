@@ -7,7 +7,9 @@ import { DEFAULT_RETRY_BACKOFF_MS, validateResiliencePolicy, type CircuitBreaker
 // Pure state machine (portable): closed -> open after `failureThreshold`
 // consecutive failures; open -> half-open after `resetAfterMs`; half-open
 // admits exactly one trial call, which closes the circuit on success or
-// re-opens it on failure.
+// re-opens it on failure. A probe that has not settled within `resetAfterMs`
+// is abandoned: the next call becomes the probe, so a call that never returns
+// (no timeout configured) cannot hold the circuit open forever.
 //
 // Every status transition increments `generation`. A call is tagged with the
 // generation it was admitted in, and its result only affects the state when
@@ -20,6 +22,8 @@ export interface CircuitBreakerState {
   readonly consecutiveFailures: number
   readonly openedAt: number | null
   readonly trialInFlight: boolean
+  /** When the in-flight half-open probe was admitted. Present only while a probe is in flight. */
+  readonly trialStartedAt?: number
   /** Incremented on every status transition; tags admissions. */
   readonly generation: number
 }
@@ -39,11 +43,16 @@ function isStale(state: CircuitBreakerState, admittedGeneration: number | undefi
 export function admitCircuit(state: CircuitBreakerState, policy: CircuitBreakerPolicy, nowMs: number): { readonly allowed: boolean; readonly state: CircuitBreakerState } {
   if (state.status === "closed") return { allowed: true, state }
   if (state.status === "open") {
-    if (state.openedAt !== null && nowMs - state.openedAt >= policy.resetAfterMs) return { allowed: true, state: Object.freeze({ ...state, status: "half_open", trialInFlight: true, generation: generationOf(state) + 1 }) }
+    if (state.openedAt !== null && nowMs - state.openedAt >= policy.resetAfterMs) return { allowed: true, state: Object.freeze({ ...state, status: "half_open", trialInFlight: true, trialStartedAt: nowMs, generation: generationOf(state) + 1 }) }
     return { allowed: false, state }
   }
-  if (state.trialInFlight) return { allowed: false, state }
-  return { allowed: true, state: Object.freeze({ ...state, trialInFlight: true }) }
+  if (state.trialInFlight) {
+    // Abandon a probe that never settled. The new generation makes the old probe's late result stale, so it is ignored.
+    const startedAt = state.trialStartedAt ?? state.openedAt
+    if (startedAt !== null && nowMs - startedAt >= policy.resetAfterMs) return { allowed: true, state: Object.freeze({ ...state, trialStartedAt: nowMs, generation: generationOf(state) + 1 }) }
+    return { allowed: false, state }
+  }
+  return { allowed: true, state: Object.freeze({ ...state, trialInFlight: true, trialStartedAt: nowMs }) }
 }
 
 /** Records a success. Results from an older generation than `admittedGeneration` are ignored. */
@@ -70,7 +79,8 @@ export function recordCircuitFailure(state: CircuitBreakerState, policy: Circuit
  */
 export function releaseCircuitAdmission(state: CircuitBreakerState, admittedGeneration: number): CircuitBreakerState {
   if (isStale(state, admittedGeneration) || state.status !== "half_open" || !state.trialInFlight) return state
-  return Object.freeze({ ...state, trialInFlight: false })
+  const { trialStartedAt: _released, ...rest } = state
+  return Object.freeze({ ...rest, trialInFlight: false })
 }
 
 /** In-process breaker over the pure state machine. Share one instance per downstream dependency. */

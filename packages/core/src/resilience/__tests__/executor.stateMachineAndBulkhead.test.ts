@@ -32,7 +32,7 @@ describe("circuit state machine exact transitions", () => {
     expect(admitCircuit(open, policy, 1_099).allowed).toBe(false)
     const probe = admitCircuit(open, policy, 1_100)
     expect(probe.allowed).toBe(true)
-    expect(probe.state).toEqual({ status: "half_open", consecutiveFailures: 2, openedAt: 1_000, trialInFlight: true, generation: 4 })
+    expect(probe.state).toEqual({ status: "half_open", consecutiveFailures: 2, openedAt: 1_000, trialInFlight: true, trialStartedAt: 1_100, generation: 4 })
   })
 
   it("treats an invalid generation as 0 when advancing", () => {
