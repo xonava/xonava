@@ -134,6 +134,13 @@ describe("defineEntity audit normalization", () => {
     }
   })
 
+  it("rejects a misspelled key in audit, routes or validation instead of dropping it", () => {
+    expect(messageOf(() => define({ audit: { includeValue: false } }))).toBe('Entity "person" audit has unknown key(s): includeValue. Allowed: resource, emitOn, includeValues, readAudit, fieldClassification, required, auditGuarantee, fallbackAuditGuarantee, requiredStateSemantics.')
+    expect(messageOf(() => define({ routes: { remove: false } }))).toBe('Entity "person" routes has unknown key(s): remove. Allowed: list, detail, create, update, delete.')
+    expect(messageOf(() => define({ validation: { idParam: { parse: (v: unknown) => v, parseAsync: async (v: unknown) => v } } }))).toBe('Entity "person" validation has unknown key(s): idParam. Allowed: idParams, createBody, updateBody, listQuery.')
+    expect(define({ audit: { includeValues: false }, routes: { delete: false } }).routes.delete).toBe(false)
+  })
+
   it("rejects audit configurations that carry the removed enabled flag", () => {
     expect(messageOf(() => define({ audit: { enabled: true } }))).toBe('Entity "person" audit must use false or a configuration object without enabled.')
   })
