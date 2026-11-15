@@ -172,6 +172,12 @@ export class InvalidJobPayloadError extends PermanentJobError {
 }
 
 export interface ClaimDueJobsArgs {
+  /**
+   * Claim only jobs that carry a stored execution authority. The dispatcher sets it unless `legacyAuthority` is configured, so
+   * jobs written before authority existed stay pending, untouched, until the operator opts in or re-enqueues them, instead of
+   * being claimed and dead-lettered. A store that cannot filter (no authority column) fails with a ConfigurationError.
+   */
+  requireAuthority?: boolean
   limit: number
   workerId: string
   leaseDurationMs: number
@@ -548,6 +554,11 @@ export interface JobStore {
   release?(args: ReleaseJobArgs): Promise<JobTransitionResult>
   cancel(args: CancelJobArgs): Promise<JobTransitionResult>
   findPending(args: FindPendingArgs): Promise<StoredJob[]>
+  /**
+   * Optional: how many claimable-in-principle jobs (pending or retrying) have no stored execution authority. The dispatcher
+   * warns with this count while it is not opting in to `legacyAuthority`; operators can read it to see what is waiting.
+   */
+  countWithoutAuthority?(args: { requester: JobRequester }): Promise<number>
 }
 
 export class JobIdempotencyConflictError extends Error {

@@ -1,6 +1,6 @@
 import { runAfterHooks, runBeforeHooks } from "./hooks"
 import { runAfterCommitHooks } from "./hooks"
-import { assertRequestBoundToOperation, createAuthorizationOperationContext, createPreparationOperationContext, createPostCommitOperationContext, createRepresentationContext, type PostCommitContext } from "./operationContext"
+import { assertRequestBoundToOperation, captureOperationExecutionAuthority, createAuthorizationOperationContext, createPreparationOperationContext, createPostCommitOperationContext, createRepresentationContext, type PostCommitContext } from "./operationContext"
 import type { InternalOperationRunContext } from "./operationRunContext"
 import type { AtomicBatchOperationDefinition, AtomicBatchPreparationContext } from "./operationDefinition"
 import { classifyAuditValue, defaultAuditSanitizer } from "../events/durability/audit"
@@ -89,6 +89,7 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
       addOutboxRecord: (record) => operation.addOutboxRecord(record),
       addDurableEffect: (entry) => operation.addDurableEffect(entry),
       addBestEffortEffect: (name, execute) => operation.addBestEffortEffect(name, execute),
+      captureExecutionAuthority: (captureArgs) => captureOperationExecutionAuthority(operation, authorizationPlan, captureArgs),
     }
     const prepared = await args.definition.prepare({ operation: preparationOperation, input })
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)

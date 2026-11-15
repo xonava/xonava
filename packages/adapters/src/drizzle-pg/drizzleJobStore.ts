@@ -361,14 +361,16 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
     const leaseExpiresAt = sql`now() + (${args.leaseDurationMs} * interval '1 millisecond')`
     const requesterScope = this.requesterFilters(args.requester)
     const scope = requesterScope.length > 0 ? and(...requesterScope) : undefined
+    const needAuthority = args.requireAuthority === true
+    if (needAuthority) assertAuthorityColumn(Boolean(j.authority), "Job store column map")
 
     await this.deadLetterExhaustedLeases(scope)
 
-    const due = or(
+    const due = and(or(
       and(inArray(j.status!, ["pending", "retrying"]), lt(j.attempts!, j.maxAttempts!), lte(j.nextAttemptAt ?? j.runAt!, now)),
       and(eq(j.status!, "running"), lt(j.attempts!, j.maxAttempts!), lt(j.leaseExpiresAt!, sql`now()`)),
-    )!
-    const dueFor = (alias: string) => sql`((${this.aliased(alias, j.status!)} IN ('pending', 'retrying') AND ${this.aliased(alias, j.attempts!)} < ${this.aliased(alias, j.maxAttempts!)} AND ${this.aliased(alias, j.nextAttemptAt ?? j.runAt!)} <= ${now})
+    ), ...(needAuthority ? [isNotNull(j.authority!)] : []))!
+    const dueFor = (alias: string) => sql`${needAuthority ? sql`${this.aliased(alias, j.authority!)} IS NOT NULL AND ` : sql``}((${this.aliased(alias, j.status!)} IN ('pending', 'retrying') AND ${this.aliased(alias, j.attempts!)} < ${this.aliased(alias, j.maxAttempts!)} AND ${this.aliased(alias, j.nextAttemptAt ?? j.runAt!)} <= ${now})
       OR (${this.aliased(alias, j.status!)} = 'running' AND ${this.aliased(alias, j.attempts!)} < ${this.aliased(alias, j.maxAttempts!)} AND ${this.aliased(alias, j.leaseExpiresAt!)} < now()))`
     // queue-overlap serialization: at most one job of the same partition
     // (within the same scope and tenant) may be running at a time.
@@ -539,6 +541,12 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
       const attempt = ((rows[0] as Record<string, unknown> | undefined)?.attempts as number | undefined) ?? 0
       const history = await this.recordExecution(args.jobId, "cancelled", attempt, "cancellation", args.reason, now)
       return { applied: true, transitionToken: history.token }
+  }
+
+  async countWithoutAuthority(args: { requester: GetJobByIdArgs["requester"] }): Promise<number> {
+    if (!this.jobs.authority) return 0
+    const rows = await this.db.select({ waiting: sql<number>`count(*)` }).from(this.jobsTable).where(and(inArray(this.jobs.status!, ["pending", "retrying"]), isNull(this.jobs.authority), ...this.requesterFilters(args.requester))).limit(1)
+    return Number((rows[0] as { waiting?: unknown } | undefined)?.waiting ?? 0)
   }
 
   async findPending(args: FindPendingArgs): Promise<StoredJob[]> {

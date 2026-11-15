@@ -142,6 +142,26 @@ describe("MySQL job store: execution authority", () => {
   })
 })
 
+describe("MySQL job store: authority-less rows are not claimed", () => {
+  it("adds the non-null authority filter to the claim and to the partition-head scan only when asked", async () => {
+    const run = async (extra: object) => {
+      const scripted = createScriptedMySqlPool((call) => (isSelect(call) ? [] : header(0)))
+      await new DrizzleMySqlJobStore(scripted.pool as never).claimDue({ limit: 5, workerId: "w", leaseDurationMs: 1000, requester: system, ...extra } as never)
+      return scripted.calls.map((call) => call.sql).filter((sql) => sql.includes("FOR UPDATE SKIP LOCKED") && sql.startsWith("SELECT j.*"))[0]!
+    }
+    const strict = await run({ requireAuthority: true })
+    expect(strict).toContain("AND j.authority IS NOT NULL AND ((status IN")
+    expect(strict).toContain("AND ahead.id<>j.id AND ahead.authority IS NOT NULL AND ((ahead.status")
+    expect(await run({})).toBe(CLAIM_SELECT)
+  })
+  it("counts the authority-less pending rows", async () => {
+    const scripted = createScriptedMySqlPool(() => [{ waiting: "3" }])
+    expect(await new DrizzleMySqlJobStore(scripted.pool as never).countWithoutAuthority({ requester: system })).toBe(3)
+    expect(scripted.calls[0]!.sql).toContain("authority IS NULL")
+    expect(scripted.calls[0]!.sql).toContain("status IN ('pending','retrying')")
+  })
+})
+
 describe("MySQL job store: exact statements", () => {
   it("enqueues with the exact insert and reads the row back by id", async () => {
     const scripted = createScriptedMySqlPool((call) => (isSelect(call) ? [jobRow()] : header(1)))

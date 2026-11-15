@@ -354,8 +354,8 @@ These differences are intentional. The differential suites accept exactly these 
 - **A `JobStore` without `start`.** A store that counts the attempt at claim time is a compatibility fallback and is
   deprecated (see [reservation and start](spec/execution.md#reservation-and-start-normative)). `JobStore.start` and
   `JobStore.capabilities` become required in 0.5.0.
-- **`legacyAuthority` on the job and workflow dispatchers.** It runs records that have no stored execution authority as a
-  named system identity during migration. It is removed in 0.5.0, when a record without authority always fails closed.
+- **`legacyAuthority` on the job and workflow dispatchers.** It claims and runs records that have no stored execution authority
+  as a named system identity during migration. It is removed in 0.5.0; from then on a record without authority is never run.
   See [Jobs and schedules](#jobs-and-schedules).
 - **`NewOutboxRecord`.** Use `NewDurableOutboxRecord` (provenance required) or `NewInternalOutboxRecord`
   (`kind: "internal"`) from `@xonava/core/events`; see [outbox provenance](spec/events/outbox-inbox.md#provenance).
@@ -398,15 +398,22 @@ These differences are intentional. The differential suites accept exactly these 
   with U+0000 still read back, so their jobs resume; only new writes are refused.
 - **Unknown job definitions** are held for at most `unknownDefinitionMaxDeferralMs` (24 hours by default)
   from their first deferral, then dead-lettered.
-- **Rows written before 0.4.3 have no execution authority.** Jobs, workflow instances and schedules carry a
-  `DurableExecutionAuthorityV1` (see [durable execution authority](spec/execution.md#durable-execution-authority-normative)).
-  Rows that predate the `authority` column have `NULL`, and a worker fails them closed: a job is dead-lettered with
-  `AUTHORITY_MISSING`, a workflow step fails with it. This is a behaviour change on upgrade. Backfill the column from a
-  trusted source, re-enqueue the work, or opt in to the deprecated `legacyAuthority` (below).
+- **Rows written before 0.4.3 have no execution authority, and wait until you opt in or re-enqueue them.** Jobs, workflow
+  instances and schedules carry a `DurableExecutionAuthority` (see
+  [durable execution authority](spec/execution.md#durable-execution-authority-normative)). Rows that predate the `authority`
+  column have `NULL`. A dispatcher without `legacyAuthority` does not claim them: the job and workflow `claimDue` filter on a
+  non-null authority, so your existing queue and in-flight workflows stay pending, untouched, rather than being dead-lettered
+  or failed. The dispatcher logs a warning with the number of waiting rows. To see them yourself:
+  `SELECT count(*) FROM jobs WHERE authority IS NULL AND status IN ('pending','retrying')` (and the same on the workflows table
+  for non-terminal statuses), or call `countWithoutAuthority()` on the stores. Drain them by backfilling the column from a
+  trusted source, re-enqueuing the work from a trusted operation, or opting in to the deprecated `legacyAuthority` (next
+  bullet). A job store whose column map has no `authority` column cannot claim without the opt-in (a `ConfigurationError`
+  names the migration).
 - **`legacyAuthority` (deprecated, removed in 0.5.0).** `dispatchDueJobs({ legacyAuthority: { mode: "system-identity",
-  identityId: "migration-bot" } })` and the same option on `dispatchWorkflows` run records with no stored authority as that
-  named system principal, in the record's own scope, and log a warning per job. It never applies to a record that has
-  authority, and a corrupt authority column is `AUTHORITY_INVALID`, not legacy. Use it only while draining pre-migration rows.
+  identityId: "migration-bot" } })` and the same option on `dispatchWorkflows` claim the authority-less rows and run them as that
+  named system principal, in the row's own scope, with a warning per job. It never applies to a row that has authority, and a
+  corrupt authority column is `AUTHORITY_INVALID` (terminal), not legacy. Use it only while draining pre-migration rows. A row
+  that somehow reaches a worker without authority and without the opt-in still fails closed with `AUTHORITY_MISSING`.
 - **Idempotent re-enqueue keeps the first authority.** An enqueue that returns an existing job for the same idempotency key
   returns that job with its original authority; the authority is not part of the job fingerprint.
 - **Schedules have no framework create path.** The host writes the `authority` column; use `encodeScheduleAuthority` for the

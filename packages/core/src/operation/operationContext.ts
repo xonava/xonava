@@ -393,20 +393,23 @@ export function createMutationOperationContext(operation: InternalOperationRunCo
     invoke,
     addDurableEffect: operation.addDurableEffect.bind(operation),
     addBestEffortEffect: operation.addBestEffortEffect.bind(operation),
-    captureExecutionAuthority: (args: CaptureExecutionAuthorityArgs) => {
-      const request = operation.request
-      if (!request) throw new ConfigurationError("captureExecutionAuthority requires an operation with a request context; deferred work never runs on ambient authority")
-      return createDurableExecutionAuthority({
-        from: { request },
-        causation: { kind: "operation", operationId: operation.operationId, operationKey: request.route.operationKey },
-        basis: executionAuthorityBasisFromPlan(plan),
-        definitionVersion: args.definitionVersion,
-        ...(args.definitionVersionRule !== undefined ? { definitionVersionRule: args.definitionVersionRule } : {}),
-        ...(args.revalidation !== undefined ? { revalidation: args.revalidation } : {}),
-        ...(args.scope !== undefined ? { scope: args.scope } : {}),
-        now: operation.services.clock.now(),
-      })
-    },
+    captureExecutionAuthority: (args: CaptureExecutionAuthorityArgs) => captureOperationExecutionAuthority(operation, plan, args),
+  })
+}
+
+/** Captures deferred-work authority from a running operation's request and (optional) authorization plan; see MutationOperationContext. */
+export function captureOperationExecutionAuthority(operation: Pick<InternalOperationRunContext, "request" | "operationId" | "services">, plan: AuthorizedExecutionPlan | undefined, args: CaptureExecutionAuthorityArgs): DurableExecutionAuthorityV1 {
+  const request = operation.request
+  if (!request) throw new ConfigurationError("captureExecutionAuthority requires an operation with a request context; deferred work never runs on ambient authority")
+  return createDurableExecutionAuthority({
+    from: { request },
+    causation: { kind: "operation", operationId: operation.operationId, operationKey: request.route.operationKey },
+    basis: executionAuthorityBasisFromPlan(plan),
+    definitionVersion: args.definitionVersion,
+    ...(args.definitionVersionRule !== undefined ? { definitionVersionRule: args.definitionVersionRule } : {}),
+    ...(args.revalidation !== undefined ? { revalidation: args.revalidation } : {}),
+    ...(args.scope !== undefined ? { scope: args.scope } : {}),
+    now: operation.services.clock.now(),
   })
 }
 

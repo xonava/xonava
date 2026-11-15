@@ -86,20 +86,23 @@ export async function assertMissingAndLegacyAuthority(backend: AuthorityBackend,
   const missing = await backend.jobStore.enqueue({ requester, job: newJob(tenantId, type, `${prefix}-l1`) })
   expect(missing.authority ?? null).toBeNull()
   const seen: JobExecutionContext[] = []
+  // Upgrade safety: without the opt-in the authority-less job is not claimed at all. It stays pending, untouched, and is counted.
   const closed = await dispatch(backend, jobRegistry(type, seen), tenantId, `${prefix}-closed`)
-  expect(closed).toMatchObject({ succeeded: 0, deadLettered: 1 })
+  expect(closed).toMatchObject({ claimed: 0, succeeded: 0, deadLettered: 0 })
   expect(seen).toHaveLength(0)
-  const dead = await backend.jobStore.getById({ id: missing.id, requester })
-  expect(dead).toMatchObject({ status: "dead_letter" })
-  expect(dead!.lastError).toContain("AUTHORITY_MISSING")
+  const waiting = await backend.jobStore.getById({ id: missing.id, requester })
+  expect(waiting).toMatchObject({ status: "pending", currentAttempt: 0, lastError: null })
+  expect(await backend.jobStore.countWithoutAuthority!({ requester })).toBeGreaterThanOrEqual(1)
 
   const legacy = await backend.jobStore.enqueue({ requester, job: newJob(tenantId, type, `${prefix}-l2`) })
   const ran = await dispatch(backend, jobRegistry(type, seen), tenantId, `${prefix}-legacy`, { legacyAuthority: LEGACY })
-  expect(ran).toMatchObject({ succeeded: 1, deadLettered: 0 })
+  expect(ran).toMatchObject({ succeeded: 2, deadLettered: 0 })
   expect(seen[0]!.authority.source).toBe("legacy-system")
   expect(seen[0]!.authority.identity.actor).toMatchObject({ id: "migration-bot", kind: "system" })
   expect(seen[0]!.authority.scope).toEqual(tenantScope(tenantId))
   expect((await backend.jobStore.getById({ id: legacy.id, requester }))?.status).toBe("succeeded")
+  expect((await backend.jobStore.getById({ id: missing.id, requester }))?.status).toBe("succeeded")
+  expect(await backend.jobStore.countWithoutAuthority!({ requester })).toBe(0)
 
   // A corrupt column is invalid, not missing: the opt-in does not run it.
   const corrupt = await backend.jobStore.enqueue({ requester, job: newJob(tenantId, type, `${prefix}-l3`), authority: authorityFor(tenantScope(tenantId)) })
@@ -167,9 +170,9 @@ export async function assertWorkflowAuthority(backend: AuthorityBackend, prefix:
   expect(await backend.workflowStore.get(withId)).toMatchObject({ status: "succeeded", authority })
   expect(JSON.parse((await backend.rawAuthority("workflows", withId))!)).toEqual(JSON.parse(encodeDurableExecutionAuthority(authority)))
   expect(seen.some((context) => context.instanceId === withoutId)).toBe(false)
-  const failed = await backend.workflowStore.get(withoutId)
-  expect(failed).toMatchObject({ status: "failed" })
-  expect(failed!.failure?.code).toBe("AUTHORITY_MISSING")
+  // Upgrade safety: the authority-less instance is not claimed; it waits untouched and is counted.
+  expect(await backend.workflowStore.get(withoutId)).toMatchObject({ status: "pending", stepAttempt: 0, revision: 0 })
+  expect(await backend.workflowStore.countWithoutAuthority!()).toBeGreaterThanOrEqual(1)
 
   const legacyId = `${prefix}-wf-legacy`
   await backend.workflowStore.start({ id: legacyId, workflowType: type, workflowVersion: 1, executionScope: tenantScope(tenantId), initialStep: "a", variables: {} })

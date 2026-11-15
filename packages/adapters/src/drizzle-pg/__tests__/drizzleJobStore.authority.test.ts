@@ -72,6 +72,30 @@ describe("PostgreSQL job store: execution authority", () => {
   })
 })
 
+describe("PostgreSQL job store: authority-less rows are not claimed", () => {
+  const claimSql = async (args: Record<string, unknown>, withColumn = true) => {
+    const { store, ops } = build((op) => (op.kind === "update" ? [] : []), withColumn)
+    await store.claimDue({ limit: 5, workerId: "w", leaseDurationMs: 1000, requester: system(), ...args } as never)
+    return ops.filter((op) => op.kind === "update").map((op) => op.where?.sql ?? "").join("\n")
+  }
+  const system = () => ({ scope: "tenant", tenantId: "t1", actorId: "u" })
+  it("adds the non-null authority filter to the claim and to the partition-head scan only when asked", async () => {
+    const strict = await claimSql({ requireAuthority: true })
+    expect(strict.match(/"authority" is not null/gi)?.length).toBeGreaterThanOrEqual(1)
+    expect(await claimSql({})).not.toMatch(/"authority" is not null/i)
+  })
+  it("fails when asked to filter a table that has no authority column", async () => {
+    const { store } = build(() => [], false)
+    await expect(store.claimDue({ limit: 5, workerId: "w", leaseDurationMs: 1000, requester: system(), requireAuthority: true } as never)).rejects.toThrow(/authority/)
+  })
+  it("counts the authority-less pending rows, and reports zero without the column", async () => {
+    const counting = build((op) => (op.kind === "select" ? [{ waiting: "4" }] : []))
+    expect(await counting.store.countWithoutAuthority!({ requester: system() as never })).toBe(4)
+    expect(counting.ops[0]!.where?.sql).toMatch(/"authority" is null/i)
+    expect(await build(() => [{ waiting: "9" }], false).store.countWithoutAuthority!({ requester: system() as never })).toBe(0)
+  })
+})
+
 describe("stored authority helpers", () => {
   it("reads null, undefined and empty as no authority, valid text as authority, anything else as an invalid marker", () => {
     expect(readStoredAuthority(null)).toBeNull()

@@ -8,6 +8,8 @@ import { createJobRegistry, dispatchDueJobs, type JobExecutionContext } from "@x
 import { pgCertificationUrl } from "./database.js"
 import { readPostgresMigration } from "../../fixtures/postgres/bootstrap.js"
 import { POSTGRES_FIXTURE_MIGRATIONS } from "../../fixtures/postgres/schema.js"
+import { createDrizzlePersistenceProvider } from "@xonava/adapters/drizzle-pg"
+import { assertOperationEnqueuesWithItsOwnAuthority } from "../shared/executionAuthorityOperation.js"
 import { runAuthorityScenarios, tenantRequester, type AuthorityBackend } from "../shared/executionAuthorityScenarios.js"
 
 // Own schema: other suites share this server. The deployment-owned tables (jobs, schedules) are created in their pre-0009 shape,
@@ -75,7 +77,7 @@ describe("PostgreSQL durable execution authority (migration 0009)", () => {
     expect(await q(`SELECT migration_id FROM ${SCHEMA}.xonava_schema_version WHERE migration_id = '0009_durable_execution_authority'`)).toHaveLength(1)
   })
 
-  it("fails a pre-existing job closed, and runs it only under the named legacy opt-in", async () => {
+  it("leaves a pre-existing job untouched, and runs it only under the named legacy opt-in", async () => {
     const requester = tenantRequester(LEGACY_TENANT)
     const stored = await jobStore.getById({ id: "pre-job", requester })
     expect(stored).toMatchObject({ id: "pre-job" })
@@ -84,15 +86,15 @@ describe("PostgreSQL durable execution authority (migration 0009)", () => {
     const registry = createJobRegistry()
     registry.register({ type: "pre.job", version: 1, scope: "tenant", maxAttempts: 3, retryDelayMs: 0, retryBackoffMultiplier: 1, decodePayload: (input) => input as Record<string, unknown>, execute: async (execution) => { seen.push(execution); return { success: true } } })
     const run = (extra: Record<string, unknown>) => dispatchDueJobs({ store: jobStore, registry, workerId: "pre-runner", leaseDurationMs: 30_000, claimLimit: 5, requester, ...extra } as never)
-    expect(await run({})).toMatchObject({ succeeded: 0, deadLettered: 1 })
+    expect(await run({})).toMatchObject({ claimed: 0, succeeded: 0, deadLettered: 0 })
     expect(seen).toHaveLength(0)
-    expect((await jobStore.getById({ id: "pre-job", requester }))!.lastError).toContain("AUTHORITY_MISSING")
-    await q(`UPDATE ${SCHEMA}.jobs SET status = 'pending', attempts = 0, last_error = NULL, next_attempt_at = now() - interval '1 minute', completed_at = NULL WHERE id = 'pre-job'`)
+    expect(await jobStore.getById({ id: "pre-job", requester })).toMatchObject({ status: "pending", currentAttempt: 0, lastError: null })
+    expect(await jobStore.countWithoutAuthority!({ requester })).toBe(1)
     expect(await run({ legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })).toMatchObject({ succeeded: 1 })
     expect(seen[0]!.authority).toMatchObject({ source: "legacy-system", identity: { actor: { id: "migration-bot" } }, scope: { kind: "tenant", tenantId: LEGACY_TENANT } })
   })
 
-  it("fails a pre-existing workflow instance closed with AUTHORITY_MISSING", async () => {
+  it("leaves a pre-existing workflow instance untouched until the opt-in", async () => {
     const instance = await workflowStore.get("pre-workflow")
     expect(instance!.authority ?? null).toBeNull()
   })
@@ -105,6 +107,11 @@ describe("PostgreSQL durable execution authority (migration 0009)", () => {
       setRawAuthority: async (table, id, value) => { await q(`UPDATE ${SCHEMA}.${table} SET authority = $2 WHERE id = $1`, [id, value]) },
     }
     await runAuthorityScenarios(backend, "pg-auth")
+  })
+
+  it("an operation run through the pipeline enqueues a job and a workflow that run with exactly its identity and scope", async () => {
+    const persistence = createDrizzlePersistenceProvider({ db: drizzle(pool), registry: { get: () => undefined } as never })
+    await assertOperationEnqueuesWithItsOwnAuthority({ persistence, jobStore, workflowStore, shape: "standard" }, "pg-op")
   })
 
   it("refuses to store authority through a column map without the authority column", async () => {

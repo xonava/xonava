@@ -6,6 +6,7 @@ import { createDrizzleD1Adapter, createDrizzleJobStore, createDrizzleScheduleSto
 import { createJobRegistry, dispatchDueJobs, type JobExecutionContext } from "@xonava/core/execution"
 import { openD1Fixture, type D1Fixture } from "./database.js"
 import { applyD1Migration } from "../../fixtures/d1/bootstrap.js"
+import { assertOperationEnqueuesWithItsOwnAuthority } from "../shared/executionAuthorityOperation.js"
 import { runAuthorityScenarios, tenantRequester, type AuthorityBackend } from "../shared/executionAuthorityScenarios.js"
 
 // Own Miniflare instance. The fixture bootstrap already ran 0009, but the deployment-owned `jobs` and `schedules` tables do not exist
@@ -73,17 +74,17 @@ describe("D1 durable execution authority (migration 0009)", () => {
     expect(await all("SELECT migration_id FROM xonava_schema_version WHERE migration_id = '0009_durable_execution_authority'")).toHaveLength(1)
   })
 
-  it("fails a pre-existing job closed, and runs it only under the named legacy opt-in", async () => {
+  it("leaves a pre-existing job untouched, and runs it only under the named legacy opt-in", async () => {
     const requester = tenantRequester(LEGACY_TENANT)
     expect((await jobStore.getById({ id: "pre-job", requester }))!.authority ?? null).toBeNull()
     const seen: JobExecutionContext[] = []
     const registry = createJobRegistry()
     registry.register({ type: "pre.job", version: 1, scope: "tenant", maxAttempts: 3, retryDelayMs: 0, retryBackoffMultiplier: 1, decodePayload: (input) => input as Record<string, unknown>, execute: async (execution) => { seen.push(execution); return { success: true } } })
     const dispatch = (extra: Record<string, unknown>) => dispatchDueJobs({ store: jobStore, registry, workerId: "pre-runner", leaseDurationMs: 30_000, claimLimit: 5, requester, ...extra } as never)
-    expect(await dispatch({})).toMatchObject({ succeeded: 0, deadLettered: 1 })
+    expect(await dispatch({})).toMatchObject({ claimed: 0, succeeded: 0, deadLettered: 0 })
     expect(seen).toHaveLength(0)
-    expect((await jobStore.getById({ id: "pre-job", requester }))!.lastError).toContain("AUTHORITY_MISSING")
-    await run("UPDATE jobs SET status = 'pending', attempts = 0, last_error = NULL, next_attempt_at = ?, completed_at = NULL WHERE id = 'pre-job'", Date.now() - 60_000)
+    expect(await jobStore.getById({ id: "pre-job", requester })).toMatchObject({ status: "pending", currentAttempt: 0, lastError: null })
+    expect(await jobStore.countWithoutAuthority!({ requester })).toBe(1)
     expect(await dispatch({ legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })).toMatchObject({ succeeded: 1 })
     expect(seen[0]!.authority).toMatchObject({ source: "legacy-system", identity: { actor: { id: "migration-bot" } }, scope: { kind: "tenant", tenantId: LEGACY_TENANT } })
   })
@@ -100,5 +101,17 @@ describe("D1 durable execution authority (migration 0009)", () => {
       setRawAuthority: async (table, id, value) => { await run(`UPDATE ${table === "workflows" ? "framework_workflows" : table} SET authority = ? WHERE id = ?`, value, id) },
     }
     await runAuthorityScenarios(backend, "d1-auth")
+  })
+
+  it("an operation run through the pipeline enqueues a job and a workflow that run with exactly its identity and scope", async () => {
+    // D1 has no interactive transactions, so a mutation is an atomic batch. The operation has no business rows, so a stub batch
+    // provider stands in for the persistence port; the job and workflow stores are the real D1 stores.
+    const persistence = {
+      dialect: "cloudflare-d1",
+      capabilities: { interactiveTransactions: false, atomicBatch: true, returningInsert: false, readSessions: false, jsonQueries: false, exactDecimal: false, persistentConnection: false },
+      repository: () => ({}),
+      executeAtomicBatch: async (plan: { items: readonly { kind: string }[] }) => plan.items.map((item) => ({ kind: item.kind, result: null })),
+    }
+    await assertOperationEnqueuesWithItsOwnAuthority({ persistence: persistence as never, jobStore, workflowStore, shape: "atomic-batch" }, "d1-op")
   })
 })

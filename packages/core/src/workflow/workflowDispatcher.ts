@@ -6,6 +6,7 @@ import { WorkflowDefinitionError, WorkflowLeaseLostError, WorkflowStateError, Wo
 import type { WorkflowRegistry } from "./workflowRegistry"
 import type { WorkflowDefinition, WorkflowInstance, WorkflowSignal, WorkflowStepDefinition, WorkflowStepResult } from "./types"
 import { TimeoutError } from "../domain/errors"
+import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
 import { DurableExecutionAuthorityError, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator, type LegacyExecutionAuthorityOptIn } from "../security/durableExecutionAuthority"
 import { assertTimerDelayWithinLimit } from "../execution/types"
 import { canRetryAfter, computeBackoffDelayMs, DEFAULT_BACKOFF_POLICY, type BackoffPolicy } from "../resilience/backoff"
@@ -50,6 +51,8 @@ export interface WorkflowDispatchOptions {
   cancellationGraceMs?: number
   /** Source of jitter in [0, 1); injectable for deterministic tests. */
   random?: () => number
+  /** Receives a warning when instances without stored authority are waiting (see `legacyAuthority`). */
+  telemetry?: TelemetryPort
   /**
    * Rechecks an instance's stored authority before each step (and compensation) runs when the authority's policy is
    * `revalidate-on-run`. An instance that requires revalidation with none configured fails closed (AUTHORITY_REVALIDATOR_MISSING).
@@ -426,7 +429,13 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
   const now = args.now ?? (() => clock.now())
   const result: WorkflowDispatchResult = { claimed: 0, advanced: 0, compensated: 0, retried: 0, deferred: 0, stalled: 0, leaseLost: 0, failed: 0 }
   if (args.signal?.aborted) return result
-  const claims = await args.store.claimDue({ workerId: args.workerId, limit: args.claimLimit, leaseDurationMs: args.leaseDurationMs, now: validNow(now) })
+  // Instances without a stored authority are not claimed unless the operator opts in: they wait, untouched, instead of failing.
+  const requireAuthority = args.legacyAuthority === undefined
+  const claims = await args.store.claimDue({ workerId: args.workerId, limit: args.claimLimit, leaseDurationMs: args.leaseDurationMs, now: validNow(now), ...(requireAuthority ? { requireAuthority: true } : {}) })
+  if (requireAuthority && typeof args.store.countWithoutAuthority === "function") {
+    const waiting = await args.store.countWithoutAuthority().catch(() => 0)
+    if (waiting > 0 && args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.instances_without_authority", severity: "warn", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", waiting }) })
+  }
   if (!Array.isArray(claims) || claims.length > args.claimLimit) throw new WorkflowStateError("Workflow store returned an invalid claim batch")
   result.claimed = claims.length
   let next = 0

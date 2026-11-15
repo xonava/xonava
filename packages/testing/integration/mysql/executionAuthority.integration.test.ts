@@ -9,6 +9,9 @@ import {
   applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration, applyMySqlSignalBufferingMigration,
   applyMySqlWorkflowSignalScopeMigration, readMySqlMigrationStatements,
 } from "../../fixtures/mysql/bootstrap.js"
+import { createDrizzleMySqlPersistenceProvider, DrizzleMySqlEntityRegistry } from "@xonava/adapters/drizzle-mysql"
+import { drizzle } from "drizzle-orm/mysql2"
+import { assertOperationEnqueuesWithItsOwnAuthority } from "../shared/executionAuthorityOperation.js"
 import { runAuthorityScenarios, tenantRequester, type AuthorityBackend } from "../shared/executionAuthorityScenarios.js"
 
 // Own database: other suites share this server. It is built at 0009 (every reference migration before 0010), seeded with rows from
@@ -69,7 +72,7 @@ describe("MySQL durable execution authority (migration 0010)", () => {
     expect(statements[3]).toBe("INSERT IGNORE INTO xonava_schema_version (migration_id) VALUES ('0010_durable_execution_authority')")
   })
 
-  it("fails a pre-existing job closed, and runs it only under the named legacy opt-in", async () => {
+  it("leaves a pre-existing job untouched, and runs it only under the named legacy opt-in", async () => {
     const requester = tenantRequester(LEGACY_TENANT)
     const stored = await jobStore.getById({ id: "pre-job", requester })
     expect(stored!.authority ?? null).toBeNull()
@@ -77,10 +80,10 @@ describe("MySQL durable execution authority (migration 0010)", () => {
     const registry = createJobRegistry()
     registry.register({ type: "pre.job", version: 1, scope: "tenant", maxAttempts: 3, retryDelayMs: 0, retryBackoffMultiplier: 1, decodePayload: (input) => input as Record<string, unknown>, execute: async (execution) => { seen.push(execution); return { success: true } } })
     const run = (extra: Record<string, unknown>) => dispatchDueJobs({ store: jobStore, registry, workerId: "pre-runner", leaseDurationMs: 30_000, claimLimit: 5, requester, ...extra } as never)
-    expect(await run({})).toMatchObject({ succeeded: 0, deadLettered: 1 })
+    expect(await run({})).toMatchObject({ claimed: 0, succeeded: 0, deadLettered: 0 })
     expect(seen).toHaveLength(0)
-    expect((await jobStore.getById({ id: "pre-job", requester }))!.lastError).toContain("AUTHORITY_MISSING")
-    await pool.query("UPDATE jobs SET status='pending', attempt=0, last_error=NULL, next_attempt_at=NOW(3)-INTERVAL 1 MINUTE, completed_at=NULL WHERE id='pre-job'")
+    expect(await jobStore.getById({ id: "pre-job", requester })).toMatchObject({ status: "pending", currentAttempt: 0, lastError: null })
+    expect(await jobStore.countWithoutAuthority!({ requester })).toBe(1)
     expect(await run({ legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })).toMatchObject({ succeeded: 1 })
     expect(seen[0]!.authority).toMatchObject({ source: "legacy-system", identity: { actor: { id: "migration-bot" } }, scope: { kind: "tenant", tenantId: LEGACY_TENANT } })
   })
@@ -97,6 +100,11 @@ describe("MySQL durable execution authority (migration 0010)", () => {
       setRawAuthority: async (table, id, value) => { await pool.query(`UPDATE ${table} SET authority=? WHERE id=?`, [value, id]) },
     }
     await runAuthorityScenarios(backend, "my-auth")
+  })
+
+  it("an operation run through the pipeline enqueues a job and a workflow that run with exactly its identity and scope", async () => {
+    const persistence = createDrizzleMySqlPersistenceProvider({ db: drizzle(pool as never) as never, registry: new DrizzleMySqlEntityRegistry() as never })
+    await assertOperationEnqueuesWithItsOwnAuthority({ persistence, jobStore, workflowStore, shape: "standard" }, "my-op")
   })
 
   it("stores a long authority exactly, without truncation", async () => {

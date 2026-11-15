@@ -467,3 +467,42 @@ describe("inbox replay authority", () => {
     expect(() => replay(replayAuthority({ actorId: "someone-else" }))).toThrow(/requester's provenance/)
   })
 })
+
+describe("upgrade safety: authority-less rows are not claimed", () => {
+  const LEGACY = { mode: "system-identity", identityId: "bot" } as const
+  function jobRun(config: Record<string, unknown>, waiting?: number) {
+    const claimDue = vi.fn(async (..._args: unknown[]) => [] as never[])
+    const countWithoutAuthority = vi.fn(async (..._args: unknown[]) => waiting ?? 0)
+    const events: Array<{ name?: string; severity?: string; attributes?: Record<string, unknown>; message?: string }> = []
+    const store = { claimDue, ...(waiting === undefined ? {} : { countWithoutAuthority }) }
+    return dispatchDueJobs({ store: store as never, registry: createJobRegistry(), workerId: "w", leaseDurationMs: 900, claimLimit: 5, requester: { scope: "system" }, telemetry: { emit: (event: never) => { events.push(event) } }, ...config } as never).then(() => ({ claimDue, countWithoutAuthority, events }))
+  }
+  it("asks the store for authority-bearing jobs only, unless legacyAuthority is set", async () => {
+    expect((await jobRun({})).claimDue.mock.calls[0]![0]).toMatchObject({ requireAuthority: true })
+    expect("requireAuthority" in ((await jobRun({ legacyAuthority: LEGACY })).claimDue.mock.calls[0]![0] as object)).toBe(false)
+  })
+  it("warns with the count of waiting authority-less jobs, and only when it matters", async () => {
+    const warned = await jobRun({}, 3)
+    expect(JSON.stringify(warned.events)).toContain("Jobs without execution authority are waiting")
+    expect(JSON.stringify(warned.events)).toContain("3")
+    expect(JSON.stringify((await jobRun({}, 0)).events)).not.toContain("without execution authority")
+    const opted = await jobRun({ legacyAuthority: LEGACY }, 5)
+    expect(opted.countWithoutAuthority).not.toHaveBeenCalled()
+    const failing = await jobRun({}, 1)
+    expect(failing.countWithoutAuthority).toHaveBeenCalledOnce()
+  })
+  it("workflow dispatcher claims with requireAuthority and warns", async () => {
+    const run = async (options: Record<string, unknown>, waiting: number) => {
+      const claimDue = vi.fn(async (..._args: unknown[]) => [] as never[])
+      const events: unknown[] = []
+      await dispatchWorkflows({ store: { claimDue, countWithoutAuthority: async () => waiting } as never, registry: {} as never, workerId: "w", claimLimit: 1, leaseDurationMs: 1000, telemetry: { emit: (event: never) => { events.push(event) } }, ...options } as never)
+      return { claimDue, events }
+    }
+    const strict = await run({}, 2)
+    expect(strict.claimDue.mock.calls[0]![0]).toMatchObject({ requireAuthority: true })
+    expect(JSON.stringify(strict.events)).toContain("workflow.dispatch.instances_without_authority")
+    const opted = await run({ legacyAuthority: LEGACY }, 2)
+    expect("requireAuthority" in (opted.claimDue.mock.calls[0]![0] as object)).toBe(false)
+    expect(opted.events).toEqual([])
+  })
+})
