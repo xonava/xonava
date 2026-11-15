@@ -251,7 +251,7 @@ function buildAudit<TInput, TResult>(args: { operation: InternalOperationRunCont
   }
   if (args.auditMode === "transactional") return record
   if (args.auditMode === "outbox") {
-    args.operation.addOutboxRecord({ id: args.operation.services.idGenerator(), type: "framework.audit.write", version: 1, tenantId: record.tenantId, scope: args.operation.request!.scope, scopeId: args.operation.request!.scopeId, aggregateType: record.resourceType, aggregateId: record.resourceId, payload: record as unknown as Record<string, unknown>, idempotencyKey: `audit:${args.operation.operationId}:${config.action}`, occurredAt: record.occurredAt })
+    args.operation.addOutboxRecord({ kind: "internal", id: args.operation.services.idGenerator(), type: "framework.audit.write", version: 1, tenantId: record.tenantId, scope: args.operation.request!.scope, scopeId: args.operation.request!.scopeId, aggregateType: record.resourceType, aggregateId: record.resourceId, payload: record as unknown as Record<string, unknown>, idempotencyKey: `audit:${args.operation.operationId}:${config.action}`, occurredAt: record.occurredAt })
   } else if (args.operation.auditSink) {
     args.operation.addBestEffortEffect("audit-write", () => args.operation.auditSink!.write(record))
   }

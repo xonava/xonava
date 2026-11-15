@@ -61,7 +61,7 @@ const audit: AuditRecord = {
   newValue: { name: "created" },
 }
 
-const outbox: OutboxRecord = {
+const outbox: OutboxRecord = { kind: "internal",
   id: "outbox-1",
   type: "test.created",
   version: 1,

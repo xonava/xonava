@@ -18,7 +18,7 @@ const outboxTable = sqliteTable("outbox_events", {
   payload: text("payload").notNull(),
 }, (table) => [uniqueIndex("outbox_idempotency_unique").on(table.idempotencyScope, table.idempotencyKey)])
 
-const record: OutboxRecord = {
+const record: OutboxRecord = { kind: "internal",
   id: "event-1",
   type: "appointment.created",
   version: 1,

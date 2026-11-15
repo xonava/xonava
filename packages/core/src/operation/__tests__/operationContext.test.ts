@@ -112,7 +112,7 @@ describe("operation context boundaries", () => {
      }))
     const mutation = createMutationOperationContext(operation)
 
-    mutation.addDurableEffect({ name: "publish", outbox: { type: "context-event", version: 1, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "fixture", aggregateId: "1", payload: { id: "1" }, idempotencyKey: "context-event-1" } })
+    mutation.addDurableEffect({ name: "publish", outbox: { kind: "internal", type: "context-event", version: 1, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "fixture", aggregateId: "1", payload: { id: "1" }, idempotencyKey: "context-event-1" } })
 
     expect(Object.keys(mutation)).toContain("addDurableEffect")
     expect(Object.keys(mutation)).toContain("addBestEffortEffect")

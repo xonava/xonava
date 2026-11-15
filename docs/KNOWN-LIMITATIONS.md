@@ -357,6 +357,10 @@ These differences are intentional. The differential suites accept exactly these 
 - **`legacyAuthority` on the job and workflow dispatchers.** It runs records that have no stored execution authority as a
   named system identity during migration. It is removed in 0.5.0, when a record without authority always fails closed.
   See [Jobs and schedules](#jobs-and-schedules).
+- **`NewOutboxRecord`.** Use `NewDurableOutboxRecord` (provenance required) or `NewInternalOutboxRecord`
+  (`kind: "internal"`) from `@xonava/core/events`; see [outbox provenance](spec/events/outbox-inbox.md#provenance).
+  The alias is the classified union, so a record without provenance and without `kind: "internal"` is now rejected at
+  registration. The alias is removed in 0.5.0.
 
 ## Entities, queries, and idempotency
 

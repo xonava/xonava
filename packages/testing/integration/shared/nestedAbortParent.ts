@@ -14,7 +14,7 @@ function failingChain(prefix: string, catchAt: "none" | "l1" | "l2"): Chain {
     execute: async ({ operation }) => {
       const id = `${prefix}-${name}`
       await operation.persistence.repository(nestedItemEntity).insert({ id, name })
-      operation.addDurableEffect({ name: `${name}-created`, outbox: { type: `nested.${name}.created`, version: 1, tenantId: null, scope, scopeId: encodeExecutionScopeId(scope), aggregateType: "nestedItem", aggregateId: id, payload: { id }, idempotencyKey: `nested-${id}` } })
+      operation.addDurableEffect({ name: `${name}-created`, outbox: { kind: "internal", type: `nested.${name}.created`, version: 1, tenantId: null, scope, scopeId: encodeExecutionScopeId(scope), aggregateType: "nestedItem", aggregateId: id, payload: { id }, idempotencyKey: `nested-${id}` } })
       if (childName === undefined) throw new BusinessRuleError("deepest level failed")
       const invoked = operation.invoke(definitions[childName]!, {})
       if (catchAt === name) await invoked.catch(() => undefined)

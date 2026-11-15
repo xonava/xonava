@@ -355,11 +355,11 @@ runAtomicBatchContractTests("local memory provider", {
   createAtomicPlan: (): AtomicBatchPlan<Command> => ({ items: [
     { kind: "command", command: { kind: "write", id: "row-1" } },
     { kind: "audit", record: auditRecord },
-    { kind: "outbox", record: { id: "outbox-1", type: "row.created", version: 1, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "row", aggregateId: "row-1", payload: {}, idempotencyKey: "row-1", occurredAt: new Date("2026-01-01T00:00:00.000Z") } },
+    { kind: "outbox", record: { kind: "internal", id: "outbox-1", type: "row.created", version: 1, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "row", aggregateId: "row-1", payload: {}, idempotencyKey: "row-1", occurredAt: new Date("2026-01-01T00:00:00.000Z") } },
   ] }),
 })
 
-const concurrencyRecord: OutboxRecord = {
+const concurrencyRecord: OutboxRecord = { kind: "internal",
   id: "outbox-contract-1", type: "row.created", version: 1, tenantId: "tenant-a", scope: { kind: "tenant", tenantId: "tenant-a" }, scopeId: "fscope:v1:eyJraW5kIjoidGVuYW50IiwidGVuYW50SWQiOiJ0ZW5hbnQtYSJ9" as never, aggregateType: "row", aggregateId: "row-1", payload: { value: "created" }, idempotencyKey: "row-1-created", occurredAt: new Date("2026-01-01T00:00:00.000Z"),
 }
 
