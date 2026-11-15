@@ -101,6 +101,15 @@ describe("failing schedules back off", () => {
     expect(emit).toHaveBeenCalledWith(expect.objectContaining({ attributes: expect.objectContaining({ message: "Schedule failure backoff", scheduleId: "s1", consecutiveFailures: 5, retryAt: new Date(now.getTime() + 16_000).toISOString() }) }))
   })
 
+  it("clamps the retry time to the Date range, so a huge maxDelayMs fails one schedule and not the whole tick", async () => {
+    const s = stores([claim({ scheduleId: "bad", claimToken: "claim-bad", payload: "not-json", consecutiveFailures: 60 }), claim({ scheduleId: "healthy" })])
+    const result = await materializeDueSchedules({ ...s, workerId: "w", now, failureBackoff: { initialDelayMs: 1, maxDelayMs: Number.MAX_SAFE_INTEGER } })
+    expect(result.errors).toHaveLength(1)
+    expect(result.schedulesProcessed).toBe(1)
+    expect(s.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ scheduleId: "bad", lastStatus: "failed", retryAt: new Date(8_640_000_000_000_000) }))
+    expect(s.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ scheduleId: "healthy", lastStatus: "fired" }))
+  })
+
   it.each([undefined, null, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, MAX_SCHEDULE_FAILURE_COUNT + 1, "2"])("refuses a claim whose consecutiveFailures is %s without writing to it, and still runs the other claims", async (count) => {
     const broken = { ...claim({ scheduleId: "broken", claimToken: "claim-b" }), consecutiveFailures: count } as unknown as FencedScheduleClaim
     const s = stores([broken, claim({ scheduleId: "healthy" })])

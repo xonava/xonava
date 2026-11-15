@@ -4,6 +4,7 @@ import { assertTimerDelayWithinLimit, MAX_SCHEDULE_FAILURE_COUNT, scheduleCorrel
 import type { FencedScheduleClaim, ScheduleStore } from "./scheduleStore"
 import { computeScheduleOccurrences, shouldFireSchedule, calculateNextRun } from "./scheduleCalculator"
 import { ConfigurationError, ValidationError } from "../domain"
+import { MAX_DATE_MS } from "./retryPolicy"
 import { isScheduleEffective } from "./scheduleLifecycle"
 import { createTelemetryLogger, type TelemetryPort } from "../telemetry/telemetry"
 import { deriveDurableExecutionAuthority, resolveRunAuthority, type DurableExecutionAuthorityV1 } from "../security/durableExecutionAuthority"
@@ -390,7 +391,9 @@ export async function materializeDueSchedules(args: {
       if (!isLeaseLost && failureCountValid) {
         // This failure is the next one in a row; the store increments the persisted counter in the same fenced write.
         const consecutiveFailures = Math.min(claim.consecutiveFailures + 1, MAX_SCHEDULE_FAILURE_COUNT)
-        const retryAt = new Date(now.getTime() + scheduleFailureBackoffDelayMs(consecutiveFailures, failureBackoff))
+        // Clamped to the Date range: a very large maxDelayMs must not make retryAt an Invalid Date, whose toISOString()
+        // would throw here and abort the whole tick.
+        const retryAt = new Date(Math.min(now.getTime() + scheduleFailureBackoffDelayMs(consecutiveFailures, failureBackoff), MAX_DATE_MS))
         log.warn("Schedule failure backoff", { scheduleId: claim.scheduleId, consecutiveFailures, retryAt: retryAt.toISOString() })
         await args.scheduleStore.advanceSchedule({
           scheduleId: claim.scheduleId,
