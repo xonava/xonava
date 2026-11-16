@@ -367,6 +367,9 @@ export class CacheService {
     // makes the bound and same-key coalescing hold even for re-entrant resolvers.
     const work = Promise.resolve().then(async () => {
       const value = await resolver()
+      // `undefined` is how a miss reads back, so storing it would create an entry that can never be served (has() true,
+      // every lookup re-running the resolver). It is returned to the caller and not cached.
+      if (value === undefined) return value
       if (tags.length > 0) {
         const currentGeneration = await this.getTagGeneration(tags)
         if (currentGeneration !== generation) return value

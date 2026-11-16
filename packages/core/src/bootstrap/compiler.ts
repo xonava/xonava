@@ -65,6 +65,18 @@ function validateFormats(registry: CompiledDurableFormatRegistry, definitions: r
     const indexed = registry.byFormatId.get(entry.formatId)
     if (!indexed || indexed.formatVersion !== entry.formatVersion || !entry.readableVersions.includes(entry.formatVersion)) fail(`durable format ${entry.formatId} is not current-version readable`)
   }
+  // The runtime decodes framework formats against its built-in registry, whatever registry the plan was compiled with.
+  // A caller registry may add its own formats, but it cannot claim that a framework format reads or writes a version
+  // the runtime does not: the readers-before-writers check below would then certify something the runtime rejects.
+  if (registry !== COMPILED_DURABLE_FORMAT_REGISTRY_V1) {
+    for (const entry of registry.entries) {
+      const runtime = COMPILED_DURABLE_FORMAT_REGISTRY_V1.byFormatId.get(entry.formatId)
+      if (!runtime) continue
+      if (entry.formatVersion !== runtime.formatVersion || !entry.readableVersions.every(v => runtime.readableVersions.includes(v))) {
+        fail(`durable format ${entry.formatId} claims versions the runtime registry does not support`)
+      }
+    }
+  }
   for (const definition of definitions) for (const required of definition.requiredFormats ?? []) {
     const actual = registry.byFormatId.get(required.formatId)
     if (!actual) fail(`missing durable format ${required.formatId} required by ${definitionId(definition)}`)

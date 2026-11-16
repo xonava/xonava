@@ -84,6 +84,18 @@ describe("delete and set reach stored tagged entries", () => {
   })
 })
 
+describe("undefined resolver results", () => {
+  it.each([[[]], [["tag"]]] as const)("returns undefined without caching it (tags: %j)", async (tags) => {
+    const adapter = memoryAdapter()
+    const cache = new CacheService({ adapter })
+    await expect(cache.getOrSet("k", async () => undefined, [...tags])).resolves.toBeUndefined()
+    // Nothing unreadable is left behind: no entry, so has() agrees with get().
+    expect([...adapter.values.values()]).not.toContain(undefined)
+    await expect(cache.has("k")).resolves.toBe(false)
+    await expect(cache.getOrSet("k", async () => "later", [...tags])).resolves.toBe("later")
+  })
+})
+
 describe("cache in-flight invalidation", () => {
   it.each(["delete", "set"] as const)("fences a tagged in-flight lookup on %s, so its stale value is neither written nor joined", async (operation) => {
     const adapter = memoryAdapter()

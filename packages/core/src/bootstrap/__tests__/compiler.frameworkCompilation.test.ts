@@ -199,12 +199,24 @@ describe("durable formats", () => {
     expect(failure(reg(), { durableFormats: registryOf([a], ["other.format"]) })).toBe(`durable format ${a.formatId} is not current-version readable`)
     expect(failure(reg(), { durableFormats: { entries: [a], byFormatId: new Map([[a.formatId, { ...a, formatVersion: 2, readableVersions: [1, 2] }]]) } })).toBe(`durable format ${a.formatId} is not current-version readable`)
     expect(failure(reg(), { durableFormats: registryOf([{ ...a, readableVersions: [2] }]) })).toBe(`durable format ${a.formatId} is not current-version readable`)
-    expect(compileFramework(reg(), { ...BASE, durableFormats: registryOf([{ ...a, readableVersions: [1, 2] }]) }).durableFormats.entries).toHaveLength(1)
+    // A caller's own format may read several versions.
+    expect(compileFramework(reg(), { ...BASE, durableFormats: registryOf([{ ...a, formatId: "custom.format", readableVersions: [1, 2] }]) }).durableFormats.entries).toHaveLength(1)
+  })
+
+  it("refuses a caller registry that claims a framework format reads or writes a version the runtime does not", () => {
+    const a = entryOf(0)
+    const overclaim = `durable format ${a.formatId} claims versions the runtime registry does not support`
+    expect(failure(reg(), { durableFormats: registryOf([{ ...a, readableVersions: [1, 2] }]) })).toBe(overclaim)
+    expect(failure(reg(), { durableFormats: registryOf([{ ...a, formatVersion: 2, readableVersions: [1, 2] }]) })).toBe(overclaim)
+    // The readers-before-writers check can therefore no longer pass for a version assertFormatSupported rejects.
+    expect(failure(reg(needs(a.formatId, [1, 2])), { durableFormats: registryOf([{ ...a, readableVersions: [1, 2] }]) })).toBe(overclaim)
+    // Restating the runtime's own entry, alone or beside custom formats, is fine.
+    expect(compileFramework(reg(), { ...BASE, durableFormats: registryOf([a, { ...a, formatId: "custom.format", readableVersions: [1, 2] }]) }).durableFormats.entries).toHaveLength(2)
   })
 
   it("checks the formats each definition requires", () => {
     const id = entryOf(0).formatId
-    const wide: CompiledDurableFormat = { ...entryOf(0), readableVersions: [1, 2] }
+    const wide: CompiledDurableFormat = { ...entryOf(0), formatId: "custom.wide", readableVersions: [1, 2] }
     expect(failure(reg(needs("absent.format", [1])))).toBe("missing durable format absent.format required by entity:e")
     expect(failure(reg(needs(id, [1, 2])))).toBe(`durable format ${id} reader incompatibility`)
     expect(failure(reg(needs(id, [2, 1])))).toBe(`durable format ${id} reader incompatibility`)
@@ -212,7 +224,7 @@ describe("durable formats", () => {
     expect(compileFramework(reg(needs(id, [])), BASE).definitions.entities.has("e")).toBe(true)
     expect(compileFramework(reg(needs(id, [1], 1)), BASE).definitions.entities.has("e")).toBe(true)
     expect(compileFramework(reg(needs(id, [1])), BASE).definitions.entities.has("e")).toBe(true)
-    expect(compileFramework(reg(needs(id, [1, 2])), { ...BASE, durableFormats: registryOf([wide]) }).definitions.entities.has("e")).toBe(true)
+    expect(compileFramework(reg(needs(wide.formatId, [1, 2])), { ...BASE, durableFormats: registryOf([wide]) }).definitions.entities.has("e")).toBe(true)
   })
 })
 
