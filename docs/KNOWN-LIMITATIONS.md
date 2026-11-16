@@ -51,6 +51,12 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0007_schedule_failure_count.sql`      | Yes (0.4.0); map the column as `failureCount`, or the schedule store refuses to start; apply it after `0006` |
 | MySQL      | `0008_schedule_failure_count.sql`      | Yes (0.4.0); the schedule store reads and writes `failure_count`; apply it after `0007`              |
 | D1         | `0007_schedule_failure_count.sql`      | Yes (0.4.0); map the column as `failureCount`, or the schedule store refuses to start; apply it after `0006` |
+| PostgreSQL | `0008_workflow_signal_scope.sql`       | Yes (0.4.3); signal ids become unique per instance; the store's insert targets `(instance_id, id)`, so it fails without the new key; apply it after `0007` |
+| MySQL      | `0009_workflow_signal_scope.sql`       | Yes (0.4.3); signal ids become unique per instance (the store works on the old key but keeps dropping a reused id until it is applied); apply it after `0008` |
+| D1         | `0008_workflow_signal_scope.sql`       | Yes (0.4.3); signal ids become unique per instance (the store works on the old key but keeps dropping a reused id until it is applied); apply it after `0007` |
+| PostgreSQL | `0009_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` text column to `jobs`, `schedules` and `workflows`; map it as `authority` in the job and schedule column maps. Without it a job or workflow cannot be enqueued with authority (the store throws), and rows without authority fail closed; apply it after `0008` |
+| MySQL      | `0010_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` MEDIUMTEXT column to `jobs`, `schedules` and `workflows`; apply it after `0009` |
+| D1         | `0009_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` TEXT column to `framework_workflows`, `jobs` and `schedules`; map it as `authority` in the job and schedule tables; apply it after `0008` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -62,6 +68,14 @@ transition, so an un-migrated workflow table breaks every workflow commit, not o
 - **PostgreSQL `0002` is safe to re-run**, but it holds an exclusive lock on `workflow_signals`
   during its backfill and unique-index build.
 - **MySQL `0002` rebuilds tables** through `MODIFY` statements. Plan a maintenance window.
+- **Workflow signal scope (PostgreSQL `0008`, MySQL `0009`, D1 `0008`)** swaps the primary key of `workflow_signals`
+  for a composite primary key `(instance_id, id)` and adds a plain index on `id`. Existing rows need no change (the old key made
+  every id unique, so every pair is unique). PostgreSQL swaps `workflow_signals_pkey` in one statement and is safe
+  to re-run; it builds the index under an exclusive lock. MySQL rebuilds the table in one `ALTER`; apply it once. D1
+  (SQLite) cannot drop a primary key, so the file renames the old table to `framework_workflow_signals_before_0008`,
+  creates the new table and copies the rows into it (a published migration never drops a table); apply it once, and
+  `DROP TABLE framework_workflow_signals_before_0008` yourself when you have checked the copy. The old PostgreSQL key is named `workflow_signals_pkey`; a
+  renamed table needs its own constraint name in the file.
 - **Create PostgreSQL indexes with `CREATE INDEX CONCURRENTLY`** in production. It cannot run inside a
   transaction or a `DO` block.
 - **MySQL `0006` rebuilds every framework table** (`MODIFY` of identifier columns to `utf8mb4_0900_bin`, plus a new
@@ -225,11 +239,17 @@ MySQL `TIMESTAMP` columns compare in the session time zone, so every MySQL sessi
 every pooled connection use a UTC session (for example, set `time_zone` to `'+00:00'` when a connection
 opens). `DATE` and `DATETIME` columns are not affected.
 
-### Globally unique signal identifiers
+### Workflow signal identifiers are per instance
 
-Workflow signal identifiers are deduplicated across all instances and tenants. Use globally unique
-identifiers such as UUIDs. A signal whose identifier was already used for another instance returns
-`duplicate: true` and is dropped.
+A signal is identified by its instance and its identifier. Delivering the same identifier to another instance, or in
+another tenant, stores a separate receipt, and delivering it twice to one instance returns `duplicate: true` and
+stores nothing (PostgreSQL `0008`, MySQL `0009`, D1 `0008`). Before 0.4.3 an identifier was unique across all
+instances and tenants, so reusing one on another instance silently dropped the signal; reusing identifiers across
+instances therefore starts delivering after the upgrade. Pass `dedupe: "global"` to `deliverSignal` to keep the old
+rule for one delivery: an identifier already stored for any instance is a duplicate. The option is checked per
+delivery, so it only sees receipts that exist: a default delivery of the same identifier to another instance stays
+accepted. The global check is a lookup in the same transaction (an advisory lock on PostgreSQL, a named lock on MySQL,
+and a conditional insert in D1's atomic batch) and costs one extra index probe on `workflow_signals.id`.
 
 ### Entity cache prefixes
 
@@ -242,8 +262,9 @@ registry, or registered as bare descriptors, must call `assertUniqueEntityCacheP
 These differences are intentional. The differential suites accept exactly these behaviours.
 
 - **D1 claim read-back.** D1 reads a claimed job back in a separate statement after the claim `UPDATE`.
-  A `cancel` that lands between the two can leave the claim result without a job whose attempt it
-  consumed. The job ends `cancelled` either way.
+  A `cancel` that lands between the two can leave the claim result without a job it reserved (no
+  attempt was counted for it). The job ends `cancelled` either way. `start` has no such gap: it reads the
+  started job back in the same `UPDATE ... RETURNING`.
 - **Transactions on D1.** D1 has no interactive transactions. Commit-outcome classification is proven
   on PostgreSQL and MySQL only.
 - **MySQL transaction timeouts.** Timeouts use a session `max_execution_time` and
@@ -267,19 +288,38 @@ These differences are intentional. The differential suites accept exactly these 
 
 - **MySQL sequence first allocation can deadlock.** Concurrent first allocations of one `sequences` key
   can deadlock (InnoDB error 1213) when the transaction holding the key rolls back. The database aborts one
-  caller, so callers must retry the whole transaction. Committed numbers stay gapless and unique; a rolled-back
-  allocation restores the counter.
-- **No savepoints.** A failed nested operation fails its parent, but its own writes are not rolled back
-  individually. The parent's whole transaction rolls back.
+  caller, which sees a `RetryablePersistenceError` with `classification: "deadlock"`. Declare
+  `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 5, on: ["deadlock"] } }` on the operation so the
+  framework replays the whole attempt (see
+  [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); without it callers must retry the
+  whole transaction themselves. Committed numbers stay gapless and unique; a rolled-back allocation restores the
+  counter.
+- **No savepoints.** A nested operation can never commit on its own: a failed child aborts the whole root
+  transaction, even when the parent catches the error (the `abort-parent` invariant in
+  [operations](spec/operations.md#nested-atomicity-abort-parent-normative)). A child that must be able to fail
+  independently runs as a separate top-level operation. Opt-in savepoints on PostgreSQL and MySQL remain
+  future work.
 - **Driver errors.** Drizzle adapters report any non-framework error that escapes a transaction as
-  `PersistenceError`, with driver detail removed. Business code should throw framework errors (for
-  example `BusinessRuleError`) so its own failures reach the caller.
+  a framework error with driver detail removed (`PersistenceError` when the failure is not recognised).
+  Persistence errors carry a stable `classification` (`deadlock`, `serialization_failure`, `lock_timeout`,
+  `unique_violation`, `unknown`), derived from engine codes along the cause chain; it never carries
+  driver text, and anything unrecognised is `unknown`. Recognised failures keep their existing error
+  type (a deadlock is a `RetryablePersistenceError`, a unique violation a `ConflictError`, a PostgreSQL
+  lock timeout a `TimeoutError`), so read `classification` on those as well. Business code should throw
+  framework errors (for example `BusinessRuleError`) so its own failures reach the caller.
+- **D1 primary-key violations.** A D1 primary-key violation is not mapped to `ConflictError`; it surfaces as a
+  `PersistenceError` whose `classification` is `unique_violation`, while a unique-index violation is a
+  `ConflictError` with the same classification.
 - **Telemetry redaction is broad by design.** The `token` pattern also matches keys such as `maxTokens`.
 - **Deadlines.** Database-enforced deadlines are available only where the adapter reports the
   `transactionTimeouts` capability.
 
 ## Authorization
 
+- **Strict mutation-plan mode and atomic-batch.** `requireMutationPlan` does not support atomic-batch
+  mutations yet: they cannot carry a mutation plan (their commands are opaque), so the pipeline refuses
+  them with a `ConfigurationError` before authorizing. Keep the option off for environments that run
+  atomic-batch mutations.
 - **Read allowlists in the lowest tier.** A lowest-tier allow with a read map narrows the readable
   fields even when a higher tier decides the row, because read maps are allowlists.
 - **Soft deletes.** If an ABAC policy condition references a soft-delete field, plan-constrained soft
@@ -288,11 +328,39 @@ These differences are intentional. The differential suites accept exactly these 
   `Date` that is not UTC midnight is evaluated as that instant. If the database casts it to a calendar
   date, a date-equality deny can be bypassed. JSON request bodies cannot produce `Date` values, so this
   affects only server-side hooks that write `Date`s. Write `date` values as `YYYY-MM-DD` strings in those
-  hooks.
+  hooks, or opt the field in to strict calendar dates with `strictDate: true` in its ABAC catalog entry
+  (`{ key: "dueOn", type: "date", operators: [...], strictDate: true }`). A strict field accepts only a real
+  `YYYY-MM-DD` string and rejects every `Date` (even at UTC midnight: a driver serializes a `Date` in the
+  process's local time zone, so storage could write a different day than the one authorized), number or other
+  type with a `ValidationError` before the write is authorized. Strict becomes the
+  default in 0.5.0.
 - **Trusted scopes.** Trusted ABAC and structural scopes are exempt from the caller's query budget by
   identity brand. A cloned scope loses the brand and is charged to the caller, which fails closed.
 - **RFC 3339 parsing.** The parser rejects lowercase `t` and `z` and the leap second `:60`. An unknown
   operator evaluates to `FALSE`; validated inputs never reach it.
+
+## Deprecations
+
+- **`InboxPort.replay()` `authorized: true`.** Any caller can pass this boolean. Pass `grant`, from
+  `issueReplayGrant(plan, key)` in `@xonava/core/events`, instead. The boolean is still accepted when no
+  grant is given and is removed in 0.5.0. A request with neither is refused.
+- **`defineInfrastructureRawDataAccess`.** Its structural result no longer opens raw access. Use
+  `issueRawDataAccessGrant` and `openRawDataAccess` from `@xonava/core/operation`; the function is removed
+  in 0.5.0.
+- **`execution: { kind: "retryable-transaction" }`.** It overlaps with whole-operation retry. Declare
+  `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } }` instead (see
+  [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); the execution mode is removed
+  in 0.5.0.
+- **A `JobStore` without `start`.** A store that counts the attempt at claim time is a compatibility fallback and is
+  deprecated (see [reservation and start](spec/execution.md#reservation-and-start-normative)). `JobStore.start` and
+  `JobStore.capabilities` become required in 0.5.0.
+- **`legacyAuthority` on the job and workflow dispatchers.** It claims and runs records that have no stored execution authority
+  as a named system identity during migration. It is removed in 0.5.0; from then on a record without authority is never run.
+  See [Jobs and schedules](#jobs-and-schedules).
+- **`NewOutboxRecord`.** Use `NewDurableOutboxRecord` (provenance required) or `NewInternalOutboxRecord`
+  (`kind: "internal"`) from `@xonava/core/events`; see [outbox provenance](spec/events/outbox-inbox.md#provenance).
+  The alias is the classified union, so a record without provenance and without `kind: "internal"` is now rejected at
+  registration. The alias is removed in 0.5.0.
 
 ## Entities, queries, and idempotency
 
@@ -311,17 +379,48 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Jobs and schedules
 
-- **Lease expiry while queued.** A claimed job that waits behind a slow earlier job in the same batch can
-  lose its lease before it starts. Its attempt was counted at claim time.
-- **Dead-lettering on claim.** Dead-lettering an exhausted claim is a separate statement from the claim.
-  It is safe and idempotent, but not part of the same transaction, and it writes no execution-history
-  row.
+- **Reservation versus start.** A claim only reserves a job; the attempt counts when the dispatcher calls `start`
+  (see [reservation and start](spec/execution.md#reservation-and-start-normative)). A claimed job that waits behind a slow
+  earlier job in the same batch, or whose worker dies before `start`, loses its lease without spending an attempt, and
+  is claimable again with its attempts unchanged. The lease of a reservation is still bounded: the dispatcher renews it
+  right before `start`, so a job that waits longer than one lease duration is reported as `lease_lost` and re-claimed
+  rather than run late. A custom `JobStore` without `start` keeps counting the attempt at claim time, and its jobs can
+  still lose a lease before they start.
+- **Terminal job history.** Every terminal transition writes one execution-history row, including the dead-lettering of
+  an exhausted expired lease inside `claimDue`. The row is atomic with the state change only for a store configured
+  with `executionHistory: "required"` (the MySQL default; `store.capabilities.atomicTerminalHistory` is `true`). With
+  `"best_effort"` (the PostgreSQL and D1 default) the row is written after the change and a failure to write it is
+  reported as `historyError`, not rolled back; check `capabilities.atomicTerminalHistory` before relying on it. A claim
+  dead-letters at most 100 exhausted leases per call, one at a time; the rest wait for the next claim.
 - **Job checkpoints and U+0000.** A job checkpoint whose strings or keys contain U+0000 is refused with a
   `ConfigurationError` on every database, because PostgreSQL `jsonb` cannot store it. Unlike failure text, a
   checkpoint is not replaced, so the resumed state is never silently altered. Checkpoints that MySQL or D1 stored
   with U+0000 still read back, so their jobs resume; only new writes are refused.
 - **Unknown job definitions** are held for at most `unknownDefinitionMaxDeferralMs` (24 hours by default)
   from their first deferral, then dead-lettered.
+- **Rows written before 0.4.3 have no execution authority, and wait until you opt in or re-enqueue them.** Jobs, workflow
+  instances and schedules carry a `DurableExecutionAuthority` (see
+  [durable execution authority](spec/execution.md#durable-execution-authority-normative)). Rows that predate the `authority`
+  column have `NULL`. A dispatcher without `legacyAuthority` does not claim them: the job and workflow `claimDue` filter on a
+  non-null authority, so your existing queue and in-flight workflows stay pending, untouched, rather than being dead-lettered
+  or failed. The dispatcher logs a warning with the number of waiting rows. To see them yourself:
+  `SELECT count(*) FROM jobs WHERE authority IS NULL AND status IN ('pending','retrying')` (and the same on the workflows table
+  for non-terminal statuses), or call `countWithoutAuthority()` on the stores. Drain them by backfilling the column from a
+  trusted source, re-enqueuing the work from a trusted operation, or opting in to the deprecated `legacyAuthority` (next
+  bullet). A job store whose column map has no `authority` column cannot claim without the opt-in (a `ConfigurationError`
+  names the migration).
+- **`legacyAuthority` (deprecated, removed in 0.5.0).** `dispatchDueJobs({ legacyAuthority: { mode: "system-identity",
+  identityId: "migration-bot" } })` and the same option on `dispatchWorkflows` claim the authority-less rows and run them as that
+  named system principal, in the row's own scope, with a warning per job. It never applies to a row that has authority, and a
+  corrupt authority column is `AUTHORITY_INVALID` (terminal), not legacy. Use it only while draining pre-migration rows. A row
+  that somehow reaches a worker without authority and without the opt-in still fails closed with `AUTHORITY_MISSING`.
+- **Idempotent re-enqueue keeps the first authority.** An enqueue that returns an existing job for the same idempotency key
+  returns that job with its original authority; the authority is not part of the job fingerprint.
+- **Schedules have no framework create path.** The host writes the `authority` column; use `encodeScheduleAuthority` for the
+  text. A schedule without authority materializes jobs without authority, which fail closed.
+- **Replay authority is recorded, not enforced at run time.** `InboxReplayRequest.authority` (causation `replay`, for the
+  record's scope, provenance equal to `requestedBy`) is validated and stored on the replayed record. The inbox consumer is
+  your handler, so the framework does not derive its run context from it; read it from the record.
 
 ## Workflows
 
@@ -336,6 +435,11 @@ These differences are intentional. The differential suites accept exactly these 
   fenced and bounded, until the next advance.
 - **Rate-limit memory.** The in-memory rate-limit store is bounded. At capacity it fails closed rather
   than evicting buckets.
+
+- **Tagged entries go cold after an upgrade.** Tagged cache entries are stored under a per-key nonce, which
+  changed the stored key format. Entries written before the upgrade are not read (no reader for the old
+  format, by design: a cache), so tagged values are recomputed once, and instances on different versions
+  do not share tagged entries during a rolling deployment.
 
 ## Tooling
 

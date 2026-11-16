@@ -2,7 +2,8 @@ import { describe, it } from "vitest"
 import { bigint, datetime, json, mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import { createDrizzleMySqlAuditSinkFactory, createDrizzleMySqlOutboxSinkFactory, createDrizzleMySqlPersistenceProvider, DrizzleMySqlEntityRegistry } from "@xonava/adapters/drizzle-mysql"
 import { openMySqlFixture } from "./database.js"
-import { assertNestedDurableEffects, mapNestedOutboxRecord, nestedItemEntity } from "../shared/nestedDurableEffects.js"
+import { assertNestedAbortParent } from "../shared/nestedAbortParent.js"
+import { type NestedDurableEffectsHarness, assertNestedDurableEffects, mapNestedOutboxRecord, nestedItemEntity } from "../shared/nestedDurableEffects.js"
 
 const items = mysqlTable("framework_nested_items", { id: varchar("id", { length: 100 }).primaryKey(), name: varchar("name", { length: 255 }).notNull() })
 const audit = mysqlTable("framework_nested_audit", {
@@ -28,7 +29,7 @@ describe("MySQL nested operations with durable effects", () => {
       await pool.query("CREATE TABLE framework_nested_outbox (id VARCHAR(100) PRIMARY KEY, tenant_id VARCHAR(100) NULL, idempotency_scope VARCHAR(255) NOT NULL, idempotency_key VARCHAR(255) NOT NULL, event_fingerprint VARCHAR(128) NOT NULL, event_type VARCHAR(100) NOT NULL, event_version INT NOT NULL, aggregate_type VARCHAR(100) NOT NULL, aggregate_id VARCHAR(100) NOT NULL, payload JSON NOT NULL, occurred_at DATETIME(3) NOT NULL, UNIQUE KEY framework_nested_outbox_uq (idempotency_scope, idempotency_key)) ENGINE=InnoDB")
       const registry = new DrizzleMySqlEntityRegistry().register(nestedItemEntity, items, { id: items.id, name: items.name })
       const count = async (sql: string, id: string) => Number(((await pool.query(sql, [id]))[0] as { n: number }[])[0]!.n)
-      await assertNestedDurableEffects({
+      const harness: NestedDurableEffectsHarness = {
         persistence: createDrizzleMySqlPersistenceProvider({ db, registry }),
         auditSinkFactory: createDrizzleMySqlAuditSinkFactory(audit),
         outboxSinkFactory: createDrizzleMySqlOutboxSinkFactory(outbox, mapNestedOutboxRecord),
@@ -37,7 +38,9 @@ describe("MySQL nested operations with durable effects", () => {
           audit: await count("SELECT COUNT(*) AS n FROM framework_nested_audit WHERE resource_id = ?", id),
           outbox: await count("SELECT COUNT(*) AS n FROM framework_nested_outbox WHERE aggregate_id = ?", id),
         }),
-      }, `nested-mysql-${Date.now()}`)
+      }
+      await assertNestedDurableEffects(harness, `nested-mysql-${Date.now()}`)
+      await assertNestedAbortParent(harness, `${`nested-mysql-${Date.now()}`}-abort`)
     } finally {
       for (const table of TABLES) await pool.query(`DROP TABLE IF EXISTS \`${table}\``).catch(() => undefined)
       await pool.end()

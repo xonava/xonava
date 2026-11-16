@@ -122,7 +122,8 @@ export function projectResponseRecord<TRow extends Record<string, unknown>>(args
   const redacted: Record<string, unknown> = {}
 
   for (const [field, descriptor] of Object.entries(args.entity.fields)) {
-    if (!(field in args.record)) continue
+    // Own properties only: `in` would also find Object.prototype members (a field named "constructor" or "toString").
+    if (!Object.hasOwn(args.record, field)) continue
     const overrides = args.overrides
     const mode = overrides === undefined ? "allow"
       : Object.hasOwn(overrides, field) ? overrides[field]!
@@ -364,8 +365,11 @@ function collectQueryGrants(policies: NormalizedAbacPolicy[], moduleKey: string,
  * hidden. A field declared `omit` or `mask` in `fieldAccess.read` is
  * query-DENIED unless explicitly granted in `fieldAccess.query`. A field with
  * no read restriction (or an explicit `allow` read mode) is query-allowed,
- * matching the current behavior for unrestricted fields. Fields not referenced
- * by any policy are unrestricted and remain query-allowed.
+ * matching the current behavior for unrestricted fields.
+ *
+ * The result lists only the fields a policy explicitly grants or leaves
+ * readable. It is not an allow-list of every queryable field: a field no
+ * policy mentions is absent here and is governed by `resolveFieldQueryDenials`.
  */
 export function resolveFieldQueryAccess(args: {
   policies: NormalizedAbacPolicy[]

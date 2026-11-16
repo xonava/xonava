@@ -10,7 +10,7 @@ const catalog: AbacModuleCatalog = {
   capabilities: ["cap"],
   fields: {
     name: { key: "name", type: "string", operators: ["equals", "contains"] },
-    amount: { key: "amount", type: "number", operators: ["equals", "greaterThan"] },
+    amount: { key: "amount", type: "number", operators: ["equals", "greaterThan", "between"] },
     when: { key: "when", type: "date", operators: ["equals", "greaterThan", "between"] },
   },
 }
@@ -144,6 +144,11 @@ describe("normalizeAbacPolicy predicate portability", () => {
       }],
     })
     expect(run(policy({}, { field: "when", operator: "between", value: ["2026-01-01", "2026-02-01"] })).success).toBe(false)
+    // A numeric between is portable: each bound is validated as a value of the field, not the pair as one value.
+    expect(run(policy({}, { field: "amount", operator: "between", value: [1, 5] })).success).toBe(true)
+    expect(run(policy({}, { field: "amount", operator: "between", value: { from: 1, to: 5 } })).success).toBe(true)
+    expect(run(policy({}, { field: "amount", operator: "between", value: { from: 1 } })).success).toBe(true)
+    expect(run(policy({}, { field: "amount", operator: "between", value: [1, "five"] }))).toMatchObject({ success: false, errors: [{ code: "CATALOG_VALIDATION_FAILED" }] })
     expect(run(policy({}, { field: "when", operator: "equals", value: "2026-01-01" })).success).toBe(true)
     expect(run(policy({}, { field: "amount", operator: "greaterThan", value: 5 })).success).toBe(true)
   })

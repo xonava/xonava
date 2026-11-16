@@ -5,9 +5,10 @@ import type { DispatcherClock } from "../dispatcher"
 import { CancelledJobError, PermanentJobError } from "../types"
 import type { JobDefinition, JobStore, StoredJob } from "../types"
 import { RetryablePersistenceError } from "../../domain"
+import { withTestAuthority } from "./authorityFixtures"
 
 function makeJob(): StoredJob {
-  return {
+  return withTestAuthority({
     id: "job-1",
     jobType: "test",
     jobVersion: 1,
@@ -35,7 +36,7 @@ function makeJob(): StoredJob {
     createdAt: new Date(),
     startedAt: new Date(),
     completedAt: null,
-  }
+  })
 }
 
 function makeStore(job: StoredJob, markRetrying: JobStore["markRetrying"]): {
@@ -125,7 +126,7 @@ describe("dispatchDueJobs timeout handling", () => {
   })
 
   it("dead-letters a platform definition when the stored job has tenant scope before decoding its payload", async () => {
-    const job = { ...makeJob(), tenantId: "tenant-1", scope: "tenant" as const, executionScope: { kind: "tenant" as const, tenantId: "tenant-1" }, payload: "not-json" }
+    const job = withTestAuthority({ ...makeJob(), authority: undefined, tenantId: "tenant-1", scope: "tenant" as const, executionScope: { kind: "tenant" as const, tenantId: "tenant-1" }, payload: "not-json" })
     const markRetrying = vi.fn(async () => ({ applied: true as const }))
     const { store, markFailed } = makeStore(job, markRetrying)
     const execute = vi.fn(async () => ({ success: true }))
@@ -139,7 +140,7 @@ describe("dispatchDueJobs timeout handling", () => {
   })
 
   it("preserves tenant requester execution for a tenant-scoped stored job", async () => {
-    const job = { ...makeJob(), tenantId: "tenant-1", scope: "tenant" as const, executionScope: { kind: "tenant" as const, tenantId: "tenant-1" } }
+    const job = withTestAuthority({ ...makeJob(), authority: undefined, tenantId: "tenant-1", scope: "tenant" as const, executionScope: { kind: "tenant" as const, tenantId: "tenant-1" } })
     const markRetrying = vi.fn(async () => ({ applied: true as const }))
     const { store } = makeStore(job, markRetrying)
     const execute = vi.fn(async () => ({ success: true }))

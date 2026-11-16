@@ -264,16 +264,15 @@ describe("job store claiming", () => {
   const dueClause = (first: number) => `((${J}"status" in ($${first}, $${first + 1}) and ${J}"attempts" < ${J}"max_attempts" and ${J}"next_attempt_at" <= $${first + 2}) or (${J}"status" = $${first + 3} and ${J}"attempts" < ${J}"max_attempts" and ${J}"lease_expires_at" < now()))`
 
   it("claims for a tenant requester: dead-letters expired final attempts, then locks and claims the head of each partition", async () => {
-    const f = build((op) => (op.returning ? [] : affected(0)))
+    const f = build((op) => (op.kind === "select" ? [] : op.returning ? [] : affected(0)))
     await f.store.claimDue({ workerId: "w", leaseDurationMs: 5_000, limit: 3, requester: tenant("t1"), now: RUN_AT })
     const [dead, claim] = f.ops
     expect(whereOf(dead)).toEqual({
       sql: `(${J}"status" = $1 and ${J}"lease_expires_at" < now() and ${J}"attempts" >= ${J}"max_attempts" and (${J}"scope" = $2 and ${J}"tenant_id" = $3))`,
       params: ["running", "tenant", "t1"],
     })
-    expect(Object.keys(dead!.set as object)).toEqual(["status", "lastError", "completedAt", "leaseOwner", "claimToken", "leaseExpiresAt"])
-    expect(dead!.set).toMatchObject({ status: "dead_letter", lastError: LEASE_EXPIRED_ON_FINAL_ATTEMPT, leaseOwner: null, claimToken: null, leaseExpiresAt: null })
-    expect(sqlOf((dead!.set as { completedAt: unknown }).completedAt)).toEqual({ sql: "now()", params: [] })
+    // The expired final attempts are read first (bounded), then dead-lettered one by one with their history.
+    expect(dead).toMatchObject({ kind: "select", limit: 100 })
 
     const scopeClause = `(${J}"scope" = $5 and ${J}"tenant_id" = $6)`
     const expectedWhere = `(${J}"id" = ANY(ARRAY(SELECT ${J}"id" FROM "platform_jobs" WHERE (${dueClause(1)} and ${scopeClause} and ${sibling} and ${ahead.replace("$X", "$7")}) ORDER BY ${J}"priority" ASC, ${J}"run_at" ASC, ${J}"id" ASC LIMIT $8 FOR UPDATE SKIP LOCKED)) and ${dueClause(9)} and (${J}"scope" = $13 and ${J}"tenant_id" = $14) and ${sibling})`
@@ -281,17 +280,17 @@ describe("job store claiming", () => {
       sql: expectedWhere,
       params: ["pending", "retrying", RUN_AT.toISOString(), "running", "tenant", "t1", RUN_AT, 3, "pending", "retrying", RUN_AT.toISOString(), "running", "tenant", "t1"],
     })
-    expect(Object.keys(claim!.set as object)).toEqual(["status", "leaseOwner", "claimToken", "leaseExpiresAt", "attempts", "startedAt", "nextAttemptAt"])
+    // A claim only reserves: no attempt is counted and startedAt stays empty until `start`.
+    expect(Object.keys(claim!.set as object)).toEqual(["status", "leaseOwner", "claimToken", "leaseExpiresAt", "startedAt", "nextAttemptAt"])
     const set = claim!.set as Record<string, unknown>
-    expect(set).toMatchObject({ status: "running", leaseOwner: "w", startedAt: RUN_AT, nextAttemptAt: null })
+    expect(set).toMatchObject({ status: "running", leaseOwner: "w", startedAt: null, nextAttemptAt: null })
     expect(sqlOf(set.claimToken)).toEqual({ sql: "gen_random_uuid()::text", params: [] })
     expect(sqlOf(set.leaseExpiresAt)).toEqual({ sql: "now() + ($1 * interval '1 millisecond')", params: [5_000] })
-    expect(sqlOf(set.attempts)).toEqual({ sql: `${J}"attempts" + 1`, params: [] })
     expect(claim!.returning).toBe(true)
   })
 
   it("claims for a system requester with only the scope filter", async () => {
-    const f = build((op) => (op.returning ? [] : affected(0)))
+    const f = build((op) => (op.kind === "select" ? [] : op.returning ? [] : affected(0)))
     await f.store.claimDue({ workerId: "w", leaseDurationMs: 1, limit: 2, requester: system, now: RUN_AT })
     expect(whereOf(f.ops[0])).toEqual({
       sql: `(${J}"status" = $1 and ${J}"lease_expires_at" < now() and ${J}"attempts" >= ${J}"max_attempts" and ${J}"scope" = $2)`,
@@ -303,24 +302,23 @@ describe("job store claiming", () => {
   })
 
   it("defaults the clock to the current time", async () => {
-    const f = build((op) => (op.returning ? [] : affected(0)))
+    const f = build((op) => (op.kind === "select" ? [] : op.returning ? [] : affected(0)))
     const before = Date.now()
     await f.store.claimDue({ workerId: "w", leaseDurationMs: 1, limit: 1, requester: system })
-    const stamp = (f.ops[1]!.set as { startedAt: unknown }).startedAt
-    expect(stamp).toBeInstanceOf(Date)
-    expect((stamp as Date).getTime()).toBeGreaterThanOrEqual(before)
-    expect((stamp as Date).getTime()).toBeLessThanOrEqual(Date.now())
-    expect(f.ops[1]!.where!.params[2]).toBe((stamp as Date).toISOString())
+    expect((f.ops[1]!.set as { startedAt: unknown }).startedAt).toBeNull()
+    const stamp = new Date(f.ops[1]!.where!.params[2] as string).getTime()
+    expect(stamp).toBeGreaterThanOrEqual(before)
+    expect(stamp).toBeLessThanOrEqual(Date.now())
   })
 
   it("claims nothing for a zero limit and keeps duplicate ids in input order", async () => {
     const zero = build(() => [])
     expect(await zero.store.claimDue({ workerId: "w", leaseDurationMs: 1, limit: 0, requester: system })).toEqual([])
     expect(zero.ops).toEqual([])
-    const dupes = build((op) => (op.returning ? [jobRow({ id: "same", payload: "first" }), jobRow({ id: "same", payload: "second" })] : affected(0)))
+    const dupes = build((op) => (op.kind === "select" ? [] : op.returning ? [jobRow({ id: "same", payload: "first" }), jobRow({ id: "same", payload: "second" })] : affected(0)))
     const claimed = await dupes.store.claimDue({ workerId: "w", leaseDurationMs: 1, limit: 2, requester: system })
     expect(claimed.map((job) => job.payload)).toEqual(["first", "second"])
-    const mixed = build((op) => (op.returning ? [
+    const mixed = build((op) => (op.kind === "select" ? [] : op.returning ? [
       jobRow({ id: "b", priority: 1 }), jobRow({ id: "a", priority: 1, runAt: new Date(RUN_AT.getTime() + 1) }), jobRow({ id: "c", priority: 0, runAt: new Date(RUN_AT.getTime() + 5) }), jobRow({ id: "a", priority: 1 }),
     ] : affected(0)))
     expect((await mixed.store.claimDue({ workerId: "w", leaseDurationMs: 1, limit: 4, requester: system })).map((job) => job.id)).toEqual(["c", "a", "b", "a"])
@@ -330,7 +328,7 @@ describe("job store claiming", () => {
 describe("job store claim ordering and partition SQL without a scope-key column", () => {
   it("orders claims that tie on priority and run time by id, whatever the input order", async () => {
     for (const ids of [["d", "b", "a", "c", "e"], ["e", "d", "c", "b", "a"], ["a", "b", "c", "d", "e"], ["c", "a", "e", "b", "d"]]) {
-      const f = build((op) => (op.returning ? ids.map((id) => jobRow({ id })) : affected(0)))
+      const f = build((op) => (op.kind === "select" ? [] : op.returning ? ids.map((id) => jobRow({ id })) : affected(0)))
       const claimed = await f.store.claimDue({ workerId: "w", leaseDurationMs: 1, limit: 5, requester: system })
       expect(claimed.map((job) => job.id)).toEqual(["a", "b", "c", "d", "e"])
     }
@@ -338,7 +336,7 @@ describe("job store claim ordering and partition SQL without a scope-key column"
 
   it("compares only the mapped partition columns when the table has no scope-key column", async () => {
     const { scopeKey: _scopeKey, ...withoutScopeKey } = jobColumns
-    const f = build((op) => (op.returning ? [] : affected(0)), { jobsMap: withoutScopeKey })
+    const f = build((op) => (op.kind === "select" ? [] : op.returning ? [] : affected(0)), { jobsMap: withoutScopeKey })
     await f.store.claimDue({ workerId: "w", leaseDurationMs: 1, limit: 1, requester: system, now: RUN_AT })
     const text = norm(f.ops[1]!.where!.sql)
     expect(text).not.toContain("scope_key")
@@ -374,13 +372,15 @@ describe("job store lease renewal and release", () => {
     const set = f.ops[0]!.set as Record<string, unknown>
     expect(Object.keys(set)).toEqual(["status", "attempts", "nextAttemptAt", "lastError", "leaseOwner", "leaseExpiresAt", "claimToken"])
     expect(set).toMatchObject({ status: "retrying", nextAttemptAt: RUN_AT, lastError: "r".repeat(512), leaseOwner: null, leaseExpiresAt: null, claimToken: null })
-    expect(sqlOf(set.attempts)).toEqual({ sql: "CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END", params: [] })
+    // Only a started claim (started_at set) gives its attempt back; a reservation never counted one.
+    expect(sqlOf(set.attempts)).toEqual({ sql: `CASE WHEN ${J}"started_at" IS NOT NULL AND ${J}"attempts" > 0 THEN ${J}"attempts" - 1 ELSE ${J}"attempts" END`, params: [] })
   })
 })
 
 describe("job store best-effort transitions write exact fences, values and history", () => {
   const args = { jobId: "j", workerId: "w", claimToken: "t", attempt: 2 }
-  const fence = `${J}"id" = $1 and ${J}"lease_owner" = $2 and ${J}"claim_token" = $3 and ${J}"attempts" = $4`
+  // Completing, retrying and failing need a started attempt (a reservation has no started_at).
+  const fence = `${J}"id" = $1 and ${J}"lease_owner" = $2 and ${J}"claim_token" = $3 and ${J}"attempts" = $4 and ${J}"started_at" is not null`
 
   it("markSucceeded", async () => {
     const f = build(() => affected(1))
@@ -427,20 +427,35 @@ describe("job store cancel", () => {
   const live = (requesterParams: unknown[]) => ["j", "succeeded", "cancelled", "dead_letter", "failed", ...requesterParams]
   const liveSql = (requesterSql: string) => `(${J}"id" = $1 and ${J}"status" <> $2 and ${J}"status" <> $3 and ${J}"status" <> $4 and ${J}"status" <> $5${requesterSql})`
 
-  it("best-effort: selects a cancellable job in the requester's scope, records history, then cancels", async () => {
+  it("best-effort: cancels with the fenced UPDATE first, then reads the terminal row's attempt and records history", async () => {
     const f = build((op) => (op.kind === "select" ? [jobRow({ attempts: 2 })] : affected(1)))
     const result = await f.store.cancel({ jobId: "j", requester: tenant("t1"), reason: "stop\u0000" })
     expect(result).toEqual({ applied: true, transitionToken: expect.any(String) })
     const sqlTail = ` and ${J}"scope" = $6 and ${J}"tenant_id" = $7`
+    expect(f.ops.map((op) => op.kind)).toEqual(["update", "select", "insert"])
     expect(whereOf(f.ops[0])).toEqual({ sql: liveSql(sqlTail), params: live(["tenant", "t1"]) })
-    expect(whereOf(f.ops[2])).toEqual({ sql: liveSql(sqlTail), params: live(["tenant", "t1"]) })
-    expect(f.ops[0]).toMatchObject({ limit: 1 })
-    expect(f.ops[1]!.values).toEqual({ id: (result as { transitionToken: string }).transitionToken, jobId: "j", attempt: 2, workerId: "cancellation", status: "cancelled", errorMessage: "stop�", startedAt: expect.any(Date), finishedAt: expect.any(Date) })
-    expect(Object.keys(f.ops[2]!.set as object)).toEqual(["status", "completedAt", "lastError", "leaseOwner", "claimToken", "leaseExpiresAt"])
-    expect(f.ops[2]!.set).toMatchObject({ status: "cancelled", completedAt: expect.any(Date), lastError: "stop�", leaseOwner: null, claimToken: null, leaseExpiresAt: null })
+    expect(Object.keys(f.ops[0]!.set as object)).toEqual(["status", "completedAt", "lastError", "leaseOwner", "claimToken", "leaseExpiresAt"])
+    expect(f.ops[0]!.set).toMatchObject({ status: "cancelled", completedAt: expect.any(Date), lastError: "stop�", leaseOwner: null, claimToken: null, leaseExpiresAt: null })
+    expect(whereOf(f.ops[1])).toEqual({ sql: `${J}"id" = $1`, params: ["j"] })
+    expect(f.ops[1]).toMatchObject({ limit: 1 })
+    expect(f.ops[2]!.values).toEqual({ id: (result as { transitionToken: string }).transitionToken, jobId: "j", attempt: 2, workerId: "cancellation", status: "cancelled", errorMessage: "stop�", startedAt: expect.any(Date), finishedAt: expect.any(Date) })
     const systemCancel = build((op) => (op.kind === "select" ? [jobRow()] : affected(1)))
     await systemCancel.store.cancel({ jobId: "j", requester: system })
     expect(whereOf(systemCancel.ops[0])).toEqual({ sql: liveSql(` and ${J}"scope" = $6`), params: live(["system"]) })
+    expect(systemCancel.ops[0]!.set).toMatchObject({ lastError: null })
+    expect(systemCancel.ops[2]!.values).toMatchObject({ errorMessage: null })
+  })
+
+  it("best-effort: a lost cancel race writes no history row", async () => {
+    const lost = build((op) => (op.kind === "select" ? [jobRow()] : affected(0)))
+    expect(await lost.store.cancel({ jobId: "j", requester: system })).toEqual({ applied: false, reason: "INVALID_STATE" })
+    expect(lost.ops.map((op) => op.kind)).toEqual(["update"])
+  })
+
+  it("best-effort: a vanished row records attempt zero", async () => {
+    const f = build((op) => (op.kind === "select" ? [] : affected(1)))
+    expect(await f.store.cancel({ jobId: "j", requester: system })).toMatchObject({ applied: true })
+    expect(f.ops[2]!.values).toMatchObject({ attempt: 0 })
   })
 
   it("required history: cancels atomically and reads the attempt inside the transaction", async () => {
@@ -465,7 +480,8 @@ describe("job store cancel", () => {
 
 describe("job store required-history transitions", () => {
   const args = { jobId: "j", workerId: "w", claimToken: "t", attempt: 2 }
-  const fence = `${J}"id" = $1 and ${J}"lease_owner" = $2 and ${J}"claim_token" = $3 and ${J}"attempts" = $4`
+  // Completing, retrying and failing need a started attempt (a reservation has no started_at).
+  const fence = `${J}"id" = $1 and ${J}"lease_owner" = $2 and ${J}"claim_token" = $3 and ${J}"attempts" = $4 and ${J}"started_at" is not null`
 
   it("hands the exact update, fence and history row to the atomic transition", async () => {
     const requests: Record<string, unknown>[] = []

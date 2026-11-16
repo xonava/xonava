@@ -182,7 +182,7 @@ describe("joined child infrastructure sinks", () => {
       audit: { action: "child.write", resourceType: "row", auditGuarantee: "atomic", resolveResourceId: () => "row-1" },
       execute: ({ operation, input }) => {
         write(operation.persistence, `child:${input}`)
-        operation.addDurableEffect({ name: "notify", outbox: { type: "child.written", version: 1, tenantId: null, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "row", aggregateId: "row-1", payload: {}, idempotencyKey: "child-1" } })
+        operation.addDurableEffect({ name: "notify", outbox: { kind: "internal", type: "child.written", version: 1, tenantId: null, scope: { kind: "platform", platformKey: "test" }, scopeId: "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never, aggregateType: "row", aggregateId: "row-1", payload: {}, idempotencyKey: "child-1" } })
         return `child-${input}`
       },
     })

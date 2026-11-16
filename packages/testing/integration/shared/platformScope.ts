@@ -17,6 +17,7 @@ import { createTenantScopedPersistenceProvider, type PersistenceProvider, type V
 import { createWorkflowRegistry, defineWorkflow, dispatchWorkflows, type WorkflowStore } from "@xonava/core/workflow"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../../adapters/src/http/__tests__/canonicalRequest.js"
 import { announcements, createAnnouncementHandlers, type Announcement } from "../../tests/standaloneGuideExample.js"
+import { LEGACY_AUTHORITY } from "./executionAuthority.js"
 
 /**
  * Platform scope end to end on a real database. A platform entity
@@ -309,7 +310,7 @@ export async function assertJobsUnderScope(jobStore: JobStore, prefix: string): 
     expect(await jobStore.findPending({ requester: other, jobType: type })).toEqual([])
     expect((await jobStore.findPending({ requester, jobType: type })).map((job) => job.id)).toEqual([enqueued.id])
 
-    const result = await dispatchDueJobs({ store: jobStore, registry, workerId: `${prefix}-${name}-worker`, leaseDurationMs: 30_000, claimLimit: 10, requester })
+    const result = await dispatchDueJobs({ legacyAuthority: LEGACY_AUTHORITY, store: jobStore, registry, workerId: `${prefix}-${name}-worker`, leaseDurationMs: 30_000, claimLimit: 10, requester })
     expect(result).toMatchObject({ claimed: 1 })
     expect(seen).toHaveLength(1)
     expect(seen[0]).toMatchObject({ jobId: enqueued.id, tenantId: null, executionScope: scope, payload: { n: 1 } })
@@ -321,7 +322,7 @@ export async function assertJobsUnderScope(jobStore: JobStore, prefix: string): 
   const mismatchRegistry = createJobRegistry()
   mismatchRegistry.register({ type: mismatchType, version: 1, scope: "system", maxAttempts: 1, retryDelayMs: 0, retryBackoffMultiplier: 1, decodePayload: (input) => input as Record<string, unknown>, execute: async () => ({ success: true }) })
   const mismatched = await jobStore.enqueue({ requester: PLATFORM_REQUESTER, job: { executionScope: PLATFORM_JOB_SCOPE, jobType: mismatchType, jobVersion: 1, payload: {}, runAt: new Date(Date.now() - 1_000) } })
-  await dispatchDueJobs({ store: jobStore, registry: mismatchRegistry, workerId: `${prefix}-mismatch-worker`, leaseDurationMs: 30_000, claimLimit: 10, requester: PLATFORM_REQUESTER })
+  await dispatchDueJobs({ legacyAuthority: LEGACY_AUTHORITY, store: jobStore, registry: mismatchRegistry, workerId: `${prefix}-mismatch-worker`, leaseDurationMs: 30_000, claimLimit: 10, requester: PLATFORM_REQUESTER })
   expect(["dead_letter", "failed"]).toContain((await jobStore.getById({ id: mismatched.id, requester: PLATFORM_REQUESTER }))?.status)
 }
 
@@ -351,7 +352,7 @@ export async function assertSchedulesUnderScope(args: {
     const seen: JobExecutionContext[] = []
     const registry = createJobRegistry()
     registry.register({ type: jobType, version: 1, scope: name, maxAttempts: 1, retryDelayMs: 0, retryBackoffMultiplier: 1, decodePayload: (input) => input as Record<string, unknown>, execute: async (execution) => { seen.push(execution); return { success: true } } })
-    await dispatchDueJobs({ store: jobStore, registry, workerId: `${prefix}-${name}-runner`, leaseDurationMs: 30_000, claimLimit: 10, requester })
+    await dispatchDueJobs({ legacyAuthority: LEGACY_AUTHORITY, store: jobStore, registry, workerId: `${prefix}-${name}-runner`, leaseDurationMs: 30_000, claimLimit: 10, requester })
     expect(seen).toHaveLength(1)
     expect(seen[0]).toMatchObject({ executionScope: scope, tenantId: null })
   }
@@ -389,13 +390,13 @@ export async function assertWorkflowsUnderScope(store: WorkflowStore, prefix: st
     const started = await store.start({ id: instanceId, workflowType: type, workflowVersion: 1, executionScope: scope, initialStep: "prepare", variables: {} })
     expect(started.executionScope).toEqual(scope)
     for (let index = 0; index < 4; index++) {
-      await dispatchWorkflows({ store, registry, workerId: `${prefix}-worker`, claimLimit: 100, leaseDurationMs: 30_000 })
+      await dispatchWorkflows({ legacyAuthority: LEGACY_AUTHORITY, store, registry, workerId: `${prefix}-worker`, claimLimit: 100, leaseDurationMs: 30_000 })
       if ((await store.get(instanceId))?.status === "waiting") break
     }
     expect(await store.get(instanceId)).toMatchObject({ status: "waiting", waitingSignal: "approve", executionScope: scope })
     expect(await store.deliverSignal({ id: `${prefix}-${scope.kind}-sig`, instanceId, name: "approve", payload: {} })).toMatchObject({ delivered: true })
     for (let index = 0; index < 4; index++) {
-      await dispatchWorkflows({ store, registry, workerId: `${prefix}-worker`, claimLimit: 100, leaseDurationMs: 30_000 })
+      await dispatchWorkflows({ legacyAuthority: LEGACY_AUTHORITY, store, registry, workerId: `${prefix}-worker`, claimLimit: 100, leaseDurationMs: 30_000 })
       if ((await store.get(instanceId))?.status === "succeeded") break
     }
     expect(await store.get(instanceId)).toMatchObject({ status: "succeeded", executionScope: scope, variables: { prepared: true, approved: true } })

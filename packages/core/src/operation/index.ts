@@ -36,6 +36,7 @@ export type {
   TransactionExecution,
   RetryableTransactionExecution,
 } from "./operationDefinition"
+export type { TransactionRetryConfig, TransactionRetryBackoff, RetryableTransactionClassification } from "./transactionRetry"
 export { createOperation, type OperationRunner } from "./createOperation"
 export { createOperationServices, type OperationServices } from "./operationServices"
 export { runOperation, runOperationDetailed } from "./operationPipeline"
@@ -47,6 +48,9 @@ export { DEFAULT_EXECUTION_BUDGET, validateExecutionBudget, type ExecutionBudget
 export {
   defineInfrastructureRawDataAccess,
   defineOperationDataAccess,
+  issueRawDataAccessGrant,
+  openRawDataAccess,
+  type RawDataAccessGrant,
   type InfrastructureRawDataAccessCapability,
   type OperationDataAccessDeclaration,
   type OperationResourceAccess,

@@ -303,6 +303,16 @@ describe("scoped persistence update paths", () => {
 })
 
 describe("scoped persistence delete paths", () => {
+  it("refuses to delete from an append-only entity through either delete path", async () => {
+    const deleteWhere = vi.fn(async () => ({ deletedCount: 1 }))
+    const scoped = scopedRepo(repo({ deleteWhere }), { ...plain, deleteStrategy: "forbidden" })
+    expect(((await caught(scoped.delete("1"))) as Error).message).toBe(`Delete is forbidden for append-only entity ${plain.name}`)
+    expect(((await caught(scoped.deleteWhere!(Predicate.eq("name", "a")))) as Error).message).toBe(`Delete is forbidden for append-only entity ${plain.name}`)
+    expect(deleteWhere).not.toHaveBeenCalled()
+    // Other strategies are unaffected.
+    await expect(scopedRepo(repo({ deleteWhere }), { ...plain, deleteStrategy: "hard" }).delete("1")).resolves.toBeUndefined()
+  })
+
   it("requires an expected version on versioned deletes but allows the terminal safe integer", async () => {
     const deleteWhere = vi.fn(async () => ({ deletedCount: 1 }))
     const scoped = scopedRepo(repo({ deleteWhere }), versioned)

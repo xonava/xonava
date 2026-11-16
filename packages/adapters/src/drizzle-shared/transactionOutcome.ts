@@ -1,5 +1,5 @@
 import { FrameworkCoreError, TimeoutError, TransactionRolledBackError } from "@xonava/core/domain"
-import { normalizeDrizzleError, type DrizzleDialect } from "./errors"
+import { classifyPersistenceFailure, normalizeDrizzleError, type DrizzleDialect } from "./errors"
 
 function machineCode(error: unknown): string | number | undefined {
   let current = error
@@ -35,7 +35,7 @@ function isStatementTimeout(code: string | number | undefined, dialect: DrizzleD
  */
 export function classifyTransactionFailure(error: unknown, dialect: DrizzleDialect, callbackCompleted: boolean): FrameworkCoreError {
   const code = machineCode(error)
-  if (callbackCompleted && isDefiniteRollback(code, dialect)) return new TransactionRolledBackError("The transaction was rolled back at commit", { dialect, providerCode: String(code) })
+  if (callbackCompleted && isDefiniteRollback(code, dialect)) return new TransactionRolledBackError("The transaction was rolled back at commit", { dialect, providerCode: String(code) }, classifyPersistenceFailure(error, dialect))
   if (error instanceof FrameworkCoreError) return error
   if (isStatementTimeout(code, dialect)) return transactionTimeoutError(dialect, code, !callbackCompleted)
   return normalizeDrizzleError(error, dialect)

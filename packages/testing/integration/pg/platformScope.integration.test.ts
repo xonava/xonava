@@ -60,9 +60,12 @@ describe("PostgreSQL platform scope", () => {
 
   beforeAll(async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`)
-    // Fixture migrations 0001-0002 re-targeted at this suite's schema create the workflow tables.
+    // Fixture migrations 0001-0002, 0006 and 0008 re-targeted at this suite's schema create the workflow tables.
     await pool.query(await readPostgresMigration("0001_framework.sql", SCHEMA))
     await pool.query(await readPostgresMigration("0002_workflow_signal_buffering.sql", SCHEMA))
+    // 0008 swaps the signal primary key for (instance_id, id); it records itself in the 0006 version table.
+    await pool.query(await readPostgresMigration("0006_schema_version.sql", SCHEMA))
+    await pool.query(await readPostgresMigration("0008_workflow_signal_scope.sql", SCHEMA))
     await pool.query(DDL)
   })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })

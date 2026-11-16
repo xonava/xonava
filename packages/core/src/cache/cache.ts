@@ -1,4 +1,5 @@
 import { CanonicalJsonError } from "../serialization/canonicalJson"
+import { sha256Hex } from "../serialization/sha256"
 import { ConfigurationError, ValidationError } from "../domain"
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
 
@@ -10,6 +11,9 @@ export const MAX_CACHE_KEY_NODES = 10_000
 export const MAX_CACHE_TAG_BYTES = 256
 export const MAX_CACHE_TAGS_PER_CALL = 100
 export const DEFAULT_MAX_CACHE_IN_FLIGHT = 1_000
+
+/** Upper bound on a stored key nonce (a UUID is 36 characters). */
+const KEY_NONCE_MAX_LENGTH = 64
 
 const textEncoder = new TextEncoder()
 
@@ -274,6 +278,8 @@ export interface CacheTelemetry {
 interface InFlightLookup {
   readonly work: Promise<unknown>
   readonly fence: { invalidated: boolean }
+  /** The key this lookup is joined under in `inFlight`. */
+  readonly inFlightKey: string
 }
 
 export class CacheService {
@@ -288,6 +294,11 @@ export class CacheService {
    * boundary, never a correctness mechanism. A miss simply recomputes the value.
    */
   private readonly inFlight = new Map<string, InFlightLookup>()
+  /**
+   * The same lookups indexed by the caller's key (`<clear epoch>:<key>`). A tagged lookup is joined under its
+   * generation-qualified storage key, which delete() and set() cannot derive, so they fence through this index.
+   */
+  private readonly inFlightByKey = new Map<string, Set<InFlightLookup>>()
   /** Unsettled resolver calls, including ones detached from `inFlight` by delete, set or clear. */
   private activeResolvers = 0
   /** One process-local fence shared by every tag; cardinality does not depend on caller input. */
@@ -333,14 +344,19 @@ export class CacheService {
     const generation = tags.length > 0
       ? await this.getTagGeneration(tags)
       : undefined
-    const storageKey = generation === undefined ? key : this.generationKey(key, generation)
-    const existing = await this.read<T>(storageKey)
+    // A tagged entry is stored under its generation and the key's nonce. delete() and set() cannot derive the
+    // generation (they are not given the tags), so they retire the nonce instead; see keyNonceKey.
+    const nonceAtStart = generation === undefined ? undefined : await this.readKeyNonce(key)
+    const joinKey = generation === undefined ? key : this.generationKey(key, generation)
+    const existing = generation === undefined
+      ? await this.read<T>(key)
+      : nonceAtStart === undefined ? undefined : await this.read<T>(this.generationKey(key, generation, nonceAtStart))
     if (existing !== undefined && this.localClearEpoch === clearEpoch) {
       const currentGeneration = tags.length > 0 ? await this.getTagGeneration(tags) : undefined
       if (this.localClearEpoch === clearEpoch && currentGeneration === generation) return existing
     }
 
-    const inFlightKey = `${clearEpoch}:${storageKey}`
+    const inFlightKey = `${clearEpoch}:${joinKey}`
     const pending = this.inFlight.get(inFlightKey)
     if (pending) return pending.work as Promise<T>
     if (this.activeResolvers >= this.maxInFlight) throw new CacheOverloadError(this.maxInFlight)
@@ -351,6 +367,9 @@ export class CacheService {
     // makes the bound and same-key coalescing hold even for re-entrant resolvers.
     const work = Promise.resolve().then(async () => {
       const value = await resolver()
+      // `undefined` is how a miss reads back, so storing it would create an entry that can never be served (has() true,
+      // every lookup re-running the resolver). It is returned to the caller and not cached.
+      if (value === undefined) return value
       if (tags.length > 0) {
         const currentGeneration = await this.getTagGeneration(tags)
         if (currentGeneration !== generation) return value
@@ -358,6 +377,19 @@ export class CacheService {
       // A delete, set or clear after the resolver started means `value` may
       // predate the change; never write it back.
       if (stale()) return value
+      let storageKey = key
+      if (generation !== undefined) {
+        // The key was deleted or set (here or on another instance) while the resolver ran: `value` may predate
+        // that change, so it is not written.
+        let nonce = await this.readKeyNonce(key)
+        if (nonce !== nonceAtStart) return value
+        if (nonce === undefined) {
+          nonce = crypto.randomUUID()
+          await this.write(this.keyNonceKey(key), nonce, Math.max(effectiveTtlMs, this.defaultTtlMs))
+          if (stale()) return value
+        }
+        storageKey = this.generationKey(key, generation, nonce)
+      }
       // A resolver may have started before a write invalidated its tags. Its
       // generation-qualified key is intentionally no longer readable.
       await this.write(storageKey, value, effectiveTtlMs)
@@ -379,14 +411,20 @@ export class CacheService {
       return value
     })
 
-    const lookup: InFlightLookup = { work, fence }
+    const lookup: InFlightLookup = { work, fence, inFlightKey }
     this.inFlight.set(inFlightKey, lookup)
+    const callerKey = `${clearEpoch}:${key}`
+    let sameKey = this.inFlightByKey.get(callerKey)
+    if (!sameKey) this.inFlightByKey.set(callerKey, sameKey = new Set())
+    sameKey.add(lookup)
     this.activeResolvers++
     try {
       return await work
     } finally {
       this.activeResolvers--
       if (this.inFlight.get(inFlightKey) === lookup) this.inFlight.delete(inFlightKey)
+      sameKey.delete(lookup)
+      if (sameKey.size === 0 && this.inFlightByKey.get(callerKey) === sameKey) this.inFlightByKey.delete(callerKey)
     }
   }
 
@@ -410,6 +448,8 @@ export class CacheService {
     const effectiveTtlMs = ttlMs ?? this.defaultTtlMs
     assertPositiveSafeInteger(effectiveTtlMs, "Cache TTL", ValidationError)
     this.detachInFlight(key)
+    // A direct write supersedes any tagged entry cached for this key.
+    await this.remove(this.keyNonceKey(key))
     return this.write(key, value, effectiveTtlMs)
   }
 
@@ -428,7 +468,10 @@ export class CacheService {
     // Fence before awaiting the adapter, as clear() does, so a lookup that
     // started before this delete can neither repopulate the key nor be joined.
     this.detachInFlight(key)
-    return this.remove(key)
+    // Retiring the nonce makes every tagged entry for this key unreadable, on every instance sharing the backend.
+    const removedTagged = await this.remove(this.keyNonceKey(key))
+    const removedPlain = await this.remove(key)
+    return removedPlain || removedTagged
   }
 
   private async remove(key: string): Promise<boolean> {
@@ -453,17 +496,21 @@ export class CacheService {
   }
 
   /**
-   * Marks the current single-flight lookup for `key` stale and removes it from
-   * the join map. Its waiters still settle with the resolver's result, its
-   * write is skipped, and new callers start a fresh lookup. Lookups from an
-   * earlier clear epoch are already fenced by `localClearEpoch`.
+   * Marks every current single-flight lookup for `key` stale, tagged or not,
+   * and removes it from the join map. Its waiters still settle with the
+   * resolver's result, its write is skipped, and new callers start a fresh
+   * lookup. Lookups from an earlier clear epoch are already fenced by
+   * `localClearEpoch`.
    */
   private detachInFlight(key: string): void {
-    const inFlightKey = `${this.localClearEpoch}:${key}`
-    const lookup = this.inFlight.get(inFlightKey)
-    if (!lookup) return
-    lookup.fence.invalidated = true
-    this.inFlight.delete(inFlightKey)
+    const callerKey = `${this.localClearEpoch}:${key}`
+    const lookups = this.inFlightByKey.get(callerKey)
+    if (!lookups) return
+    for (const lookup of lookups) {
+      lookup.fence.invalidated = true
+      if (this.inFlight.get(lookup.inFlightKey) === lookup) this.inFlight.delete(lookup.inFlightKey)
+    }
+    this.inFlightByKey.delete(callerKey)
   }
 
   async clear(): Promise<void> {
@@ -514,8 +561,23 @@ export class CacheService {
     }
   }
 
-  private generationKey(key: string, generation: string): string {
-    return `__generation__:${serializeCacheKeyPart(generation)}:${key}`
+  private generationKey(key: string, generation: string, nonce?: string): string {
+    return `__generation__:${serializeCacheKeyPart(nonce === undefined ? generation : `${nonce}|${generation}`)}:${key}`
+  }
+
+  /**
+   * Where a key's nonce lives. The nonce is a random value shared by every instance on the backend and folded
+   * into the storage key of each tagged entry for `key`. Deleting it (delete, set) orphans those entries without
+   * knowing their tags; a later tagged write creates a fresh random nonce, so a retired or expired nonce can never
+   * make old data readable again. `"nonce"` cannot collide with a real generation, which is never that string.
+   */
+  private keyNonceKey(key: string): string {
+    return `__generation__:${serializeCacheKeyPart("nonce")}:${key}`
+  }
+
+  private async readKeyNonce(key: string): Promise<string | undefined> {
+    const nonce = await this.read<unknown>(this.keyNonceKey(key))
+    return typeof nonce === "string" && nonce.length > 0 && nonce.length <= KEY_NONCE_MAX_LENGTH ? nonce : undefined
   }
 
   private async getTagGeneration(tags: string[]): Promise<string | undefined> {
@@ -581,7 +643,13 @@ export class CacheService {
   }
 
   private remoteGeneration(tags: readonly string[], generations: readonly (string | undefined)[], epoch: bigint): string {
-    return serializeCacheKeyPart([`local:${epoch}`, ...tags.flatMap((tag, index) => [tag, generations[index] ?? "0"])])
+    const parts = [`local:${epoch}`, ...tags.flatMap((tag, index) => [tag, generations[index] ?? "0"])]
+    const plain = JSON.stringify(parts)
+    // A valid tag set (up to 100 tags of 256 bytes) can exceed the key-part limit. Past the limit the generation is
+    // its SHA-256: still a function of every tag and generation, but bounded. The limit is measured as generationKey
+    // will encode it, so smaller tag sets keep their readable form.
+    if (utf8Bytes(JSON.stringify(plain)) <= MAX_CACHE_KEY_BYTES - KEY_NONCE_MAX_LENGTH - 1) return serializeCacheKeyPart(parts)
+    return `sha256:${sha256Hex(textEncoder.encode(plain))}`
   }
 
   private requireSharedGeneration(tags: string[]): void {

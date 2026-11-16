@@ -60,11 +60,36 @@ export function capabilityPolicies(bundle: AbacPolicyBundle, capability: string)
   return bundle.policies.filter((policy) => policy.moduleKey === bundle.moduleKey && policy.payload.capabilities.includes(capability))
 }
 
-/** Create semantics per abacWriteMatch: UNKNOWN caused by an ABSENT referenced field is no match. */
+/**
+ * Create-time truth as a rank on one of two chains, so AND is a minimum and OR a maximum:
+ *   AND chain: FALSE(0) < UNKNOWN-from-a-present-field(1) < UNKNOWN-from-an-absent-field(2) < TRUE(3)
+ *   OR chain:  FALSE(0) < UNKNOWN-from-an-absent-field(1) < UNKNOWN-from-a-present-field(2) < TRUE(3)
+ * Values are kept as symbols and ranked per connective.
+ */
+type CreateValue = "F" | "P" | "A" | "T"
+const AND_RANK: Record<CreateValue, number> = { F: 0, P: 1, A: 2, T: 3 }
+const OR_RANK: Record<CreateValue, number> = { F: 0, A: 1, P: 2, T: 3 }
+
+function referenceCreateValue(record: Record<string, unknown>, node: PredicateNode): CreateValue {
+  if (node.kind === "and") return node.filters.map((child) => referenceCreateValue(record, child)).reduce<CreateValue>((low, next) => (AND_RANK[next] < AND_RANK[low] ? next : low), "T")
+  if (node.kind === "or") return node.filters.map((child) => referenceCreateValue(record, child)).reduce<CreateValue>((high, next) => (OR_RANK[next] > OR_RANK[high] ? next : high), "F")
+  if (node.kind === "not") {
+    const inner = referenceCreateValue(record, node.filter)
+    return inner === "T" ? "F" : inner === "F" ? "T" : inner
+  }
+  const truth = evaluatePredicateTruth(record, node)
+  if (truth !== null) return truth ? "T" : "F"
+  return node.kind === "condition" && !Object.hasOwn(record, node.field) ? "A" : "P"
+}
+
+/**
+ * Create semantics per abacWriteMatch: UNKNOWN caused only by ABSENT referenced fields is no match; UNKNOWN that
+ * involves a present field (an explicit null) stays UNKNOWN.
+ */
 export function referenceWriteTruth(record: Record<string, unknown>, node: PredicateNode, action: string): Truth {
   const truth = evaluatePredicateTruth(record, node)
   if (truth !== null || action !== "create") return truth
-  return [...referencedFields(node)].every((field) => Object.hasOwn(record, field)) ? null : false
+  return referenceCreateValue(record, node) === "A" ? false : null
 }
 
 export function referenceRecordDecision(bundle: AbacPolicyBundle, action: string, record: Record<string, unknown>): { allowed: boolean; priority?: number } {

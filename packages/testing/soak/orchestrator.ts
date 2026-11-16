@@ -11,6 +11,7 @@ import type { SoakAdapter, SoakConfig } from "./config.js"
 import { EXECUTION_TERMINAL, JOB_TERMINAL, MINUTE, WORKFLOW_TERMINAL, expectedOccurrences, historyViolations, jobConsistencyViolations, leftInFlight, nonTerminalJobs, nonTerminalWorkflows, recordedViolations, scheduleViolations, signalViolations, type HistoryRow, type JobRow, type RunRow, type ScheduleObservation, type ViolationRow } from "./invariants.js"
 import { createSoakRng, type SoakRng } from "./rng.js"
 import { JOB_TYPE, SIGNAL_NAME, WORKFLOW_TYPE, type JobScript, type SoakJobPayload } from "./workload.js"
+import { authorityFor } from "../integration/shared/executionAuthority.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SIGNALS_PER_WORKFLOW = 3
@@ -155,6 +156,7 @@ async function execute(adapter: SoakAdapter, config: SoakConfig, rng: SoakRng, l
       await guarded(`enqueue job ${n}`, async () => {
         const stored = await connection.jobStore.enqueue({
           requester: SYSTEM,
+          authority: authorityFor(SYSTEM_SCOPE, { actorId: "soak-producer" }),
           job: { executionScope: SYSTEM_SCOPE, jobType: JOB_TYPE, jobVersion: 1, payload, runAt: new Date(), maxAttempts: 3, idempotencyKey: `soak-job-${n}`, ...(payload.partition ? { partitionKey: payload.partition } : {}) },
         })
         jobScripts.set(stored.id, script)
@@ -187,7 +189,7 @@ async function execute(adapter: SoakAdapter, config: SoakConfig, rng: SoakRng, l
     while (Date.now() < deadline) {
       const id = `soak-flow-${++n}`
       await guarded(`start ${id}`, async () => {
-        await connection.workflowStore.start({ id, workflowType: WORKFLOW_TYPE, workflowVersion: 1, executionScope: WORKFLOW_SCOPE, initialStep: "begin", variables: { target: SIGNALS_PER_WORKFLOW } })
+        await connection.workflowStore.start({ id, workflowType: WORKFLOW_TYPE, workflowVersion: 1, executionScope: WORKFLOW_SCOPE, authority: authorityFor(WORKFLOW_SCOPE, { actorId: "soak-producer" }), initialStep: "begin", variables: { target: SIGNALS_PER_WORKFLOW } })
         workflowIds.push(id)
         lifecycles.push(lifecycle(id, {
           delays: Array.from({ length: SIGNALS_PER_WORKFLOW }, () => rng.between(0, 6_000)),

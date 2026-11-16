@@ -36,7 +36,7 @@ const baseRow = {
 const fence: WorkflowFence = { instanceId: "wf1", workerId: "w1", claimToken: "tok", revision: 4 }
 const instance = (overrides: Partial<WorkflowInstance> = {}): WorkflowInstance => ({
   id: "wf1", workflowType: "order", workflowVersion: 2, executionScope: { kind: "system", systemKey: "framework" }, status: "pending", currentStep: "next", variables: { n: 2 }, stepAttempt: 1,
-  compensationStack: ["undo"], waitingSignal: null, wakeAt: null, outcome: null, revision: 4, resumeSignalId: null, failure: null, leaseOwner: "w1", claimToken: "tok", leaseExpiresAt: null,
+  compensationStack: ["undo"], waitingSignal: null, wakeAt: null, outcome: null, revision: 4, resumeSignalId: null, failure: null, authority: null, leaseOwner: "w1", claimToken: "tok", leaseExpiresAt: null,
   createdAt: new Date(1_000), updatedAt: new Date(2_000), ...overrides,
 }) as WorkflowInstance
 const NOW = "CAST(unixepoch('subsec')*1000 AS INTEGER)"
@@ -46,7 +46,7 @@ describe("d1 workflow store row decoding", () => {
     const bare = await stub({ first: () => baseRow }).store.get("wf1")
     expect(bare).toEqual({
       id: "wf1", workflowType: "order", workflowVersion: 2, executionScope: { kind: "system", systemKey: "framework" }, status: "pending", currentStep: "reserve", variables: { n: 1 },
-      stepAttempt: 3, compensationStack: ["undo"], waitingSignal: null, wakeAt: null, outcome: null, revision: 5, resumeSignalId: null, failure: null, leaseOwner: null, claimToken: null,
+      stepAttempt: 3, compensationStack: ["undo"], waitingSignal: null, wakeAt: null, outcome: null, revision: 5, resumeSignalId: null, failure: null, authority: null, leaseOwner: null, claimToken: null,
       leaseExpiresAt: null, createdAt: new Date(1_000), updatedAt: new Date(2_000),
     })
     const nulls = await stub({ first: () => ({ ...baseRow, waiting_signal: null, wake_at_ms: null, outcome: null, resume_signal_id: null, lease_owner: null, claim_token: null, lease_expires_at_ms: null }) }).store.get("wf1")
@@ -183,18 +183,31 @@ describe("d1 workflow store signal delivery and cancellation", () => {
     expect(await f.store.deliverSignal(signal)).toEqual({ delivered: true, duplicate: false })
     expect(f.batches[0]).toHaveLength(3)
     const [insert, consume, wake] = f.batches[0]!
-    expect(insert!.binds).toEqual(["s1", "wf1", "approved", '{"by":"x"}', "wf1", "s1"])
+    expect(insert!.binds).toEqual(["s1", "wf1", "approved", '{"by":"x"}', "wf1", "s1", 0, "wf1"])
+    expect(insert!.sql).toContain("NOT EXISTS (SELECT 1 FROM framework_workflow_signals WHERE id=? AND (?=1 OR instance_id=?))")
     expect(consume!.binds).toEqual(["wf1", "wf1", "approved", "wf1", "approved"])
     expect(wake!.binds).toEqual(["approved", "wf1", "approved"])
     expect(f.prepared).toHaveLength(3)
+  })
+
+  it("scopes the duplicate check to the instance unless global dedupe is requested, and rejects any other dedupe value", async () => {
+    const f = stub({ batch: () => [{ success: true, meta: { changes: 1 } }, {}, {}] })
+    await f.store.deliverSignal({ ...signal, dedupe: "global" })
+    expect(f.batches[0]![0]!.binds).toEqual(["s1", "wf1", "approved", '{"by":"x"}', "wf1", "s1", 1, "wf1"])
+    const g = stub({ batch: () => [{ success: true, meta: { changes: 0 } }], first: () => ({ instance: 1, stored: 1 }) })
+    await g.store.deliverSignal({ ...signal, dedupe: "global" })
+    expect(g.prepared[3]!.binds).toEqual(["wf1", "s1", 1, "wf1"])
+    await f.store.deliverSignal({ ...signal, dedupe: "instance" })
+    expect(f.batches[1]![0]!.binds.slice(-2)).toEqual([0, "wf1"])
+    await expect(f.store.deliverSignal({ ...signal, dedupe: "globl" as never })).rejects.toThrow('Workflow signal dedupe must be "instance" or "global"')
   })
 
   it("tells an unknown instance from a duplicate receipt when nothing was inserted", async () => {
     const outcome = async (state: unknown, batchResult: unknown = { success: true, meta: { changes: 0 } }) => {
       const f = stub({ batch: () => [batchResult], first: () => state })
       const result = await f.store.deliverSignal(signal)
-      expect(f.prepared[3]!.sql).toBe("SELECT (SELECT 1 FROM framework_workflows WHERE id=?) AS instance,(SELECT 1 FROM framework_workflow_signals WHERE id=?) AS stored")
-      expect(f.prepared[3]!.binds).toEqual(["wf1", "s1"])
+      expect(f.prepared[3]!.sql).toBe("SELECT (SELECT 1 FROM framework_workflows WHERE id=?) AS instance,(SELECT 1 FROM framework_workflow_signals WHERE id=? AND (?=1 OR instance_id=?)) AS stored")
+      expect(f.prepared[3]!.binds).toEqual(["wf1", "s1", 0, "wf1"])
       return result
     }
     expect(await outcome({ instance: 1, stored: 1 })).toEqual({ delivered: false, duplicate: true })

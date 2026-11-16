@@ -125,7 +125,7 @@ describe("MySQL audit and outbox sinks", () => {
   const actor = { id: "u", kind: "human", authentication: { kind: "authenticated", method: "test", authenticatedAt: "2026-09-10T00:00:00.000Z" } }
   const auditRecord = { id: "a1", occurredAt: new Date("2026-01-01T00:00:00.000Z"), action: "update", resourceType: "thing", resourceId: "t1", actor, tenantId: "t1", oldValue: { a: 1 }, newValue: null } as unknown as AuditRecord
   const scopeId = "fscope:v1:eyJraW5kIjoicGxhdGZvcm0iLCJwbGF0Zm9ybUtleSI6InRlc3QifQ" as never
-  const outboxRecord = { id: "o1", type: "thing.updated", version: 1, scope: { kind: "platform", platformKey: "test" }, scopeId, aggregateType: "thing", aggregateId: "t1", payload: { n: 1 }, idempotencyKey: "k1", occurredAt: new Date(), tenantId: null } as unknown as OutboxRecord
+  const outboxRecord = { kind: "internal" as const, id: "o1", type: "thing.updated", version: 1, scope: { kind: "platform", platformKey: "test" }, scopeId, aggregateType: "thing", aggregateId: "t1", payload: { n: 1 }, idempotencyKey: "k1", occurredAt: new Date(), tenantId: null } as unknown as OutboxRecord
 
   it("writes audit rows through the provider's session", async () => {
     const { db, ops } = database(() => ({ affectedRows: 1 }))

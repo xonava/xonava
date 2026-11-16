@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { DrizzleD1WorkflowStore } from "@xonava/adapters/drizzle-d1"
 import { createWorkflowRegistry, defineWorkflow, dispatchWorkflows, type WorkflowStepResult } from "@xonava/core/workflow"
 import { temporaryD1Fixture } from "./database.js"
+import { LEGACY_AUTHORITY } from "../shared/executionAuthority.js"
 
 const noDelay = { maxAttempts: 2, initialDelayMs: 0, backoffMultiplier: 1, maxDelayMs: 0, jitter: "none" as const }
 
@@ -20,7 +21,7 @@ describe("W1 D1 workflow retry, failure, signal, and compensation persistence", 
           charge: { name: "charge", datasource: "primary", retry: noDelay, execute: async (): Promise<WorkflowStepResult> => ({ kind: "retry", error: "gateway busy" }) },
         },
       }))
-      const dispatch = () => dispatchWorkflows({ store, registry, workerId: "w", claimLimit: 5, leaseDurationMs: 30_000 })
+      const dispatch = () => dispatchWorkflows({ legacyAuthority: LEGACY_AUTHORITY, store, registry, workerId: "w", claimLimit: 5, leaseDurationMs: 30_000 })
       await store.start({ id: "wf", workflowType: "order", workflowVersion: 1, executionScope: { kind: "tenant", tenantId: "t1" }, initialStep: "reserve", variables: {} })
 
       await expect(dispatch()).resolves.toMatchObject({ advanced: 1 })

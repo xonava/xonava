@@ -34,7 +34,10 @@ export function defineJobRetentionScenarios(driver: JobRetentionDriver): void {
     const claimed = await store.claimDue({ limit: 10, workerId: "w1", leaseDurationMs: HOUR, requester: SYSTEM, now: new Date() })
     const found = claimed.find((candidate) => candidate.id === job.id)
     if (!found) throw new Error(`job ${job.id} was not claimed`)
-    return found
+    // A claim only reserves; the attempt counts at start, which a worker performs before it runs the job.
+    const started = await store.start!({ jobId: found.id, workerId: "w1", claimToken: found.claimToken! })
+    if (!started.applied || !started.job) throw new Error(`job ${job.id} did not start`)
+    return started.job
   }
   const succeeded = async (key?: string) => {
     const job = await claim(await enqueue(key))

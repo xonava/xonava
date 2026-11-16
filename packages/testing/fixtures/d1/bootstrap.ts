@@ -16,7 +16,7 @@ const isDuplicateColumn = (error: unknown): boolean => /duplicate column name/i.
 
 /**
  * Applies the fixture migrations. 0001 is idempotent; later migrations alter existing tables, which SQLite cannot
- * guard, so a migration whose first statement fails with "duplicate column name" is already applied and is skipped
+ * guard, so a migration whose first statement fails with "duplicate column name" or "there is already another table or index with this name" is already applied and is skipped
  * (a persisted fixture is bootstrapped repeatedly).
  */
 export async function bootstrapD1Fixture(database: D1FixtureDatabase): Promise<void> {
@@ -24,6 +24,8 @@ export async function bootstrapD1Fixture(database: D1FixtureDatabase): Promise<v
   await database.exec(await readD1Migration(first))
   for (const name of later) await applyD1Migration(database, name)
 }
+
+const isTableExists = (error: unknown): boolean => /already another table or index/i.test(String((error as { message?: unknown } | null)?.message ?? error)) || /already another table or index/i.test(String(((error as { cause?: { message?: unknown } } | null)?.cause)?.message ?? ""))
 
 const isMissingTable = (error: unknown): boolean => /no such table/i.test(String((error as { message?: unknown } | null)?.message ?? error)) || /no such table/i.test(String(((error as { cause?: { message?: unknown } } | null)?.cause)?.message ?? ""))
 
@@ -35,7 +37,8 @@ export async function applyD1Migration(database: D1FixtureDatabase, name: (typeo
   const statements = d1MigrationStatements(await readD1Migration(name))
   for (const [index, statement] of statements.entries()) {
     try { await database.exec(statement) } catch (error) {
-      if (index === 0 && isDuplicateColumn(error)) return false
+      // A first statement that adds a column (or renames a table onto a name that exists) fails once the migration has been applied.
+      if (index === 0 && (isDuplicateColumn(error) || isTableExists(error))) return false
       if (/^CREATE (UNIQUE )?INDEX /i.test(statement) && isMissingTable(error)) return false
       // Column additions to deployment-owned tables (jobs, schedules): one missing table or already-added column must not stop the others.
       if (index > 0 && /^ALTER TABLE \w+ ADD COLUMN /i.test(statement) && (isMissingTable(error) || isDuplicateColumn(error))) continue

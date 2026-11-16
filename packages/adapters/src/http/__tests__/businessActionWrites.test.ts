@@ -103,7 +103,7 @@ function setup(options: Options = {}) {
     const action = options.action ?? "approve"
     operation.enforceAbac?.enforce(action, options.fields?.record ?? { id: "inv-1", status: "approved" }, options.fields?.changed)
     store.target(operation.persistence).rows.push(`${action}:inv-1`)
-    operation.addDurableEffect({ name: "invoice-approved", outbox: {
+    operation.addDurableEffect({ name: "invoice-approved", outbox: { kind: "internal",
       type: "invoice.approved", version: 1, tenantId: null,
       scope: operation.request!.scope, scopeId: operation.request!.scopeId,
       aggregateType: "invoice", aggregateId: "inv-1", payload: {}, idempotencyKey: `${action}:inv-1`,

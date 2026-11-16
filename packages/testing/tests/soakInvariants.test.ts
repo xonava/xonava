@@ -8,6 +8,8 @@ import {
 } from "../soak/invariants.js"
 import { createSoakJobDefinition, type SoakJobPayload } from "../soak/workload.js"
 import type { DbReceipt } from "../integration/shared/workflowSignalBuffering.js"
+import { resolveRunAuthority } from "@xonava/core/security"
+const runAuthority = resolveRunAuthority({ stored: null, recordScope: { kind: "system", systemKey: "framework" }, recordDefinitionVersion: 1, runDefinitionVersion: 1, legacy: { mode: "system-identity", identityId: "soak-test" }, now: () => new Date(0) })
 
 // Every soak invariant must fire on a violation: a checker that cannot fail would make a green 30-minute run meaningless.
 
@@ -143,7 +145,7 @@ function memorySql(): { sql: SoakSql; rows(table: SoakTable): SoakRow[] } {
 
 describe("handler bookkeeping detects violations", () => {
   const execution = (jobId: string, attempt: number, payload: SoakJobPayload): JobExecution => ({
-    executionId: `${jobId}-${attempt}`, jobId, jobType: "soak.job", jobVersion: 1, attempt, tenantId: null, executionScope: { kind: "system", systemKey: "framework" }, correlationId: jobId,
+    executionId: `${jobId}-${attempt}`, jobId, jobType: "soak.job", jobVersion: 1, attempt, tenantId: null, executionScope: { kind: "system", systemKey: "framework" }, authority: runAuthority, correlationId: jobId,
     startedAt: new Date(FIRST), metadata: {}, fencedEffect: {} as JobExecution["fencedEffect"], payload,
   })
   const violations = (rows: SoakRow[]): ViolationRow[] => rows.map((row) => ({ kind: String(row.kind), unit: String(row.unit), detail: String(row.detail) }))

@@ -56,6 +56,21 @@ function genKey(key: string, generation: string): string {
   return `__generation__:${JSON.stringify(generation)}:${key}`
 }
 
+/** Where the service keeps a key's nonce (see CacheService.keyNonceKey). */
+function nonceKey(key: string): string {
+  return `__generation__:"nonce":${key}`
+}
+
+/** The last tagged entry the service wrote: its storage key, and the nonce and generation folded into it. */
+function lastTaggedWrite(adapter: CacheAdapter, key = "k"): { storageKey: string; nonce: string; generation: string } {
+  const written = vi.mocked(adapter.set).mock.calls.map((call) => call[0]).filter((stored) => stored.startsWith("__generation__:") && stored !== nonceKey(key))
+  const storageKey = written.at(-1)
+  if (storageKey === undefined) throw new Error("no tagged entry was written")
+  const qualifier = JSON.parse(storageKey.slice("__generation__:".length, storageKey.length - key.length - 1)) as string
+  const split = qualifier.indexOf("|")
+  return { storageKey, nonce: qualifier.slice(0, split), generation: qualifier.slice(split + 1) }
+}
+
 function remote(epoch: number, ...pairs: string[]): string {
   return JSON.stringify([`local:${epoch}`, ...pairs])
 }
@@ -211,9 +226,13 @@ describe("getOrSet cache hits and misses", () => {
     generations.set("a", "7")
     const cache = cacheOf(adapter)
     await expect(cache.getOrSet("k", async () => "v", ["a", "b"])).resolves.toBe("v")
-    const storageKey = genKey("k", remote(0, "a", "7", "b", "0"))
-    expect(adapter.get).toHaveBeenCalledWith(storageKey)
-    expect(adapter.set).toHaveBeenCalledWith(storageKey, "v", 120_000)
+    const { storageKey, nonce, generation } = lastTaggedWrite(adapter)
+    expect(generation).toBe(remote(0, "a", "7", "b", "0"))
+    expect(storageKey).toBe(genKey("k", `${nonce}|${generation}`))
+    // No nonce existed, so no entry could be read; the service created the nonce, then stored the entry under it.
+    expect(vi.mocked(adapter.get).mock.calls).toEqual([[nonceKey("k")], [nonceKey("k")]])
+    expect(vi.mocked(adapter.set).mock.calls).toEqual([[nonceKey("k"), nonce, 120_000], [storageKey, "v", 120_000]])
+    expect(nonce).toMatch(/^[0-9a-f-]{36}$/)
     expect(vi.mocked(adapter.addToTag).mock.calls).toEqual([["a", storageKey], ["b", storageKey]])
     expect(vi.mocked(adapter.getTagGeneration!).mock.calls).toEqual([["a"], ["b"], ["a"], ["b"]])
   })
@@ -284,12 +303,14 @@ describe("getOrSet cache hits and misses", () => {
   it("evicts a value whose backend write raced an invalidation", async () => {
     const adapter = createAdapter()
     const cache = cacheOf(adapter)
-    vi.mocked(adapter.set).mockImplementationOnce(async () => {
+    // The first set stores the key nonce; the second stores the entry, and that is the write the clear races.
+    vi.mocked(adapter.set).mockImplementationOnce(async () => undefined).mockImplementationOnce(async () => {
       await cache.clear()
     })
     await expect(cache.getOrSet("k", async () => "v", ["t"])).resolves.toBe("v")
     expect(adapter.delete).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(adapter.delete).mock.calls[0]![0]).toBe(genKey("k", "fallback:0"))
+    expect(lastTaggedWrite(adapter).generation).toBe("fallback:0")
+    expect(vi.mocked(adapter.delete).mock.calls[0]![0]).toBe(lastTaggedWrite(adapter).storageKey)
     expect(adapter.addToTag).not.toHaveBeenCalled()
   })
 })
@@ -390,7 +411,9 @@ describe("adapter failure handling", () => {
     await expect(cache.invalidateTag("t")).resolves.toBeUndefined()
     expect(onError.mock.calls.map((call) => call[0])).toStrictEqual([
       { operation: "get", key: "k", error: boom },
+      { operation: "delete", key: nonceKey("k"), error: boom },
       { operation: "set", key: "k", error: boom },
+      { operation: "delete", key: nonceKey("k"), error: boom },
       { operation: "delete", key: "k", error: boom },
       { operation: "has", key: "k", error: boom },
       { operation: "clear", error: boom },
@@ -424,8 +447,13 @@ describe("adapter failure handling", () => {
     vi.mocked(adapter.has).mockResolvedValueOnce(false)
     await expect(cache.has("k")).resolves.toBe(false)
     await expect(cache.has("k")).resolves.toBe(true)
-    vi.mocked(adapter.delete).mockResolvedValueOnce(false)
+    // delete removes the key nonce and the plain entry; it reports true when either existed.
+    vi.mocked(adapter.delete).mockResolvedValueOnce(false).mockResolvedValueOnce(false)
     await expect(cache.delete("k")).resolves.toBe(false)
+    expect(vi.mocked(adapter.delete).mock.calls).toEqual([[nonceKey("k")], ["k"]])
+    vi.mocked(adapter.delete).mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    await expect(cache.delete("k")).resolves.toBe(true)
+    vi.mocked(adapter.delete).mockResolvedValueOnce(false).mockResolvedValueOnce(true)
     await expect(cache.delete("k")).resolves.toBe(true)
   })
 })
@@ -466,14 +494,14 @@ describe("tag generation fallback epochs", () => {
     const adapter = createAdapter()
     const cache = cacheOf(adapter)
     await cache.getOrSet("k", async () => "v", ["t"])
-    expect(adapter.get).toHaveBeenLastCalledWith(genKey("k", "fallback:0"))
-    expect(adapter.set).toHaveBeenLastCalledWith(genKey("k", "fallback:0"), "v", 120_000)
+    expect(lastTaggedWrite(adapter).generation).toBe("fallback:0")
+    expect(adapter.set).toHaveBeenLastCalledWith(lastTaggedWrite(adapter).storageKey, "v", 120_000)
     await cache.invalidateTag("t")
     await cache.getOrSet("k", async () => "v", ["t"])
-    expect(adapter.get).toHaveBeenLastCalledWith(genKey("k", "fallback:1"))
+    expect(lastTaggedWrite(adapter).generation).toBe("fallback:1")
     await cache.clear()
     await cache.getOrSet("k", async () => "v", ["t"])
-    expect(adapter.get).toHaveBeenLastCalledWith(genKey("k", "fallback:2"))
+    expect(lastTaggedWrite(adapter).generation).toBe("fallback:2")
     expect(adapter.deleteTag).toHaveBeenCalledWith("t")
   })
 
@@ -481,10 +509,10 @@ describe("tag generation fallback epochs", () => {
     const { adapter } = createGenerationAdapter()
     const cache = cacheOf(adapter)
     await cache.getOrSet("k", async () => "v", ["t"])
-    expect(adapter.get).toHaveBeenLastCalledWith(genKey("k", remote(0, "t", "0")))
+    expect(lastTaggedWrite(adapter).generation).toBe(remote(0, "t", "0"))
     await cache.clear()
     await cache.getOrSet("k", async () => "v", ["t"])
-    expect(adapter.get).toHaveBeenLastCalledWith(genKey("k", remote(1, "t", "0")))
+    expect(lastTaggedWrite(adapter).generation).toBe(remote(1, "t", "0"))
   })
 
   it("enters fallback once, stays stable while unavailable and re-enters the remote epoch once on recovery", async () => {
@@ -498,14 +526,12 @@ describe("tag generation fallback epochs", () => {
     const run = () => cache.getOrSet("k", async () => "v", ["t"])
     await run()
     await run()
-    expect(vi.mocked(adapter.get).mock.calls).toEqual([[genKey("k", "fallback:1")], [genKey("k", "fallback:1")]])
-    expect(vi.mocked(adapter.set).mock.calls.map((call) => call[0])).toEqual([genKey("k", "fallback:1"), genKey("k", "fallback:1")])
+    const generations = (): string[] => vi.mocked(adapter.set).mock.calls.map((call) => call[0]).filter((stored) => stored !== nonceKey("k")).map((stored) => (JSON.parse(stored.slice("__generation__:".length, -2)) as string).replace(/^[^|]*\|/, ""))
+    expect(generations()).toEqual(["fallback:1", "fallback:1"])
     failing = false
     await run()
     await run()
-    const reads = vi.mocked(adapter.get).mock.calls.slice(2)
-    expect(reads).toEqual([[genKey("k", remote(2, "t", "0"))], [genKey("k", remote(2, "t", "0"))]])
-    expect(vi.mocked(adapter.set).mock.calls.slice(2).map((call) => call[0])).toEqual([genKey("k", remote(2, "t", "0")), genKey("k", remote(2, "t", "0"))])
+    expect(generations().slice(2)).toEqual([remote(2, "t", "0"), remote(2, "t", "0")])
   })
 
   it("rejects malformed or oversized backend generations", async () => {
@@ -514,10 +540,10 @@ describe("tag generation fallback epochs", () => {
     const accepted = "g".repeat(256)
     generations.set("t", accepted)
     await cache.getOrSet("k", async () => "v", ["t"])
-    expect(adapter.get).toHaveBeenLastCalledWith(genKey("k", remote(0, "t", accepted)))
+    expect(lastTaggedWrite(adapter).generation).toBe(remote(0, "t", accepted))
     generations.set("t", "g".repeat(257))
     await cache.getOrSet("k", async () => "v", ["t"])
-    expect(adapter.get).toHaveBeenLastCalledWith(genKey("k", "fallback:1"))
+    expect(lastTaggedWrite(adapter).generation).toBe("fallback:1")
 
     const harness = createGenerationAdapter(true)
     const critical = criticalOf(harness)
@@ -558,7 +584,7 @@ describe("invalidateTag", () => {
     await cache.invalidateTag("t")
     expect(harness.adapter.deleteTag).toHaveBeenCalledWith("t")
     await cache.getOrSet("k", async () => "v", ["t"])
-    expect(harness.adapter.get).toHaveBeenLastCalledWith(genKey("k", remote(1, "t", "0")))
+    expect(lastTaggedWrite(harness.adapter).generation).toBe(remote(1, "t", "0"))
   })
 
   it("advances the local epoch and stays best effort when the backend advance fails", async () => {
@@ -568,7 +594,7 @@ describe("invalidateTag", () => {
     await expect(cache.invalidateTag("t")).resolves.toBeUndefined()
     expect(harness.adapter.deleteTag).toHaveBeenCalledWith("t")
     await cache.getOrSet("k", async () => "v", ["t"])
-    expect(harness.adapter.get).toHaveBeenLastCalledWith(genKey("k", remote(1, "t", "0")))
+    expect(lastTaggedWrite(harness.adapter).generation).toBe(remote(1, "t", "0"))
   })
 
   it("advances the shared generation and skips the tag-index delete when correctness-critical", async () => {

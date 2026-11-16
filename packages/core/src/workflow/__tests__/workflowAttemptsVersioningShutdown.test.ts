@@ -5,6 +5,7 @@ import { createWorkflowRegistry } from "../workflowRegistry"
 import { deliverWorkflowSignal, applyWorkflowStep } from "../workflowStateMachine"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal, WorkflowStepContext, WorkflowStepDefinition, WorkflowStepResult, WorkflowUpcaster } from "../types"
 import type { WorkflowFence, WorkflowStore } from "../store"
+import { testAuthority } from "../../execution/__tests__/authorityFixtures"
 
 const start = new Date("2026-10-01T00:00:00.000Z").getTime()
 
@@ -30,7 +31,7 @@ class MemoryWorkflowStore implements WorkflowStore {
   constructor(private readonly clock: ManualClock) {}
   add(instance: Partial<WorkflowInstance> & { id: string; currentStep: string }): void {
     const at = this.clock.now()
-    this.rows.set(instance.id, { workflowType: "order", workflowVersion: 1, executionScope: { kind: "tenant", tenantId: "t1" }, status: "pending", variables: {}, stepAttempt: 0, compensationStack: [], waitingSignal: null, wakeAt: null, outcome: null, revision: 0, leaseOwner: null, claimToken: null, leaseExpiresAt: null, createdAt: at, updatedAt: at, failure: null, ...instance })
+    this.rows.set(instance.id, { workflowType: "order", workflowVersion: 1, executionScope: { kind: "tenant", tenantId: "t1" }, status: "pending", variables: {}, stepAttempt: 0, compensationStack: [], waitingSignal: null, wakeAt: null, outcome: null, revision: 0, leaseOwner: null, claimToken: null, leaseExpiresAt: null, createdAt: at, updatedAt: at, failure: null, authority: testAuthority({ kind: "tenant", tenantId: "t1" }), ...instance })
   }
   async start(): Promise<WorkflowInstance> { throw new Error("unused") }
   async get(id: string) { return this.rows.get(id) ?? null }

@@ -1,4 +1,5 @@
 import { expect, it } from "vitest"
+import { LEGACY_AUTHORITY } from "./executionAuthority.js"
 import { createJobRegistry, dispatchDueJobs, type JobDefinition } from "@xonava/core/execution"
 import { createRng, forAllAsync, type Rng } from "../../../core/src/__tests__/differential/harness.js"
 import {
@@ -24,6 +25,7 @@ import {
 // 1. Linearizability of concurrent operations
 
 type ConcreteOp =
+  | { k: "start"; slot: number; worker: string; token: string }
   | { k: "succeed"; slot: number; worker: string; token: string; attempt: number; result?: Record<string, unknown> }
   | { k: "retry"; slot: number; worker: string; token: string; attempt: number; delta: number; error: string }
   | { k: "fail"; slot: number; worker: string; token: string; attempt: number; status: FailStatus; error: string }
@@ -57,12 +59,13 @@ function generateBatch(rng: Rng, model: RefStore): ConcreteOp[] {
     const token = stale ? (job.tokenHistory.find((candidate) => candidate !== job.token) ?? "bogus-token") : live
     const attempt = rng.bool(0.9) ? job.attempts : job.attempts + 1
     const roll = rng.int(100)
-    if (roll < 22) ops.push({ k: "succeed", slot: job.slot, worker, token, attempt, ...(rng.bool() ? { result: { r: index } } : {}) })
+    if (roll < 14) ops.push({ k: "start", slot: job.slot, worker, token })
+    else if (roll < 28) ops.push({ k: "succeed", slot: job.slot, worker, token, attempt, ...(rng.bool() ? { result: { r: index } } : {}) })
     else if (roll < 42) ops.push({ k: "retry", slot: job.slot, worker, token, attempt, delta: rng.pick([-1000, 0, 4000]), error: `retry ${index}` })
-    else if (roll < 56) ops.push({ k: "fail", slot: job.slot, worker, token, attempt, status: rng.pick(["failed", "dead_letter", "cancelled"] as const), error: `fail ${index}` })
-    else if (roll < 68) ops.push({ k: "release", slot: job.slot, worker, token, delta: rng.pick([-1000, 4000]), reason: `release ${index}` })
-    else if (roll < 78) ops.push({ k: "renew", slot: job.slot, worker, token, extendMs: rng.pick([HOUR, 60_000]) })
-    else if (roll < 92) ops.push({ k: "cancel", slot: job.slot, view: viewOfSlot(model, job.slot), ...(rng.bool() ? { reason: `cancel ${index}` } : {}) })
+    else if (roll < 54) ops.push({ k: "fail", slot: job.slot, worker, token, attempt, status: rng.pick(["failed", "dead_letter", "cancelled"] as const), error: `fail ${index}` })
+    else if (roll < 64) ops.push({ k: "release", slot: job.slot, worker, token, delta: rng.pick([-1000, 4000]), reason: `release ${index}` })
+    else if (roll < 72) ops.push({ k: "renew", slot: job.slot, worker, token, extendMs: rng.pick([HOUR, 60_000]) })
+    else if (roll < 90) ops.push({ k: "cancel", slot: job.slot, view: viewOfSlot(model, job.slot), ...(rng.bool() ? { reason: `cancel ${index}` } : {}) })
     else if (claims === 0) { claims++; ops.push({ k: "claim", worker: rng.pick(["w1", "w2", "w3"]), view: viewOfSlot(model, job.slot), limit: 1 + rng.int(3) }) }
   }
   return ops
@@ -76,6 +79,7 @@ function generateBatch(rng: Rng, model: RefStore): ConcreteOp[] {
 function applyToModel(model: RefStore, op: ConcreteOp, variant: { sweep: boolean; subset: boolean }, returned: readonly number[]): { signature: string; claimed?: number[] } {
   const transition = (outcome: { applied: boolean; reason?: string }): string => (outcome.applied ? "applied" : outcome.reason ?? "rejected")
   switch (op.k) {
+    case "start": return { signature: transition(model.start(op.slot, op.worker, op.token, model.vnow)) }
     case "succeed": return { signature: transition(model.succeed(op.slot, op.worker, op.token, op.attempt, op.result)) }
     case "retry": return { signature: transition(model.retry(op.slot, op.worker, op.token, op.attempt, model.vnow + op.delta, op.error)) }
     case "fail": return { signature: transition(model.fail(op.slot, op.worker, op.token, op.attempt, op.status, op.error)) }
@@ -109,6 +113,7 @@ async function executeConcurrently(runner: LifecycleRunner, ops: ConcreteOp[]): 
   return Promise.all(ops.map(async (op) => {
     const jobId = op.k === "claim" ? "" : runner.realId(op.slot)
     switch (op.k) {
+      case "start": return { signature: transitionSig(await store.start!({ jobId, workerId: op.worker, claimToken: runner.realToken(op.token), now: new Date(model.vnow) })) }
       case "succeed": return { signature: transitionSig(await store.markSucceeded({ jobId, workerId: op.worker, claimToken: runner.realToken(op.token), attempt: op.attempt, ...(op.result ? { result: op.result } : {}) })) }
       case "retry": return { signature: transitionSig(await store.markRetrying({ jobId, workerId: op.worker, claimToken: runner.realToken(op.token), attempt: op.attempt, nextAttemptAt: new Date(model.vnow + op.delta), error: op.error })) }
       case "fail": return { signature: transitionSig(await store.markFailed({ jobId, workerId: op.worker, claimToken: runner.realToken(op.token), attempt: op.attempt, error: op.error, status: op.status })) }
@@ -258,7 +263,19 @@ async function runStorm(driver: JobStoreDifferentialDriver, input: StormCase): P
     for (const row of rowsBefore.values()) if (["succeeded", "failed", "dead_letter", "cancelled"].includes(row.status)) terminalAtStart.set(row.id, `${row.status}|${row.lastError}`)
     const staleCandidates = everHeld.filter((held) => rowsBefore.get(held.jobId)?.claimToken !== held.token)
 
-    const claims = await Promise.all(workers.map(async (worker) => ({ worker, jobs: await store.claimDue({ limit: input.limit, workerId: worker, leaseDurationMs: HOUR, requester: SYS, now }) })))
+    const reservations = await Promise.all(workers.map(async (worker) => ({ worker, jobs: await store.claimDue({ limit: input.limit, workerId: worker, leaseDurationMs: HOUR, requester: SYS, now }) })))
+    // A claim only reserves; the attempt counts at start, which the dispatcher performs before it runs a handler.
+    const claims = await Promise.all(reservations.map(async ({ worker, jobs }) => ({
+      worker,
+      jobs: await Promise.all(jobs.map(async (job) => {
+        if (job.reserved !== true || job.startedAt !== null) complain(`round ${round}: claimed job ${job.id} is not a reservation`)
+        const budget = budgets.get(job.id)
+        if (budget !== undefined && job.currentAttempt >= budget) complain(`round ${round}: job ${job.id} reserved with ${job.currentAttempt} attempts already counted of maxAttempts ${budget}`)
+        const result = await store.start!({ jobId: job.id, workerId: worker, claimToken: job.claimToken!, now })
+        if (!result.applied || !result.job) { complain(`round ${round}: reservation of ${job.id} did not start (${String(result.reason)})`); return job }
+        return result.job
+      })),
+    })))
     const seen = new Map<string, string>()
     for (const { worker, jobs } of claims) {
       for (const job of jobs) {
@@ -266,7 +283,7 @@ async function runStorm(driver: JobStoreDifferentialDriver, input: StormCase): P
         seen.set(job.id, worker)
         if (job.leaseOwner !== worker || !job.claimToken) complain(`round ${round}: claimed job ${job.id} not owned by ${worker}`)
         const budget = budgets.get(job.id)
-        if (budget !== undefined && job.currentAttempt > budget) complain(`round ${round}: job ${job.id} claimed as attempt ${job.currentAttempt} beyond maxAttempts ${budget}`)
+        if (budget !== undefined && job.currentAttempt > budget) complain(`round ${round}: job ${job.id} started as attempt ${job.currentAttempt} beyond maxAttempts ${budget}`)
         if (everHeld.some((held) => held.token === job.claimToken)) complain(`round ${round}: claim token ${job.claimToken} reused`)
         everHeld.push({ jobId: job.id, worker, token: job.claimToken!, attempt: job.currentAttempt })
       }
@@ -329,8 +346,10 @@ async function runStorm(driver: JobStoreDifferentialDriver, input: StormCase): P
     const claimed = await store.claimDue({ limit: 5, workerId: "drain", leaseDurationMs: HOUR, requester: SYS, now: new Date(T0 + 10 * HOUR) })
     if (claimed.length === 0) break
     for (const job of claimed) {
-      const result = await store.markSucceeded({ jobId: job.id, workerId: "drain", claimToken: job.claimToken!, attempt: job.currentAttempt })
-      if (!result.applied) complain(`drain: could not complete freshly claimed job ${job.id}`)
+      const started = await store.start!({ jobId: job.id, workerId: "drain", claimToken: job.claimToken!, now: new Date(T0 + 10 * HOUR) })
+      if (!started.applied || !started.job) { complain(`drain: could not start freshly claimed job ${job.id}`); continue }
+      const result = await store.markSucceeded({ jobId: job.id, workerId: "drain", claimToken: job.claimToken!, attempt: started.job.currentAttempt })
+      if (!result.applied) complain(`drain: could not complete freshly started job ${job.id}`)
     }
   }
   const final = await driver.dump()
@@ -340,11 +359,13 @@ async function runStorm(driver: JobStoreDifferentialDriver, input: StormCase): P
   const executions = await driver.executionsFor(ids)
   const terminalRows = new Map<string, number>()
   for (const entry of executions) {
-    if (["succeeded", "failed", "dead_letter"].includes(entry.status)) terminalRows.set(entry.jobId, (terminalRows.get(entry.jobId) ?? 0) + 1)
+    if (["succeeded", "failed", "dead_letter", "cancelled"].includes(entry.status)) terminalRows.set(entry.jobId, (terminalRows.get(entry.jobId) ?? 0) + 1)
     const budget = budgets.get(entry.jobId)
     if (budget !== undefined && entry.attempt > budget) complain(`history row ${entry.id} records attempt ${entry.attempt} beyond maxAttempts ${budget}`)
   }
   for (const [jobId, count] of terminalRows) if (count > 1) complain(`job ${jobId} has ${count} terminal history rows (a claim resolved more than once)`)
+  // Every terminal transition (including the dead-lettering of an exhausted lease inside a claim) leaves exactly one row.
+  for (const row of final) if (["succeeded", "failed", "dead_letter", "cancelled"].includes(row.status) && terminalRows.get(row.id) !== 1) complain(`terminal job ${row.id} (${row.status}) has ${terminalRows.get(row.id) ?? 0} terminal history rows, expected exactly 1`)
   if (problems.length > 0) throw new Error(problems.join("\n"))
 }
 
@@ -427,7 +448,7 @@ async function runDispatchCase(driver: JobStoreDifferentialDriver, input: Dispat
   }
   const rounds = 12
   for (let round = 0; round < rounds; round++) {
-    await Promise.all(Array.from({ length: input.dispatchers }, (_, index) => dispatchDueJobs({ store, registry, workerId: `dispatcher-${index}`, leaseDurationMs: 60_000, claimLimit: 2, requester: SYS })))
+    await Promise.all(Array.from({ length: input.dispatchers }, (_, index) => dispatchDueJobs({ legacyAuthority: LEGACY_AUTHORITY, store, registry, workerId: `dispatcher-${index}`, leaseDurationMs: 60_000, claimLimit: 2, requester: SYS })))
     const rows = await driver.dump()
     if (rows.every((row) => ["succeeded", "failed", "dead_letter", "cancelled"].includes(row.status))) break
   }

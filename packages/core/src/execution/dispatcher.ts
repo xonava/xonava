@@ -17,6 +17,7 @@ import { InvalidJobPayloadError, MalformedJobPayloadError } from "./types"
 import { assertJobScopeMatches, assertTimerDelayWithinLimit } from "./types"
 import { createExecutionContext } from "./executionContext"
 import { ConfigurationError } from "../domain"
+import { DurableExecutionAuthorityError, requiresExecutionAuthorityRevalidation, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator, type ExecutionAuthorityWork, type LegacyExecutionAuthorityOptIn } from "../security/durableExecutionAuthority"
 import { createTelemetryLogger, type TelemetryLogger, type TelemetryPort } from "../telemetry/telemetry"
 
 export const MAX_STORED_JOB_PAYLOAD_BYTES = 1024 * 1024
@@ -82,6 +83,18 @@ export interface DispatcherConfig {
   idGenerator?: () => string
   /** See DEFAULT_UNKNOWN_DEFINITION_MAX_DEFERRAL_MS. */
   unknownDefinitionMaxDeferralMs?: number
+  /**
+   * Rechecks a job's stored authority before its handler runs when the authority's policy is `revalidate-on-run`. A job that
+   * requires revalidation with no revalidator configured is dead-lettered (AUTHORITY_REVALIDATOR_MISSING), never run.
+   */
+  authorityRevalidator?: ExecutionAuthorityRevalidator
+  /**
+   * Deprecated migration opt-in, removed in 0.5.0. By default a job with no stored authority (a row written before 0.4.3, or
+   * enqueued without one) is dead-lettered with AUTHORITY_MISSING. Setting this runs such rows as the named system identity,
+   * scoped to the row's own scope, and logs a warning for each one. Rows that carry authority are unaffected.
+   * @deprecated Removed in 0.5.0: re-enqueue the work from a trusted operation or backfill the authority column.
+   */
+  legacyAuthority?: LegacyExecutionAuthorityOptIn
 }
 
 export interface JobTimeoutPolicy {
@@ -192,6 +205,34 @@ async function renewWithDeadline(operation: Promise<boolean>, leaseDurationMs: n
   }
 }
 
+/** Runs the authority revalidation with an abort signal and a deadline of half the lease. Exceeding it is "unavailable", not a denial. */
+async function revalidateWithDeadline(authority: ExecutionAuthorityContext, work: ExecutionAuthorityWork, revalidator: ExecutionAuthorityRevalidator | undefined, leaseDurationMs: number, clock: DispatcherClock): Promise<void> {
+  // Nothing to ask: no timer either.
+  if (!requiresExecutionAuthorityRevalidation(authority)) return
+  const controller = new AbortController()
+  let timeoutId: unknown
+  const timeout = new Promise<never>((_resolve, reject) => {
+    const callback = () => {
+      const error = new DurableExecutionAuthorityError("AUTHORITY_REVALIDATION_UNAVAILABLE", "revalidation did not answer in time")
+      controller.abort(error)
+      reject(error)
+    }
+    timeoutId = clock.setTimeout?.(callback, Math.max(1, Math.floor(leaseDurationMs / 2)))
+    if (timeoutId === undefined) timeoutId = setTimeout(callback, Math.max(1, Math.floor(leaseDurationMs / 2)))
+  })
+  const operation = revalidateStoredExecutionAuthority(authority, work, revalidator, controller.signal)
+  // The race settles on the deadline; a late rejection from the abandoned call must not surface as unhandled.
+  operation.catch(() => undefined)
+  try {
+    await Promise.race([operation, timeout])
+  } finally {
+    if (timeoutId !== undefined) {
+      if (clock.clearTimeout) clock.clearTimeout(timeoutId)
+      else clearTimeout(timeoutId as ReturnType<typeof setTimeout>)
+    }
+  }
+}
+
 async function markFailedState(args: Parameters<JobStore["markFailed"]>[0], store: JobStore): Promise<{ applied: boolean; error?: string }> {
   try {
     const status = await store.markFailed({ ...args, error: boundJobErrorMessage(args.error) })
@@ -206,7 +247,11 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   const clock = config.clock ?? systemClock
   const result: DispatchResult = { claimed: 0, succeeded: 0, failed: 0, retried: 0, deadLettered: 0, leaseLost: 0, stalled: 0, errors: [] }
   const log = createTelemetryLogger(config.telemetry, "execution.dispatch", () => clock.now())
+  // Without the legacy opt-in, jobs that have no stored authority are not claimed at all: they wait, untouched, instead of being
+  // dead-lettered. (A job that reaches the worker without authority anyway still fails closed with AUTHORITY_MISSING.)
+  const requireAuthority = config.legacyAuthority === undefined
   const jobs = await config.store.claimDue({
+    ...(requireAuthority ? { requireAuthority: true } : {}),
     limit: config.claimLimit,
     workerId: config.workerId,
     leaseDurationMs: config.leaseDurationMs,
@@ -214,6 +259,14 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
     now: clock.now(),
   })
   result.claimed = jobs.length
+  if (requireAuthority && typeof config.store.countWithoutAuthority === "function") {
+    // A failed count is reported, not read as "nothing is waiting".
+    const waiting = await config.store.countWithoutAuthority({ requester: config.requester }).catch((error: unknown) => {
+      log.warn("Could not count jobs waiting without execution authority", { workerId: config.workerId, error: errorMessage(error) })
+      return 0
+    })
+    if (waiting > 0) log.warn("Jobs without execution authority are waiting: they are not claimed until legacyAuthority is set or they are re-enqueued from a trusted operation", { workerId: config.workerId, waiting })
+  }
   log.info("Dispatch claimed jobs", { workerId: config.workerId, claimed: jobs.length, claimLimit: config.claimLimit })
   if (jobs.length === 0) log.debug?.("No jobs to dispatch", { workerId: config.workerId })
 
@@ -302,7 +355,8 @@ async function releaseAfterSetupFailure(args: DispatcherConfig & { job: StoredJo
 }
 
 async function executeJob(args: DispatcherConfig & { job: StoredJob; log: DispatcherLogger; clock: DispatcherClock }): Promise<JobOutcome> {
-  const { job, store, registry, workerId, leaseDurationMs, log, clock } = args
+  const { store, registry, workerId, leaseDurationMs, log, clock } = args
+  let job = args.job
   if (!job.claimToken) {
     log.warn?.("Claimed job missing claim token", { jobId: job.id, jobType: job.jobType })
     return { kind: "lease_lost", error: "Claimed job has no claim token" }
@@ -328,15 +382,57 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
     return { kind: "lease_lost", error: errorMessage(error) }
   }
 
+  // Reserve versus start: a reserved job holds a lease but has spent no attempt. The attempt counts here, fenced on
+  // the reservation's token, so a reservation that lapses while queued (or whose worker dies first) costs nothing.
+  if (job.reserved === true) {
+    if (typeof store.start !== "function") {
+      log.error("Job store returned a reserved job but has no start", { jobId: job.id, jobType: job.jobType })
+      return { kind: "lease_lost", error: "Job store cannot start a reserved job" }
+    }
+    let started: Awaited<ReturnType<NonNullable<JobStore["start"]>>>
+    try {
+      started = await store.start({ jobId: job.id, workerId, claimToken, now: clock.now() })
+    } catch (error) {
+      log.warn?.("Job start threw", { jobId: job.id, workerId, error: errorMessage(error) })
+      return { kind: "lease_lost", error: errorMessage(error) }
+    }
+    if (!started.applied || !started.job) {
+      log.warn?.("Job start rejected; reservation lost", { jobId: job.id, workerId, claimToken, reason: started.reason })
+      return { kind: "lease_lost", error: "Job lease was lost" }
+    }
+    job = started.job
+  }
+
   const resolved = resolveJobDefinition(registry, job)
-  if (!resolved) return deferUnrunnableJob(args, claimToken, `Unknown job definition: ${job.jobType}@${job.jobVersion}`)
+  if (!resolved) return deferUnrunnableJob({ ...args, job }, claimToken, `Unknown job definition: ${job.jobType}@${job.jobVersion}`)
   const def = resolved.definition
 
   try {
     assertJobScopeMatches(job.executionScope, def.scope)
   } catch (error) {
     const message = errorMessage(error)
-    const status = await markFailedState({ jobId: job.id, workerId, claimToken: job.claimToken, error: message, status: "dead_letter", attempt: job.currentAttempt }, store)
+    const status = await markFailedState({ jobId: job.id, workerId, claimToken, error: message, status: "dead_letter", attempt: job.currentAttempt }, store)
+    return status.applied ? { kind: "dead_letter", error: message } : { kind: "lease_lost", error: status.error ?? message }
+  }
+
+  // The run context comes only from the job's stored authority. A job with none, with one for another scope, or for a definition
+  // version it may not run under, fails closed and is never handed to the handler.
+  let runAuthority: ExecutionAuthorityContext
+  try {
+    runAuthority = resolveRunAuthority({
+      stored: job.authority,
+      recordScope: job.executionScope,
+      recordDefinitionVersion: job.jobVersion,
+      runDefinitionVersion: def.version,
+      ...(args.legacyAuthority ? { legacy: args.legacyAuthority } : {}),
+      now: () => clock.now(),
+    })
+    if (runAuthority.source === "legacy-system") {
+      log.warn("Job has no stored authority and runs under the deprecated legacyAuthority opt-in", { jobId: job.id, jobType: job.jobType, identityId: runAuthority.identity.actor.id, scopeKind: runAuthority.scope.kind })
+    }
+  } catch (error) {
+    const message = errorMessage(error)
+    const status = await markFailedState({ jobId: job.id, workerId, claimToken, error: message, status: "dead_letter", attempt: job.currentAttempt }, store)
     return status.applied ? { kind: "dead_letter", error: message } : { kind: "lease_lost", error: status.error ?? message }
   }
 
@@ -350,14 +446,38 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
     validateRetryPolicy(retryPolicy)
   } catch (validationError) {
     const error = `Invalid retry policy: ${errorMessage(validationError)}`
-    const status = await markFailedState({ jobId: job.id, workerId, claimToken: job.claimToken, error, status: "dead_letter", attempt: job.currentAttempt }, store)
+    const status = await markFailedState({ jobId: job.id, workerId, claimToken, error, status: "dead_letter", attempt: job.currentAttempt }, store)
     return status.applied ? { kind: "dead_letter", error } : { kind: "lease_lost", error: status.error ?? error }
   }
 
   if (job.currentAttempt > retryPolicy.maxAttempts) {
     const error = `Job attempt ${job.currentAttempt} exceeds maxAttempts ${retryPolicy.maxAttempts}`
-    const status = await markFailedState({ jobId: job.id, workerId, claimToken: job.claimToken, error, status: "dead_letter", attempt: job.currentAttempt }, store)
+    const status = await markFailedState({ jobId: job.id, workerId, claimToken, error, status: "dead_letter", attempt: job.currentAttempt }, store)
     return status.applied ? { kind: "dead_letter", error } : { kind: "lease_lost", error: status.error ?? error }
+  }
+
+  // Revalidation is a host call made before the heartbeat exists, so it is bounded by half the lease, like a renewal.
+  // A denial is permanent. A revalidator that could not answer (a retryable error, or the bound) says nothing about the
+  // authority: the handler does not run and the attempt is retried within the retry policy, never dead-lettered on a blip.
+  try {
+    await revalidateWithDeadline(runAuthority, { kind: "job", id: job.id, type: job.jobType, version: job.jobVersion }, args.authorityRevalidator, leaseDurationMs, clock)
+  } catch (error) {
+    const message = boundJobErrorMessage(errorMessage(error))
+    const attempt = job.attemptsCompleted + 1
+    if (error instanceof DurableExecutionAuthorityError && error.kind === "retryable" && shouldRetry({ policy: retryPolicy, attempt })) {
+      const nextAttemptAt = computeNextAttemptAt({ policy: retryPolicy, attempt, now: clock.now() })
+      if (nextAttemptAt) {
+        try {
+          const status = await store.markRetrying({ jobId: job.id, workerId, claimToken, nextAttemptAt, error: message, attempt })
+          if (status.applied) log.info("Job will retry: its authority could not be revalidated", { jobId: job.id, jobType: job.jobType, attempt, nextAttemptAt })
+          return status.applied ? { kind: "retried", error: message } : { kind: "lease_lost", error: message }
+        } catch (statusError) {
+          return { kind: "lease_lost", error: errorMessage(statusError) }
+        }
+      }
+    }
+    const status = await markFailedState({ jobId: job.id, workerId, claimToken, error: message, status: "dead_letter", attempt: job.currentAttempt }, store)
+    return status.applied ? { kind: "dead_letter", error: message } : { kind: "lease_lost", error: status.error ?? message }
   }
 
   let payload: Record<string, unknown>
@@ -375,9 +495,9 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
   } catch (error) {
     // No upcaster path from the stored version on this worker: another worker
     // may still hold the stored version's definition.
-    if (unavailable) return deferUnrunnableJob(args, claimToken, unavailable.message)
+    if (unavailable) return deferUnrunnableJob({ ...args, job }, claimToken, unavailable.message)
     const message = errorMessage(error)
-    const status = await markFailedState({ jobId: job.id, workerId, claimToken: job.claimToken, error: message, status: "dead_letter", attempt: job.currentAttempt }, store)
+    const status = await markFailedState({ jobId: job.id, workerId, claimToken, error: message, status: "dead_letter", attempt: job.currentAttempt }, store)
     return status.applied ? { kind: "dead_letter", error: message } : { kind: "lease_lost", error: status.error ?? message }
   }
 
@@ -430,6 +550,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
       attempt: job.currentAttempt,
       tenantId: job.executionScope.kind === "tenant" ? job.executionScope.tenantId : null,
       executionScope: job.executionScope,
+      authority: runAuthority,
       correlationId: job.correlationId ?? "",
       startedAt,
       deadline: startedAt.getTime() + timeoutMs,
@@ -505,7 +626,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
       const error = resultError(executionResult)
       // Awaited inside the try so the heartbeat keeps the lease alive until the
       // retry/dead-letter transition has committed.
-      return await handleJobError({ job, store, def, retryPolicy, workerId, claimToken: job.claimToken, execution, error: errorMessage(error), failureKind: classifyFailure(error), now: () => clock.now(), log, onTransitionSettled: stopHeartbeat })
+      return await handleJobError({ job, store, def, retryPolicy, workerId, claimToken, execution, error: errorMessage(error), failureKind: classifyFailure(error), now: () => clock.now(), log, onTransitionSettled: stopHeartbeat })
     }
     const completeArgs: CompleteJobArgs = { jobId: job.id, workerId, claimToken, attempt: job.currentAttempt }
     if (executionResult.data) {
@@ -515,7 +636,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
       try {
         JSON.stringify(executionResult.data)
       } catch (serializationError) {
-        return await handleJobError({ job, store, def, retryPolicy, workerId, claimToken: job.claimToken, execution, error: `Job result is not JSON-serializable: ${errorMessage(serializationError)}`, failureKind: "permanent", now: () => clock.now(), log, onTransitionSettled: stopHeartbeat })
+        return await handleJobError({ job, store, def, retryPolicy, workerId, claimToken, execution, error: `Job result is not JSON-serializable: ${errorMessage(serializationError)}`, failureKind: "permanent", now: () => clock.now(), log, onTransitionSettled: stopHeartbeat })
       }
       completeArgs.result = executionResult.data
     }
@@ -547,7 +668,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
       return { kind: "lease_lost", error: "Job lease was lost" }
     }
     const message = timedOut ? `Job ${job.id} timed out after ${timeoutMs}ms` : errorMessage(error)
-    return await handleJobError({ job, store, def, retryPolicy, workerId, claimToken: job.claimToken, execution, error: message, failureKind: timedOut ? "retryable" : classifyFailure(error), now: () => clock.now(), log, onTransitionSettled: stopHeartbeat })
+    return await handleJobError({ job, store, def, retryPolicy, workerId, claimToken, execution, error: message, failureKind: timedOut ? "retryable" : classifyFailure(error), now: () => clock.now(), log, onTransitionSettled: stopHeartbeat })
   } finally {
     await stopHeartbeat()
     if (timeoutId !== undefined) {

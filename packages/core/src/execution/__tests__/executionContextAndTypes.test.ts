@@ -20,6 +20,7 @@ import {
   CorruptJobMetadataError,
   type JobRequester,
 } from "../types"
+import { testRunAuthority } from "./authorityFixtures"
 
 describe("execution context and scope helpers", () => {
   it("creates contexts with defaults and optional execution values", () => {
@@ -28,11 +29,11 @@ describe("execution context and scope helpers", () => {
     const clock = { now: vi.fn(() => startedAt), sleep: vi.fn(async () => {}) }
     const context = createExecutionContext({
       executionId: "execution-1", jobId: "job-1", jobType: "email", jobVersion: 2, attempt: 1,
-      tenantId: "tenant-1", executionScope: { kind: "tenant", tenantId: "tenant-1" }, correlationId: "correlation-1", startedAt, signal, deadline: 123,
+      tenantId: "tenant-1", executionScope: { kind: "tenant", tenantId: "tenant-1" }, authority: testRunAuthority({ kind: "tenant", tenantId: "tenant-1" }), correlationId: "correlation-1", startedAt, signal, deadline: 123,
       metadata: { source: "test" }, clock, assertLease: async () => {},
     })
     expect(context).toMatchObject({ executionId: "execution-1", tenantId: "tenant-1", metadata: { source: "test" }, signal, deadline: 123, clock })
-    expect(createExecutionContext({ jobId: "job", jobType: "test", jobVersion: 1, attempt: 1, tenantId: null, executionScope: { kind: "system", systemKey: "framework" }, correlationId: "c", startedAt, assertLease: async () => {} }).executionScope.kind).toBe("system")
+    expect(createExecutionContext({ jobId: "job", jobType: "test", jobVersion: 1, attempt: 1, tenantId: null, executionScope: { kind: "system", systemKey: "framework" }, authority: testRunAuthority({ kind: "system", systemKey: "framework" }), correlationId: "c", startedAt, assertLease: async () => {} }).executionScope.kind).toBe("system")
   })
 
   it("enforces stored job scope and requester tenant boundaries", () => {
@@ -110,6 +111,9 @@ describe("durable job payload validation", () => {
 
   it("accepts a plain JSON payload and rejects non-plain values", () => {
     expect(() => assertDurableJob(valid)).not.toThrow()
+    // The largest 32-bit integer is how "use the definition's budget" is stored, so it cannot be an explicit budget.
+    expect(() => assertDurableJob({ ...valid, maxAttempts: 2_147_483_647 })).toThrow("Job maxAttempts must be less than 2147483647")
+    expect(() => assertDurableJob({ ...valid, maxAttempts: 2_147_483_646 })).not.toThrow()
     expect(() => assertDurableJob({ ...valid, payload: { value: new Map([["k", "v"]]) } })).toThrow(TenantScopeViolationError)
     expect(() => assertDurableJob({ ...valid, payload: { value: new Set(["x"]) } })).toThrow(TenantScopeViolationError)
     expect(() => assertDurableJob({ ...valid, payload: { value: new Date() } })).toThrow(TenantScopeViolationError)
@@ -177,6 +181,7 @@ describe("fencedEffect lease assertion", () => {
     attempt: 1,
     tenantId: null,
     executionScope: { kind: "system" as const, systemKey: "framework" },
+    authority: testRunAuthority({ kind: "system", systemKey: "framework" }),
     correlationId: "c",
     startedAt: new Date(),
   }

@@ -6,8 +6,9 @@ import { cancelWorkflow, completeCompensation, createWorkflowFailure, isWorkflow
 import { WorkflowDefinitionError } from "../workflowErrors"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal, WorkflowStepDefinition, WorkflowStepResult } from "../types"
 import type { WorkflowFence, WorkflowStore } from "../store"
-import { RetryablePersistenceError, ValidationError } from "../../domain/errors"
+import { CancelledError, RetryablePersistenceError, UnavailableError, ValidationError } from "../../domain/errors"
 import type { BackoffPolicy } from "../../resilience/backoff"
+import { testAuthority } from "../../execution/__tests__/authorityFixtures"
 
 const start = new Date("2026-10-01T00:00:00.000Z").getTime()
 
@@ -33,7 +34,7 @@ class MemoryWorkflowStore implements WorkflowStore {
   constructor(private readonly clock: ManualClock) {}
   add(instance: Partial<WorkflowInstance> & { id: string; currentStep: string }): void {
     const at = this.clock.now()
-    this.rows.set(instance.id, { workflowType: "order", workflowVersion: 1, executionScope: { kind: "tenant", tenantId: "t1" }, status: "pending", variables: {}, stepAttempt: 0, compensationStack: [], waitingSignal: null, wakeAt: null, outcome: null, revision: 0, leaseOwner: null, claimToken: null, leaseExpiresAt: null, createdAt: at, updatedAt: at, failure: null, ...instance })
+    this.rows.set(instance.id, { workflowType: "order", workflowVersion: 1, executionScope: { kind: "tenant", tenantId: "t1" }, status: "pending", variables: {}, stepAttempt: 0, compensationStack: [], waitingSignal: null, wakeAt: null, outcome: null, revision: 0, leaseOwner: null, claimToken: null, leaseExpiresAt: null, createdAt: at, updatedAt: at, failure: null, authority: testAuthority({ kind: "tenant", tenantId: "t1" }), ...instance })
   }
   async start(): Promise<WorkflowInstance> { throw new Error("unused") }
   async get(id: string) { return this.rows.get(id) ?? null }
@@ -66,7 +67,7 @@ class MemoryWorkflowStore implements WorkflowStore {
     return true
   }
   async deliverSignal(signal: Omit<WorkflowSignal, "deliveredAt">) {
-    if (this.signals.some((existing) => existing.id === signal.id)) return { delivered: false, duplicate: true }
+    if (this.signals.some((existing) => existing.id === signal.id && existing.instanceId === signal.instanceId)) return { delivered: false, duplicate: true }
     const delivered = { ...signal, deliveredAt: this.clock.now() }
     this.signals.push(delivered)
     const row = this.rows.get(signal.instanceId)
@@ -91,7 +92,44 @@ function harness(steps: Record<string, Omit<WorkflowStepDefinition, "name" | "da
   return { clock, store, registry, dispatch }
 }
 
+describe("workflow authority revalidation", () => {
+  const revalidated = testAuthority({ kind: "tenant", tenantId: "t1" }, { revalidation: { kind: "revalidate-on-run", method: "authorizer" } })
+
+  it("retries the step, without running it, while the revalidator cannot answer, then runs it once it can", async () => {
+    const execute = vi.fn(async (): Promise<WorkflowStepResult> => ({ kind: "complete" }))
+    let available = false
+    const authorityRevalidator = { revalidate: async () => { if (!available) throw new UnavailableError("facts store is down"); return true } }
+    const { clock, store, dispatch } = harness({ reserve: { execute, retry: fastRetry } }, { authorityRevalidator })
+    store.add({ id: "wf", currentStep: "reserve", authority: revalidated })
+
+    await expect(dispatch()).resolves.toMatchObject({ claimed: 1, retried: 1 })
+    expect(execute).not.toHaveBeenCalled()
+    expect(store.rows.get("wf")).toMatchObject({ status: "waiting", wakeAt: new Date(start + 100) })
+    available = true
+    clock.current += 100
+    await dispatch()
+    expect(execute).toHaveBeenCalledOnce()
+    expect(store.rows.get("wf")!.failure).toBeNull()
+  })
+
+  it("fails the step for good, without running it, when the revalidator denies", async () => {
+    const execute = vi.fn(async (): Promise<WorkflowStepResult> => ({ kind: "complete" }))
+    const { store, dispatch } = harness({ reserve: { execute, retry: fastRetry } }, { authorityRevalidator: { revalidate: async () => false } })
+    store.add({ id: "wf", currentStep: "reserve", authority: revalidated })
+    await expect(dispatch()).resolves.toMatchObject({ failed: 1, retried: 0 })
+    expect(execute).not.toHaveBeenCalled()
+    expect(store.rows.get("wf")).toMatchObject({ status: "failed", failure: { code: "AUTHORITY_REVALIDATION_DENIED" } })
+  })
+})
+
 describe("workflow retry, failure, and compensation semantics", () => {
+  it("fails, not cancels, the workflow when a step throws an error that merely carries the CANCELLED code", async () => {
+    const { store, dispatch } = harness({ reserve: { execute: async (): Promise<WorkflowStepResult> => { throw new CancelledError("inner call was cancelled") }, retry: fastRetry } })
+    store.add({ id: "wf", currentStep: "reserve" })
+    await dispatch()
+    expect(store.rows.get("wf")).toMatchObject({ status: "failed", failure: { code: "STEP_CANCELLED" } })
+  })
+
   it("retries a `retry` result with backoff, then fails with RETRY_EXHAUSTED after maxAttempts", async () => {
     const execute = vi.fn(async (): Promise<WorkflowStepResult> => ({ kind: "retry", error: "inventory busy" }))
     const { clock, store, dispatch } = harness({ reserve: { execute, retry: fastRetry } })
@@ -216,9 +254,12 @@ describe("workflow retry, failure, and compensation semantics", () => {
   })
 
   it("defers an unknown definition version without consuming an attempt", async () => {
-    const { store, dispatch } = harness({ reserve: { execute: async () => ({ kind: "complete" }) } })
+    const events: Array<{ name?: string; severity?: string; attributes?: Record<string, unknown> }> = []
+    const { store, dispatch } = harness({ reserve: { execute: async () => ({ kind: "complete" }) } }, { telemetry: { emit: (event: never) => { events.push(event) } } })
     store.add({ id: "wf", currentStep: "reserve", workflowVersion: 2, stepAttempt: 2 })
     await expect(dispatch()).resolves.toMatchObject({ deferred: 1 })
+    // Deferral has no bound, so each one is reported.
+    expect(events.filter((event) => event.name === "workflow.dispatch.version_deferred")).toMatchObject([{ severity: "warn", attributes: { workflowVersion: 2 } }])
     expect(store.rows.get("wf")).toMatchObject({ status: "waiting", stepAttempt: 2, wakeAt: new Date(start + 600) })
   })
 

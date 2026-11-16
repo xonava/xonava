@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { ConfigurationError, Predicate } from "../../domain"
+import { isTrustedPredicate, markTrustedPredicate } from "../../domain/trustedPredicate"
+import { validateQueryPlan } from "../../query/queryBudget"
 import {
   createAuthorizedExecutionPlan,
   createPrivilegedAuthorizationTrace,
@@ -431,5 +433,24 @@ describe("createPrivilegedAuthorizationTrace", () => {
     expect(withPredicate.obligationKinds).toEqual([])
     expect(withPredicate.dynamicFactKeys).toEqual([])
     expect(createPrivilegedAuthorizationTrace(build()).predicateApplied).toBe(false)
+  })
+})
+
+describe("the plan's copy of a framework-built scope", () => {
+  const wide = () => Predicate.or(...Array.from({ length: 25 }, (_unused, index) => Predicate.eq("ownerId", `user-${index}`)))
+
+  it("keeps the trusted brand, so a large mandatory scope is not charged to the caller's query budget", () => {
+    const scopePredicate = markTrustedPredicate(wide())
+    const copy = build({ mandatoryResourcePredicate: scopePredicate }).mandatoryResourcePredicate!
+    expect(copy).not.toBe(scopePredicate)
+    expect(Object.isFrozen(copy)).toBe(true)
+    expect(isTrustedPredicate(copy)).toBe(true)
+    expect(() => validateQueryPlan({ filter: copy })).not.toThrow()
+  })
+
+  it("does not brand the copy of a predicate that was not trusted", () => {
+    const copy = build({ mandatoryResourcePredicate: wide() }).mandatoryResourcePredicate!
+    expect(isTrustedPredicate(copy)).toBe(false)
+    expect(() => validateQueryPlan({ filter: copy })).toThrow(/OR branches/)
   })
 })

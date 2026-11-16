@@ -6,6 +6,7 @@ import { materializeDueSchedules } from "../scheduleDispatcher"
 import type { JobStore, StoredJob } from "../types"
 import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
 import { assertFencedScheduleClaim } from "../scheduleStore"
+import { testAuthority, testRunAuthority } from "./authorityFixtures"
 
 function makeStoredJob(overrides: Partial<StoredJob> = {}): StoredJob {
   return {
@@ -13,7 +14,7 @@ function makeStoredJob(overrides: Partial<StoredJob> = {}): StoredJob {
     jobType: "test",
     jobVersion: 1,
     tenantId: null,
-    executionScope: { kind: "system", systemKey: "framework" },
+    executionScope: { kind: "system", systemKey: "framework" }, authority: testAuthority({ kind: "system", systemKey: "framework" }),
     scope: "system",
     payload: "{}",
     status: "pending",
@@ -140,7 +141,7 @@ describe("P1-08 fencing + P2-04 observability", () => {
   it("fencedEffect blocks on lease loss and logs", async () => {
     const assertLease = vi.fn(async () => { throw new Error("Job lease was lost") })
     const emit = vi.fn()
-    const ctx = createExecutionContext({ jobId: "job-1", jobType: "test", jobVersion: 1, attempt: 1, tenantId: null, executionScope: { kind: "system", systemKey: "framework" }, correlationId: "c", startedAt: new Date(), telemetry: { emit }, assertLease })
+    const ctx = createExecutionContext({ jobId: "job-1", jobType: "test", jobVersion: 1, attempt: 1, tenantId: null, executionScope: { kind: "system", systemKey: "framework" }, authority: testRunAuthority({ kind: "system", systemKey: "framework" }), correlationId: "c", startedAt: new Date(), telemetry: { emit }, assertLease })
     const fn = vi.fn(async () => "ok")
     if (!ctx.fencedEffect) throw new Error("Expected fenced effect")
     await expect(ctx.fencedEffect.execute({ effectName: "external-call", idempotencyKey: "k1", fn })).rejects.toThrow("Job lease was lost")
@@ -151,7 +152,7 @@ describe("P1-08 fencing + P2-04 observability", () => {
   it("fencedEffect logs success and failure of effect", async () => {
     const assertLease = vi.fn(async () => {})
     const emit = vi.fn()
-    const ctx = createExecutionContext({ jobId: "job-1", jobType: "test", jobVersion: 1, attempt: 1, tenantId: null, executionScope: { kind: "system", systemKey: "framework" }, correlationId: "c", startedAt: new Date(), telemetry: { emit }, assertLease })
+    const ctx = createExecutionContext({ jobId: "job-1", jobType: "test", jobVersion: 1, attempt: 1, tenantId: null, executionScope: { kind: "system", systemKey: "framework" }, authority: testRunAuthority({ kind: "system", systemKey: "framework" }), correlationId: "c", startedAt: new Date(), telemetry: { emit }, assertLease })
     await ctx.fencedEffect.execute({ effectName: "ok-effect", idempotencyKey: "ok-1", fn: async () => "done" })
     expect(emit).toHaveBeenCalledWith(expect.objectContaining({ name: "execution.fenced_effect.succeeded", severity: "debug" }))
     await expect(ctx.fencedEffect.execute({ effectName: "fail-effect", idempotencyKey: "fail-1", fn: async () => { throw new Error("boom") } })).rejects.toThrow("boom")

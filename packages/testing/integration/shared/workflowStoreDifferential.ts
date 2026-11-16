@@ -6,7 +6,7 @@ import {
 } from "@xonava/core/workflow"
 import { forAllAsync, scaledRuns, type Rng } from "../../../core/src/__tests__/differential/harness.js"
 import { TIMING_SCALE } from "../../../core/src/__tests__/timing.js"
-import { ManualClock, MemoryWorkflowStore, signalLedgerViolations } from "../../../core/src/__tests__/differential/workflowFixtures.js"
+import { ManualClock, MemoryWorkflowStore, signalKey, signalLedgerViolations } from "../../../core/src/__tests__/differential/workflowFixtures.js"
 
 /**
  * Store-contract differential for the SQL workflow stores (docs/spec/workflow.md, "Signals" and the transition table).
@@ -601,14 +601,14 @@ class Runner {
     if (!scope.receipts) return
     const mine = new Set(this.ids)
     const all = (await this.driver.receipts()).filter((receipt) => mine.has(receipt.instanceId))
-    const expected = this.ref.receipts.map((receipt) => ({ id: receipt.id, instanceId: receipt.instanceId, name: receipt.name, consumed: this.ref.consumed.has(receipt.id), consumedRevision: this.ref.consumed.get(receipt.id)?.revision ?? null }))
+    const expected = this.ref.receipts.map((receipt) => ({ id: receipt.id, instanceId: receipt.instanceId, name: receipt.name, consumed: this.ref.consumed.has(signalKey(receipt)), consumedRevision: this.ref.consumed.get(signalKey(receipt))?.revision ?? null }))
     expect(all.map(({ id, instanceId, name, consumed, consumedRevision }) => ({ id, instanceId, name, consumed, consumedRevision })), `${label}: receipt ledger`).toEqual(expected)
     const seqs = all.map((receipt) => receipt.seq)
     expect(seqs, `${label}: seq is strictly increasing`).toEqual([...seqs].sort((a, b) => a - b))
     expect(new Set(seqs).size, `${label}: seq is unique`).toBe(seqs.length)
     const compared = new Set(instances.map((inst) => this.ids[inst]!))
     const receipts = all.filter((receipt) => compared.has(receipt.instanceId))
-    expect(signalLedgerViolations({ receipts, consumed: new Set(receipts.filter((receipt) => receipt.consumed).map((receipt) => receipt.id)), rows }), `${label}: ledger invariants (database)`).toEqual([])
+    expect(signalLedgerViolations({ receipts, consumed: new Set(receipts.filter((receipt) => receipt.consumed).map(signalKey)), rows }), `${label}: ledger invariants (database)`).toEqual([])
     expect(signalLedgerViolations(this.ref.ledger()), `${label}: ledger invariants (reference)`).toEqual([])
     if (scope.lookups) for (const inst of instances) if (scope.lookups === true || scope.lookups.has(inst)) await this.lookups(label, inst)
   }

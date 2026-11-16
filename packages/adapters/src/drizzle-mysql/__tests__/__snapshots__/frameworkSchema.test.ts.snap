@@ -94,6 +94,7 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "column result_payload json [MySqlJson]",
     "column metadata json [MySqlJson]",
     "column partition_key varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn]",
+    "column authority mediumtext [MySqlText]",
     "column created_at datetime(3) [MySqlDateTime] not null default CURRENT_TIMESTAMP(3)",
     "column started_at datetime(3) [MySqlDateTime]",
     "column completed_at datetime(3) [MySqlDateTime]",
@@ -155,6 +156,7 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "column owner varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn]",
     "column description varchar(255) [MySqlVarChar]",
     "column failure_count int [MySqlInt] not null default 0",
+    "column authority mediumtext [MySqlText]",
     "index schedules_due_idx (enabled, next_run_at)",
   ],
   "schemaVersion": [
@@ -217,7 +219,7 @@ exports[`MySQL framework schema > declares every framework table as the referenc
   ],
   "workflowSignals": [
     "table workflow_signals",
-    "column id varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn] not null primary key",
+    "column id varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn] not null",
     "column instance_id varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn] not null",
     "column name varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn] not null",
     "column payload json [MySqlJson] not null",
@@ -225,6 +227,8 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "column seq bigint [MySqlBigInt53] not null auto_increment",
     "column consumed_at datetime(3) [MySqlDateTime]",
     "column consumed_revision bigint [MySqlBigInt53]",
+    "primary key workflow_signals_instance_id_id_pk (instance_id, id)",
+    "index workflow_signals_id_idx (id)",
     "index workflow_signals_pending_idx (instance_id, name, consumed_at, seq)",
     "unique workflow_signals_seq_uq (seq)",
   ],
@@ -250,6 +254,7 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "column created_at datetime(3) [MySqlDateTime] not null default CURRENT_TIMESTAMP(3)",
     "column updated_at datetime(3) [MySqlDateTime] not null default CURRENT_TIMESTAMP(3)",
     "column resume_signal_id varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn]",
+    "column authority mediumtext [MySqlText]",
   ],
 }
 `;

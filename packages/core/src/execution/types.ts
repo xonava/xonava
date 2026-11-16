@@ -1,6 +1,7 @@
 import type { Clock } from "../kernel/clock"
 import { ConfigurationError, TenantScopeViolationError } from "../domain/errors"
-import { validateExecutionScope, type ExecutionScope } from "../domain/executionScope"
+import { executionScopesEqual, validateExecutionScope, type ExecutionScope } from "../domain/executionScope"
+import { assertIssuedDurableExecutionAuthority, encodeDurableExecutionAuthority, type DurableExecutionAuthorityV1, type ExecutionAuthorityContext } from "../security/durableExecutionAuthority"
 
 export type JobStatus = "pending" | "running" | "succeeded" | "retrying" | "failed" | "dead_letter" | "cancelled"
 
@@ -86,9 +87,24 @@ export interface StoredJob {
   metadata: Record<string, unknown> | null
   /** Serialization partition; at most one job per non-null partition runs at a time. */
   partitionKey: string | null
+  /**
+   * The execution authority captured when the job was enqueued (the only source of the identity a worker runs it as). Null or
+   * absent for a row written before 0.4.3 or enqueued without one: such a job fails closed (see `DispatcherConfig.legacyAuthority`).
+   */
+  authority?: DurableExecutionAuthorityV1 | null | undefined
   createdAt: Date
+  /**
+   * When the current attempt began: set by `start`, never by `claimDue`. A running job without a `startedAt` is only a
+   * reservation (see `reserved`).
+   */
   startedAt: Date | null
   completedAt: Date | null
+  /**
+   * True on a job that `claimDue` reserved and `start` has not yet begun: it holds a lease but no attempt is counted
+   * (`currentAttempt` is the number of attempts already started), and an expired reservation spends nothing. Absent or
+   * false means the claim already counts its attempt (a store without `start`, or a started job).
+   */
+  reserved?: boolean
 }
 
 export type JobResult =
@@ -156,6 +172,12 @@ export class InvalidJobPayloadError extends PermanentJobError {
 }
 
 export interface ClaimDueJobsArgs {
+  /**
+   * Claim only jobs that carry a stored execution authority. The dispatcher sets it unless `legacyAuthority` is configured, so
+   * jobs written before authority existed stay pending, untouched, until the operator opts in or re-enqueues them, instead of
+   * being claimed and dead-lettered. A store that cannot filter (no authority column) fails with a ConfigurationError.
+   */
+  requireAuthority?: boolean
   limit: number
   workerId: string
   leaseDurationMs: number
@@ -176,6 +198,35 @@ export class CorruptJobMetadataError extends PermanentJobError {
     super(message, options)
     this.name = "CorruptJobMetadataError"
   }
+}
+
+/** Begins the attempt of a reserved job: counts it and records the start, fenced on the reservation's token. */
+export interface StartJobArgs {
+  jobId: string
+  workerId: string
+  claimToken: string
+  /** Recorded as `startedAt`; the store's clock when omitted. */
+  now?: Date
+}
+
+export interface JobStartResult {
+  applied: boolean
+  /** LEASE_LOST: stale token, wrong worker or expired lease. INVALID_STATE: the job is not a pending reservation. */
+  reason?: "LEASE_LOST" | "INVALID_STATE"
+  /** The started job: same claim token, `currentAttempt` incremented, `reserved` false. Present when applied. */
+  job?: StoredJob
+}
+
+/** What a job store guarantees beyond the base port. */
+export interface JobStoreCapabilities {
+  /** `claimDue` only reserves; `start` counts the attempt. A store without it counts the attempt at claim. */
+  readonly reserveStart: boolean
+  /**
+   * Every terminal transition (succeeded, failed, dead_letter, cancelled), including the dead-lettering of an exhausted
+   * expired lease inside `claimDue`, commits its execution-history row in the same transaction or batch as the state
+   * change. False: history is written after the transition and a failure to write it is reported, not rolled back.
+   */
+  readonly atomicTerminalHistory: boolean
 }
 
 export interface CompleteJobArgs {
@@ -217,6 +268,9 @@ export function assertDurableJob(job: NewJob, runAt: Date = job.runAt ?? new Dat
   if (!Number.isSafeInteger(job.jobVersion) || job.jobVersion < 1) throw new TenantScopeViolationError("Job version must be a positive integer")
   if (!(runAt instanceof Date) || !Number.isFinite(runAt.getTime())) throw new TenantScopeViolationError("Job runAt must be a valid date")
   if (job.maxAttempts !== undefined && (!Number.isSafeInteger(job.maxAttempts) || job.maxAttempts < 1)) throw new TenantScopeViolationError("Job maxAttempts must be a positive integer")
+  // The top value is how "use the definition's budget" is stored: accepting it would silently turn an explicit budget
+  // into the definition's.
+  if (job.maxAttempts !== undefined && job.maxAttempts >= JOB_MAX_ATTEMPTS_FROM_DEFINITION) throw new TenantScopeViolationError(`Job maxAttempts must be less than ${JOB_MAX_ATTEMPTS_FROM_DEFINITION}`)
   if (job.priority !== undefined && !Number.isSafeInteger(job.priority)) throw new TenantScopeViolationError("Job priority must be a safe integer")
   if (job.idempotencyKey !== undefined && (typeof job.idempotencyKey !== "string" || job.idempotencyKey.length === 0)) throw new TenantScopeViolationError("Job idempotencyKey must be non-empty")
   if (job.idempotencyKey !== undefined) assertDurableIdentifier(job.idempotencyKey, "Job idempotencyKey", MAX_DURABLE_IDEMPOTENCY_KEY_BYTES)
@@ -360,6 +414,8 @@ export interface ScheduleDefinition {
   lastStatus: string | null
   createdAt: Date
   updatedAt: Date
+  /** Authority captured when the schedule was created; see `ScheduleClaim.authority`. */
+  authority?: DurableExecutionAuthorityV1 | null | undefined
 }
 
 export type JobRequester =
@@ -414,9 +470,40 @@ export interface FindPendingArgs {
   limit?: number
 }
 
+/**
+ * The text to store in a schedule's `authority` column when the schedule is created. Schedules are written by the host, so this is
+ * the schedule create path's authority gate: the authority must be core-issued (from the creating operation's
+ * `captureExecutionAuthority`), for the schedule's exact scope and `jobVersion`. Returns null when the schedule has none.
+ */
+export function encodeScheduleAuthority(authority: DurableExecutionAuthorityV1 | undefined, schedule: Pick<NewJob, "executionScope" | "jobVersion">): string | null {
+  return encodeEnqueueAuthority(authority, schedule)
+}
+
 export interface EnqueueJobArgs {
   requester: JobRequester
   job: NewJob
+  /**
+   * The authority the job runs under, captured from the enqueuing operation (`MutationOperationContext.captureExecutionAuthority`)
+   * or derived from stored work (`deriveDurableExecutionAuthority`). Only an authority issued by core is accepted, and it must
+   * be for the job's exact scope and `jobVersion`. Omitting it stores no authority: the job then fails closed when it runs.
+   */
+  authority?: DurableExecutionAuthorityV1
+}
+
+/**
+ * The enqueue-time authority gate shared by every store: the authority must be core-issued (never caller data), for exactly the
+ * job's scope and definition version. Returns the canonical JSON to persist, or null when the job carries none.
+ */
+export function encodeEnqueueAuthority(authority: DurableExecutionAuthorityV1 | undefined, job: Pick<NewJob, "executionScope" | "jobVersion">): string | null {
+  if (authority === undefined) return null
+  assertIssuedDurableExecutionAuthority(authority, "Job authority")
+  if (!executionScopesEqual(authority.scope, job.executionScope)) {
+    throw new TenantScopeViolationError("Job authority was issued for a different execution scope than the job", { authorityScope: authority.scope.kind, jobScope: job.executionScope.kind })
+  }
+  if (authority.definitionVersion !== job.jobVersion) {
+    throw new ConfigurationError(`Job authority was issued for definition version ${authority.definitionVersion}, but the job is version ${job.jobVersion}`)
+  }
+  return encodeDurableExecutionAuthority(authority)
 }
 
 export function assertJobRequesterCanEnqueue(requester: JobRequester, jobTenantId: string | null | undefined): void {
@@ -445,18 +532,36 @@ export interface JobStore {
   getByIdempotencyKey(args: GetByIdempotencyKeyArgs): Promise<StoredJob | null>
   /** Every returned running job must carry a fresh, opaque claimToken. */
   claimDue(args: ClaimDueJobsArgs): Promise<StoredJob[]>
+  /**
+   * Optional: begins the attempt of a job `claimDue` returned with `reserved: true`. Fenced on worker, token and a live
+   * lease: it increments the attempt counter once and stamps `startedAt` (`reserved` becomes false). A stale token, a
+   * lapsed lease or a job that is already started is not applied. A reservation whose lease lapses before `start` is
+   * claimable again with its attempt counter unchanged. A store that does not implement it counts the attempt at claim.
+   * @deprecated Optional only as a compatibility fallback: `start` becomes required in 0.5.0.
+   */
+  start?(args: StartJobArgs): Promise<JobStartResult>
+  /**
+   * Optional: what this store guarantees; absent means the conservative reading (counted at claim, history best effort).
+   * @deprecated Optional only as a compatibility fallback: `capabilities` becomes required in 0.5.0.
+   */
+  readonly capabilities?: JobStoreCapabilities
   renewLease(args: RenewLeaseArgs): Promise<boolean>
   markSucceeded(args: CompleteJobArgs): Promise<JobTransitionResult>
   markRetrying(args: RetryJobArgs): Promise<JobTransitionResult>
   markFailed(args: FailJobArgs): Promise<JobTransitionResult>
   /**
    * Optional: release a live claim without consuming an attempt. The attempt
-   * counted at claim time is given back, the lease is cleared, and the job is
-   * claimable again at `nextAttemptAt`. Fenced on worker, token, and lease.
+   * counted for this claim (when it was started; a reservation has none) is given back, the lease is cleared, and the
+   * job is claimable again at `nextAttemptAt`. Fenced on worker, token, and lease.
    */
   release?(args: ReleaseJobArgs): Promise<JobTransitionResult>
   cancel(args: CancelJobArgs): Promise<JobTransitionResult>
   findPending(args: FindPendingArgs): Promise<StoredJob[]>
+  /**
+   * Optional: how many claimable-in-principle jobs (pending or retrying) have no stored execution authority. The dispatcher
+   * warns with this count while it is not opting in to `legacyAuthority`; operators can read it to see what is waiting.
+   */
+  countWithoutAuthority?(args: { requester: JobRequester }): Promise<number>
 }
 
 export class JobIdempotencyConflictError extends Error {
@@ -525,6 +630,11 @@ export interface JobExecutionContext {
   attempt: number
   tenantId: string | null
   executionScope: JobExecutionScope
+  /**
+   * The authority this run executes under, derived only from the job's stored authority (or, for a row without one, the
+   * explicit deprecated `legacyAuthority` opt-in). There is no ambient identity.
+   */
+  authority: ExecutionAuthorityContext
   correlationId: string
   startedAt: Date
   deadline?: number
@@ -608,6 +718,12 @@ export interface ScheduleClaim {
    * dispatcher sizes the failure backoff from it; it is a non-negative integer no larger than MAX_SCHEDULE_FAILURE_COUNT.
    */
   consecutiveFailures: number
+  /**
+   * The authority captured when the schedule was created. Each occurrence job runs under an authority derived from it (same
+   * identity, scope and basis; causation: this schedule). Null or absent for a schedule created before 0.4.3: its occurrence
+   * jobs carry no authority and fail closed when they run (see `DispatcherConfig.legacyAuthority`).
+   */
+  authority?: DurableExecutionAuthorityV1 | null | undefined
   lifecycle?: import("./scheduleLifecycle").ScheduleLifecycle
 }
 

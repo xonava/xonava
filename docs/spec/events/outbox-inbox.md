@@ -12,7 +12,7 @@ The transitions are defined once as pure functions in `@xonava/core/events` (`cl
 - **Fencing:** every transition after a claim requires the live, unexpired token; otherwise it fails with `STALE_CLAIM`.
 - **Failure:** a failure schedules a retry after the given delay, or dead-letters once `attempt ≥ maxAttempts`. Failure codes are stable identifiers (`[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}`); anything else is recorded as `DELIVERY_FAILED`, so no free text reaches durable state.
 - **Append:** idempotent; reusing a message id with a different idempotency key is a conflict.
-- **Replay:** only `dead_lettered` inbox records replay, under a new generation, with a non-empty reason; history is preserved.
+- **Replay:** only `dead_lettered` inbox records replay, under a new generation, with a non-empty reason; history is preserved. A replay request carries `grant`, issued by `issueReplayGrant(plan, key)` from a mutation `AuthorizedExecutionPlan`. The grant is frozen, registered in core, and bound to one inbox key and to the plan's execution scope (`issueReplayGrant` throws `ForbiddenError` for a key in another scope); stores MUST verify it with `assertReplayGrant` and reject plain, copied, serialized, prototype-derived or cast objects and grants for another key. The boolean `authorized: true` is deprecated, accepted only when no `grant` is given, and removed in 0.5.0. A request with neither fails closed.
 
 ## Retention (normative)
 
@@ -30,3 +30,5 @@ Pending, claimed, retry-scheduled and dead-lettered records MUST NOT be pruned; 
 ## Provenance
 
 Outbox records carry the producing authority's provenance. `createEnvelopeFromOutboxRecord` rebuilds the publishable envelope and fails closed when provenance or producer identity is missing; it never invents authority.
+
+An outbox record is classified at construction. A **durable** record (`NewDurableOutboxRecord`, built by `createDurableOutboxRecord`) requires a valid `DurableAuthorityProvenanceV1`; a missing or invalid one throws `ConfigurationError` when the record is built or registered (`addOutboxRecord`, `addDurableEffect`, `normalizeOutboxRecord`), not later at publication. An **internal** record (`NewInternalOutboxRecord`, `kind: "internal"`, built by `createInternalOutboxRecord`) carries no provenance, is read only by framework-internal consumers (for example the transactional audit write, `framework.audit.write`), and can never be rebuilt into an envelope: `createEnvelopeFromOutboxRecord` refuses it. A record with neither is rejected rather than treated as durable. The Drizzle sinks re-check this (only internal records store a null `provenance`), and the publication check stays as defence in depth. `NewOutboxRecord` is a deprecated alias for the union and is removed in 0.5.0.

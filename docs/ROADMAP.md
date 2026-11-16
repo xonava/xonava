@@ -63,11 +63,11 @@ object works.
 
 | Item | Gap today (evidence) | Change |
 |---|---|---|
-| Calendar dates | A server-written `Date` that is not UTC midnight is evaluated as an instant and can slip past a date-equality deny (known limitations, "Date fields on write"). | Opt-in strict `date` fields: accept only `YYYY-MM-DD` (or a UTC-midnight `Date`, normalized), reject anything else before authorization. |
+| Calendar dates | A server-written `Date` that is not UTC midnight is evaluated as an instant and can slip past a date-equality deny (known limitations, "Date fields on write"). | Opt-in strict `date` fields (`strictDate: true`): accept only a real `YYYY-MM-DD` string and reject anything else, including every `Date`, before authorization. (A `Date` is rejected because drivers serialize it in local time, so storage could write a different day.) |
 | Whole-operation retry | MySQL first sequence allocation can deadlock and callers must retry the transaction themselves (known limitations). | `transaction: { isolation, retry: { maxAttempts, on: ["deadlock", "serialization_failure"], backoff } }` on an operation; the whole attempt, including reads and outbox staging, is replayed, never a single statement. |
 | Classified driver errors | Any non-framework error that escapes a transaction becomes a `PersistenceError` with driver detail removed (known limitations, "Driver errors"), so callers cannot tell a deadlock from a constraint failure. | A stable, detail-free classification on `PersistenceError` (`deadlock`, `serialization_failure`, `lock_timeout`, `unique_violation`, `unknown`) from every adapter; the retry policy above uses it. |
 | Nested atomicity contract | Nested operations join the parent; a failed child fails the parent; no savepoints (known limitations). | State `abort-parent` as the explicit, tested invariant (a nested operation can never commit on its own). Savepoints come later as an opt-in mode that providers without them (D1) refuse at construction. |
-| Operation ordering as a contract | The order idempotency reservation → transaction → pre-image authorization → mutation → post-image check → audit/outbox → commit → idempotency finalize → post-commit effects is implemented but not specified. | Specify it in `docs/spec`, and add crash tests that kill the process after each boundary on every database. |
+| Operation ordering as a contract | The order idempotency reservation → transaction → pre-image authorization → mutation → post-image check → audit/outbox → commit → post-commit effects → idempotency finalize is implemented but not specified. | Specify it in `docs/spec`, and add crash tests that kill the process after each boundary on every database. |
 
 ### 0.4.3 — Durable execution
 

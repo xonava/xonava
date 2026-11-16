@@ -127,7 +127,7 @@ export interface ListQueryInput {
 
 export type CrudMutationHookOperation = Omit<
   MutationOperationContext,
-  "persistence" | "enforceAbac" | "invoke" | "addDurableEffect" | "addBestEffortEffect"
+  "persistence" | "enforceAbac" | "invoke" | "addDurableEffect" | "addBestEffortEffect" | "captureExecutionAuthority"
 > & { readonly persistence: ReadOnlyPersistenceProvider }
 
 export type CrudReadHookOperation = Pick<
@@ -309,6 +309,22 @@ export type BrandedEntityDefinition<
 
 const DEFAULT_AUDIT_EMIT_ON: Array<"create" | "update" | "delete"> = ["create", "update", "delete"]
 
+const ROUTE_KEYS = ["list", "detail", "create", "update", "delete"] as const
+const AUDIT_KEYS = ["resource", "emitOn", "includeValues", "readAudit", "fieldClassification", "required", "auditGuarantee", "fallbackAuditGuarantee", "requiredStateSemantics"] as const
+const VALIDATION_KEYS = ["idParams", "createBody", "updateBody", "listQuery"] as const
+
+/**
+ * Refuses a key the section does not define. These sections are rebuilt from known keys, so a misspelled key
+ * (`includeValue`, `remove`, `idParam`) would otherwise be dropped and the safe-looking setting silently not applied.
+ */
+function assertKnownKeys(entityName: string, section: string, value: object | false | undefined, known: readonly string[]): void {
+  if (!value) return
+  const unknown = Object.keys(value).filter((key) => !known.includes(key))
+  if (unknown.length > 0) {
+    throw new ConfigurationError(`Entity "${entityName}" ${section} has unknown key(s): ${unknown.join(", ")}. Allowed: ${known.join(", ")}.`)
+  }
+}
+
 function normalizeRoutes(routes?: Partial<EntityRouteConfig>): EntityRouteConfig {
   return {
     list: routes?.list !== false,
@@ -363,6 +379,9 @@ export function defineEntity<
   input: EntityDefinitionInput<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery>,
 ): CompiledEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery> {
   if (input.audit && Object.hasOwn(input.audit, "enabled")) throw new ConfigurationError(`Entity "${input.entity.name}" audit must use false or a configuration object without enabled.`)
+  assertKnownKeys(input.entity.name, "audit", input.audit, AUDIT_KEYS)
+  assertKnownKeys(input.entity.name, "routes", input.routes, ROUTE_KEYS)
+  assertKnownKeys(input.entity.name, "validation", input.validation, VALIDATION_KEYS)
   // A global entity tag in the tenant tag namespace could be advanced by that tenant's atomic batches.
   if (input.cache && typeof input.cache.tag === "string" && input.cache.tag.startsWith(TENANT_CACHE_TAG_PREFIX)) throw new ConfigurationError(`Entity "${input.entity.name}" cache tag must not start with the reserved "${TENANT_CACHE_TAG_PREFIX}" prefix.`)
   if (input.cache && Object.hasOwn(input.cache, "enabled")) throw new ConfigurationError(`Entity "${input.entity.name}" cache must use false or a configuration object without enabled.`)

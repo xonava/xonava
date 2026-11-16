@@ -1,6 +1,6 @@
 import { runAfterHooks, runBeforeHooks } from "./hooks"
 import { runAfterCommitHooks } from "./hooks"
-import { assertRequestBoundToOperation, createAuthorizationOperationContext, createPreparationOperationContext, createPostCommitOperationContext, createRepresentationContext, type PostCommitContext } from "./operationContext"
+import { assertRequestBoundToOperation, captureOperationExecutionAuthority, createAuthorizationOperationContext, createPreparationOperationContext, createPostCommitOperationContext, createRepresentationContext, type PostCommitContext } from "./operationContext"
 import type { InternalOperationRunContext } from "./operationRunContext"
 import type { AtomicBatchOperationDefinition, AtomicBatchPreparationContext } from "./operationDefinition"
 import { classifyAuditValue, defaultAuditSanitizer } from "../events/durability/audit"
@@ -68,6 +68,9 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
     if (args.definition.kind === "mutation" && (!args.definition.authorization || typeof args.definition.authorization.authorize !== "function")) {
       throw new ConfigurationError(`Atomic-batch mutation ${args.definition.key} requires authorization.`)
     }
+    if (args.definition.kind === "mutation" && operation.requireMutationPlan === true) {
+      throw new ConfigurationError(`Atomic-batch mutation ${args.definition.key} cannot run with requireMutationPlan: atomic-batch mutations need adapter-bound command plans, which are not available yet.`)
+    }
     const authorizationPlan = await authorizeOperation({ operation: createAuthorizationOperationContext(operation), definition: args.definition, input: args.input })
     assertAtomicBatchPlanSupported(authorizationPlan, args.definition.key)
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
@@ -86,6 +89,7 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
       addOutboxRecord: (record) => operation.addOutboxRecord(record),
       addDurableEffect: (entry) => operation.addDurableEffect(entry),
       addBestEffortEffect: (name, execute) => operation.addBestEffortEffect(name, execute),
+      captureExecutionAuthority: (captureArgs) => captureOperationExecutionAuthority(operation, authorizationPlan, captureArgs),
     }
     const prepared = await args.definition.prepare({ operation: preparationOperation, input })
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)

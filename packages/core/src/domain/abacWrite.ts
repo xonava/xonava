@@ -95,8 +95,6 @@ export function evaluateWriteAccessForRecordDetailed(args: {
   }
 }
 
-const CALENDAR_DATE = /^\d{4}-\d{2}-\d{2}$/
-
 const preImages = new WeakSet<object>()
 
 /**
@@ -119,16 +117,23 @@ export function markAbacPreImage<T extends Record<string, unknown>>(record: T): 
  * date-time such as "2024-01-01T00:00:00.000Z", padding, a short form) would
  * evaluate as a different value and slip past a date-equality deny, while the
  * database casts it to the forbidden date. Date instances are compared as
- * instants and stay accepted. Only the written fields are checked: stored
- * rows are expected to hydrate date columns as YYYY-MM-DD strings or Dates.
+ * instants and stay accepted, except for fields that opt in with `strictDate`:
+ * there only a real YYYY-MM-DD string is accepted. A `Date` (even at UTC
+ * midnight) is rejected because the driver serializes it in the process's
+ * local time zone, so storage could write a different calendar day than the
+ * one authorization evaluated; so is any other type. `null` and `undefined`
+ * are not checked. Only the written fields are checked: stored rows are
+ * expected to hydrate date columns as YYYY-MM-DD strings or Dates.
  */
-function assertCanonicalDateValues(bundle: AbacPolicyBundle, record: Record<string, unknown>, fields: readonly string[]): void {
+function validateWrittenDates(bundle: AbacPolicyBundle, record: Record<string, unknown>, fields: readonly string[]): void {
   const catalog = bundle.fieldCatalog
   for (const field of fields) {
     if (!Object.hasOwn(catalog, field) || catalog[field]?.type !== "date" || !Object.hasOwn(record, field)) continue
     const value = record[field]
-    if (typeof value === "string" && (!CALENDAR_DATE.test(value) || parseRfc3339Timestamp(value) === null)) {
-      throw new ValidationError("date fields take YYYY-MM-DD", { field })
+    if (typeof value === "string") {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || parseRfc3339Timestamp(value) === null) throw new ValidationError("date fields take YYYY-MM-DD", { field })
+    } else if (catalog[field].strictDate === true && value !== null && value !== undefined) {
+      throw new ValidationError("strict date fields take a YYYY-MM-DD string", { field })
     }
   }
 }
@@ -151,21 +156,22 @@ export function enforceAbacWrite(args: {
   // Only written values are format-checked: a stored pre-image (passed as
   // `existing`, or as a `record` branded with markAbacPreImage) is not, so a
   // row stored with a non-canonical date spelling can still be repaired.
-  if (args.action !== "delete" && !preImages.has(args.record)) {
-    assertCanonicalDateValues(args.bundle, args.record, args.changedFields ?? Object.keys(args.record))
+  const record = args.record
+  if (args.action !== "delete" && !preImages.has(record)) {
+    validateWrittenDates(args.bundle, record, args.changedFields ?? Object.keys(record))
   }
   if (args.action !== "delete") {
     assertPolicyWritableFields({
       policies: args.bundle.policies,
       moduleKey: args.bundle.moduleKey,
       action: args.action,
-      record: args.record,
+      record,
       ...(args.existing !== undefined ? { existing: args.existing } : {}),
       ...(args.changedFields !== undefined ? { changedFields: args.changedFields } : {}),
     })
   }
 
-  const images = args.existing !== undefined ? [args.existing, args.record] : [args.record]
+  const images = args.existing !== undefined ? [args.existing, record] : [record]
   for (const image of images) {
     const evaluation = evaluateWriteAccessForRecordDetailed({
       policies: args.bundle.policies,

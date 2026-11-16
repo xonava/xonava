@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest"
 import { materializeDueSchedules, type ScheduleRenewalClock } from "../scheduleDispatcher"
 import type { JobStore } from "../types"
 import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
+import { testAuthority, testProvenance } from "./authorityFixtures"
+import { createDurableExecutionAuthority, decodeDurableExecutionAuthority, encodeDurableExecutionAuthority } from "../../security/durableExecutionAuthority"
 
 function makeClaim(overrides: Partial<FencedScheduleClaim> = {}): FencedScheduleClaim {
   return {
@@ -473,4 +475,46 @@ describe("schedule dispatcher", () => {
     expect(result.jobsEnqueued).toBe(0)
   })
 
+
+  describe("durable execution authority", () => {
+    const platform = { kind: "platform", platformKey: "default" } as const
+    it("enqueues each occurrence with an authority derived from the schedule's, caused by the schedule", async () => {
+      const authority = testAuthority(platform, { actorId: "scheduler-owner" })
+      const stores = makeStores([makeClaim({ authority })])
+      const result = await materializeDueSchedules({ ...stores, workerId: "worker-1", now: new Date("2026-08-01T10:30:00Z") })
+      expect(result.errors).toEqual([])
+      expect(stores.enqueued).toHaveLength(1)
+      const derived = stores.enqueued[0]!.authority!
+      expect(derived.provenance).toEqual(authority.provenance)
+      expect(derived.scope).toEqual(platform)
+      expect(derived.causation).toEqual({ kind: "schedule", scheduleId: "schedule-1" })
+      expect(derived.definitionVersion).toBe(1)
+    })
+    it("keeps materializing occurrences after the grant that created the schedule has expired", async () => {
+      // The schedule was created at 09:00 under a grant that expired at 10:00; this tick is at 10:30.
+      const provenance = { ...testProvenance(platform, "scheduler-owner"), expiresAt: "2026-08-01T10:00:00.000Z" }
+      const issued = createDurableExecutionAuthority({ from: { provenance }, causation: { kind: "operation", operationId: "create-schedule" }, basis: { kind: "grant" }, definitionVersion: 1, now: new Date("2026-08-01T09:00:00Z") })
+      const stored = decodeDurableExecutionAuthority(encodeDurableExecutionAuthority(issued))
+      const stores = makeStores([makeClaim({ authority: stored })])
+      const result = await materializeDueSchedules({ ...stores, workerId: "worker-1", now: new Date("2026-08-01T10:30:00Z") })
+      expect(result.errors).toEqual([])
+      expect(stores.enqueued).toHaveLength(1)
+      expect(stores.enqueued[0]!.authority!.provenance).toEqual(provenance)
+    })
+    it("enqueues no authority for a schedule that has none, so its jobs fail closed", async () => {
+      const stores = makeStores([makeClaim({ authority: null }), makeClaim({ scheduleId: "schedule-2" })])
+      await materializeDueSchedules({ ...stores, workerId: "worker-1", now: new Date("2026-08-01T10:30:00Z") })
+      expect(stores.enqueued.map((call) => "authority" in call)).toEqual([false, false])
+    })
+    it("fails the schedule closed when its authority is for another scope or job version", async () => {
+      const wrongScope = makeClaim({ authority: testAuthority({ kind: "tenant", tenantId: "t" }) })
+      const wrongVersion = makeClaim({ scheduleId: "schedule-2", jobVersion: 1, authority: testAuthority(platform, { definitionVersion: 2, definitionVersionRule: "exact" }) })
+      const stores = makeStores([wrongScope, wrongVersion])
+      const result = await materializeDueSchedules({ ...stores, workerId: "worker-1", now: new Date("2026-08-01T10:30:00Z") })
+      expect(stores.enqueued).toHaveLength(0)
+      expect(result.errors).toHaveLength(2)
+      expect(result.errors.join(" ")).toMatch(/AUTHORITY_SCOPE_MISMATCH/)
+      expect(result.errors.join(" ")).toMatch(/AUTHORITY_DEFINITION_VERSION_MISMATCH/)
+    })
+  })
 })

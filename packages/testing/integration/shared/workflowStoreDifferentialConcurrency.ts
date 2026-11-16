@@ -4,8 +4,9 @@ import {
   type WorkflowDispatchResult, type WorkflowFence, type WorkflowInstance, type WorkflowStepContext, type WorkflowStepDefinition, type WorkflowStepResult, type WorkflowStore,
 } from "@xonava/core/workflow"
 import { forAllAsync, type Rng } from "../../../core/src/__tests__/differential/harness.js"
-import { drive, ManualClock, MemoryWorkflowStore, signalLedgerViolations } from "../../../core/src/__tests__/differential/workflowFixtures.js"
+import { drive, ManualClock, MemoryWorkflowStore, signalKey, signalLedgerViolations } from "../../../core/src/__tests__/differential/workflowFixtures.js"
 import { canonical, coverage, coverageCount, PROPERTY_TIMEOUT_MS, runIndexer, SCOPE, type WorkflowStoreDriver } from "./workflowStoreDifferential.js"
+import { LEGACY_AUTHORITY } from "./executionAuthority.js"
 
 /**
  * Real concurrency against the real workflow store: several dispatchers (core's `dispatchWorkflows`, the production claim -> step -> fenced
@@ -222,7 +223,7 @@ async function runChain(driver: WorkflowStoreDriver, input: ChainCase): Promise<
   const totals: WorkflowDispatchResult = { ...ZERO }
   const workers = input.workers.map(async (worker, index) => {
     while (!stop.value) {
-      const result = await dispatchWorkflows({ store: workerStores[index]!, registry, workerId: `cw${index}`, claimLimit: worker.limit, concurrency: worker.concurrency, leaseDurationMs: LEASE_MS, stepTimeoutMs: 20_000 })
+      const result = await dispatchWorkflows({ legacyAuthority: LEGACY_AUTHORITY, store: workerStores[index]!, registry, workerId: `cw${index}`, claimLimit: worker.limit, concurrency: worker.concurrency, leaseDurationMs: LEASE_MS, stepTimeoutMs: 20_000 })
       add(totals, result)
       if (result.claimed === 0) await delay(light ? 30 : 3)
     }
@@ -248,14 +249,14 @@ async function runChain(driver: WorkflowStoreDriver, input: ChainCase): Promise<
     await Promise.all(workers)
   }
   // Nothing may be claimable now, and a further dispatch must not change anything.
-  const idle = await dispatchWorkflows({ store: driver.openStore(), registry, workerId: "idle", claimLimit: 10, leaseDurationMs: LEASE_MS })
+  const idle = await dispatchWorkflows({ legacyAuthority: LEGACY_AUTHORITY, store: driver.openStore(), registry, workerId: "idle", claimLimit: 10, leaseDurationMs: LEASE_MS })
   expect(idle, "an idle dispatch after the run claims nothing").toEqual(ZERO)
 
   rows = []
   for (const id of ids) rows.push((await control.get(id))!)
   const mine = new Set(ids)
   const receipts = (await driver.receipts()).filter((receipt) => mine.has(receipt.instanceId))
-  expect(signalLedgerViolations({ receipts, consumed: new Set(receipts.filter((receipt) => receipt.consumed).map((receipt) => receipt.id)), rows }), "ledger invariants on the database rows").toEqual([])
+  expect(signalLedgerViolations({ receipts, consumed: new Set(receipts.filter((receipt) => receipt.consumed).map(signalKey)), rows }), "ledger invariants on the database rows").toEqual([])
   expect(new Set(receipts.map((receipt) => receipt.seq)).size, "seq is unique").toBe(receipts.length)
 
   // Every delivery result agrees with the database: stored exactly when delivered, never twice, duplicates only for a stored receipt.
@@ -281,7 +282,7 @@ async function runChain(driver: WorkflowStoreDriver, input: ChainCase): Promise<
   for (const receipt of receipts) await reference.deliverSignal({ id: receipt.id, instanceId: receipt.instanceId, name: receipt.name, payload: payloads.get(receipt.id) ?? {} })
   const referenceTotals: WorkflowDispatchResult = { ...ZERO }
   for (let round = 0; round < 400; round++) {
-    const result = await drive(dispatchWorkflows({ store: reference, registry: referenceRegistry, workerId: "ref", claimLimit: 10, leaseDurationMs: LEASE_MS, stepTimeoutMs: 20_000, clock }), clock, { maxTimers: 5000 })
+    const result = await drive(dispatchWorkflows({ legacyAuthority: LEGACY_AUTHORITY, store: reference, registry: referenceRegistry, workerId: "ref", claimLimit: 10, leaseDurationMs: LEASE_MS, stepTimeoutMs: 20_000, clock }), clock, { maxTimers: 5000 })
     add(referenceTotals, result)
     if (result.claimed > 0) continue
     const timers = [...reference.rows.values()].filter((row) => row.wakeAt !== null).map((row) => row.wakeAt!.getTime())
@@ -304,7 +305,7 @@ async function runChain(driver: WorkflowStoreDriver, input: ChainCase): Promise<
     }
   }
   const view = (list: typeof receipts) => list.map((receipt) => ({ id: receipt.id, instanceId: receipt.instanceId, name: receipt.name, consumed: receipt.consumed }))
-  expect(view(receipts), `the consumed / pending split of the ledger matches the sequential replay\n${label}`).toEqual(reference.receipts.map((receipt) => ({ id: receipt.id, instanceId: receipt.instanceId, name: receipt.name, consumed: reference.consumed.has(receipt.id) })))
+  expect(view(receipts), `the consumed / pending split of the ledger matches the sequential replay\n${label}`).toEqual(reference.receipts.map((receipt) => ({ id: receipt.id, instanceId: receipt.instanceId, name: receipt.name, consumed: reference.consumed.has(signalKey(receipt)) })))
   expect({ ...totals }, `dispatch counters match the sequential replay\n${label}`).toEqual({ ...referenceTotals })
 
   // Coverage of the interleavings the run really produced.

@@ -1,7 +1,7 @@
 import { ConfigurationError, ConflictError, type DurableAuthorityProvenanceV1 } from "@xonava/core/domain"
-import type { DeliveryPruneResult, InboxKey, InboxPort, InboxPruneRequest, InboxRecord, InboxRetentionPort, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxPruneRequest, OutboxRetentionPort, OutboxStore } from "@xonava/core/events"
+import type { DeliveryPruneResult, InboxKey, InboxPort, InboxReplayRequest, InboxPruneRequest, InboxRecord, InboxRetentionPort, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxPruneRequest, OutboxRetentionPort, OutboxStore } from "@xonava/core/events"
 import {
-  acknowledgeInboxRecord, appendOutboxDelivery, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord, markOutboxDeliveryPublished,
+  acknowledgeInboxRecord, appendOutboxDelivery, assertReplayAuthorization, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord, markOutboxDeliveryPublished,
   observeInboxRecord, recordOutboxDeliveryFailure, renewInboxClaim, replayInboxRecord, scheduleInboxRetry, validateInboxPrune, validateOutboxPrune,
 } from "@xonava/core/events"
 
@@ -84,11 +84,11 @@ export class FencedInboxStore implements InboxPort, InboxRetentionPort {
   deadLetter(key: InboxKey, token: string, failureCode: string): Promise<InboxRecord> {
     return this.backend.transact(key, (current, now) => { const next = deadLetterInboxRecord(existing(current), { token, code: failureCode, now }); return { record: next, result: next } })
   }
-  replay(key: InboxKey, request: { requestedBy: DurableAuthorityProvenanceV1; reason: string; authorized: true; validateReplayEligibility: () => void }): Promise<InboxRecord> {
-    if (request.authorized !== true) throw new ConfigurationError("Replay requires authorization")
+  replay(key: InboxKey, request: InboxReplayRequest): Promise<InboxRecord> {
+    assertReplayAuthorization(request, key)
     request.validateReplayEligibility()
     return this.backend.transact<InboxRecord>(key, (current, now) => {
-      const next = replayInboxRecord(existing(current, "Only dead-lettered delivery may be replayed"), { requestedBy: request.requestedBy, reason: request.reason, now })
+      const next = replayInboxRecord(existing(current, "Only dead-lettered delivery may be replayed"), { requestedBy: request.requestedBy, reason: request.reason, now, ...(request.authority !== undefined ? { authority: request.authority } : {}) })
       return { record: next, result: next }
     })
   }

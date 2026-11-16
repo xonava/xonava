@@ -8,7 +8,7 @@ import { consumeInboxMessage, createInboxRecord, deliverOutboxMessage } from "..
 import type { InboxKey, InboxPort, InboxRecord } from "../inbox"
 import type { EventPublisher, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxStore } from "../outboxStore"
 import { defineConsumer } from "../../consumerDefinition"
-import { createEnvelopeFromOutboxRecord, createOutboxRecordFromEnvelope } from "../outbox"
+import { createEnvelopeFromOutboxRecord, createOutboxRecordFromEnvelope, type OutboxRecord } from "../outbox"
 import { ConfigurationError, ConflictError, StaleClaimError, ValidationError, RetryablePersistenceError } from "../../../domain/errors"
 import type { EventEnvelope } from "../../eventEnvelope"
 
@@ -207,7 +207,7 @@ describe("outbox provenance round trip", () => {
     const record = createOutboxRecordFromEnvelope(envelope, "k1", { type: "order", id: "o1" })
     expect(record.provenance).toBe(provenance)
     const { provenance: _removed, ...withoutProvenance } = record
-    expect(() => createEnvelopeFromOutboxRecord(withoutProvenance)).toThrow(/provenance/)
+    expect(() => createEnvelopeFromOutboxRecord(withoutProvenance as unknown as OutboxRecord)).toThrow(/provenance/)
     expect(() => createEnvelopeFromOutboxRecord({ ...record, producer: undefined as never })).toThrow(/producer/)
   })
 })
