@@ -315,7 +315,10 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
       if (error instanceof WorkflowVersionError) {
         // This worker does not know this definition version (for example during
         // a rolling deploy). Hand the instance back without consuming an attempt.
+        // Deferral is unbounded by design, so it is reported every time: an instance whose version no worker can ever
+        // read would otherwise be re-claimed once per lease forever without a trace.
         const at = validNow(now)
+        if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.version_deferred", severity: "warn", timestamp: at, attributes: explicitlySafeTelemetryAttributes({ component: "workflow", workflowVersion: instance.workflowVersion }) })
         const deferred = { ...instance, stepAttempt: Math.max(0, instance.stepAttempt - 1) }
         return await commit(scheduleWorkflowRetry(deferred, new Date(at.getTime() + args.leaseDurationMs), at), "deferred")
       }
@@ -420,7 +423,10 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
       if (controller.signal.aborted) return "failed"
       // Compensation is must-complete work: every compensation error is retried
       // under its policy before the instance stops in compensation_failed.
-      return await failOrRetry(phase === "compensate" || isRetryableError(error), errorCode(error, "STEP_ERROR"), error)
+      // "CANCELLED" as a failure code means the workflow itself was cancelled and decides its terminal outcome. A step
+      // that merely threw an error carrying that code (a cancelled inner call) has failed, not cancelled the workflow.
+      const code = errorCode(error, "STEP_ERROR")
+      return await failOrRetry(phase === "compensate" || isRetryableError(error), code === "CANCELLED" ? "STEP_CANCELLED" : code, error)
     } catch (commitError) {
       return commitError instanceof WorkflowLeaseLostError ? "lease-lost" : "failed"
     }

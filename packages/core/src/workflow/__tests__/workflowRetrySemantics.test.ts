@@ -6,7 +6,7 @@ import { cancelWorkflow, completeCompensation, createWorkflowFailure, isWorkflow
 import { WorkflowDefinitionError } from "../workflowErrors"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal, WorkflowStepDefinition, WorkflowStepResult } from "../types"
 import type { WorkflowFence, WorkflowStore } from "../store"
-import { RetryablePersistenceError, UnavailableError, ValidationError } from "../../domain/errors"
+import { CancelledError, RetryablePersistenceError, UnavailableError, ValidationError } from "../../domain/errors"
 import type { BackoffPolicy } from "../../resilience/backoff"
 import { testAuthority } from "../../execution/__tests__/authorityFixtures"
 
@@ -123,6 +123,13 @@ describe("workflow authority revalidation", () => {
 })
 
 describe("workflow retry, failure, and compensation semantics", () => {
+  it("fails, not cancels, the workflow when a step throws an error that merely carries the CANCELLED code", async () => {
+    const { store, dispatch } = harness({ reserve: { execute: async (): Promise<WorkflowStepResult> => { throw new CancelledError("inner call was cancelled") }, retry: fastRetry } })
+    store.add({ id: "wf", currentStep: "reserve" })
+    await dispatch()
+    expect(store.rows.get("wf")).toMatchObject({ status: "failed", failure: { code: "STEP_CANCELLED" } })
+  })
+
   it("retries a `retry` result with backoff, then fails with RETRY_EXHAUSTED after maxAttempts", async () => {
     const execute = vi.fn(async (): Promise<WorkflowStepResult> => ({ kind: "retry", error: "inventory busy" }))
     const { clock, store, dispatch } = harness({ reserve: { execute, retry: fastRetry } })
@@ -247,9 +254,12 @@ describe("workflow retry, failure, and compensation semantics", () => {
   })
 
   it("defers an unknown definition version without consuming an attempt", async () => {
-    const { store, dispatch } = harness({ reserve: { execute: async () => ({ kind: "complete" }) } })
+    const events: Array<{ name?: string; severity?: string; attributes?: Record<string, unknown> }> = []
+    const { store, dispatch } = harness({ reserve: { execute: async () => ({ kind: "complete" }) } }, { telemetry: { emit: (event: never) => { events.push(event) } } })
     store.add({ id: "wf", currentStep: "reserve", workflowVersion: 2, stepAttempt: 2 })
     await expect(dispatch()).resolves.toMatchObject({ deferred: 1 })
+    // Deferral has no bound, so each one is reported.
+    expect(events.filter((event) => event.name === "workflow.dispatch.version_deferred")).toMatchObject([{ severity: "warn", attributes: { workflowVersion: 2 } }])
     expect(store.rows.get("wf")).toMatchObject({ status: "waiting", stepAttempt: 2, wakeAt: new Date(start + 600) })
   })
 
