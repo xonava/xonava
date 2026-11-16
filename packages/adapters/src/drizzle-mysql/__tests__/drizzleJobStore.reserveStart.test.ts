@@ -56,13 +56,20 @@ describe("MySQL job store: start", () => {
     ])
   })
 
+  it("reads the started row back inside the transaction of its UPDATE, so no other write can slip in between", async () => {
+    const scripted = createScriptedMySqlPool((call) => (isSelect(call) ? [startedRow] : header(1)))
+    await new DrizzleMySqlJobStore(scripted.pool as never).start!(args)
+    expect(scripted.calls.map((call) => call.via)).toEqual(["connection", "connection"])
+    expect(scripted.events).toEqual(["begin", "commit", "release"])
+  })
+
   it("stamps the database clock when no instant is given", async () => {
     const scripted = createScriptedMySqlPool((call) => (isSelect(call) ? [startedRow] : header(1)))
     await new DrizzleMySqlJobStore(scripted.pool as never).start!(args)
     expect(scripted.calls[0]!.params).toEqual([null, "j1", "w", "t"])
   })
 
-  it("a cancel that lands between the update and the read-back hides the job: INVALID_STATE", async () => {
+  it("a read-back that finds no row (unreachable while the UPDATE's lock is held) is still reported as INVALID_STATE, never as applied", async () => {
     const scripted = createScriptedMySqlPool((call) => (isSelect(call) ? [] : header(1)))
     expect(await new DrizzleMySqlJobStore(scripted.pool as never).start!(args)).toEqual({ applied: false, reason: "INVALID_STATE" })
   })
@@ -83,6 +90,8 @@ describe("MySQL job store: start", () => {
     const recovering = createScriptedMySqlPool((call) => { if (isUpdate(call) && left-- > 0) throw lockError(1213); return isSelect(call) ? [startedRow] : header(1) })
     expect(await new DrizzleMySqlJobStore(recovering.pool as never).start!(args)).toMatchObject({ applied: true })
     expect(recovering.calls.filter(isUpdate)).toHaveLength(6)
+    expect(recovering.events.filter((event) => event === "rollback")).toHaveLength(5)
+    expect(recovering.events.filter((event) => event === "commit")).toHaveLength(1)
     let more = 6
     const hopeless = createScriptedMySqlPool((call) => { if (isUpdate(call) && more-- > 0) throw lockError(1213); return header(1) })
     await expect(new DrizzleMySqlJobStore(hopeless.pool as never).start!(args)).rejects.toMatchObject({ errno: 1213 })
