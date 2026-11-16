@@ -661,7 +661,13 @@ function validateConditionFields(
 
     if (clause.value !== undefined && !clause.userAttr) {
       try {
-        coercePolicyValue({ type: fieldDef.type, value: clause.value })
+        // `between` carries two bounds ([from, to] or { from, to }); each bound is a value of the field's type.
+        // Coercing the pair as one value always failed, so every policy using `between` was rejected.
+        const bounds = clause.operator !== "between" ? [clause.value]
+          : Array.isArray(clause.value) ? clause.value
+            : typeof clause.value === "object" && clause.value !== null ? Object.values(clause.value).filter((bound) => bound !== undefined)
+              : [clause.value]
+        for (const bound of bounds) coercePolicyValue({ type: fieldDef.type, value: bound })
       } catch {
         errors.push({
           path: `${path}.value`,
