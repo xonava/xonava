@@ -100,8 +100,20 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort{
     assertDurableIdentifier(args.workerId,"workerId",100)
     const owned="id=? AND worker_id=? AND claim_token=? AND status='running'"
     const ownedParams=[args.jobId,args.workerId,args.claimToken]
-    const [result]=await retryOnMySqlDeadlock(()=>this.pool.query<ResultSetHeader>(`UPDATE ${this.t.jobs} SET attempt=attempt+1,started_at=COALESCE(?,CURRENT_TIMESTAMP(3)) WHERE ${owned} AND started_at IS NULL AND attempt<max_attempts AND lease_expires_at>CURRENT_TIMESTAMP(3)`,[args.now??null,...ownedParams]),LOCK_CONFLICT_RETRIES)
-    if(result.affectedRows===1){const job=await this.one(`SELECT * FROM ${this.t.jobs} WHERE ${owned}`,ownedParams);return job?{applied:true,job}:{applied:false,reason:"INVALID_STATE"}}
+    // The UPDATE and the read-back of the started row share one transaction: the row lock the UPDATE takes is held until the
+    // read-back is done, so a release, cancel or expiry cannot slip between them and make an applied start report failure.
+    // A deadlock rolls the whole transaction back, and the fence (started_at IS NULL) makes running it again safe.
+    for(let attempt=0;;attempt++){
+      const connection=await this.pool.getConnection()
+      try{
+        await connection.beginTransaction()
+        const [result]=await connection.query<ResultSetHeader>(`UPDATE ${this.t.jobs} SET attempt=attempt+1,started_at=COALESCE(?,CURRENT_TIMESTAMP(3)) WHERE ${owned} AND started_at IS NULL AND attempt<max_attempts AND lease_expires_at>CURRENT_TIMESTAMP(3)`,[args.now??null,...ownedParams])
+        if(result.affectedRows===1){const [rows]=await connection.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE ${owned}`,ownedParams);await connection.commit();return rows[0]?{applied:true,job:decode(rows[0])}:{applied:false,reason:"INVALID_STATE"}}
+        await connection.commit()
+        break
+      }catch(error){await connection.rollback();if(isMySqlDeadlock(error)&&attempt<LOCK_CONFLICT_RETRIES)continue;throw error}
+      finally{connection.release()}
+    }
     const [current]=await this.pool.query<Row[]>(`SELECT id FROM ${this.t.jobs} WHERE ${owned} AND lease_expires_at>CURRENT_TIMESTAMP(3)`,ownedParams)
     return {applied:false,reason:current[0]?"INVALID_STATE":"LEASE_LOST"}
   }
