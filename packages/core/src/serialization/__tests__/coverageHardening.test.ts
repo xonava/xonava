@@ -89,6 +89,12 @@ describe("durable serialization defensive branches", () => {
     expect(() => assertDurableRoundTrip(codec, 1)).not.toThrow()
   })
 
+  it("freezes the readable-version list, which is also the gate decode checks", () => {
+    const codec = createVersionedCodec({ format: "framework.test", currentVersion: 1, readableVersions: [1], encode: (value: string) => value, decode: (value: unknown) => String(value) })
+    expect(Object.isFrozen(codec.readableVersions)).toBe(true)
+    expect(() => (codec.readableVersions as number[]).push(2)).toThrow(TypeError)
+  })
+
   it("rejects every malformed versioned codec configuration and exercises helper APIs", () => {
     const base = { format: "framework.test", currentVersion: 1, readableVersions: [1], encode: (value: string) => value, decode: (value: unknown) => String(value) }
     expect(() => createVersionedCodec({ ...base, format: "INVALID" })).toThrow(/format/)

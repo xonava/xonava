@@ -2,6 +2,7 @@ import { ConfigurationError, assertPrincipal, isRfc3339UtcInstant, validateExecu
 import type { ExecutionIdentity } from "../domain/principal"
 import type { ExecutionScope } from "../domain/executionScope"
 import type { PredicateNode } from "../domain/predicate"
+import { isTrustedPredicate, markTrustedPredicate } from "../domain/trustedPredicate"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 
 // Plans carry execution authority. A structural TypeScript cast must not be
@@ -154,6 +155,16 @@ function snapshotAuthorizationValue(value: unknown): unknown {
   return snapshot(value, 0)
 }
 
+/**
+ * The plan keeps an immutable copy of the mandatory predicate. The trusted brand is held by object identity, so the
+ * copy of a framework-built scope would otherwise be charged against the caller's query budget and a large legitimate
+ * scope rejected. The copy is frozen and equal to a predicate the framework built, so it carries the same brand.
+ */
+function snapshotMandatoryPredicate(original: PredicateNode | null | undefined, snapshot: PredicateNode): PredicateNode {
+  const copy = snapshotAuthorizationValue(snapshot) as PredicateNode
+  return isTrustedPredicate(original) ? markTrustedPredicate(copy) : copy
+}
+
 export function createAuthorizedExecutionPlan(plan: AuthorizedExecutionPlan): AuthorizedExecutionPlan {
   if (!plan || typeof plan !== "object") throw new ConfigurationError("Authorization plan must be an object")
   if (typeof plan.action !== "string" || plan.action.trim().length === 0) throw new ConfigurationError("Authorization plan action must be non-empty")
@@ -179,7 +190,7 @@ export function createAuthorizedExecutionPlan(plan: AuthorizedExecutionPlan): Au
     ...snapshot,
     identity: deepFreeze({ ...snapshot.identity }),
     scope: deepFreeze({ ...snapshot.scope }),
-    ...(snapshot.mandatoryResourcePredicate ? { mandatoryResourcePredicate: snapshotAuthorizationValue(snapshot.mandatoryResourcePredicate) as PredicateNode } : {}),
+    ...(snapshot.mandatoryResourcePredicate ? { mandatoryResourcePredicate: snapshotMandatoryPredicate(plan.mandatoryResourcePredicate, snapshot.mandatoryResourcePredicate) } : {}),
     readableFields: immutableSet(snapshot.readableFields),
     writableFields: immutableSet(snapshot.writableFields),
     obligations: deepFreeze(snapshot.obligations.map((item) => ({ ...item }))),
