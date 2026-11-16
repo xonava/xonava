@@ -111,6 +111,9 @@ describe("durable job payload validation", () => {
 
   it("accepts a plain JSON payload and rejects non-plain values", () => {
     expect(() => assertDurableJob(valid)).not.toThrow()
+    // The largest 32-bit integer is how "use the definition's budget" is stored, so it cannot be an explicit budget.
+    expect(() => assertDurableJob({ ...valid, maxAttempts: 2_147_483_647 })).toThrow("Job maxAttempts must be less than 2147483647")
+    expect(() => assertDurableJob({ ...valid, maxAttempts: 2_147_483_646 })).not.toThrow()
     expect(() => assertDurableJob({ ...valid, payload: { value: new Map([["k", "v"]]) } })).toThrow(TenantScopeViolationError)
     expect(() => assertDurableJob({ ...valid, payload: { value: new Set(["x"]) } })).toThrow(TenantScopeViolationError)
     expect(() => assertDurableJob({ ...valid, payload: { value: new Date() } })).toThrow(TenantScopeViolationError)

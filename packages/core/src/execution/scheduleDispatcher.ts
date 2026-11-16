@@ -80,8 +80,8 @@ const MAX_SCHEDULE_ERROR_LENGTH = 512
 export const MAX_STORED_SCHEDULE_PAYLOAD_BYTES = 1024 * 1024
 
 class ScheduleLeaseLostError extends Error {
-  constructor(scheduleId: string) {
-    super(`Schedule ${scheduleId} lease was lost.`)
+  constructor(scheduleId: string, cause?: unknown) {
+    super(`Schedule ${scheduleId} lease was lost.`, cause === undefined ? undefined : { cause })
     this.name = "ScheduleLeaseLostError"
   }
 }
@@ -504,7 +504,7 @@ function startLeaseRenewal(args: {
   let stopPromise: Promise<void> | undefined
   const renewalIntervalMs = Math.max(1, Math.floor(args.leaseDurationMs / 3))
 
-  const lostError = (): ScheduleLeaseLostError => new ScheduleLeaseLostError(args.claim.scheduleId)
+  const lostError = (cause?: unknown): ScheduleLeaseLostError => new ScheduleLeaseLostError(args.claim.scheduleId, cause)
 
   const renewNow = (): Promise<void> => {
     if (leaseLost) return Promise.reject(lostError())
@@ -525,11 +525,12 @@ function startLeaseRenewal(args: {
         })
         const renewed = await Promise.race([renewal, timeout])
         if (!renewed) throw lostError()
-      } catch {
+      } catch (error) {
         // Renewal failure is permanent for this claim. A later completion must
         // never revive it, even when the backing store responds out of order.
+        // The store's own error is kept as the cause, so an outage is not mistaken for another worker taking the lease.
         leaseLost = true
-        throw lostError()
+        throw error instanceof ScheduleLeaseLostError ? error : lostError(error)
       } finally {
         if (timeoutHandle !== undefined) args.clock.clearTimeout(timeoutHandle)
       }

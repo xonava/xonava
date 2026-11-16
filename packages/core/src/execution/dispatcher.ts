@@ -260,7 +260,11 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   })
   result.claimed = jobs.length
   if (requireAuthority && typeof config.store.countWithoutAuthority === "function") {
-    const waiting = await config.store.countWithoutAuthority({ requester: config.requester }).catch(() => 0)
+    // A failed count is reported, not read as "nothing is waiting".
+    const waiting = await config.store.countWithoutAuthority({ requester: config.requester }).catch((error: unknown) => {
+      log.warn("Could not count jobs waiting without execution authority", { workerId: config.workerId, error: errorMessage(error) })
+      return 0
+    })
     if (waiting > 0) log.warn("Jobs without execution authority are waiting: they are not claimed until legacyAuthority is set or they are re-enqueued from a trusted operation", { workerId: config.workerId, waiting })
   }
   log.info("Dispatch claimed jobs", { workerId: config.workerId, claimed: jobs.length, claimLimit: config.claimLimit })

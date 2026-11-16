@@ -441,7 +441,11 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
   const requireAuthority = args.legacyAuthority === undefined
   const claims = await args.store.claimDue({ workerId: args.workerId, limit: args.claimLimit, leaseDurationMs: args.leaseDurationMs, now: validNow(now), ...(requireAuthority ? { requireAuthority: true } : {}) })
   if (requireAuthority && typeof args.store.countWithoutAuthority === "function") {
-    const waiting = await args.store.countWithoutAuthority().catch(() => 0)
+    // A failed count is reported, not read as "nothing is waiting".
+    const waiting = await args.store.countWithoutAuthority().catch((error: unknown) => {
+      if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.authority_count_failed", severity: "warn", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", errorName: error instanceof Error ? error.name : "unknown" }) })
+      return 0
+    })
     if (waiting > 0 && args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.instances_without_authority", severity: "warn", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", waiting }) })
   }
   if (!Array.isArray(claims) || claims.length > args.claimLimit) throw new WorkflowStateError("Workflow store returned an invalid claim batch")
@@ -455,7 +459,11 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
       const instance = claim.instance
       const fence = { instanceId: instance.id, workerId: claim.workerId, claimToken: claim.claimToken, revision: instance.revision }
       let outcome: ClaimOutcome
-      try { outcome = await runClaim(args, instance, fence, clock, now) } catch { outcome = "failed" }
+      try { outcome = await runClaim(args, instance, fence, clock, now) } catch (error) {
+        // Counted as failed, and reported: a bare count hides what went wrong.
+        outcome = "failed"
+        if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.claim_failed", severity: "error", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", errorName: error instanceof Error ? error.name : "unknown" }) })
+      }
       if (outcome === "advanced") result.advanced++
       else if (outcome === "compensated") result.compensated++
       else if (outcome === "retried") result.retried++

@@ -493,6 +493,13 @@ describe("upgrade safety: authority-less rows are not claimed", () => {
     const failing = await jobRun({}, 1)
     expect(failing.countWithoutAuthority).toHaveBeenCalledOnce()
   })
+  it("reports a failed count instead of reading it as nothing waiting", async () => {
+    const events: Array<Record<string, unknown>> = []
+    const store = { claimDue: vi.fn(async () => []), countWithoutAuthority: vi.fn(async () => { throw new Error("store is down") }) }
+    await expect(dispatchDueJobs({ store: store as never, registry: createJobRegistry(), workerId: "w", leaseDurationMs: 900, claimLimit: 5, requester: { scope: "system" }, telemetry: { emit: (event: never) => { events.push(event) } } } as never)).resolves.toMatchObject({ claimed: 0 })
+    expect(JSON.stringify(events)).toContain("Could not count jobs waiting without execution authority")
+    expect(JSON.stringify(events)).toContain("store is down")
+  })
   it("workflow dispatcher claims with requireAuthority and warns", async () => {
     const run = async (options: Record<string, unknown>, waiting: number) => {
       const claimDue = vi.fn(async (..._args: unknown[]) => [] as never[])
