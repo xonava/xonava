@@ -62,7 +62,7 @@ export async function runStandardOperation<TInput, TResult>(args: {
     throw new ConfigurationError(`Operation ${args.definition.key} requires interactive transactions.`)
   }
 
-  const auditMode = resolveAuditDelivery(args.definition, supportsTransactions)
+  const auditMode = resolveAuditDelivery(args.definition, supportsTransactions, inTransaction)
   const execute = async (operation: InternalOperationRunContext, nested: NestedInvocationTracker): Promise<{ input: TInput; result: TResult; operation: InternalOperationRunContext }> => {
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     // A joined child's user code sees the parent's transaction only while the
@@ -93,10 +93,12 @@ export async function runStandardOperation<TInput, TResult>(args: {
     await revalidateAuthorizationFacts({ plan, operation, ...(operation.authorizationFactRevalidator !== undefined ? { revalidator: operation.authorizationFactRevalidator } : {}) })
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     const finalResult = await runAfterHooks({ operation: createRepresentationContext(operation), input, result, ...(args.definition.after !== undefined ? { hooks: args.definition.after } : {}) })
+    const audit = buildAudit({ operation, definition: args.definition, input, result: finalResult, auditMode })
+    // Checked after buildAudit: an outbox-delivered audit adds its own outbox record, and it must be refused here too
+    // rather than appended outside a transaction.
     if (!inTransaction && operation.outboxRecords.length > 0) {
       throw new ConfigurationError(`Operation ${args.definition.key} registered durable effects without an active transaction.`)
     }
-    const audit = buildAudit({ operation, definition: args.definition, input, result: finalResult, auditMode })
     if (audit) await writeAudit(operation, audit)
     await persistOutbox(operation)
     // Durable commit obligations run inside the transaction, immediately before
@@ -213,9 +215,12 @@ function requireRuntimeCapabilities(operation: InternalOperationRunContext, capa
   for (const capability of capabilities ?? []) requireRuntimeCapability(operation.runtimeCapabilities, capability)
 }
 
-function resolveAuditDelivery<TInput, TResult>(definition: ExecutableStandardOperationDefinition<TInput, TResult>, supportsTransactions: boolean) {
+function resolveAuditDelivery<TInput, TResult>(definition: ExecutableStandardOperationDefinition<TInput, TResult>, supportsTransactions: boolean, inTransaction: boolean) {
   const config = definition.audit
   const requested = config?.auditGuarantee ?? "best-effort"
+  // The provider has transactions but this run opens none (atomicity "none"): an optional durable audit takes its declared
+  // best-effort fallback, exactly as it does on a provider without transactions, instead of writing to the outbox unprotected.
+  if (requested === "durable" && supportsTransactions && !inTransaction && config?.fallbackAuditGuarantee === "best-effort" && config.required === false) return "best-effort" as const
   if (requested === "durable" && !supportsTransactions) {
     if (config?.fallbackAuditGuarantee === "best-effort" && config.required === false) return "best-effort" as const
     throw new ConfigurationError("Outbox audit requires interactive transactions.")

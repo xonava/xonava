@@ -216,6 +216,22 @@ describe("creates ignore UNKNOWN caused by absent fields", () => {
     expect(() => enforceAbacWrite({ bundle: verified, action: "update", record: { id: "1", name: "n" } })).toThrow(ForbiddenError)
   })
 
+  it("keeps a deny that is UNKNOWN because of an explicit null, even when another referenced field is omitted", async () => {
+    const denyEither = policy({ id: "deny", effect: "deny", priority: 10, actions: ["create"], when: Predicate.or(Predicate.eq("classification", "restricted"), Predicate.isNotNull("legalHoldRef")) })
+    const verified = await bundle([denyEither, allowAll])
+    // classification is present and null (UNKNOWN); legalHoldRef is omitted. The omitted field must not erase the UNKNOWN.
+    expect(() => enforceAbacWrite({ bundle: verified, action: "create", record: { id: "1", classification: null } })).toThrow(ForbiddenError)
+    expect(() => enforceAbacWrite({ bundle: verified, action: "create", record: { id: "1", classification: "restricted" } })).toThrow(ForbiddenError)
+    // Both omitted: UNKNOWN comes only from absent fields, so the create is allowed as before.
+    expect(() => enforceAbacWrite({ bundle: verified, action: "create", record: { id: "1" } })).not.toThrow()
+    // The same holds under AND and NOT.
+    const denyBoth = policy({ id: "deny", effect: "deny", priority: 10, actions: ["create"], when: Predicate.and(Predicate.not(Predicate.eq("classification", "public")), Predicate.not(Predicate.eq("region", "eu"))) })
+    const strict = await bundle([denyBoth, allowAll])
+    expect(() => enforceAbacWrite({ bundle: strict, action: "create", record: { id: "1", classification: null } })).toThrow(ForbiddenError)
+    expect(() => enforceAbacWrite({ bundle: strict, action: "create", record: { id: "1" } })).not.toThrow()
+    expect(() => enforceAbacWrite({ bundle: strict, action: "create", record: { id: "1", classification: "public" } })).not.toThrow()
+  })
+
   it("does not let a higher-tier conditional allow on an omitted field shadow the create", async () => {
     const restricted = policy({ id: "r", priority: 10, actions: ["create"], when: Predicate.eq("kind", "special"), fieldAccess: { write: ["kind"] } })
     const open = policy({ id: "o", priority: 1, actions: ["create"] })

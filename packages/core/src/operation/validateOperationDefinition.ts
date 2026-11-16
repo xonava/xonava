@@ -47,6 +47,13 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
     if (definition.audit?.auditGuarantee === "durable") throw new ConfigurationError("Atomic-batch fallback cannot enforce durable standard audit delivery.")
   }
   validateRuntimeCapabilities(definition)
+  // A hook that is not a function used to surface only at run time: a bad afterCommit as a post-commit failure on an
+  // operation that had already committed.
+  for (const name of ["before", "after", "afterCommit"] as const) {
+    const hooks: unknown = (definition as unknown as Record<string, unknown>)[name]
+    if (hooks === undefined) continue
+    for (const hook of Array.isArray(hooks) ? hooks : [hooks]) assertFunction(`${name} hook`, hook)
+  }
   if (definition.dataAccess !== undefined) {
     const access = defineOperationDataAccess(definition.dataAccess)
     if (definition.kind === "mutation") {

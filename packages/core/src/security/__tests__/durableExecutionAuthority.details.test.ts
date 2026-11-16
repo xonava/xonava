@@ -4,6 +4,7 @@ import {
   DurableExecutionAuthorityError,
   createDurableExecutionAuthority,
   createFactBackedAuthorityRevalidator,
+  deriveDurableExecutionAuthority,
   decodeDurableExecutionAuthority,
   decodeStoredExecutionAuthority,
   durableProvenanceFromRequest,
@@ -18,6 +19,7 @@ import {
   type DurableExecutionAuthorityV1,
 } from "../durableExecutionAuthority"
 import { createAuthorizedExecutionPlan } from "../authorizedExecutionPlan"
+import { ForbiddenError, UnavailableError } from "../../domain/errors"
 
 const TENANT = { kind: "tenant", tenantId: "a" } as const
 const NOW = new Date("2026-03-10T12:00:00.000Z")
@@ -184,6 +186,29 @@ describe("issuing", () => {
     expect(() => issue(new Date("2026-03-10T12:00:00.000Z"))).toThrow(/grant has expired/)
     expect(() => issue(new Date("2026-03-10T12:00:00.001Z"))).toThrow(/grant has expired/)
   })
+  it("derives from a stored authority after the grant expired: the parent was issued while it was live", () => {
+    const parent = decodeDurableExecutionAuthority(encodeDurableExecutionAuthority(issue(new Date("2026-03-10T11:00:00.000Z"))))
+    const later = new Date("2026-06-01T00:00:00.000Z")
+    const child = deriveDurableExecutionAuthority(parent, { causation: { kind: "schedule", scheduleId: "s" }, definitionVersion: 1, now: later })
+    expect(child.provenance).toEqual(parent.provenance)
+    expect(child.issuedAt).toBe(later.toISOString())
+    expect(isIssuedDurableExecutionAuthority(child)).toBe(true)
+    // A new authority from the same expired grant is still refused.
+    expect(() => issue(later)).toThrow(/grant has expired/)
+  })
+  it("never lets a derived authority drop, change or relax what its parent requires", () => {
+    const from = { provenance: testProvenance(TENANT) }
+    const strict = createDurableExecutionAuthority({ from, causation: { kind: "operation", operationId: "o" }, basis: { kind: "grant" }, definitionVersion: 1, revalidation: { kind: "revalidate-on-run", method: "authorizer" }, now: NOW })
+    const derive = (args: Partial<Parameters<typeof deriveDurableExecutionAuthority>[1]>, parent = strict) => deriveDurableExecutionAuthority(parent, { causation: { kind: "job", jobId: "j" }, definitionVersion: 1, now: NOW, ...args })
+    expect(() => derive({ revalidation: { kind: "none" } })).toThrow("A derived execution authority cannot drop or change its parent's revalidation")
+    expect(() => derive({ revalidation: { kind: "revalidate-on-run", method: "identity-active" } })).toThrow("A derived execution authority cannot drop or change its parent's revalidation")
+    expect(() => derive({ definitionVersionRule: "at-least" })).toThrow("A derived execution authority cannot relax its parent's exact definition version rule")
+    expect(derive({}).revalidation).toEqual({ kind: "revalidate-on-run", method: "authorizer" })
+    expect(derive({ revalidation: { kind: "revalidate-on-run", method: "authorizer" } }).definitionVersionRule).toBe("exact")
+    // Tightening is allowed: a parent without revalidation may gain it, and at-least may become exact.
+    const loose = createDurableExecutionAuthority({ from, causation: { kind: "operation", operationId: "o" }, basis: { kind: "grant" }, definitionVersion: 1, definitionVersionRule: "at-least", now: NOW })
+    expect(derive({ revalidation: { kind: "revalidate-on-run", method: "authorizer" }, definitionVersionRule: "exact" }, loose)).toMatchObject({ revalidation: { kind: "revalidate-on-run", method: "authorizer" }, definitionVersionRule: "exact" })
+  })
   it("uses the clock when no time is given", () => {
     const authority = createDurableExecutionAuthority({ from: { provenance: testProvenance(TENANT) }, causation: { kind: "operation", operationId: "o" }, basis: { kind: "grant" }, definitionVersion: 1 })
     expect(Math.abs(Date.parse(authority.issuedAt) - Date.now())).toBeLessThan(5_000)
@@ -275,6 +300,19 @@ describe("revalidation details", () => {
     await revalidateStoredExecutionAuthority(context(policy), work, { revalidate })
     expect("signal" in (revalidate.mock.calls[1]![0] as object)).toBe(false)
   })
+  it("reports a revalidator that could not answer as retryable, and every real denial as permanent", async () => {
+    const unavailable = await denial(revalidateStoredExecutionAuthority(context(policy), work, { revalidate: async () => { throw new UnavailableError("facts store is down") } }))
+    expect(unavailable).toMatchObject({ code: "AUTHORITY_REVALIDATION_UNAVAILABLE", kind: "retryable" })
+    expect(unavailable.message).toBe("AUTHORITY_REVALIDATION_UNAVAILABLE: revalidation (authorizer) failed: facts store is down")
+    const aborted = new AbortController()
+    aborted.abort()
+    expect(await denial(revalidateStoredExecutionAuthority(context(policy), work, { revalidate: async () => { throw new Error("cancelled") } }, aborted.signal))).toMatchObject({ code: "AUTHORITY_REVALIDATION_UNAVAILABLE", kind: "retryable" })
+    // An ordinary throw, a non-retryable framework error and a false answer still deny for good.
+    expect(await denial(revalidateStoredExecutionAuthority(context(policy), work, { revalidate: async () => { throw new Error("bug") } }))).toMatchObject({ code: "AUTHORITY_REVALIDATION_DENIED", kind: "permanent" })
+    expect(await denial(revalidateStoredExecutionAuthority(context(policy), work, { revalidate: async () => { throw new ForbiddenError("no") } }))).toMatchObject({ code: "AUTHORITY_REVALIDATION_DENIED", kind: "permanent" })
+    expect(await denial(revalidateStoredExecutionAuthority(context(policy), work, { revalidate: async () => false }))).toMatchObject({ code: "AUTHORITY_REVALIDATION_DENIED", kind: "permanent" })
+    expect(await denial(revalidateStoredExecutionAuthority(context(policy), work, undefined))).toMatchObject({ code: "AUTHORITY_REVALIDATOR_MISSING", kind: "permanent" })
+  })
   it("denies with a coded error for false, non-true, thrown and missing", async () => {
     const missing = await denial(revalidateStoredExecutionAuthority(context(policy), work, undefined))
     expect(missing).toMatchObject({ code: "AUTHORITY_REVALIDATOR_MISSING" })
@@ -318,6 +356,18 @@ describe("fact-backed revalidator details", () => {
     const ok = await createFactBackedAuthorityRevalidator({ facts: { revalidate: async (request) => { seen.push(request.fact.factKey); return true } }, persistence: {} as never }).revalidate({ authority, method: "authorization-facts", work })
     expect(ok).toBe(true)
     expect(seen).toEqual(["c"])
+  })
+  it("does not vouch for an authority when no fact could be rechecked", async () => {
+    const basis = (dynamicFacts: readonly unknown[]) => ({ kind: "authorization-plan", action: "a", policy: { key: "p", version: 1, digest: "d" }, dynamicFacts }) as never
+    const factsOnRun = { kind: "revalidate-on-run", method: "authorization-facts" } as const
+    // Capture refuses the combination outright: a mutation-predicate fact cannot be rechecked by a worker.
+    expect(() => testAuthority(TENANT, { basis: basis([predicate]), revalidation: factsOnRun })).toThrow(/requires a dynamic fact that can be rechecked at run time/)
+    expect(() => testAuthority(TENANT, { basis: basis([]), revalidation: factsOnRun })).toThrow(/requires a dynamic fact that can be rechecked at run time/)
+    // An authority stored before that rule still decodes, and the revalidator answers no without calling the host.
+    const stored = decodeDurableExecutionAuthority(JSON.stringify({ ...raw(authority), basis: { ...(raw(authority).basis as object), dynamicFacts: [predicate] } }))
+    const revalidate = vi.fn(async () => true)
+    expect(await createFactBackedAuthorityRevalidator({ facts: { revalidate }, persistence: {} as never }).revalidate({ authority: stored, method: "authorization-facts", work })).toBe(false)
+    expect(revalidate).not.toHaveBeenCalled()
   })
   it("requires strict true from the fact revalidator", async () => {
     expect(await createFactBackedAuthorityRevalidator({ facts: { revalidate: async () => 1 as never }, persistence: {} as never }).revalidate({ authority, method: "authorization-facts", work })).toBe(false)

@@ -31,6 +31,12 @@ describe("tenant atomic batch cache-generation isolation", () => {
     expect(executeAtomicBatch).toHaveBeenCalledWith({ items: [{ kind: "cache-generation", tag }] })
   })
 
+  it("rejects an unknown item kind instead of executing it as an idempotency commit", async () => {
+    const { scoped, executeAtomicBatch } = atomicBase()
+    await expect(scoped.executeAtomicBatch({ items: [{ kind: "bogus-kind", commit: { scope: "tenant:1:a" } } as never] })).rejects.toThrow('Unknown atomic batch item kind "bogus-kind"')
+    expect(executeAtomicBatch).not.toHaveBeenCalled()
+  })
+
   it("rejects global and foreign-tenant cache-generation tags without executing the batch", async () => {
     const { scoped, executeAtomicBatch } = atomicBase()
     for (const tag of ["rows", encodeTenantCacheTag("tenant-b", "rows"), "tenant:8:tenant-ab:rows", "tenant:6:tenant-a:rows", encodeTenantCacheTag("tenant-a", "rows").replace("tenant-a", "tenant-b")]) {

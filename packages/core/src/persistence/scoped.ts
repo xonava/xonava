@@ -116,6 +116,11 @@ function assertUpdateDataValid<T>(data: Partial<T>, entity: EntityDescriptor<T>)
   assertImmutableFieldsUnchanged(data, entity)
 }
 
+/** An append-only entity is not deletable through any path, not only through the HTTP delete route. */
+function assertDeleteAllowed(entity: { name: string; deleteStrategy?: string }): void {
+  if (entity.deleteStrategy === "forbidden") throw new ConfigurationError(`Delete is forbidden for append-only entity ${entity.name}`)
+}
+
 function assertSafeDestructiveFilter(filter: PredicateNode, entityName: string): void {
   if (isAlwaysTrue(simplifyPredicate(filter))) {
     throw new ConfigurationError(
@@ -444,6 +449,7 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
           )
         },
         async delete(id: TId, options?: DeleteOptions): Promise<void> {
+          assertDeleteAllowed(entity)
           assertVersionedWriteHasExpectedVersion(entity as EntityDescriptor<unknown>, options, false)
           if (!repo.deleteWhere) {
             throw new UnsupportedCapabilityError(
@@ -460,6 +466,7 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
           return
         },
         async deleteWhere(filter: PredicateNode, options?: DeleteOptions): Promise<{ deletedCount: number }> {
+          assertDeleteAllowed(entity)
           assertSafeDestructiveFilter(filter, entity.name)
           assertVersionedWriteHasExpectedVersion(entity as EntityDescriptor<unknown>, options, false)
           const scopedFilter = withTenantScope(filter, tenantField, tenantId)
@@ -528,8 +535,12 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
             assertTenantCacheTag(item.tag, tenantId)
             return { kind: "cache-generation", tag: item.tag }
           }
-          assertTenantIdempotencyScope(item.commit.scope, tenantId)
-          return { kind: "idempotency", commit: item.commit }
+          if (item.kind === "idempotency") {
+            assertTenantIdempotencyScope(item.commit.scope, tenantId)
+            return { kind: "idempotency", commit: item.commit }
+          }
+          // An unrecognised item must not be rewritten into another kind and executed.
+          throw new ConfigurationError(`Unknown atomic batch item kind ${JSON.stringify((item as { kind?: unknown }).kind)}`)
         }),
       }
       return atomicBase.executeAtomicBatch!(encodedPlan)

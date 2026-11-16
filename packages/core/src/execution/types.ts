@@ -268,6 +268,9 @@ export function assertDurableJob(job: NewJob, runAt: Date = job.runAt ?? new Dat
   if (!Number.isSafeInteger(job.jobVersion) || job.jobVersion < 1) throw new TenantScopeViolationError("Job version must be a positive integer")
   if (!(runAt instanceof Date) || !Number.isFinite(runAt.getTime())) throw new TenantScopeViolationError("Job runAt must be a valid date")
   if (job.maxAttempts !== undefined && (!Number.isSafeInteger(job.maxAttempts) || job.maxAttempts < 1)) throw new TenantScopeViolationError("Job maxAttempts must be a positive integer")
+  // The top value is how "use the definition's budget" is stored: accepting it would silently turn an explicit budget
+  // into the definition's.
+  if (job.maxAttempts !== undefined && job.maxAttempts >= JOB_MAX_ATTEMPTS_FROM_DEFINITION) throw new TenantScopeViolationError(`Job maxAttempts must be less than ${JOB_MAX_ATTEMPTS_FROM_DEFINITION}`)
   if (job.priority !== undefined && !Number.isSafeInteger(job.priority)) throw new TenantScopeViolationError("Job priority must be a safe integer")
   if (job.idempotencyKey !== undefined && (typeof job.idempotencyKey !== "string" || job.idempotencyKey.length === 0)) throw new TenantScopeViolationError("Job idempotencyKey must be non-empty")
   if (job.idempotencyKey !== undefined) assertDurableIdentifier(job.idempotencyKey, "Job idempotencyKey", MAX_DURABLE_IDEMPOTENCY_KEY_BYTES)

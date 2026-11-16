@@ -315,7 +315,10 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
       if (error instanceof WorkflowVersionError) {
         // This worker does not know this definition version (for example during
         // a rolling deploy). Hand the instance back without consuming an attempt.
+        // Deferral is unbounded by design, so it is reported every time: an instance whose version no worker can ever
+        // read would otherwise be re-claimed once per lease forever without a trace.
         const at = validNow(now)
+        if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.version_deferred", severity: "warn", timestamp: at, attributes: explicitlySafeTelemetryAttributes({ component: "workflow", workflowVersion: instance.workflowVersion }) })
         const deferred = { ...instance, stepAttempt: Math.max(0, instance.stepAttempt - 1) }
         return await commit(scheduleWorkflowRetry(deferred, new Date(at.getTime() + args.leaseDurationMs), at), "deferred")
       }
@@ -334,7 +337,15 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
       })
       await bounded(revalidateStoredExecutionAuthority(runAuthority, { kind: "workflow", id: instance.id, type: instance.workflowType, version: instance.workflowVersion }, args.authorityRevalidator, controller.signal))
     } catch (error) {
-      if (error instanceof DurableExecutionAuthorityError) return await failOrRetry(false, error.code, error.message)
+      // "Could not revalidate" is retried within the step's retry policy; every other authority failure is permanent.
+      if (error instanceof DurableExecutionAuthorityError) {
+        if (error.kind === "retryable") {
+          // The retry is governed by the step's own policy, which is otherwise resolved only after this point.
+          const pending = Object.hasOwn(definition.steps, stepName) ? definition.steps[stepName] : undefined
+          if (pending) policy = (phase === "compensate" ? pending.compensationRetry : pending.retry) ?? DEFAULT_BACKOFF_POLICY
+        }
+        return await failOrRetry(error.kind === "retryable", error.code, error.message)
+      }
       throw error
     }
     current = { ...instance, workflowVersion: definition.version, variables }
@@ -412,7 +423,10 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
       if (controller.signal.aborted) return "failed"
       // Compensation is must-complete work: every compensation error is retried
       // under its policy before the instance stops in compensation_failed.
-      return await failOrRetry(phase === "compensate" || isRetryableError(error), errorCode(error, "STEP_ERROR"), error)
+      // "CANCELLED" as a failure code means the workflow itself was cancelled and decides its terminal outcome. A step
+      // that merely threw an error carrying that code (a cancelled inner call) has failed, not cancelled the workflow.
+      const code = errorCode(error, "STEP_ERROR")
+      return await failOrRetry(phase === "compensate" || isRetryableError(error), code === "CANCELLED" ? "STEP_CANCELLED" : code, error)
     } catch (commitError) {
       return commitError instanceof WorkflowLeaseLostError ? "lease-lost" : "failed"
     }
@@ -433,7 +447,11 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
   const requireAuthority = args.legacyAuthority === undefined
   const claims = await args.store.claimDue({ workerId: args.workerId, limit: args.claimLimit, leaseDurationMs: args.leaseDurationMs, now: validNow(now), ...(requireAuthority ? { requireAuthority: true } : {}) })
   if (requireAuthority && typeof args.store.countWithoutAuthority === "function") {
-    const waiting = await args.store.countWithoutAuthority().catch(() => 0)
+    // A failed count is reported, not read as "nothing is waiting".
+    const waiting = await args.store.countWithoutAuthority().catch((error: unknown) => {
+      if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.authority_count_failed", severity: "warn", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", errorName: error instanceof Error ? error.name : "unknown" }) })
+      return 0
+    })
     if (waiting > 0 && args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.instances_without_authority", severity: "warn", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", waiting }) })
   }
   if (!Array.isArray(claims) || claims.length > args.claimLimit) throw new WorkflowStateError("Workflow store returned an invalid claim batch")
@@ -447,7 +465,11 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
       const instance = claim.instance
       const fence = { instanceId: instance.id, workerId: claim.workerId, claimToken: claim.claimToken, revision: instance.revision }
       let outcome: ClaimOutcome
-      try { outcome = await runClaim(args, instance, fence, clock, now) } catch { outcome = "failed" }
+      try { outcome = await runClaim(args, instance, fence, clock, now) } catch (error) {
+        // Counted as failed, and reported: a bare count hides what went wrong.
+        outcome = "failed"
+        if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.claim_failed", severity: "error", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", errorName: error instanceof Error ? error.name : "unknown" }) })
+      }
       if (outcome === "advanced") result.advanced++
       else if (outcome === "compensated") result.compensated++
       else if (outcome === "retried") result.retried++

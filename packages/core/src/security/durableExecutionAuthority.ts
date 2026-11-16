@@ -1,5 +1,6 @@
 import {
   ConfigurationError,
+  FrameworkCoreError,
   assertDurableAuthorityProvenance,
   encodeExecutionScopeId,
   executionScopesEqual,
@@ -21,7 +22,7 @@ import type { AuthorizationFactRevalidator } from "./authorizationFacts"
 import type { PersistenceProvider } from "../persistence/provider"
 
 /*
- * Durable execution authority (docs/spec/authority.md, "Durable execution authority").
+ * Durable execution authority (docs/spec/execution.md, "Durable execution authority").
  *
  * Deferred work (a job, a workflow instance, a schedule occurrence, an inbox replay) runs later, on a worker that has no request.
  * The authority it runs under is captured once, from the trusted operation that created the work, stored with the record, and is
@@ -299,9 +300,24 @@ function assertIssuable(authority: DurableExecutionAuthorityV1, now: Date): void
   if (expiresAt !== undefined && Date.parse(expiresAt) <= now.getTime()) throw new ConfigurationError("The originating authority grant has expired; it cannot issue deferred execution authority")
 }
 
-function issue(candidate: DurableExecutionAuthorityV1, now: Date): DurableExecutionAuthorityV1 {
+/** A recorded fact the worker can recheck. `mutation-predicate` facts constrain writes inside the originating transaction only. */
+function isRecheckableFact(fact: DynamicFactEvidence): boolean {
+  return fact.revalidation?.kind !== "mutation-predicate"
+}
+
+function issue(candidate: DurableExecutionAuthorityV1, now: Date | "inherited"): DurableExecutionAuthorityV1 {
   validateDurableExecutionAuthority(candidate)
-  assertIssuable(candidate, now)
+  // An authority derived from stored work inherits a grant that was live when its parent was issued. It is not a new
+  // act by the grant holder, so the grant's expiry is not re-checked (see deriveDurableExecutionAuthority).
+  if (now !== "inherited") {
+    assertIssuable(candidate, now)
+    // Asking for authorization-facts revalidation when the plan recorded no fact that can be rechecked later would be a
+    // check that checks nothing. Refuse it where the developer sees it, at capture.
+    if (candidate.revalidation.kind === "revalidate-on-run" && candidate.revalidation.method === "authorization-facts"
+      && candidate.basis.kind === "authorization-plan" && !candidate.basis.dynamicFacts.some(isRecheckableFact)) {
+      throw new ConfigurationError("authorization-facts revalidation requires a dynamic fact that can be rechecked at run time; the plan recorded none (mutation-predicate facts only constrain the originating transaction)")
+    }
+  }
   // Re-materialise as plain frozen JSON so later mutation of the caller's inputs cannot change an issued authority.
   const frozen = freezeData(decodeCanonicalJson(canonicalJsonString(candidate)) as DurableExecutionAuthorityV1)
   issuedAuthorities.add(frozen)
@@ -340,12 +356,27 @@ export interface DeriveDurableExecutionAuthorityArgs {
 
 /**
  * Authority for work that stored work spawns (a schedule's occurrence job, a job's follow-up job): the same identity, scope,
- * provenance and basis, a new causation and definition version. Authority never widens: the scope is the parent's.
+ * provenance and basis, a new causation and definition version.
+ *
+ * Authority never widens. The scope is the parent's; a parent that must be revalidated on run cannot spawn work that
+ * skips or changes that revalidation; and an `exact` definition-version rule cannot be relaxed to `at-least`. A parent
+ * without revalidation may gain it.
+ *
+ * The parent's grant is not required to be live. The parent was issued while it was, and a stored authority is a
+ * historical fact: a schedule keeps materializing its occurrences after the grant that created it expires. Whether the
+ * work may still run is answered at run time by the revalidation policy, which every derived authority inherits.
  */
 export function deriveDurableExecutionAuthority(parent: DurableExecutionAuthorityV1, args: DeriveDurableExecutionAuthorityArgs): DurableExecutionAuthorityV1 {
   validateDurableExecutionAuthority(parent)
   const now = args.now ?? new Date()
   if (!Number.isFinite(now.getTime())) throw new ConfigurationError("execution authority issue time is invalid")
+  if (parent.revalidation.kind === "revalidate-on-run" && args.revalidation !== undefined
+    && (args.revalidation.kind !== "revalidate-on-run" || args.revalidation.method !== parent.revalidation.method)) {
+    throw new ConfigurationError("A derived execution authority cannot drop or change its parent's revalidation")
+  }
+  if (parent.definitionVersionRule === "exact" && args.definitionVersionRule === "at-least") {
+    throw new ConfigurationError("A derived execution authority cannot relax its parent's exact definition version rule")
+  }
   return issue({
     format: DURABLE_EXECUTION_AUTHORITY_FORMAT,
     formatVersion: DURABLE_EXECUTION_AUTHORITY_FORMAT_VERSION,
@@ -358,7 +389,7 @@ export function deriveDurableExecutionAuthority(parent: DurableExecutionAuthorit
     revalidation: args.revalidation ?? parent.revalidation,
     definitionVersion: args.definitionVersion,
     definitionVersionRule: args.definitionVersionRule ?? parent.definitionVersionRule,
-  }, now)
+  }, "inherited")
 }
 
 /** Builds the basis recorded for a mutation that an authorization plan allowed. */
@@ -387,15 +418,22 @@ export type DurableExecutionAuthorityErrorCode =
   | "AUTHORITY_SCOPE_MISMATCH"
   | "AUTHORITY_DEFINITION_VERSION_MISMATCH"
   | "AUTHORITY_REVALIDATION_DENIED"
+  | "AUTHORITY_REVALIDATION_UNAVAILABLE"
   | "AUTHORITY_REVALIDATOR_MISSING"
 
-/** A deferred-work authority failure. It is permanent: the work is dead-lettered or failed, never retried into a different identity. */
+/**
+ * A deferred-work authority failure. The work never runs under it. Every code is permanent (the work is dead-lettered or
+ * failed, never retried into a different identity) except `AUTHORITY_REVALIDATION_UNAVAILABLE`: the revalidation could
+ * not be carried out (a retryable infrastructure error, or it did not answer in time), so nothing is known about the
+ * authority and the work is retried within its retry policy.
+ */
 export class DurableExecutionAuthorityError extends Error {
-  /** Classified as permanent by the job dispatcher. */
-  readonly kind = "permanent" as const
+  /** How the dispatchers classify it. */
+  readonly kind: "permanent" | "retryable"
   constructor(readonly code: DurableExecutionAuthorityErrorCode, message: string, options?: ErrorOptions) {
     super(`${code}: ${message}`, options)
     this.name = "DurableExecutionAuthorityError"
+    this.kind = code === "AUTHORITY_REVALIDATION_UNAVAILABLE" ? "retryable" : "permanent"
   }
 }
 
@@ -495,23 +533,35 @@ export interface ExecutionAuthorityWork {
 
 /** Host port that rechecks stored authority before deferred work runs. */
 export interface ExecutionAuthorityRevalidator {
-  /** True when the authority still holds. False (or a throw) denies, and the work fails closed. */
+  /**
+   * True when the authority still holds. False denies, and the work fails closed for good. A throw also fails closed:
+   * permanently, unless the error is a retryable framework error (`FrameworkCoreError.retryable`, such as a
+   * `RetryablePersistenceError` or `UnavailableError`), which means "could not check" and has the work retried.
+   */
   revalidate(args: { readonly authority: DurableExecutionAuthorityV1; readonly method: ExecutionAuthorityRevalidationMethod; readonly work: ExecutionAuthorityWork; readonly signal?: AbortSignal }): Promise<boolean>
+}
+
+/** Whether running under this context calls the revalidator at all (a stored authority with `revalidate-on-run`). */
+export function requiresExecutionAuthorityRevalidation(context: ExecutionAuthorityContext): boolean {
+  return context.source === "stored" && context.authority !== undefined && context.authority.revalidation.kind !== "none"
 }
 
 /**
  * Applies the authority's revalidation policy. `none` returns; `revalidate-on-run` calls the revalidator and denies (throws a
- * permanent `DurableExecutionAuthorityError`) on a false answer, a thrown error, or a missing revalidator.
+ * permanent `DurableExecutionAuthorityError`) on a false answer, a thrown error, or a missing revalidator. The one
+ * exception is a revalidator that could not answer: a retryable framework error, or an aborted `signal`, throws the
+ * retryable `AUTHORITY_REVALIDATION_UNAVAILABLE`. The handler runs in neither case.
  */
 export async function revalidateStoredExecutionAuthority(context: ExecutionAuthorityContext, work: ExecutionAuthorityWork, revalidator: ExecutionAuthorityRevalidator | undefined, signal?: AbortSignal): Promise<void> {
   const authority = context.authority
-  if (context.source !== "stored" || !authority || authority.revalidation.kind === "none") return
+  if (!requiresExecutionAuthorityRevalidation(context) || !authority || authority.revalidation.kind === "none") return
   if (!revalidator) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATOR_MISSING", `the authority requires ${authority.revalidation.method} revalidation but no authorityRevalidator is configured`)
   let allowed: boolean
   try {
     allowed = await revalidator.revalidate({ authority, method: authority.revalidation.method, work, ...(signal ? { signal } : {}) })
   } catch (error) {
-    throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATION_DENIED", `revalidation (${authority.revalidation.method}) failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+    const unavailable = signal?.aborted === true || (error instanceof FrameworkCoreError && error.retryable === true)
+    throw new DurableExecutionAuthorityError(unavailable ? "AUTHORITY_REVALIDATION_UNAVAILABLE" : "AUTHORITY_REVALIDATION_DENIED", `revalidation (${authority.revalidation.method}) failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
   }
   if (allowed !== true) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATION_DENIED", `revalidation (${authority.revalidation.method}) denied the authority`)
 }
@@ -520,7 +570,7 @@ export async function revalidateStoredExecutionAuthority(context: ExecutionAutho
  * The revalidator for `authorization-facts`: it replays the plan's recorded dynamic facts through the existing
  * `AuthorizationFactRevalidator` (the same one that rechecks them at mutation commit), so there is no second authorization
  * path. `mutation-predicate` facts constrain writes inside the originating transaction and cannot be rechecked here; they are
- * skipped. The `authorizer` and `identity-active` methods are answered by `hostRevalidator`, or denied when it is absent.
+ * skipped, and an authority with no other fact is denied, since nothing was rechecked. The `authorizer` and `identity-active` methods are answered by `hostRevalidator`, or denied when it is absent.
  */
 export function createFactBackedAuthorityRevalidator(args: {
   readonly facts: AuthorizationFactRevalidator
@@ -547,12 +597,16 @@ export function createFactBackedAuthorityRevalidator(args: {
         policy: basis.policy,
       })
       const operationId = authority.causation.kind === "operation" ? authority.causation.operationId : `${request.work.kind}:${request.work.id}`
+      let checked = 0
       for (const fact of plan.dynamicFacts) {
-        if (fact.revalidation?.kind === "mutation-predicate") continue
+        if (!isRecheckableFact(fact)) continue
         const valid = await args.facts.revalidate({ fact, plan, persistence: args.persistence, operationId, signal: request.signal ?? new AbortController().signal })
         if (valid !== true) return false
+        checked++
       }
-      return true
+      // "The authority still holds" must rest on at least one fact that was actually rechecked. With none there is
+      // nothing to vouch for it, and the answer is no.
+      return checked > 0
     },
   }
 }

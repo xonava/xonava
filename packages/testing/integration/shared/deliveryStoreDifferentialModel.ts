@@ -41,8 +41,8 @@ const EXECUTION_SCOPE_B = { kind: "application", applicationKey: "b" } as const
 export const SCOPE_A = encodeExecutionScopeId(EXECUTION_SCOPE_A)
 export const SCOPE_B = encodeExecutionScopeId(EXECUTION_SCOPE_B)
 export const PROVENANCE = { format: "framework.authority-provenance", formatVersion: 1, correlationId: "corr-1" } as unknown as DurableAuthorityProvenanceV1
-export const OPERATOR = { format: "framework.authority-provenance", formatVersion: 1, correlationId: "operator" } as unknown as DurableAuthorityProvenanceV1
 const OPERATOR_PRINCIPAL = { id: "operator", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2026-09-17T00:00:00Z" } } as const
+export const OPERATOR = { format: "framework.authority-provenance", formatVersion: 1, correlationId: "operator", actor: OPERATOR_PRINCIPAL, subject: OPERATOR_PRINCIPAL } as unknown as DurableAuthorityProvenanceV1
 /** A core-issued replay grant for `key`, backed by a real mutation plan. */
 export const replayGrantFor = (key: InboxKey) => issueReplayGrant(createAuthorizedExecutionPlan({
   identity: { actor: OPERATOR_PRINCIPAL, subject: OPERATOR_PRINCIPAL }, scope: key.scopeId === SCOPE_B ? EXECUTION_SCOPE_B : EXECUTION_SCOPE_A, action: "inbox.replay", operationKind: "mutation",

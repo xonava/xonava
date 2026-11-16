@@ -94,7 +94,8 @@ function assertCodecConfig<T>(config: VersionedCodecConfig<T>): void {
 
 export function createVersionedCodec<T>(config: VersionedCodecConfig<T>): VersionedCodec<T> {
   assertCodecConfig(config);
-  const readable = [...config.readableVersions] as readonly number[];
+  // Frozen: this array is both the codec's public `readableVersions` and the gate decode() checks.
+  const readable: readonly number[] = Object.freeze([...config.readableVersions]);
   const codec: VersionedCodec<T> = {
     format: config.format,
     currentVersion: config.currentVersion,

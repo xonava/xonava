@@ -425,7 +425,9 @@ describe("captureExecutionAuthority on a mutation operation context", () => {
   it("captures the identity, scope and causation from the operation's request, never from the caller", () => {
     const run = createOperationRunContext(createOperationContext({ persistence: provider, runtimeCapabilities: { deferredExecution: true, cache: false }, request: request() }), { operationId: "op-77" })
     const plan = createUnrestrictedMutationPlan({ identity: { actor, subject: actor }, scope, writableFields: new Set(["a"]) })
-    const authority = createMutationOperationContext(run, undefined, plan).captureExecutionAuthority({ definitionVersion: 2, revalidation: { kind: "revalidate-on-run", method: "authorization-facts" } })
+    const authority = createMutationOperationContext(run, undefined, plan).captureExecutionAuthority({ definitionVersion: 2, revalidation: { kind: "revalidate-on-run", method: "authorizer" } })
+    // The unrestricted plan records no dynamic fact, so fact revalidation would have nothing to recheck: refused at capture.
+    expect(() => createMutationOperationContext(run, undefined, plan).captureExecutionAuthority({ definitionVersion: 2, revalidation: { kind: "revalidate-on-run", method: "authorization-facts" } })).toThrow(/requires a dynamic fact that can be rechecked at run time/)
     expect(authority.provenance.actor.id).toBe("u1")
     expect(authority.scope).toEqual(scope)
     expect(authority.causation).toEqual({ kind: "operation", operationId: "op-77", operationKey: "orders.ship" })
@@ -490,6 +492,13 @@ describe("upgrade safety: authority-less rows are not claimed", () => {
     expect(opted.countWithoutAuthority).not.toHaveBeenCalled()
     const failing = await jobRun({}, 1)
     expect(failing.countWithoutAuthority).toHaveBeenCalledOnce()
+  })
+  it("reports a failed count instead of reading it as nothing waiting", async () => {
+    const events: Array<Record<string, unknown>> = []
+    const store = { claimDue: vi.fn(async () => []), countWithoutAuthority: vi.fn(async () => { throw new Error("store is down") }) }
+    await expect(dispatchDueJobs({ store: store as never, registry: createJobRegistry(), workerId: "w", leaseDurationMs: 900, claimLimit: 5, requester: { scope: "system" }, telemetry: { emit: (event: never) => { events.push(event) } } } as never)).resolves.toMatchObject({ claimed: 0 })
+    expect(JSON.stringify(events)).toContain("Could not count jobs waiting without execution authority")
+    expect(JSON.stringify(events)).toContain("store is down")
   })
   it("workflow dispatcher claims with requireAuthority and warns", async () => {
     const run = async (options: Record<string, unknown>, waiting: number) => {

@@ -203,6 +203,25 @@ describe("inbox observation and replay", () => {
     expect(messageOf(() => replayInboxRecord(inbox(), { requestedBy, reason: "x", now: at(2) }))).toBe("Only dead-lettered delivery may be replayed")
   })
 
+  it("keeps each replay's requester and reason in history, so a second replay does not erase the first", () => {
+    const second = { format: "framework.authority-provenance", formatVersion: 1, correlationId: "op-2" } as never
+    const claimAgain = (record: InboxRecord): InboxRecord => ({ ...record, state: "claimed", attempt: 1, claim: claim(1000) })
+    // Generation 0 dead-letters with no replay attribution.
+    const dead = deadLettered()
+    expect(dead.history).toHaveLength(1)
+    expect("replay" in dead.history[0]!).toBe(false)
+    // Operator A replays; that generation dead-letters again and its entry names A.
+    const deadAgain = deadLetterInboxRecord(claimAgain(replayInboxRecord(dead, { requestedBy, reason: "fixed downstream", now: at(2) })), { token: "tok", code: "BOOM", now: at(3) })
+    expect(deadAgain.history[1]).toMatchObject({ generation: 1, terminalState: "dead_lettered", replay: { requestedAt: at(2).toISOString(), requestedBy, reason: "fixed downstream" } })
+    // Operator B replays; the record's `replay` now names B, and history still names A.
+    const replayedByB = replayInboxRecord(deadAgain, { requestedBy: second, reason: "second fix", now: at(4) })
+    expect(replayedByB.replay).toMatchObject({ kind: "replayed", replayGeneration: 2, requestedBy: second })
+    expect(replayedByB.history[1]!.replay).toEqual({ requestedAt: at(2).toISOString(), requestedBy, reason: "fixed downstream" })
+    // B's generation is processed, and its entry names B.
+    const processed = acknowledgeInboxRecord(claimAgain(replayedByB), "tok", at(5))
+    expect(processed.history[2]).toEqual({ generation: 2, terminalState: "processed", at: at(5).toISOString(), replay: { requestedAt: at(4).toISOString(), requestedBy: second, reason: "second fix" } })
+  })
+
   it("requires a reason of 1 to 1024 characters", () => {
     const message = "Replay requires a reason of 1 to 1024 characters"
     for (const reason of ["", "   ", "r".repeat(1025), 5 as never]) expect(messageOf(() => replayInboxRecord(deadLettered(), { requestedBy, reason, now: at(2) }))).toBe(message)

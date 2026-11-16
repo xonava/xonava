@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { ConfigurationError, ForbiddenError, encodeExecutionScopeId, type ExecutionScope, type ExecutionScopeId } from "../../../domain"
+import { ConfigurationError, ForbiddenError, encodeExecutionScopeId, type DurableAuthorityProvenanceV1, type ExecutionScope, type ExecutionScopeId } from "../../../domain"
 import { createAuthorizedExecutionPlan, type AuthorizedExecutionPlan } from "../../../security/authorizedExecutionPlan"
 import { assertReplayAuthorization, assertReplayGrant, issueReplayGrant } from "../replayGrant"
 import type { InboxKey } from "../inbox"
@@ -12,7 +12,30 @@ const planOf = (operationKind: "read" | "mutation" = "mutation", scope: Executio
 })
 const key: InboxKey = { consumerKey: "c", messageId: "m", scopeId: encodeExecutionScopeId(scopeA) }
 
+const requestedBy = { format: "framework.authority-provenance", formatVersion: 1, actor: principal, subject: principal } as unknown as DurableAuthorityProvenanceV1
+
 describe("replay grant", () => {
+  it("authorizes one replay: presenting it consumes it, and a failed check does not", () => {
+    const grant = issueReplayGrant(planOf(), key)
+    // Wrong key and wrong requester are refused without spending the grant.
+    expect(() => assertReplayAuthorization({ grant, requestedBy }, { ...key, messageId: "other" })).toThrow("Replay grant is bound to a different inbox record")
+    expect(() => assertReplayAuthorization({ grant }, key)).toThrow("Replay grant was issued for a different requester")
+    expect(() => assertReplayAuthorization({ grant, requestedBy }, key)).not.toThrow()
+    expect(() => assertReplayAuthorization({ grant, requestedBy }, key)).toThrow("Replay grant was already used")
+    expect(() => assertReplayGrant(grant, key)).toThrow("Replay grant was already used")
+  })
+
+  it("binds the replay to the identity the plan was authorized for", () => {
+    const other = { ...principal, id: "someone-else" }
+    const service = { ...principal, kind: "service" }
+    for (const [actor, subject] of [[other, principal], [principal, other], [service, principal], [undefined, principal], [principal, undefined]] as const) {
+      const grant = issueReplayGrant(planOf(), key)
+      expect(() => assertReplayAuthorization({ grant, requestedBy: { ...requestedBy, actor, subject } as never }, key)).toThrow(new ForbiddenError("Replay grant was issued for a different requester"))
+      // Still unspent: the right requester can use it.
+      expect(() => assertReplayAuthorization({ grant, requestedBy }, key)).not.toThrow()
+    }
+  })
+
   it("issues a frozen grant bound to a copy of the key and the plan", () => {
     const mutable = { ...key }
     const plan = planOf()
@@ -71,8 +94,8 @@ describe("replay grant", () => {
 
   it("authorization gate: grant verified, deprecated boolean accepted, neither fails closed", () => {
     const grant = issueReplayGrant(planOf(), key)
-    expect(() => assertReplayAuthorization({ grant }, key)).not.toThrow()
-    expect(() => assertReplayAuthorization({ grant }, { ...key, messageId: "o" })).toThrow(ForbiddenError)
+    expect(() => assertReplayAuthorization({ grant, requestedBy }, { ...key, messageId: "o" })).toThrow(ForbiddenError)
+    expect(() => assertReplayAuthorization({ grant, requestedBy }, key)).not.toThrow()
     expect(() => assertReplayAuthorization({ authorized: true }, key)).not.toThrow()
     expect(() => assertReplayAuthorization({}, key)).toThrow("Replay requires authorization")
     expect(() => assertReplayAuthorization({ authorized: false as never }, key)).toThrow("Replay requires authorization")

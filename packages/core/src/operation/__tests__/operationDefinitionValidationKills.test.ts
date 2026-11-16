@@ -127,6 +127,16 @@ describe("standard atomicity", () => {
     )
   })
 
+  it("requires every before, after and afterCommit hook to be a function", () => {
+    const base = { key: "op", kind: "read", execute: async () => 1 }
+    for (const name of ["before", "after", "afterCommit"]) {
+      expect(() => validateOperationDefinition({ ...base, [name]: "not a function" } as never)).toThrow(`Operation ${name} hook must be a function.`)
+      expect(() => validateOperationDefinition({ ...base, [name]: [() => undefined, null] } as never)).toThrow(`Operation ${name} hook must be a function.`)
+      expect(() => validateOperationDefinition({ ...base, [name]: [() => undefined] } as never)).not.toThrow()
+      expect(() => validateOperationDefinition({ ...base, [name]: () => undefined } as never)).not.toThrow()
+    }
+  })
+
   it("requires execute to be a function", () => {
     expect(() => validateOperationDefinition({ key: "op", kind: "read" } as never)).toThrow("Operation execute must be a function.")
     expect(() => validateOperationDefinition({ key: "op", kind: "read", atomicity: { kind: "standard", mode: "none" } } as never)).toThrow(

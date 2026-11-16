@@ -4,6 +4,7 @@ import { assertTimerDelayWithinLimit, MAX_SCHEDULE_FAILURE_COUNT, scheduleCorrel
 import type { FencedScheduleClaim, ScheduleStore } from "./scheduleStore"
 import { computeScheduleOccurrences, shouldFireSchedule, calculateNextRun } from "./scheduleCalculator"
 import { ConfigurationError, ValidationError } from "../domain"
+import { MAX_DATE_MS } from "./retryPolicy"
 import { isScheduleEffective } from "./scheduleLifecycle"
 import { createTelemetryLogger, type TelemetryPort } from "../telemetry/telemetry"
 import { deriveDurableExecutionAuthority, resolveRunAuthority, type DurableExecutionAuthorityV1 } from "../security/durableExecutionAuthority"
@@ -79,8 +80,8 @@ const MAX_SCHEDULE_ERROR_LENGTH = 512
 export const MAX_STORED_SCHEDULE_PAYLOAD_BYTES = 1024 * 1024
 
 class ScheduleLeaseLostError extends Error {
-  constructor(scheduleId: string) {
-    super(`Schedule ${scheduleId} lease was lost.`)
+  constructor(scheduleId: string, cause?: unknown) {
+    super(`Schedule ${scheduleId} lease was lost.`, cause === undefined ? undefined : { cause })
     this.name = "ScheduleLeaseLostError"
   }
 }
@@ -390,7 +391,9 @@ export async function materializeDueSchedules(args: {
       if (!isLeaseLost && failureCountValid) {
         // This failure is the next one in a row; the store increments the persisted counter in the same fenced write.
         const consecutiveFailures = Math.min(claim.consecutiveFailures + 1, MAX_SCHEDULE_FAILURE_COUNT)
-        const retryAt = new Date(now.getTime() + scheduleFailureBackoffDelayMs(consecutiveFailures, failureBackoff))
+        // Clamped to the Date range: a very large maxDelayMs must not make retryAt an Invalid Date, whose toISOString()
+        // would throw here and abort the whole tick.
+        const retryAt = new Date(Math.min(now.getTime() + scheduleFailureBackoffDelayMs(consecutiveFailures, failureBackoff), MAX_DATE_MS))
         log.warn("Schedule failure backoff", { scheduleId: claim.scheduleId, consecutiveFailures, retryAt: retryAt.toISOString() })
         await args.scheduleStore.advanceSchedule({
           scheduleId: claim.scheduleId,
@@ -501,7 +504,7 @@ function startLeaseRenewal(args: {
   let stopPromise: Promise<void> | undefined
   const renewalIntervalMs = Math.max(1, Math.floor(args.leaseDurationMs / 3))
 
-  const lostError = (): ScheduleLeaseLostError => new ScheduleLeaseLostError(args.claim.scheduleId)
+  const lostError = (cause?: unknown): ScheduleLeaseLostError => new ScheduleLeaseLostError(args.claim.scheduleId, cause)
 
   const renewNow = (): Promise<void> => {
     if (leaseLost) return Promise.reject(lostError())
@@ -522,11 +525,12 @@ function startLeaseRenewal(args: {
         })
         const renewed = await Promise.race([renewal, timeout])
         if (!renewed) throw lostError()
-      } catch {
+      } catch (error) {
         // Renewal failure is permanent for this claim. A later completion must
         // never revive it, even when the backing store responds out of order.
+        // The store's own error is kept as the cause, so an outage is not mistaken for another worker taking the lease.
         leaseLost = true
-        throw lostError()
+        throw error instanceof ScheduleLeaseLostError ? error : lostError(error)
       } finally {
         if (timeoutHandle !== undefined) args.clock.clearTimeout(timeoutHandle)
       }

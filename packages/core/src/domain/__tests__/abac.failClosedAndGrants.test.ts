@@ -147,6 +147,13 @@ describe("read allowlists default unlisted fields to omit", () => {
     const entity = { fields: { name: { type: "string" }, ssn: { type: "string" } } } as never
     expect(projectResponseRecord({ entity, record: { name: "n", ssn: "123" }, overrides })).toEqual({ name: "n" })
   })
+
+  it("projects only the record's own fields, never inherited Object.prototype members", () => {
+    const entity = { fields: { name: { type: "string" }, constructor: { type: "string" }, toString: { type: "string" } } } as never
+    const projected = projectResponseRecord({ entity, record: { name: "n" } })
+    expect(Object.keys(projected)).toEqual(["name"])
+    expect(projectResponseRecord({ entity, record: { name: "n", constructor: "own" } as never })).toEqual({ name: "n", constructor: "own" })
+  })
 })
 
 describe("query grants never re-open deny-omitted fields", () => {

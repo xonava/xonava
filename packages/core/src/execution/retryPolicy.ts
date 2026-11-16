@@ -4,8 +4,8 @@ import { ConfigurationError, ValidationError } from "../domain"
 /** Backoff ceiling applied when a policy sets no maxDelayMs (24 hours). */
 export const DEFAULT_MAX_RETRY_DELAY_MS = 24 * 60 * 60 * 1000
 
-/** Largest millisecond timestamp a JavaScript Date can represent. */
-const MAX_DATE_MS = 8_640_000_000_000_000
+/** The largest time value a Date can hold (ECMAScript time range). */
+export const MAX_DATE_MS = 8_640_000_000_000_000
 
 function assertFiniteRetryValue(name: string, value: number, minimum: number): void {
   if (!Number.isFinite(value) || value < minimum) {

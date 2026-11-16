@@ -21,14 +21,18 @@ export interface NestedOperationScope {
 
 export type NestedInvokeFactory = (parent: InternalOperationRunContext, options: { readonly joinTransaction: boolean; readonly readOnly: boolean; readonly scope: NestedOperationScope }) => NestedOperationInvoke
 
+/** The least time abandon() waits for cancelled children when the run deadline leaves none. */
+export const NESTED_ABANDON_GRACE_MS = 250
+
 export interface NestedInvocationTracker {
   readonly invoke: NestedOperationInvoke | undefined
   /** Refuses to let the parent complete over a failed or still running child. */
   assertSettled(key: string): void
   /**
    * The parent failed: closes the scope, cancels running children and waits
-   * for them, bounded by the run deadline, so the parent's transaction cannot
-   * end underneath them. Never throws.
+   * for them, bounded by the run deadline (and never less than
+   * NESTED_ABANDON_GRACE_MS, even when the deadline has already passed), so
+   * the parent's transaction cannot end underneath them. Never throws.
    */
   abandon(): Promise<void>
   /** The parent's `execute` finished: children may no longer start or use its transaction. */
@@ -104,12 +108,15 @@ export function trackNestedInvocations(
       } catch {
         remaining = 0
       }
-      if (!(remaining > 0)) return
+      // A parent usually fails *because* its deadline passed, and that is exactly when children are still running.
+      // Returning at once would let the provider roll the transaction back underneath them, so the cancelled children
+      // always get at least a short grace to settle.
+      const waitMs = Math.max(Number.isFinite(remaining) ? remaining : 0, NESTED_ABANDON_GRACE_MS)
       let timer: ReturnType<typeof setTimeout> | undefined
       try {
         await Promise.race([
           Promise.allSettled([...pending]),
-          new Promise<void>((resolve) => { timer = setTimeout(resolve, Math.min(remaining, MAX_TIMER_DELAY_MS)) }),
+          new Promise<void>((resolve) => { timer = setTimeout(resolve, Math.min(waitMs, MAX_TIMER_DELAY_MS)) }),
         ])
       } finally {
         if (timer !== undefined) clearTimeout(timer)
@@ -135,23 +142,27 @@ export function guardPersistence<T extends PersistenceProvider>(persistence: T, 
 }
 
 function guardObject<T extends object>(target: T, assertOpen: () => void, guardResults: boolean): T {
-  return new Proxy({} as T, {
-    get(_shell, property) {
+  const read = (property: string | symbol): unknown => {
+    assertOpen()
+    const value: unknown = Reflect.get(target, property, target)
+    if (typeof value !== "function") return value
+    return (...args: unknown[]): unknown => {
       assertOpen()
-      const value: unknown = Reflect.get(target, property, target)
-      if (typeof value !== "function") return value
-      return (...args: unknown[]): unknown => {
-        assertOpen()
-        const result: unknown = Reflect.apply(value, target, args)
-        if (!guardResults || typeof result !== "object" || result === null || typeof (result as { then?: unknown }).then === "function") return result
-        return guardObject(result, assertOpen, false)
-      }
-    },
+      const result: unknown = Reflect.apply(value, target, args)
+      if (!guardResults || typeof result !== "object" || result === null || typeof (result as { then?: unknown }).then === "function") return result
+      return guardObject(result, assertOpen, false)
+    }
+  }
+  return new Proxy({} as T, {
+    get: (_shell, property) => read(property),
     has: (_shell, property) => Reflect.has(target, property),
     ownKeys: () => Reflect.ownKeys(target),
+    // A descriptor must not hand out the raw method: its value is the same guarded one a property read returns.
     getOwnPropertyDescriptor: (_shell, property) => {
       const descriptor = Reflect.getOwnPropertyDescriptor(target, property)
-      return descriptor ? { ...descriptor, configurable: true } : undefined
+      if (!descriptor) return undefined
+      if ("value" in descriptor) return { ...descriptor, value: read(property), configurable: true }
+      return { enumerable: descriptor.enumerable ?? false, configurable: true, get: () => read(property) }
     },
     getPrototypeOf: () => Reflect.getPrototypeOf(target),
     set: (_shell, property, value) => { assertOpen(); return Reflect.set(target, property, value, target) },
