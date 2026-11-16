@@ -21,8 +21,8 @@ describe("replay grant", () => {
     expect(() => assertReplayAuthorization({ grant, requestedBy }, { ...key, messageId: "other" })).toThrow("Replay grant is bound to a different inbox record")
     expect(() => assertReplayAuthorization({ grant }, key)).toThrow("Replay grant was issued for a different requester")
     expect(() => assertReplayAuthorization({ grant, requestedBy }, key)).not.toThrow()
-    expect(() => assertReplayAuthorization({ grant, requestedBy }, key)).toThrow("Replay requires a grant issued by issueReplayGrant")
-    expect(() => assertReplayGrant(grant, key)).toThrow("Replay requires a grant issued by issueReplayGrant")
+    expect(() => assertReplayAuthorization({ grant, requestedBy }, key)).toThrow("Replay grant was already used")
+    expect(() => assertReplayGrant(grant, key)).toThrow("Replay grant was already used")
   })
 
   it("binds the replay to the identity the plan was authorized for", () => {

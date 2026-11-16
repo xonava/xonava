@@ -18,6 +18,8 @@ Tag addition associates key and tag; tag lookup returns associations; tag deleti
 
 A provider that stores values, tag lists, revisions, or generation counters in one key namespace MUST reject (validation failure, before any storage access) a caller key that collides with an internal key prefix, on every operation that takes a key. The Cloudflare KV adapter reserves `__tag__:` and `__revision__:`.
 
+`getOrSet` never caches `undefined`: a resolver that returns `undefined` yields that result to the caller, nothing is stored, and the resolver runs again on the next lookup (a lookup reads `undefined` as a miss, so a stored one would only be reported by membership checks and never served).
+
 In-flight coalescing MAY combine misses in one service instance. It MUST be bounded and MUST NOT imply cross-process single-flight behavior or provide correctness.
 
 ## Errors
@@ -26,6 +28,6 @@ Invalid keys produce canonicalization/validation failure. Missing correctness-cr
 
 ## Evolution and conformance
 
-Tags/generations are OPTIONAL unless required by a plan. Implementations MUST declare consistency/coherence accurately. New tagged key types require a format-version decision. Conformance MUST cover deterministic bytes, every accepted tagged value, all limits, cycles/reserved tags, TTL, absence/failure, tags, generation races, and multi-instance invalidation.
+Tags/generations are OPTIONAL unless required by a plan. Implementations MUST declare consistency/coherence accurately. New tagged key types require a format-version decision. The decision taken for the per-key nonce: tagged entries are stored under a key that folds in the nonce, which changes the stored key format, and there is deliberately no reader for the previous format (the cache is disposable). Tagged entries written before the change are never read after an upgrade (they go cold and are recomputed), and instances running different versions do not share tagged entries. Conformance MUST cover deterministic bytes, every accepted tagged value, all limits, cycles/reserved tags, TTL, absence/failure, tags, generation races, and multi-instance invalidation.
 
 Traceability: `packages/core/src/cache`; adapter cache tests.

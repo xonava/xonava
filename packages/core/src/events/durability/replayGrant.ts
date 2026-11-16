@@ -6,6 +6,8 @@ import type { InboxKey } from "./inbox"
 // structurally identical object (literal, spread, JSON round trip, cast or
 // prototype-derived) is never accepted by `assertReplayGrant`.
 const issuedReplayGrants = new WeakSet<object>()
+// Grants already presented to `assertReplayAuthorization`; only used to word the refusal.
+const consumedReplayGrants = new WeakSet<object>()
 
 /** Opaque proof, issued by core, that replaying one inbox key was authorized by an issued plan. */
 export interface ReplayGrant {
@@ -45,6 +47,9 @@ export function issueReplayGrant(plan: AuthorizedExecutionPlan, target: InboxKey
  * Stores gate a replay with `assertReplayAuthorization`, which also binds the requester and consumes the grant.
  */
 export function assertReplayGrant(grant: unknown, key: InboxKey): asserts grant is ReplayGrant {
+  if (typeof grant === "object" && grant !== null && consumedReplayGrants.has(grant)) {
+    throw new ForbiddenError("Replay grant was already used: a grant authorizes one replay, issue a new one")
+  }
   if (typeof grant !== "object" || grant === null || !issuedReplayGrants.has(grant) || !Object.isFrozen(grant)) {
     throw new ForbiddenError("Replay requires a grant issued by issueReplayGrant")
   }
@@ -67,6 +72,7 @@ export function assertReplayAuthorization(request: { readonly grant?: ReplayGran
       throw new ForbiddenError("Replay grant was issued for a different requester")
     }
     issuedReplayGrants.delete(request.grant)
+    consumedReplayGrants.add(request.grant)
     return
   }
   if (request.authorized !== true) throw new ConfigurationError("Replay requires authorization")

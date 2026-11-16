@@ -436,6 +436,11 @@ These differences are intentional. The differential suites accept exactly these 
 - **Rate-limit memory.** The in-memory rate-limit store is bounded. At capacity it fails closed rather
   than evicting buckets.
 
+- **Tagged entries go cold after an upgrade.** Tagged cache entries are stored under a per-key nonce, which
+  changed the stored key format. Entries written before the upgrade are not read (no reader for the old
+  format, by design: a cache), so tagged values are recomputed once, and instances on different versions
+  do not share tagged entries during a rolling deployment.
+
 ## Tooling
 
 - **npm 10 crash on the Vitest peer.** npm 10.9 can crash with `Cannot read properties of null (reading 'edgesOut')` while it resolves the `vitest` 4 peer of `@xonava/testing`. `--legacy-peer-deps` avoids the crash, but it also skips the peer, so install `vitest` explicitly.
