@@ -33,3 +33,18 @@ expectAbacDecision(
   { allowed: false, refusal: "ABAC_FIELD_WRITE_DENIED", refusedFields: ["status"] },
 )
 ```
+
+### Explaining the repository plan
+
+`explainAuthorizationPlan` in `@xonava/core/domain` explains the repository plan of a collection operation without executing anything. Pass a verified bundle, the collection action and, optionally, the framework's structural (tenant) predicate:
+
+```ts
+const plan = explainAuthorizationPlan({ bundle, action: "read", structuralScope: Predicate.eq("tenantId", tenantId) })
+```
+
+- **`allowed: false`:** the plan is refused, with `refusal` set to the reason code `assertCollectionAction` throws. No predicate or field plan is returned.
+- **`predicate`:** the normalized predicate the repository receives: the structural predicate ANDed with the ABAC row scope. Caller filters are not included, because they are not authorization.
+- **`allowedFields`:** `static` holds the field read plan that projection applies to every row. `row-dependent` lists the field read policies with row conditions instead, because no single plan describes such a collection.
+- **`restrictions`:** each conjunct of the plan and the policies that produced it. `scope-grant` and `scope-deny` name the policy whose removal changes the row scope; a policy shadowed by a higher tier, or one that duplicates another, is not listed. `field` names the omitted or masked field (`*` is the default for every field an allowlist does not name) and the policies at the deciding priority. `structural-scope` and `default-deny` name no policy.
+
+`predicate` and `refusal` come from the functions enforcement uses. Results are deeply frozen. An explanation contains policy identifiers and conditions, so use it for operators and tests, never for the caller being authorized.
