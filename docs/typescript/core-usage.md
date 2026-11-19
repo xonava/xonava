@@ -45,12 +45,13 @@ const pg = verifyCertificateSet(certificateSetJson, {
   frameworkVersion: FRAMEWORK_VERSION,
 })
 
-const plan = compileFramework(registry, { frameworkVersion, sourceRevision, production: true })
+const plan = compileFramework(registry, { frameworkVersion, sourceRevision, production: true, certificateSets: [pg] })
 await runtime.readyAfterStartupChecks({
-  startupChecks: [schemaCheck, createCertifiedOperationsStartupCheck({ plan, operations, certificateSets: [pg] })],
+  startupChecks: [schemaCheck, createCertifiedOperationsStartupCheck({ plan, operations, entities, certificateSets: [pg] })],
 })
 ```
 
 `assertCertifiedOperations` can also be called directly. Required guarantees are derived from the invariant manifest; the
 mapping is `GUARANTEE_DERIVATION_RULES`. Each operation that needs a guarantee must declare `dataAccess` so its datasource,
-and so its adapter, is known.
+and so its adapter, is known. Pass `entities` (your runtime entity descriptors): a write resource on an entity with a
+`versionField` requires `persistence.conditionalVersionedMutation`, and a write resource without a descriptor is refused.

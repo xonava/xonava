@@ -67,6 +67,14 @@ export function assertGuaranteeCertification(cert: GuaranteeCertificationV1, bin
   return `${cert.adapter.packageName}:${cert.adapter.adapterBuildId}:${cert.guarantee}`
 }
 
+function assertNoSymbolKeys(value: unknown): void {
+  if (typeof value !== "object" || value === null) return
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key === "symbol") throw new TypeError("symbol key")
+    assertNoSymbolKeys((value as Record<string, unknown>)[key])
+  }
+}
+
 export interface VerifyCertificateSetOptions {
   /** The deployer's pinned `canonicalSha256Hex(set)`. The only trust root. */
   readonly pinnedSha256: string
@@ -84,10 +92,14 @@ export function verifyCertificateSet(set: unknown, options: VerifyCertificateSet
   nonEmpty(pkg, "expectedAdapter.packageName"); nonEmpty(options.expectedAdapter.adapterBuildId, "expectedAdapter.adapterBuildId"); nonEmpty(options.frameworkVersion, "frameworkVersion")
   const bad = (what: string): never => fail(`certificate set for ${pkg}: ${what}`)
   if (typeof options.pinnedSha256 !== "string" || !HEX_256.test(options.pinnedSha256)) bad("pinned digest is not a sha256 hex string")
-  let digest: string
-  try { digest = canonicalSha256Hex(set) } catch { return bad("certificate digest mismatch") }
-  if (digest !== options.pinnedSha256) bad("certificate digest mismatch")
-  const doc = set as GuaranteeCertificateSetV1
+  // Snapshot first, then digest, check and brand that one snapshot: a getter, a Proxy or a mutable caller object cannot show the
+  // digest one document and the checks another. The data-only clone refuses accessors and non-plain prototypes.
+  let doc: GuaranteeCertificateSetV1
+  try {
+    doc = cloneAndFreezeDefinition(set, true) as GuaranteeCertificateSetV1
+    assertNoSymbolKeys(doc)
+    if (canonicalSha256Hex(doc) !== options.pinnedSha256) bad("certificate digest mismatch")
+  } catch { return bad("certificate digest mismatch") }
   if (doc.schema !== GUARANTEE_CERTIFICATE_SET_SCHEMA || doc.schemaVersion !== GUARANTEE_CERTIFICATE_SET_SCHEMA_VERSION) bad("invalid schema")
   const adapter = doc.adapter
   if (typeof adapter !== "object" || adapter === null) bad("adapter missing")
@@ -107,9 +119,8 @@ export function verifyCertificateSet(set: unknown, options: VerifyCertificateSet
     if (seen.has(key)) bad(`duplicate certification ${cert.guarantee}`)
     seen.add(key)
   }
-  const frozen = cloneAndFreezeDefinition(doc, true)
-  verifiedSets.add(frozen)
-  return frozen as VerifiedCertificateSet
+  verifiedSets.add(doc)
+  return doc as VerifiedCertificateSet
 }
 
 /** True when the verified set proves `guarantee`. Experimental and unsupported entries never satisfy a requirement. */
@@ -120,28 +131,37 @@ export function certificateSetProves(set: VerifiedCertificateSet, guarantee: Gua
 
 /**
  * A requirement is satisfied by any one of its guarantees (`anyOf`). Almost always one; an operation whose atomic-batch
- * fallback is declared accepts either transaction guarantee.
+ * fallback is declared accepts either transaction guarantee. `datasourceKey` names the datasource that must prove it;
+ * absent means the operation's own `dataAccess.datasourceKey`.
  */
-export interface GuaranteeRequirement { readonly anyOf: readonly GuaranteeId[] }
+export interface GuaranteeRequirement { readonly anyOf: readonly GuaranteeId[]; readonly datasourceKey?: string }
+
+/** The part of a runtime entity descriptor (`EntityDescriptor`) that certification reads. */
+export interface CertifiableEntity { readonly name: string; readonly versionField?: string }
+
+export interface GuaranteeDerivationContext {
+  /** Entity descriptors by name; an `entity` write resource is matched to one by `resource.key`. */
+  readonly entities: ReadonlyMap<string, CertifiableEntity>
+}
 
 /**
  * The table from invariant-manifest facts to required guarantees. One row per rule; `derive` reads one manifest entry
  * and returns the guarantee alternatives it needs. Exported so docs and tests show the exact mapping.
  *
- * | Manifest fact                                                              | Required guarantee                              |
- * | -------------------------------------------------------------------------- | ----------------------------------------------- |
- * | atomicity `required`, a retry policy, or execution `transaction`/`retryable-transaction` | `transaction.interactive` (or `transaction.atomicBatch` when an atomic-batch fallback is declared) |
- * | atomicity `atomic-batch`                                                   | `transaction.atomicBatch`                       |
- * | audit enabled with `auditGuarantee: "atomic"`                              | `audit.atomic`                                  |
- * | audit enabled with `auditGuarantee: "durable"`                             | `audit.durableEventual`                         |
- * | `outbox.required`                                                          | `outbox.atomic`                                 |
- * | route idempotency applicable and `required`                                | `idempotency.atomicCommitReceipt`               |
- * | tenant-scoped entry point and a `write` resource                           | `persistence.conditionalAuthorizedMutation`     |
+ * | Manifest fact                                                              | Required guarantee                              | Datasource |
+ * | -------------------------------------------------------------------------- | ----------------------------------------------- | ---------- |
+ * | atomicity `required`, a retry policy, or execution `transaction`/`retryable-transaction` | `transaction.interactive` (or `transaction.atomicBatch` when an atomic-batch fallback is declared) | operation |
+ * | atomicity `atomic-batch`                                                   | `transaction.atomicBatch`                       | operation |
+ * | audit enabled with `auditGuarantee: "atomic"`                              | `audit.atomic`                                  | operation |
+ * | audit enabled with `auditGuarantee: "durable"`                             | `audit.durableEventual`                         | operation |
+ * | `outbox.required`                                                          | `outbox.atomic`                                 | operation |
+ * | route idempotency applicable and `required`                                | `idempotency.atomicCommitReceipt`               | operation |
+ * | tenant-scoped entry point and a `write` resource                           | `persistence.conditionalAuthorizedMutation`     | the resource's (`source ?? operation`) |
+ * | `write` resource of kind `entity` whose descriptor has a `versionField`    | `persistence.conditionalVersionedMutation`      | the resource's (`source ?? operation`) |
  *
- * Not derived: `persistence.conditionalVersionedMutation`. Versioned entities (`versionField`) are not part of the
- * compiled plan or the manifest, and optimistic concurrency is enforced per write call, so no operation fact says it.
+ * An `entity` write resource that no descriptor in `entities` names is a configuration error (fail closed).
  */
-export const GUARANTEE_DERIVATION_RULES: readonly { readonly id: string; readonly derive: (entry: InvariantManifestEntry) => readonly GuaranteeRequirement[] }[] = Object.freeze([
+export const GUARANTEE_DERIVATION_RULES: readonly { readonly id: string; readonly derive: (entry: InvariantManifestEntry, context: GuaranteeDerivationContext) => readonly GuaranteeRequirement[] }[] = Object.freeze([
   { id: "transaction.interactive", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => {
     const t = entry.operation.transaction
     if (t.atomicity === "required" || t.retry !== null || t.execution !== "none") {
@@ -158,19 +178,36 @@ export const GUARANTEE_DERIVATION_RULES: readonly { readonly id: string; readonl
     if (!entry.entryPoint.boundByRoute) return []
     const scope = entry.entryPoint.scope
     const tenant = scope.kind === "fixed" ? scope.scopeKind === "tenant" : scope.allowedTargetKinds.includes("tenant")
-    const writes = entry.operation.dataAccess?.resources.some(resource => resource.access === "write") === true
-    return tenant && writes ? [{ anyOf: ["persistence.conditionalAuthorizedMutation"] }] : []
+    if (!tenant) return []
+    return (entry.operation.dataAccess?.resources ?? []).filter(resource => resource.access === "write").map(resource => ({ anyOf: ["persistence.conditionalAuthorizedMutation"], ...(resource.source === null ? {} : { datasourceKey: resource.source }) }))
+  } },
+  { id: "persistence.conditionalVersionedMutation", derive: (entry: InvariantManifestEntry, context: GuaranteeDerivationContext): readonly GuaranteeRequirement[] => {
+    const out: GuaranteeRequirement[] = []
+    for (const resource of entry.operation.dataAccess?.resources ?? []) {
+      if (resource.kind !== "entity" || resource.access !== "write") continue
+      const entity = context.entities.get(resource.key)
+      if (entity === undefined) fail(`${entry.operationKey}: write resource ${resource.key} has no entity descriptor, so its versioning cannot be determined`)
+      if (entity.versionField !== undefined) out.push({ anyOf: ["persistence.conditionalVersionedMutation"], ...(resource.source === null ? {} : { datasourceKey: resource.source }) })
+    }
+    return out
   } },
 ])
 
+export interface DerivedOperationRequirements { readonly datasourceKey: string | null; readonly requirements: readonly GuaranteeRequirement[] }
+
 /** Guarantee requirements per operation key, derived from the invariant manifest (not from the definitions). */
-export function deriveGuaranteeRequirements(plan: CompiledFrameworkPlan, operations: readonly AnyOperationRunner[]): ReadonlyMap<string, { readonly datasourceKey: string | null; readonly requirements: readonly GuaranteeRequirement[] }> {
+export function deriveGuaranteeRequirements(plan: CompiledFrameworkPlan, operations: readonly AnyOperationRunner[], entities: readonly CertifiableEntity[]): ReadonlyMap<string, DerivedOperationRequirements> {
+  const byName = new Map<string, CertifiableEntity>()
+  for (const entity of entities) {
+    if (byName.has(entity.name)) fail(`duplicate entity descriptor ${entity.name}`)
+    byName.set(entity.name, entity)
+  }
   const manifest = compileInvariantManifest({ plan, operations })
   const byOperation = new Map<string, { datasourceKey: string | null; requirements: Map<string, GuaranteeRequirement> }>()
   for (const entry of manifest.entries) {
     let slot = byOperation.get(entry.operationKey)
     if (!slot) { slot = { datasourceKey: entry.operation.dataAccess?.datasourceKey ?? null, requirements: new Map() }; byOperation.set(entry.operationKey, slot) }
-    for (const rule of GUARANTEE_DERIVATION_RULES) for (const requirement of rule.derive(entry)) slot.requirements.set([...requirement.anyOf].sort().join("|"), requirement)
+    for (const rule of GUARANTEE_DERIVATION_RULES) for (const requirement of rule.derive(entry, { entities: byName })) slot.requirements.set(`${requirement.datasourceKey ?? ""}\u0000${[...requirement.anyOf].sort().join("|")}`, requirement)
   }
   return new Map([...byOperation].map(([key, slot]) => [key, { datasourceKey: slot.datasourceKey, requirements: [...slot.requirements.values()] }] as const))
 }
@@ -178,30 +215,35 @@ export function deriveGuaranteeRequirements(plan: CompiledFrameworkPlan, operati
 export interface AssertCertifiedOperationsInput {
   readonly plan: CompiledFrameworkPlan
   readonly operations: readonly AnyOperationRunner[]
+  /** Runtime entity descriptors (the same ones the repositories are built from). Needed to see which written entities are versioned. */
+  readonly entities: readonly CertifiableEntity[]
   readonly certificateSets: readonly VerifiedCertificateSet[]
 }
 
 /**
- * Startup gate. Every operation whose manifest implies guarantees must be bound (`dataAccess.datasourceKey`) to a plan datasource
- * whose adapter has a VERIFIED certificate set proving each of them. Throws one `ConfigurationError` listing
- * `operationKey: missing proven <guarantee> on <adapter package>`; messages carry keys only, never values.
+ * Startup gate. Every operation whose manifest implies guarantees must be bound (`dataAccess.datasourceKey`, or a resource's
+ * own `source`) to a plan datasource whose adapter has a VERIFIED certificate set proving each of them. Throws one
+ * `ConfigurationError` listing `operationKey: missing proven <guarantee> on <adapter package>`; messages carry keys only, never values.
  */
 export function assertCertifiedOperations(input: AssertCertifiedOperationsInput): void {
   if (!Array.isArray(input.certificateSets)) fail("certificateSets must be an array of verified certificate sets")
+  if (!Array.isArray(input.entities)) fail("entities must be an array of entity descriptors")
   for (const set of input.certificateSets) if (!isVerifiedCertificateSet(set)) fail("certificate set is not verified; pass the result of verifyCertificateSet")
   const problems: string[] = []
-  const derived = deriveGuaranteeRequirements(input.plan, input.operations)
-  for (const [operationKey, { datasourceKey, requirements }] of [...derived].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    if (requirements.length === 0) continue
-    if (datasourceKey === null) { problems.push(`${operationKey}: requires ${requirements.map(r => r.anyOf.join(" or ")).join(", ")} but declares no datasource, so it cannot be certified`); continue }
-    const datasource = input.plan.datasources.get(datasourceKey)
-    if (!datasource) { problems.push(`${operationKey}: datasource is not in the compiled plan`); continue }
-    const sets = input.certificateSets.filter(set => set.adapter.packageName === datasource.adapter && (datasource.adapterBuildId === undefined || set.adapter.adapterBuildId === datasource.adapterBuildId))
+  const derived = deriveGuaranteeRequirements(input.plan, input.operations, input.entities)
+  for (const [operationKey, { datasourceKey: operationDatasource, requirements }] of [...derived].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     for (const requirement of requirements) {
-      if (!sets.some(set => requirement.anyOf.some(guarantee => certificateSetProves(set, guarantee)))) problems.push(`${operationKey}: missing proven ${requirement.anyOf.join(" or ")} on ${datasource.adapter}`)
+      const datasourceKey = requirement.datasourceKey ?? operationDatasource
+      const wanted = requirement.anyOf.join(" or ")
+      if (datasourceKey === null) { problems.push(`${operationKey}: requires ${wanted} but declares no datasource, so it cannot be certified`); continue }
+      const datasource = input.plan.datasources.get(datasourceKey)
+      if (!datasource) { problems.push(`${operationKey}: datasource is not in the compiled plan`); continue }
+      const sets = input.certificateSets.filter(set => set.adapter.packageName === datasource.adapter && (datasource.adapterBuildId === undefined || set.adapter.adapterBuildId === datasource.adapterBuildId))
+      if (!sets.some(set => requirement.anyOf.some(guarantee => certificateSetProves(set, guarantee)))) problems.push(`${operationKey}: missing proven ${wanted} on ${datasource.adapter}`)
     }
   }
-  if (problems.length > 0) fail(`operations are not certified (${problems.length}):\n${problems.map(p => `- ${p}`).join("\n")}`)
+  const unique = [...new Set(problems)]
+  if (unique.length > 0) fail(`operations are not certified (${unique.length}):\n${unique.map(p => `- ${p}`).join("\n")}`)
 }
 
 /**

@@ -37,21 +37,24 @@ name the adapter package and the failed check (for example `certificate digest m
 `assertCertifiedOperations({ plan, operations, certificateSets })` compiles the invariant manifest and derives the required
 guarantees per operation (`GUARANTEE_DERIVATION_RULES`):
 
-| Manifest fact | Required guarantee |
-| --- | --- |
-| atomicity `required`, a retry policy, or execution `transaction`/`retryable-transaction` | `transaction.interactive` (either transaction guarantee when an `atomicBatch` fallback is declared) |
-| atomicity `atomic-batch` | `transaction.atomicBatch` |
-| audit with `auditGuarantee: "atomic"` | `audit.atomic` |
-| audit with `auditGuarantee: "durable"` | `audit.durableEventual` |
-| `outbox.required` | `outbox.atomic` |
-| route idempotency applicable and `required` | `idempotency.atomicCommitReceipt` |
-| tenant-scoped route (fixed tenant scope or a resolver allowing tenant targets) and a `write` resource | `persistence.conditionalAuthorizedMutation` |
+| Manifest fact | Required guarantee | Proven on |
+| --- | --- | --- |
+| atomicity `required`, a retry policy, or execution `transaction`/`retryable-transaction` | `transaction.interactive` (either transaction guarantee when an `atomicBatch` fallback is declared) | operation datasource |
+| atomicity `atomic-batch` | `transaction.atomicBatch` | operation datasource |
+| audit with `auditGuarantee: "atomic"` | `audit.atomic` | operation datasource |
+| audit with `auditGuarantee: "durable"` | `audit.durableEventual` | operation datasource |
+| `outbox.required` | `outbox.atomic` | operation datasource |
+| route idempotency applicable and `required` | `idempotency.atomicCommitReceipt` | operation datasource |
+| tenant-scoped route (fixed tenant scope or a resolver allowing tenant targets) and a `write` resource | `persistence.conditionalAuthorizedMutation` | the resource's datasource (`source`, else the operation's) |
+| `write` resource of kind `entity` whose runtime entity descriptor has a `versionField` | `persistence.conditionalVersionedMutation` | the resource's datasource (`source`, else the operation's) |
 
-`persistence.conditionalVersionedMutation` is not derived: versioned entities are not part of the compiled plan, and optimistic
-concurrency is enforced per write call.
+`assertCertifiedOperations` takes the runtime `entities` (the entity descriptors the repositories are built from). An `entity` write
+resource is matched to a descriptor by `resource.key === descriptor.name`; a write resource that names no descriptor, or two
+descriptors with one name, is a configuration error (fail closed). `audit.durableEventual` is required for durable audit so that a
+durable-audit operation also cannot start on an uncertified adapter.
 
-The guarantee MUST be proven by a verified set of the adapter bound to the operation's `dataAccess.datasourceKey` (the plan datasource's
-`adapter`, and `adapterBuildId` when it declares one). An operation with requirements and no `dataAccess` datasource, or one naming a
+Each guarantee MUST be proven by a verified set of the adapter bound to the datasource named in the last column (the plan datasource's
+`adapter`, and `adapterBuildId` when it declares one); every datasource an operation touches through a requirement must prove it. An operation with requirements and no `dataAccess` datasource, or one naming a
 datasource outside the plan, is refused. The error lists `operationKey: missing proven <guarantee> on <adapter package>`.
 
 ## Production readiness
@@ -61,3 +64,11 @@ A plan compiled with `production: true` carries the readiness requirement `frame
 `satisfiedReadiness` or declared by a definition. The runtime stays SEALED until the check passes.
 
 Traceability: `packages/core/src/bootstrap/certifiedCapabilities.ts`, `@xonava/core/bootstrap`.
+
+## Compile-time requirements
+
+`compileFramework({ certificateSets })` takes verified sets (brand-checked; each set's framework version MUST equal `frameworkVersion`)
+and they satisfy `definition.requiredGuarantees`: a definition with a `datasourceKey` needs a proven certification from the set of that
+datasource's adapter (and build, when the datasource names one); a definition without a datasource is satisfied when any set proves
+the guarantee. `options.certifications` with `evidenceArtifactDigests` is deprecated (removed in 0.5.0): it binds evidence to the
+application source revision, which a shipped certificate cannot match.
