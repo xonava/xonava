@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it as vitestIt } from "vitest"
+import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
 import { openD1Fixture } from "../../integration/d1/database.js"
 import { ConformanceEvidenceTracker } from "../../src/conformance/guaranteeEvidence.js"
@@ -66,7 +67,6 @@ describe("D1 required guarantee conformance", () => {
     await fixture.close()
   })
 })
-afterAll(({}, suite) => evidence.finish(suite, async () => {
-  const fixture = await openD1Fixture()
-  try { return { engine: "sqlite (d1 via miniflare)", version: String(await fixture.db.prepare("SELECT sqlite_version() AS version").first<string>("version")) } } finally { await fixture.close() }
-}))
+// D1 does not expose sqlite_version(), so the engine is identified by the local D1 emulator that ran the suite.
+const miniflareVersion: string = createRequire(import.meta.url)("miniflare/package.json").version
+afterAll(({}, suite) => evidence.finish(suite, async () => ({ engine: "d1 (miniflare, local emulator)", version: miniflareVersion })))
