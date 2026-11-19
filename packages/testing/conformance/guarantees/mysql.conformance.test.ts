@@ -1,33 +1,137 @@
-import {afterAll,describe,expect,it as vitestIt} from "vitest"
-import {fileURLToPath} from "node:url"
+import { afterAll, beforeAll, describe, expect, it as vitestIt } from "vitest"
+import { fileURLToPath } from "node:url"
 import mysql from "mysql2/promise"
-import {mysqlCertificationUrl,openMySqlFixture} from "../../integration/mysql/database.js"
-import {ConformanceEvidenceTracker} from "../../src/conformance/guaranteeEvidence.js"
+import type { RowDataPacket } from "mysql2/promise"
+import { bigint, mysqlTable, varchar } from "drizzle-orm/mysql-core"
+import { drizzle } from "drizzle-orm/mysql2"
+import {
+  DrizzleMySqlEntityRegistry, assertMySqlFrameworkSchemaVersion, createDrizzleMySqlAuditSinkFactory, createDrizzleMySqlIdempotencyStore, createDrizzleMySqlOutboxSinkFactory,
+  createDrizzleMySqlPersistenceProvider, createMySqlTagGenerationStore, type MySqlDatabaseLike,
+} from "@xonava/adapters/drizzle-mysql"
+import { xonavaAudit, xonavaCacheGenerations, xonavaIdempotency, xonavaOutbox } from "@xonava/adapters/drizzle-mysql/schema"
+import { createTenantScopedPersistenceProvider } from "@xonava/core/persistence"
+import { Predicate } from "@xonava/core/domain"
+import { mysqlCertificationUrl } from "../../integration/mysql/database.js"
+import { applyShippedMySqlMigrations } from "../../integration/mysql/frameworkMigrations.js"
+import { mapNestedOutboxRecord } from "../../integration/shared/nestedDurableEffects.js"
+import { ConformanceEvidenceTracker } from "../../src/conformance/guaranteeEvidence.js"
+import {
+  assertRunsBuiltAdapter, auditRecordFor, guaranteeRecordEntity, loadAdapterBuild, observeAppliedMigrations, outboxRecordFor, registerGuaranteeScenarios,
+  type AtomicWork, type GuaranteeDriver, type Observed,
+} from "./adapterGuarantees.js"
 
-const guarantees=["transaction.interactive","persistence.conditionalVersionedMutation","persistence.conditionalAuthorizedMutation","idempotency.atomicCommitReceipt","audit.atomic","outbox.atomic","cacheGeneration.atomic","lease.fenced"] as const
-// Not core guarantee ids: emitted under `checks` in the evidence file, never as guarantee records.
-const checks=["delivery.inboxFenced","delivery.outboxFenced","jobs.fenced","schedules.fenced","workflows.fenced","temporal.atomicAppend","temporal.monotonicRevision","sequence.atomicGapless"] as const
-// Evidence is written only when every test below passes; see ConformanceEvidenceTracker.
-const evidence=new ConformanceEvidenceTracker({adapter:"mysql",suite:"mysql1-conformance",sourceFile:fileURLToPath(import.meta.url),guarantees,checks})
-const it=evidence.wrap(vitestIt)
-describe("MySQL required guarantee conformance",()=>{
-  it("atomically commits authorized OCC and every durability participant",async()=>{
-    const {pool}=await openMySqlFixture()
-    try{const connection=await pool.getConnection();try{
-      await connection.beginTransaction()
-      await connection.query("INSERT INTO records VALUES('r','tenant-a','name',1,JSON_OBJECT())")
-      const [mutation]=await connection.query("UPDATE records SET version=version+1 WHERE id='r' AND tenant_id='tenant-a' AND version=1")
-      expect((mutation as {affectedRows:number}).affectedRows).toBe(1)
-      await connection.query("INSERT INTO audit(id,created_at,tenant_id,action,resource_type,resource_id,actor_id,actor_type) VALUES('a',CURRENT_TIMESTAMP(3),'tenant-a','create','record','r','u','user')")
-      await connection.query("INSERT INTO outbox(id,tenant_id,idempotency_scope,idempotency_key,event_fingerprint,event_type,event_version,aggregate_type,aggregate_id,payload,occurred_at) VALUES('o','tenant-a','tenant:tenant-a','k','fp','created',1,'record','r',JSON_OBJECT(),CURRENT_TIMESTAMP(3))")
-      await connection.query("INSERT INTO cache_generations VALUES('tenant-a',1)")
-      await connection.query("INSERT INTO idempotency(id,scope,`key`,fingerprint,token,status) VALUES('i','tenant-a','k','fp','token','business-committed')")
-      await connection.commit()
-    }finally{connection.release()}}finally{await pool.end()}
-    const verifier=mysql.createPool({uri:mysqlCertificationUrl(),connectionLimit:2})
-    try{const [row]=await verifier.query("SELECT version FROM records WHERE id='r'");expect(Number((row as {version:number}[])[0]!.version)).toBe(2);for(const table of ["audit","outbox","cache_generations","idempotency"]){const [rows]=await verifier.query(`SELECT COUNT(*) n FROM ${table}`);expect(Number((rows as {n:number}[])[0]!.n)).toBe(1)}const [unauthorized]=await verifier.query("UPDATE records SET version=version+1 WHERE id='r' AND tenant_id='tenant-b' AND version=2");expect((unauthorized as {affectedRows:number}).affectedRows).toBe(0)}finally{await verifier.end()}
+assertRunsBuiltAdapter()
+
+// The shipped migrations are applied, as shipped, to a database of their own. The audit, outbox, idempotency and cache
+// generation tables come from them, mapped with the adapter's own Drizzle definitions (@xonava/adapters/drizzle-mysql/schema).
+// Only the business table is deployment-owned and created here.
+const DATABASE = "xonava_guarantees_mysql"
+const records = mysqlTable("guarantee_records", { id: varchar("id", { length: 100 }).primaryKey(), tenantId: varchar("tenant_id", { length: 100 }).notNull(), name: varchar("name", { length: 255 }).notNull(), status: varchar("status", { length: 30 }).notNull(), version: bigint("version", { mode: "number" }).notNull() })
+const BUSINESS_DDL = "CREATE TABLE guarantee_records (id VARCHAR(100) PRIMARY KEY, tenant_id VARCHAR(100) NOT NULL, name VARCHAR(255) NOT NULL, status VARCHAR(30) NOT NULL, version BIGINT NOT NULL) ENGINE=InnoDB"
+const guarantees = ["transaction.interactive", "persistence.conditionalVersionedMutation", "persistence.conditionalAuthorizedMutation", "idempotency.atomicCommitReceipt", "audit.atomic", "outbox.atomic", "cacheGeneration.atomic"] as const
+
+const databaseUrl = () => { const url = new URL(mysqlCertificationUrl()); url.pathname = `/${DATABASE}`; return url.toString() }
+const pool = mysql.createPool({ uri: databaseUrl(), connectionLimit: 24 })
+const db = drizzle(pool) as unknown as MySqlDatabaseLike
+const registry = new DrizzleMySqlEntityRegistry().register(guaranteeRecordEntity, records, { id: records.id, tenantId: records.tenantId, name: records.name, status: records.status, version: records.version })
+const provider = createDrizzleMySqlPersistenceProvider({ db, registry })
+const store = createDrizzleMySqlIdempotencyStore<unknown>(db, xonavaIdempotency)
+const auditFactory = createDrizzleMySqlAuditSinkFactory(xonavaAudit)
+const outboxFactory = createDrizzleMySqlOutboxSinkFactory(xonavaOutbox, mapNestedOutboxRecord)
+const tags = createMySqlTagGenerationStore(pool, "cache_generations")
+void xonavaCacheGenerations
+
+const rows = async <T>(sql: string) => (await pool.query<RowDataPacket[]>(sql))[0] as unknown as T[]
+
+const driver: GuaranteeDriver = {
+  label: "mysql",
+  mechanism: "interactive-transaction",
+  // The MySQL tag generation store runs its own transaction on its own connection, so it cannot join a business transaction.
+  // The invalidation obligation is committed with the mutation in the idempotency receipt instead, and a claim-fenced
+  // finalizer advances the generation afterwards (the route the HTTP write handler takes without in-batch generations).
+  invalidationRoute: "receipt-obligation",
+  receiptObligations: true,
+  provider,
+  idempotency: store,
+  async reset() { for (const table of ["guarantee_records", "audit", "outbox", "idempotency", "cache_generations"]) await pool.query(`DELETE FROM \`${table}\``) },
+  async atomically(work: AtomicWork) {
+    await provider.runInTransaction(async (scoped) => {
+      if (work.update) {
+        const tenant = createTenantScopedPersistenceProvider(scoped, work.update.tenantId).repository(guaranteeRecordEntity)
+        const options = { optimisticConcurrency: { expectedVersion: work.update.expectedVersion } }
+        if (work.update.requireStatus === undefined) await tenant.update(work.update.id, { name: work.update.name }, options)
+        else {
+          const { updatedCount } = await tenant.updateOneWhere!(Predicate.and(Predicate.eq("id", work.update.id), Predicate.eq("status", work.update.requireStatus)), { name: work.update.name }, options)
+          expect(updatedCount).toBe(1)
+        }
+      }
+      if (work.audit) await auditFactory.create(scoped).write(auditRecordFor(work.audit.id, work.audit.resourceId, "tenant-a"))
+      if (work.outbox) await outboxFactory.create(scoped).append(outboxRecordFor(work.outbox.id, work.outbox.key, work.outbox.n))
+      if (work.receipt) await store.markCommittedInTransaction(work.receipt, scoped)
+      if (work.insert) await scoped.repository(guaranteeRecordEntity).insert({ ...work.insert, status: "open", version: 1 })
+      if (work.fail === "throw") throw new Error("injected failure")
+      await work.beforeCommit?.()
+    })
+  },
+  async observe(): Promise<Observed> {
+    const observed: Observed = { records: {}, audit: [], outbox: [], receipts: [], generations: {} }
+    for (const row of await rows<{ id: string; tenant_id: string; name: string; status: string; version: number | string }>("SELECT * FROM guarantee_records ORDER BY id")) observed.records[row.id] = { tenantId: row.tenant_id, name: row.name, status: row.status, version: Number(row.version) }
+    observed.audit = (await rows<{ id: string }>("SELECT id FROM audit ORDER BY id")).map(row => row.id)
+    observed.outbox = (await rows<{ id: string }>("SELECT id FROM outbox ORDER BY id")).map(row => row.id)
+    observed.receipts = (await rows<{ scope: string; key: string; status: string; pending: number }>("SELECT `scope`, `key`, status, pending_invalidations IS NOT NULL AS pending FROM idempotency ORDER BY `scope`, `key`")).map(row => ({ scope: row.scope, key: row.key, status: row.status, pendingInvalidations: Number(row.pending) === 1 }))
+    for (const row of await rows<{ scope: string; generation: number | string }>("SELECT scope, generation FROM cache_generations ORDER BY scope")) observed.generations[row.scope] = Number(row.generation)
+    return observed
+  },
+  async tamper({ id, set }) {
+    if (set.status !== undefined) await pool.query("UPDATE guarantee_records SET status = ? WHERE id = ?", [set.status, id])
+    if (set.bumpVersion) await pool.query("UPDATE guarantee_records SET version = version + 1 WHERE id = ?", [id])
+  },
+  async settleInvalidations(owner) {
+    const advanced: string[] = []
+    for (;;) {
+      const claims = await store.claimPendingInvalidations({ claimOwner: owner, leaseMs: 60_000, limit: 10 })
+      if (claims.length === 0) return advanced
+      for (const claim of claims) {
+        for (const tag of claim.invalidations) { await tags.advanceTagGeneration(tag); advanced.push(tag) }
+        await store.ackClaimedInvalidation({ scope: claim.scope, key: claim.key, fingerprint: claim.fingerprint, token: claim.token, claimToken: claim.claimToken })
+      }
+    }
+  },
+}
+
+// A dry registration learns which test exercises which guarantee; the real one below runs them through the tracker.
+const { coverage } = registerGuaranteeScenarios(() => undefined, driver)
+const evidence = new ConformanceEvidenceTracker({ adapter: "mysql", suite: "mysql1-conformance", sourceFile: fileURLToPath(import.meta.url), guarantees, coverage })
+const it = evidence.wrap(vitestIt)
+
+describe("MySQL guarantee conformance through the adapter", () => {
+  beforeAll(async () => {
+    const admin = mysql.createPool({ uri: mysqlCertificationUrl(), connectionLimit: 2 })
+    await admin.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``)
+    await admin.query(`CREATE DATABASE \`${DATABASE}\``)
+    await admin.end()
+    await applyShippedMySqlMigrations(pool)
+    await pool.query(BUSINESS_DDL)
   })
-  it("rolls back all participants on failure",async()=>{const {pool}=await openMySqlFixture();try{const connection=await pool.getConnection();try{await connection.beginTransaction();await connection.query("INSERT INTO records VALUES('rollback','t','name',1,JSON_OBJECT())");await connection.query("INSERT INTO audit(id,created_at,tenant_id,action,resource_type,resource_id,actor_id,actor_type) VALUES('rollback',CURRENT_TIMESTAMP(3),'t','create','record','rollback','u','user')");await connection.query("INSERT INTO outbox(id,tenant_id,idempotency_scope,idempotency_key,event_fingerprint,event_type,event_version,aggregate_type,aggregate_id,payload,occurred_at) VALUES('duplicate','t','tenant:t','k','fp','created',1,'record','rollback',JSON_OBJECT(),CURRENT_TIMESTAMP(3))");await expect(connection.query("INSERT INTO outbox(id,tenant_id,idempotency_scope,idempotency_key,event_fingerprint,event_type,event_version,aggregate_type,aggregate_id,payload,occurred_at) VALUES('duplicate','t','tenant:t','k2','fp','created',1,'record','rollback',JSON_OBJECT(),CURRENT_TIMESTAMP(3))")).rejects.toThrow();await connection.rollback()}finally{connection.release()}for(const table of ["records","audit","outbox"]){const [rows]=await pool.query(`SELECT COUNT(*) n FROM ${table}`);expect(Number((rows as {n:number}[])[0]!.n)).toBe(0)}}finally{await pool.end()}})
+
+  registerGuaranteeScenarios(it, driver)
 })
-describe("MySQL temporal and sequence guarantees",()=>{it("commits allocations with their consumer and restores them on rollback",async()=>{const {pool}=await openMySqlFixture();try{const connection=await pool.getConnection();try{await connection.beginTransaction();await connection.query("INSERT INTO sequences(scope_id,name,period,value) VALUES('tenant-a','invoice','all',1)");await connection.query("INSERT INTO temporal_heads(scope_id,entity_type,entity_id,revision,occurred_at,kind) VALUES('tenant-a','record','numbered',1,'2026-01-01','created')");await connection.query("INSERT INTO temporal_revisions(scope_id,entity_type,entity_id,revision,occurred_at,kind,state) VALUES('tenant-a','record','numbered',1,'2026-01-01','created',JSON_OBJECT())");await connection.query("INSERT INTO records VALUES('numbered','tenant-a','numbered',1,JSON_OBJECT())");await connection.commit();await connection.beginTransaction();await connection.query("UPDATE sequences SET value=2 WHERE scope_id='tenant-a'");await expect(connection.query("INSERT INTO records VALUES('numbered','tenant-a','numbered',1,JSON_OBJECT())")).rejects.toThrow();await connection.rollback()}finally{connection.release()}const [sequence]=await pool.query("SELECT value FROM sequences WHERE scope_id='tenant-a'");expect(Number((sequence as {value:number}[])[0]!.value)).toBe(1);const [head]=await pool.query("SELECT revision FROM temporal_heads WHERE scope_id='tenant-a'");expect(Number((head as {revision:number}[])[0]!.revision)).toBe(1)}finally{await pool.end()}})})
-afterAll(({},suite)=>evidence.finish(suite,async()=>{const pool=mysql.createPool({uri:mysqlCertificationUrl(),connectionLimit:1});try{const [rows]=await pool.query("SELECT VERSION() AS version");return{engine:"mysql",version:String((rows as {version:string}[])[0]?.version)}}finally{await pool.end()}}))
+
+afterAll(({}, suite) => evidence.finish(suite, async () => {
+  try {
+    const version = String((await rows<{ version: string }>("SELECT VERSION() AS version"))[0]?.version)
+    const migration = await observeAppliedMigrations({
+      database: "mysql",
+      source: `${DATABASE}.xonava_schema_version`,
+      ledgerIds: (await rows<{ migration_id: string }>("SELECT migration_id FROM xonava_schema_version")).map(row => String(row.migration_id)),
+      // The adapter's own startup check, with every migration its build names required.
+      adapterAccepts: () => assertMySqlFrameworkSchemaVersion(pool),
+    })
+    return { engine: "mysql", version, migration, adapterBuild: await loadAdapterBuild("drizzle-mysql") }
+  } finally {
+    await pool.end()
+    const admin = mysql.createPool({ uri: mysqlCertificationUrl(), connectionLimit: 1 })
+    await admin.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``).catch(() => undefined)
+    await admin.end()
+  }
+}))

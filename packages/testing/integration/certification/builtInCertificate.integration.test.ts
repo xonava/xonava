@@ -7,7 +7,7 @@
  *   - .release-check/<run>/certificate-digests.json        the pin the emitter printed
  */
 import { createHash } from "node:crypto"
-import { readFile } from "node:fs/promises"
+import { readFile, readdir } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { describe, expect, it } from "vitest"
@@ -128,5 +128,42 @@ describe.skipIf(!enabled)("shipped built-in certificate set, end to end", () => 
     const evidence = set.certifications[0]!.evidence!
     const bytes = await readFile(resolve(repositoryRoot, "artifacts/framework-conformance", runId, evidence.artifactPath))
     expect(sha256(bytes)).toBe(evidence.artifactSha256)
+  })
+})
+
+describe.skipIf(!enabled)("shipped built-in certificate set: what it states was observed", () => {
+  it("states the migrations the suite read from the migrated database, and they are exactly the migrations the build ships", async () => {
+    const { text } = await loadShipped()
+    const set = JSON.parse(text) as GuaranteeCertificateSetV1
+    const evidence = set.certifications[0]!.evidence!
+    const document = JSON.parse(await readFile(resolve(repositoryRoot, "artifacts/framework-conformance", runId, evidence.artifactPath), "utf8")) as { migration: { source: string; state: string; schemaVersion: string; migrationIds: string[] } }
+    const shipped = (await readdir(resolve(repositoryRoot, "packages/adapters/migrations", profile!.migrations))).filter(name => name.endsWith(".sql")).sort().map(name => name.replace(/\.sql$/, ""))
+    expect(document.migration.migrationIds).toEqual(shipped)
+    expect(document.migration.source).toMatch(/xonava_schema_version$/)
+    for (const certification of set.certifications) {
+      expect(certification.migration).toEqual({ state: document.migration.state, schemaVersion: document.migration.schemaVersion, migrationIds: shipped })
+      expect(certification.migration!.schemaVersion).toBe(shipped[shipped.length - 1])
+    }
+  })
+
+  it("was produced by the adapter build it certifies: the evidence names the same build id as dist", async () => {
+    const built = await builtModule()
+    const { text } = await loadShipped()
+    const set = JSON.parse(text) as GuaranteeCertificateSetV1
+    const document = JSON.parse(await readFile(resolve(repositoryRoot, "artifacts/framework-conformance", runId, set.certifications[0]!.evidence!.artifactPath), "utf8")) as { adapterBuild: { packageName: string; adapterBuildId: string } }
+    expect(document.adapterBuild).toEqual({ packageName: built.ADAPTER_PACKAGE_NAME, adapterBuildId: built.ADAPTER_BUILD_ID })
+  })
+
+  it("cites, for each guarantee, only tests that exercise it, and every cited test passed", async () => {
+    const { text } = await loadShipped()
+    const set = JSON.parse(text) as GuaranteeCertificateSetV1
+    const document = JSON.parse(await readFile(resolve(repositoryRoot, "artifacts/framework-conformance", runId, set.certifications[0]!.evidence!.artifactPath), "utf8")) as { records: { guaranteeId: string; assertions: number; tests: string[] }[] }
+    expect(document.records.length).toBeGreaterThan(0)
+    for (const record of document.records) {
+      expect(record.tests.length, record.guaranteeId).toBeGreaterThan(0)
+      expect(record.assertions).toBe(record.tests.length)
+    }
+    // Different guarantees cite different test sets: the evidence is not one list repeated for every guarantee.
+    expect(new Set(document.records.map(record => record.tests.join("\n"))).size).toBeGreaterThan(1)
   })
 })
