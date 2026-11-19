@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { GUARANTEE_IDS as CORE_GUARANTEE_IDS } from "../../core/src/spec/guarantees"
 import {
   ConformanceEvidenceTracker,
@@ -13,25 +13,25 @@ import {
   type ConformanceSuiteSpec,
 } from "../src/conformance/guaranteeEvidence"
 
-// The writers resolve evidence relative to process.cwd(), so every case runs from a throwaway
-// directory two levels below the evidence root. The repository's real artifacts/ tree is never touched.
+// The writers resolve evidence relative to process.cwd(), so every case reports a throwaway directory two levels
+// below the evidence root. The repository's real artifacts/ tree is never touched. The working directory itself is
+// never changed: process.chdir() is unsupported in the worker threads that mutation testing uses.
 const runId = `vitest-evidence-${process.pid}`
 const phase = "f2-unit"
 let sandbox = ""
-let originalCwd = ""
+let cwdSpy: ReturnType<typeof vi.spyOn> | undefined
 let evidenceRoot = ""
 
 beforeAll(async () => {
-  originalCwd = process.cwd()
   sandbox = await mkdtemp(resolve(tmpdir(), "xonava-evidence-"))
   const workDirectory = resolve(sandbox, "pkg", "nested")
   await mkdir(workDirectory, { recursive: true })
-  process.chdir(workDirectory)
+  cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(workDirectory)
   evidenceRoot = resolve(sandbox, "artifacts", "framework-conformance")
 })
 
 afterAll(async () => {
-  process.chdir(originalCwd)
+  cwdSpy?.mockRestore()
   await rm(sandbox, { recursive: true, force: true })
 })
 
@@ -347,5 +347,133 @@ describe("crash evidence writer", () => {
     const path = await withEnv({ FRAMEWORK_CONFORMANCE_RUN_ID: undefined, FRAMEWORK_CONFORMANCE_PHASE: undefined }, () => writeCrashEvidence("d1", [], 0, []))
     expect(path).toBe(resolve(evidenceRoot, "local-latest", "f2", "d1-crash-replay.json"))
     expect(await readJson(path)).toMatchObject({ runId: "local-latest", status: "incomplete", failpoints: [] })
+  })
+})
+
+// Cases that mutation testing showed were unreachable from the tests above: each validation branch, its message,
+// the default values and the fallbacks.
+describe("validation and fallback edge cases", () => {
+  it("rejects an empty or whitespace-only suite name", async () => {
+    for (const suite of ["", "   "]) {
+      const source = await sourceFile(`suite-name-${suite.length}.test.ts`, "x")
+      await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite, sourceFile: source, guarantees: ["audit.atomic"] }, ["t"]))).rejects.toThrow(/non-empty suite name/)
+    }
+  })
+
+  it("rejects a relative source path", async () => {
+    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: "relative/path.test.ts", guarantees: ["audit.atomic"] }, ["t"]))).rejects.toThrow(/must be an absolute path/)
+  })
+
+  it("rejects an empty guarantee list, even when checks are present", async () => {
+    const source = await sourceFile("no-guarantees.test.ts", "x")
+    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: [], checks: ["sequence.atomicGapless"] }, ["t"]))).rejects.toThrow(/at least one guarantee id/)
+  })
+
+  it("names every unknown guarantee id in the error", async () => {
+    const source = await sourceFile("two-unknown.test.ts", "x")
+    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["x.one", "x.two"] }, ["t"]))).rejects.toThrow(/x\.one, x\.two/)
+  })
+
+  it("rejects malformed check ids", async () => {
+    const source = await sourceFile("malformed-check.test.ts", "x")
+    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"], checks: ["bad id!"] }, ["t"]))).rejects.toThrow(/malformed/)
+  })
+
+  it("rejects duplicate guarantee ids and duplicate check ids", async () => {
+    const source = await sourceFile("duplicates.test.ts", "x")
+    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic", "audit.atomic"] }, ["t"]))).rejects.toThrow(/more than once/)
+    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"], checks: ["sequence.atomicGapless", "sequence.atomicGapless"] }, ["t"]))).rejects.toThrow(/more than once/)
+  })
+
+  it("rejects a test name listed twice in the passing set", async () => {
+    const source = await sourceFile("dup-pass.test.ts", "x")
+    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["a", "a"]))).rejects.toThrow(/more than once/)
+  })
+
+  it("writes an empty checks list when the suite declares none", async () => {
+    const source = await sourceFile("no-checks.test.ts", "x")
+    const path = await withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["t"]))
+    expect((await readJson(path)).checks).toEqual([])
+  })
+
+  it("rejects a non-string adapter even when its string form is a valid slug", async () => {
+    const source = await sourceFile("array-adapter.test.ts", "x")
+    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: ["pg"] as unknown as string, suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["t"]))).rejects.toThrow(/invalid evidence adapter/)
+  })
+
+  it("uses local-latest and the f2 phase for guarantee evidence when the environment does not set them", async () => {
+    const source = await sourceFile("fallback.test.ts", "x")
+    const path = await withEnv({ FRAMEWORK_CONFORMANCE_RUN_ID: undefined, FRAMEWORK_CONFORMANCE_PHASE: undefined }, () =>
+      writeGuaranteeEvidence({ adapter: "fallback-store", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["t"]),
+    )
+    expect(path).toBe(resolve(evidenceRoot, "local-latest", "f2", "fallback-store-guarantees.json"))
+    expect(await readJson(path)).toMatchObject({ runId: "local-latest" })
+  })
+
+  it("reports a complete outcome only when tests are registered and every one passed", async () => {
+    const source = await sourceFile("complete.test.ts", "x")
+    const empty = new ConformanceEvidenceTracker({ adapter: "complete-empty", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] })
+    expect(empty.outcome.complete).toBe(false)
+
+    const passing = new ConformanceEvidenceTracker({ adapter: "complete-ok", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] })
+    const passBodies: Array<() => unknown> = []
+    passing.wrap((_name, fn) => {
+      passBodies.push(fn)
+    })("ok", () => undefined)
+    await passBodies[0]?.()
+    expect(passing.outcome).toMatchObject({ registered: ["ok"], passed: ["ok"], failed: [], unrun: [], complete: true })
+
+    const failing = new ConformanceEvidenceTracker({ adapter: "complete-fail", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] })
+    const failBodies: Array<() => unknown> = []
+    failing.wrap((_name, fn) => {
+      failBodies.push(fn)
+    })("boom", () => {
+      throw new Error("boom")
+    })
+    await Promise.resolve(failBodies[0]?.()).catch(() => undefined)
+    expect(failing.outcome).toMatchObject({ failed: ["boom"], complete: false })
+  })
+
+  it("treats a registered test that never ran as incomplete", async () => {
+    const source = await sourceFile("unrun-complete.test.ts", "x")
+    const tracker = new ConformanceEvidenceTracker({ adapter: "unrun-complete", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] })
+    tracker.wrap(() => undefined)("never", () => undefined)
+    expect(tracker.outcome).toMatchObject({ unrun: ["never"], complete: false })
+  })
+
+  it("everyVitestTestPassed is false, without throwing, when a test has no result", () => {
+    expect(everyVitestTestPassed({ type: "file", tasks: [{ type: "test", name: "no result" }] })).toBe(false)
+  })
+
+  it("walks a suite that has no tasks array without treating its absence as a test", async () => {
+    const source = await sourceFile("bare-suite.test.ts", "x")
+    const tracker = new ConformanceEvidenceTracker({ adapter: "bare-suite", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] })
+    const bodies: Array<() => unknown> = []
+    tracker.wrap((_name, fn) => {
+      bodies.push(fn)
+    })("one", () => undefined)
+    await bodies[0]?.()
+    const finished = await withEnv(configured, () => tracker.finish({ type: "file", tasks: [{ type: "suite", name: "bare" }, { type: "test", name: "one", result: { state: "pass" } }] }))
+    expect(finished).toMatchObject({ status: "proven", assertions: 1 })
+  })
+
+  it("names an unnamed vitest test in the reasons", async () => {
+    const source = await sourceFile("unnamed.test.ts", "x")
+    const tracker = new ConformanceEvidenceTracker({ adapter: "unnamed", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] })
+    const finished = await withEnv(configured, () => tracker.finish({ type: "file", tasks: [{ type: "test", result: { state: "pass" } }] }))
+    expect(finished).toEqual({ status: "not-proven", reasons: ["no tests registered", "not registered through the evidence tracker: (unnamed)"] })
+  })
+
+  it("rejects a malformed crash adapter name", async () => {
+    await expect(withEnv(configured, () => writeCrashEvidence("Bad Adapter", ["a"], 20, ["a"]))).rejects.toThrow(/invalid evidence adapter/)
+  })
+
+  it("lists every unknown crash failpoint in the error", async () => {
+    await expect(withEnv(configured, () => writeCrashEvidence("pg", ["a"], 20, ["x", "y"]))).rejects.toThrow(/x, y/)
+  })
+
+  it("is incomplete when no failpoints are declared, even at full repetitions", async () => {
+    const path = await withEnv(configured, () => writeCrashEvidence("pg", [], 20, []))
+    expect(await readJson(path)).toMatchObject({ status: "incomplete", failpoints: [] })
   })
 })
