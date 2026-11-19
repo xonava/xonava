@@ -2,7 +2,7 @@
   "schema": "framework.conformance-vectors",
   "schemaVersion": 1,
   "suiteId": "predicate-semantics",
-  "suiteVersion": 2,
+  "suiteVersion": 1,
   "description": "Normative three-valued predicate semantics (docs/spec/persistence/predicates.md). Values JSON cannot express use tags: {\"$nan\":true} is IEEE NaN; {\"$inf\":\"+\"} and {\"$inf\":\"-\"} are +/-Infinity; {\"$negzero\":true} is -0; {\"$bigint\":\"<decimal>\"} is an arbitrary-precision integer; {\"$date\":\"<RFC3339>\"} is an instant. An absent record key is a missing field. expected is the three-valued truth: true, false, or unknown; a WHERE/match boundary treats unknown as no match.",
   "vectors": [
     {
