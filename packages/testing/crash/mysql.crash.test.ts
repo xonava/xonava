@@ -3,7 +3,7 @@ import mysql from "mysql2/promise"
 import { DURABLE_FAILPOINTS, isPreCommitFailpoint } from "./failpoints.js"
 import { runMySqlUntilFailpoint } from "./mysqlProcessHarness.js"
 import { mysqlCertificationUrl, openMySqlFixture } from "../integration/mysql/database.js"
-import { writeCrashEvidence } from "../src/conformance/guaranteeEvidence.js"
+import { everyVitestTestPassed, writeCrashEvidence } from "../src/conformance/guaranteeEvidence.js"
 const repetitions = Number.parseInt(process.env.FRAMEWORK_CRASH_REPETITIONS ?? "1", 10)
 if (!Number.isSafeInteger(repetitions) || repetitions < 1) throw new Error("FRAMEWORK_CRASH_REPETITIONS must be a positive integer")
 // Replays that completed without error; the evidence is proven only when every failpoint is in this list.
@@ -27,4 +27,4 @@ describe("MySQL process crash/replay", () => {
     passedFailpoints.push(failpoint)
   })
 })
-afterAll(async () => { await writeCrashEvidence("mysql", DURABLE_FAILPOINTS, repetitions, passedFailpoints) })
+afterAll(async ({}, suite) => { await writeCrashEvidence("mysql", DURABLE_FAILPOINTS, repetitions, everyVitestTestPassed(suite) ? passedFailpoints : []) })

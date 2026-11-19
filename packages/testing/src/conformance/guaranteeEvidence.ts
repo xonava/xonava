@@ -182,27 +182,78 @@ export class ConformanceEvidenceTracker {
     return { registered, passed, failed, unrun, complete: registered.length > 0 && failed.length === 0 && unrun.length === 0 }
   }
 
-  /** Call from afterAll. Writes proven evidence only when the outcome is complete. */
-  async finish(): Promise<ConformanceFinish> {
-    const outcome = this.outcome
-    if (!outcome.complete) {
+  /**
+   * Call from afterAll, passing the suite or file task that afterAll receives. Proven evidence requires two things to
+   * agree: every tracked test passed inside its body, and vitest's own final result for every test in the file is
+   * "pass" with the same names. Vitest can fail a test after its body resolves (afterEach hooks, expect.soft,
+   * expect.assertions, onTestFinished), and a test registered with raw `it` is invisible to the tracker, so both
+   * sides are checked.
+   */
+  async finish(fileTask: TaskTree | undefined): Promise<ConformanceFinish> {
+    const reasons = this.#blockingReasons(fileTask)
+    if (reasons.length > 0) {
       await rm(guaranteeEvidencePath(this.#spec.adapter), { force: true })
-      const reasons = [
-        ...outcome.failed.map(name => `failed: ${name}`),
-        ...outcome.unrun.map(name => `did not run: ${name}`),
-        ...(outcome.registered.length === 0 ? ["no tests registered"] : []),
-      ]
       return { status: "not-proven", reasons }
     }
-    const path = await writeGuaranteeEvidence(this.#spec, outcome.passed)
-    return { status: "proven", path, assertions: outcome.passed.length }
+    const passed = this.outcome.passed
+    const path = await writeGuaranteeEvidence(this.#spec, passed)
+    return { status: "proven", path, assertions: passed.length }
   }
+
+  #blockingReasons(fileTask: TaskTree | undefined): string[] {
+    if (fileTask === undefined) return ["no vitest task tree was supplied to finish()"]
+    const outcome = this.outcome
+    const reasons = [
+      ...outcome.failed.map(name => `failed: ${name}`),
+      ...outcome.unrun.map(name => `did not run: ${name}`),
+      ...(outcome.registered.length === 0 ? ["no tests registered"] : []),
+    ]
+    const registered = new Set(outcome.registered)
+    const vitestNames = new Set<string>()
+    for (const test of collectTestTasks(fileTask)) {
+      const name = test.name ?? "(unnamed)"
+      vitestNames.add(name)
+      if (!registered.has(name)) reasons.push(`not registered through the evidence tracker: ${name}`)
+      const state = test.result?.state
+      if (state !== "pass") reasons.push(`vitest reports ${state ?? "no result"}: ${name}`)
+    }
+    for (const name of outcome.registered) {
+      if (!vitestNames.has(name)) reasons.push(`missing from the vitest run: ${name}`)
+    }
+    return reasons
+  }
+}
+
+/** The slice of vitest's task tree this module reads: suites nest through `tasks`, tests carry `result.state`. */
+export interface TaskTree {
+  name?: string
+  type?: string
+  tasks?: readonly TaskTree[]
+  result?: { state?: string }
+}
+
+function collectTestTasks(task: TaskTree, found: TaskTree[] = []): TaskTree[] {
+  for (const child of task.tasks ?? []) {
+    if (child.type === "test") found.push(child)
+    else collectTestTasks(child, found)
+  }
+  return found
 }
 
 export interface CrashFailpointRecord {
   name: string
   status: "proven" | "incomplete"
   partialCommitViolations: number | null
+}
+
+/**
+ * True only when the file task holds at least one test and vitest reports "pass" for every test in it. Crash suites
+ * use this to gate their pass list, since vitest can fail a test after its body has resolved.
+ */
+export function everyVitestTestPassed(fileTask: TaskTree | undefined): boolean {
+  if (fileTask === undefined) return false
+  const tests = collectTestTasks(fileTask)
+  return tests.length > 0 && tests.every(test => test.result?.state === "pass")
 }
 
 /**

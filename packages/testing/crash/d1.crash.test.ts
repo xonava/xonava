@@ -3,7 +3,7 @@ import { DURABLE_FAILPOINTS, isPreCommitFailpoint } from "./failpoints.js"
 import { assertCrashOracle, readD1Oracle } from "./oracle.js"
 import { runUntilFailpoint } from "./processHarness.js"
 import { openD1Fixture, temporaryD1Fixture } from "../integration/d1/database.js"
-import { writeCrashEvidence } from "../src/conformance/guaranteeEvidence.js"
+import { everyVitestTestPassed, writeCrashEvidence } from "../src/conformance/guaranteeEvidence.js"
 const repetitions = Number.parseInt(process.env.FRAMEWORK_CRASH_REPETITIONS ?? "1", 10)
 if (!Number.isSafeInteger(repetitions) || repetitions < 1) throw new Error("FRAMEWORK_CRASH_REPETITIONS must be a positive integer")
 
@@ -28,4 +28,4 @@ describe("D1 process crash/replay", () => {
     passedFailpoints.push(failpoint)
   })
 })
-afterAll(async () => { await writeCrashEvidence("d1", DURABLE_FAILPOINTS, repetitions, passedFailpoints) })
+afterAll(async ({}, suite) => { await writeCrashEvidence("d1", DURABLE_FAILPOINTS, repetitions, everyVitestTestPassed(suite) ? passedFailpoints : []) })

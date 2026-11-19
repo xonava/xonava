@@ -66,4 +66,4 @@ describe("D1 required guarantee conformance", () => {
     await fixture.close()
   })
 })
-afterAll(() => evidence.finish())
+afterAll(({}, suite) => evidence.finish(suite))

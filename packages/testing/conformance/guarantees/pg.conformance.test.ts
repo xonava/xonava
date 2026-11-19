@@ -74,4 +74,4 @@ describe("PostgreSQL required guarantee conformance", () => {
     } finally { await db.end() }
   })
 })
-afterAll(() => evidence.finish())
+afterAll(({}, suite) => evidence.finish(suite))

@@ -7,6 +7,7 @@ import { GUARANTEE_IDS as CORE_GUARANTEE_IDS } from "../../core/src/spec/guarant
 import {
   ConformanceEvidenceTracker,
   EVIDENCE_GUARANTEE_IDS,
+  everyVitestTestPassed,
   writeCrashEvidence,
   writeGuaranteeEvidence,
   type ConformanceSuiteSpec,
@@ -78,6 +79,7 @@ function sha256(contents: string | Buffer): string {
 function harness(spec: ConformanceSuiteSpec) {
   const tracker = new ConformanceEvidenceTracker(spec)
   const cases: Array<{ name: string; fn: () => unknown }> = []
+  const states = new Map<string, "pass" | "fail">()
   const register = tracker.wrap((name, fn) => {
     cases.push({ name, fn })
   })
@@ -87,8 +89,21 @@ function harness(spec: ConformanceSuiteSpec) {
     async runAll(only?: (name: string) => boolean) {
       for (const testCase of cases) {
         if (only && !only(testCase.name)) continue
-        await Promise.resolve(testCase.fn()).catch(() => undefined)
+        try {
+          await Promise.resolve(testCase.fn())
+          states.set(testCase.name, "pass")
+        } catch {
+          states.set(testCase.name, "fail")
+        }
       }
+    },
+    /** Finishes with a task tree shaped like the one vitest hands afterAll, built from what actually ran. */
+    finish() {
+      const tasks = cases.map((testCase) => {
+        const state = states.get(testCase.name)
+        return { type: "test", name: testCase.name, ...(state === undefined ? {} : { result: { state } }) }
+      })
+      return tracker.finish({ type: "suite", name: "file", tasks })
     },
   }
 }
@@ -173,7 +188,7 @@ describe("conformance evidence tracker", () => {
     })
     await withEnv(configured, () => suite.runAll())
 
-    const finished = await withEnv(configured, () => suite.tracker.finish())
+    const finished = await withEnv(configured, () => suite.finish())
     expect(finished).toEqual({ status: "proven", path: resolve(evidenceRoot, runId, phase, "tracker-pass-guarantees.json"), assertions: 3 })
     if (finished.status !== "proven") throw new Error("expected proven evidence")
     const document = await readJson(finished.path)
@@ -196,8 +211,8 @@ describe("conformance evidence tracker", () => {
     await withEnv(configured, () => suite.runAll())
     expect(suite.tracker.outcome).toMatchObject({ passed: ["passes", "passes after the failure"], failed: ["fails"], unrun: [], complete: false })
 
-    const finished = await withEnv(configured, () => suite.tracker.finish())
-    expect(finished).toEqual({ status: "not-proven", reasons: ["failed: fails"] })
+    const finished = await withEnv(configured, () => suite.finish())
+    expect(finished).toEqual({ status: "not-proven", reasons: ["failed: fails", "vitest reports fail: fails"] })
     expect(await exists(path)).toBe(false)
   })
 
@@ -209,15 +224,18 @@ describe("conformance evidence tracker", () => {
     suite.it("never starts (for example beforeAll threw)", () => undefined)
     await withEnv(configured, () => suite.runAll((name) => name === "runs"))
 
-    const finished = await withEnv(configured, () => suite.tracker.finish())
-    expect(finished).toEqual({ status: "not-proven", reasons: ["did not run: never starts (for example beforeAll threw)"] })
+    const finished = await withEnv(configured, () => suite.finish())
+    expect(finished).toEqual({
+      status: "not-proven",
+      reasons: ["did not run: never starts (for example beforeAll threw)", "vitest reports no result: never starts (for example beforeAll threw)"],
+    })
     expect(await exists(path)).toBe(false)
   })
 
   it("treats a suite with no registered tests as not proven", async () => {
     const source = await sourceFile("tracker-empty.test.ts", "empty suite")
     const suite = harness({ adapter: "tracker-empty", suite: "te", sourceFile: source, guarantees: ["audit.atomic"] })
-    expect(await withEnv(configured, () => suite.tracker.finish())).toEqual({ status: "not-proven", reasons: ["no tests registered"] })
+    expect(await withEnv(configured, () => suite.finish())).toEqual({ status: "not-proven", reasons: ["no tests registered"] })
   })
 
   it("rejects duplicate test names and invalid specs when the tracker is built", async () => {
@@ -226,6 +244,57 @@ describe("conformance evidence tracker", () => {
     suite.it("same", () => undefined)
     expect(() => suite.it("same", () => undefined)).toThrow(/registered twice/)
     expect(() => new ConformanceEvidenceTracker({ adapter: "tracker-dup", suite: "td", sourceFile: source, guarantees: ["temporal.atomicAppend"] })).toThrow(/unknown guarantee id/)
+  })
+})
+
+describe("vitest task results gate the evidence", () => {
+  async function trackerWithPasses(adapter: string, names: string[]) {
+    const source = await sourceFile(`${adapter}.test.ts`, "gate suite")
+    const tracker = new ConformanceEvidenceTracker({ adapter, suite: "gate", sourceFile: source, guarantees: ["audit.atomic"] })
+    const bodies: Array<() => unknown> = []
+    const register = tracker.wrap((_name, fn) => {
+      bodies.push(fn)
+    })
+    for (const name of names) register(name, () => undefined)
+    for (const body of bodies) await body()
+    return tracker
+  }
+
+  it("is not proven when no vitest task tree is supplied", async () => {
+    const tracker = await trackerWithPasses("gate-none", ["one"])
+    expect(await withEnv(configured, () => tracker.finish(undefined))).toEqual({ status: "not-proven", reasons: ["no vitest task tree was supplied to finish()"] })
+  })
+
+  it("is not proven when vitest reports a non-pass state for a test the tracker saw pass", async () => {
+    const tracker = await trackerWithPasses("gate-state", ["one", "two"])
+    const tree = { type: "suite", tasks: [{ type: "test", name: "one", result: { state: "pass" } }, { type: "test", name: "two", result: { state: "fail" } }] }
+    expect(await withEnv(configured, () => tracker.finish(tree))).toEqual({ status: "not-proven", reasons: ["vitest reports fail: two"] })
+  })
+
+  it("is not proven when a registered test is missing from vitest's run", async () => {
+    const tracker = await trackerWithPasses("gate-missing", ["one", "two"])
+    const tree = { type: "suite", tasks: [{ type: "test", name: "one", result: { state: "pass" } }] }
+    expect(await withEnv(configured, () => tracker.finish(tree))).toEqual({ status: "not-proven", reasons: ["missing from the vitest run: two"] })
+  })
+
+  it("is not proven when vitest runs a test the tracker never registered, even one that passed", async () => {
+    const tracker = await trackerWithPasses("gate-untracked", ["one"])
+    const tree = { type: "file", tasks: [{ type: "test", name: "one", result: { state: "pass" } }, { type: "suite", tasks: [{ type: "test", name: "raw", result: { state: "pass" } }] }] }
+    expect(await withEnv(configured, () => tracker.finish(tree))).toEqual({ status: "not-proven", reasons: ["not registered through the evidence tracker: raw"] })
+  })
+
+  it("is proven when every vitest test, including those in nested suites, passed and matches the tracker", async () => {
+    const tracker = await trackerWithPasses("gate-proven", ["one", "two"])
+    const tree = { type: "file", tasks: [{ type: "test", name: "one", result: { state: "pass" } }, { type: "suite", tasks: [{ type: "test", name: "two", result: { state: "pass" } }] }] }
+    const finished = await withEnv(configured, () => tracker.finish(tree))
+    expect(finished).toMatchObject({ status: "proven", assertions: 2 })
+  })
+
+  it("everyVitestTestPassed requires at least one test and a pass state for each", () => {
+    expect(everyVitestTestPassed(undefined)).toBe(false)
+    expect(everyVitestTestPassed({ type: "file", tasks: [] })).toBe(false)
+    expect(everyVitestTestPassed({ type: "file", tasks: [{ type: "test", name: "a", result: { state: "pass" } }, { type: "suite", tasks: [{ type: "test", name: "b", result: { state: "fail" } }] }] })).toBe(false)
+    expect(everyVitestTestPassed({ type: "file", tasks: [{ type: "test", name: "a", result: { state: "pass" } }, { type: "suite", tasks: [{ type: "test", name: "b", result: { state: "pass" } }] }] })).toBe(true)
   })
 })
 
