@@ -1,9 +1,10 @@
 import { registerTenantScopedProvider } from "../persistence/tenantScopeBrand"
-import { ConfigurationError, ConflictError, ForbiddenError, evaluatePredicate, executionScopesEqual } from "../domain"
+import { ConfigurationError, ConflictError, ForbiddenError, PersistenceError, evaluatePredicate, executionScopesEqual } from "../domain"
 import { evaluatePredicateTruth } from "../domain/evaluatePredicate"
 import { Predicate, type PredicateNode } from "../domain/predicate"
 import type { AuthorizationFactRevalidator } from "../security/authorizationFacts"
 import { supportsInteractiveTransactions, isTenantScopedPersistenceProvider, type EntityDescriptor, type PersistenceProvider, type TransactionOptions } from "../persistence/provider"
+import { stripWidenedFields, widenProjection } from "../persistence/projectionWidening"
 import type { QueryOptions } from "../query"
 import { canonicalJsonBytes, hmacSha256Hex } from "../serialization"
 import { isAuthorizedExecutionPlan, isUnrestrictedMutationPlan, type AuthorizationObligation, type AuthorizedExecutionPlan, type DynamicFactEvidence } from "../security"
@@ -189,18 +190,26 @@ function predicateFields(predicate: PredicateNode, out = new Set<string>()): Set
 }
 
 /**
- * Defence-in-depth re-check of rows returned by a query whose filter already
- * included the required predicate. A row projected without a predicate field
- * cannot be re-evaluated in memory (the field would read as NULL), so it is
- * trusted to the pushed-down filter; any row that carries every field is
- * re-checked and dropped if it does not satisfy the predicate.
+ * Fail-closed recheck of a row returned by a query whose filter already
+ * included the required predicate. The core evaluator is the oracle: the
+ * pushed-down filter is an optimisation and never the authority. The caller
+ * widens the projection with every predicate field, so a row that lacks one
+ * means the adapter ignored the widened projection; it is a broken adapter,
+ * not a row to trust, and it throws a detail-free ConfigurationError. A row
+ * that carries every field but fails the predicate means the database and
+ * the oracle disagree (a push-down bug, e.g. NaN ordering or bigint/instant
+ * precision); it throws a detail-free PersistenceError rather than silently
+ * dropping the row, because a dropped row would also corrupt page and total
+ * counts. Neither error names the row, the field or the predicate.
  */
-function permittedQueriedRecord(record: unknown, predicate: PredicateNode | undefined, fields: ReadonlySet<string> | undefined): boolean {
-  if (predicate === undefined || fields === undefined) return true
-  if (typeof record !== "object" || record === null) return false
-  for (const field of fields) if (!Object.prototype.hasOwnProperty.call(record, field)) return true
-  return evaluatePredicate(record as Record<string, unknown>, predicate)
+function assertQueriedRecordPermitted(record: unknown, predicate: PredicateNode, fields: ReadonlySet<string>): void {
+  if (typeof record !== "object" || record === null) throw new ConfigurationError(RECHECK_UNAVAILABLE)
+  for (const field of fields) if (!Object.prototype.hasOwnProperty.call(record, field)) throw new ConfigurationError(RECHECK_UNAVAILABLE)
+  if (!evaluatePredicate(record as Record<string, unknown>, predicate)) throw new PersistenceError(RECHECK_DISAGREEMENT)
 }
+
+const RECHECK_UNAVAILABLE = "Repository result cannot be rechecked against the authorization predicate."
+const RECHECK_DISAGREEMENT = "Repository returned a row that fails the authorization predicate."
 
 function assertWritableFields(data: unknown, plan: AuthorizedExecutionPlan): void {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
@@ -287,7 +296,9 @@ function constrainRepository<T, TId>(repository: ReturnType<PersistenceProvider[
   const mandatory = plan.mandatoryResourcePredicate ?? undefined
   const findOneWhere = async (filter: PredicateNode): Promise<T | null> => {
     const row = await (repository as { findOneWhere(filter: PredicateNode): Promise<T | null> }).findOneWhere(addRequiredPredicate(filter, required)!)
-    return permittedRecord(row, required) ? row : null
+    // The required predicate was pushed down, so a returned row that fails it is a DB/oracle disagreement, not "not found".
+    if (row !== null && required !== undefined && !permittedRecord(row, required)) throw new PersistenceError(RECHECK_DISAGREEMENT)
+    return row
   }
   const read = {
     findById: async (id: TId): Promise<T | null> => {
@@ -295,6 +306,8 @@ function constrainRepository<T, TId>(repository: ReturnType<PersistenceProvider[
       return permittedRecord(row, required) ? row : null
     },
     ...(typeof (repository as { findOneWhere?: unknown }).findOneWhere === "function" ? { findOneWhere } : {}),
+    // countUpTo returns a number, so nothing can be rechecked: it is pushed down only, and relies on the
+    // `predicate.pushdownEquivalence` guarantee (certifiedCapabilities.ts) that the database agrees with the oracle.
     ...(typeof (repository as { countUpTo?: unknown }).countUpTo === "function"
       ? { countUpTo: (filter: PredicateNode | undefined, limit: number) => (repository as { countUpTo(filter: PredicateNode | undefined, limit: number): Promise<number> }).countUpTo(addRequiredPredicate(filter, required), limit) }
       : {}),
@@ -303,12 +316,15 @@ function constrainRepository<T, TId>(repository: ReturnType<PersistenceProvider[
       const constrainedOptions: QueryOptions | undefined = filter === undefined
         ? options
         : { ...(options ?? {}), filter }
-      const result = await (repository as { findMany(options?: QueryOptions): Promise<{ rows: T[]; rowCount?: number; page: number; pageSize: number; pageInfo?: unknown }> }).findMany(constrainedOptions)
-      const rows = result.rows.filter((row) => permittedQueriedRecord(row, required, requiredFields))
-      // The required predicate is part of the query, so the repository's total already counts only permitted rows.
-      // If the re-check drops a row the database and core disagree, and the total can no longer be trusted.
-      const { rowCount, ...envelope } = result
-      return Object.freeze({ ...envelope, rows: Object.freeze(rows), ...(rowCount !== undefined && rows.length === result.rows.length ? { rowCount } : {}) })
+      // Widen the projection with every predicate field, recheck every returned row, then strip what the caller did not ask for.
+      const widened = widenProjection(constrainedOptions, requiredFields ?? [])
+      const result = await (repository as { findMany(options?: QueryOptions): Promise<{ rows: T[]; rowCount?: number; page: number; pageSize: number; pageInfo?: unknown }> }).findMany(widened.options)
+      if (required !== undefined && requiredFields !== undefined) {
+        // Every row is rechecked and none is dropped: the recheck either passes or throws, so rowCount and pageInfo stay exact.
+        // Cursor predicates are pagination, not authorization; only the required predicate is rechecked.
+        for (const row of result.rows) assertQueriedRecordPermitted(row, required, requiredFields)
+      }
+      return Object.freeze({ ...result, rows: Object.freeze(result.rows.map((row) => stripWidenedFields(row, widened.stripFields))) })
     },
   }
   if (plan.operationKind === "read") return Object.freeze(read)
