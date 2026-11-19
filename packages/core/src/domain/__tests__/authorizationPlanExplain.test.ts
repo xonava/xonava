@@ -8,7 +8,7 @@ import { ForbiddenError } from "../errors"
 import { evaluatePredicate } from "../evaluatePredicate"
 import { projectResponseRecord } from "../fieldAccess"
 import { Predicate, type PredicateNode } from "../predicate"
-import type { AbacPolicyBundle, NormalizedAbacPolicy } from "../abacTypes"
+import type { AbacPolicyBundle, NormalizedAbacPolicy, VerifiedAbacPolicyBundle } from "../abacTypes"
 
 const MODULE = "tenant.records"
 const NO_CONDITIONS = { version: 2 as const, systemScope: { logic: "AND" as const, conditions: [] }, userFilters: { logic: "AND" as const, conditions: [] } }
@@ -248,7 +248,7 @@ describe("explainAuthorizationPlan attribution", () => {
     const verified = await bundle([policy("allow-all")])
     const allowByDefault = { ...verified, defaultEffect: "allow" } as AbacPolicyBundle
     expect(() => explainAuthorizationPlan({ bundle: allowByDefault, action: "read" })).toThrow("ABAC bundle is not a verified production bundle")
-    expect(() => createAbacAuthorizer(allowByDefault)).toThrow("ABAC bundle is not a verified production bundle")
+    expect(() => createAbacAuthorizer(allowByDefault as unknown as VerifiedAbacPolicyBundle)).toThrow("ABAC bundle is not a verified production bundle")
   })
 
   it("builds an always-true scope for an allow default with no relevant policy, and always-false for deny", () => {
