@@ -70,6 +70,20 @@ const CASES: Record<string, Case> = {
   "field deny shadowed by an unconditional allow": {
     policies: [policy("allow-all", { priority: 30 }), policy("deny-salary", { effect: "deny", priority: 5, read: { salary: "omit" } })],
   },
+  "two field denies shadowed by an unconditional allow": {
+    policies: [
+      policy("allow-all", { priority: 30 }),
+      policy("deny-salary", { effect: "deny", priority: 5, read: { salary: "omit" } }),
+      policy("deny-ssn", { effect: "deny", priority: 3, read: { ssn: "mask" } }),
+    ],
+  },
+  "field deny beside a same-priority mask": {
+    policies: [
+      policy("allow-all", { priority: 30 }),
+      policy("deny-x", { effect: "deny", priority: 10, read: { salary: "omit" } }),
+      policy("allow-x", { priority: 10, read: { salary: "mask" } }),
+    ],
+  },
   "field read allowlists at two priorities": {
     policies: [
       policy("narrow", { priority: 20, read: { status: "allow", ownerId: "allow", ssn: "mask" } }),
@@ -122,16 +136,31 @@ describe("explainAuthorizationPlan agrees with enforcement", () => {
 describe("explainAuthorizationPlan field plan sources", () => {
   it("builds the field plan only from read policies of this module with a read map and a live condition", async () => {
     const withActions = (p: NormalizedAbacPolicy, actions: string[]) => ({ ...p, payload: { ...p.payload, actions } }) as NormalizedAbacPolicy
+    // Each excluded policy is conditional, so wrongly including it would also make the plan row-dependent.
     const verified = await bundle([
       policy("allow-all"),
-      withActions(policy("update-only", { priority: 20, read: { salary: "mask" } }), ["update"]),
-      { ...policy("other-module", { priority: 20, read: { salary: "omit" } }), moduleKey: "tenant.other" } as NormalizedAbacPolicy,
-      { ...policy("write-only", { priority: 20 }), payload: { ...policy("x").payload, fieldAccess: { write: ["salary"] } } } as NormalizedAbacPolicy,
+      withActions(policy("update-only", { priority: 20, when: LOCKED, read: { salary: "mask" } }), ["update"]),
+      { ...policy("other-module", { priority: 20, when: LOCKED, read: { salary: "omit" } }), moduleKey: "tenant.other" } as NormalizedAbacPolicy,
+      { ...policy("write-only", { priority: 20, when: LOCKED }), payload: { ...policy("x").payload, fieldAccess: { write: ["salary"] } } } as NormalizedAbacPolicy,
       policy("never-fields", { priority: 20, when: Predicate.alwaysFalse(), read: { salary: "mask" } }),
     ])
     const explanation = allowedOf(explainAuthorizationPlan({ bundle: verified, action: "read" }))
     expect(explanation.allowedFields).toEqual({ kind: "static", overrides: {} })
     expect(explanation.restrictions.some(r => r.kind === "field")).toBe(false)
+  })
+
+  it("attributes a field only to the policies that impose the restrictive mode, not a shadowed allow at the same priority", async () => {
+    const verified = await bundle(CASES["field deny beside a same-priority mask"]!.policies)
+    const explanation = allowedOf(explainAuthorizationPlan({ bundle: verified, action: "read" }))
+    expect(explanation.restrictions).toContainEqual({ kind: "field", field: "salary", mode: "omit", priority: 10, policyIds: ["deny-x"] })
+  })
+
+  it("does not attribute a field to a policy that leaves it unnamed when another policy restricts it", async () => {
+    const verified = await bundle(CASES["two field denies shadowed by an unconditional allow"]!.policies)
+    const explanation = allowedOf(explainAuthorizationPlan({ bundle: verified, action: "read" }))
+    const field = (name: string) => explanation.restrictions.find(r => r.kind === "field" && r.field === name)
+    expect(field("salary")).toEqual({ kind: "field", field: "salary", mode: "omit", priority: 5, policyIds: ["deny-salary"] })
+    expect(field("ssn")).toEqual({ kind: "field", field: "ssn", mode: "omit", priority: 3, policyIds: ["deny-ssn"] })
   })
 
   it("does not list a structural restriction when the caller supplies no structural scope", async () => {
