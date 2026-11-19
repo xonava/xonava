@@ -94,6 +94,10 @@ function validateGuarantees(value, adapter, runId, startedAt) {
     fail(`${adapter} guarantee evidence has the wrong schema, run ID, or adapter`)
   }
   if (!Array.isArray(value.records) || value.records.length === 0) fail(`${adapter} has no guarantee records`)
+  // The certificate states where the suite ran, so evidence without it cannot become a certificate.
+  for (const field of ["runtime", "runtimeVersion", "databaseEngine", "databaseVersion"]) {
+    if (typeof value.environment?.[field] !== "string" || value.environment[field].trim() === "") fail(`${adapter} guarantee evidence has no environment.${field}`)
+  }
   for (const record of value.records) {
     if (record.adapter !== adapter || record.status !== "proven" || !record.guaranteeId || !record.sourceDigest) {
       fail(`${adapter} contains an invalid or unproven guarantee record`)
@@ -300,5 +304,10 @@ const summary = {
 }
 await mkdir(outputDirectory, { recursive: true })
 await writeFile(join(outputDirectory, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8")
+// The certificate sets for the built-in adapters: one per adapter, from this run's proven evidence only. Refuses the whole run on any gap.
+const { emitCertificateSets } = await import("../certification/emitCertificateSets.mjs")
+const certificates = await emitCertificateSets({ repositoryRoot, dataRoot, release: summary, outputDirectory })
+for (const set of certificates.sets) console.log(`Certificate pin ${set.adapter} (${set.packageName}, ${set.certificates} certifications): ${set.pinnedSha256}`)
+console.log(`Certificate sets in packages/adapters/dist/certificates; pins in ${relative(repositoryRoot, certificates.digestsPath)}.`)
 console.log(`Release check passed for ${runId} (version ${summary.frameworkVersion}, ${summary.differential.properties} differential properties, seed ${summary.differential.seed}).`)
 console.log(`Summary: ${relative(repositoryRoot, join(outputDirectory, "summary.json"))}. Keep .release-check/${runId} and artifacts/framework-conformance/${runId} with the release.`)
