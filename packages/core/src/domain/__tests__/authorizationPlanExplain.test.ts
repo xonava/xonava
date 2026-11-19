@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { createAbacAuthorizer } from "../abacAuthorizer"
 import { bindAbacSecurityDigest } from "../abacBundleIntegrity"
 import { evaluateAbacRecordAction } from "../abacDecision"
+import { buildActionScope, buildCollectionAccessPredicate, buildScopeFromPolicies } from "../abacReadScope"
 import { explainAuthorizationPlan, type AuthorizationPlanExplanation } from "../authorizationPlanExplain"
 import { ForbiddenError } from "../errors"
 import { evaluatePredicate } from "../evaluatePredicate"
@@ -66,6 +67,9 @@ const CASES: Record<string, Case> = {
   unconditional: { policies: [policy("allow-all")] },
   "never beside a live allow": { policies: [policy("never", { when: Predicate.alwaysFalse() }), policy("open-rows", { when: OPEN })] },
   "inactive policies": { policies: [policy("open-rows", { when: OPEN })], extra: { inactivePolicyIds: ["retired"] } },
+  "field deny shadowed by an unconditional allow": {
+    policies: [policy("allow-all", { priority: 30 }), policy("deny-salary", { effect: "deny", priority: 5, read: { salary: "omit" } })],
+  },
   "field read allowlists at two priorities": {
     policies: [
       policy("narrow", { priority: 20, read: { status: "allow", ownerId: "allow", ssn: "mask" } }),
@@ -105,12 +109,63 @@ describe("explainAuthorizationPlan agrees with enforcement", () => {
       }
     }
 
+    expect(explanation.allowedFields.kind).toBe("static")
     if (explanation.allowedFields.kind === "static") {
       for (const row of ROWS) {
         expect(projectResponseRecord({ entity: ENTITY, record: row, overrides: explanation.allowedFields.overrides }))
           .toEqual(projectResponseRecord({ entity: ENTITY, record: row, overrides: authorizer.fieldReadPlan(row) }))
       }
     }
+  })
+})
+
+describe("explainAuthorizationPlan field plan sources", () => {
+  it("builds the field plan only from read policies of this module with a read map and a live condition", async () => {
+    const withActions = (p: NormalizedAbacPolicy, actions: string[]) => ({ ...p, payload: { ...p.payload, actions } }) as NormalizedAbacPolicy
+    const verified = await bundle([
+      policy("allow-all"),
+      withActions(policy("update-only", { priority: 20, read: { salary: "mask" } }), ["update"]),
+      { ...policy("other-module", { priority: 20, read: { salary: "omit" } }), moduleKey: "tenant.other" } as NormalizedAbacPolicy,
+      { ...policy("write-only", { priority: 20 }), payload: { ...policy("x").payload, fieldAccess: { write: ["salary"] } } } as NormalizedAbacPolicy,
+      policy("never-fields", { priority: 20, when: Predicate.alwaysFalse(), read: { salary: "mask" } }),
+    ])
+    const explanation = allowedOf(explainAuthorizationPlan({ bundle: verified, action: "read" }))
+    expect(explanation.allowedFields).toEqual({ kind: "static", overrides: {} })
+    expect(explanation.restrictions.some(r => r.kind === "field")).toBe(false)
+  })
+
+  it("does not list a structural restriction when the caller supplies no structural scope", async () => {
+    const verified = await bundle([policy("allow-all")])
+    expect(allowedOf(explainAuthorizationPlan({ bundle: verified, action: "read" })).restrictions.some(r => r.kind === "structural-scope")).toBe(false)
+  })
+
+  it("attributes a field omitted by a shadowed field deny to that deny", async () => {
+    const verified = await bundle(CASES["field deny shadowed by an unconditional allow"]!.policies)
+    const explanation = allowedOf(explainAuthorizationPlan({ bundle: verified, action: "read" }))
+    expect(explanation.restrictions).toContainEqual({ kind: "field", field: "salary", mode: "omit", priority: 5, policyIds: ["deny-salary"] })
+    expect(explanation.restrictions.filter(r => r.kind === "field").flatMap(r => r.policyIds)).toEqual(["deny-salary"])
+  })
+})
+
+describe("shared collection predicate builders", () => {
+  it("builds the single-policy scope without a redundant wrapper", () => {
+    expect(buildScopeFromPolicies([policy("open-rows", { when: OPEN })], "deny")).toEqual(
+      Predicate.and(Predicate.alwaysTrue(), OPEN, Predicate.not(Predicate.alwaysFalse())),
+    )
+  })
+
+  it("ANDs the structural scope, the action scope and an extra filter, in that order", () => {
+    expect(buildCollectionAccessPredicate({ structuralScope: STRUCTURAL, actionScope: OPEN, extra: LOCKED })).toEqual(Predicate.and(STRUCTURAL, OPEN, LOCKED))
+    expect(buildCollectionAccessPredicate({ structuralScope: STRUCTURAL })).toEqual(Predicate.and(STRUCTURAL))
+    expect(buildCollectionAccessPredicate({ actionScope: OPEN })).toEqual(Predicate.and(OPEN))
+    expect(buildCollectionAccessPredicate({})).toEqual(Predicate.and())
+  })
+
+  it("carries the cache scope key only when the bundle has one", async () => {
+    const plain = await bundle([policy("allow-all")])
+    expect(Object.hasOwn(buildActionScope({ bundle: plain, action: "read" }), "cacheScopeKey")).toBe(false)
+    const keyed = await bundle([policy("allow-all")], { cacheScopeKey: "k1" })
+    expect(buildActionScope({ bundle: keyed, action: "read" }).cacheScopeKey).toBe("k1")
   })
 })
 
@@ -137,6 +192,39 @@ describe("explainAuthorizationPlan attribution", () => {
     const explanation = allowedOf(explainAuthorizationPlan({ bundle: verified, action: "read" }))
     expect(explanation.restrictions.flatMap(r => r.policyIds)).toEqual(["allow-all"])
     expect(explanation.predicate).toEqual(Predicate.and(createAbacAuthorizer(verified).assertCollectionAction("read").scope))
+  })
+
+  it("lists identical policies together as one restriction", async () => {
+    const verified = await bundle([
+      policy("allow-a", { when: OPEN }),
+      policy("allow-b", { when: OPEN }),
+      policy("fallback", { priority: 5 }),
+    ])
+    expect(scopeRestrictions(explainAuthorizationPlan({ bundle: verified, action: "read" }))).toEqual([
+      { kind: "scope-grant", policyIds: ["allow-a", "allow-b"], priority: 10, predicate: OPEN },
+      { kind: "scope-grant", policyIds: ["fallback"], priority: 5, predicate: Predicate.alwaysTrue() },
+    ])
+  })
+
+  it("does not list identical policies that are shadowed by a higher tier", async () => {
+    const verified = await bundle([
+      policy("allow-all", { priority: 30 }),
+      policy("shadow-a", { effect: "deny", priority: 5, when: LOCKED }),
+      policy("shadow-b", { effect: "deny", priority: 5, when: LOCKED }),
+    ])
+    expect(allowedOf(explainAuthorizationPlan({ bundle: verified, action: "read" })).restrictions.flatMap(r => r.policyIds)).toEqual(["allow-all"])
+  })
+
+  it("refuses a bundle that is not deny-by-default, as enforcement does", async () => {
+    const verified = await bundle([policy("allow-all")])
+    const allowByDefault = { ...verified, defaultEffect: "allow" } as AbacPolicyBundle
+    expect(() => explainAuthorizationPlan({ bundle: allowByDefault, action: "read" })).toThrow("ABAC bundle is not a verified production bundle")
+    expect(() => createAbacAuthorizer(allowByDefault)).toThrow("ABAC bundle is not a verified production bundle")
+  })
+
+  it("builds an always-true scope for an allow default with no relevant policy, and always-false for deny", () => {
+    expect(buildScopeFromPolicies([], "allow")).toEqual(Predicate.alwaysTrue())
+    expect(buildScopeFromPolicies([], "deny")).toEqual(Predicate.alwaysFalse())
   })
 
   it("attributes the structural scope and default deny to no policy", async () => {

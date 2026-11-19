@@ -73,6 +73,11 @@ export interface ExplainAuthorizationPlanArgs {
  * and `buildCollectionAccessPredicate`), so `allowed: false` with `refusal` matches what `assertCollectionAction`
  * throws. Attribution re-runs those functions on subsets of the bundle's policies, so it cannot drift from them.
  *
+ * Field projection: the field read plan is always built from the `read` policies, whatever `action` is. Enforcement
+ * projects every record a collection operation returns through `resolveFieldReadOverrides` (the authorized repository's
+ * `redact`, and `committedRecord` for create, update and delete results), so write results are masked by read policies
+ * too.
+ *
  * The result contains policy conditions and identifiers: show it to operators and tests, never to the caller being
  * authorized. Each call verifies the bundle, so a raw, forged or re-serialized bundle is rejected.
  */
@@ -97,7 +102,8 @@ export function explainAuthorizationPlan(args: ExplainAuthorizationPlanArgs): Au
   const restrictions: AuthorizationRestriction[] = []
   if (args.structuralScope) restrictions.push({ kind: "structural-scope", policyIds: [], predicate: args.structuralScope })
   restrictions.push(...scopeRestrictions(bundle, relevant))
-  restrictions.push({ kind: "default-deny", policyIds: [] })
+  // Only a deny-by-default bundle excludes rows that no allow policy admits. Verification rejects any other default today.
+  if (bundle.defaultEffect === "deny") restrictions.push({ kind: "default-deny", policyIds: [] })
   if (fields.kind === "static") restrictions.push(...fieldRestrictions(fields.overrides, fields.active, bundle.moduleKey))
 
   return cloneAndFreezeDefinition({
@@ -133,21 +139,34 @@ function fieldPlan(bundle: AbacPolicyBundle): { kind: "static"; plan: Authorizat
   return { kind: "static", plan: { kind: "static", overrides }, overrides, active }
 }
 
-/** Scope conjuncts that shape the predicate: a policy is listed when removing it alone changes the simplified scope. */
+/**
+ * Scope conjuncts that shape the predicate. Policies are grouped by identical effect, priority and simplified
+ * condition, since a duplicate changes nothing on its own. A group is a restriction when removing all its members
+ * changes the simplified scope, and then lists every member's policy ID. A statically false policy, or one shadowed by
+ * a higher tier, changes nothing and is not listed.
+ */
 function scopeRestrictions(bundle: AbacPolicyBundle, relevant: NormalizedAbacPolicy[]): AuthorizationRestriction[] {
   const scopeOf = (policies: NormalizedAbacPolicy[]) => JSON.stringify(simplifyPredicate(buildScopeFromPolicies(policies, bundle.defaultEffect)))
   const full = scopeOf(relevant)
-  const restrictions: AuthorizationRestriction[] = []
+  const groups = new Map<string, number[]>()
   relevant.forEach((policy, index) => {
     if (isAlwaysFalse(simplifyPredicate(policy.compiledConditions))) return
-    if (scopeOf(relevant.filter((_, other) => other !== index)) === full) return
-    restrictions.push({
-      kind: policy.effect === "allow" ? "scope-grant" : "scope-deny",
-      policyIds: [policy.source.policyId],
-      priority: policy.priority,
-      predicate: policy.compiledConditions,
-    })
+    const key = JSON.stringify([policy.effect, policy.priority, simplifyPredicate(policy.compiledConditions)])
+    groups.set(key, [...(groups.get(key) ?? []), index])
   })
+  // Groups were created in policy order, so the restrictions come out in that order too.
+  const restrictions: AuthorizationRestriction[] = []
+  for (const members of groups.values()) {
+    const removed = new Set(members)
+    if (scopeOf(relevant.filter((_, index) => !removed.has(index))) === full) continue
+    const first = relevant[members[0]!]!
+    restrictions.push({
+      kind: first.effect === "allow" ? "scope-grant" : "scope-deny",
+      policyIds: members.map((index) => relevant[index]!.source.policyId),
+      priority: first.priority,
+      predicate: first.compiledConditions,
+    })
+  }
   return restrictions
 }
 
