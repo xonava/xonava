@@ -103,15 +103,48 @@ value `verifyCertificateSet` recomputes. Copy it from the release notes or that 
 **Emission.** `scripts/certification/emitCertificateSets.mjs` (run by `scripts/verification/runReleaseCheck.mjs` after the
 release summary) builds each set from the release summary and each adapter's proven guarantee evidence. It re-hashes the
 evidence against the summary, requires a proven record for every guarantee `V1_REQUIRED_GUARANTEES` names for the engine,
-requires the evidence to state its environment, and refuses the whole run on any gap, stale build or dirty checkout. It
-states `topology`, `failureBehavior` and `migration` from `scripts/certification/adapterProfiles.mjs` and the shipped
-migration ids. Each set is checked with `verifyCertificateSet` before it is written. Evidence paths in a certification are
-relative to the run directory (`artifacts/framework-conformance/<run ID>/`).
+requires the evidence to state its environment, and refuses the whole run on any gap, stale build or dirty checkout. Each set
+is checked with `verifyCertificateSet` before it is written. Evidence paths in a certification are relative to the run
+directory (`artifacts/framework-conformance/<run ID>/`).
 
-**Limits of the built-in proof.** The conformance suites drive the database with their own SQL against the reference schema.
-They do not call the adapter's code, so a built-in certificate currently shows what the engine does for the SQL the adapter
-relies on, not that every adapter code path does so. See [known limitations](../KNOWN-LIMITATIONS.md#certification-scope).
-A deployer that needs proof of the adapter code must not treat the built-in sets as that proof until the suites exercise it.
+**Observed, not declared.** A certification states four kinds of fact, and only one is declared by hand.
+
+| Fact | Where it comes from |
+| --- | --- |
+| Engine and version (`evidence.environment`) | The suite asks the database (`SHOW server_version`, `VERSION()`, the Miniflare version for D1). |
+| Migration `state`, `schemaVersion` and `migrationIds` | The suite applies the shipped migration files to a fresh database, then reads the ids from the framework's own bookkeeping table (`xonava_schema_version`) and runs the adapter's own schema check (`assert<Dialect>FrameworkSchemaVersion`) against it. The ids go into the evidence as `migration`. The emitter takes the certification's `migration` from the evidence and refuses to emit when the observed ids are not exactly the files under `migrations/<dialect>/` of the build being certified (missing, extra or reordered). |
+| Adapter build | The suite runs the built adapter in `dist/` (`vitest.conformance.config.ts` resolves the adapter entry points there), and records the package name and build id that `dist/<adapter>/buildId.js` reports as `adapterBuild`. The emitter refuses evidence whose build is not the one it recomputes from `dist/`. |
+| `topology` and `failureBehavior` | **Declared** in `scripts/certification/adapterProfiles.mjs`, reviewed with the adapter. No test observes them; the certificate says so by stating them as one primary, single instance, fail closed. |
+
+**What the evidence exercises.** The conformance suites (`packages/testing/conformance/guarantees/`) write only through the
+adapter's public API (`@xonava/adapters/drizzle-<dialect>`, built) against a database migrated with the shipped migrations.
+The raw SQL they contain is read-only observation over an independent connection, plus one statement that stands in for
+another writer touching a row behind the adapter. Each guarantee cites only the tests that exercise it. Every scenario is
+adversarial: a stale version, a write outside the authorized tenant or predicate, a failure after every participant has
+written, a duplicate reservation race.
+
+| Guarantee | Adapter API the suite calls | Adversarial case that must hold |
+| --- | --- | --- |
+| `transaction.interactive` (PostgreSQL, MySQL) | `createDrizzle[MySql]PersistenceProvider(...).runInTransaction`, with the repository, audit sink, outbox sink, idempotency store and generation mechanism joined to it | Every participant (record, audit, outbox, receipt, cache generation) is rolled back when a later participant fails with a real unique violation and when the work throws after all of them wrote; no uncommitted write is visible from another connection until commit. |
+| `transaction.atomicBatch` (D1) | `createDrizzlePersistenceProvider(...).executeAtomicBatch` with command, audit, outbox, idempotency and cache-generation items | The batch leaves nothing behind whether the failing item is first (stale version) or last (unique violation). |
+| `persistence.conditionalVersionedMutation` | `provider.repository(entity).update` and `.delete` with `optimisticConcurrency.expectedVersion`; in a batch, an update command with `expectedVersion` | A stale `expectedVersion` is refused with `OPTIMISTIC_CONCURRENCY_FAILED` (or, in a D1 batch, the conflict the row-count assertion raises) and nothing is written; of eight concurrent writers holding one version exactly one wins and the version rises by one; a stale update also aborts its audit, outbox and receipt. |
+| `persistence.conditionalAuthorizedMutation` | `createTenantScopedPersistenceProvider(provider, tenantId).repository(entity)` (`update`, `updateOneWhere` with an authorization predicate); in a batch, the tenant-scoped command encoder | A write aimed at another tenant's row is refused and writes nothing (nor its audit, outbox or receipt); another tenant's identical row is untouched; an authorization fact changed after the authorizing read, without touching the version, refuses the write because the predicate is in the write statement. |
+| `idempotency.atomicCommitReceipt` | `create*IdempotencyStore`: `acquire`, `markCommittedInTransaction(item, provider)` (D1: `createCommitBatchItem` as a batch item), `complete` | Eight concurrent acquires of one key reserve it once; two units racing on one reservation commit one receipt and the loser's mutation, audit and outbox roll back; a second commit against a committed receipt is refused without applying its mutation; the same key replays the completed result and a different fingerprint conflicts. |
+| `audit.atomic` | `createDrizzle[MySql]AuditSinkFactory(table).create(provider).write` (D1: audit batch item) | The audit row commits with the business write and is absent when the business write loses or a later participant fails. |
+| `outbox.atomic` | `createDrizzle[MySql]OutboxSinkFactory(table, map).create(provider).append` (D1: outbox batch item) | The event commits with the business write and is absent otherwise; one event per idempotency key (a replay is a no-op); the same key for a different event is refused and rolls back its audit row. |
+| `cacheGeneration.atomic` | PostgreSQL: `createDbTagGenerationStore` on the transaction's session, and the receipt's invalidation obligation settled by `claimPendingInvalidations` / `ackClaimedInvalidation`. MySQL: the obligation route only (`createMySqlTagGenerationStore` runs its own transaction, so it cannot join a business transaction). D1: the cache-generation batch item. | The generation advances once per committed mutation and never for a rolled-back one; concurrent mutations invalidating one tag lose no advance; the obligation commits with the mutation and exactly one of two finalizers advances the generation. |
+
+Two things the suites do not take from the shipped migrations. The business table, and on PostgreSQL and D1 the audit, outbox,
+idempotency and tag-generation tables (and on D1 the assertion table with its ownership-fence trigger), are deployment-owned:
+the migrations do not create them in the shapes the adapter's stores write, so the suites create them in the documented
+shapes next to the framework schema. On MySQL the audit, outbox, idempotency and generation tables are the shipped ones, mapped
+with the adapter's own `@xonava/adapters/drizzle-mysql/schema` definitions. The suites no longer emit the temporal, sequence,
+delivery, job, schedule and workflow `checks` or MySQL's `lease.fenced`, which only exercised hand-written SQL; those stores
+have their own differential suites against the same engines, but they are not certification evidence.
+
+**Limits of the built-in proof.** The evidence exercises the adapter's public API on one engine instance. It is not evidence
+of production topology (see [known limitations](../KNOWN-LIMITATIONS.md#certification-scope)), of the tables a deployment
+defines itself diverging from the documented shapes, or, for D1, of a deployed database: D1 runs on the local Miniflare emulator.
 
 Startup example (PostgreSQL; the pin comes from the release's `certificate-digests.json`):
 

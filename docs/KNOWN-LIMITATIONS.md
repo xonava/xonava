@@ -19,12 +19,18 @@ SQLite). It does not certify:
 ### Built-in certificate sets
 
 The built-in PostgreSQL, MySQL and D1 certificate sets are emitted from the release check's proven evidence
-([built-in certificates](spec/certification.md#built-in-certificates)). They do not yet prove what their names suggest:
+([built-in certificates](spec/certification.md#built-in-certificates)). Read them with these limits:
 
-- **The conformance suites do not run the adapter's code.** `packages/testing/conformance/guarantees/*` drive the database
-  with their own SQL against the reference schema. A certified guarantee therefore shows that the engine behaves as that
-  SQL requires; it does not show that the adapter's stores issue that SQL correctly. Until the suites exercise the adapter
-  (for example by calling its stores), do not gate production on the built-in sets as proof of adapter behaviour.
+- **What the evidence exercises.** The conformance suites call the adapter's public API (built, from `dist/`) against a
+  database migrated with the shipped migrations; the table in [certification](spec/certification.md#built-in-certificates)
+  lists, per guarantee, the API and the adversarial case. The deployment-owned tables (business, and on PostgreSQL and D1 audit,
+  outbox, idempotency, tag generations) are created by the suite in their documented shapes, so a deployment whose own tables
+  diverge from those shapes is outside the evidence.
+- **MySQL's cache generation is proven through the invalidation obligation.** `MySqlTagGenerationStore` runs its own
+  transaction, so it cannot join a business transaction; the obligation commits in the idempotency receipt and a claim-fenced
+  finalizer advances the generation after commit. PostgreSQL proves both routes; D1 advances the generation in the batch.
+- **Temporal, sequence, delivery, job, schedule and workflow checks, and MySQL's `lease.fenced`, are not certified.** The old
+  suites listed them without exercising the adapter. They have store-level differential suites, not certification evidence.
 - **Topology is single-instance.** Each set states one primary (PostgreSQL, MySQL) or one D1 database; replicas, read
   replicas, multi-region D1 and sharding are not covered. Changing topology is outside the certificate.
 - **D1 evidence is from the local Miniflare emulator**, not a deployed D1 database.
