@@ -31,7 +31,7 @@ describe.skipIf(!url)("MySQL tag generation store joined to a business transacti
 
   it("rollback of the business transaction leaves the generation unchanged", async () => {
     await reset("rolled")
-    await expect(provider.runInTransaction(async (scoped: never) => {
+    await expect(provider.runInTransaction(async (scoped) => {
       expect(await store.joinTransaction(scoped).advanceTagGeneration("rolled")).toBe("1")
       throw new Error("business failure after the advance")
     })).rejects.toThrow()
@@ -42,7 +42,7 @@ describe.skipIf(!url)("MySQL tag generation store joined to a business transacti
   it("rollback of an advance on an existing row restores its previous value", async () => {
     await reset("existing")
     await store.advanceTagGeneration("existing")
-    await expect(provider.runInTransaction(async (scoped: never) => {
+    await expect(provider.runInTransaction(async (scoped) => {
       await store.joinTransaction(scoped).advanceTagGeneration("existing")
       throw new Error("rolled back")
     })).rejects.toThrow()
@@ -51,7 +51,7 @@ describe.skipIf(!url)("MySQL tag generation store joined to a business transacti
 
   it("commit advances the generation exactly once and returns the committed value", async () => {
     await reset("committed")
-    const advanced = await provider.runInTransaction(async (scoped: never) => store.joinTransaction(scoped).advanceTagGeneration("committed"))
+    const advanced = await provider.runInTransaction(async (scoped) => store.joinTransaction(scoped).advanceTagGeneration("committed"))
     expect(advanced).toBe("1")
     expect(await store.getTagGeneration("committed")).toBe("1")
   })
@@ -60,7 +60,7 @@ describe.skipIf(!url)("MySQL tag generation store joined to a business transacti
     await reset("visibility")
     let seenOutside: string | undefined
     let seenInside: string | undefined
-    await provider.runInTransaction(async (scoped: never) => {
+    await provider.runInTransaction(async (scoped) => {
       const joined = store.joinTransaction(scoped)
       await joined.advanceTagGeneration("visibility")
       seenInside = await joined.getTagGeneration("visibility")
@@ -74,16 +74,23 @@ describe.skipIf(!url)("MySQL tag generation store joined to a business transacti
   it("loses no advance when eight joined transactions advance one tag concurrently", async () => {
     await reset("hot")
     const advanced = await Promise.all(Array.from({ length: 8 }, () =>
-      provider.runInTransaction(async (scoped: never) => store.joinTransaction(scoped).advanceTagGeneration("hot"))))
+      provider.runInTransaction(async (scoped) => store.joinTransaction(scoped).advanceTagGeneration("hot"))))
     expect(new Set(advanced).size).toBe(8)
     expect(advanced.map(Number).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     expect(await store.getTagGeneration("hot")).toBe("8")
   })
 
+  it("reads zero for a tag that has no row, on the transaction's session", async () => {
+    await reset("absent")
+    const read = await provider.runInTransaction(async (scoped) => store.joinTransaction(scoped).getTagGeneration("absent"))
+    expect(read).toBe("0")
+    expect(await store.getTagGeneration("absent")).toBe("0")
+  })
+
   it("keeps the standalone store working beside joined advances on the same tag", async () => {
     await reset("mixed")
     await store.advanceTagGeneration("mixed")
-    await provider.runInTransaction(async (scoped: never) => { await store.joinTransaction(scoped).advanceTagGeneration("mixed") })
+    await provider.runInTransaction(async (scoped) => { await store.joinTransaction(scoped).advanceTagGeneration("mixed") })
     expect(await store.advanceTagGeneration("mixed")).toBe("3")
   })
 })
@@ -108,7 +115,7 @@ describe("MySQL tag generation store joined to a transaction: statements", () =>
 
   it("advances on the transaction's session with the standalone statements and returns the generation read back", async () => {
     const scripted = scriptedTransaction(5)
-    const result = await scripted.provider.runInTransaction(async (scoped: never) => new MySqlTagGenerationStore(pool as never, "gens").joinTransaction(scoped).advanceTagGeneration("t1"))
+    const result = await scripted.provider.runInTransaction(async (scoped) => new MySqlTagGenerationStore(pool as never, "gens").joinTransaction(scoped).advanceTagGeneration("t1"))
     expect(result).toBe("5")
     expect(scripted.executed).toEqual([
       { sql: "INSERT INTO `gens`(scope,generation) VALUES(?,LAST_INSERT_ID(1)) ON DUPLICATE KEY UPDATE generation=LAST_INSERT_ID(generation+1)", params: ["t1"] },
@@ -118,7 +125,7 @@ describe("MySQL tag generation store joined to a transaction: statements", () =>
 
   it("reads a generation on the transaction's session, defaulting to zero", async () => {
     const scripted = scriptedTransaction(9)
-    const read = await scripted.provider.runInTransaction(async (scoped: never) => new MySqlTagGenerationStore(pool as never, "gens").joinTransaction(scoped).getTagGeneration("t2"))
+    const read = await scripted.provider.runInTransaction(async (scoped) => new MySqlTagGenerationStore(pool as never, "gens").joinTransaction(scoped).getTagGeneration("t2"))
     expect(read).toBe("9")
     expect(scripted.executed).toEqual([{ sql: "SELECT generation FROM `gens` WHERE scope=?", params: ["t2"] }])
   })
@@ -128,7 +135,7 @@ describe("MySQL tag generation store joined to a transaction: statements", () =>
     const scripted = scriptedTransaction(1, cause)
     // The provider re-wraps an error that escapes its work, so the store's own error is captured inside the work.
     let failure: unknown
-    await scripted.provider.runInTransaction(async (scoped: never) => {
+    await scripted.provider.runInTransaction(async (scoped) => {
       failure = await new MySqlTagGenerationStore(pool as never, "gens").joinTransaction(scoped).advanceTagGeneration("t3").then(() => null, (error: unknown) => error)
     })
     expect(failure).toBeInstanceOf(CacheAdapterError)
