@@ -46,10 +46,18 @@ export interface ConformanceSuiteSpec {
   checks?: readonly string[]
 }
 
+/** The engine a suite ran against, as the engine reports itself. Recorded so a certificate states what was tested. */
+export interface EvidenceDatabase {
+  engine: string
+  version: string
+}
+
 export interface GuaranteeEvidenceDocument {
   schemaVersion: 1
   runId: string
   adapter: string
+  /** Where the suite ran: the Node runtime and the database engine and version. Copied into each certification. */
+  environment: { runtime: string; runtimeVersion: string; databaseEngine: string; databaseVersion: string }
   records: GuaranteeEvidenceRecord[]
   checks: ConformanceCheckRecord[]
 }
@@ -82,9 +90,10 @@ function validateSpec(spec: ConformanceSuiteSpec): void {
  * Writes proven evidence for a suite. Callers must pass only the tests that ran and passed; `assertions` is their count.
  * Throws for unknown guarantee ids, so a typo can never reach a release record.
  */
-export async function writeGuaranteeEvidence(spec: ConformanceSuiteSpec, passedTests: readonly string[]): Promise<string> {
+export async function writeGuaranteeEvidence(spec: ConformanceSuiteSpec, passedTests: readonly string[], database: EvidenceDatabase): Promise<string> {
   validateSpec(spec)
   if (passedTests.length === 0) throw new Error(`${spec.adapter} evidence needs at least one passing test`)
+  if (!database || database.engine.trim() === "" || database.version.trim() === "") throw new Error(`${spec.adapter} evidence needs the database engine and version it ran against`)
   if (new Set(passedTests).size !== passedTests.length) throw new Error(`${spec.adapter} evidence lists a test name more than once`)
   const sourceDigest = createHash("sha256").update(await readFile(spec.sourceFile)).digest("hex")
   const recordedAt = new Date().toISOString()
@@ -94,6 +103,7 @@ export async function writeGuaranteeEvidence(spec: ConformanceSuiteSpec, passedT
     schemaVersion: 1,
     runId: process.env.FRAMEWORK_CONFORMANCE_RUN_ID ?? "local-latest",
     adapter: spec.adapter,
+    environment: { runtime: "node", runtimeVersion: process.version, databaseEngine: database.engine, databaseVersion: database.version },
     records: spec.guarantees.map(guaranteeId => ({ guaranteeId, adapter: spec.adapter, status: "proven", suite: spec.suite, assertions, tests, sourceDigest, recordedAt })),
     checks: (spec.checks ?? []).map(checkId => ({ checkId, adapter: spec.adapter, status: "proven", suite: spec.suite, assertions, tests, sourceDigest, recordedAt })),
   }
@@ -168,14 +178,22 @@ export class ConformanceEvidenceTracker {
    * expect.assertions, onTestFinished), and a test registered with raw `it` is invisible to the tracker, so both
    * sides are checked.
    */
-  async finish(fileTask: TaskTree | undefined): Promise<ConformanceFinish> {
+  async finish(fileTask: TaskTree | undefined, probeDatabase: () => Promise<EvidenceDatabase>): Promise<ConformanceFinish> {
     const reasons = this.#blockingReasons(fileTask)
     if (reasons.length > 0) {
       await rm(guaranteeEvidencePath(this.#spec.adapter), { force: true })
       return { status: "not-proven", reasons }
     }
+    // A failed probe must not leave an earlier proven file in place: the engine's version is part of the evidence.
+    let database: EvidenceDatabase
+    try {
+      database = await probeDatabase()
+    } catch (error) {
+      await rm(guaranteeEvidencePath(this.#spec.adapter), { force: true })
+      throw error
+    }
     const passed = this.outcome.passed
-    const path = await writeGuaranteeEvidence(this.#spec, passed)
+    const path = await writeGuaranteeEvidence(this.#spec, passed, database)
     return { status: "proven", path, assertions: passed.length }
   }
 

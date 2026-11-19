@@ -66,4 +66,7 @@ describe("D1 required guarantee conformance", () => {
     await fixture.close()
   })
 })
-afterAll(({}, suite) => evidence.finish(suite))
+afterAll(({}, suite) => evidence.finish(suite, async () => {
+  const fixture = await openD1Fixture()
+  try { return { engine: "sqlite (d1 via miniflare)", version: String(await fixture.db.prepare("SELECT sqlite_version() AS version").first<string>("version")) } } finally { await fixture.close() }
+}))

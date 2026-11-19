@@ -74,4 +74,7 @@ describe("PostgreSQL required guarantee conformance", () => {
     } finally { await db.end() }
   })
 })
-afterAll(({}, suite) => evidence.finish(suite))
+afterAll(({}, suite) => evidence.finish(suite, async () => {
+  const client = await connectPg()
+  try { return { engine: "postgresql", version: String((await client.query("SHOW server_version")).rows[0]?.server_version) } } finally { await client.end() }
+}))
