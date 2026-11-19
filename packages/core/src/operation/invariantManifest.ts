@@ -83,7 +83,8 @@ export interface InvariantManifestEntry {
 
 export interface OperationInvariantManifest {
   readonly manifestVersion: typeof INVARIANT_MANIFEST_VERSION
-  readonly framework: { readonly frameworkVersion: string; readonly sourceRevision: string }
+  /** The framework release only. The source revision is deliberately absent: it changes on every commit, so a stored expected manifest would drift each time. */
+  readonly framework: { readonly frameworkVersion: string }
   readonly entries: readonly InvariantManifestEntry[]
 }
 
@@ -152,7 +153,7 @@ export function compileInvariantManifest(input: CompileInvariantManifestInput): 
 
   return cloneAndFreezeDefinition({
     manifestVersion: INVARIANT_MANIFEST_VERSION,
-    framework: { frameworkVersion: input.plan.framework.frameworkVersion, sourceRevision: input.plan.framework.sourceRevision },
+    framework: { frameworkVersion: input.plan.framework.frameworkVersion },
     entries,
   }, true)
 }
@@ -258,18 +259,38 @@ function collectDifferences(path: string, actual: unknown, expected: unknown, ou
   if (canonicalJsonString(actual) !== canonicalJsonString(expected)) out.push(path)
 }
 
+const MALFORMED_EXPECTED = "expected invariant manifest is malformed"
+
+/**
+ * Fails closed on an expected manifest the comparison cannot trust: the wrong shape, an entry that is not an object or
+ * has no string id, two entries with one id, or a value canonical JSON rejects (a function, NaN, undefined in an array).
+ */
+function wellFormedExpectedEntries(expected: unknown): readonly InvariantManifestEntry[] {
+  if (!isPlainObject(expected) || !isPlainObject(expected.framework) || !Array.isArray(expected.entries)) fail(MALFORMED_EXPECTED)
+  try {
+    canonicalJsonString(expected)
+  } catch {
+    fail(MALFORMED_EXPECTED)
+  }
+  const ids = new Set<string>()
+  for (const entry of expected.entries) {
+    if (!isPlainObject(entry) || typeof entry.id !== "string") fail(MALFORMED_EXPECTED)
+    if (ids.has(entry.id)) fail(MALFORMED_EXPECTED)
+    ids.add(entry.id)
+  }
+  if (expected.manifestVersion !== INVARIANT_MANIFEST_VERSION) fail("expected invariant manifest version is unsupported")
+  return expected.entries as readonly InvariantManifestEntry[]
+}
+
 /**
  * Checks an actual manifest against a stored expected manifest (parsed JSON or the object itself). Opt-in: nothing
  * calls it at bootstrap. The error names entries and fields only, never values, policy conditions or input.
  */
 export function assertInvariantManifest(actual: OperationInvariantManifest, expected: unknown): void {
-  if (!isPlainObject(expected) || !Array.isArray(expected.entries) || !isPlainObject(expected.framework)) {
-    fail("expected invariant manifest is malformed")
-  }
-  if (expected.manifestVersion !== INVARIANT_MANIFEST_VERSION) fail("expected invariant manifest version is unsupported")
-  const expectedEntries = expected.entries as readonly InvariantManifestEntry[]
+  const expectedEntries = wellFormedExpectedEntries(expected)
+  const expectedFramework = (expected as { readonly framework: unknown }).framework
   const differences: string[] = []
-  collectDifferences("framework", actual.framework, expected.framework, differences)
+  collectDifferences("framework", actual.framework, expectedFramework, differences)
   const actualById = new Map(actual.entries.map(entry => [entry.id, entry] as const))
   const expectedById = new Map(expectedEntries.map(entry => [entry.id, entry] as const))
   for (const id of actualById.keys()) if (!expectedById.has(id)) differences.push(`${id}: entry added`)

@@ -55,7 +55,7 @@ function operations(): OperationRunner<any, any>[] {
 }
 
 /** A plan with two routes (one mutation with a resolver scope, one read with a fixed scope) and two unbound operations. */
-function fixture(options: { readonly runners?: readonly OperationRunner<any, any>[] } = {}) {
+function fixture(options: { readonly runners?: readonly OperationRunner<any, any>[]; readonly sourceRevision?: string } = {}) {
   const registry = new FrameworkDefinitionRegistry()
   registry.register({ kind: "policy", key: "orders.write", definitionVersion: 1, config: { action: "write" } })
   registry.register({ kind: "scopeResolver", key: "host-tenant", definitionVersion: 1, allowedTargetKinds: ["tenant"] })
@@ -66,7 +66,7 @@ function fixture(options: { readonly runners?: readonly OperationRunner<any, any
   registry.register({ kind: "route", key: "create-order-route", definitionVersion: 1, method: "post", path: "/orders", operationKey: "create-order", exposure: "authenticated", scopeResolution: { kind: "resolver", resolverKey: "host-tenant", allowedTargetKinds: ["tenant"] }, authorizationPlanKey: "orders.write", mutation: { allowed: true, idempotencyRequirement: "required" } })
   registry.register({ kind: "route", key: "get-order-route", definitionVersion: 1, method: "get", path: "/orders/:id", operationKey: "get-order", exposure: "authenticated", scopeResolution: { kind: "fixed", scope: { kind: "application", applicationKey: "orders-app" } }, authorizationPlanKey: "orders.write", mutation: { allowed: false } })
   const resolver = { key: "host-tenant", resolve: async () => createVerifiedScopeResolution("host-tenant", { kind: "tenant", tenantId: "one" }) }
-  const plan = compileFramework(registry, { frameworkVersion: "0.4.4", sourceRevision: "test", availableCapabilities: ["transactions"], scopeResolvers: [resolver], compiledAt: "2026-11-19T00:00:00.000Z" })
+  const plan = compileFramework(registry, { frameworkVersion: "0.4.4", sourceRevision: options.sourceRevision ?? "test", availableCapabilities: ["transactions"], scopeResolvers: [resolver], compiledAt: "2026-11-19T00:00:00.000Z" })
   return { plan, runners: options.runners ?? operations() }
 }
 
@@ -84,7 +84,16 @@ describe("compileInvariantManifest", () => {
       "route:get-order-route",
     ])
     expect(compiled().manifestVersion).toBe(INVARIANT_MANIFEST_VERSION)
-    expect(compiled().framework).toEqual({ frameworkVersion: "0.4.4", sourceRevision: "test" })
+    expect(compiled().framework).toEqual({ frameworkVersion: "0.4.4" })
+  })
+
+  it("omits the source revision so the stored manifest does not drift on every commit", () => {
+    const build = (sourceRevision: string) => {
+      const { plan, runners } = fixture({ sourceRevision })
+      return serializeInvariantManifest(compileInvariantManifest({ plan, operations: runners }))
+    }
+    expect(build("commit-aaaa")).toBe(build("commit-bbbb"))
+    expect(build("commit-aaaa")).not.toContain("commit-aaaa")
   })
 
   it("describes a read route with a fixed scope and no mutation guarantees", () => {
@@ -266,11 +275,64 @@ describe("assertInvariantManifest", () => {
     expectDrift(e => { e.framework.frameworkVersion = "0.4.5" }, /framework\.frameworkVersion/)
   })
 
-  it("fails closed on an unsupported or malformed expected manifest", () => {
+  it("fails closed on an unsupported expected manifest version", () => {
     const actual = compiled()
     expect(() => assertInvariantManifest(actual, { ...JSON.parse(serializeInvariantManifest(actual)), manifestVersion: 2 })).toThrow(/version is unsupported/)
+  })
+
+  it("fails closed on a structurally malformed expected manifest", () => {
+    const actual = compiled()
     expect(() => assertInvariantManifest(actual, { manifestVersion: 1 })).toThrow(/malformed/)
     expect(() => assertInvariantManifest(actual, "not a manifest")).toThrow(/malformed/)
+    expect(() => assertInvariantManifest(actual, null)).toThrow(/malformed/)
+  })
+
+  function expectMalformed(expected: unknown): void {
+    const actual = compiled()
+    expect(() => assertInvariantManifest(actual, expected)).toThrow(ConfigurationError)
+    expect(() => assertInvariantManifest(actual, expected)).toThrow(/expected invariant manifest is malformed/)
+  }
+  const parsed = () => JSON.parse(serializeInvariantManifest(compiled())) as any
+
+  it("fails closed when an expected entry is not a plain object", () => {
+    for (const entry of [null, "route:create-order-route", ["route:create-order-route"], 7]) {
+      const expected = parsed()
+      expected.entries[0] = entry
+      expectMalformed(expected)
+    }
+  })
+
+  it("fails closed when an expected entry has no string id", () => {
+    const missing = parsed()
+    delete missing.entries[0].id
+    expectMalformed(missing)
+    const numeric = parsed()
+    numeric.entries[0].id = 42
+    expectMalformed(numeric)
+  })
+
+  it("fails closed when two expected entries share an id instead of silently keeping one", () => {
+    const expected = parsed()
+    expected.entries.push({ ...expected.entries[0] })
+    expectMalformed(expected)
+  })
+
+  it("fails closed when expected contains a value canonical JSON rejects", () => {
+    const withFunction = parsed()
+    withFunction.entries[0].operation.transaction.extra = () => 1
+    expectMalformed(withFunction)
+    const withNaN = parsed()
+    withNaN.entries[0].operation.transaction.retry = NaN
+    expectMalformed(withNaN)
+    const withUndefinedInArray = parsed()
+    withUndefinedInArray.entries[0].operation.transaction.retry = { on: [undefined] }
+    expectMalformed(withUndefinedInArray)
+  })
+
+  it("fails closed when expected has no framework object", () => {
+    const expected = parsed()
+    delete expected.framework
+    expectMalformed(expected)
   })
 
   it("keeps drift errors detail-free: no expected or actual values appear in the message", () => {
