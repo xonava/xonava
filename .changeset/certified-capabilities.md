@@ -1,0 +1,5 @@
+---
+"@xonava/core": minor
+---
+
+Certified capabilities. `verifyCertificateSet` (`@xonava/core/bootstrap`) checks a per-adapter-build certificate set against a digest the deployer pins and returns a branded, frozen set. `assertCertifiedOperations` derives the guarantees each operation needs from the invariant manifest (transactions, atomic audit, outbox, required idempotency, tenant-scoped writes) and refuses a datasource whose adapter has no verified proven certification; messages name operation, guarantee and adapter package only. `compileFramework({ production: true })` now adds the reserved readiness requirement `framework-certified-operations`, satisfied only by `createCertifiedOperationsStartupCheck`. Evidence is bound to the set's framework version and revision, not the application's. `V1_REQUIRED_GUARANTEES` gains `mysql`. `requireProvenPersistenceCapability` and string `execution.evidence` are deprecated (removed in 0.5.0). The unused `GuaranteeCertificationRecord` and `GUARANTEE_CERTIFICATION_REQUIRED_FIELDS` are removed.

@@ -345,6 +345,9 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Deprecations
 
+- **`requireProvenPersistenceCapability` and string `execution.evidence` on providers.** A provider-declared path string is a
+  self-claim. Use `verifyCertificateSet` and `assertCertifiedOperations` from `@xonava/core/bootstrap` (see
+  [certification](spec/certification.md)); both are removed in 0.5.0.
 - **`InboxPort.replay()` `authorized: true`.** Any caller can pass this boolean. Pass `grant`, from
   `issueReplayGrant(plan, key)` in `@xonava/core/events`, instead. The boolean is still accepted when no
   grant is given and is removed in 0.5.0. A request with neither is refused.
@@ -444,6 +447,14 @@ These differences are intentional. The differential suites accept exactly these 
   changed the stored key format. Entries written before the upgrade are not read (no reader for the old
   format, by design: a cache), so tagged values are recomputed once, and instances on different versions
   do not share tagged entries during a rolling deployment.
+
+## Certified capabilities
+
+- `persistence.conditionalVersionedMutation` is not derived from operations: versioned entities are not in the compiled plan and
+  optimistic concurrency is enforced per write call, so no operation fact says it. Require it through a definition's
+  `requiredGuarantees` if needed.
+- Resources with their own `source` datasource are certified against the operation's `dataAccess.datasourceKey` only.
+- `compileFramework({ certifications })` still binds evidence to the application `sourceRevision`; certificate sets bind it to the set's framework revision.
 
 ## Tooling
 
