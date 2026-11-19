@@ -3,7 +3,8 @@ import { encodeExecutionScopeId, type ExecutionScope } from "../domain/execution
 import type { ScopeResolver } from "../security/scopeResolver.js"
 import { COMPILED_DURABLE_FORMAT_REGISTRY_V1, validateRegistry, type CompiledDurableFormatRegistry } from "../serialization/formatRegistry.js"
 import { canonicalSha256Hex } from "../serialization/canonicalJson.js"
-import { GUARANTEE_CERTIFICATION_SCHEMA, GUARANTEE_CERTIFICATION_SCHEMA_VERSION, GUARANTEE_IDS, type GuaranteeId } from "../spec/guarantees.js"
+import type { GuaranteeId } from "../spec/guarantees.js"
+import { assertGuaranteeCertification, CERTIFIED_OPERATIONS_CHECK_KEY } from "./certifiedCapabilities.js"
 import type { DatasourceDefinition, DelegationRuleDefinition, FrameworkDefinition, FrameworkDefinitionKind, FrameworkReference, RouteDefinition, ScopeResolverDefinition } from "./definition.js"
 import type { CompiledConsumerPlan, CompiledDatasourceBinding, CompiledDefinitionPlan, CompiledDelegationRule, CompiledEntityPlan, CompiledEventPlan, CompiledFrameworkPlan, CompiledJobPlan, CompiledOperationPlan, CompiledPolicyPlan, CompiledPortBindingRequirement, CompiledReadinessRequirement, CompiledReadModelPlan, CompiledRoutePlan, CompiledSchedulePlan, CompiledScopeResolverBinding, CompiledWorkerBinding, CompiledWorkflowPlan, GuaranteeCertificationV1 } from "./compiledPlan.js"
 import { definitionId, resolveDependencyOrder } from "./dependencyGraph.js"
@@ -17,7 +18,9 @@ export interface CompileFrameworkOptions {
   readonly frameworkVersion: string; readonly sourceRevision: string; readonly availableCapabilities?: readonly string[]
   readonly scopeResolvers?: readonly ScopeResolver[]; readonly certifications?: readonly GuaranteeCertificationV1[]
   readonly durableFormats?: CompiledDurableFormatRegistry; readonly evidenceArtifactDigests?: Readonly<Record<string, string>>
-  readonly compiledAt?: string; readonly production?: boolean
+  readonly compiledAt?: string; 
+  /** Production plan: adds the reserved readiness requirement `framework-certified-operations`, which only a passed `createCertifiedOperationsStartupCheck` satisfies, so the runtime is not READY before `assertCertifiedOperations` has passed. */
+  readonly production?: boolean
 }
 const SCOPE_KINDS = new Set<ExecutionScope["kind"]>(["application", "tenant", "platform", "system"])
 const HEX_256 = /^[a-f0-9]{64}$/
@@ -41,22 +44,12 @@ function normalize(definition: FrameworkDefinition): FrameworkDefinition {
   return cloneAndFreezeDefinition({ ...clone, ...(clone.requiredCapabilities ? { requiredCapabilities: [...new Set(clone.requiredCapabilities)].sort() } : {}), references: implicitReferences(clone) }, true)
 }
 function assertCertification(cert: GuaranteeCertificationV1, options: CompileFrameworkOptions): string {
-  if (cert.schema !== GUARANTEE_CERTIFICATION_SCHEMA || cert.schemaVersion !== GUARANTEE_CERTIFICATION_SCHEMA_VERSION) fail("invalid guarantee certification schema")
-  if (!GUARANTEE_IDS.includes(cert.guarantee)) fail(`invalid guarantee ${String(cert.guarantee)}`)
-  nonEmpty(cert.adapter?.packageName, "adapter.packageName"); nonEmpty(cert.adapter?.packageVersion, "adapter.packageVersion"); nonEmpty(cert.adapter?.adapterBuildId, "adapter.adapterBuildId")
-  if (!(["proven", "unsupported", "experimental"] as const).includes(cert.status)) fail(`invalid guarantee status ${String(cert.status)}`)
+  const key = assertGuaranteeCertification(cert, { frameworkVersion: options.frameworkVersion, sourceRevision: options.sourceRevision })
   if (cert.status === "proven") {
-    const evidence = cert.evidence
-    if (!evidence) fail(`proven certification ${cert.guarantee} has no evidence`)
-    if (!Number.isSafeInteger(evidence.suiteVersion) || evidence.suiteVersion < 1 || typeof evidence.artifactSha256 !== "string" || !HEX_256.test(evidence.artifactSha256)) fail(`invalid evidence for ${cert.guarantee}`)
-    nonEmpty(evidence.suiteId, "evidence.suiteId"); nonEmpty(evidence.artifactPath, "evidence.artifactPath")
-    if (evidence.sourceRevision !== options.sourceRevision || evidence.frameworkVersion !== options.frameworkVersion) fail(`stale evidence for ${cert.guarantee}`)
-    if (!Number.isFinite(Date.parse(evidence.executedAt))) fail(`invalid evidence timestamp for ${cert.guarantee}`)
-    const observed = options.evidenceArtifactDigests?.[evidence.artifactPath]
-    if (observed === undefined || observed !== evidence.artifactSha256) fail(`evidence digest mismatch for ${cert.guarantee}`)
-    if (cert.migration.state === "required-not-applied") fail(`required migration not applied for ${cert.guarantee}`)
+    const observed = options.evidenceArtifactDigests?.[cert.evidence!.artifactPath]
+    if (observed === undefined || observed !== cert.evidence!.artifactSha256) fail(`evidence digest mismatch for ${cert.guarantee}`)
   }
-  return `${cert.adapter.packageName}:${cert.adapter.adapterBuildId}:${cert.guarantee}`
+  return key
 }
 function validateFormats(registry: CompiledDurableFormatRegistry, definitions: readonly FrameworkDefinition[]): void {
   validateRegistry(registry.entries)
@@ -188,9 +181,10 @@ function compileOpenedRegistry(registry: FrameworkDefinitionRegistry, options: C
   const policyEntries = groups.get("policy") ?? []; const policyDigests = readonlyMap(policyEntries.map(([key, plan]) => [key, canonicalSha256Hex(plan)] as const))
   const datasources = readonlyMap((groups.get("datasource") ?? []).map(([key, plan]) => { const d = plan as CompiledDefinitionPlan & DatasourceDefinition; unique(d.capabilities, "datasource capability"); return [key, d] as const }))
   const readinessByKey = new Map<string, CompiledReadinessRequirement>(); const portsByKey = new Map<string, CompiledPortBindingRequirement>(); const workers: CompiledWorkerBinding[] = []
-  for (const definition of definitions) { for (const req of definition.readiness ?? []) { if (req.key === FRAMEWORK_SCHEMA_VERSION_CHECK_KEY) fail(`readiness requirement ${req.key} in ${definitionId(definition)} is reserved: the compiler adds it to every plan that declares a datasource`); const prior = readinessByKey.get(req.key); if (prior && prior.description !== req.description) fail(`conflicting readiness requirement ${req.key}`); readinessByKey.set(req.key, deepFreeze({ ...req })) }; for (const req of definition.requiredPorts ?? []) { const next = deepFreeze({ key: req.key, capability: req.capability, optional: req.optional === true }); const prior = portsByKey.get(req.key); if (prior && (prior.capability !== next.capability || prior.optional !== next.optional)) fail(`conflicting runtime port ${req.key}`); portsByKey.set(req.key, next) }; if (["consumer", "job", "schedule", "workflow"].includes(definition.kind)) workers.push(deepFreeze({ key: definition.key, definitionKey: definitionId(definition), kind: definition.kind as CompiledWorkerBinding["kind"] })) }
+  for (const definition of definitions) { for (const req of definition.readiness ?? []) { if (req.key === CERTIFIED_OPERATIONS_CHECK_KEY) fail(`readiness requirement ${req.key} in ${definitionId(definition)} is reserved: the compiler adds it to production plans`); if (req.key === FRAMEWORK_SCHEMA_VERSION_CHECK_KEY) fail(`readiness requirement ${req.key} in ${definitionId(definition)} is reserved: the compiler adds it to every plan that declares a datasource`); const prior = readinessByKey.get(req.key); if (prior && prior.description !== req.description) fail(`conflicting readiness requirement ${req.key}`); readinessByKey.set(req.key, deepFreeze({ ...req })) }; for (const req of definition.requiredPorts ?? []) { const next = deepFreeze({ key: req.key, capability: req.capability, optional: req.optional === true }); const prior = portsByKey.get(req.key); if (prior && (prior.capability !== next.capability || prior.optional !== next.optional)) fail(`conflicting runtime port ${req.key}`); portsByKey.set(req.key, next) }; if (["consumer", "job", "schedule", "workflow"].includes(definition.kind)) workers.push(deepFreeze({ key: definition.key, definitionKey: definitionId(definition), kind: definition.kind as CompiledWorkerBinding["kind"] })) }
   // A datasource is the plan's record of a bound database, and the framework's stores keep their tables in it: such a plan
   // becomes READY only after the framework schema version check passes.
+  if (options.production === true) readinessByKey.set(CERTIFIED_OPERATIONS_CHECK_KEY, { key: CERTIFIED_OPERATIONS_CHECK_KEY, description: "certified operations check passed (run by readyAfterStartupChecks)" })
   if (datasources.size > 0) readinessByKey.set(FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, { key: FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, description: "framework schema version check passed (run by readyAfterStartupChecks)" })
   registry.transition("COMPILING", "SEALED")
   return deepFreeze({ framework: { frameworkVersion: options.frameworkVersion, sourceRevision: options.sourceRevision, compiledAt: options.compiledAt ?? new Date().toISOString() }, definitions: {

@@ -1,0 +1,264 @@
+import { describe, expect, it } from "vitest"
+import { ConfigurationError } from "../../domain/errors"
+import { createOperation, type OperationRunner } from "../../operation/createOperation"
+import { createVerifiedScopeResolution } from "../../security/scopeResolver"
+import { canonicalSha256Hex } from "../../serialization/canonicalJson"
+import { FrameworkDefinitionRegistry } from "../definitionRegistry"
+import { compileFramework } from "../compiler"
+import { FrameworkRuntimeRegistry } from "../runtimeRegistry"
+import type { GuaranteeCertificationV1 } from "../compiledPlan"
+import {
+  CERTIFIED_OPERATIONS_CHECK_KEY,
+  GUARANTEE_DERIVATION_RULES,
+  assertCertifiedOperations,
+  createCertifiedOperationsStartupCheck,
+  deriveGuaranteeRequirements,
+  isVerifiedCertificateSet,
+  verifyCertificateSet,
+  type GuaranteeCertificateSetV1,
+} from "../certifiedCapabilities"
+import type { GuaranteeId } from "../../spec/guarantees"
+
+const FW = "0.4.4"
+const REV = "fw-rev-1"
+const PG = { packageName: "@x/pg", packageVersion: "1.0.0", adapterBuildId: "pg-b1" }
+const allow = { authorize: async () => ({ allowed: true }) }
+
+function cert(guarantee: GuaranteeId, status: "proven" | "experimental" | "unsupported" = "proven", adapter = PG, over: Record<string, unknown> = {}): GuaranteeCertificationV1 {
+  return {
+    schema: "framework.guarantee-certification", schemaVersion: 1, guarantee, adapter, status,
+    evidence: status === "proven" ? { suiteId: "pg", suiteVersion: 1, artifactPath: "ev.json", artifactSha256: "a".repeat(64), sourceRevision: REV, frameworkVersion: FW, executedAt: "2026-11-19T00:00:00.000Z", environment: { runtime: "node", runtimeVersion: "22", databaseEngine: "pg", databaseVersion: "17" } } : null,
+    topology: { mode: "single", limits: {}, assumptions: [] },
+    failureBehavior: { startupWhenRequired: "reject-configuration", runtimeIfTopologyChanges: "fail-closed" },
+    migration: { state: "not-required", migrationIds: [] },
+    ...over,
+  } as GuaranteeCertificationV1
+}
+function makeSet(guarantees: readonly GuaranteeId[], adapter = PG, over: Partial<GuaranteeCertificateSetV1> = {}): GuaranteeCertificateSetV1 {
+  return { schema: "framework.guarantee-certificate-set", schemaVersion: 1, adapter, frameworkVersion: FW, frameworkSourceRevision: REV, certifications: guarantees.map(g => cert(g, "proven", adapter)), ...over }
+}
+function verify(set: unknown, over: Record<string, unknown> = {}) {
+  return verifyCertificateSet(set, { pinnedSha256: canonicalSha256Hex(set), expectedAdapter: { packageName: PG.packageName, adapterBuildId: PG.adapterBuildId }, frameworkVersion: FW, ...over } as never)
+}
+function message(fn: () => unknown): string {
+  try { fn() } catch (error) { expect(error).toBeInstanceOf(ConfigurationError); return (error as Error).message }
+  throw new Error("expected throw")
+}
+
+interface Shape { atomicity?: "atomic-batch"; retry?: boolean; audit?: "atomic" | "durable" | "best-effort"; outbox?: boolean; datasource?: string | null; write?: boolean }
+function runner(key: string, shape: Shape): OperationRunner<any, any> {
+  const dataAccess = shape.datasource === null ? {} : { dataAccess: { kind: "declared" as const, datasourceKey: shape.datasource ?? "primary", resources: [{ kind: "entity" as const, key: "orders", access: shape.write === false ? "read" as const : "write" as const }] } }
+  const audit = shape.audit ? { audit: { action: "a", resourceType: "r", required: shape.audit !== "best-effort", auditGuarantee: shape.audit, resolveResourceId: () => "1" } } : {}
+  const outbox = shape.outbox ? { outbox: { required: true } } : {}
+  if (shape.atomicity === "atomic-batch") {
+    return createOperation<any, any>({ key, kind: "mutation", authorization: allow, atomicity: { kind: "atomic-batch" }, prepare: () => ({ commands: [], result: {} }), ...dataAccess, ...audit, ...outbox } as never)
+  }
+  return createOperation<any, any>({
+    key, kind: "mutation", authorization: allow,
+    atomicity: { kind: "standard", mode: "required", ...(shape.retry ? { retry: { maxAttempts: 2, on: ["deadlock"] } } : {}) },
+    ...audit, ...outbox, ...dataAccess,
+    execute: async () => ({}),
+  } as never)
+}
+function read(key: string, atomicity?: "preferred"): OperationRunner<any, any> {
+  return createOperation<any, any>({ key, kind: "read", ...(atomicity ? { atomicity: { kind: "standard", mode: atomicity } } : {}), dataAccess: { kind: "declared", datasourceKey: "primary", resources: [{ kind: "entity", key: "orders", access: "read" }] }, execute: async () => ({}) } as never)
+}
+
+interface RouteSpec { operation: string; scope?: "tenant" | "application"; idempotency?: "required" | "optional" | "forbidden" | "none" }
+function fixture(runners: OperationRunner<any, any>[], options: { routes?: RouteSpec[]; datasources?: { key: string; adapter: string; adapterBuildId?: string }[]; production?: boolean } = {}) {
+  const registry = new FrameworkDefinitionRegistry()
+  registry.register({ kind: "policy", key: "p", definitionVersion: 1, config: {} })
+  registry.register({ kind: "scopeResolver", key: "host-tenant", definitionVersion: 1, allowedTargetKinds: ["tenant"] })
+  for (const ds of options.datasources ?? [{ key: "primary", adapter: PG.packageName, adapterBuildId: PG.adapterBuildId }]) registry.register({ kind: "datasource", key: ds.key, definitionVersion: 1, adapter: ds.adapter, ...(ds.adapterBuildId ? { adapterBuildId: ds.adapterBuildId } : {}), capabilities: [] } as never)
+  for (const r of runners) registry.register({ kind: "operation", key: r.key, definitionVersion: 1 })
+  for (const route of options.routes ?? []) {
+    const tenant = route.scope === "tenant"
+    registry.register({
+      kind: "route", key: `${route.operation}-route`, definitionVersion: 1, method: "post", path: `/${route.operation}`, operationKey: route.operation, exposure: "authenticated",
+      scopeResolution: tenant ? { kind: "resolver", resolverKey: "host-tenant", allowedTargetKinds: ["tenant"] } : { kind: "fixed", scope: { kind: "application", applicationKey: "app" } },
+      authorizationPlanKey: "p",
+      mutation: route.idempotency === "none" || route.idempotency === undefined ? { allowed: false } : { allowed: true, idempotencyRequirement: route.idempotency },
+    } as never)
+  }
+  const resolver = { key: "host-tenant", resolve: async () => createVerifiedScopeResolution("host-tenant", { kind: "tenant", tenantId: "t" }) }
+  const plan = compileFramework(registry, { frameworkVersion: FW, sourceRevision: "app-rev", scopeResolvers: [resolver], compiledAt: "2026-11-19T00:00:00.000Z", ...(options.production ? { production: true } : {}) })
+  return { plan, runners, registry }
+}
+const flat = (derived: ReturnType<typeof deriveGuaranteeRequirements>, key: string) => derived.get(key)!.requirements.map(r => r.anyOf.join("|")).sort()
+
+describe("verifyCertificateSet", () => {
+  it("verifies a pinned set, freezes it deeply and brands it", () => {
+    const set = makeSet(["transaction.interactive"])
+    const verified = verify(set)
+    expect(isVerifiedCertificateSet(verified)).toBe(true)
+    expect(Object.isFrozen(verified)).toBe(true)
+    expect(Object.isFrozen(verified.certifications[0]!.adapter)).toBe(true)
+    expect(verified).not.toBe(set)
+  })
+
+  it("binds evidence to the set's framework revision, not to an application revision", () => {
+    expect(() => verify(makeSet(["audit.atomic"], PG, { frameworkSourceRevision: "other" }))).toThrow(/stale evidence/)
+  })
+
+  it("rejects any tampered field as a digest mismatch, naming only the package", () => {
+    const base = () => makeSet(["transaction.interactive", "outbox.atomic"])
+    const pinned = canonicalSha256Hex(base())
+    const mutations: ((s: any) => void)[] = [
+      s => { s.frameworkVersion = "9" }, s => { s.frameworkSourceRevision = "x" }, s => { s.adapter.packageVersion = "2" }, s => { s.adapter.adapterBuildId = "z" },
+      s => { s.certifications[0].status = "experimental" }, s => { s.certifications[0].evidence.artifactSha256 = "b".repeat(64) },
+      s => { s.certifications[1].topology.mode = "cluster" }, s => { s.certifications.pop() }, s => { s.extra = 1 },
+    ]
+    for (const mutate of mutations) {
+      const copy = JSON.parse(JSON.stringify(base()))
+      mutate(copy)
+      const text = message(() => verifyCertificateSet(copy, { pinnedSha256: pinned, expectedAdapter: { packageName: PG.packageName, adapterBuildId: PG.adapterBuildId }, frameworkVersion: FW }))
+      expect(text).toBe("certificate set for @x/pg: certificate digest mismatch")
+    }
+  })
+
+  it("rejects non-document input and a malformed pin without leaking values", () => {
+    for (const bogus of [null, undefined, 5, "x", [], () => 1]) expect(message(() => verifyCertificateSet(bogus, { pinnedSha256: "0".repeat(64), expectedAdapter: { packageName: "@x/pg", adapterBuildId: "b" }, frameworkVersion: FW }))).toBe("certificate set for @x/pg: certificate digest mismatch")
+    expect(() => verify(makeSet([]), { pinnedSha256: "ABC" })).toThrow(/pinned digest/)
+  })
+
+  it("never trusts a digest stored inside the document", () => {
+    const inner = canonicalSha256Hex(makeSet(["audit.atomic"]))
+    const set = { ...makeSet(["audit.atomic"]), sha256: inner }
+    expect(() => verifyCertificateSet(set, { pinnedSha256: inner, expectedAdapter: { packageName: PG.packageName, adapterBuildId: PG.adapterBuildId }, frameworkVersion: FW })).toThrow(/digest mismatch/)
+  })
+
+  it("rejects a wrong adapter package, build id and framework version", () => {
+    expect(message(() => verify(makeSet([]), { expectedAdapter: { packageName: "@x/other", adapterBuildId: PG.adapterBuildId } }))).toBe("certificate set for @x/other: adapter package mismatch")
+    expect(message(() => verify(makeSet([]), { expectedAdapter: { packageName: PG.packageName, adapterBuildId: "other" } }))).toBe("certificate set for @x/pg: adapter build id mismatch")
+    expect(message(() => verify(makeSet([]), { frameworkVersion: "0.4.5" }))).toBe("certificate set for @x/pg: framework version mismatch")
+  })
+
+  it("rejects stale evidence, unknown guarantee ids, a foreign certification adapter and duplicates", () => {
+    const stale = makeSet(["audit.atomic"]); (stale.certifications[0] as any).evidence.frameworkVersion = "0.4.3"
+    expect(() => verify(stale)).toThrow(/stale evidence for audit.atomic/)
+    expect(() => verify({ ...makeSet([]), certifications: [cert("nope" as GuaranteeId)] })).toThrow(/invalid guarantee/)
+    expect(() => verify({ ...makeSet([]), certifications: [cert("audit.atomic", "proven", { ...PG, adapterBuildId: "other" })] })).toThrow(/differs from the set adapter/)
+    expect(() => verify({ ...makeSet([]), certifications: [cert("audit.atomic"), cert("audit.atomic", "experimental")] })).toThrow(/duplicate certification audit.atomic/)
+    expect(() => verify({ ...makeSet([]), schema: "x" })).toThrow(/invalid schema/)
+    expect(() => verify({ ...makeSet([]), certifications: [cert("audit.atomic", "proven", PG, { migration: { state: "required-not-applied", migrationIds: [] } })] })).toThrow(/migration/)
+    expect(() => verify({ ...makeSet([]), certifications: [cert("audit.atomic", "proven", PG, { evidence: null })] })).toThrow(/no evidence/)
+  })
+
+  it("rejects an unbranded stand-in wherever a verified set is required", () => {
+    const verified = verify(makeSet(["transaction.interactive"]))
+    const { plan, runners } = fixture([runner("op", {})])
+    const forgeries: unknown[] = [{ ...verified }, JSON.parse(JSON.stringify(verified)), Object.create(verified), makeSet(["transaction.interactive"]), structuredClone(verified)]
+    for (const forged of forgeries) {
+      expect(isVerifiedCertificateSet(forged)).toBe(false)
+      expect(() => assertCertifiedOperations({ plan, operations: runners, certificateSets: [forged as never] })).toThrow(/not verified/)
+    }
+    expect(isVerifiedCertificateSet(verified)).toBe(true)
+  })
+})
+
+describe("deriveGuaranteeRequirements", () => {
+  it("documents every rule once", () => {
+    expect(GUARANTEE_DERIVATION_RULES.map(r => r.id)).toEqual(["transaction.interactive", "transaction.atomicBatch", "audit.atomic", "audit.durableEventual", "outbox.atomic", "idempotency.atomicCommitReceipt", "persistence.conditionalAuthorizedMutation"])
+  })
+
+  it("derives from each manifest shape", () => {
+    const f = fixture(
+      [runner("tx", {}), runner("batch", { atomicity: "atomic-batch" }), runner("aud", { audit: "atomic" }), runner("dur", { audit: "durable" }), runner("best", { audit: "best-effort" }), runner("box", { outbox: true }), read("plain"), read("pref", "preferred"), runner("idem", {}), runner("ten", {}), runner("tenRead", { write: false })],
+      { routes: [{ operation: "idem", idempotency: "required" }, { operation: "ten", scope: "tenant" }, { operation: "tenRead", scope: "tenant" }] },
+    )
+    const d = deriveGuaranteeRequirements(f.plan, f.runners)
+    expect(flat(d, "tx")).toEqual(["transaction.interactive"])
+    expect(flat(d, "batch")).toEqual(["transaction.atomicBatch"])
+    expect(flat(d, "aud")).toEqual(["audit.atomic", "transaction.interactive"])
+    expect(flat(d, "dur")).toEqual(["audit.durableEventual", "transaction.interactive"])
+    expect(flat(d, "best")).toEqual(["transaction.interactive"])
+    expect(flat(d, "box")).toEqual(["outbox.atomic", "transaction.interactive"])
+    expect(flat(d, "plain")).toEqual([])
+    expect(flat(d, "pref")).toEqual([])
+    expect(flat(d, "idem")).toEqual(["idempotency.atomicCommitReceipt", "transaction.interactive"])
+    expect(flat(d, "ten")).toEqual(["persistence.conditionalAuthorizedMutation", "transaction.interactive"])
+    expect(flat(d, "tenRead")).toEqual(["transaction.interactive"])
+  })
+
+  it("does not require idempotency for optional or forbidden routes", () => {
+    const f = fixture([runner("a", {}), runner("b", {})], { routes: [{ operation: "a", idempotency: "optional" }, { operation: "b", idempotency: "forbidden" }] })
+    const d = deriveGuaranteeRequirements(f.plan, f.runners)
+    expect(flat(d, "a")).toEqual(["transaction.interactive"])
+    expect(flat(d, "b")).toEqual(["transaction.interactive"])
+  })
+})
+
+describe("assertCertifiedOperations", () => {
+  it("passes when the bound adapter proves every derived guarantee", () => {
+    const f = fixture([runner("create", { audit: "atomic", outbox: true })], { routes: [{ operation: "create", scope: "tenant", idempotency: "required" }] })
+    const all: GuaranteeId[] = ["transaction.interactive", "audit.atomic", "outbox.atomic", "idempotency.atomicCommitReceipt", "persistence.conditionalAuthorizedMutation"]
+    expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, certificateSets: [verify(makeSet(all))] })).not.toThrow()
+  })
+
+  it("lists each missing guarantee by operation and adapter package only", () => {
+    const f = fixture([runner("create", { outbox: true })])
+    const text = message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, certificateSets: [verify(makeSet(["transaction.interactive"]))] }))
+    expect(text).toBe("operations are not certified (1):\n- create: missing proven outbox.atomic on @x/pg")
+    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, certificateSets: [] }))).toContain("create: missing proven transaction.interactive on @x/pg")
+  })
+
+  it("never lets experimental or unsupported certifications satisfy a requirement", () => {
+    const f = fixture([runner("create", {})])
+    for (const status of ["experimental", "unsupported"] as const) {
+      const set = verify({ ...makeSet([]), certifications: [cert("transaction.interactive", status)] })
+      expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, certificateSets: [set] })).toThrow(/missing proven transaction.interactive/)
+    }
+  })
+
+  it("refuses an operation that needs guarantees but declares no datasource, and one that names an unknown datasource", () => {
+    const none = fixture([runner("loose", { datasource: null })])
+    expect(message(() => assertCertifiedOperations({ plan: none.plan, operations: none.runners, certificateSets: [] }))).toContain("loose: requires transaction.interactive but declares no datasource")
+    const unknown = fixture([runner("lost", { datasource: "ghost" })])
+    expect(message(() => assertCertifiedOperations({ plan: unknown.plan, operations: unknown.runners, certificateSets: [] }))).toContain("lost: datasource is not in the compiled plan")
+  })
+
+  it("binds each operation to the adapter of its own datasource", () => {
+    const MY = { packageName: "@x/mysql", packageVersion: "1", adapterBuildId: "my-b1" }
+    const f = fixture([runner("on-pg", { datasource: "primary" }), runner("on-my", { datasource: "secondary", outbox: true })], {
+      datasources: [{ key: "primary", adapter: PG.packageName, adapterBuildId: PG.adapterBuildId }, { key: "secondary", adapter: MY.packageName }],
+    })
+    const pg = verify(makeSet(["transaction.interactive", "outbox.atomic"]))
+    const mySet = makeSet(["transaction.interactive"], MY)
+    const my = verifyCertificateSet(mySet, { pinnedSha256: canonicalSha256Hex(mySet), expectedAdapter: { packageName: MY.packageName, adapterBuildId: MY.adapterBuildId }, frameworkVersion: FW })
+    const text = message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, certificateSets: [pg, my] }))
+    expect(text).toBe("operations are not certified (1):\n- on-my: missing proven outbox.atomic on @x/mysql")
+  })
+
+  it("requires the datasource's pinned adapter build id when it declares one", () => {
+    const f = fixture([runner("op", {})], { datasources: [{ key: "primary", adapter: PG.packageName, adapterBuildId: "other-build" }] })
+    expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, certificateSets: [verify(makeSet(["transaction.interactive"]))] })).toThrow(/missing proven transaction.interactive/)
+  })
+
+  it("does not require anything of operations without derived guarantees", () => {
+    const f = fixture([read("plain")])
+    expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, certificateSets: [] })).not.toThrow()
+  })
+})
+
+describe("production readiness", () => {
+  it("keeps a production runtime out of READY until the certified-operations check passes", async () => {
+    const f = fixture([runner("op", {})], { production: true })
+    expect(f.plan.readiness.requirements.map(r => r.key)).toContain(CERTIFIED_OPERATIONS_CHECK_KEY)
+    const input = { plan: f.plan, operations: f.runners, certificateSets: [] as never[] }
+    expect(() => new FrameworkRuntimeRegistry(f.plan, f.registry).ready(new Set([CERTIFIED_OPERATIONS_CHECK_KEY]))).toThrow(/satisfied only by a passed startup check/)
+    await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version", check: async () => undefined }] })).rejects.toThrow(/framework-certified-operations/)
+    await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version", check: async () => undefined }, createCertifiedOperationsStartupCheck(input)] })).rejects.toThrow(/not certified/)
+    const passing = fixture([runner("op", {})], { production: true })
+    const ok = { plan: passing.plan, operations: passing.runners, certificateSets: [verify(makeSet(["transaction.interactive"]))] }
+    const runtime = new FrameworkRuntimeRegistry(passing.plan, passing.registry)
+    await runtime.readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version", check: async () => undefined }, createCertifiedOperationsStartupCheck(ok)] })
+    expect(runtime.get).toBeDefined()
+  })
+
+  it("is not required of a non-production plan and cannot be declared by a definition", () => {
+    expect(fixture([runner("op", {})]).plan.readiness.requirements.map(r => r.key)).not.toContain(CERTIFIED_OPERATIONS_CHECK_KEY)
+    const registry = new FrameworkDefinitionRegistry()
+    registry.register({ kind: "operation", key: "x", definitionVersion: 1, readiness: [{ key: CERTIFIED_OPERATIONS_CHECK_KEY, description: "d" }] })
+    expect(() => compileFramework(registry, { frameworkVersion: FW, sourceRevision: "r" })).toThrow(/reserved/)
+  })
+})
