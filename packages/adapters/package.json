@@ -113,25 +113,28 @@
       "types": "./dist/storage/index.d.ts",
       "default": "./dist/storage/index.js"
     },
-    "./drizzle-pg/buildId": {
+    "./drizzle-pg-build": {
       "types": "./dist/drizzle-pg/buildId.d.ts",
       "default": "./dist/drizzle-pg/buildId.js"
     },
-    "./certificates/pg": {
+    "./pg-certificate": {
+      "types": "./dist/certificates/pg.d.ts",
       "default": "./dist/certificates/pg.json"
     },
-    "./drizzle-mysql/buildId": {
+    "./drizzle-mysql-build": {
       "types": "./dist/drizzle-mysql/buildId.d.ts",
       "default": "./dist/drizzle-mysql/buildId.js"
     },
-    "./certificates/mysql": {
+    "./mysql-certificate": {
+      "types": "./dist/certificates/mysql.d.ts",
       "default": "./dist/certificates/mysql.json"
     },
-    "./drizzle-d1/buildId": {
+    "./drizzle-d1-build": {
       "types": "./dist/drizzle-d1/buildId.d.ts",
       "default": "./dist/drizzle-d1/buildId.js"
     },
-    "./certificates/d1": {
+    "./d1-certificate": {
+      "types": "./dist/certificates/d1.d.ts",
       "default": "./dist/certificates/d1.json"
     }
   },
