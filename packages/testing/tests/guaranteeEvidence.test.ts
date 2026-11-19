@@ -186,7 +186,7 @@ describe("conformance evidence tracker", () => {
     })
     await withEnv(configured, () => suite.runAll())
 
-    const finished = await withEnv(configured, () => suite.finish(undefined, probeDatabase))
+    const finished = await withEnv(configured, () => suite.finish())
     expect(finished).toEqual({ status: "proven", path: resolve(evidenceRoot, runId, phase, "tracker-pass-guarantees.json"), assertions: 3 })
     if (finished.status !== "proven") throw new Error("expected proven evidence")
     const document = await readJson(finished.path)
@@ -209,7 +209,7 @@ describe("conformance evidence tracker", () => {
     await withEnv(configured, () => suite.runAll())
     expect(suite.tracker.outcome).toMatchObject({ passed: ["passes", "passes after the failure"], failed: ["fails"], unrun: [], complete: false })
 
-    const finished = await withEnv(configured, () => suite.finish(undefined, probeDatabase))
+    const finished = await withEnv(configured, () => suite.finish())
     expect(finished).toEqual({ status: "not-proven", reasons: ["failed: fails", "vitest reports fail: fails"] })
     expect(await exists(path)).toBe(false)
   })
@@ -222,7 +222,7 @@ describe("conformance evidence tracker", () => {
     suite.it("never starts (for example beforeAll threw)", () => undefined)
     await withEnv(configured, () => suite.runAll((name) => name === "runs"))
 
-    const finished = await withEnv(configured, () => suite.finish(undefined, probeDatabase))
+    const finished = await withEnv(configured, () => suite.finish())
     expect(finished).toEqual({
       status: "not-proven",
       reasons: ["did not run: never starts (for example beforeAll threw)", "vitest reports no result: never starts (for example beforeAll threw)"],
@@ -233,7 +233,7 @@ describe("conformance evidence tracker", () => {
   it("treats a suite with no registered tests as not proven", async () => {
     const source = await sourceFile("tracker-empty.test.ts", "empty suite")
     const suite = harness({ adapter: "tracker-empty", suite: "te", sourceFile: source, guarantees: ["audit.atomic"] })
-    expect(await withEnv(configured, () => suite.finish(undefined, probeDatabase))).toEqual({ status: "not-proven", reasons: ["no tests registered"] })
+    expect(await withEnv(configured, () => suite.finish())).toEqual({ status: "not-proven", reasons: ["no tests registered"] })
   })
 
   it("rejects duplicate test names and invalid specs when the tracker is built", async () => {
