@@ -3,10 +3,8 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
-import { GUARANTEE_IDS as CORE_GUARANTEE_IDS } from "../../core/src/spec/guarantees"
 import {
   ConformanceEvidenceTracker,
-  EVIDENCE_GUARANTEE_IDS,
   everyVitestTestPassed,
   writeCrashEvidence,
   writeGuaranteeEvidence,
@@ -168,10 +166,6 @@ describe("guarantee evidence writer", () => {
     const source = await sourceFile("custom-adapter.test.ts", "x")
     const path = await withEnv(configured, () => writeGuaranteeEvidence({ adapter: "custom-store", suite: "s", sourceFile: source, guarantees: ["outbox.atomic"] }, ["t"]))
     expect(await readJson(path)).toMatchObject({ adapter: "custom-store", records: [expect.objectContaining({ adapter: "custom-store", status: "proven" })] })
-  })
-
-  it("keeps the evidence id list identical to core GUARANTEE_IDS", () => {
-    expect([...EVIDENCE_GUARANTEE_IDS].sort()).toEqual([...CORE_GUARANTEE_IDS].sort())
   })
 })
 

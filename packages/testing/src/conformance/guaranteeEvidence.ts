@@ -1,30 +1,9 @@
 import { createHash } from "node:crypto"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { isAbsolute, resolve } from "node:path"
+import { GUARANTEE_IDS } from "@xonava/core/bootstrap"
 
 export type GuaranteeStatus = "proven" | "unsupported" | "experimental"
-
-// Mirrors GUARANTEE_IDS in packages/core/src/spec/guarantees.ts. Core does not export that list from a public
-// subpath, so tests/guaranteeEvidence.test.ts asserts the two lists stay identical.
-export const EVIDENCE_GUARANTEE_IDS: readonly string[] = [
-  "transaction.interactive",
-  "transaction.atomicBatch",
-  "persistence.conditionalVersionedMutation",
-  "persistence.conditionalAuthorizedMutation",
-  "audit.atomic",
-  "audit.durableEventual",
-  "outbox.atomic",
-  "inbox.transactional",
-  "idempotency.atomicCommitReceipt",
-  "cacheGeneration.atomic",
-  "read.strong",
-  "read.session",
-  "read.eventual",
-  "cursor.keyset",
-  "lease.fenced",
-  "exactDecimal",
-  "streamingRead",
-]
 
 /** Crash/replay evidence must cover at least this many repetitions per failpoint to be proven. */
 export const CRASH_REQUIRED_REPETITIONS = 20
@@ -61,7 +40,7 @@ export interface ConformanceSuiteSpec {
   suite: string
   /** Absolute path of the suite's own source file. Its bytes are hashed into sourceDigest. */
   sourceFile: string
-  /** Core guarantee ids this suite proves. Every id must be in GUARANTEE_IDS. */
+  /** Core guarantee ids this suite proves. Every id must be in GUARANTEE_IDS (core). */
   guarantees: readonly string[]
   /** Non-guarantee properties the suite also proves; emitted under `checks`, never `records`. */
   checks?: readonly string[]
@@ -88,12 +67,12 @@ function validateSpec(spec: ConformanceSuiteSpec): void {
   if (spec.suite.trim() === "") throw new Error(`${spec.adapter} evidence needs a non-empty suite name`)
   if (!isAbsolute(spec.sourceFile)) throw new Error(`${spec.adapter} evidence sourceFile must be an absolute path`)
   if (spec.guarantees.length === 0) throw new Error(`${spec.adapter} evidence needs at least one guarantee id`)
-  const unknown = spec.guarantees.filter(id => !EVIDENCE_GUARANTEE_IDS.includes(id))
+  const unknown = spec.guarantees.filter(id => !(GUARANTEE_IDS as readonly string[]).includes(id))
   if (unknown.length > 0) throw new Error(`${spec.adapter} evidence names unknown guarantee id(s): ${unknown.join(", ")}`)
   const checks = spec.checks ?? []
   for (const id of checks) {
     if (!CHECK_ID_PATTERN.test(id)) throw new Error(`${spec.adapter} evidence check id ${JSON.stringify(id)} is malformed`)
-    if (EVIDENCE_GUARANTEE_IDS.includes(id)) throw new Error(`${spec.adapter} evidence check ${id} is a guarantee id; list it under guarantees`)
+    if ((GUARANTEE_IDS as readonly string[]).includes(id)) throw new Error(`${spec.adapter} evidence check ${id} is a guarantee id; list it under guarantees`)
   }
   const all = [...spec.guarantees, ...checks]
   if (new Set(all).size !== all.length) throw new Error(`${spec.adapter} evidence lists a guarantee or check more than once`)

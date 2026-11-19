@@ -3,6 +3,9 @@ import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity.js"
 import { compileInvariantManifest, type AnyOperationRunner, type InvariantManifestEntry } from "../operation/invariantManifest.js"
 import { canonicalSha256Hex } from "../serialization/canonicalJson.js"
 import { GUARANTEE_CERTIFICATION_SCHEMA, GUARANTEE_CERTIFICATION_SCHEMA_VERSION, GUARANTEE_IDS, type GuaranteeId } from "../spec/guarantees.js"
+
+/** The guarantee vocabulary, exported so that release tooling and conformance suites share one list with the verifier. */
+export { GUARANTEE_IDS, V1_REQUIRED_GUARANTEES, type GuaranteeId, type V1AdapterKey } from "../spec/guarantees.js"
 import type { CompiledFrameworkPlan, GuaranteeCertificationV1 } from "./compiledPlan.js"
 import type { FrameworkStartupCheck } from "./readiness.js"
 
