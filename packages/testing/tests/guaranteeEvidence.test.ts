@@ -475,3 +475,59 @@ describe("validation and fallback edge cases", () => {
     expect(await readJson(path)).toMatchObject({ status: "incomplete", failpoints: [] })
   })
 })
+
+describe("per-guarantee coverage, observed migrations and adapter build", () => {
+  const migration = { source: "xonava_schema_version", state: "required-and-applied" as const, schemaVersion: "0002_next", migrationIds: ["0001_framework", "0002_next"] }
+  const build = { packageName: "@xonava/adapters/drizzle-pg", adapterBuildId: "a".repeat(64) }
+
+  it("cites for each guarantee and check only the tests its coverage names, counting only those as assertions", async () => {
+    const source = await sourceFile("coverage.test.ts", "suite body")
+    const path = await withEnv(configured, () => writeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["outbox.atomic", "audit.atomic"], checks: ["temporal.atomicAppend"], coverage: { "outbox.atomic": ["a", "b"], "audit.atomic": ["b"], "temporal.atomicAppend": ["c"] } }, ["a", "b", "c"]))
+    const document = await readJson(path)
+    const records = document.records as Array<{ guaranteeId: string; assertions: number; tests: string[] }>
+    expect(records.map((record) => [record.guaranteeId, record.assertions, record.tests])).toEqual([["outbox.atomic", 2, ["a", "b"]], ["audit.atomic", 1, ["b"]]])
+    expect((document.checks as Array<{ tests: string[] }>)[0]!.tests).toEqual(["c"])
+  })
+
+  it("rejects coverage that leaves a guarantee without a test, names an unknown id, repeats a test, or cites a test that did not pass", async () => {
+    const source = await sourceFile("coverage-bad.test.ts", "suite body")
+    const spec = { adapter: "pg", suite: "s", sourceFile: source, guarantees: ["outbox.atomic", "audit.atomic"] }
+    await expect(withEnv(configured, () => writeEvidence({ ...spec, coverage: { "outbox.atomic": ["a"] } }, ["a"]))).rejects.toThrow(/coverage names no test for audit\.atomic/)
+    await expect(withEnv(configured, () => writeEvidence({ ...spec, coverage: { "outbox.atomic": ["a"], "audit.atomic": [] } }, ["a"]))).rejects.toThrow(/coverage names no test for audit\.atomic/)
+    await expect(withEnv(configured, () => writeEvidence({ ...spec, coverage: { "outbox.atomic": ["a"], "audit.atomic": ["a"], "inbox.transactional": ["a"] } }, ["a"]))).rejects.toThrow(/unknown guarantee or check id\(s\): inbox\.transactional/)
+    await expect(withEnv(configured, () => writeEvidence({ ...spec, coverage: { "outbox.atomic": ["a", "a"], "audit.atomic": ["a"] } }, ["a"]))).rejects.toThrow(/lists a test twice for outbox\.atomic/)
+    await expect(withEnv(configured, () => writeEvidence({ ...spec, coverage: { "outbox.atomic": ["a"], "audit.atomic": ["ghost"] } }, ["a"]))).rejects.toThrow(/cites test\(s\) that did not pass: ghost/)
+  })
+
+  it("is not proven when coverage cites a test that was never registered, and removes any earlier proven file", async () => {
+    const source = await sourceFile("coverage-unregistered.test.ts", "x")
+    const spec = { adapter: "covunreg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"], coverage: { "audit.atomic": ["registered", "typo"] } }
+    const tracker = new ConformanceEvidenceTracker(spec)
+    const register = tracker.wrap(() => undefined)
+    register("registered", () => undefined)
+    const finished = await withEnv(configured, () => tracker.finish({ type: "file", tasks: [{ type: "test", name: "registered", result: { state: "pass" } }] }, probeDatabase))
+    expect(finished.status).toBe("not-proven")
+    expect(finished).toMatchObject({ reasons: expect.arrayContaining(["did not run: registered", "coverage cites a test that is not registered: typo"]) })
+  })
+
+  it("records the migrations and the adapter build the suite observed, in the document", async () => {
+    const source = await sourceFile("observed.test.ts", "x")
+    const path = await withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["a"], { ...TEST_DATABASE, migration, adapterBuild: build }))
+    expect(await readJson(path)).toMatchObject({ migration, adapterBuild: build })
+    const withoutProbe = await withEnv(configured, () => writeGuaranteeEvidence({ adapter: "custom", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["a"], TEST_DATABASE))
+    const plain = await readJson(withoutProbe)
+    expect(plain).not.toHaveProperty("migration")
+    expect(plain).not.toHaveProperty("adapterBuild")
+  })
+
+  it("rejects observed migrations that are empty, repeated, in the wrong order for their schema version, or not required-and-applied; and an unnamed build", async () => {
+    const source = await sourceFile("observed-bad.test.ts", "x")
+    const write = (probe: Record<string, unknown>) => withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["a"], { ...TEST_DATABASE, ...probe } as never))
+    await expect(write({ migration: { ...migration, migrationIds: [] } })).rejects.toThrow(/non-empty list of distinct ids/)
+    await expect(write({ migration: { ...migration, migrationIds: ["0001_framework", "0001_framework"] } })).rejects.toThrow(/non-empty list of distinct ids/)
+    await expect(write({ migration: { ...migration, schemaVersion: "0001_framework" } })).rejects.toThrow(/schemaVersion must be the last applied migration id/)
+    await expect(write({ migration: { ...migration, state: "pending" } })).rejects.toThrow(/state must be required-and-applied/)
+    await expect(write({ migration: { ...migration, source: " " } })).rejects.toThrow(/needs the table it was read from/)
+    await expect(write({ adapterBuild: { packageName: "", adapterBuildId: "x" } })).rejects.toThrow(/needs a package name and build id/)
+  })
+})
