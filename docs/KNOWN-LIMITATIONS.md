@@ -286,6 +286,10 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Operations and transactions
 
+- **The invariant manifest excludes imperative effects.** `compileInvariantManifest` reports only the effects a definition
+  declares (`outbox.required`, `afterCommit` hooks, declared guarantees). Durable effects, outbox records, jobs and events
+  staged inside `execute()` are not in it, and optimistic concurrency is recorded as enforced per write call, not per
+  operation. See [invariant manifest](typescript/operations.md#invariant-manifest).
 - **MySQL sequence first allocation can deadlock.** Concurrent first allocations of one `sequences` key
   can deadlock (InnoDB error 1213) when the transaction holding the key rolls back. The database aborts one
   caller, which sees a `RetryablePersistenceError` with `classification: "deadlock"`. Declare

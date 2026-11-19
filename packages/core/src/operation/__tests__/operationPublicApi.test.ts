@@ -44,8 +44,11 @@ describe("operation public API", () => {
   it("exports only the operation entry points at runtime", () => {
     expect(Object.keys(operationApi).sort()).toEqual([
       "DEFAULT_EXECUTION_BUDGET",
+      "INVARIANT_MANIFEST_VERSION",
       "OperationCommittedEffectError",
       "assertExecutionActive",
+      "assertInvariantManifest",
+      "compileInvariantManifest",
       "createExecutionDeadline",
       "createOperation",
       "createOperationContext",
@@ -57,6 +60,7 @@ describe("operation public API", () => {
       "openRawDataAccess",
       "runOperation",
       "runOperationDetailed",
+      "serializeInvariantManifest",
       "validateExecutionBudget",
     ])
   })
