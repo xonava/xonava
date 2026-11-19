@@ -349,3 +349,165 @@ describe("assertInvariantManifest", () => {
     expect(message).not.toContain("order.create")
   })
 })
+
+/** A plan with only the given operations registered (no routes), for unbound-entry cases. */
+function planWithOperations(keys: readonly string[]) {
+  const registry = new FrameworkDefinitionRegistry()
+  for (const key of keys) registry.register({ kind: "operation", key, definitionVersion: 1 })
+  return compileFramework(registry, { frameworkVersion: "0.4.4", sourceRevision: "test", compiledAt: "2026-11-19T00:00:00.000Z" })
+}
+
+describe("compileInvariantManifest edge cases", () => {
+  it("fails closed when a route references an operation that has no runner and is not in the plan", () => {
+    const { plan, runners } = fixture()
+    const route = plan.routes.get("create-order-route")!
+    const broken = { ...plan, routes: new Map([["ghost-route", { ...route, routeKey: "ghost-route", operationKey: "no-such-op" }]]) }
+    expect(() => compileInvariantManifest({ plan: broken, operations: runners })).toThrow(ConfigurationError)
+    expect(() => compileInvariantManifest({ plan: broken, operations: runners })).toThrow(/no operation runner for route ghost-route/)
+  })
+
+  it("sorts unbound entries and string arrays with three or more elements", () => {
+    const runner = (key: string) => createOperation<void, void>({
+      key,
+      kind: "mutation",
+      authorization: allow,
+      atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["serialization_failure", "lock_timeout", "deadlock"] } },
+      execute: async () => undefined,
+    })
+    const plan = planWithOperations(["zeta-op", "alpha-op", "mid-op"])
+    const manifest = compileInvariantManifest({ plan, operations: [runner("zeta-op"), runner("alpha-op"), runner("mid-op")] })
+    expect(manifest.entries.map(entry => entry.id)).toEqual(["operation:alpha-op", "operation:mid-op", "operation:zeta-op"])
+    expect(manifest.entries[0]!.operation.transaction.retry!.on).toEqual(["deadlock", "lock_timeout", "serialization_failure"])
+  })
+
+  it("sorts a large unbound set into exact id order, exercising the merge phase of the sort", () => {
+    const keys = Array.from({ length: 40 }, (_, index) => `op-${String((index * 17) % 40).padStart(2, "0")}`)
+    const plan = planWithOperations(keys)
+    const operations = keys.map(key => createOperation<void, void>({ key, kind: "read", execute: async () => undefined }))
+    const ids = compileInvariantManifest({ plan, operations }).entries.map(entry => entry.id)
+    // The expectation is sorted independently of the code under test, never by sorting the actual ids.
+    expect(ids).toEqual(keys.map(key => `operation:${key}`).sort())
+    expect(ids).toHaveLength(40)
+  })
+
+  it("sorts data access resources by kind and key and records each resource's source", () => {
+    const plan = planWithOperations(["resourced"])
+    const operation = createOperation<void, void>({
+      key: "resourced",
+      kind: "mutation",
+      authorization: allow,
+      atomicity: { kind: "standard", mode: "required" },
+      dataAccess: {
+        kind: "declared",
+        datasourceKey: "primary",
+        resources: [
+          { kind: "port", key: "mailer", access: "read", source: "outbox-store" },
+          { kind: "entity", key: "orders", access: "write" },
+          { kind: "read-model", key: "summaries", access: "read" },
+          { kind: "entity", key: "accounts", access: "read" },
+          { kind: "port", key: "clock", access: "read" },
+          { kind: "entity", key: "audits", access: "read", source: "replica" },
+        ],
+      },
+      execute: async () => undefined,
+    })
+    const [entry] = compileInvariantManifest({ plan, operations: [operation] }).entries
+    expect(entry!.operation.dataAccess!.resources.map(resource => `${resource.kind}:${resource.key}`)).toEqual([
+      "entity:accounts",
+      "entity:audits",
+      "entity:orders",
+      "port:clock",
+      "port:mailer",
+      "read-model:summaries",
+    ])
+    expect(entry!.operation.dataAccess!.resources.find(resource => resource.key === "audits")!.source).toBe("replica")
+    expect(entry!.operation.dataAccess!.resources.find(resource => resource.key === "accounts")!.source).toBeNull()
+  })
+
+  it("reports the execution mode and atomic-batch fallback an operation declares", () => {
+    const plan = planWithOperations(["transactional", "fallback"])
+    const transactional = createOperation<void, void>({
+      key: "transactional",
+      kind: "mutation",
+      authorization: allow,
+      atomicity: { kind: "standard", mode: "required" },
+      execution: { kind: "transaction" },
+      execute: async () => undefined,
+    })
+    const fallback = createOperation<void, string>({
+      key: "fallback",
+      kind: "mutation",
+      authorization: allow,
+      atomicity: { kind: "standard", mode: "required" },
+      atomicBatch: { prepare: () => ({ commands: [], result: "ok" }) },
+      execute: async () => "ok",
+    })
+    const manifest = compileInvariantManifest({ plan, operations: [transactional, fallback] })
+    const transactionOf = (key: string) => manifest.entries.find(entry => entry.operationKey === key)!.operation.transaction
+    expect(transactionOf("transactional")).toMatchObject({ execution: "transaction", atomicBatchFallback: false })
+    expect(transactionOf("fallback")).toMatchObject({ execution: "none", atomicBatchFallback: true })
+  })
+
+  it("records a retry without backoff as null backoff", () => {
+    const plan = planWithOperations(["retrying"])
+    const operation = createOperation<void, void>({
+      key: "retrying",
+      kind: "mutation",
+      authorization: allow,
+      atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["deadlock"] } },
+      execute: async () => undefined,
+    })
+    const [entry] = compileInvariantManifest({ plan, operations: [operation] }).entries
+    expect(entry!.operation.transaction.retry).toEqual({ maxAttempts: 2, on: ["deadlock"], backoff: null })
+  })
+})
+
+describe("assertInvariantManifest drift precision", () => {
+  function driftMessage(actual: OperationInvariantManifest, expected: unknown): string {
+    try {
+      assertInvariantManifest(actual, expected)
+    } catch (error) {
+      return (error as Error).message
+    }
+    return ""
+  }
+  const create = (expected: any) => expected.entries.find((e: any) => e.id === "route:create-order-route")
+
+  it("reports exactly one difference with its full field path and the singular wording", () => {
+    const actual = compiled()
+    const expected = JSON.parse(serializeInvariantManifest(actual))
+    create(expected).operation.transaction.retry.maxAttempts = 9
+    expect(driftMessage(actual, expected)).toBe("invariant manifest drift (1 difference):\n- route:create-order-route.operation.transaction.retry.maxAttempts")
+  })
+
+  it("counts each difference once in the plural wording", () => {
+    const actual = compiled()
+    const expected = JSON.parse(serializeInvariantManifest(actual))
+    create(expected).operation.transaction.retry.maxAttempts = 9
+    create(expected).operation.occ.enforcedBy = "none-declared"
+    expect(driftMessage(actual, expected)).toBe(
+      "invariant manifest drift (2 differences):\n- route:create-order-route.operation.occ.enforcedBy\n- route:create-order-route.operation.transaction.retry.maxAttempts",
+    )
+  })
+
+  it("reports a field the expected manifest lacks", () => {
+    const actual = compiled()
+    const expected = JSON.parse(serializeInvariantManifest(actual))
+    delete create(expected).operation.audit
+    expect(driftMessage(actual, expected)).toBe("invariant manifest drift (1 difference):\n- route:create-order-route.operation.audit")
+  })
+
+  it("reports a field the expected manifest has and the actual manifest does not", () => {
+    const actual = compiled()
+    const expected = JSON.parse(serializeInvariantManifest(actual))
+    create(expected).operation.extra = true
+    expect(driftMessage(actual, expected)).toBe("invariant manifest drift (1 difference):\n- route:create-order-route.operation.extra")
+  })
+
+  it("reports an object the expected manifest replaces with a primitive as one difference at that path", () => {
+    const actual = compiled()
+    const expected = JSON.parse(serializeInvariantManifest(actual))
+    create(expected).entryPoint = "replaced"
+    expect(driftMessage(actual, expected)).toBe("invariant manifest drift (1 difference):\n- route:create-order-route.entryPoint")
+  })
+})

@@ -259,23 +259,21 @@ function collectDifferences(path: string, actual: unknown, expected: unknown, ou
   if (canonicalJsonString(actual) !== canonicalJsonString(expected)) out.push(path)
 }
 
-const MALFORMED_EXPECTED = "expected invariant manifest is malformed"
-
 /**
  * Fails closed on an expected manifest the comparison cannot trust: the wrong shape, an entry that is not an object or
  * has no string id, two entries with one id, or a value canonical JSON rejects (a function, NaN, undefined in an array).
  */
 function wellFormedExpectedEntries(expected: unknown): readonly InvariantManifestEntry[] {
-  if (!isPlainObject(expected) || !isPlainObject(expected.framework) || !Array.isArray(expected.entries)) fail(MALFORMED_EXPECTED)
+  if (!isPlainObject(expected) || !isPlainObject(expected.framework) || !Array.isArray(expected.entries)) fail("expected invariant manifest is malformed")
   try {
     canonicalJsonString(expected)
   } catch {
-    fail(MALFORMED_EXPECTED)
+    fail("expected invariant manifest is malformed")
   }
   const ids = new Set<string>()
   for (const entry of expected.entries) {
-    if (!isPlainObject(entry) || typeof entry.id !== "string") fail(MALFORMED_EXPECTED)
-    if (ids.has(entry.id)) fail(MALFORMED_EXPECTED)
+    if (!isPlainObject(entry) || typeof entry.id !== "string") fail("expected invariant manifest is malformed")
+    if (ids.has(entry.id)) fail("expected invariant manifest is malformed")
     ids.add(entry.id)
   }
   if (expected.manifestVersion !== INVARIANT_MANIFEST_VERSION) fail("expected invariant manifest version is unsupported")
