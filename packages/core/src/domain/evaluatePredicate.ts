@@ -22,6 +22,7 @@ type Truth = true | false | null
 
 type Comparable =
   | { readonly kind: "number"; readonly value: number }
+  | { readonly kind: "bigint"; readonly value: bigint }
   | { readonly kind: "string"; readonly value: string }
   | { readonly kind: "boolean"; readonly value: boolean }
   | { readonly kind: "instant"; readonly value: number }
@@ -32,6 +33,7 @@ function isNullish(value: unknown): value is null | undefined {
 
 function toComparable(value: unknown): Comparable | null {
   if (typeof value === "number") return Number.isNaN(value) ? null : { kind: "number", value }
+  if (typeof value === "bigint") return { kind: "bigint", value }
   if (typeof value === "string") return { kind: "string", value }
   if (typeof value === "boolean") return { kind: "boolean", value }
   if (value instanceof Date) {
@@ -42,17 +44,22 @@ function toComparable(value: unknown): Comparable | null {
 }
 
 /** RFC 3339 full-date or date-time; host date parsers are too lenient to be portable. */
-const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2})))?$/
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:Z|[+-](\d{2}):(\d{2})))?$/
 
 /**
  * Parse a strict RFC 3339 full-date (UTC midnight) or offset-bearing date-time
- * to epoch milliseconds. Out-of-calendar dates and out-of-range clock fields
- * are rejected instead of rolling over; returns null when invalid.
+ * to epoch milliseconds. Fractional digits beyond milliseconds are accepted only
+ * as zeros (".1230000" is ".123"); any other sub-millisecond digit returns null.
+ * Out-of-calendar dates and out-of-range clock fields are rejected instead of
+ * rolling over; returns null when invalid.
  */
 export function parseRfc3339Timestamp(value: string): number | null {
   const match = RFC3339.exec(value)
   if (!match) return null
-  const [, year, month, day, hour = "0", minute = "0", second = "0", offsetHour = "0", offsetMinute = "0"] = match
+  const [, year, month, day, hour = "0", minute = "0", second = "0", fraction = "", offsetHour = "0", offsetMinute = "0"] = match
+  // Milliseconds are the normative instant precision: a sub-millisecond digit would be rounded away here but
+  // compared exactly by a database, so it is not an instant at all (UNKNOWN in the evaluator, a validation error in policies).
+  if (/[1-9]/.test(fraction.slice(3))) return null
   // Date.UTC maps years 0-99 to 1900-1999; setUTCFullYear does not, so
   // "0001-01-01T00:00:00Z" (a common minimum-date sentinel) stays valid.
   const date = new Date(0)
@@ -80,6 +87,22 @@ export function compareCodePoints(left: string, right: string): number {
   return left.length === right.length ? 0 : left.length < right.length ? -1 : 1
 }
 
+/**
+ * Exact integer comparison. A bigint compares with a bigint exactly, and with a
+ * number exactly when the number is finite and within the safe-integer
+ * magnitude (fractions allowed). Larger or non-finite numbers are UNKNOWN: SQL
+ * engines coerce a bigint/double comparison through binary64, which is inexact
+ * there, so the oracle refuses to decide what the database may decide differently.
+ */
+function compareBigint(a: Comparable, b: Comparable): number | null {
+  const operand = (c: Comparable): bigint | number | null =>
+    c.kind === "bigint" ? c.value : c.kind === "number" && Number.isFinite(c.value) && Math.abs(c.value) <= Number.MAX_SAFE_INTEGER ? c.value : null
+  const x = operand(a)
+  const y = operand(b)
+  if (x === null || y === null) return null
+  return x < y ? -1 : x > y ? 1 : 0
+}
+
 /** Returns -1/0/1, or null when the operands are NULL or not comparable. */
 function compareValues(left: unknown, right: unknown): number | null {
   let a = toComparable(left)
@@ -89,7 +112,9 @@ function compareValues(left: unknown, right: unknown): number | null {
   // coerced. In particular "100" and 100 are different values.
   if (a.kind === "instant" && b.kind === "string") b = parseInstant(b.value)
   else if (b.kind === "instant" && a.kind === "string") a = parseInstant(a.value)
-  if (a === null || b === null || a.kind !== b.kind) return null
+  if (a === null || b === null) return null
+  if (a.kind === "bigint" || b.kind === "bigint") return compareBigint(a, b)
+  if (a.kind !== b.kind) return null
   if (a.kind === "string") return compareCodePoints(a.value, b.value as string)
   const x = a.kind === "boolean" ? Number(a.value) : a.value
   const y = b.kind === "boolean" ? Number(b.value) : (b.value as number)
