@@ -44,7 +44,7 @@ The check shows that the tested cases agree on the tested databases. It does not
 ## Certificate sets
 
 After the summary validates, the release check emits one certificate set per built-in adapter from its proven guarantee
-evidence (`scripts/certification/emitCertificateSets.mjs`). The sets are written to `packages/adapters/dist/certificates/`
+evidence (`scripts/certification/emitCertificateSets.mjs`). The sets are written to `packages/adapters/dist/certificates/<adapter>.json` (a build output)
 and the summary workflow uploads them as the `release-certificates` artifact. The pins (`canonicalSha256Hex` of each set)
 are printed and written to `.release-check/<run ID>/certificate-digests.json`. Emission refuses the whole run when any
 required guarantee has no proven evidence, when evidence was changed after the summary, or when the checkout has uncommitted
