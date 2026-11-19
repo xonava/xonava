@@ -345,6 +345,12 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Deprecations
 
+- **`compileFramework` `certifications` and `evidenceArtifactDigests`.** They bind certificate evidence to the application
+  `sourceRevision`, which shipped adapter certificates cannot match. Pass `certificateSets` (from `verifyCertificateSet`) instead;
+  both options keep working until they are removed in 0.5.0.
+- **`requireProvenPersistenceCapability` and string `execution.evidence` on providers.** A provider-declared path string is a
+  self-claim. Use `verifyCertificateSet` and `assertCertifiedOperations` from `@xonava/core/bootstrap` (see
+  [certification](spec/certification.md)); both are removed in 0.5.0.
 - **`InboxPort.replay()` `authorized: true`.** Any caller can pass this boolean. Pass `grant`, from
   `issueReplayGrant(plan, key)` in `@xonava/core/events`, instead. The boolean is still accepted when no
   grant is given and is removed in 0.5.0. A request with neither is refused.
