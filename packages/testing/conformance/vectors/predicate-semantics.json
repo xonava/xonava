@@ -2,8 +2,8 @@
   "schema": "framework.conformance-vectors",
   "schemaVersion": 1,
   "suiteId": "predicate-semantics",
-  "suiteVersion": 1,
-  "description": "Normative three-valued predicate semantics (docs/spec/persistence/predicates.md). Values JSON cannot express use tags: {\"$nan\":true} is IEEE NaN; {\"$date\":\"<RFC3339>\"} is an instant. An absent record key is a missing field. expected is the three-valued truth: true, false, or unknown; a WHERE/match boundary treats unknown as no match.",
+  "suiteVersion": 2,
+  "description": "Normative three-valued predicate semantics (docs/spec/persistence/predicates.md). Values JSON cannot express use tags: {\"$nan\":true} is IEEE NaN; {\"$inf\":\"+\"} and {\"$inf\":\"-\"} are +/-Infinity; {\"$negzero\":true} is -0; {\"$bigint\":\"<decimal>\"} is an arbitrary-precision integer; {\"$date\":\"<RFC3339>\"} is an instant. An absent record key is a missing field. expected is the three-valued truth: true, false, or unknown; a WHERE/match boundary treats unknown as no match.",
   "vectors": [
     {
       "id": "eq-match",
@@ -1577,6 +1577,1349 @@
               "locked"
             ]
           }
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "unicode-nfc-vs-nfd-eq-is-false",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "s": "é"
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "s",
+          "op": "eq",
+          "value": "é"
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "unicode-nfd-equals-nfd",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "s": "é"
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "s",
+          "op": "eq",
+          "value": "é"
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "unicode-nfc-vs-nfd-in-is-false",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "s": "é"
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "s",
+          "op": "in",
+          "value": [
+            "é"
+          ]
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "unicode-nfd-startswith-nfc-is-false",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "s": "éx"
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "s",
+          "op": "startsWith",
+          "value": "é"
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "unicode-no-normalization-ordering",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "s": "é"
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "s",
+          "op": "gt",
+          "value": "é"
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "case-distinct-eq",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "s": "A"
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "s",
+          "op": "eq",
+          "value": "a"
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "case-distinct-neq",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "s": "A"
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "s",
+          "op": "neq",
+          "value": "a"
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "trailing-space-eq-is-false",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "s": "a "
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "s",
+          "op": "eq",
+          "value": "a"
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "trailing-space-orders-after",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "s": "a "
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "s",
+          "op": "gt",
+          "value": "a"
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "leading-space-eq-is-false",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "s": " a"
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "s",
+          "op": "eq",
+          "value": "a"
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "empty-string-eq-null-literal-is-false",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "s": ""
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "s",
+          "op": "eq",
+          "value": null
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "empty-string-is-not-null",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "s": ""
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "s",
+          "op": "isNotNull"
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "empty-string-is-null-is-false",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "s": ""
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "s",
+          "op": "isNull"
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "empty-string-eq-empty-string",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "s": ""
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "s",
+          "op": "eq",
+          "value": ""
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "null-eq-empty-string-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "s": null
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "s",
+          "op": "eq",
+          "value": ""
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "not-gt-on-null-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "x": null
+        },
+        "predicate": {
+          "kind": "not",
+          "filter": {
+            "kind": "condition",
+            "field": "x",
+            "op": "gt",
+            "value": 1
+          }
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "not-and-false-with-unknown-is-true",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "x": null,
+          "y": 3
+        },
+        "predicate": {
+          "kind": "not",
+          "filter": {
+            "kind": "and",
+            "filters": [
+              {
+                "kind": "condition",
+                "field": "x",
+                "op": "eq",
+                "value": 1
+              },
+              {
+                "kind": "condition",
+                "field": "y",
+                "op": "eq",
+                "value": 2
+              }
+            ]
+          }
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "not-or-true-with-unknown-is-false",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "x": null,
+          "y": 2
+        },
+        "predicate": {
+          "kind": "not",
+          "filter": {
+            "kind": "or",
+            "filters": [
+              {
+                "kind": "condition",
+                "field": "x",
+                "op": "eq",
+                "value": 1
+              },
+              {
+                "kind": "condition",
+                "field": "y",
+                "op": "eq",
+                "value": 2
+              }
+            ]
+          }
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "not-not-unknown-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "x": null
+        },
+        "predicate": {
+          "kind": "not",
+          "filter": {
+            "kind": "not",
+            "filter": {
+              "kind": "condition",
+              "field": "x",
+              "op": "eq",
+              "value": 1
+            }
+          }
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "in-only-null-members-is-false",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "x": 1
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "x",
+          "op": "in",
+          "value": [
+            null
+          ]
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "in-only-null-members-on-null-is-false",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "x": null
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "x",
+          "op": "in",
+          "value": [
+            null
+          ]
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "in-null-member-with-hit",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "x": 2
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "x",
+          "op": "in",
+          "value": [
+            null,
+            2
+          ]
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "not-in-with-null-member-and-miss-is-true",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "x": 1
+        },
+        "predicate": {
+          "kind": "not",
+          "filter": {
+            "kind": "condition",
+            "field": "x",
+            "op": "in",
+            "value": [
+              null,
+              2
+            ]
+          }
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "nan-row-gt-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$nan": true
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "gt",
+          "value": 1
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "nan-row-lt-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$nan": true
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "lt",
+          "value": 1
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "nan-row-eq-nan-literal-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$nan": true
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "eq",
+          "value": {
+            "$nan": true
+          }
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "not-nan-row-gt-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$nan": true
+          }
+        },
+        "predicate": {
+          "kind": "not",
+          "filter": {
+            "kind": "condition",
+            "field": "n",
+            "op": "gt",
+            "value": 1
+          }
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "nan-row-in-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$nan": true
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "in",
+          "value": [
+            1,
+            2
+          ]
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "infinity-gt-finite",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$inf": "+"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "gt",
+          "value": 1
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "negative-infinity-lt-finite",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$inf": "-"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "lt",
+          "value": 1
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "infinity-eq-infinity",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$inf": "+"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "eq",
+          "value": {
+            "$inf": "+"
+          }
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "infinity-gt-negative-infinity",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$inf": "+"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "gt",
+          "value": {
+            "$inf": "-"
+          }
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "infinity-gt-nan-literal-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$inf": "+"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "gt",
+          "value": {
+            "$nan": true
+          }
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "negative-zero-eq-zero",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$negzero": true
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "eq",
+          "value": 0
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "negative-zero-lt-zero-is-false",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$negzero": true
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "lt",
+          "value": 0
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "negative-zero-gte-zero",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$negzero": true
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "gte",
+          "value": 0
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "zero-eq-negative-zero-literal",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": 0
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "eq",
+          "value": {
+            "$negzero": true
+          }
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "bigint-eq-bigint-beyond-2-53",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$bigint": "9007199254740993"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "eq",
+          "value": {
+            "$bigint": "9007199254740993"
+          }
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "bigint-adjacent-beyond-2-53-differ",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$bigint": "9007199254740993"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "eq",
+          "value": {
+            "$bigint": "9007199254740992"
+          }
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "bigint-gt-adjacent-beyond-2-53",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$bigint": "9007199254740993"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "gt",
+          "value": {
+            "$bigint": "9007199254740992"
+          }
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "bigint-gt-safe-number",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$bigint": "5"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "gt",
+          "value": 1
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "bigint-eq-safe-number",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$bigint": "5"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "eq",
+          "value": 5
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "bigint-huge-gt-safe-number",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$bigint": "1180591620717411303424"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "gt",
+          "value": 9007199254740991
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "bigint-vs-unsafe-number-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$bigint": "9007199254740993"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "gt",
+          "value": 9007199254740992
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "bigint-vs-unsafe-number-eq-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$bigint": "9007199254740992"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "eq",
+          "value": 9007199254740992
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "bigint-vs-infinity-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$bigint": "1"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "lt",
+          "value": {
+            "$inf": "+"
+          }
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "bigint-vs-string-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$bigint": "5"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "eq",
+          "value": "5"
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "not-bigint-vs-unsafe-number-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": {
+            "$bigint": "9007199254740993"
+          }
+        },
+        "predicate": {
+          "kind": "not",
+          "filter": {
+            "kind": "condition",
+            "field": "n",
+            "op": "gt",
+            "value": 9007199254740992
+          }
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "decimal-string-vs-number-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "d": "0.1"
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "d",
+          "op": "eq",
+          "value": 0.1
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "decimal-strings-compare-as-text-trailing-zero",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "d": "1.0"
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "d",
+          "op": "eq",
+          "value": "1"
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "decimal-strings-order-as-text",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "d": "10.5"
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "d",
+          "op": "lt",
+          "value": "9.5"
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "number-vs-decimal-string-gt-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "n": 1
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "n",
+          "op": "gt",
+          "value": "0.5"
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "instant-sub-ms-literal-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "at": {
+            "$date": "2026-01-02T00:00:00.000Z"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "at",
+          "op": "eq",
+          "value": "2026-01-02T00:00:00.000001Z"
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "instant-sub-ms-gt-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "at": {
+            "$date": "2026-01-02T00:00:00.000Z"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "at",
+          "op": "gt",
+          "value": "2026-01-01T23:59:59.999999999Z"
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "instant-sub-ms-between-bound-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "at": {
+            "$date": "2026-01-02T00:00:00.000Z"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "at",
+          "op": "between",
+          "value": {
+            "from": "2026-01-01T00:00:00Z",
+            "to": "2026-01-02T00:00:00.0000005Z"
+          }
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "not-instant-sub-ms-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "at": {
+            "$date": "2026-01-02T00:00:00.000Z"
+          }
+        },
+        "predicate": {
+          "kind": "not",
+          "filter": {
+            "kind": "condition",
+            "field": "at",
+            "op": "eq",
+            "value": "2026-01-02T00:00:00.000001Z"
+          }
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "instant-zero-sub-ms-digits-equal",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "at": {
+            "$date": "2026-01-02T00:00:00.000Z"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "at",
+          "op": "eq",
+          "value": "2026-01-02T00:00:00.000000000Z"
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "instant-ms-fraction-equal",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "at": {
+            "$date": "2026-01-02T00:00:00.123Z"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "at",
+          "op": "eq",
+          "value": "2026-01-02T00:00:00.123000Z"
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "instant-positive-offset-equal-instant",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "at": {
+            "$date": "2026-01-02T00:00:00.000Z"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "at",
+          "op": "eq",
+          "value": "2026-01-02T05:30:00+05:30"
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "instant-negative-offset-equal-instant",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "at": {
+            "$date": "2026-01-02T00:00:00.000Z"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "at",
+          "op": "eq",
+          "value": "2026-01-01T19:00:00-05:00"
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "instant-utc-offset-spelling-equal",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "at": {
+            "$date": "2026-01-02T00:00:00.000Z"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "at",
+          "op": "eq",
+          "value": "2026-01-02T00:00:00+00:00"
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "instant-offset-ordering",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "at": {
+            "$date": "2026-01-02T00:00:00.000Z"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "at",
+          "op": "gt",
+          "value": "2026-01-02T00:30:00+01:00"
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "instant-offset-day-boundary-not-equal",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "at": {
+            "$date": "2026-01-02T00:00:00.000Z"
+          }
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "at",
+          "op": "eq",
+          "value": "2026-01-02T00:00:00-01:00"
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "omitted-predicate-field-eq-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "id": "a"
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "owner",
+          "op": "eq",
+          "value": "u1"
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "omitted-predicate-field-negated-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "id": "a"
+        },
+        "predicate": {
+          "kind": "not",
+          "filter": {
+            "kind": "condition",
+            "field": "owner",
+            "op": "eq",
+            "value": "u1"
+          }
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "omitted-predicate-field-neq-is-unknown",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "id": "a"
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "owner",
+          "op": "neq",
+          "value": "u1"
+        }
+      },
+      "expected": "unknown"
+    },
+    {
+      "id": "omitted-predicate-field-is-not-null-is-false",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "id": "a"
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "owner",
+          "op": "isNotNull"
+        }
+      },
+      "expected": "false"
+    },
+    {
+      "id": "omitted-predicate-field-is-null-reads-as-null",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "id": "a"
+        },
+        "predicate": {
+          "kind": "condition",
+          "field": "owner",
+          "op": "isNull"
+        }
+      },
+      "expected": "true"
+    },
+    {
+      "id": "omitted-predicate-field-in-conjunction-never-admits",
+      "kind": "predicate",
+      "formatVersion": 1,
+      "input": {
+        "record": {
+          "id": "a"
+        },
+        "predicate": {
+          "kind": "and",
+          "filters": [
+            {
+              "kind": "condition",
+              "field": "id",
+              "op": "eq",
+              "value": "a"
+            },
+            {
+              "kind": "condition",
+              "field": "owner",
+              "op": "in",
+              "value": [
+                "u1",
+                "u2"
+              ]
+            }
+          ]
         }
       },
       "expected": "unknown"
