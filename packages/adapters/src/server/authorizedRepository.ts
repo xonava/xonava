@@ -1,4 +1,4 @@
-import { Predicate, ConfigurationError, ForbiddenError, assertFieldQueryAccess, assertVerifiedAbacBundle, markTrustedPredicate, resolveFieldQueryDenials, type PredicateNode } from "@xonava/core/domain"
+import { Predicate, ConfigurationError, ForbiddenError, assertFieldQueryAccess, assertVerifiedAbacBundle, buildCollectionAccessPredicate, markTrustedPredicate, resolveFieldQueryDenials, type PredicateNode } from "@xonava/core/domain"
 import { FIELD_READ_DEFAULT_KEY, projectResponseRecord, type AbacAuthorizer, type FieldReadOverride, type VerifiedAbacPolicyBundle } from "@xonava/core/domain"
 import { assertEntityVersion, type EntityVersion } from "@xonava/core/serialization"
 import type { EntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
@@ -89,10 +89,11 @@ export function createAuthorizedRepository<TRow extends Record<string, unknown>,
 
   function buildAccessFilter(action: string, extraFilter?: PredicateNode, existingScope?: PredicateNode): PredicateNode {
     const actionScope = existingScope ?? args.authorizer.assertCollectionAction(action).scope
-    const filters: PredicateNode[] = [structuralScope]
-    if (actionScope) filters.push(actionScope)
-    if (extraFilter) filters.push(extraFilter)
-    return Predicate.and(...filters)
+    return buildCollectionAccessPredicate({
+      structuralScope,
+      actionScope,
+      ...(extraFilter !== undefined ? { extra: extraFilter } : {}),
+    })
   }
 
   function redact(row: TRow): TRow {
