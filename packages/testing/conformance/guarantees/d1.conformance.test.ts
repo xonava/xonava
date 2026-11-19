@@ -1,6 +1,7 @@
-import { afterAll, describe, expect, it } from "vitest"
+import { afterAll, describe, expect, it as vitestIt } from "vitest"
+import { fileURLToPath } from "node:url"
 import { openD1Fixture } from "../../integration/d1/database.js"
-import { writeGuaranteeEvidence } from "../../src/conformance/guaranteeEvidence.js"
+import { ConformanceEvidenceTracker } from "../../src/conformance/guaranteeEvidence.js"
 
 const guarantees = [
   "transaction.atomicBatch",
@@ -10,10 +11,14 @@ const guarantees = [
   "audit.atomic",
   "outbox.atomic",
   "cacheGeneration.atomic",
-  "temporal.atomicAppend",
-  "temporal.monotonicRevision",
-  "sequence.atomicGapless",
 ] as const
+
+// Not core guarantee ids: emitted under `checks` in the evidence file, never as guarantee records.
+const checks = ["temporal.atomicAppend", "temporal.monotonicRevision", "sequence.atomicGapless"] as const
+
+// Evidence is written only when every test below passes; see ConformanceEvidenceTracker.
+const evidence = new ConformanceEvidenceTracker({ adapter: "d1", suite: "f2-d1-conformance", sourceFile: fileURLToPath(import.meta.url), guarantees, checks })
+const it = evidence.wrap(vitestIt)
 
 describe("D1 required guarantee conformance", () => {
   it("proves authorized OCC and all durability participants commit in one atomic batch", async () => {
@@ -61,4 +66,4 @@ describe("D1 required guarantee conformance", () => {
     await fixture.close()
   })
 })
-afterAll(async () => { await writeGuaranteeEvidence("d1", "f2-d1-conformance", guarantees, 17) })
+afterAll(() => evidence.finish())

@@ -5,6 +5,8 @@ import { connectPg, openPgFixture, pgCertificationUrl } from "../integration/pg/
 import { writeCrashEvidence } from "../src/conformance/guaranteeEvidence.js"
 const repetitions = Number.parseInt(process.env.FRAMEWORK_CRASH_REPETITIONS ?? "1", 10)
 if (!Number.isSafeInteger(repetitions) || repetitions < 1) throw new Error("FRAMEWORK_CRASH_REPETITIONS must be a positive integer")
+// Replays that completed without error; the evidence is proven only when every failpoint is in this list.
+const passedFailpoints: string[] = []
 describe("PostgreSQL process crash/replay", () => {
   for (const failpoint of DURABLE_FAILPOINTS) it(`recovers at ${failpoint}`, async () => {
     for (let run = 0; run < repetitions; run += 1) {
@@ -19,6 +21,7 @@ describe("PostgreSQL process crash/replay", () => {
         counts.push(Number((await db.query(`SELECT count(*) n FROM framework_test.${table}`)).rows[0].n))
       expect(counts).toEqual([1, 1, 1, 1, 1, 1, 1, 1]); await db.end()
     }
+    passedFailpoints.push(failpoint)
   })
 })
-afterAll(async () => { await writeCrashEvidence("pg", DURABLE_FAILPOINTS, repetitions) })
+afterAll(async () => { await writeCrashEvidence("pg", DURABLE_FAILPOINTS, repetitions, passedFailpoints) })

@@ -1,6 +1,7 @@
-import { afterAll, describe, expect, it } from "vitest"
+import { afterAll, describe, expect, it as vitestIt } from "vitest"
+import { fileURLToPath } from "node:url"
 import { connectPg, openPgFixture } from "../../integration/pg/database.js"
-import { writeGuaranteeEvidence } from "../../src/conformance/guaranteeEvidence.js"
+import { ConformanceEvidenceTracker } from "../../src/conformance/guaranteeEvidence.js"
 
 const guarantees = [
   "transaction.interactive",
@@ -10,10 +11,14 @@ const guarantees = [
   "audit.atomic",
   "outbox.atomic",
   "cacheGeneration.atomic",
-  "temporal.atomicAppend",
-  "temporal.monotonicRevision",
-  "sequence.atomicGapless",
 ] as const
+
+// Not core guarantee ids: emitted under `checks` in the evidence file, never as guarantee records.
+const checks = ["temporal.atomicAppend", "temporal.monotonicRevision", "sequence.atomicGapless"] as const
+
+// Evidence is written only when every test below passes; see ConformanceEvidenceTracker.
+const evidence = new ConformanceEvidenceTracker({ adapter: "pg", suite: "f2-pg-conformance", sourceFile: fileURLToPath(import.meta.url), guarantees, checks })
+const it = evidence.wrap(vitestIt)
 
 describe("PostgreSQL required guarantee conformance", () => {
   it("proves authorized OCC and all durability participants commit atomically", async () => {
@@ -69,4 +74,4 @@ describe("PostgreSQL required guarantee conformance", () => {
     } finally { await db.end() }
   })
 })
-afterAll(async () => { await writeGuaranteeEvidence("pg", "f2-pg-conformance", guarantees, 17) })
+afterAll(() => evidence.finish())

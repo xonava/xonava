@@ -7,6 +7,8 @@ import { writeCrashEvidence } from "../src/conformance/guaranteeEvidence.js"
 const repetitions = Number.parseInt(process.env.FRAMEWORK_CRASH_REPETITIONS ?? "1", 10)
 if (!Number.isSafeInteger(repetitions) || repetitions < 1) throw new Error("FRAMEWORK_CRASH_REPETITIONS must be a positive integer")
 
+// Replays that completed without error; the evidence is proven only when every failpoint is in this list.
+const passedFailpoints: string[] = []
 describe("D1 process crash/replay", () => {
   for (const failpoint of DURABLE_FAILPOINTS) it(`recovers at ${failpoint}`, async () => {
     for (let run = 0; run < repetitions; run += 1) {
@@ -23,6 +25,7 @@ describe("D1 process crash/replay", () => {
       expect(await verifier.db.prepare("SELECT count(*) AS count FROM framework_temporal_revisions WHERE scope_id='t' AND entity_type='record' AND entity_id='r'").first("count")).toBe(1)
       await verifier.close(); await f.cleanup()
     }
+    passedFailpoints.push(failpoint)
   })
 })
-afterAll(async () => { await writeCrashEvidence("d1", DURABLE_FAILPOINTS, repetitions) })
+afterAll(async () => { await writeCrashEvidence("d1", DURABLE_FAILPOINTS, repetitions, passedFailpoints) })

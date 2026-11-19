@@ -1,0 +1,5 @@
+---
+"@xonava/testing": patch
+---
+
+Conformance evidence is now written only when every test in the suite passed. Previously the PostgreSQL, D1 and MySQL guarantee suites and the crash suites wrote `proven` evidence from `afterAll` even when tests failed, so a red run could still produce release evidence. `writeGuaranteeEvidence` now takes the suite's source file and the passing test names: `assertions` is the measured count of passing tests, `tests` lists their names, and `sourceDigest` is the SHA-256 of the suite's source file bytes rather than of its labels. The new `ConformanceEvidenceTracker` records each test's outcome from inside the test body; a failed, skipped or never-started test leaves the suite not proven and removes any stale proven file. Unknown guarantee ids are rejected. Temporal, sequence and fencing properties that are not core guarantee ids are emitted under a separate `checks` list. The adapter name is now any lowercase slug, so custom adapters can use the producer. Crash evidence is proven only when every failpoint replay passed and the 20-repetition floor was met.
