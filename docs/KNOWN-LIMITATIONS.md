@@ -26,9 +26,6 @@ The built-in PostgreSQL, MySQL and D1 certificate sets are emitted from the rele
   lists, per guarantee, the API and the adversarial case. The deployment-owned tables (business, and on PostgreSQL and D1 audit,
   outbox, idempotency, tag generations) are created by the suite in their documented shapes, so a deployment whose own tables
   diverge from those shapes is outside the evidence.
-- **MySQL's cache generation is proven through the invalidation obligation.** `MySqlTagGenerationStore` runs its own
-  transaction, so it cannot join a business transaction; the obligation commits in the idempotency receipt and a claim-fenced
-  finalizer advances the generation after commit. PostgreSQL proves both routes; D1 advances the generation in the batch.
 - **Temporal, sequence, delivery, job, schedule and workflow checks, and MySQL's `lease.fenced`, are not certified.** The old
   suites listed them without exercising the adapter. They have store-level differential suites, not certification evidence.
 - **Topology is single-instance.** Each set states one primary (PostgreSQL, MySQL) or one D1 database; replicas, read
