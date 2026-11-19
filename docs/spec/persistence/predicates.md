@@ -21,11 +21,31 @@ A comparison operator (`eq`, `neq`, `gt`, `lt`, `gte`, `lte`, `between`, `in`, `
 | Kind | Order |
 |---|---|
 | number | numeric; NaN is not comparable |
+| bigint | exact integer order; see "Integers beyond 2^53" |
 | string | case-sensitive Unicode code-point order (identical to UTF-8 byte order); never locale collation |
 | boolean | `false < true` |
-| instant | by time; an instant is also comparable with a strict RFC 3339 `full-date` (UTC midnight) or `date-time` string. Lenient host date parsing MUST NOT be used. |
+| instant | by time, at millisecond precision; an instant is also comparable with a strict RFC 3339 `full-date` (UTC midnight) or `date-time` string. Lenient host date parsing MUST NOT be used. |
 
 Any other pair is not comparable: in particular the string `"100"` and the number `100` are different values (this prevents identifier type confusion), and structured values, arrays, and NaN are never comparable. Incomparable values MUST NOT compare as equal. Adapters MUST hydrate typed columns (for example SQL DECIMAL/NUMERIC, which many drivers return as strings) into the value kind the entity declares before in-memory evaluation.
+
+### Integers beyond 2^53
+
+A bigint row value compares exactly with a bigint, and exactly with a number whose magnitude is at most `Number.MAX_SAFE_INTEGER` (fractions allowed). It is NOT comparable (UNKNOWN) with a number beyond that magnitude, with an infinity, or with NaN: SQL engines coerce a bigint/double comparison through binary64, which rounds above 2^53, so the oracle refuses to decide what a database may decide differently. A bigint is never comparable with a string, boolean or instant. `NaN` is never comparable with anything (a database may order it, PostgreSQL ranks it above every number; the fail-closed recheck below turns that disagreement into an error). The negative zero equals zero.
+
+### Instant precision
+
+Milliseconds are the normative precision of an instant. A `date-time` string may carry up to nine fractional digits, but any digit beyond the millisecond MUST be `0` (`.123000Z` is `.123Z`); a string with a non-zero sub-millisecond digit is not an instant: the evaluator yields UNKNOWN, and a policy `datetime` literal with one is a validation error (`PolicyValidationError`), because a database compares microseconds while core holds milliseconds and the two would disagree. A `Date` has millisecond precision by construction. Equal instants written with different offsets (`+05:30`, `-05:00`, `+00:00`) are equal.
+
+### Push-down is an optimisation, not the authority
+
+The mandatory scope or authorization predicate is pushed down into the query, and the core evaluator is the oracle for it. A plan-constrained `findMany` therefore re-evaluates EVERY returned row against the required predicate:
+
+- the repository projection is widened with every field the predicate reads (one shared mechanism with the tenant field), and the widened fields are stripped afterwards, so the caller receives exactly the projection it asked for;
+- a row that lacks a predicate field after widening means the adapter ignored the widened projection: `ConfigurationError`, never "trusted to the filter";
+- a row that carries every field but fails the recheck means the database and the oracle disagree (a push-down bug, for example a stored `NaN` that PostgreSQL's ordering admits to `gt(n, 1)`): `PersistenceError`. It is not silently dropped, because a dropped row also corrupts page and total counts. Both errors are detail-free (no row, field, value or predicate);
+- `findOneWhere` fails the same way for a returned row that fails the predicate;
+- cursor pages are rechecked like any page. A cursor predicate is pagination, not authorization: only the required predicate is rechecked;
+- `countUpTo` returns a number and cannot be rechecked. It stays pushed down, so an operation that uses it relies on the `predicate.pushdownEquivalence` guarantee (certification.md): the adapter's compiler proved against the oracle, with a real database, that it returns exactly the rows the evaluator accepts.
 
 ### Temporal columns
 

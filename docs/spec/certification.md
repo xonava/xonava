@@ -46,9 +46,12 @@ guarantees per operation (`GUARANTEE_DERIVATION_RULES`):
 | `outbox.required` | `outbox.atomic` | operation datasource |
 | route idempotency applicable and `required` | `idempotency.atomicCommitReceipt` | operation datasource |
 | tenant-scoped route (fixed tenant scope or a resolver allowing tenant targets), or an operation no route binds, and a `write` resource | `persistence.conditionalAuthorizedMutation` | the resource's datasource (`source`, else the operation's) |
+| tenant-scoped route, an operation no route binds, or any route with an authorization policy key, and a `read` or `write` resource | `predicate.pushdownEquivalence` | the resource's datasource (`source`, else the operation's) |
 | `write` resource of kind `entity` whose runtime entity descriptor has a `versionField` | `persistence.conditionalVersionedMutation` | the resource's datasource (`source`, else the operation's) |
 
 An operation no route binds (called from a job, workflow or consumer) has no scope known at compile time, so any `write` resource on it requires `persistence.conditionalAuthorizedMutation` (fail closed); read-only unbound operations require nothing for it.
+
+`predicate.pushdownEquivalence` states that the adapter's predicate compiler returns exactly the rows the in-memory evaluator accepts (NaN ordering, bigint and instant precision, collation, NULL and Kleene logic), proven against a real database. A mandatory tenant scope or authorization predicate is pushed down for every read and write, and `countUpTo` and cursor pages cannot be rechecked in memory, so any datasource-bound entry reached under a policy key or a tenant scope requires it (fail closed). It is a guarantee id, but it is NOT yet in `V1_REQUIRED_GUARANTEES`: no adapter can prove it until its database suites land. Until then a production startup (`createCertifiedOperationsStartupCheck`) of an application with data access fails on every built-in adapter; the adapters change that ships the proofs adds the id to each `V1_REQUIRED_GUARANTEES` list (a test pins its absence until then and flips with that change).
 
 `assertCertifiedOperations` takes the runtime `entities` (the entity descriptors the repositories are built from). An `entity` write
 resource is matched to a descriptor by `resource.key === descriptor.name`; a write resource that names no descriptor, or two

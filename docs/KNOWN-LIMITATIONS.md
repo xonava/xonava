@@ -365,6 +365,16 @@ These differences are intentional. The differential suites accept exactly these 
   default in 0.5.0.
 - **Trusted scopes.** Trusted ABAC and structural scopes are exempt from the caller's query budget by
   identity brand. A cloned scope loses the brand and is charged to the caller, which fails closed.
+- **Push-down recheck fails loudly.** A plan-constrained `findMany` and `findOneWhere` re-evaluate every
+  returned row with the core evaluator. A row the database returned that fails the recheck throws a
+  detail-free `PersistenceError` (database and oracle disagree) rather than being dropped, and an adapter that
+  does not return the widened predicate fields throws a `ConfigurationError`. `countUpTo` cannot be rechecked
+  and relies on the `predicate.pushdownEquivalence` guarantee, which no adapter proves yet (no database
+  suite ships it), so production startup of an operation with data access is refused until it does.
+- **Predicate oracle precision.** Instants are compared at millisecond precision: an RFC 3339 literal with a
+  non-zero sub-millisecond digit is UNKNOWN in the evaluator and a validation error in policies. A bigint
+  compares exactly only with bigints and safe-magnitude numbers; larger numbers, infinities and NaN are UNKNOWN.
+  A database that orders `NaN` or compares in microseconds is caught by the recheck, not accepted.
 - **RFC 3339 parsing.** The parser rejects lowercase `t` and `z` and the leap second `:60`. An unknown
   operator evaluates to `FALSE`; validated inputs never reach it.
 
