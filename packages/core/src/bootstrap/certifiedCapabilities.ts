@@ -149,7 +149,7 @@ export interface GuaranteeDerivationContext {
  * | audit enabled with `auditGuarantee: "durable"`                             | `audit.durableEventual`                         | operation |
  * | `outbox.required`                                                          | `outbox.atomic`                                 | operation |
  * | route idempotency applicable and `required`                                | `idempotency.atomicCommitReceipt`               | operation |
- * | tenant-scoped entry point and a `write` resource                           | `persistence.conditionalAuthorizedMutation`     | the resource's (`source ?? operation`) |
+ * | tenant-scoped route, or an operation no route binds, and a `write` resource | `persistence.conditionalAuthorizedMutation`     | the resource's (`source ?? operation`) |
  * | `write` resource of kind `entity` whose descriptor has a `versionField`    | `persistence.conditionalVersionedMutation`      | the resource's (`source ?? operation`) |
  *
  * An `entity` write resource that no descriptor in `entities` names is a configuration error (fail closed).
@@ -169,9 +169,9 @@ export const GUARANTEE_DERIVATION_RULES: readonly { readonly id: string; readonl
   { id: "outbox.atomic", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => entry.operation.effects.outboxRequired ? [{ anyOf: ["outbox.atomic"] }] : [] },
   { id: "idempotency.atomicCommitReceipt", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => entry.entryPoint.boundByRoute && entry.entryPoint.idempotency.applicable && entry.entryPoint.idempotency.requirement === "required" ? [{ anyOf: ["idempotency.atomicCommitReceipt"] }] : [] },
   { id: "persistence.conditionalAuthorizedMutation", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => {
-    if (!entry.entryPoint.boundByRoute) return []
-    const scope = entry.entryPoint.scope
-    const tenant = scope.kind === "fixed" ? scope.scopeKind === "tenant" : scope.allowedTargetKinds.includes("tenant")
+    // An operation no route binds (a job, workflow or consumer calls it) has no scope known at compile time: fail closed.
+    const entryPoint = entry.entryPoint
+    const tenant = !entryPoint.boundByRoute || (entryPoint.scope.kind === "fixed" ? entryPoint.scope.scopeKind === "tenant" : entryPoint.scope.allowedTargetKinds.includes("tenant"))
     if (!tenant) return []
     return (entry.operation.dataAccess?.resources ?? []).filter(resource => resource.access === "write").map(resource => ({ anyOf: ["persistence.conditionalAuthorizedMutation"], ...(resource.source === null ? {} : { datasourceKey: resource.source }) }))
   } },

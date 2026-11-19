@@ -53,5 +53,5 @@ await runtime.readyAfterStartupChecks({
 
 `assertCertifiedOperations` can also be called directly. Required guarantees are derived from the invariant manifest; the
 mapping is `GUARANTEE_DERIVATION_RULES`. Each operation that needs a guarantee must declare `dataAccess` so its datasource,
-and so its adapter, is known. Pass `entities` (your runtime entity descriptors): a write resource on an entity with a
+and so its adapter, is known. A write from an operation that no route binds (a job or workflow step) is treated as tenant data and needs `persistence.conditionalAuthorizedMutation`. Pass `entities` (your runtime entity descriptors): a write resource on an entity with a
 `versionField` requires `persistence.conditionalVersionedMutation`, and a write resource without a descriptor is refused.

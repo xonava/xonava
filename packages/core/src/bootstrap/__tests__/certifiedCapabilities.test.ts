@@ -67,13 +67,16 @@ function read(key: string, atomicity?: "preferred"): OperationRunner<any, any> {
 }
 
 interface RouteSpec { operation: string; suffix?: string; scope?: "tenant" | "application" | "fixedTenant"; idempotency?: "required" | "optional" | "forbidden" | "none" }
-function fixture(runners: OperationRunner<any, any>[], options: { routes?: RouteSpec[]; datasources?: { key: string; adapter: string; adapterBuildId?: string }[]; production?: boolean } = {}) {
+function fixture(runners: OperationRunner<any, any>[], options: { routes?: RouteSpec[]; datasources?: { key: string; adapter: string; adapterBuildId?: string }[]; production?: boolean; unbound?: readonly string[] } = {}) {
+  // Unless a test says an operation is unbound, bind it to a non-tenant route: an unbound write is tenant data (fail closed).
+  const listed = new Set((options.routes ?? []).map(r => r.operation))
+  const routes: RouteSpec[] = [...(options.routes ?? []), ...runners.filter(r => !listed.has(r.key) && !(options.unbound ?? []).includes(r.key)).map(r => ({ operation: r.key }))]
   const registry = new FrameworkDefinitionRegistry()
   registry.register({ kind: "policy", key: "p", definitionVersion: 1, config: {} })
   registry.register({ kind: "scopeResolver", key: "host-tenant", definitionVersion: 1, allowedTargetKinds: ["tenant"] })
   for (const ds of options.datasources ?? [{ key: "primary", adapter: PG.packageName, adapterBuildId: PG.adapterBuildId }]) registry.register({ kind: "datasource", key: ds.key, definitionVersion: 1, adapter: ds.adapter, ...(ds.adapterBuildId ? { adapterBuildId: ds.adapterBuildId } : {}), capabilities: [] } as never)
   for (const r of runners) registry.register({ kind: "operation", key: r.key, definitionVersion: 1 })
-  for (const route of options.routes ?? []) {
+  for (const route of routes) {
     const tenant = route.scope === "tenant"
     registry.register({
       kind: "route", key: `${route.operation}-route${route.suffix ?? ""}`, definitionVersion: 1, method: "post", path: `/${route.operation}${route.suffix ?? ""}`, operationKey: route.operation, exposure: "authenticated",
@@ -486,5 +489,17 @@ describe("requirement merging and ordering", () => {
     const text = message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [verify(makeSet(["transaction.interactive"]))] }))
     expect(text.indexOf("alpha:")).toBeGreaterThan(0)
     expect(text.indexOf("alpha:")).toBeLessThan(text.indexOf("zeta:"))
+  })
+})
+
+describe("operations no route binds", () => {
+  it("require conditionalAuthorizedMutation for a write, on the written resource's datasource, and nothing for a read", () => {
+    const two = [{ key: "primary", adapter: PG.packageName, adapterBuildId: PG.adapterBuildId }, { key: "secondary", adapter: "@x/mysql" }]
+    const f = fixture([runner("job-write", { source: "secondary" }), runner("job-read", { write: false }), runner("bound-write", {})], { datasources: two, unbound: ["job-write", "job-read"] })
+    const d = deriveGuaranteeRequirements(f.plan, f.runners, ENT)
+    expect(d.get("job-write")!.requirements.map(r => `${r.datasourceKey ?? "op"}:${r.anyOf[0]}`).sort()).toEqual(["op:transaction.interactive", "secondary:persistence.conditionalAuthorizedMutation"])
+    expect(flat(d, "job-read")).toEqual(["transaction.interactive"])
+    expect(flat(d, "bound-write")).toEqual(["transaction.interactive"])
+    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [verify(makeSet(["transaction.interactive"]))] }))).toContain("job-write: missing proven persistence.conditionalAuthorizedMutation on @x/mysql")
   })
 })

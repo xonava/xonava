@@ -45,8 +45,10 @@ guarantees per operation (`GUARANTEE_DERIVATION_RULES`):
 | audit with `auditGuarantee: "durable"` | `audit.durableEventual` | operation datasource |
 | `outbox.required` | `outbox.atomic` | operation datasource |
 | route idempotency applicable and `required` | `idempotency.atomicCommitReceipt` | operation datasource |
-| tenant-scoped route (fixed tenant scope or a resolver allowing tenant targets) and a `write` resource | `persistence.conditionalAuthorizedMutation` | the resource's datasource (`source`, else the operation's) |
+| tenant-scoped route (fixed tenant scope or a resolver allowing tenant targets), or an operation no route binds, and a `write` resource | `persistence.conditionalAuthorizedMutation` | the resource's datasource (`source`, else the operation's) |
 | `write` resource of kind `entity` whose runtime entity descriptor has a `versionField` | `persistence.conditionalVersionedMutation` | the resource's datasource (`source`, else the operation's) |
+
+An operation no route binds (called from a job, workflow or consumer) has no scope known at compile time, so any `write` resource on it requires `persistence.conditionalAuthorizedMutation` (fail closed); read-only unbound operations require nothing for it.
 
 `assertCertifiedOperations` takes the runtime `entities` (the entity descriptors the repositories are built from). An `entity` write
 resource is matched to a descriptor by `resource.key === descriptor.name`; a write resource that names no descriptor, or two
