@@ -153,6 +153,7 @@ export interface GuaranteeDerivationContext {
  * | `outbox.required`                                                          | `outbox.atomic`                                 | operation |
  * | route idempotency applicable and `required`                                | `idempotency.atomicCommitReceipt`               | operation |
  * | tenant-scoped route, or an operation no route binds, and a `write` resource | `persistence.conditionalAuthorizedMutation`     | the resource's (`source ?? operation`) |
+ * | tenant-scoped route, an operation no route binds, or any route with an authorization policy key, and a `read` or `write` resource | `predicate.pushdownEquivalence` | the resource's (`source ?? operation`) |
  * | `write` resource of kind `entity` whose descriptor has a `versionField`    | `persistence.conditionalVersionedMutation`      | the resource's (`source ?? operation`) |
  *
  * An `entity` write resource that no descriptor in `entities` names is a configuration error (fail closed).
@@ -177,6 +178,15 @@ export const GUARANTEE_DERIVATION_RULES: readonly { readonly id: string; readonl
     const tenant = !entryPoint.boundByRoute || (entryPoint.scope.kind === "fixed" ? entryPoint.scope.scopeKind === "tenant" : entryPoint.scope.allowedTargetKinds.includes("tenant"))
     if (!tenant) return []
     return (entry.operation.dataAccess?.resources ?? []).filter(resource => resource.access === "write").map(resource => ({ anyOf: ["persistence.conditionalAuthorizedMutation"], ...(resource.source === null ? {} : { datasourceKey: resource.source }) }))
+  } },
+  { id: "predicate.pushdownEquivalence", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => {
+    // A mandatory tenant scope or an authorization predicate is pushed down to the database for every read and write, and
+    // `countUpTo` and cursor pages cannot be rechecked in memory. Fail closed: a bound route is covered by its authorization
+    // policy key (always present), by a tenant scope, or both; an operation no route binds has no scope known at compile time.
+    const entryPoint = entry.entryPoint
+    const predicateApplies = !entryPoint.boundByRoute || entryPoint.authorizationPolicyKey !== "" || entryPoint.scope.kind === "resolver" || entryPoint.scope.scopeKind === "tenant"
+    if (!predicateApplies) return []
+    return (entry.operation.dataAccess?.resources ?? []).filter(resource => resource.access === "read" || resource.access === "write").map(resource => ({ anyOf: ["predicate.pushdownEquivalence"], ...(resource.source === null ? {} : { datasourceKey: resource.source }) }))
   } },
   { id: "persistence.conditionalVersionedMutation", derive: (entry: InvariantManifestEntry, context: GuaranteeDerivationContext): readonly GuaranteeRequirement[] => {
     const out: GuaranteeRequirement[] = []
