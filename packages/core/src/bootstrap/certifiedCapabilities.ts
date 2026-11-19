@@ -67,14 +67,6 @@ export function assertGuaranteeCertification(cert: GuaranteeCertificationV1, bin
   return `${cert.adapter.packageName}:${cert.adapter.adapterBuildId}:${cert.guarantee}`
 }
 
-function assertNoSymbolKeys(value: unknown): void {
-  if (typeof value !== "object" || value === null) return
-  for (const key of Reflect.ownKeys(value)) {
-    if (typeof key === "symbol") throw new TypeError("symbol key")
-    assertNoSymbolKeys((value as Record<string, unknown>)[key])
-  }
-}
-
 export interface VerifyCertificateSetOptions {
   /** The deployer's pinned `canonicalSha256Hex(set)`. The only trust root. */
   readonly pinnedSha256: string
@@ -95,11 +87,12 @@ export function verifyCertificateSet(set: unknown, options: VerifyCertificateSet
   // Snapshot first, then digest, check and brand that one snapshot: a getter, a Proxy or a mutable caller object cannot show the
   // digest one document and the checks another. The data-only clone refuses accessors and non-plain prototypes.
   let doc: GuaranteeCertificateSetV1
+  let digest: string
   try {
     doc = cloneAndFreezeDefinition(set, true) as GuaranteeCertificateSetV1
-    assertNoSymbolKeys(doc)
-    if (canonicalSha256Hex(doc) !== options.pinnedSha256) bad("certificate digest mismatch")
+    digest = canonicalSha256Hex(doc)
   } catch { return bad("certificate digest mismatch") }
+  if (digest !== options.pinnedSha256) bad("certificate digest mismatch")
   if (doc.schema !== GUARANTEE_CERTIFICATE_SET_SCHEMA || doc.schemaVersion !== GUARANTEE_CERTIFICATE_SET_SCHEMA_VERSION) bad("invalid schema")
   const adapter = doc.adapter
   if (typeof adapter !== "object" || adapter === null) bad("adapter missing")
@@ -150,7 +143,7 @@ export interface GuaranteeDerivationContext {
  *
  * | Manifest fact                                                              | Required guarantee                              | Datasource |
  * | -------------------------------------------------------------------------- | ----------------------------------------------- | ---------- |
- * | atomicity `required`, a retry policy, or execution `transaction`/`retryable-transaction` | `transaction.interactive` (or `transaction.atomicBatch` when an atomic-batch fallback is declared) | operation |
+ * | atomicity `required` (a retry policy or an execution mode only validate with it) | `transaction.interactive` (or `transaction.atomicBatch` when an atomic-batch fallback is declared) | operation |
  * | atomicity `atomic-batch`                                                   | `transaction.atomicBatch`                       | operation |
  * | audit enabled with `auditGuarantee: "atomic"`                              | `audit.atomic`                                  | operation |
  * | audit enabled with `auditGuarantee: "durable"`                             | `audit.durableEventual`                         | operation |
@@ -164,7 +157,8 @@ export interface GuaranteeDerivationContext {
 export const GUARANTEE_DERIVATION_RULES: readonly { readonly id: string; readonly derive: (entry: InvariantManifestEntry, context: GuaranteeDerivationContext) => readonly GuaranteeRequirement[] }[] = Object.freeze([
   { id: "transaction.interactive", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => {
     const t = entry.operation.transaction
-    if (t.atomicity === "required" || t.retry !== null || t.execution !== "none") {
+    // A retry policy and an execution mode are only valid with required atomicity (validateOperationDefinition), so this one test covers them.
+    if (t.atomicity === "required") {
       return [{ anyOf: t.atomicBatchFallback ? ["transaction.interactive", "transaction.atomicBatch"] : ["transaction.interactive"] }]
     }
     return []
@@ -207,7 +201,7 @@ export function deriveGuaranteeRequirements(plan: CompiledFrameworkPlan, operati
   for (const entry of manifest.entries) {
     let slot = byOperation.get(entry.operationKey)
     if (!slot) { slot = { datasourceKey: entry.operation.dataAccess?.datasourceKey ?? null, requirements: new Map() }; byOperation.set(entry.operationKey, slot) }
-    for (const rule of GUARANTEE_DERIVATION_RULES) for (const requirement of rule.derive(entry, { entities: byName })) slot.requirements.set(`${requirement.datasourceKey ?? ""}\u0000${[...requirement.anyOf].sort().join("|")}`, requirement)
+    for (const rule of GUARANTEE_DERIVATION_RULES) for (const requirement of rule.derive(entry, { entities: byName })) slot.requirements.set(`${requirement.datasourceKey ?? slot.datasourceKey ?? ""}\u0000${[...requirement.anyOf].sort().join("|")}`, requirement)
   }
   return new Map([...byOperation].map(([key, slot]) => [key, { datasourceKey: slot.datasourceKey, requirements: [...slot.requirements.values()] }] as const))
 }

@@ -39,7 +39,7 @@ guarantees per operation (`GUARANTEE_DERIVATION_RULES`):
 
 | Manifest fact | Required guarantee | Proven on |
 | --- | --- | --- |
-| atomicity `required`, a retry policy, or execution `transaction`/`retryable-transaction` | `transaction.interactive` (either transaction guarantee when an `atomicBatch` fallback is declared) | operation datasource |
+| atomicity `required` (a retry policy or an execution mode only validate with it) | `transaction.interactive` (either transaction guarantee when an `atomicBatch` fallback is declared) | operation datasource |
 | atomicity `atomic-batch` | `transaction.atomicBatch` | operation datasource |
 | audit with `auditGuarantee: "atomic"` | `audit.atomic` | operation datasource |
 | audit with `auditGuarantee: "durable"` | `audit.durableEventual` | operation datasource |
