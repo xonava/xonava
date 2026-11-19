@@ -92,6 +92,13 @@ function validateEvidenceDocument(doc, adapter, runId) {
   for (const field of ["runtime", "runtimeVersion", "databaseEngine", "databaseVersion"]) {
     if (typeof env?.[field] !== "string" || env[field].trim() === "") bad(`has no environment.${field}`)
   }
+  const migration = doc.migration
+  if (migration === undefined || migration === null || typeof migration !== "object") bad("has no observed migration state (the suite must read the applied migrations from the database)")
+  if (migration.state !== "required-and-applied") bad(`reports migration state ${JSON.stringify(migration.state)}, not required-and-applied`)
+  if (!Array.isArray(migration.migrationIds) || migration.migrationIds.length === 0 || migration.migrationIds.some(id => typeof id !== "string" || id === "")) bad("has no observed migration ids")
+  if (typeof migration.schemaVersion !== "string" || migration.schemaVersion !== migration.migrationIds[migration.migrationIds.length - 1]) bad("has a schemaVersion that is not its last observed migration id")
+  const build = doc.adapterBuild
+  if (typeof build?.packageName !== "string" || typeof build?.adapterBuildId !== "string" || build.packageName === "" || build.adapterBuildId === "") bad("does not name the adapter build the suite ran")
   if (!Array.isArray(doc.records) || doc.records.length === 0) bad("has no records")
   const seen = new Set()
   for (const record of doc.records) {
@@ -154,7 +161,16 @@ export async function emitCertificateSets({ repositoryRoot, dataRoot, release, a
     if (module.ADAPTER_PACKAGE_NAME !== profile.packageName) fail(`${adapter} build module names ${module.ADAPTER_PACKAGE_NAME}, not ${profile.packageName}`)
     if (module.ADAPTER_BUILD_ID !== computed.buildId) fail(`${adapter} dist/ no longer matches its build id: rebuild the adapters package before emitting`)
 
-    const migrationIds = await shippedMigrationIds(adaptersRoot, profile)
+    // The migration state comes from what the suite observed in the database's own bookkeeping. It must be exactly the set
+    // this build ships: a missing, extra or reordered id means the suite ran against a different schema than the build's.
+    const shipped = await shippedMigrationIds(adaptersRoot, profile)
+    const migrationIds = doc.migration.migrationIds
+    if (migrationIds.length !== shipped.length || migrationIds.some((id, index) => id !== shipped[index])) {
+      fail(`${adapter} guarantee evidence observed migrations [${migrationIds.join(", ")}] but the build ships [${shipped.join(", ")}]`)
+    }
+    if (doc.adapterBuild.packageName !== profile.packageName || doc.adapterBuild.adapterBuildId !== computed.buildId) {
+      fail(`${adapter} guarantee evidence ran adapter build ${doc.adapterBuild.packageName}@${doc.adapterBuild.adapterBuildId}, not ${profile.packageName}@${computed.buildId}`)
+    }
     const adapterIdentity = { packageName: profile.packageName, packageVersion: adapterVersion, adapterBuildId: computed.buildId }
     const artifactPath = posix(relative(runDirectory, evidencePath))
     const certifications = [...proven.values()].sort((a, b) => (a.guaranteeId < b.guaranteeId ? -1 : a.guaranteeId > b.guaranteeId ? 1 : 0)).map(record => ({
@@ -175,7 +191,7 @@ export async function emitCertificateSets({ repositoryRoot, dataRoot, release, a
       },
       topology: { mode: profile.topology.mode, limits: { ...profile.topology.limits }, assumptions: [...profile.topology.assumptions] },
       failureBehavior: { ...profile.failureBehavior },
-      migration: { state: "required-and-applied", schemaVersion: migrationIds[migrationIds.length - 1], migrationIds },
+      migration: { state: doc.migration.state, schemaVersion: doc.migration.schemaVersion, migrationIds: [...migrationIds] },
     }))
     const set = {
       schema: CERTIFICATE_SET_SCHEMA,

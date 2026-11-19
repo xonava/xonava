@@ -24,7 +24,7 @@ async function put(root, path, text) {
 }
 
 /** A repository with built (fixture) adapters, shipped migrations, and proven evidence for every V1 requirement. */
-async function release({ drop = {}, environment = true } = {}) {
+async function release({ drop = {}, environment = true, migration = {}, observe = true, build = {} } = {}) {
   const root = await mkdtemp(join(tmpdir(), "emit-certs-"))
   roots.push(root)
   const adapters = join(root, "packages/adapters")
@@ -37,7 +37,7 @@ async function release({ drop = {}, environment = true } = {}) {
     await put(adapters, `migrations/${profile.migrations}/0001_framework.sql`, "CREATE TABLE a();\n")
     await put(adapters, `migrations/${profile.migrations}/0002_next.sql`, "CREATE TABLE b();\n")
   }
-  await writeAdapterBuildIds(adapters)
+  const built = await writeAdapterBuildIds(adapters)
   const evidence = []
   for (const key of ["pg", "mysql", "d1"]) {
     const required = V1_REQUIRED_GUARANTEES[ADAPTER_PROFILES[key].requirementsKey].filter(g => !(drop[key] ?? []).includes(g))
@@ -46,6 +46,9 @@ async function release({ drop = {}, environment = true } = {}) {
       runId: RUN,
       adapter: key,
       ...(environment ? { environment: { runtime: "node", runtimeVersion: "v22.0.0", databaseEngine: `${key}-engine`, databaseVersion: "1.2.3" } } : {}),
+      // What a suite reads back from the database it migrated: the ids in the bookkeeping table, not a declared list.
+      ...(observe ? { migration: { source: "xonava_schema_version", state: "required-and-applied", schemaVersion: (migration[key] ?? ["0001_framework", "0002_next"]).at(-1), migrationIds: migration[key] ?? ["0001_framework", "0002_next"], ...(migration.state === undefined ? {} : { state: migration.state }) } } : {}),
+      adapterBuild: { packageName: ADAPTER_PROFILES[key].packageName, adapterBuildId: build[key] ?? built[key].adapterBuildId },
       records: required.map(guaranteeId => ({ guaranteeId, adapter: key, status: "proven", suite: `${key}-suite`, assertions: 2, tests: ["a", "b"], sourceDigest: "b".repeat(64), recordedAt: "2026-11-19T10:00:00.000Z" })),
       checks: [],
     }
@@ -106,6 +109,26 @@ describe("emitCertificateSets", () => {
   it("refuses evidence with no environment, because the certificate must state what was tested", async () => {
     const fixture = await release({ environment: false })
     await assert.rejects(emit(fixture), /pg guarantee evidence has no environment\.runtime/)
+  })
+
+  it("states the migrations the evidence observed, and refuses evidence with none", async () => {
+    const fixture = await release({ observe: false })
+    await assert.rejects(emit(fixture), /pg guarantee evidence has no observed migration state/)
+  })
+
+  it("refuses evidence whose observed migrations differ from the shipped files (missing, extra or reordered)", async () => {
+    await assert.rejects(emit(await release({ migration: { pg: ["0001_framework"] } })), /pg guarantee evidence observed migrations \[0001_framework\] but the build ships \[0001_framework, 0002_next\]/)
+    await assert.rejects(emit(await release({ migration: { mysql: ["0001_framework", "0002_next", "0003_extra"] } })), /mysql guarantee evidence observed migrations/)
+    await assert.rejects(emit(await release({ migration: { d1: ["0002_next", "0001_framework"] } })), /d1 guarantee evidence observed migrations/)
+  })
+
+  it("refuses evidence that does not report the migrations as required-and-applied", async () => {
+    await assert.rejects(emit(await release({ migration: { state: "pending" } })), /reports migration state "pending", not required-and-applied/)
+  })
+
+  it("refuses evidence from a different adapter build than the one being certified", async () => {
+    const fixture = await release({ build: { pg: "f".repeat(64) } })
+    await assert.rejects(emit(fixture), /pg guarantee evidence ran adapter build/)
   })
 
   it("refuses a build whose dist no longer matches the build id it was given", async () => {

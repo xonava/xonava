@@ -3,8 +3,12 @@
  *
  * One entry per adapter. The build id, the certificate emitter and the datasource binding all read this table, so the
  * package name a datasource names as `adapter` is the same string the certificate carries as `adapter.packageName`.
- * `topology` and `failureBehavior` are the facts the certificate states about the adapter. They are declared here,
- * reviewed with the adapter, and never inferred from the evidence.
+ * `topology` and `failureBehavior` are the facts the certificate states about the adapter that no test observes. They are
+ * DECLARATIONS: written here, reviewed with the adapter, and never inferred from the evidence. Nothing about migrations is
+ * declared here: the certificate's migration state, schema version and ids are what the conformance suite read back from the
+ * database's own bookkeeping table (`xonava_schema_version`) after applying the shipped migrations, and the emitter refuses
+ * evidence whose observed ids differ from the migration files this build ships. `migrations` below only names where those
+ * files live.
  */
 export const ADAPTER_PROFILES = Object.freeze({
   pg: Object.freeze({
