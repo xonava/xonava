@@ -16,6 +16,31 @@ SQLite). It does not certify:
 - custom adapters;
 - external advisories that were not assessed offline.
 
+### Built-in certificate sets
+
+The built-in PostgreSQL, MySQL and D1 certificate sets are emitted from the release check's proven evidence
+([built-in certificates](spec/certification.md#built-in-certificates)). Read them with these limits:
+
+- **What the evidence exercises.** The conformance suites call the adapter's public API (built, from `dist/`) against a
+  database migrated with the shipped migrations; the table in [certification](spec/certification.md#built-in-certificates)
+  lists, per guarantee, the API and the adversarial case. The deployment-owned tables (business, and on PostgreSQL and D1 audit,
+  outbox, idempotency, tag generations) are created by the suite in their documented shapes, so a deployment whose own tables
+  diverge from those shapes is outside the evidence.
+- **MySQL's cache generation is proven through the invalidation obligation.** `MySqlTagGenerationStore` runs its own
+  transaction, so it cannot join a business transaction; the obligation commits in the idempotency receipt and a claim-fenced
+  finalizer advances the generation after commit. PostgreSQL proves both routes; D1 advances the generation in the batch.
+- **Temporal, sequence, delivery, job, schedule and workflow checks, and MySQL's `lease.fenced`, are not certified.** The old
+  suites listed them without exercising the adapter. They have store-level differential suites, not certification evidence.
+- **Topology is single-instance.** Each set states one primary (PostgreSQL, MySQL) or one D1 database; replicas, read
+  replicas, multi-region D1 and sharding are not covered. Changing topology is outside the certificate.
+- **D1 evidence is from the local Miniflare emulator**, not a deployed D1 database.
+- **Only the release check emits sets.** `npm run test:certificate:<pg|mysql|d1>` proves the emit-and-verify path for one
+  adapter from one local run; it is not a release and produces no release summary.
+- **The build id covers the adapter and its migrations, not `@xonava/core`.** The set's `frameworkVersion` and
+  `frameworkSourceRevision` bind the framework build.
+- **Suite versions are fixed at 1**, so a certification does not yet record a change of suite logic beyond the source
+  digest of the suite file.
+
 A green unit or interface suite is not evidence of provider behaviour. See the
 [release checks guide](guides/release-checks.md).
 

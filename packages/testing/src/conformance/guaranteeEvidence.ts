@@ -1,30 +1,9 @@
 import { createHash } from "node:crypto"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { isAbsolute, resolve } from "node:path"
+import { GUARANTEE_IDS } from "@xonava/core/bootstrap"
 
 export type GuaranteeStatus = "proven" | "unsupported" | "experimental"
-
-// Mirrors GUARANTEE_IDS in packages/core/src/spec/guarantees.ts. Core does not export that list from a public
-// subpath, so tests/guaranteeEvidence.test.ts asserts the two lists stay identical.
-export const EVIDENCE_GUARANTEE_IDS: readonly string[] = [
-  "transaction.interactive",
-  "transaction.atomicBatch",
-  "persistence.conditionalVersionedMutation",
-  "persistence.conditionalAuthorizedMutation",
-  "audit.atomic",
-  "audit.durableEventual",
-  "outbox.atomic",
-  "inbox.transactional",
-  "idempotency.atomicCommitReceipt",
-  "cacheGeneration.atomic",
-  "read.strong",
-  "read.session",
-  "read.eventual",
-  "cursor.keyset",
-  "lease.fenced",
-  "exactDecimal",
-  "streamingRead",
-]
 
 /** Crash/replay evidence must cover at least this many repetitions per failpoint to be proven. */
 export const CRASH_REQUIRED_REPETITIONS = 20
@@ -61,16 +40,62 @@ export interface ConformanceSuiteSpec {
   suite: string
   /** Absolute path of the suite's own source file. Its bytes are hashed into sourceDigest. */
   sourceFile: string
-  /** Core guarantee ids this suite proves. Every id must be in GUARANTEE_IDS. */
+  /** Core guarantee ids this suite proves. Every id must be in GUARANTEE_IDS (core). */
   guarantees: readonly string[]
   /** Non-guarantee properties the suite also proves; emitted under `checks`, never `records`. */
   checks?: readonly string[]
+  /**
+   * Which registered tests exercise each guarantee or check. When given, every guarantee and check needs an entry with at
+   * least one test, and its record cites only those tests (and counts only them as assertions). Every listed test must be
+   * registered. Whole-file gating is unchanged: the evidence is still written only when every registered test passed.
+   * Omitted, each record cites every passed test.
+   */
+  coverage?: Readonly<Record<string, readonly string[]>>
+}
+
+/** The engine a suite ran against, as the engine reports itself. Recorded so a certificate states what was tested. */
+export interface EvidenceDatabase {
+  engine: string
+  version: string
+}
+
+/**
+ * What the suite read back from the migrated database: the ids recorded in the framework's own migration bookkeeping table,
+ * not a list declared by the suite. `state` is "required-and-applied" only when the adapter's own schema-version check
+ * accepted the database with every shipped migration required.
+ */
+export interface ObservedMigrations {
+  /** Where the ids were read from, for the reader of the evidence (for example `xonava_schema_version`). */
+  source: string
+  state: "required-and-applied"
+  /** The newest applied migration id. */
+  schemaVersion: string
+  /** Every applied migration id, in apply order. */
+  migrationIds: string[]
+}
+
+/** The adapter build the suite imported and ran, as that build reports itself. */
+export interface EvidenceAdapterBuild {
+  packageName: string
+  adapterBuildId: string
+}
+
+/** What a suite reports about the system it ran against: the engine, and (for built-in adapters) the migrations and build. */
+export interface EvidenceProbe extends EvidenceDatabase {
+  migration?: ObservedMigrations
+  adapterBuild?: EvidenceAdapterBuild
 }
 
 export interface GuaranteeEvidenceDocument {
   schemaVersion: 1
   runId: string
   adapter: string
+  /** Where the suite ran: the Node runtime and the database engine and version. Copied into each certification. */
+  environment: { runtime: string; runtimeVersion: string; databaseEngine: string; databaseVersion: string }
+  /** The migrations the suite observed applied to the database it ran against. Present for the built-in adapters. */
+  migration?: ObservedMigrations
+  /** The adapter build the suite ran. Present for the built-in adapters. */
+  adapterBuild?: EvidenceAdapterBuild
   records: GuaranteeEvidenceRecord[]
   checks: ConformanceCheckRecord[]
 }
@@ -88,35 +113,66 @@ function validateSpec(spec: ConformanceSuiteSpec): void {
   if (spec.suite.trim() === "") throw new Error(`${spec.adapter} evidence needs a non-empty suite name`)
   if (!isAbsolute(spec.sourceFile)) throw new Error(`${spec.adapter} evidence sourceFile must be an absolute path`)
   if (spec.guarantees.length === 0) throw new Error(`${spec.adapter} evidence needs at least one guarantee id`)
-  const unknown = spec.guarantees.filter(id => !EVIDENCE_GUARANTEE_IDS.includes(id))
+  const unknown = spec.guarantees.filter(id => !(GUARANTEE_IDS as readonly string[]).includes(id))
   if (unknown.length > 0) throw new Error(`${spec.adapter} evidence names unknown guarantee id(s): ${unknown.join(", ")}`)
   const checks = spec.checks ?? []
   for (const id of checks) {
     if (!CHECK_ID_PATTERN.test(id)) throw new Error(`${spec.adapter} evidence check id ${JSON.stringify(id)} is malformed`)
-    if (EVIDENCE_GUARANTEE_IDS.includes(id)) throw new Error(`${spec.adapter} evidence check ${id} is a guarantee id; list it under guarantees`)
+    if ((GUARANTEE_IDS as readonly string[]).includes(id)) throw new Error(`${spec.adapter} evidence check ${id} is a guarantee id; list it under guarantees`)
   }
   const all = [...spec.guarantees, ...checks]
   if (new Set(all).size !== all.length) throw new Error(`${spec.adapter} evidence lists a guarantee or check more than once`)
+  if (spec.coverage !== undefined) {
+    for (const id of all) {
+      const tests = spec.coverage[id]
+      if (tests === undefined || tests.length === 0) throw new Error(`${spec.adapter} evidence coverage names no test for ${id}`)
+      if (new Set(tests).size !== tests.length) throw new Error(`${spec.adapter} evidence coverage lists a test twice for ${id}`)
+    }
+    const unknownIds = Object.keys(spec.coverage).filter(id => !all.includes(id))
+    if (unknownIds.length > 0) throw new Error(`${spec.adapter} evidence coverage names unknown guarantee or check id(s): ${unknownIds.join(", ")}`)
+  }
+}
+
+function validateProbe(adapter: string, probe: EvidenceProbe): void {
+  if (!probe || probe.engine.trim() === "" || probe.version.trim() === "") throw new Error(`${adapter} evidence needs the database engine and version it ran against`)
+  const migration = probe.migration
+  if (migration !== undefined) {
+    if (migration.state !== "required-and-applied") throw new Error(`${adapter} evidence migration state must be required-and-applied`)
+    if (migration.source.trim() === "") throw new Error(`${adapter} evidence migration needs the table it was read from`)
+    if (migration.migrationIds.length === 0 || migration.migrationIds.some(id => id.trim() === "") || new Set(migration.migrationIds).size !== migration.migrationIds.length) {
+      throw new Error(`${adapter} evidence migration ids must be a non-empty list of distinct ids`)
+    }
+    if (migration.schemaVersion !== migration.migrationIds[migration.migrationIds.length - 1]) throw new Error(`${adapter} evidence schemaVersion must be the last applied migration id`)
+  }
+  const build = probe.adapterBuild
+  if (build !== undefined && (build.packageName.trim() === "" || build.adapterBuildId.trim() === "")) throw new Error(`${adapter} evidence adapter build needs a package name and build id`)
 }
 
 /**
  * Writes proven evidence for a suite. Callers must pass only the tests that ran and passed; `assertions` is their count.
  * Throws for unknown guarantee ids, so a typo can never reach a release record.
  */
-export async function writeGuaranteeEvidence(spec: ConformanceSuiteSpec, passedTests: readonly string[]): Promise<string> {
+export async function writeGuaranteeEvidence(spec: ConformanceSuiteSpec, passedTests: readonly string[], database: EvidenceProbe): Promise<string> {
   validateSpec(spec)
   if (passedTests.length === 0) throw new Error(`${spec.adapter} evidence needs at least one passing test`)
+  validateProbe(spec.adapter, database)
   if (new Set(passedTests).size !== passedTests.length) throw new Error(`${spec.adapter} evidence lists a test name more than once`)
+  if (spec.coverage !== undefined) {
+    const cited = Object.values(spec.coverage).flat().filter(name => !passedTests.includes(name))
+    if (cited.length > 0) throw new Error(`${spec.adapter} evidence coverage cites test(s) that did not pass: ${[...new Set(cited)].join(", ")}`)
+  }
+  const testsFor = (id: string): string[] => [...(spec.coverage?.[id] ?? passedTests)]
   const sourceDigest = createHash("sha256").update(await readFile(spec.sourceFile)).digest("hex")
   const recordedAt = new Date().toISOString()
-  const tests = [...passedTests]
-  const assertions = tests.length
   const document: GuaranteeEvidenceDocument = {
     schemaVersion: 1,
     runId: process.env.FRAMEWORK_CONFORMANCE_RUN_ID ?? "local-latest",
     adapter: spec.adapter,
-    records: spec.guarantees.map(guaranteeId => ({ guaranteeId, adapter: spec.adapter, status: "proven", suite: spec.suite, assertions, tests, sourceDigest, recordedAt })),
-    checks: (spec.checks ?? []).map(checkId => ({ checkId, adapter: spec.adapter, status: "proven", suite: spec.suite, assertions, tests, sourceDigest, recordedAt })),
+    environment: { runtime: "node", runtimeVersion: process.version, databaseEngine: database.engine, databaseVersion: database.version },
+    ...(database.migration !== undefined ? { migration: { ...database.migration, migrationIds: [...database.migration.migrationIds] } } : {}),
+    ...(database.adapterBuild !== undefined ? { adapterBuild: { ...database.adapterBuild } } : {}),
+    records: spec.guarantees.map(guaranteeId => { const tests = testsFor(guaranteeId); return { guaranteeId, adapter: spec.adapter, status: "proven" as const, suite: spec.suite, assertions: tests.length, tests, sourceDigest, recordedAt } }),
+    checks: (spec.checks ?? []).map(checkId => { const tests = testsFor(checkId); return { checkId, adapter: spec.adapter, status: "proven" as const, suite: spec.suite, assertions: tests.length, tests, sourceDigest, recordedAt } }),
   }
   const path = guaranteeEvidencePath(spec.adapter)
   await mkdir(resolve(path, ".."), { recursive: true })
@@ -147,12 +203,14 @@ export type ConformanceFinish =
 export class ConformanceEvidenceTracker {
   readonly #spec: ConformanceSuiteSpec
   readonly #registered: string[] = []
+  readonly #cited = new Set<string>()
   readonly #passed = new Set<string>()
   readonly #failed = new Set<string>()
 
   constructor(spec: ConformanceSuiteSpec) {
     validateSpec(spec)
     this.#spec = { ...spec, checks: [...(spec.checks ?? [])] }
+    for (const tests of Object.values(spec.coverage ?? {})) for (const name of tests) this.#cited.add(name)
   }
 
   /** Wraps a test registrar (vitest's `it`) so that each test's pass or failure is recorded. */
@@ -189,14 +247,22 @@ export class ConformanceEvidenceTracker {
    * expect.assertions, onTestFinished), and a test registered with raw `it` is invisible to the tracker, so both
    * sides are checked.
    */
-  async finish(fileTask: TaskTree | undefined): Promise<ConformanceFinish> {
+  async finish(fileTask: TaskTree | undefined, probeDatabase: () => Promise<EvidenceProbe>): Promise<ConformanceFinish> {
     const reasons = this.#blockingReasons(fileTask)
     if (reasons.length > 0) {
       await rm(guaranteeEvidencePath(this.#spec.adapter), { force: true })
       return { status: "not-proven", reasons }
     }
+    // A failed probe must not leave an earlier proven file in place: the engine's version is part of the evidence.
+    let database: EvidenceProbe
+    try {
+      database = await probeDatabase()
+    } catch (error) {
+      await rm(guaranteeEvidencePath(this.#spec.adapter), { force: true })
+      throw error
+    }
     const passed = this.outcome.passed
-    const path = await writeGuaranteeEvidence(this.#spec, passed)
+    const path = await writeGuaranteeEvidence(this.#spec, passed, database)
     return { status: "proven", path, assertions: passed.length }
   }
 
@@ -220,6 +286,7 @@ export class ConformanceEvidenceTracker {
     for (const name of outcome.registered) {
       if (!vitestNames.has(name)) reasons.push(`missing from the vitest run: ${name}`)
     }
+    for (const name of this.#cited) if (!registered.has(name)) reasons.push(`coverage cites a test that is not registered: ${name}`)
     return reasons
   }
 }

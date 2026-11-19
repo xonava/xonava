@@ -3,10 +3,8 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os"
 import { resolve } from "node:path"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
-import { GUARANTEE_IDS as CORE_GUARANTEE_IDS } from "../../core/src/spec/guarantees"
 import {
   ConformanceEvidenceTracker,
-  EVIDENCE_GUARANTEE_IDS,
   everyVitestTestPassed,
   writeCrashEvidence,
   writeGuaranteeEvidence,
@@ -103,16 +101,20 @@ function harness(spec: ConformanceSuiteSpec) {
         const state = states.get(testCase.name)
         return { type: "test", name: testCase.name, ...(state === undefined ? {} : { result: { state } }) }
       })
-      return tracker.finish({ type: "suite", name: "file", tasks })
+      return tracker.finish({ type: "suite", name: "file", tasks }, probeDatabase)
     },
   }
 }
+
+const TEST_DATABASE = { engine: "postgresql", version: "17.0" }
+const probeDatabase = async () => TEST_DATABASE
+const writeEvidence = (spec: Parameters<typeof writeGuaranteeEvidence>[0], tests: readonly string[]) => writeGuaranteeEvidence(spec, tests, TEST_DATABASE)
 
 describe("guarantee evidence writer", () => {
   it("writes proven records with measured assertions, the test names and checks kept apart from guarantees", async () => {
     const source = await sourceFile("writer-shape.test.ts", "suite body")
     const path = await withEnv(configured, () =>
-      writeGuaranteeEvidence(
+      writeEvidence(
         { adapter: "pg", suite: "suite-a", sourceFile: source, guarantees: ["outbox.atomic", "audit.atomic"], checks: ["temporal.atomicAppend"] },
         ["first", "second", "third"],
       ),
@@ -134,12 +136,12 @@ describe("guarantee evidence writer", () => {
   it("binds sourceDigest to the bytes of the suite source file, not to its labels", async () => {
     const source = await sourceFile("digest-bound.test.ts", "original bytes")
     const spec = { adapter: "d1", suite: "suite-b", sourceFile: source, guarantees: ["outbox.atomic"] }
-    const first = await withEnv(configured, () => writeGuaranteeEvidence(spec, ["a"]))
+    const first = await withEnv(configured, () => writeEvidence(spec, ["a"]))
     const originalDigest = (await readJson(first)).records as Array<{ sourceDigest: string }>
     expect(originalDigest[0]?.sourceDigest).toBe(sha256("original bytes"))
 
     await writeFile(source, "edited bytes", "utf8")
-    const second = await withEnv(configured, () => writeGuaranteeEvidence(spec, ["a", "b"]))
+    const second = await withEnv(configured, () => writeEvidence(spec, ["a", "b"]))
     const edited = (await readJson(second)).records as Array<{ sourceDigest: string }>
     expect(edited[0]?.sourceDigest).toBe(sha256("edited bytes"))
     expect(edited[0]?.sourceDigest).not.toBe(originalDigest[0]?.sourceDigest)
@@ -150,7 +152,7 @@ describe("guarantee evidence writer", () => {
     const path = resolve(evidenceRoot, runId, phase, "unknown-adapter-x-guarantees.json")
     await expect(
       withEnv(configured, () =>
-        writeGuaranteeEvidence({ adapter: "unknown-adapter-x", suite: "s", sourceFile: source, guarantees: ["outbox.atomic", "temporal.atomicAppend"] }, ["t"]),
+        writeEvidence({ adapter: "unknown-adapter-x", suite: "s", sourceFile: source, guarantees: ["outbox.atomic", "temporal.atomicAppend"] }, ["t"]),
       ),
     ).rejects.toThrow(/unknown guarantee id.*temporal\.atomicAppend/)
     expect(await exists(path)).toBe(false)
@@ -158,20 +160,16 @@ describe("guarantee evidence writer", () => {
 
   it("rejects a check that repeats a guarantee id, an empty pass list, and malformed adapters", async () => {
     const source = await sourceFile("invalid-spec.test.ts", "x")
-    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["outbox.atomic"], checks: ["audit.atomic"] }, ["t"]))).rejects.toThrow(/guarantee id/)
-    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["outbox.atomic"] }, []))).rejects.toThrow(/passing test/)
-    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "../escape", suite: "s", sourceFile: source, guarantees: ["outbox.atomic"] }, ["t"]))).rejects.toThrow(/invalid evidence adapter/)
-    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "", suite: "s", sourceFile: source, guarantees: ["outbox.atomic"] }, ["t"]))).rejects.toThrow(/invalid evidence adapter/)
+    await expect(withEnv(configured, () => writeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["outbox.atomic"], checks: ["audit.atomic"] }, ["t"]))).rejects.toThrow(/guarantee id/)
+    await expect(withEnv(configured, () => writeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["outbox.atomic"] }, []))).rejects.toThrow(/passing test/)
+    await expect(withEnv(configured, () => writeEvidence({ adapter: "../escape", suite: "s", sourceFile: source, guarantees: ["outbox.atomic"] }, ["t"]))).rejects.toThrow(/invalid evidence adapter/)
+    await expect(withEnv(configured, () => writeEvidence({ adapter: "", suite: "s", sourceFile: source, guarantees: ["outbox.atomic"] }, ["t"]))).rejects.toThrow(/invalid evidence adapter/)
   })
 
   it("accepts custom adapter names", async () => {
     const source = await sourceFile("custom-adapter.test.ts", "x")
-    const path = await withEnv(configured, () => writeGuaranteeEvidence({ adapter: "custom-store", suite: "s", sourceFile: source, guarantees: ["outbox.atomic"] }, ["t"]))
+    const path = await withEnv(configured, () => writeEvidence({ adapter: "custom-store", suite: "s", sourceFile: source, guarantees: ["outbox.atomic"] }, ["t"]))
     expect(await readJson(path)).toMatchObject({ adapter: "custom-store", records: [expect.objectContaining({ adapter: "custom-store", status: "proven" })] })
-  })
-
-  it("keeps the evidence id list identical to core GUARANTEE_IDS", () => {
-    expect([...EVIDENCE_GUARANTEE_IDS].sort()).toEqual([...CORE_GUARANTEE_IDS].sort())
   })
 })
 
@@ -198,7 +196,7 @@ describe("conformance evidence tracker", () => {
 
   it("writes no proven evidence when any test fails, and removes an earlier proven file", async () => {
     const source = await sourceFile("tracker-fail.test.ts", "fail suite")
-    await withEnv(configured, () => writeGuaranteeEvidence({ adapter: "tracker-fail", suite: "earlier", sourceFile: source, guarantees: ["audit.atomic"] }, ["old"]))
+    await withEnv(configured, () => writeEvidence({ adapter: "tracker-fail", suite: "earlier", sourceFile: source, guarantees: ["audit.atomic"] }, ["old"]))
     const path = resolve(evidenceRoot, runId, phase, "tracker-fail-guarantees.json")
     expect(await exists(path)).toBe(true)
 
@@ -262,31 +260,31 @@ describe("vitest task results gate the evidence", () => {
 
   it("is not proven when no vitest task tree is supplied", async () => {
     const tracker = await trackerWithPasses("gate-none", ["one"])
-    expect(await withEnv(configured, () => tracker.finish(undefined))).toEqual({ status: "not-proven", reasons: ["no vitest task tree was supplied to finish()"] })
+    expect(await withEnv(configured, () => tracker.finish(undefined, probeDatabase))).toEqual({ status: "not-proven", reasons: ["no vitest task tree was supplied to finish()"] })
   })
 
   it("is not proven when vitest reports a non-pass state for a test the tracker saw pass", async () => {
     const tracker = await trackerWithPasses("gate-state", ["one", "two"])
     const tree = { type: "suite", tasks: [{ type: "test", name: "one", result: { state: "pass" } }, { type: "test", name: "two", result: { state: "fail" } }] }
-    expect(await withEnv(configured, () => tracker.finish(tree))).toEqual({ status: "not-proven", reasons: ["vitest reports fail: two"] })
+    expect(await withEnv(configured, () => tracker.finish(tree, probeDatabase))).toEqual({ status: "not-proven", reasons: ["vitest reports fail: two"] })
   })
 
   it("is not proven when a registered test is missing from vitest's run", async () => {
     const tracker = await trackerWithPasses("gate-missing", ["one", "two"])
     const tree = { type: "suite", tasks: [{ type: "test", name: "one", result: { state: "pass" } }] }
-    expect(await withEnv(configured, () => tracker.finish(tree))).toEqual({ status: "not-proven", reasons: ["missing from the vitest run: two"] })
+    expect(await withEnv(configured, () => tracker.finish(tree, probeDatabase))).toEqual({ status: "not-proven", reasons: ["missing from the vitest run: two"] })
   })
 
   it("is not proven when vitest runs a test the tracker never registered, even one that passed", async () => {
     const tracker = await trackerWithPasses("gate-untracked", ["one"])
     const tree = { type: "file", tasks: [{ type: "test", name: "one", result: { state: "pass" } }, { type: "suite", tasks: [{ type: "test", name: "raw", result: { state: "pass" } }] }] }
-    expect(await withEnv(configured, () => tracker.finish(tree))).toEqual({ status: "not-proven", reasons: ["not registered through the evidence tracker: raw"] })
+    expect(await withEnv(configured, () => tracker.finish(tree, probeDatabase))).toEqual({ status: "not-proven", reasons: ["not registered through the evidence tracker: raw"] })
   })
 
   it("is proven when every vitest test, including those in nested suites, passed and matches the tracker", async () => {
     const tracker = await trackerWithPasses("gate-proven", ["one", "two"])
     const tree = { type: "file", tasks: [{ type: "test", name: "one", result: { state: "pass" } }, { type: "suite", tasks: [{ type: "test", name: "two", result: { state: "pass" } }] }] }
-    const finished = await withEnv(configured, () => tracker.finish(tree))
+    const finished = await withEnv(configured, () => tracker.finish(tree, probeDatabase))
     expect(finished).toMatchObject({ status: "proven", assertions: 2 })
   })
 
@@ -356,55 +354,55 @@ describe("validation and fallback edge cases", () => {
   it("rejects an empty or whitespace-only suite name", async () => {
     for (const suite of ["", "   "]) {
       const source = await sourceFile(`suite-name-${suite.length}.test.ts`, "x")
-      await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite, sourceFile: source, guarantees: ["audit.atomic"] }, ["t"]))).rejects.toThrow(/non-empty suite name/)
+      await expect(withEnv(configured, () => writeEvidence({ adapter: "pg", suite, sourceFile: source, guarantees: ["audit.atomic"] }, ["t"]))).rejects.toThrow(/non-empty suite name/)
     }
   })
 
   it("rejects a relative source path", async () => {
-    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: "relative/path.test.ts", guarantees: ["audit.atomic"] }, ["t"]))).rejects.toThrow(/must be an absolute path/)
+    await expect(withEnv(configured, () => writeEvidence({ adapter: "pg", suite: "s", sourceFile: "relative/path.test.ts", guarantees: ["audit.atomic"] }, ["t"]))).rejects.toThrow(/must be an absolute path/)
   })
 
   it("rejects an empty guarantee list, even when checks are present", async () => {
     const source = await sourceFile("no-guarantees.test.ts", "x")
-    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: [], checks: ["sequence.atomicGapless"] }, ["t"]))).rejects.toThrow(/at least one guarantee id/)
+    await expect(withEnv(configured, () => writeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: [], checks: ["sequence.atomicGapless"] }, ["t"]))).rejects.toThrow(/at least one guarantee id/)
   })
 
   it("names every unknown guarantee id in the error", async () => {
     const source = await sourceFile("two-unknown.test.ts", "x")
-    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["x.one", "x.two"] }, ["t"]))).rejects.toThrow(/x\.one, x\.two/)
+    await expect(withEnv(configured, () => writeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["x.one", "x.two"] }, ["t"]))).rejects.toThrow(/x\.one, x\.two/)
   })
 
   it("rejects malformed check ids", async () => {
     const source = await sourceFile("malformed-check.test.ts", "x")
-    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"], checks: ["bad id!"] }, ["t"]))).rejects.toThrow(/malformed/)
+    await expect(withEnv(configured, () => writeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"], checks: ["bad id!"] }, ["t"]))).rejects.toThrow(/malformed/)
   })
 
   it("rejects duplicate guarantee ids and duplicate check ids", async () => {
     const source = await sourceFile("duplicates.test.ts", "x")
-    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic", "audit.atomic"] }, ["t"]))).rejects.toThrow(/more than once/)
-    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"], checks: ["sequence.atomicGapless", "sequence.atomicGapless"] }, ["t"]))).rejects.toThrow(/more than once/)
+    await expect(withEnv(configured, () => writeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic", "audit.atomic"] }, ["t"]))).rejects.toThrow(/more than once/)
+    await expect(withEnv(configured, () => writeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"], checks: ["sequence.atomicGapless", "sequence.atomicGapless"] }, ["t"]))).rejects.toThrow(/more than once/)
   })
 
   it("rejects a test name listed twice in the passing set", async () => {
     const source = await sourceFile("dup-pass.test.ts", "x")
-    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["a", "a"]))).rejects.toThrow(/more than once/)
+    await expect(withEnv(configured, () => writeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["a", "a"]))).rejects.toThrow(/more than once/)
   })
 
   it("writes an empty checks list when the suite declares none", async () => {
     const source = await sourceFile("no-checks.test.ts", "x")
-    const path = await withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["t"]))
+    const path = await withEnv(configured, () => writeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["t"]))
     expect((await readJson(path)).checks).toEqual([])
   })
 
   it("rejects a non-string adapter even when its string form is a valid slug", async () => {
     const source = await sourceFile("array-adapter.test.ts", "x")
-    await expect(withEnv(configured, () => writeGuaranteeEvidence({ adapter: ["pg"] as unknown as string, suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["t"]))).rejects.toThrow(/invalid evidence adapter/)
+    await expect(withEnv(configured, () => writeEvidence({ adapter: ["pg"] as unknown as string, suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["t"]))).rejects.toThrow(/invalid evidence adapter/)
   })
 
   it("uses local-latest and the f2 phase for guarantee evidence when the environment does not set them", async () => {
     const source = await sourceFile("fallback.test.ts", "x")
     const path = await withEnv({ FRAMEWORK_CONFORMANCE_RUN_ID: undefined, FRAMEWORK_CONFORMANCE_PHASE: undefined }, () =>
-      writeGuaranteeEvidence({ adapter: "fallback-store", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["t"]),
+      writeEvidence({ adapter: "fallback-store", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["t"]),
     )
     expect(path).toBe(resolve(evidenceRoot, "local-latest", "f2", "fallback-store-guarantees.json"))
     expect(await readJson(path)).toMatchObject({ runId: "local-latest" })
@@ -453,14 +451,14 @@ describe("validation and fallback edge cases", () => {
       bodies.push(fn)
     })("one", () => undefined)
     await bodies[0]?.()
-    const finished = await withEnv(configured, () => tracker.finish({ type: "file", tasks: [{ type: "suite", name: "bare" }, { type: "test", name: "one", result: { state: "pass" } }] }))
+    const finished = await withEnv(configured, () => tracker.finish({ type: "file", tasks: [{ type: "suite", name: "bare" }, { type: "test", name: "one", result: { state: "pass" } }] }, probeDatabase))
     expect(finished).toMatchObject({ status: "proven", assertions: 1 })
   })
 
   it("names an unnamed vitest test in the reasons", async () => {
     const source = await sourceFile("unnamed.test.ts", "x")
     const tracker = new ConformanceEvidenceTracker({ adapter: "unnamed", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] })
-    const finished = await withEnv(configured, () => tracker.finish({ type: "file", tasks: [{ type: "test", result: { state: "pass" } }] }))
+    const finished = await withEnv(configured, () => tracker.finish({ type: "file", tasks: [{ type: "test", result: { state: "pass" } }] }, probeDatabase))
     expect(finished).toEqual({ status: "not-proven", reasons: ["no tests registered", "not registered through the evidence tracker: (unnamed)"] })
   })
 
@@ -475,5 +473,61 @@ describe("validation and fallback edge cases", () => {
   it("is incomplete when no failpoints are declared, even at full repetitions", async () => {
     const path = await withEnv(configured, () => writeCrashEvidence("pg", [], 20, []))
     expect(await readJson(path)).toMatchObject({ status: "incomplete", failpoints: [] })
+  })
+})
+
+describe("per-guarantee coverage, observed migrations and adapter build", () => {
+  const migration = { source: "xonava_schema_version", state: "required-and-applied" as const, schemaVersion: "0002_next", migrationIds: ["0001_framework", "0002_next"] }
+  const build = { packageName: "@xonava/adapters/drizzle-pg", adapterBuildId: "a".repeat(64) }
+
+  it("cites for each guarantee and check only the tests its coverage names, counting only those as assertions", async () => {
+    const source = await sourceFile("coverage.test.ts", "suite body")
+    const path = await withEnv(configured, () => writeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["outbox.atomic", "audit.atomic"], checks: ["temporal.atomicAppend"], coverage: { "outbox.atomic": ["a", "b"], "audit.atomic": ["b"], "temporal.atomicAppend": ["c"] } }, ["a", "b", "c"]))
+    const document = await readJson(path)
+    const records = document.records as Array<{ guaranteeId: string; assertions: number; tests: string[] }>
+    expect(records.map((record) => [record.guaranteeId, record.assertions, record.tests])).toEqual([["outbox.atomic", 2, ["a", "b"]], ["audit.atomic", 1, ["b"]]])
+    expect((document.checks as Array<{ tests: string[] }>)[0]!.tests).toEqual(["c"])
+  })
+
+  it("rejects coverage that leaves a guarantee without a test, names an unknown id, repeats a test, or cites a test that did not pass", async () => {
+    const source = await sourceFile("coverage-bad.test.ts", "suite body")
+    const spec = { adapter: "pg", suite: "s", sourceFile: source, guarantees: ["outbox.atomic", "audit.atomic"] }
+    await expect(withEnv(configured, () => writeEvidence({ ...spec, coverage: { "outbox.atomic": ["a"] } }, ["a"]))).rejects.toThrow(/coverage names no test for audit\.atomic/)
+    await expect(withEnv(configured, () => writeEvidence({ ...spec, coverage: { "outbox.atomic": ["a"], "audit.atomic": [] } }, ["a"]))).rejects.toThrow(/coverage names no test for audit\.atomic/)
+    await expect(withEnv(configured, () => writeEvidence({ ...spec, coverage: { "outbox.atomic": ["a"], "audit.atomic": ["a"], "inbox.transactional": ["a"] } }, ["a"]))).rejects.toThrow(/unknown guarantee or check id\(s\): inbox\.transactional/)
+    await expect(withEnv(configured, () => writeEvidence({ ...spec, coverage: { "outbox.atomic": ["a", "a"], "audit.atomic": ["a"] } }, ["a"]))).rejects.toThrow(/lists a test twice for outbox\.atomic/)
+    await expect(withEnv(configured, () => writeEvidence({ ...spec, coverage: { "outbox.atomic": ["a"], "audit.atomic": ["ghost"] } }, ["a"]))).rejects.toThrow(/cites test\(s\) that did not pass: ghost/)
+  })
+
+  it("is not proven when coverage cites a test that was never registered, and removes any earlier proven file", async () => {
+    const source = await sourceFile("coverage-unregistered.test.ts", "x")
+    const spec = { adapter: "covunreg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"], coverage: { "audit.atomic": ["registered", "typo"] } }
+    const tracker = new ConformanceEvidenceTracker(spec)
+    const register = tracker.wrap(() => undefined)
+    register("registered", () => undefined)
+    const finished = await withEnv(configured, () => tracker.finish({ type: "file", tasks: [{ type: "test", name: "registered", result: { state: "pass" } }] }, probeDatabase))
+    expect(finished.status).toBe("not-proven")
+    expect(finished).toMatchObject({ reasons: expect.arrayContaining(["did not run: registered", "coverage cites a test that is not registered: typo"]) })
+  })
+
+  it("records the migrations and the adapter build the suite observed, in the document", async () => {
+    const source = await sourceFile("observed.test.ts", "x")
+    const path = await withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["a"], { ...TEST_DATABASE, migration, adapterBuild: build }))
+    expect(await readJson(path)).toMatchObject({ migration, adapterBuild: build })
+    const withoutProbe = await withEnv(configured, () => writeGuaranteeEvidence({ adapter: "custom", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["a"], TEST_DATABASE))
+    const plain = await readJson(withoutProbe)
+    expect(plain).not.toHaveProperty("migration")
+    expect(plain).not.toHaveProperty("adapterBuild")
+  })
+
+  it("rejects observed migrations that are empty, repeated, in the wrong order for their schema version, or not required-and-applied; and an unnamed build", async () => {
+    const source = await sourceFile("observed-bad.test.ts", "x")
+    const write = (probe: Record<string, unknown>) => withEnv(configured, () => writeGuaranteeEvidence({ adapter: "pg", suite: "s", sourceFile: source, guarantees: ["audit.atomic"] }, ["a"], { ...TEST_DATABASE, ...probe } as never))
+    await expect(write({ migration: { ...migration, migrationIds: [] } })).rejects.toThrow(/non-empty list of distinct ids/)
+    await expect(write({ migration: { ...migration, migrationIds: ["0001_framework", "0001_framework"] } })).rejects.toThrow(/non-empty list of distinct ids/)
+    await expect(write({ migration: { ...migration, schemaVersion: "0001_framework" } })).rejects.toThrow(/schemaVersion must be the last applied migration id/)
+    await expect(write({ migration: { ...migration, state: "pending" } })).rejects.toThrow(/state must be required-and-applied/)
+    await expect(write({ migration: { ...migration, source: " " } })).rejects.toThrow(/needs the table it was read from/)
+    await expect(write({ adapterBuild: { packageName: "", adapterBuildId: "x" } })).rejects.toThrow(/needs a package name and build id/)
   })
 })

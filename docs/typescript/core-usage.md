@@ -38,10 +38,12 @@ configuration, not in the document.
 
 ```ts
 import { assertCertifiedOperations, createCertifiedOperationsStartupCheck, verifyCertificateSet } from "@xonava/core/bootstrap"
+import { ADAPTER_BUILD_ID, ADAPTER_PACKAGE_NAME } from "@xonava/adapters/drizzle-pg-build"
+import pgCertificate from "@xonava/adapters/pg-certificate" with { type: "json" }
 
-const pg = verifyCertificateSet(certificateSetJson, {
-  pinnedSha256: env.PG_CERTIFICATE_SHA256,            // canonicalSha256Hex(set), pinned by the deployer
-  expectedAdapter: { packageName: "@xonava/adapters", adapterBuildId: env.PG_ADAPTER_BUILD_ID },
+const pg = verifyCertificateSet(pgCertificate, {
+  pinnedSha256: env.PG_CERTIFICATE_SHA256,            // canonicalSha256Hex(set), from the release's certificate-digests.json
+  expectedAdapter: { packageName: ADAPTER_PACKAGE_NAME, adapterBuildId: ADAPTER_BUILD_ID },
   frameworkVersion: FRAMEWORK_VERSION,
 })
 
@@ -50,6 +52,11 @@ await runtime.readyAfterStartupChecks({
   startupChecks: [schemaCheck, createCertifiedOperationsStartupCheck({ plan, operations, entities, certificateSets: [pg] })],
 })
 ```
+
+The built-in PostgreSQL, MySQL and D1 sets ship as `@xonava/adapters/pg-certificate`, `mysql-certificate` and `d1-certificate`,
+with their build ids at `@xonava/adapters/drizzle-<dialect>-build`. The datasource names the same package and build id
+(`adapter: ADAPTER_PACKAGE_NAME`, `adapterBuildId: ADAPTER_BUILD_ID`). The spec describes how the pins are produced and what
+the built-in proof does and does not cover: [certification, built-in certificates](../spec/certification.md#built-in-certificates).
 
 `assertCertifiedOperations` can also be called directly. Required guarantees are derived from the invariant manifest; the
 mapping is `GUARANTEE_DERIVATION_RULES`. Each operation that needs a guarantee must declare `dataAccess` so its datasource,

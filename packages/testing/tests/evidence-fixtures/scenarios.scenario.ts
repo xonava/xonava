@@ -54,6 +54,6 @@ if (scenario === "untracked") {
 
 afterAll(async ({}, suite) => {
   // The spawning test reads this file to check the reasons, not only the absence of evidence.
-  const result = await evidence.finish(suite)
+  const result = await evidence.finish(suite, async () => ({ engine: "fixture", version: "1" }))
   await writeFile(process.env.EVIDENCE_RESULT_FILE ?? "/dev/null", `${JSON.stringify(result)}\n`, "utf8")
 })

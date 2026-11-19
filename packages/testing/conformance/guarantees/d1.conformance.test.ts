@@ -1,69 +1,147 @@
-import { afterAll, describe, expect, it as vitestIt } from "vitest"
+import { afterAll, beforeAll, describe, expect, it as vitestIt } from "vitest"
+import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
-import { openD1Fixture } from "../../integration/d1/database.js"
+import { drizzle } from "drizzle-orm/d1"
+import { integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
+import {
+  D1_IDEMPOTENCY_ASSERTION_CAPABILITY, DrizzleEntityRegistry, assertD1FrameworkSchemaVersion, createDrizzleD1IdempotencyStore, createDrizzlePersistenceProvider,
+  type DrizzleD1Command,
+} from "@xonava/adapters/drizzle-d1"
+import { Predicate } from "@xonava/core/domain"
+import type { OutboxRecord } from "@xonava/core/events"
+import type { AtomicBatchItem, AtomicBatchPlan, AtomicBatchResult, PersistenceProvider, TenantScopedAtomicBatchCommandEncoder } from "@xonava/core/persistence"
+import { openShippedD1Database, type D1Fixture } from "../../integration/d1/database.js"
 import { ConformanceEvidenceTracker } from "../../src/conformance/guaranteeEvidence.js"
+import {
+  assertRunsBuiltAdapter, auditRecordFor, guaranteeRecordEntity, loadAdapterBuild, observeAppliedMigrations, outboxRecordFor, registerGuaranteeScenarios,
+  type AtomicWork, type GuaranteeDriver, type Observed,
+} from "./adapterGuarantees.js"
 
-const guarantees = [
-  "transaction.atomicBatch",
-  "persistence.conditionalVersionedMutation",
-  "persistence.conditionalAuthorizedMutation",
-  "idempotency.atomicCommitReceipt",
-  "audit.atomic",
-  "outbox.atomic",
-  "cacheGeneration.atomic",
-] as const
+assertRunsBuiltAdapter()
 
-// Not core guarantee ids: emitted under `checks` in the evidence file, never as guarantee records.
-const checks = ["temporal.atomicAppend", "temporal.monotonicRevision", "sequence.atomicGapless"] as const
+// The shipped migrations are applied, as shipped, to a fresh local D1 database. The business, audit, outbox, idempotency,
+// assertion and generation tables are deployment-owned (the framework migrations do not create them), so the suite creates
+// them beside the framework tables in their documented shapes, including the ownership-fence trigger the adapter verifies.
+const records = sqliteTable("guarantee_records", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), name: text("name").notNull(), status: text("status").notNull(), version: integer("version").notNull() })
+const audit = sqliteTable("guarantee_audit", {
+  id: text("id").primaryKey(), createdAt: integer("created_at", { mode: "timestamp_ms" }), tenantId: text("tenant_id"), action: text("action").notNull(), resourceType: text("resource_type"), resourceId: text("resource_id"),
+  actorId: text("actor_id"), actorType: text("actor_type"), impersonatedByAdminId: text("impersonated_by_admin_id"), oldValue: text("old_value"), newValue: text("new_value"), metadata: text("metadata"),
+})
+const outbox = sqliteTable("guarantee_outbox", {
+  id: text("id").primaryKey(), type: text("type"), payload: text("payload"), idempotencyScope: text("idempotency_scope").notNull(), idempotencyKey: text("idempotency_key").notNull(), eventFingerprint: text("event_fingerprint").notNull(), provenance: text("provenance"),
+}, (table) => [uniqueIndex("guarantee_outbox_identity").on(table.idempotencyScope, table.idempotencyKey)])
+const idempotency = sqliteTable("guarantee_idempotency", {
+  id: text("id").primaryKey(), scope: text("scope"), key: text("key"), fingerprint: text("fingerprint"), token: text("token"), status: text("status"),
+  result: text("result"), resourceEntity: text("resource_entity"), resourceId: text("resource_id"), resourceVersion: text("resource_version"),
+  pendingInvalidations: text("pending_invalidations"), finalizerClaimOwner: text("finalizer_claim_owner"), finalizerClaimToken: text("finalizer_claim_token"),
+  finalizerClaimExpiresAt: integer("finalizer_claim_expires_at"), createdAt: integer("created_at"), completedAt: integer("completed_at"),
+})
+const assertions = Object.assign(sqliteTable("guarantee_assertions", {
+  scope: text("scope"), key: text("key"), fingerprint: text("fingerprint"), token: text("token"),
+  expectedAffectedRows: integer("expected_affected_rows"), actualAffectedRows: integer("actual_affected_rows"),
+}), { idempotencyAssertionCapability: D1_IDEMPOTENCY_ASSERTION_CAPABILITY })
+const generations = sqliteTable("guarantee_tag_generations", { tag: text("tag").primaryKey(), generation: integer("generation").notNull() })
 
-// Evidence is written only when every test below passes; see ConformanceEvidenceTracker.
-const evidence = new ConformanceEvidenceTracker({ adapter: "d1", suite: "f2-d1-conformance", sourceFile: fileURLToPath(import.meta.url), guarantees, checks })
+const APP_DDL = [
+  "CREATE TABLE guarantee_records (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, version INTEGER NOT NULL)",
+  "CREATE TABLE guarantee_audit (id TEXT PRIMARY KEY, created_at INTEGER, tenant_id TEXT, action TEXT NOT NULL, resource_type TEXT, resource_id TEXT, actor_id TEXT, actor_type TEXT, impersonated_by_admin_id TEXT, old_value TEXT, new_value TEXT, metadata TEXT)",
+  "CREATE TABLE guarantee_outbox (id TEXT PRIMARY KEY, type TEXT, payload TEXT, idempotency_scope TEXT NOT NULL, idempotency_key TEXT NOT NULL, event_fingerprint TEXT NOT NULL, provenance TEXT, UNIQUE (idempotency_scope, idempotency_key))",
+  "CREATE TABLE guarantee_idempotency (id TEXT PRIMARY KEY, scope TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, token TEXT NOT NULL, status TEXT NOT NULL, result TEXT, resource_entity TEXT, resource_id TEXT, resource_version TEXT, pending_invalidations TEXT, finalizer_claim_owner TEXT, finalizer_claim_token TEXT, finalizer_claim_expires_at INTEGER, created_at INTEGER NOT NULL, completed_at INTEGER, UNIQUE (scope, key))",
+  "CREATE TABLE guarantee_assertions (scope TEXT, key TEXT, fingerprint TEXT, token TEXT, expected_affected_rows INTEGER, actual_affected_rows INTEGER, CHECK (expected_affected_rows IS NULL OR expected_affected_rows = actual_affected_rows))",
+  "CREATE TRIGGER guarantee_ownership_fence BEFORE INSERT ON guarantee_assertions WHEN NEW.expected_affected_rows IS NULL AND NOT EXISTS (SELECT 1 FROM guarantee_idempotency WHERE scope = NEW.scope AND key = NEW.key AND fingerprint = NEW.fingerprint AND token = NEW.token AND status = 'in-progress') BEGIN SELECT RAISE(ABORT, 'idempotency ownership lost'); END",
+  "CREATE TABLE guarantee_tag_generations (tag TEXT PRIMARY KEY, generation INTEGER NOT NULL)",
+]
+const guarantees = ["transaction.atomicBatch", "persistence.conditionalVersionedMutation", "persistence.conditionalAuthorizedMutation", "idempotency.atomicCommitReceipt", "audit.atomic", "outbox.atomic", "cacheGeneration.atomic"] as const
+
+type AtomicProvider = PersistenceProvider & {
+  executeAtomicBatch(plan: AtomicBatchPlan<DrizzleD1Command>): Promise<AtomicBatchResult>
+  createTenantScopedCommandEncoder(tenantId: string): TenantScopedAtomicBatchCommandEncoder<DrizzleD1Command>
+}
+
+let fixture: D1Fixture
+let provider: AtomicProvider
+let store: ReturnType<typeof createDrizzleD1IdempotencyStore<unknown>>
+const all = async <T>(sql: string, ...params: unknown[]) => ((await fixture.db.prepare(sql).bind(...params).all()).results ?? []) as T[]
+const run = async (sql: string, ...params: unknown[]) => { await fixture.db.prepare(sql).bind(...params).run() }
+
+// The providers exist only after the database does, so the driver reaches them lazily.
+const lazy = <T extends object>(get: () => T): T => new Proxy({} as T, { get: (_target, property) => { const value = (get() as Record<PropertyKey, unknown>)[property]; return typeof value === "function" ? value.bind(get()) : value } })
+
+const driver: GuaranteeDriver = {
+  label: "d1",
+  mechanism: "atomic-batch",
+  invalidationRoute: "in-unit",
+  receiptObligations: false,
+  provider: lazy(() => provider),
+  idempotency: lazy(() => store),
+  async reset() { for (const table of ["guarantee_records", "guarantee_audit", "guarantee_outbox", "guarantee_idempotency", "guarantee_assertions", "guarantee_tag_generations"]) await run(`DELETE FROM ${table}`) },
+  async atomically(work: AtomicWork) {
+    const items: AtomicBatchItem<DrizzleD1Command>[] = []
+    const command = (tenantId: string, body: Record<string, unknown>) => items.push({ kind: "command", command: provider.createTenantScopedCommandEncoder(tenantId).encode({ entity: "GuaranteeRecord", ...body } as never) })
+    if (work.update) {
+      const filter = work.update.requireStatus === undefined ? Predicate.eq("id", work.update.id) : Predicate.and(Predicate.eq("id", work.update.id), Predicate.eq("status", work.update.requireStatus))
+      // A versioned update with an expectedVersion carries an expected row count of one: zero rows aborts the whole batch.
+      command(work.update.tenantId, { kind: "update", filter, values: { name: work.update.name }, expectedVersion: work.update.expectedVersion })
+    }
+    if (work.audit) items.push({ kind: "audit", record: auditRecordFor(work.audit.id, work.audit.resourceId, "tenant-a") })
+    if (work.outbox) items.push({ kind: "outbox", record: outboxRecordFor(work.outbox.id, work.outbox.key, work.outbox.n) })
+    if (work.receipt) items.push(store.createCommitBatchItem(work.receipt) as AtomicBatchItem<DrizzleD1Command>)
+    if (work.invalidate) items.push({ kind: "cache-generation", tag: work.invalidate })
+    if (work.insert) command(work.insert.tenantId, { kind: "insert", values: { id: work.insert.id, name: work.insert.name, status: "open" } })
+    expect(work.fail === "throw", "an atomic batch has no application code to throw from").toBe(false)
+    await provider.executeAtomicBatch({ items })
+  },
+  async observe(): Promise<Observed> {
+    const observed: Observed = { records: {}, audit: [], outbox: [], receipts: [], generations: {} }
+    for (const row of await all<{ id: string; tenant_id: string; name: string; status: string; version: number }>("SELECT * FROM guarantee_records ORDER BY id")) observed.records[row.id] = { tenantId: row.tenant_id, name: row.name, status: row.status, version: Number(row.version) }
+    observed.audit = (await all<{ id: string }>("SELECT id FROM guarantee_audit ORDER BY id")).map(row => row.id)
+    observed.outbox = (await all<{ id: string }>("SELECT id FROM guarantee_outbox ORDER BY id")).map(row => row.id)
+    observed.receipts = (await all<{ scope: string; key: string; status: string; pending: number }>("SELECT scope, key, status, pending_invalidations IS NOT NULL AS pending FROM guarantee_idempotency ORDER BY scope, key")).map(row => ({ scope: row.scope, key: row.key, status: row.status, pendingInvalidations: Number(row.pending) === 1 }))
+    for (const row of await all<{ tag: string; generation: number }>("SELECT tag, generation FROM guarantee_tag_generations ORDER BY tag")) observed.generations[row.tag] = Number(row.generation)
+    return observed
+  },
+  async tamper({ id, set }) {
+    if (set.status !== undefined) await run("UPDATE guarantee_records SET status = ? WHERE id = ?", set.status, id)
+    if (set.bumpVersion) await run("UPDATE guarantee_records SET version = version + 1 WHERE id = ?", id)
+  },
+  // The generation advance is a batch item here: nothing is left for a finalizer.
+  async settleInvalidations() { return [] },
+}
+
+// A dry registration learns which test exercises which guarantee; the real one below runs them through the tracker.
+const { coverage } = registerGuaranteeScenarios(() => undefined, driver)
+const evidence = new ConformanceEvidenceTracker({ adapter: "d1", suite: "f2-d1-conformance", sourceFile: fileURLToPath(import.meta.url), guarantees, coverage })
 const it = evidence.wrap(vitestIt)
 
-describe("D1 required guarantee conformance", () => {
-  it("proves authorized OCC and all durability participants commit in one atomic batch", async () => {
-    const fixture = await openD1Fixture(); const { db } = fixture
-    await db.prepare("INSERT INTO framework_records VALUES('r','tenant-a','{}',1)").run()
-    const results = await db.batch([
-      db.prepare("UPDATE framework_records SET version=version+1 WHERE id='r' AND tenant_id='tenant-a' AND version=1"),
-      db.prepare("INSERT INTO framework_audit VALUES('a','tenant-a','r','{}','now')"),
-      db.prepare("INSERT INTO framework_outbox VALUES('o','tenant-a','{}','now')"),
-      db.prepare("INSERT INTO framework_cache_generations VALUES('tenant-a',1)"),
-      db.prepare("INSERT INTO framework_idempotency VALUES('tenant-a','k','fp','committed','{}')"),
-    ])
-    expect(results[0]?.meta.changes).toBe(1)
-    expect((await db.prepare("UPDATE framework_records SET version=version+1 WHERE id='r' AND tenant_id='tenant-b' AND version=2").run()).meta.changes).toBe(0)
-    expect((await db.prepare("UPDATE framework_records SET version=version+1 WHERE id='r' AND tenant_id='tenant-a' AND version=1").run()).meta.changes).toBe(0)
-    expect(await db.prepare("SELECT version FROM framework_records WHERE id='r'").first<number>("version")).toBe(2)
-    for (const table of ["framework_audit", "framework_outbox", "framework_cache_generations", "framework_idempotency"])
-      expect(await db.prepare(`SELECT count(*) FROM ${table}`).first<number>("count(*)")).toBe(1)
-    await fixture.close()
+describe("D1 guarantee conformance through the adapter", () => {
+  beforeAll(async () => {
+    fixture = await openShippedD1Database()
+    for (const statement of APP_DDL) await fixture.db.exec(statement)
+    const db = drizzle(fixture.db as never)
+    const registry = new DrizzleEntityRegistry().register(guaranteeRecordEntity as never, records, { id: records.id, tenantId: records.tenantId, name: records.name, status: records.status, version: records.version })
+    provider = createDrizzlePersistenceProvider({
+      db, registry, auditTable: audit, outboxTable: outbox, idempotencyTable: idempotency, idempotencyAssertionTable: assertions, mutationAssertionTable: assertions, tagGenerationTable: generations,
+      mapOutboxRecord: (record: OutboxRecord) => ({ type: record.type, payload: JSON.stringify(record.payload) }),
+    } as never) as AtomicProvider
+    store = createDrizzleD1IdempotencyStore<unknown>(db as never, idempotency)
   })
 
-  it("rolls back every statement when a D1 atomic batch fails", async () => {
-    const fixture = await openD1Fixture(); const { db } = fixture
-    await expect(db.batch([
-      db.prepare("INSERT INTO framework_records VALUES('rollback','tenant-a','{}',1)"),
-      db.prepare("INSERT INTO framework_audit VALUES('rollback','tenant-a','rollback','{}','now')"),
-      db.prepare("INSERT INTO framework_outbox VALUES('duplicate','tenant-a','{}','now')"),
-      db.prepare("INSERT INTO framework_outbox VALUES('duplicate','tenant-a','{}','now')"),
-    ])).rejects.toThrow()
-    for (const table of ["framework_records", "framework_audit", "framework_outbox"])
-      expect(await db.prepare(`SELECT count(*) FROM ${table}`).first<number>("count(*)")).toBe(0)
-    await fixture.close()
-  })
-  it("proves temporal and sequence allocation are atomic with their consumer", async () => {
-    const fixture = await openD1Fixture(); const { db } = fixture
-    await db.batch([
-      db.prepare("INSERT INTO framework_sequences VALUES('tenant-a','invoice','all',1)"),
-      db.prepare("INSERT INTO framework_temporal_heads VALUES('tenant-a','record','r',1,1,'created')"),
-      db.prepare("INSERT INTO framework_temporal_revisions(scope_id,entity_type,entity_id,revision,occurred_at_ms,kind,state) VALUES('tenant-a','record','r',1,1,'created','{}')"),
-      db.prepare("INSERT INTO framework_records VALUES('numbered','tenant-a','{}',1)"),
-    ])
-    await expect(db.batch([db.prepare("UPDATE framework_sequences SET value=2 WHERE scope_id='tenant-a'"), db.prepare("INSERT INTO framework_records VALUES('numbered','tenant-a','{}',1)")])).rejects.toThrow()
-    expect(await db.prepare("SELECT value FROM framework_sequences WHERE scope_id='tenant-a'").first<number>("value")).toBe(1)
-    expect(await db.prepare("SELECT revision FROM framework_temporal_heads WHERE scope_id='tenant-a'").first<number>("revision")).toBe(1)
-    await fixture.close()
-  })
+  registerGuaranteeScenarios(it, driver)
 })
-afterAll(({}, suite) => evidence.finish(suite))
+
+// D1 does not expose sqlite_version(), so the engine is identified by the local D1 emulator that ran the suite.
+const miniflareVersion: string = createRequire(import.meta.url)("miniflare/package.json").version
+afterAll(({}, suite) => evidence.finish(suite, async () => {
+  try {
+    const migration = await observeAppliedMigrations({
+      database: "d1",
+      source: "xonava_schema_version",
+      ledgerIds: (await all<{ migration_id: string }>("SELECT migration_id FROM xonava_schema_version")).map(row => String(row.migration_id)),
+      // The adapter's own startup check, with every migration its build names required.
+      adapterAccepts: () => assertD1FrameworkSchemaVersion(fixture.db as never),
+    })
+    return { engine: "d1 (miniflare, local emulator)", version: miniflareVersion, migration, adapterBuild: await loadAdapterBuild("drizzle-d1") }
+  } finally {
+    await fixture?.close()
+  }
+}))
