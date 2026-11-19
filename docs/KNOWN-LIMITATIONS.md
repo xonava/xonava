@@ -16,6 +16,25 @@ SQLite). It does not certify:
 - custom adapters;
 - external advisories that were not assessed offline.
 
+### Built-in certificate sets
+
+The built-in PostgreSQL, MySQL and D1 certificate sets are emitted from the release check's proven evidence
+([built-in certificates](spec/certification.md#built-in-certificates)). They do not yet prove what their names suggest:
+
+- **The conformance suites do not run the adapter's code.** `packages/testing/conformance/guarantees/*` drive the database
+  with their own SQL against the reference schema. A certified guarantee therefore shows that the engine behaves as that
+  SQL requires; it does not show that the adapter's stores issue that SQL correctly. Until the suites exercise the adapter
+  (for example by calling its stores), do not gate production on the built-in sets as proof of adapter behaviour.
+- **Topology is single-instance.** Each set states one primary (PostgreSQL, MySQL) or one D1 database; replicas, read
+  replicas, multi-region D1 and sharding are not covered. Changing topology is outside the certificate.
+- **D1 evidence is from the local Miniflare emulator**, not a deployed D1 database.
+- **Only the release check emits sets.** `npm run test:certificate:<pg|mysql|d1>` proves the emit-and-verify path for one
+  adapter from one local run; it is not a release and produces no release summary.
+- **The build id covers the adapter and its migrations, not `@xonava/core`.** The set's `frameworkVersion` and
+  `frameworkSourceRevision` bind the framework build.
+- **Suite versions are fixed at 1**, so a certification does not yet record a change of suite logic beyond the source
+  digest of the suite file.
+
 A green unit or interface suite is not evidence of provider behaviour. See the
 [release checks guide](guides/release-checks.md).
 

@@ -74,3 +74,57 @@ and they satisfy `definition.requiredGuarantees`: a definition with a `datasourc
 datasource's adapter (and build, when the datasource names one); a definition without a datasource is satisfied when any set proves
 the guarantee. `options.certifications` with `evidenceArtifactDigests` is deprecated (removed in 0.5.0): it binds evidence to the
 application source revision, which a shipped certificate cannot match.
+
+## Built-in certificates
+
+The built-in adapters ship their certificate sets in the package, one per adapter build:
+
+| Adapter | Datasource `adapter` (package name) | Certificate set | Build id and package name |
+| --- | --- | --- | --- |
+| PostgreSQL | `@xonava/adapters/drizzle-pg` | `@xonava/adapters/pg-certificate` | `@xonava/adapters/drizzle-pg-build` |
+| MySQL | `@xonava/adapters/drizzle-mysql` | `@xonava/adapters/mysql-certificate` | `@xonava/adapters/drizzle-mysql-build` |
+| D1 | `@xonava/adapters/drizzle-d1` | `@xonava/adapters/d1-certificate` | `@xonava/adapters/drizzle-d1-build` |
+
+The certificate's `adapter.packageName` is the string a datasource names as `adapter`, and its `adapterBuildId` is the id
+the datasource pins as `adapterBuildId`. The `*-build` module exports `ADAPTER_PACKAGE_NAME`, `ADAPTER_PACKAGE_VERSION` and
+`ADAPTER_BUILD_ID` for the installed build.
+
+**Build id.** `adapterBuildId` is a SHA-256 over the adapter's files in `dist/`: the relative-import closure of its entry
+modules (`drizzle-<dialect>/index` and `drizzle-<dialect>/schema/index`), each module's `.js` and `.d.ts`, plus every file
+under the adapter's shipped `migrations/<dialect>/`. The digest is over sorted POSIX paths and bytes, prefixed with the
+domain string and the package name. The generated `buildId.js` and the certificate files are excluded. It is computed by
+`scripts/certification/adapterBuild.mjs` after the build and is deterministic across machines that build the same sources.
+It does not cover `@xonava/core`: the set's `frameworkVersion` and `frameworkSourceRevision` bind that.
+
+**Pin.** The release check prints one pin per set and writes it to `.release-check/<run ID>/certificate-digests.json`
+(`sets.<adapter>.pinnedSha256`, and the build id and certificate path beside it). The pin is `canonicalSha256Hex(set)`, the
+value `verifyCertificateSet` recomputes. Copy it from the release notes or that file into your deployment configuration.
+
+**Emission.** `scripts/certification/emitCertificateSets.mjs` (run by `scripts/verification/runReleaseCheck.mjs` after the
+release summary) builds each set from the release summary and each adapter's proven guarantee evidence. It re-hashes the
+evidence against the summary, requires a proven record for every guarantee `V1_REQUIRED_GUARANTEES` names for the engine,
+requires the evidence to state its environment, and refuses the whole run on any gap, stale build or dirty checkout. It
+states `topology`, `failureBehavior` and `migration` from `scripts/certification/adapterProfiles.mjs` and the shipped
+migration ids. Each set is checked with `verifyCertificateSet` before it is written. Evidence paths in a certification are
+relative to the run directory (`artifacts/framework-conformance/<run ID>/`).
+
+**Limits of the built-in proof.** The conformance suites drive the database with their own SQL against the reference schema.
+They do not call the adapter's code, so a built-in certificate currently shows what the engine does for the SQL the adapter
+relies on, not that every adapter code path does so. See [known limitations](../KNOWN-LIMITATIONS.md#certification-scope).
+A deployer that needs proof of the adapter code must not treat the built-in sets as that proof until the suites exercise it.
+
+Startup example (PostgreSQL; the pin comes from the release's `certificate-digests.json`):
+
+```ts
+import { assertCertifiedOperations, createCertifiedOperationsStartupCheck, verifyCertificateSet } from "@xonava/core/bootstrap"
+import { ADAPTER_BUILD_ID, ADAPTER_PACKAGE_NAME } from "@xonava/adapters/drizzle-pg-build"
+import pgCertificate from "@xonava/adapters/pg-certificate" with { type: "json" }
+
+const pg = verifyCertificateSet(pgCertificate, {
+  pinnedSha256: env.PG_CERTIFICATE_SHA256,
+  expectedAdapter: { packageName: ADAPTER_PACKAGE_NAME, adapterBuildId: ADAPTER_BUILD_ID },
+  frameworkVersion: FRAMEWORK_VERSION,
+})
+```
+
+The datasource binds the same identity: `registry.register({ kind: "datasource", key: "primary", adapter: ADAPTER_PACKAGE_NAME, adapterBuildId: ADAPTER_BUILD_ID, capabilities: [...] })`.

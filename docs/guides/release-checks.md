@@ -41,6 +41,17 @@ The `Release check` workflow (`.github/workflows/release-check.yml`, started by 
 
 The check shows that the tested cases agree on the tested databases. It does not cover your production topology, custom adapters, untested remote D1 behaviour, application policy, or advisories for dependencies (it runs offline).
 
+## Certificate sets
+
+After the summary validates, the release check emits one certificate set per built-in adapter from its proven guarantee
+evidence (`scripts/certification/emitCertificateSets.mjs`). The sets are written to `packages/adapters/dist/certificates/`
+and the summary workflow uploads them as the `release-certificates` artifact. The pins (`canonicalSha256Hex` of each set)
+are printed and written to `.release-check/<run ID>/certificate-digests.json`. Emission refuses the whole run when any
+required guarantee has no proven evidence, when evidence was changed after the summary, or when the checkout has uncommitted
+changes. To rehearse one adapter locally, run `npm run test:certificate:pg` (or `mysql`, `d1`): it runs that suite, emits its
+set, and verifies the shipped file against the pin. [Built-in certificates](../spec/certification.md#built-in-certificates)
+lists what the sets state and what they do not yet prove.
+
 ## Differential suites
 
 The differential suites compare the predicate, authorization and encoding code, the HTTP handlers (fuzzed) and each SQL compiler, repository ordering and keyset pagination against the core evaluator. `npm run verify:differentials` runs them on its own; it needs both database URLs.
