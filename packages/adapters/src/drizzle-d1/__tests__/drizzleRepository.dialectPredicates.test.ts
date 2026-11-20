@@ -16,9 +16,9 @@ describe("d1 repository default predicate compiler", () => {
     }) as unknown as { findOneWhere(filter: unknown): Promise<unknown> }
     await repo.findOneWhere(Predicate.contains("name", "a%"))
     await repo.findOneWhere(Predicate.startsWith("name", "a"))
-    expect(norm(scripted.ops[0]!.where!.sql)).toBe('(instr("widgets"."name", ?) > 0)')
+    expect(norm(scripted.ops[0]!.where!.sql)).toBe('(instr(CAST("widgets"."name" AS BLOB), CAST(? AS BLOB)) > 0)')
     expect(scripted.ops[0]!.where!.params).toEqual(["a%"])
-    expect(norm(scripted.ops[1]!.where!.sql)).toBe('(substr("widgets"."name", 1, length(?)) = ?)')
-    expect(scripted.ops[1]!.where!.params).toEqual(["a", "a"])
+    expect(norm(scripted.ops[1]!.where!.sql)).toBe('(instr(CAST("widgets"."name" AS BLOB), CAST(? AS BLOB)) = 1)')
+    expect(scripted.ops[1]!.where!.params).toEqual(["a"])
   })
 })

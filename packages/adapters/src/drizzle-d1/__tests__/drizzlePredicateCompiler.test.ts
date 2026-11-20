@@ -72,15 +72,17 @@ describe("drizzle predicate compiler", () => {
     expect(nullQuery).toEqual({ sql: 'COALESCE("drug_formulary"."status" is null, FALSE)', params: [] })
     expect(notNullQuery).toEqual({ sql: 'COALESCE("drug_formulary"."status" is not null, FALSE)', params: [] })
     expect(inQuery.params).toEqual(["active"])
-    // SQLite LIKE is ASCII case-insensitive; instr() is exact, so no escaping is needed.
-    expect(likeQuery).toMatchObject({ sql: 'COALESCE(instr("drug_formulary"."generic_name", ?) > 0, FALSE)', params: ["50%_\\path"] })
+    // SQLite LIKE is ASCII case-insensitive; instr() is exact, so no escaping is needed. The match runs on bytes: length() and substr()
+    // of TEXT stop at an embedded NUL.
+    expect(likeQuery).toMatchObject({ sql: 'COALESCE(instr(CAST("drug_formulary"."generic_name" AS BLOB), CAST(? AS BLOB)) > 0, FALSE)', params: ["50%_\\path"] })
     const genericLike = dialect.sqlToQuery(compileDrizzlePredicate(Predicate.contains("genericName", "50%_\\path"), columnMap, { dialect: "generic" }))
     expect(genericLike.params).toEqual(["%50\\%\\_\\\\path%"])
     const prefix = dialect.sqlToQuery(compileDrizzlePredicate(Predicate.startsWith("genericName", "As"), columnMap))
     const suffix = dialect.sqlToQuery(compileDrizzlePredicate(Predicate.endsWith("genericName", "in"), columnMap))
     const empty = dialect.sqlToQuery(compileDrizzlePredicate(Predicate.contains("genericName", ""), columnMap))
-    expect(prefix.sql).toBe('COALESCE(substr("drug_formulary"."generic_name", 1, length(?)) = ?, FALSE)')
-    expect(suffix.sql).toBe('COALESCE(substr("drug_formulary"."generic_name", -length(?)) = ?, FALSE)')
+    expect(prefix.sql).toBe('COALESCE(instr(CAST("drug_formulary"."generic_name" AS BLOB), CAST(? AS BLOB)) = 1, FALSE)')
+    expect(suffix.sql).toBe('COALESCE((length(CAST("drug_formulary"."generic_name" AS BLOB)) >= ? AND substr(CAST("drug_formulary"."generic_name" AS BLOB), ?) = CAST(? AS BLOB)), FALSE)')
+    expect(suffix.params).toEqual([2, -2, "in"])
     expect(empty.sql).toBe('COALESCE("drug_formulary"."generic_name" = "drug_formulary"."generic_name", FALSE)')
   })
 

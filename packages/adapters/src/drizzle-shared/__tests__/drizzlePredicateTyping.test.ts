@@ -69,7 +69,8 @@ describe("predicate compiler literal typing (core comparability)", () => {
 
   it("keeps comparable members of a mixed membership list and adds an UNKNOWN disjunct", () => {
     const query = pgSql(Predicate.in("amount", [1, "2", null]))
-    expect(query.sql).toBe('COALESCE(("rows"."amount" in ($1) or (1 = NULL)), FALSE)')
+    // A double column can hold NaN, which PostgreSQL equates with itself: NaN is UNKNOWN for membership, as for every comparison.
+    expect(query.sql).toBe('COALESCE((("rows"."amount" in ($1) OR ("rows"."amount" = \'NaN\' AND NULL)) or (1 = NULL)), FALSE)')
     expect(query.params).toEqual([1])
     expect(pgSql(Predicate.in("amount", ["2"])).sql).toBe("COALESCE((1 = NULL), FALSE)")
   })
@@ -77,7 +78,7 @@ describe("predicate compiler literal typing (core comparability)", () => {
 
 describe("predicate compiler text semantics apply only to character columns", () => {
   it("PostgreSQL: ordered NUMERIC comparisons are numeric (COLLATE \"C\" on numeric is an error)", () => {
-    expect(pgSql(Predicate.gte("price", 1))).toMatchObject({ sql: 'COALESCE("rows"."price" >= $1, FALSE)', params: [1] })
+    expect(pgSql(Predicate.gte("price", 1))).toMatchObject({ sql: 'COALESCE(("rows"."price" >= $1 AND ("rows"."price" <> \'NaN\' OR NULL)), FALSE)', params: [1] })
     expect(pgSql(Predicate.gte("price", "1")).sql).toBe("COALESCE((1 = NULL), FALSE)")
   })
 
