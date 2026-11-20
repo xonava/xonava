@@ -28,6 +28,7 @@ import type {
   ListResult,
 } from "./provider"
 import { assertVersionedWriteHasExpectedVersion } from "./provider"
+import { stripWidenedFields, widenProjection } from "./projectionWidening"
 import type { AuditRecord } from "../events/durability/audit"
 import type { OutboxRecord } from "../events/durability/outbox"
 import type {
@@ -192,17 +193,6 @@ function normalizeTenantOutboxRecord(record: OutboxRecord, tenantId: string): Ou
   return normalizeTenantRecord<OutboxRecord>(record, tenantId, "outbox record")
 }
 
-/**
- * Tenant verification needs the tenant field on every returned row. When a
- * projection omits it, request it from the adapter and strip it afterwards so
- * the caller still receives exactly the fields it asked for.
- */
-function withTenantProjection(options: QueryOptions | undefined, tenantField: string): { options: QueryOptions | undefined; stripTenantField: boolean } {
-  const projection = options?.projection
-  if (!projection || projection.fields.includes(tenantField)) return { options, stripTenantField: false }
-  return { options: { ...options, projection: { ...projection, fields: [...projection.fields, tenantField] } }, stripTenantField: true }
-}
-
 /** Encodes a tenant namespace so tenant IDs containing delimiters cannot collide. */
 export function encodeTenantIdempotencyScope(tenantId: string): string {
   return `tenant:${tenantId.length}:${tenantId}`
@@ -362,20 +352,14 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
           ? { async countUpTo(filter: PredicateNode | undefined, limit: number): Promise<number> { return repo.countUpTo!(withTenantScope(filter, tenantField, tenantId), limit) } }
           : {}),
         async findMany(options?: QueryOptions): Promise<ListResult<T>> {
-          const projected = withTenantProjection(options, tenantField)
+          const widened = widenProjection(options, [tenantField])
           const result = await repo.findMany({
-            ...projected.options,
+            ...widened.options,
             filter: withTenantScope(options?.filter, tenantField, tenantId),
           })
           for (const row of result.rows) assertReturnedTenantRecord(row, tenantField, tenantId, entity.name)
-          if (!projected.stripTenantField) return result
-          return {
-            ...result,
-            rows: result.rows.map((row) => {
-              const { [tenantField]: _tenant, ...rest } = row as Record<string, unknown>
-              return rest as T
-            }),
-          }
+          if (widened.stripFields.size === 0) return result
+          return { ...result, rows: result.rows.map((row) => stripWidenedFields(row, widened.stripFields)) }
         },
         async insert(data: Partial<T>): Promise<T> {
           assertScopedTenantInsert(data, tenantField, tenantId, entity.name)

@@ -44,7 +44,7 @@ describe("configurable database and table names",()=>{
     expect(await count(pool,`SELECT COUNT(*) n FROM ${q("job_executions")} WHERE id=? AND status='succeeded'`,[done.transitionToken])).toBe(1)
     expect(await jobs.findPending({requester:system} as never)).toEqual([])
 
-    await pool.query(`INSERT INTO ${q("schedules")}(id,scope,job_type,job_version,tenant_id,payload,cron_expression,timezone,overlap_policy,misfire_policy,next_run_at) VALUES('alt-schedule','tenant','job',1,'t1',JSON_OBJECT(),'0 * * * *','UTC','allow','fire_now',TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP(3)))`)
+    await pool.query(`INSERT INTO ${q("schedules")}(id,scope,job_type,job_version,tenant_id,payload,cron_expression,timezone,overlap_policy,misfire_policy,next_run_at) VALUES('alt-schedule','tenant','job',1,'t1',JSON_OBJECT(),'0 * * * *','UTC','allow','fire_now',TIMESTAMPADD(SECOND,-1,UTC_TIMESTAMP(3)))`)
     const schedules=new DrizzleMySqlScheduleStore(pool,{database,tables:{schedules:altName("schedules")}})
     const [schedule]=await schedules.claimDueSchedules({workerId:"s1",limit:5,leaseDurationMs:60_000})
     expect(schedule?.scheduleId).toBe("alt-schedule")

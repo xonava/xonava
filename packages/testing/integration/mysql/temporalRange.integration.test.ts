@@ -10,9 +10,8 @@ import { mysqlCertificationUrl } from "./database.js"
  * Fourth-review regressions on MySQL:
  * - the engine-text path still required year >= 1000 although years 0000-0999 are bound natively, so a
  *   string-mode DATETIME(3) cursor value for year 500 compared as text and matched nothing;
- * - TIMESTAMP columns compare in the session time zone while literals are bound as UTC: a non-UTC
- *   session silently shifts every instant. The adapter cannot set the session of a caller-supplied
- *   pool, so the requirement is documented and {@link assertMySqlUtcSession} verifies it.
+ * - TIMESTAMP columns compare in the session time zone; instants are bound as FROM_UNIXTIME(epoch), so
+ *   the comparison is exact in any session zone (see mysqlSessionIndependence.integration.test.ts).
  */
 const DT_TABLE = "fw_temporal_range_dt"
 const TS_TABLE = "fw_temporal_range_ts"
@@ -63,11 +62,13 @@ describe("MySQL temporal range edges", () => {
     expect(await tsIds(Predicate.eq("atText", "2024-01-01 10:00:00.000"))).toEqual([1])
   })
 
-  it("a non-UTC session shifts TIMESTAMP comparisons, and the guard refuses it", async () => {
+  it("TIMESTAMP columns compare the same instants in a non-UTC session (FROM_UNIXTIME binding); the UTC check still reports the zone", async () => {
     try {
       await pool.query("SET time_zone = '+05:00'")
-      // The stored UTC instant 10:00Z reads 15:00 in this session; the UTC-bound literal no longer matches it.
-      expect(await tsIds(Predicate.eq("at", "2024-01-01T10:00:00Z"))).toEqual([])
+      // The stored UTC instant 10:00Z reads 15:00 in this session; the epoch-bound literal still finds it.
+      expect(await tsIds(Predicate.eq("at", "2024-01-01T10:00:00Z"))).toEqual([1])
+      expect(await tsIds(Predicate.eq("at", "2024-01-01T15:00:00+05:00"))).toEqual([1])
+      expect(await tsIds(Predicate.gt("at", new Date("2024-01-01T00:00:00Z")))).toEqual([1])
       await expect(assertMySqlUtcSession(pool)).rejects.toThrow(/UTC/)
       await pool.query("SET time_zone = 'SYSTEM'")
       const [[system]] = (await pool.query("SELECT @@system_time_zone AS tz")) as unknown as [[{ tz: string }]]

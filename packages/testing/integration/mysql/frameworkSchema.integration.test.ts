@@ -19,6 +19,8 @@ const FIXTURE_ONLY = ["records"]
 
 const dialect = new MySqlDialect()
 const render = (value: SQL) => dialect.sqlToQuery(value).sql
+/** MySQL stores an expression default as `utc_timestamp(3)` (lower case, without the parentheses the DDL needs). */
+const normalizeDefault = (value: string): string => (/utc_timestamp/i.test(value) ? value.replace(/^\((.*)\)$/, "$1").toLowerCase() : value)
 
 type Row = Record<string, unknown>
 const rows = async (pool: Pool, sql: string, values: unknown[]): Promise<Row[]> => (await pool.query(sql, values))[0] as Row[]
@@ -36,7 +38,7 @@ async function catalogShapes(pool: Pool, database: string): Promise<Record<strin
       columns: sortedRecord(columns.map((column): [string, ColumnShape] => {
         const extra = String(column.extra)
         return [String(column.name), {
-          type: String(column.type), nullable: column.nullable === "YES", default: column.dflt === null ? null : String(column.dflt),
+          type: String(column.type), nullable: column.nullable === "YES", default: column.dflt === null ? null : normalizeDefault(String(column.dflt)),
           generated: extra.includes("STORED GENERATED") ? normalizeSqlExpression(`${String(column.generation)} stored`) : null,
           identity: extra.includes("auto_increment") ? "auto_increment" : null,
           collation: column.collation === null ? null : String(column.collation),
@@ -71,7 +73,7 @@ function drizzleShapes(tables: readonly MySqlTable[], database: string, defaultC
         return [column.name, {
           ...drizzleColumnType(column.getSQLType(), defaultCollation),
           nullable: !column.notNull,
-          default: value === undefined ? null : is(value, SQL) ? render(value) : typeof value === "boolean" ? (value ? "1" : "0") : String(value),
+          default: value === undefined ? null : is(value, SQL) ? normalizeDefault(render(value)) : typeof value === "boolean" ? (value ? "1" : "0") : String(value),
           generated: column.generated ? normalizeSqlExpression(`${render(column.generated.as as SQL)} ${column.generated.mode}`) : null,
           identity: (column as { autoIncrement?: boolean }).autoIncrement ? "auto_increment" : null,
         }]

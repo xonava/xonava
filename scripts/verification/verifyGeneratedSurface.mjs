@@ -35,6 +35,8 @@ async function files(directory) {
 for (const packageName of ["core", "adapters", "testing"]) {
   const manifest = JSON.parse(await readFile(`packages/${packageName}/package.json`, "utf8"))
   for (const [subpath, entry] of Object.entries(manifest.exports)) {
+    // Certificate sets are written by the release check (scripts/certification), not by the build, so a plain build has none yet.
+    if (typeof entry.default === "string" && entry.default.startsWith("./dist/certificates/")) continue
     for (const target of [entry.types, entry.default]) {
       try { await access(resolve(`packages/${packageName}`, target)) }
       catch { failures.push(`${packageName} export ${subpath} target is missing: ${target}`) }

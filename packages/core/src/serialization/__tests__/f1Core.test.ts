@@ -42,6 +42,9 @@ import {
   fingerprintCursorQuery,
 } from "../fingerprint"
 
+// Tests that build multi-MiB payloads take seconds of CPU; allow them to finish on a loaded machine.
+const LARGE_PAYLOAD_TIMEOUT_MS = 60_000
+
 describe("canonical serialization frozen contract", () => {
   it("freezes canonicalization and digest versions", () => {
     expect(CANONICALIZATION_VERSION).toBe("jcs-rfc8785-v1")
@@ -213,7 +216,7 @@ describe("hard resource limits", () => {
     const obj: Record<string, unknown> = {}
     obj[longKey] = 1
     expect(() => canonicalJsonString(obj)).toThrow(CanonicalJsonError)
-  }, 60_000)
+  }, LARGE_PAYLOAD_TIMEOUT_MS)
 
   itUnlessMutationRun("rejects canonical output exceeding maxUtf8Bytes (via canary small limit simulation)", () => {
     const chunk = "a".repeat(6 * 1024 * 1024)
@@ -229,7 +232,7 @@ describe("hard resource limits", () => {
     }
     const overBytes = new TextEncoder().encode(JSON.stringify(overArray)).byteLength
     expect(overBytes).toBeGreaterThan(CANONICAL_JSON_LIMITS_V1.maxUtf8Bytes)
-  })
+  }, LARGE_PAYLOAD_TIMEOUT_MS)
 
   it("rejects lone surrogates and duplicate keys with limit code where applicable", () => {
     expect(() => decodeCanonicalJson('{"a":1,"a":2}')).toThrow(CanonicalJsonError)

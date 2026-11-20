@@ -87,7 +87,7 @@ describe("MySQL schedule store", () => {
 })
 
 describe("MySQL schedule consecutive-failure counter", () => {
-  const FENCE = "WHERE id=? AND worker_id=? AND claim_token=? AND last_status='running' AND lease_expires_at>CURRENT_TIMESTAMP(3)"
+  const FENCE = "WHERE id=? AND worker_id=? AND claim_token=? AND last_status='running' AND lease_expires_at>UTC_TIMESTAMP(3)"
   const advance = { scheduleId: "s1", workerId: "w1", claimToken: "ct", nextRunAt: new Date(NOW.getTime() + 1_000), lastRunAt: NOW }
 
   it("a failed advance increments the counter, clamped before the addition, in the fenced write that records the failure", async () => {

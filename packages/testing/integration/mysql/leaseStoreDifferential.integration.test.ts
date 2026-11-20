@@ -33,7 +33,7 @@ describe("MySQL lease store differential", () => {
       }
     },
     peek: async (resource) => {
-      const [row] = await rows("SELECT (SELECT lease FROM leases WHERE resource_key = ?) AS lease, CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000 AS DECIMAL(20,0)) AS now_ms", [keyOf(resource)])
+      const [row] = await rows("SELECT (SELECT lease FROM leases WHERE resource_key = ?) AS lease, CAST(TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', UTC_TIMESTAMP(3)) DIV 1000 AS DECIMAL(20,0)) AS now_ms", [keyOf(resource)])
       return { lease: parse(row!.lease), nowMs: Number(row!.now_ms) }
     },
   }

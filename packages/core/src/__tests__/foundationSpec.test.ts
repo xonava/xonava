@@ -160,15 +160,18 @@ describe("foundation spec: guarantee registry", () => {
       "transaction.interactive",
       "persistence.conditionalVersionedMutation",
       "persistence.conditionalAuthorizedMutation",
+      "predicate.pushdownEquivalence",
       "idempotency.atomicCommitReceipt",
       "audit.atomic",
       "outbox.atomic",
       "cacheGeneration.atomic",
     ])
+    expect([...V1_REQUIRED_GUARANTEES.mysql]).toEqual([...V1_REQUIRED_GUARANTEES.postgresql])
     expect([...V1_REQUIRED_GUARANTEES.d1]).toEqual([
       "transaction.atomicBatch",
       "persistence.conditionalVersionedMutation",
       "persistence.conditionalAuthorizedMutation",
+      "predicate.pushdownEquivalence",
       "idempotency.atomicCommitReceipt",
       "audit.atomic",
       "outbox.atomic",

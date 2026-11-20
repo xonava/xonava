@@ -16,6 +16,28 @@ SQLite). It does not certify:
 - custom adapters;
 - external advisories that were not assessed offline.
 
+### Built-in certificate sets
+
+The built-in PostgreSQL, MySQL and D1 certificate sets are emitted from the release check's proven evidence
+([built-in certificates](spec/certification.md#built-in-certificates)). Read them with these limits:
+
+- **What the evidence exercises.** The conformance suites call the adapter's public API (built, from `dist/`) against a
+  database migrated with the shipped migrations; the table in [certification](spec/certification.md#built-in-certificates)
+  lists, per guarantee, the API and the adversarial case. The deployment-owned tables (business, and on PostgreSQL and D1 audit,
+  outbox, idempotency, tag generations) are created by the suite in their documented shapes, so a deployment whose own tables
+  diverge from those shapes is outside the evidence.
+- **Temporal, sequence, delivery, job, schedule and workflow checks, and MySQL's `lease.fenced`, are not certified.** The old
+  suites listed them without exercising the adapter. They have store-level differential suites, not certification evidence.
+- **Topology is single-instance.** Each set states one primary (PostgreSQL, MySQL) or one D1 database; replicas, read
+  replicas, multi-region D1 and sharding are not covered. Changing topology is outside the certificate.
+- **D1 evidence is from the local Miniflare emulator**, not a deployed D1 database.
+- **Only the release check emits sets.** `npm run test:certificate:<pg|mysql|d1>` proves the emit-and-verify path for one
+  adapter from one local run; it is not a release and produces no release summary.
+- **The build id covers the adapter and its migrations, not `@xonava/core`.** The set's `frameworkVersion` and
+  `frameworkSourceRevision` bind the framework build.
+- **Suite versions are fixed at 1**, so a certification does not yet record a change of suite logic beyond the source
+  digest of the suite file.
+
 A green unit or interface suite is not evidence of provider behaviour. See the
 [release checks guide](guides/release-checks.md).
 
@@ -57,6 +79,7 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0009_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` text column to `jobs`, `schedules` and `workflows`; map it as `authority` in the job and schedule column maps. Without it a job or workflow cannot be enqueued with authority (the store throws), and rows without authority fail closed; apply it after `0008` |
 | MySQL      | `0010_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` MEDIUMTEXT column to `jobs`, `schedules` and `workflows`; apply it after `0009` |
 | D1         | `0009_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` TEXT column to `framework_workflows`, `jobs` and `schedules`; map it as `authority` in the job and schedule tables; apply it after `0008` |
+| MySQL      | `0011_utc_timestamp_defaults.sql`      | Yes (0.5.0); changes six `DATETIME(3)` column defaults from `CURRENT_TIMESTAMP(3)` to `(UTC_TIMESTAMP(3))` so a row inserted without an explicit time gets UTC in any session zone. Metadata only (no rebuild). Needs MySQL 8.0.13 or later (expression defaults); apply it after `0010` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -234,10 +257,19 @@ During a rolling deploy, expect these transitional effects:
 
 ### MySQL session time zone
 
-MySQL `TIMESTAMP` columns compare in the session time zone, so every MySQL session must run in UTC.
-`assertMySqlUtcSession` checks one connection. The adapter does not own your connection pool, so make
-every pooled connection use a UTC session (for example, set `time_zone` to `'+00:00'` when a connection
-opens). `DATE` and `DATETIME` columns are not affected.
+The framework does not depend on the MySQL session `time_zone`. Every framework time column is `DATETIME(3)` and holds a UTC
+instant; the adapter's SQL uses `UTC_TIMESTAMP(3)` (never `CURRENT_TIMESTAMP`, which is evaluated in the session zone), reads the
+database clock as UTC epoch milliseconds, and migration `0011` makes the column defaults UTC. Lease expiry, job claims, schedule due
+checks, idempotency expiry and retention cutoffs therefore behave the same in a session set to any zone (an integration test runs them
+under several non-UTC zones). Predicates on application `TIMESTAMP` columns bind an instant as `FROM_UNIXTIME(<epoch seconds>)`, which the
+server renders in the session zone and compares with the column in the same zone, so they are exact in any session zone; `DATETIME` and
+`DATE` columns compare against a UTC literal and are not affected. Two things remain your configuration, because they belong to the pool
+you own and not to the session: create it with `timezone: "Z"` in `mysql2` (the driver converts JavaScript `Date` values to and from
+`DATETIME` text in that zone; with the default `"local"` the process zone must be UTC), and keep your own SQL on `UTC_TIMESTAMP`. Two
+limits: the engine's own text form of a `TIMESTAMP` (what a string-mode column hydrates, and so what a cursor value carries) is relative to the session
+zone and round-trips only within one zone, and during the repeated hour of a daylight-saving change a named session zone cannot tell
+two instants of a `TIMESTAMP` apart in its text form (use a fixed offset or UTC). A time-zone test with a named zone needs the server's
+time zone tables loaded. `assertMySqlUtcSession` is deprecated (see [Deprecations](#deprecations)).
 
 ### Workflow signal identifiers are per instance
 
@@ -286,6 +318,10 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Operations and transactions
 
+- **The invariant manifest excludes imperative effects.** `compileInvariantManifest` reports only the effects a definition
+  declares (`outbox.required`, `afterCommit` hooks, declared guarantees). Durable effects, outbox records, jobs and events
+  staged inside `execute()` are not in it, and optimistic concurrency is recorded as enforced per write call, not per
+  operation. See [invariant manifest](typescript/operations.md#invariant-manifest).
 - **MySQL sequence first allocation can deadlock.** Concurrent first allocations of one `sequences` key
   can deadlock (InnoDB error 1213) when the transaction holding the key rolls back. The database aborts one
   caller, which sees a `RetryablePersistenceError` with `classification: "deadlock"`. Declare
@@ -336,11 +372,30 @@ These differences are intentional. The differential suites accept exactly these 
   default in 0.5.0.
 - **Trusted scopes.** Trusted ABAC and structural scopes are exempt from the caller's query budget by
   identity brand. A cloned scope loses the brand and is charged to the caller, which fails closed.
+- **Push-down recheck fails loudly.** A plan-constrained `findMany` and `findOneWhere` re-evaluate every
+  returned row with the core evaluator. A row the database returned that fails the recheck throws a
+  detail-free `PersistenceError` (database and oracle disagree) rather than being dropped, and an adapter that
+  does not return the widened predicate fields throws a `ConfigurationError`. `countUpTo` cannot be rechecked
+  and relies on the `predicate.pushdownEquivalence` guarantee, which every built-in adapter proves against its
+  database (a custom adapter must prove it, or production startup of an operation with data access refuses it).
+  A number compared with a PostgreSQL `numeric` or MySQL `DECIMAL` column of more than 15 digits of
+  precision (or an unconstrained PostgreSQL `numeric`) is refused with a `ConfigurationError`; see
+  [predicates](spec/persistence/predicates.md#per-dialect-behaviour-the-differential-proves).
+- **Predicate oracle precision.** Instants are compared at millisecond precision: an RFC 3339 literal with a
+  non-zero sub-millisecond digit is UNKNOWN in the evaluator and a validation error in policies. A bigint
+  compares exactly only with bigints and safe-magnitude numbers; larger numbers, infinities and NaN are UNKNOWN.
+  A database that orders `NaN` or compares in microseconds is caught by the recheck, not accepted.
 - **RFC 3339 parsing.** The parser rejects lowercase `t` and `z` and the leap second `:60`. An unknown
   operator evaluates to `FALSE`; validated inputs never reach it.
 
 ## Deprecations
 
+- **`compileFramework` `certifications` and `evidenceArtifactDigests`.** They bind certificate evidence to the application
+  `sourceRevision`, which shipped adapter certificates cannot match. Pass `certificateSets` (from `verifyCertificateSet`) instead;
+  both options keep working until they are removed in 0.5.0.
+- **`requireProvenPersistenceCapability` and string `execution.evidence` on providers.** A provider-declared path string is a
+  self-claim. Use `verifyCertificateSet` and `assertCertifiedOperations` from `@xonava/core/bootstrap` (see
+  [certification](spec/certification.md)); both are removed in 0.5.0.
 - **`InboxPort.replay()` `authorized: true`.** Any caller can pass this boolean. Pass `grant`, from
   `issueReplayGrant(plan, key)` in `@xonava/core/events`, instead. The boolean is still accepted when no
   grant is given and is removed in 0.5.0. A request with neither is refused.
@@ -361,6 +416,8 @@ These differences are intentional. The differential suites accept exactly these 
   (`kind: "internal"`) from `@xonava/core/events`; see [outbox provenance](spec/events/outbox-inbox.md#provenance).
   The alias is the classified union, so a record without provenance and without `kind: "internal"` is now rejected at
   registration. The alias is removed in 0.5.0.
+- **`assertMySqlUtcSession`.** The framework no longer depends on the session time zone (see
+  [MySQL session time zone](#mysql-session-time-zone)), so the check has no purpose of its own. It is removed in 0.5.0.
 
 ## Entities, queries, and idempotency
 

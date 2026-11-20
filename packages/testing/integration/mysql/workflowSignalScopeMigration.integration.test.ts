@@ -42,7 +42,7 @@ describe("MySQL migration 0009_workflow_signal_scope", () => {
     await pool.query(`INSERT INTO workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables,compensation_stack,waiting_signal) VALUES
       ('old-a','t',1,'{"kind":"tenant","tenantId":"t1"}','waiting','approve','{}','[]','go'), ('old-b','t',1,'{"kind":"tenant","tenantId":"t2"}','pending','approve','{}','[]',NULL)`)
     await pool.query(`INSERT INTO workflow_signals (id,instance_id,name,payload,seq) VALUES ('pre-1','old-a','other','{"n":1}',NULL),('pre-2','old-a','other','{"n":2}',NULL),('pre-3','old-b','go','{"n":3}',NULL)`)
-    await pool.query("UPDATE workflow_signals SET consumed_at = CURRENT_TIMESTAMP(3), consumed_revision = 4 WHERE id = 'pre-1'")
+    await pool.query("UPDATE workflow_signals SET consumed_at = UTC_TIMESTAMP(3), consumed_revision = 4 WHERE id = 'pre-1'")
   })
   afterAll(async () => {
     await pool.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``)

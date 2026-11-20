@@ -42,7 +42,7 @@ describe("MySQL job retention", () => {
     store: new DrizzleMySqlJobStore(pool, { executionHistory: "required" }),
     progress: new DrizzleMySqlJobProgressStore(pool),
     reset: async () => { await pool.query("DELETE FROM job_progress"); await pool.query("DELETE FROM job_executions"); await pool.query("DELETE FROM jobs") },
-    age: async (id) => { await pool.query("UPDATE jobs SET completed_at = CURRENT_TIMESTAMP(3) - INTERVAL 3 DAY WHERE id = ? AND completed_at IS NOT NULL", [id]) },
+    age: async (id) => { await pool.query("UPDATE jobs SET completed_at = UTC_TIMESTAMP(3) - INTERVAL 3 DAY WHERE id = ? AND completed_at IS NOT NULL", [id]) },
     executionCount: async (id) => Number(((await pool.query<RowDataPacket[]>("SELECT COUNT(*) AS n FROM job_executions WHERE job_id = ?", [id]))[0][0] as { n: number }).n),
     progressJobs: async () => ((await pool.query<RowDataPacket[]>("SELECT job_id FROM job_progress ORDER BY job_id"))[0] as { job_id: string }[]).map((row) => row.job_id),
   })

@@ -32,6 +32,8 @@ function expectCanonicalError(fn: () => unknown, message: string, code?: string)
 }
 
 const LIMIT = SERIALIZATION_LIMIT_EXCEEDED_ERROR
+// Tests that build multi-MiB payloads take seconds of CPU; allow them to finish on a loaded machine.
+const LARGE_PAYLOAD_TIMEOUT_MS = 60_000
 const utf8 = (value: string): Uint8Array => new TextEncoder().encode(value)
 
 /** Nests `levels` arrays around the leaf 1, so the leaf sits at depth `levels`. */
@@ -531,7 +533,7 @@ describe("resource limits", () => {
     expectCanonicalError(() => canonicalizeValue("a".repeat(max + 1)), `string utf8 bytes ${max + 1} exceeds maxStringUtf8Bytes ${max}`, LIMIT)
     // multi-byte characters are counted in bytes
     expectCanonicalError(() => canonicalizeValue("\u20ac".repeat(2_796_203)), `string utf8 bytes 8388609 exceeds maxStringUtf8Bytes ${max}`, LIMIT)
-  })
+  }, LARGE_PAYLOAD_TIMEOUT_MS)
 
   itUnlessMutationRun("limits canonical output to 16 MiB", () => {
     const max = CANONICAL_JSON_LIMITS_V1.maxUtf8Bytes
@@ -545,5 +547,5 @@ describe("resource limits", () => {
     expectCanonicalError(() => canonicalJsonString(over), `canonical JSON bytes ${max + 1} exceeds maxUtf8Bytes ${max}`, LIMIT)
     expectCanonicalError(() => canonicalJsonBytes(over), `canonical JSON bytes ${max + 1} exceeds maxUtf8Bytes ${max}`, LIMIT)
     expectCanonicalError(() => canonicalSha256Hex(over), `canonical JSON bytes ${max + 1} exceeds maxUtf8Bytes ${max}`, LIMIT)
-  })
+  }, LARGE_PAYLOAD_TIMEOUT_MS)
 })

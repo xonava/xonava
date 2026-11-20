@@ -5289,15 +5289,15 @@ exports[`predicate compiler row-matching SQL, mysql #2 > emits the exact SQL tex
   },
   "{"kind":"condition","field":"tst","op":"eq","value":"2024-01-01"}": {
     "params": [
-      "2024-01-01 00:00:00.000",
+      "1704067200.000",
     ],
-    "sql": "COALESCE(\`t\`.\`tst\` = ?, FALSE)",
+    "sql": "COALESCE(\`t\`.\`tst\` = FROM_UNIXTIME(CAST(? AS DECIMAL(20,3))), FALSE)",
   },
   "{"kind":"condition","field":"tst","op":"eq","value":"2024-01-01T05:30:00+05:30"}": {
     "params": [
-      "2024-01-01 00:00:00.000",
+      "1704067200.000",
     ],
-    "sql": "COALESCE(\`t\`.\`tst\` = ?, FALSE)",
+    "sql": "COALESCE(\`t\`.\`tst\` = FROM_UNIXTIME(CAST(? AS DECIMAL(20,3))), FALSE)",
   },
   "{"kind":"condition","field":"tst","op":"eq","value":"2024-02-30 00:00:00"}": {
     "params": [
@@ -6551,21 +6551,21 @@ exports[`predicate compiler row-matching SQL, mysql #2 > emits the exact SQL tex
   },
   "{"kind":"condition","field":"x_tsDate","op":"eq","value":"2024-01-01"}": {
     "params": [
-      "2024-01-01 00:00:00.000",
+      "1704067200.000",
     ],
-    "sql": "COALESCE(\`t\`.\`s\` = ?, FALSE)",
+    "sql": "COALESCE(\`t\`.\`s\` = FROM_UNIXTIME(CAST(? AS DECIMAL(20,3))), FALSE)",
   },
   "{"kind":"condition","field":"x_tsDate","op":"eq","value":"2024-01-01T05:30:00+05:30"}": {
     "params": [
-      "2024-01-01 00:00:00.000",
+      "1704067200.000",
     ],
-    "sql": "COALESCE(\`t\`.\`s\` = ?, FALSE)",
+    "sql": "COALESCE(\`t\`.\`s\` = FROM_UNIXTIME(CAST(? AS DECIMAL(20,3))), FALSE)",
   },
   "{"kind":"condition","field":"x_tsDate","op":"eq","value":"2024-12-01"}": {
     "params": [
-      "2024-12-01 00:00:00.000",
+      "1733011200.000",
     ],
-    "sql": "COALESCE(\`t\`.\`s\` = ?, FALSE)",
+    "sql": "COALESCE(\`t\`.\`s\` = FROM_UNIXTIME(CAST(? AS DECIMAL(20,3))), FALSE)",
   },
   "{"kind":"condition","field":"x_tsDate","op":"eq","value":"x"}": {
     "params": [],
@@ -9192,26 +9192,26 @@ exports[`predicate compiler row-matching SQL, postgres #1 > emits the exact SQL 
     "params": [
       1,
     ],
-    "sql": "COALESCE(("t"."n" >= $1 and (1 = NULL)), FALSE)",
+    "sql": "COALESCE((("t"."n" >= $1 AND ("t"."n" <> 'NaN' OR NULL)) and (1 = NULL)), FALSE)",
   },
   "{"kind":"condition","field":"n","op":"between","value":{"from":1,"to":5}}": {
     "params": [
       1,
       5,
     ],
-    "sql": "COALESCE(("t"."n" >= $1 and "t"."n" <= $2), FALSE)",
+    "sql": "COALESCE((("t"."n" >= $1 AND ("t"."n" <> 'NaN' OR NULL)) and ("t"."n" <= $2 OR ("t"."n" = 'NaN' AND NULL))), FALSE)",
   },
   "{"kind":"condition","field":"n","op":"between","value":{"from":1}}": {
     "params": [
       1,
     ],
-    "sql": "COALESCE("t"."n" >= $1, FALSE)",
+    "sql": "COALESCE(("t"."n" >= $1 AND ("t"."n" <> 'NaN' OR NULL)), FALSE)",
   },
   "{"kind":"condition","field":"n","op":"between","value":{"to":5}}": {
     "params": [
       5,
     ],
-    "sql": "COALESCE("t"."n" <= $1, FALSE)",
+    "sql": "COALESCE(("t"."n" <= $1 OR ("t"."n" = 'NaN' AND NULL)), FALSE)",
   },
   "{"kind":"condition","field":"n","op":"contains","value":""}": {
     "params": [],
@@ -9245,7 +9245,7 @@ exports[`predicate compiler row-matching SQL, postgres #1 > emits the exact SQL 
     "params": [
       1,
     ],
-    "sql": "COALESCE("t"."n" = $1, FALSE)",
+    "sql": "COALESCE(("t"."n" = $1 OR ("t"."n" = 'NaN' AND NULL)), FALSE)",
   },
   "{"kind":"condition","field":"n","op":"eq","value":null}": {
     "params": [],
@@ -9275,7 +9275,7 @@ exports[`predicate compiler row-matching SQL, postgres #1 > emits the exact SQL 
     "params": [
       1,
     ],
-    "sql": "COALESCE("t"."n" > $1, FALSE)",
+    "sql": "COALESCE(("t"."n" > $1 AND ("t"."n" <> 'NaN' OR NULL)), FALSE)",
   },
   "{"kind":"condition","field":"n","op":"gt","value":null}": {
     "params": [],
@@ -9297,7 +9297,7 @@ exports[`predicate compiler row-matching SQL, postgres #1 > emits the exact SQL 
     "params": [
       1,
     ],
-    "sql": "COALESCE(("t"."n" in ($1) or (1 = NULL)), FALSE)",
+    "sql": "COALESCE((("t"."n" in ($1) OR ("t"."n" = 'NaN' AND NULL)) or (1 = NULL)), FALSE)",
   },
   "{"kind":"condition","field":"n","op":"in","value":[1,2,3]}": {
     "params": [
@@ -9305,7 +9305,7 @@ exports[`predicate compiler row-matching SQL, postgres #1 > emits the exact SQL 
       2,
       3,
     ],
-    "sql": "COALESCE("t"."n" in ($1, $2, $3), FALSE)",
+    "sql": "COALESCE(("t"."n" in ($1, $2, $3) OR ("t"."n" = 'NaN' AND NULL)), FALSE)",
   },
   "{"kind":"condition","field":"n","op":"in","value":[]}": {
     "params": [],
@@ -9343,25 +9343,9 @@ exports[`predicate compiler row-matching SQL, postgres #1 > emits the exact SQL 
     "params": [],
     "sql": "COALESCE((1 = NULL), FALSE)",
   },
-  "{"kind":"condition","field":"num","op":"between","value":{"from":1,"to":5}}": {
-    "params": [
-      1,
-      5,
-    ],
-    "sql": "COALESCE(("t"."num" >= $1 and "t"."num" <= $2), FALSE)",
-  },
-  "{"kind":"condition","field":"num","op":"between","value":{"from":1}}": {
-    "params": [
-      1,
-    ],
-    "sql": "COALESCE("t"."num" >= $1, FALSE)",
-  },
-  "{"kind":"condition","field":"num","op":"between","value":{"to":5}}": {
-    "params": [
-      5,
-    ],
-    "sql": "COALESCE("t"."num" <= $1, FALSE)",
-  },
+  "{"kind":"condition","field":"num","op":"between","value":{"from":1,"to":5}}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused",
+  "{"kind":"condition","field":"num","op":"between","value":{"from":1}}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused",
+  "{"kind":"condition","field":"num","op":"between","value":{"to":5}}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused",
   "{"kind":"condition","field":"num","op":"contains","value":""}": {
     "params": [],
     "sql": "COALESCE((1 = NULL), FALSE)",
@@ -9390,12 +9374,7 @@ exports[`predicate compiler row-matching SQL, postgres #1 > emits the exact SQL 
     "params": [],
     "sql": "COALESCE((1 = NULL), FALSE)",
   },
-  "{"kind":"condition","field":"num","op":"eq","value":1}": {
-    "params": [
-      1,
-    ],
-    "sql": "COALESCE("t"."num" = $1, FALSE)",
-  },
+  "{"kind":"condition","field":"num","op":"eq","value":1}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused",
   "{"kind":"condition","field":"num","op":"eq","value":null}": {
     "params": [],
     "sql": "COALESCE("t"."num" is null, FALSE)",
@@ -9416,22 +9395,12 @@ exports[`predicate compiler row-matching SQL, postgres #1 > emits the exact SQL 
     "params": [],
     "sql": "COALESCE((1 = NULL), FALSE)",
   },
-  "{"kind":"condition","field":"num","op":"gt","value":1}": {
-    "params": [
-      1,
-    ],
-    "sql": "COALESCE("t"."num" > $1, FALSE)",
-  },
+  "{"kind":"condition","field":"num","op":"gt","value":1}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused",
   "{"kind":"condition","field":"num","op":"gt","value":true}": {
     "params": [],
     "sql": "COALESCE((1 = NULL), FALSE)",
   },
-  "{"kind":"condition","field":"num","op":"in","value":[1,"x",null]}": {
-    "params": [
-      1,
-    ],
-    "sql": "COALESCE(("t"."num" in ($1) or (1 = NULL)), FALSE)",
-  },
+  "{"kind":"condition","field":"num","op":"in","value":[1,"x",null]}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused",
   "{"kind":"condition","field":"num","op":"in","value":[]}": {
     "params": [],
     "sql": "COALESCE(1 = 0, FALSE)",
@@ -13305,7 +13274,7 @@ exports[`predicate compiler row-matching SQL, postgres #1 > emits the exact SQL 
     "params": [
       1,
     ],
-    "sql": "COALESCE("t"."s" = $1, FALSE)",
+    "sql": "COALESCE(("t"."s" = $1 OR ("t"."s" = 'NaN' AND NULL)), FALSE)",
   },
   "{"kind":"condition","field":"x_numeric","op":"eq","value":true}": {
     "params": [],
@@ -13323,7 +13292,7 @@ exports[`predicate compiler row-matching SQL, postgres #1 > emits the exact SQL 
     "params": [
       1,
     ],
-    "sql": "COALESCE("t"."s" > $1, FALSE)",
+    "sql": "COALESCE(("t"."s" > $1 AND ("t"."s" <> 'NaN' OR NULL)), FALSE)",
   },
   "{"kind":"condition","field":"x_numeric","op":"gt","value":true}": {
     "params": [],
@@ -14169,14 +14138,15 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
     "params": [
       "a%_\\!b",
     ],
-    "sql": "COALESCE(instr("t"."j", ?) > 0, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."j" AS BLOB), CAST(? AS BLOB)) > 0, FALSE)",
   },
   "{"kind":"condition","field":"j","op":"endsWith","value":"a%_\\\\!b"}": {
     "params": [
-      "a%_\\!b",
+      6,
+      -6,
       "a%_\\!b",
     ],
-    "sql": "COALESCE(substr("t"."j", -length(?)) = ?, FALSE)",
+    "sql": "COALESCE((length(CAST("t"."j" AS BLOB)) >= ? AND substr(CAST("t"."j" AS BLOB), ?) = CAST(? AS BLOB)), FALSE)",
   },
   "{"kind":"condition","field":"j","op":"eq","value":"1"}": {
     "params": [
@@ -14310,9 +14280,8 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
   "{"kind":"condition","field":"j","op":"startsWith","value":"a%_\\\\!b"}": {
     "params": [
       "a%_\\!b",
-      "a%_\\!b",
     ],
-    "sql": "COALESCE(substr("t"."j", 1, length(?)) = ?, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."j" AS BLOB), CAST(? AS BLOB)) = 1, FALSE)",
   },
   "{"kind":"condition","field":"missing","op":"eq","value":1}": "THROW Predicate references unmapped field "missing"",
   "{"kind":"condition","field":"n","op":"between","value":{"from":1,"to":5}}": {
@@ -14507,44 +14476,47 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
     "params": [
       "100%_\\",
     ],
-    "sql": "COALESCE(instr("t"."s", ?) > 0, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) > 0, FALSE)",
   },
   "{"kind":"condition","field":"s","op":"contains","value":"1970-01-01T00:00:00.000Z"}": "THROW Predicate operator contains requires a string value",
   "{"kind":"condition","field":"s","op":"contains","value":"a"}": {
     "params": [
       "a",
     ],
-    "sql": "COALESCE(instr("t"."s", ?) > 0, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) > 0, FALSE)",
   },
   "{"kind":"condition","field":"s","op":"contains","value":"a%_\\\\!b"}": {
     "params": [
       "a%_\\!b",
     ],
-    "sql": "COALESCE(instr("t"."s", ?) > 0, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) > 0, FALSE)",
   },
   "{"kind":"condition","field":"s","op":"contains","value":1}": "THROW Predicate operator contains requires a string value",
   "{"kind":"condition","field":"s","op":"contains","value":["a"]}": "THROW Predicate operator contains requires a scalar value",
   "{"kind":"condition","field":"s","op":"contains","value":null}": "THROW Predicate operator contains requires a string value",
   "{"kind":"condition","field":"s","op":"endsWith","value":"_\\\\"}": {
     "params": [
-      "_\\",
+      2,
+      -2,
       "_\\",
     ],
-    "sql": "COALESCE(substr("t"."s", -length(?)) = ?, FALSE)",
+    "sql": "COALESCE((length(CAST("t"."s" AS BLOB)) >= ? AND substr(CAST("t"."s" AS BLOB), ?) = CAST(? AS BLOB)), FALSE)",
   },
   "{"kind":"condition","field":"s","op":"endsWith","value":"a"}": {
     "params": [
-      "a",
+      1,
+      -1,
       "a",
     ],
-    "sql": "COALESCE(substr("t"."s", -length(?)) = ?, FALSE)",
+    "sql": "COALESCE((length(CAST("t"."s" AS BLOB)) >= ? AND substr(CAST("t"."s" AS BLOB), ?) = CAST(? AS BLOB)), FALSE)",
   },
   "{"kind":"condition","field":"s","op":"endsWith","value":"a%_\\\\!b"}": {
     "params": [
-      "a%_\\!b",
+      6,
+      -6,
       "a%_\\!b",
     ],
-    "sql": "COALESCE(substr("t"."s", -length(?)) = ?, FALSE)",
+    "sql": "COALESCE((length(CAST("t"."s" AS BLOB)) >= ? AND substr(CAST("t"."s" AS BLOB), ?) = CAST(? AS BLOB)), FALSE)",
   },
   "{"kind":"condition","field":"s","op":"eq","value":"00000000-0000-4000-8000-000000000000"}": {
     "params": [
@@ -14734,23 +14706,20 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
   "{"kind":"condition","field":"s","op":"startsWith","value":"!%"}": {
     "params": [
       "!%",
-      "!%",
     ],
-    "sql": "COALESCE(substr("t"."s", 1, length(?)) = ?, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) = 1, FALSE)",
   },
   "{"kind":"condition","field":"s","op":"startsWith","value":"a"}": {
     "params": [
       "a",
-      "a",
     ],
-    "sql": "COALESCE(substr("t"."s", 1, length(?)) = ?, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) = 1, FALSE)",
   },
   "{"kind":"condition","field":"s","op":"startsWith","value":"a%_\\\\!b"}": {
     "params": [
       "a%_\\!b",
-      "a%_\\!b",
     ],
-    "sql": "COALESCE(substr("t"."s", 1, length(?)) = ?, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) = 1, FALSE)",
   },
   "{"kind":"condition","field":"s","op":"startsWith","value":{}}": "THROW Predicate operator startsWith requires a scalar value",
   "{"kind":"condition","field":"toString","op":"eq","value":1}": "THROW Predicate references unmapped field "toString"",
@@ -14964,7 +14933,7 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
     "params": [
       "a",
     ],
-    "sql": "COALESCE(instr("t"."s", ?) > 0, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) > 0, FALSE)",
   },
   "{"kind":"condition","field":"x_bpchar","op":"eq","value":"1"}": {
     "params": [
@@ -15026,7 +14995,7 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
     "params": [
       "a",
     ],
-    "sql": "COALESCE(instr("t"."s", ?) > 0, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) > 0, FALSE)",
   },
   "{"kind":"condition","field":"x_buffer","op":"eq","value":"1"}": {
     "params": [
@@ -15110,7 +15079,7 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
     "params": [
       "a",
     ],
-    "sql": "COALESCE(instr("t"."s", ?) > 0, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) > 0, FALSE)",
   },
   "{"kind":"condition","field":"x_mydate","op":"eq","value":"1"}": {
     "params": [
@@ -15172,7 +15141,7 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
     "params": [
       "a",
     ],
-    "sql": "COALESCE(instr("t"."s", ?) > 0, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) > 0, FALSE)",
   },
   "{"kind":"condition","field":"x_mydatetime","op":"eq","value":"1"}": {
     "params": [
@@ -15258,7 +15227,7 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
     "params": [
       "a",
     ],
-    "sql": "COALESCE(instr("t"."s", ?) > 0, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) > 0, FALSE)",
   },
   "{"kind":"condition","field":"x_mynumeric","op":"eq","value":"00000000-0000-4000-8000-000000000000"}": {
     "params": [
@@ -15356,7 +15325,7 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
     "params": [
       "a",
     ],
-    "sql": "COALESCE(instr("t"."s", ?) > 0, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) > 0, FALSE)",
   },
   "{"kind":"condition","field":"x_mytime","op":"eq","value":"1"}": {
     "params": [
@@ -15442,7 +15411,7 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
     "params": [
       "a",
     ],
-    "sql": "COALESCE(instr("t"."s", ?) > 0, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) > 0, FALSE)",
   },
   "{"kind":"condition","field":"x_nosql","op":"eq","value":"1"}": {
     "params": [
@@ -15606,7 +15575,7 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
     "params": [
       "a",
     ],
-    "sql": "COALESCE(instr("t"."s", ?) > 0, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) > 0, FALSE)",
   },
   "{"kind":"condition","field":"x_padded","op":"eq","value":"1"}": {
     "params": [
@@ -15668,7 +15637,7 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
     "params": [
       "a",
     ],
-    "sql": "COALESCE(instr("t"."s", ?) > 0, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) > 0, FALSE)",
   },
   "{"kind":"condition","field":"x_pgEnumFake","op":"eq","value":"1"}": {
     "params": [
@@ -15862,7 +15831,7 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
     "params": [
       "a",
     ],
-    "sql": "COALESCE(instr("t"."s", ?) > 0, FALSE)",
+    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) > 0, FALSE)",
   },
   "{"kind":"condition","field":"x_uuid","op":"eq","value":"00000000-0000-4000-8000-000000000000"}": {
     "params": [

@@ -19,7 +19,7 @@ describe("MySQL audit retention", () => {
     label: "mysql",
     retention: createDrizzleMySqlAuditRetention(drizzle(pool) as never, audit),
     reset: async () => { await pool.query("DELETE FROM df_audit_retention") },
-    insert: async (id, ageMs) => { await pool.query("INSERT INTO df_audit_retention (id, created_at, action) VALUES (?, TIMESTAMPADD(MICROSECOND, ? * -1000, CURRENT_TIMESTAMP(3)), 'update')", [id, ageMs]) },
+    insert: async (id, ageMs) => { await pool.query("INSERT INTO df_audit_retention (id, created_at, action) VALUES (?, TIMESTAMPADD(MICROSECOND, ? * -1000, UTC_TIMESTAMP(3)), 'update')", [id, ageMs]) },
     ids: async () => ((await pool.query("SELECT id FROM df_audit_retention ORDER BY id"))[0] as { id: string }[]).map((row) => row.id),
   })
 })

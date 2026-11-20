@@ -3,7 +3,8 @@ import { encodeExecutionScopeId, type ExecutionScope } from "../domain/execution
 import type { ScopeResolver } from "../security/scopeResolver.js"
 import { COMPILED_DURABLE_FORMAT_REGISTRY_V1, validateRegistry, type CompiledDurableFormatRegistry } from "../serialization/formatRegistry.js"
 import { canonicalSha256Hex } from "../serialization/canonicalJson.js"
-import { GUARANTEE_CERTIFICATION_SCHEMA, GUARANTEE_CERTIFICATION_SCHEMA_VERSION, GUARANTEE_IDS, type GuaranteeId } from "../spec/guarantees.js"
+import type { GuaranteeId } from "../spec/guarantees.js"
+import { assertGuaranteeCertification, CERTIFIED_OPERATIONS_CHECK_KEY, isVerifiedCertificateSet, type VerifiedCertificateSet } from "./certifiedCapabilities.js"
 import type { DatasourceDefinition, DelegationRuleDefinition, FrameworkDefinition, FrameworkDefinitionKind, FrameworkReference, RouteDefinition, ScopeResolverDefinition } from "./definition.js"
 import type { CompiledConsumerPlan, CompiledDatasourceBinding, CompiledDefinitionPlan, CompiledDelegationRule, CompiledEntityPlan, CompiledEventPlan, CompiledFrameworkPlan, CompiledJobPlan, CompiledOperationPlan, CompiledPolicyPlan, CompiledPortBindingRequirement, CompiledReadinessRequirement, CompiledReadModelPlan, CompiledRoutePlan, CompiledSchedulePlan, CompiledScopeResolverBinding, CompiledWorkerBinding, CompiledWorkflowPlan, GuaranteeCertificationV1 } from "./compiledPlan.js"
 import { definitionId, resolveDependencyOrder } from "./dependencyGraph.js"
@@ -15,9 +16,19 @@ import { FRAMEWORK_SCHEMA_VERSION_CHECK_KEY } from "./readiness.js"
 
 export interface CompileFrameworkOptions {
   readonly frameworkVersion: string; readonly sourceRevision: string; readonly availableCapabilities?: readonly string[]
-  readonly scopeResolvers?: readonly ScopeResolver[]; readonly certifications?: readonly GuaranteeCertificationV1[]
-  readonly durableFormats?: CompiledDurableFormatRegistry; readonly evidenceArtifactDigests?: Readonly<Record<string, string>>
-  readonly compiledAt?: string; readonly production?: boolean
+  readonly scopeResolvers?: readonly ScopeResolver[]; /**
+   * Verified certificate sets (`verifyCertificateSet`). They satisfy `definition.requiredGuarantees`: a definition with a
+   * datasource needs a proven certification from the set of that datasource's adapter (and build, when the datasource names one);
+   * a definition without a datasource is satisfied when any set proves the guarantee. Each set's framework version must equal `frameworkVersion`.
+   */
+  readonly certificateSets?: readonly VerifiedCertificateSet[]
+  /** @deprecated Binds evidence to the application `sourceRevision`, which shipped certificates cannot match. Use `certificateSets`. Removed in 0.5.0. */
+  readonly certifications?: readonly GuaranteeCertificationV1[]
+  readonly durableFormats?: CompiledDurableFormatRegistry; /** @deprecated Only used with the deprecated `certifications`; a certificate set is pinned by its digest. Removed in 0.5.0. */
+  readonly evidenceArtifactDigests?: Readonly<Record<string, string>>
+  readonly compiledAt?: string; 
+  /** Production plan: adds the reserved readiness requirement `framework-certified-operations`, which only a passed `createCertifiedOperationsStartupCheck` satisfies, so the runtime is not READY before `assertCertifiedOperations` has passed. */
+  readonly production?: boolean
 }
 const SCOPE_KINDS = new Set<ExecutionScope["kind"]>(["application", "tenant", "platform", "system"])
 const HEX_256 = /^[a-f0-9]{64}$/
@@ -41,22 +52,12 @@ function normalize(definition: FrameworkDefinition): FrameworkDefinition {
   return cloneAndFreezeDefinition({ ...clone, ...(clone.requiredCapabilities ? { requiredCapabilities: [...new Set(clone.requiredCapabilities)].sort() } : {}), references: implicitReferences(clone) }, true)
 }
 function assertCertification(cert: GuaranteeCertificationV1, options: CompileFrameworkOptions): string {
-  if (cert.schema !== GUARANTEE_CERTIFICATION_SCHEMA || cert.schemaVersion !== GUARANTEE_CERTIFICATION_SCHEMA_VERSION) fail("invalid guarantee certification schema")
-  if (!GUARANTEE_IDS.includes(cert.guarantee)) fail(`invalid guarantee ${String(cert.guarantee)}`)
-  nonEmpty(cert.adapter?.packageName, "adapter.packageName"); nonEmpty(cert.adapter?.packageVersion, "adapter.packageVersion"); nonEmpty(cert.adapter?.adapterBuildId, "adapter.adapterBuildId")
-  if (!(["proven", "unsupported", "experimental"] as const).includes(cert.status)) fail(`invalid guarantee status ${String(cert.status)}`)
+  const key = assertGuaranteeCertification(cert, { frameworkVersion: options.frameworkVersion, sourceRevision: options.sourceRevision })
   if (cert.status === "proven") {
-    const evidence = cert.evidence
-    if (!evidence) fail(`proven certification ${cert.guarantee} has no evidence`)
-    if (!Number.isSafeInteger(evidence.suiteVersion) || evidence.suiteVersion < 1 || typeof evidence.artifactSha256 !== "string" || !HEX_256.test(evidence.artifactSha256)) fail(`invalid evidence for ${cert.guarantee}`)
-    nonEmpty(evidence.suiteId, "evidence.suiteId"); nonEmpty(evidence.artifactPath, "evidence.artifactPath")
-    if (evidence.sourceRevision !== options.sourceRevision || evidence.frameworkVersion !== options.frameworkVersion) fail(`stale evidence for ${cert.guarantee}`)
-    if (!Number.isFinite(Date.parse(evidence.executedAt))) fail(`invalid evidence timestamp for ${cert.guarantee}`)
-    const observed = options.evidenceArtifactDigests?.[evidence.artifactPath]
-    if (observed === undefined || observed !== evidence.artifactSha256) fail(`evidence digest mismatch for ${cert.guarantee}`)
-    if (cert.migration.state === "required-not-applied") fail(`required migration not applied for ${cert.guarantee}`)
+    const observed = options.evidenceArtifactDigests?.[cert.evidence!.artifactPath]
+    if (observed === undefined || observed !== cert.evidence!.artifactSha256) fail(`evidence digest mismatch for ${cert.guarantee}`)
   }
-  return `${cert.adapter.packageName}:${cert.adapter.adapterBuildId}:${cert.guarantee}`
+  return key
 }
 function validateFormats(registry: CompiledDurableFormatRegistry, definitions: readonly FrameworkDefinition[]): void {
   validateRegistry(registry.entries)
@@ -182,15 +183,25 @@ function compileOpenedRegistry(registry: FrameworkDefinitionRegistry, options: C
   }
   for (const raw of definitions.filter(d => d.kind === "delegationRule") as DelegationRuleDefinition[]) { unique(raw.fromKinds, "delegation source kind"); unique(raw.toKinds, "delegation target kind"); unique(raw.capabilities, "delegation capability"); if ((raw.maximumDepth ?? 1) !== 1) fail(`delegation rule ${raw.key} must use maximum depth 1`); if (raw.allowImpersonation) fail(`delegation rule ${raw.key} cannot enable nested impersonation`) }
   const certificationEntries: [string, GuaranteeCertificationV1][] = []; for (const cert of options.certifications ?? []) { const key = assertCertification(cert, options); if (certificationEntries.some(([k]) => k === key)) fail(`duplicate guarantee certification ${key}`); certificationEntries.push([key, cloneAndFreezeDefinition(cert, true)]) }
+  for (const set of options.certificateSets ?? []) {
+    if (!isVerifiedCertificateSet(set)) fail("certificate set is not verified; pass the result of verifyCertificateSet")
+    if (set.frameworkVersion !== options.frameworkVersion) fail(`certificate set for ${set.adapter.packageName}: framework version mismatch`)
+    for (const cert of set.certifications) {
+      const key = `${cert.adapter.packageName}:${cert.adapter.adapterBuildId}:${cert.guarantee}`
+      if (certificationEntries.some(([k]) => k === key)) fail(`duplicate guarantee certification ${key}`)
+      certificationEntries.push([key, cert])
+    }
+  }
   const certifications = readonlyMap(certificationEntries)
   const requirements: [string, readonly GuaranteeId[]][] = []
   for (const definition of definitions) if (definition.requiredGuarantees?.length) { const planKey = definitionId(definition); const required = Object.freeze([...new Set(definition.requiredGuarantees)]); requirements.push([planKey, required]); const datasource = definition.datasourceKey ? byId.get(`datasource:${definition.datasourceKey}`) as DatasourceDefinition | undefined : undefined; for (const guarantee of required) { const matches = [...certifications.values()].filter(c => c.guarantee === guarantee && c.status === "proven" && (!datasource || (c.adapter.packageName === datasource.adapter && (!datasource.adapterBuildId || c.adapter.adapterBuildId === datasource.adapterBuildId)))); if (!matches.length) fail(`missing proven certification ${guarantee} required by ${planKey}`) } }
   const policyEntries = groups.get("policy") ?? []; const policyDigests = readonlyMap(policyEntries.map(([key, plan]) => [key, canonicalSha256Hex(plan)] as const))
   const datasources = readonlyMap((groups.get("datasource") ?? []).map(([key, plan]) => { const d = plan as CompiledDefinitionPlan & DatasourceDefinition; unique(d.capabilities, "datasource capability"); return [key, d] as const }))
   const readinessByKey = new Map<string, CompiledReadinessRequirement>(); const portsByKey = new Map<string, CompiledPortBindingRequirement>(); const workers: CompiledWorkerBinding[] = []
-  for (const definition of definitions) { for (const req of definition.readiness ?? []) { if (req.key === FRAMEWORK_SCHEMA_VERSION_CHECK_KEY) fail(`readiness requirement ${req.key} in ${definitionId(definition)} is reserved: the compiler adds it to every plan that declares a datasource`); const prior = readinessByKey.get(req.key); if (prior && prior.description !== req.description) fail(`conflicting readiness requirement ${req.key}`); readinessByKey.set(req.key, deepFreeze({ ...req })) }; for (const req of definition.requiredPorts ?? []) { const next = deepFreeze({ key: req.key, capability: req.capability, optional: req.optional === true }); const prior = portsByKey.get(req.key); if (prior && (prior.capability !== next.capability || prior.optional !== next.optional)) fail(`conflicting runtime port ${req.key}`); portsByKey.set(req.key, next) }; if (["consumer", "job", "schedule", "workflow"].includes(definition.kind)) workers.push(deepFreeze({ key: definition.key, definitionKey: definitionId(definition), kind: definition.kind as CompiledWorkerBinding["kind"] })) }
+  for (const definition of definitions) { for (const req of definition.readiness ?? []) { if (req.key === CERTIFIED_OPERATIONS_CHECK_KEY) fail(`readiness requirement ${req.key} in ${definitionId(definition)} is reserved: the compiler adds it to production plans`); if (req.key === FRAMEWORK_SCHEMA_VERSION_CHECK_KEY) fail(`readiness requirement ${req.key} in ${definitionId(definition)} is reserved: the compiler adds it to every plan that declares a datasource`); const prior = readinessByKey.get(req.key); if (prior && prior.description !== req.description) fail(`conflicting readiness requirement ${req.key}`); readinessByKey.set(req.key, deepFreeze({ ...req })) }; for (const req of definition.requiredPorts ?? []) { const next = deepFreeze({ key: req.key, capability: req.capability, optional: req.optional === true }); const prior = portsByKey.get(req.key); if (prior && (prior.capability !== next.capability || prior.optional !== next.optional)) fail(`conflicting runtime port ${req.key}`); portsByKey.set(req.key, next) }; if (["consumer", "job", "schedule", "workflow"].includes(definition.kind)) workers.push(deepFreeze({ key: definition.key, definitionKey: definitionId(definition), kind: definition.kind as CompiledWorkerBinding["kind"] })) }
   // A datasource is the plan's record of a bound database, and the framework's stores keep their tables in it: such a plan
   // becomes READY only after the framework schema version check passes.
+  if (options.production === true) readinessByKey.set(CERTIFIED_OPERATIONS_CHECK_KEY, { key: CERTIFIED_OPERATIONS_CHECK_KEY, description: "certified operations check passed (run by readyAfterStartupChecks)" })
   if (datasources.size > 0) readinessByKey.set(FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, { key: FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, description: "framework schema version check passed (run by readyAfterStartupChecks)" })
   registry.transition("COMPILING", "SEALED")
   return deepFreeze({ framework: { frameworkVersion: options.frameworkVersion, sourceRevision: options.sourceRevision, compiledAt: options.compiledAt ?? new Date().toISOString() }, definitions: {

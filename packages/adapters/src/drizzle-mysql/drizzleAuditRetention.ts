@@ -28,7 +28,7 @@ export class DrizzleMySqlAuditRetention implements AuditRetentionPort {
   async prune(request: AuditPruneRequest): Promise<AuditPruneResult> {
     const { olderThanMs, limit } = validateAuditPrune(request)
     // The limit is a validated integer, inlined because server-side prepared LIMIT parameters reject some numeric types.
-    const where = sql`${this.createdAt} < TIMESTAMPADD(MICROSECOND, ${-olderThanMs} * 1000, CURRENT_TIMESTAMP(3)) ORDER BY ${this.id} LIMIT ${sql.raw(String(limit))}`
+    const where = sql`${this.createdAt} < TIMESTAMPADD(MICROSECOND, ${-olderThanMs} * 1000, UTC_TIMESTAMP(3)) ORDER BY ${this.id} LIMIT ${sql.raw(String(limit))}`
     for (let attempt = 0; ; attempt++) {
       try {
         return { deleted: getMySqlAffectedRows(await this.db.delete(this.table).where(where)) }

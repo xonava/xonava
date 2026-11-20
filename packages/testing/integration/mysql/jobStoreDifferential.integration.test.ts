@@ -38,7 +38,7 @@ describe("MySQL job store differential", () => {
     zombieFirst: true,
     expiredFinalAttemptError: "LEASE_EXPIRED_ATTEMPTS_EXHAUSTED",
     reset: async () => { await pool.query("DELETE FROM job_executions"); await pool.query("DELETE FROM jobs") },
-    expireLease: async (id) => { await retryDeadlock(() => pool.query("UPDATE jobs SET lease_expires_at = CURRENT_TIMESTAMP(3) - INTERVAL 1 HOUR WHERE id = ? AND status = 'running'", [id])) },
+    expireLease: async (id) => { await retryDeadlock(() => pool.query("UPDATE jobs SET lease_expires_at = UTC_TIMESTAMP(3) - INTERVAL 1 HOUR WHERE id = ? AND status = 'running'", [id])) },
     clearScopeKey: async (id) => { await pool.query("UPDATE jobs SET scope_key = NULL WHERE id = ?", [id]) },
     dump: async (): Promise<RawJobRow[]> => (await q("SELECT * FROM jobs")).map((r) => ({
       id: r.id as string, status: r.status as string, attempts: r.attempt as number, maxAttempts: r.max_attempts as number, priority: r.priority as number,

@@ -28,13 +28,13 @@ const pgRows = pgTable("rows", {
   active: boolean("active"),
   dueOn: date("due_on"),
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }),
-  price: numeric("price", { precision: 40, scale: 20 }),
+  price: numeric("price", { precision: 15, scale: 4 }),
   key: uuid("key"),
 })
 const pgMap = { name: pgRows.name, amount: pgRows.amount, active: pgRows.active, dueOn: pgRows.dueOn, updatedAt: pgRows.updatedAt, price: pgRows.price, key: pgRows.key }
 const pgSql = (node: Parameters<typeof compilePg>[0]) => pg.sqlToQuery(compilePg(node, pgMap))
 
-const myRows = mysqlTable("rows", { name: varchar("name", { length: 64 }), updatedAt: datetime("updated_at", { mode: "date", fsp: 3 }), price: decimal("price", { precision: 40, scale: 20 }) })
+const myRows = mysqlTable("rows", { name: varchar("name", { length: 64 }), updatedAt: datetime("updated_at", { mode: "date", fsp: 3 }), price: decimal("price", { precision: 15, scale: 4 }) })
 const myMap = { name: myRows.name, updatedAt: myRows.updatedAt, price: myRows.price }
 
 const liteRows = sqliteTable("rows", { name: sqliteText("name"), updatedAt: integer("updated_at", { mode: "timestamp_ms" }) })
@@ -69,7 +69,8 @@ describe("predicate compiler literal typing (core comparability)", () => {
 
   it("keeps comparable members of a mixed membership list and adds an UNKNOWN disjunct", () => {
     const query = pgSql(Predicate.in("amount", [1, "2", null]))
-    expect(query.sql).toBe('COALESCE(("rows"."amount" in ($1) or (1 = NULL)), FALSE)')
+    // A double column can hold NaN, which PostgreSQL equates with itself: NaN is UNKNOWN for membership, as for every comparison.
+    expect(query.sql).toBe('COALESCE((("rows"."amount" in ($1) OR ("rows"."amount" = \'NaN\' AND NULL)) or (1 = NULL)), FALSE)')
     expect(query.params).toEqual([1])
     expect(pgSql(Predicate.in("amount", ["2"])).sql).toBe("COALESCE((1 = NULL), FALSE)")
   })
@@ -77,7 +78,7 @@ describe("predicate compiler literal typing (core comparability)", () => {
 
 describe("predicate compiler text semantics apply only to character columns", () => {
   it("PostgreSQL: ordered NUMERIC comparisons are numeric (COLLATE \"C\" on numeric is an error)", () => {
-    expect(pgSql(Predicate.gte("price", 1))).toMatchObject({ sql: 'COALESCE("rows"."price" >= $1, FALSE)', params: [1] })
+    expect(pgSql(Predicate.gte("price", 1))).toMatchObject({ sql: 'COALESCE(("rows"."price" >= $1 AND ("rows"."price" <> \'NaN\' OR NULL)), FALSE)', params: [1] })
     expect(pgSql(Predicate.gte("price", "1")).sql).toBe("COALESCE((1 = NULL), FALSE)")
   })
 

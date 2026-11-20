@@ -11,6 +11,7 @@ export const GUARANTEE_IDS = [
   "transaction.atomicBatch",
   "persistence.conditionalVersionedMutation",
   "persistence.conditionalAuthorizedMutation",
+  "predicate.pushdownEquivalence",
   "audit.atomic",
   "audit.durableEventual",
   "outbox.atomic",
@@ -37,6 +38,17 @@ export const V1_REQUIRED_GUARANTEES = Object.freeze({
     "transaction.interactive",
     "persistence.conditionalVersionedMutation",
     "persistence.conditionalAuthorizedMutation",
+    "predicate.pushdownEquivalence",
+    "idempotency.atomicCommitReceipt",
+    "audit.atomic",
+    "outbox.atomic",
+    "cacheGeneration.atomic",
+  ] as const),
+  mysql: Object.freeze([
+    "transaction.interactive",
+    "persistence.conditionalVersionedMutation",
+    "persistence.conditionalAuthorizedMutation",
+    "predicate.pushdownEquivalence",
     "idempotency.atomicCommitReceipt",
     "audit.atomic",
     "outbox.atomic",
@@ -46,6 +58,7 @@ export const V1_REQUIRED_GUARANTEES = Object.freeze({
     "transaction.atomicBatch",
     "persistence.conditionalVersionedMutation",
     "persistence.conditionalAuthorizedMutation",
+    "predicate.pushdownEquivalence",
     "idempotency.atomicCommitReceipt",
     "audit.atomic",
     "outbox.atomic",
@@ -61,27 +74,3 @@ export const GUARANTEE_INVARIANTS = {
   experimentalNeverSatisfiesProductionRequirement: true,
   releaseVerifierNeverTrustsPackageDeclaredBooleans: true,
 } as const
-
-export interface GuaranteeCertificationRecord {
-  readonly schema: typeof GUARANTEE_CERTIFICATION_SCHEMA
-  readonly schemaVersion: typeof GUARANTEE_CERTIFICATION_SCHEMA_VERSION
-  readonly guaranteeId: GuaranteeId
-  readonly status: GuaranteeStatus
-  readonly adapterIdentity: string
-  readonly adapterVersion: string
-  readonly sourceRevision: string
-  readonly evidenceDigest: string
-  readonly evidenceLocation: string
-}
-
-export const GUARANTEE_CERTIFICATION_REQUIRED_FIELDS = [
-  "schema",
-  "schemaVersion",
-  "guaranteeId",
-  "status",
-  "adapterIdentity",
-  "adapterVersion",
-  "sourceRevision",
-  "evidenceDigest",
-  "evidenceLocation",
-] as const satisfies readonly (keyof GuaranteeCertificationRecord)[]

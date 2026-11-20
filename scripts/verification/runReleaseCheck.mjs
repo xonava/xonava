@@ -39,7 +39,8 @@ const adapters = ["pg", "mysql", "d1"]
 const excludedDirectories = new Set(["node_modules", "dist", "coverage", "artifacts", ".release-check", ".git"])
 const sourceRoots = ["packages/core", "packages/adapters", "packages/testing", "scripts/verification"]
 const sourceFiles = ["package.json", "package-lock.json", "docs/governance/public-api-manifest.json"]
-const requiredGuarantees = ["temporal.atomicAppend", "temporal.monotonicRevision", "sequence.atomicGapless"]
+// Temporal and sequence properties are conformance checks, not core guarantee ids, so they live under `checks` in the evidence.
+const requiredChecks = ["temporal.atomicAppend", "temporal.monotonicRevision", "sequence.atomicGapless"]
 const crashRepetitions = 20
 const crashFailpoints = 6
 const shardDatabase = process.env.RELEASE_CHECK_DATABASE?.trim() || undefined
@@ -80,22 +81,43 @@ async function sourceSnapshot() {
   return { sha256: digest.digest("hex"), fileCount }
 }
 
+function validateProvenRecord(record, adapter, startedAt, kind) {
+  if (!Number.isInteger(record.assertions) || record.assertions < 1) fail(`${adapter} ${kind} record has no measured assertions`)
+  if (!Array.isArray(record.tests) || record.tests.length !== record.assertions) fail(`${adapter} ${kind} record does not list the tests it counted`)
+  const recordedAt = Date.parse(record.recordedAt)
+  if (!Number.isFinite(recordedAt)) fail(`${adapter} ${kind} record has no valid timestamp`)
+  if (recordedAt + 1000 < startedAt) fail(`${adapter} ${kind} evidence predates this release check`)
+}
+
 function validateGuarantees(value, adapter, runId, startedAt) {
   if (value.schemaVersion !== 1 || value.runId !== runId || value.adapter !== adapter) {
     fail(`${adapter} guarantee evidence has the wrong schema, run ID, or adapter`)
   }
   if (!Array.isArray(value.records) || value.records.length === 0) fail(`${adapter} has no guarantee records`)
+  // The certificate states where the suite ran, so evidence without it cannot become a certificate.
+  for (const field of ["runtime", "runtimeVersion", "databaseEngine", "databaseVersion"]) {
+    if (typeof value.environment?.[field] !== "string" || value.environment[field].trim() === "") fail(`${adapter} guarantee evidence has no environment.${field}`)
+  }
   for (const record of value.records) {
     if (record.adapter !== adapter || record.status !== "proven" || !record.guaranteeId || !record.sourceDigest) {
       fail(`${adapter} contains an invalid or unproven guarantee record`)
     }
-    const recordedAt = Date.parse(record.recordedAt)
-    if (!Number.isFinite(recordedAt)) fail(`${adapter} guarantee record has no valid timestamp`)
-    if (recordedAt + 1000 < startedAt) fail(`${adapter} guarantee evidence predates this release check`)
+    validateProvenRecord(record, adapter, startedAt, "guarantee")
   }
   const ids = new Set(value.records.map(record => record.guaranteeId))
-  for (const required of requiredGuarantees) {
-    if (!ids.has(required)) fail(`${adapter} guarantee evidence is missing ${required}`)
+  if (!Array.isArray(value.checks)) fail(`${adapter} guarantee evidence has no checks list`)
+  for (const check of value.checks) {
+    if (!check.checkId || check.adapter !== adapter || check.status !== "proven" || !check.sourceDigest) {
+      fail(`${adapter} contains an invalid or unproven check record`)
+    }
+    validateProvenRecord(check, adapter, startedAt, "check")
+  }
+  const checkIds = new Set(value.checks.map(check => check.checkId))
+  for (const required of requiredChecks) {
+    if (!checkIds.has(required)) fail(`${adapter} guarantee evidence is missing check ${required}`)
+  }
+  for (const id of ids) {
+    if (checkIds.has(id)) fail(`${adapter} evidence lists ${id} as both a guarantee and a check`)
   }
 }
 
@@ -282,5 +304,10 @@ const summary = {
 }
 await mkdir(outputDirectory, { recursive: true })
 await writeFile(join(outputDirectory, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8")
+// The certificate sets for the built-in adapters: one per adapter, from this run's proven evidence only. Refuses the whole run on any gap.
+const { emitCertificateSets } = await import("../certification/emitCertificateSets.mjs")
+const certificates = await emitCertificateSets({ repositoryRoot, dataRoot, release: summary, outputDirectory })
+for (const set of certificates.sets) console.log(`Certificate pin ${set.adapter} (${set.packageName}, ${set.certificates} certifications): ${set.pinnedSha256}`)
+console.log(`Certificate sets in packages/adapters/dist/certificates; pins in ${relative(repositoryRoot, certificates.digestsPath)}.`)
 console.log(`Release check passed for ${runId} (version ${summary.frameworkVersion}, ${summary.differential.properties} differential properties, seed ${summary.differential.seed}).`)
 console.log(`Summary: ${relative(repositoryRoot, join(outputDirectory, "summary.json"))}. Keep .release-check/${runId} and artifacts/framework-conformance/${runId} with the release.`)

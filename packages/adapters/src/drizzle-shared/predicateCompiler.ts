@@ -16,7 +16,7 @@ import {
   type AnyColumn,
   type SQL,
 } from "drizzle-orm"
-import { parseRfc3339Timestamp } from "@xonava/core/domain"
+import { ConfigurationError, parseRfc3339Timestamp } from "@xonava/core/domain"
 import type {
   PredicateCompiler,
   PredicateCondition,
@@ -53,7 +53,12 @@ export type DrizzleColumnMap = Record<string, AnyColumn>
  *   stored value lies inside it). PostgreSQL compares an instant before its
  *   lower limit against -infinity (rows may hold ±infinity, which a constant
  *   would mis-order). A MySQL TIMESTAMP column compares in the session time
- *   zone, so it needs a UTC session ({@link assertMySqlUtcSession}).
+ *   zone, so an instant is bound as `FROM_UNIXTIME(<epoch seconds>)`: the
+ *   server renders it in the session zone and reads the column in the same
+ *   zone, which makes the comparison exact in any session zone (a UTC
+ *   string literal would be shifted by the zone offset). The engine's own
+ *   text form of a TIMESTAMP is session-zone-relative by nature and is
+ *   passed through as text (it round-trips within one session zone only).
  *   Engine-text literals are passed through only
  *   when the engine accepts them (PostgreSQL: its date/timestamp output form,
  *   BC and five-digit years included, offsets up to ±15:59; on MySQL years
@@ -94,10 +99,25 @@ interface ColumnInfo {
   /** Rows hydrate as Date (drizzle dataType "date"). */
   readonly hydratesDate: boolean
   readonly enumValues?: readonly string[]
+  /** Rows hydrate as bigint (drizzle `bigint` in bigint mode): compared exactly, so only safe-integer literals are comparable. */
+  readonly hydratesBigint?: boolean
 }
 
 const CHARACTER_SQL_TYPE = /^(text|tinytext|mediumtext|longtext|varchar|character varying|char|character|nchar|nvarchar|bpchar|enum)\b/
 const NUMERIC_SQL_TYPE = /^(numeric|decimal)\b/
+/** PostgreSQL types whose values include NaN, which the engine orders above every number and equates with itself (core: UNKNOWN). */
+/** Significant decimal digits a JavaScript number holds exactly (DBL_DIG). */
+const MAX_EXACT_DECIMAL_DIGITS = 15
+const POSTGRES_NAN_SQL_TYPE = /^(double precision|real|float4|float8|numeric|decimal)\b/
+/**
+ * PostgreSQL integer types and the range of values each holds. The server types a bound literal as the column's type, so a
+ * fraction or a value beyond the range is an error there rather than a comparison; the compiler decides such literals itself.
+ */
+const POSTGRES_INTEGER_RANGES: ReadonlyArray<readonly [RegExp, number, number]> = [
+  [/^(smallint|int2|smallserial)\b/, -32768, 32767],
+  [/^(integer|int|int4|serial|serial4)\b/, -2147483648, 2147483647],
+  [/^(bigint|int8|bigserial|serial8)\b/, -(2 ** 63), 2 ** 63 - 1],
+]
 
 function sqlTypeOf(column: AnyColumn): string | undefined {
   const getSQLType = (column as { getSQLType?: () => string }).getSQLType
@@ -119,6 +139,7 @@ function classify(column: AnyColumn, dialect: PredicateDialect): ColumnInfo {
   const sqlType = sqlTypeOf(column)
   const hydratesDate = dataType === "date"
   if (dataType === "number") return { cls: "number", hydratesDate }
+  if (dataType === "bigint") return { cls: "number", hydratesDate, hydratesBigint: true }
   if (dataType === "boolean") return { cls: "boolean", hydratesDate }
   if (dialect === "postgres" && columnType.startsWith("PgEnum")) {
     const values = (column as { enumValues?: unknown }).enumValues
@@ -223,6 +244,23 @@ function mysqlInstant(time: number, calendarDate: boolean): string | typeof BELO
   return calendarDate && isUtcMidnight(date) ? day : `${day} ${clockText(date)}`
 }
 
+/** Largest instant MySQL's FROM_UNIXTIME accepts (3001-01-18 23:59:59.999 UTC), in milliseconds; a TIMESTAMP column stores nothing near it. */
+const MYSQL_FROM_UNIXTIME_MAX = 32536771199999
+
+/**
+ * A MySQL TIMESTAMP compared with a constant: the instant as an epoch-seconds DECIMAL through FROM_UNIXTIME. The server
+ * renders the constant in the session `time_zone` and reads the column in the same zone, so the comparison is exactly
+ * instant against instant in ANY session zone (a bare UTC string literal would be read in the session zone: wrong unless the
+ * session is UTC). A TIMESTAMP stores only 1970-2038 UTC, so an instant before the epoch is below every value and one beyond
+ * FROM_UNIXTIME's range (year 3001) above every value, compared as constants. The column stays bare, so an index stays usable.
+ */
+function mysqlTimestampInstant(time: number): SQL<unknown> | typeof BELOW_RANGE | typeof ABOVE_RANGE {
+  if (time < 0) return BELOW_RANGE
+  if (time > MYSQL_FROM_UNIXTIME_MAX) return ABOVE_RANGE
+  const seconds = `${Math.floor(time / 1000)}.${pad(time % 1000, 3)}`
+  return sql`FROM_UNIXTIME(CAST(${new Param(seconds)} AS DECIMAL(20,3)))`
+}
+
 /** The left/right of one comparison, or why there is none. */
 type Operand =
   | { readonly left: AnyColumn | SQL<unknown>; readonly right: unknown }
@@ -318,11 +356,47 @@ class Comparison {
     }
   }
 
+  /** The value range of a PostgreSQL integer column, whose bound literals must themselves be integers in range. */
+  integerRange(): { readonly lo: number; readonly hi: number } | undefined {
+    if (this.dialect !== "postgres" || this.info.cls !== "number") return undefined
+    const sqlType = sqlTypeOf(this.column) ?? ""
+    const found = POSTGRES_INTEGER_RANGES.find(([pattern]) => pattern.test(sqlType))
+    return found === undefined ? undefined : { lo: found[1], hi: found[2] }
+  }
+
+  /**
+   * A PostgreSQL numeric or MySQL DECIMAL column that can hold more than 15 significant digits (declared precision above 15; on
+   * PostgreSQL also an unconstrained `numeric`). Entities hydrate it as a JavaScript number, which keeps 15 digits exactly; the
+   * database compares the exact decimal, so a stored 99999999999999.9999 differs from the literal 99999999999999.98 that is the same
+   * double. Such a comparison cannot be proven equal to the oracle, so it is refused. A column of precision 15 or less is exact.
+   */
+  holdsWideDecimal(): boolean {
+    if ((this.dialect !== "postgres" && this.dialect !== "mysql") || this.info.cls !== "number") return false
+    const sqlType = sqlTypeOf(this.column) ?? ""
+    if (!NUMERIC_SQL_TYPE.test(sqlType)) return false
+    const precision = /^(?:numeric|decimal)\s*\(\s*(\d+)/.exec(sqlType)?.[1]
+    // MySQL's DECIMAL without a precision is DECIMAL(10, 0).
+    return precision === undefined ? this.dialect === "postgres" : Number(precision) > MAX_EXACT_DECIMAL_DIGITS
+  }
+
+  /** Whether the column can hold NaN, which PostgreSQL does not treat as UNKNOWN (float and numeric columns). */
+  holdsNaN(): boolean {
+    return this.dialect === "postgres" && this.info.cls === "number" && POSTGRES_NAN_SQL_TYPE.test(sqlTypeOf(this.column) ?? "")
+  }
+
   operand(value: PredicatePrimitive | undefined, purpose: "exact" | "ordered"): Operand {
     if (value === null || value === undefined) return INCOMPARABLE
     const column = this.column
     switch (this.info.cls) {
-      case "number": return typeof value === "number" && !Number.isNaN(value) ? { left: column, right: value } : INCOMPARABLE
+      case "number": {
+        if (typeof value !== "number" || Number.isNaN(value)) return INCOMPARABLE
+        if (this.holdsWideDecimal()) throw new ConfigurationError(`A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than ${MAX_EXACT_DECIMAL_DIGITS} digits of precision (or none); the predicate is refused`)
+        // A bigint compares exactly with a bigint or a safe integer number; any other number is not comparable (core).
+        if (this.info.hydratesBigint === true && !(Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER)) return INCOMPARABLE
+        const range = this.integerRange()
+        if (range !== undefined && purpose === "exact" && !(Number.isInteger(value) && value >= range.lo && value <= range.hi)) return NOT_A_MEMBER
+        return { left: column, right: value }
+      }
       case "boolean": return typeof value === "boolean" ? { left: column, right: value } : INCOMPARABLE
       case "text":
         if (typeof value === "number" || typeof value === "boolean") return INCOMPARABLE
@@ -370,6 +444,10 @@ class Comparison {
   private bindInstant(time: number): Operand {
     const { temporal } = this.info
     const column = this.column
+    if (this.dialect === "mysql" && temporal === "timestamp" && /^timestamp\b/.test(sqlTypeOf(column) ?? "")) {
+      const literal = mysqlTimestampInstant(time)
+      return typeof literal === "symbol" ? literal : { left: column, right: literal }
+    }
     if ((this.dialect === "postgres" || this.dialect === "mysql") && temporal !== "epoch") {
       const literal = this.dialect === "postgres" ? postgresInstant(time, temporal === "date") : mysqlInstant(time, temporal === "date")
       return typeof literal === "string" ? { left: column, right: new Param(literal) } : literal
@@ -437,12 +515,27 @@ function strictBoolean(expression: SQL<unknown>): SQL<unknown> {
   return sql`COALESCE(${expression}, FALSE)`
 }
 
+/**
+ * SQLite's character functions (length, substr) stop at an embedded NUL, so a stored 'a\0b' would answer endsWith('a'). The
+ * match runs on bytes instead: well-formed UTF-8 is self-synchronizing, so a byte prefix, suffix or substring equal to the needle's
+ * bytes is a prefix, suffix or substring of characters (BLOB functions never stop at NUL).
+ */
 function sqliteTextMatch(column: AnyColumn, op: "contains" | "startsWith" | "endsWith", needle: string): SQL<unknown> {
   // An empty needle matches every non-null string; `col = col` stays UNKNOWN for NULL.
   if (needle.length === 0) return sql`${column} = ${column}`
-  if (op === "contains") return sql`instr(${column}, ${needle}) > 0`
-  if (op === "startsWith") return sql`substr(${column}, 1, length(${needle})) = ${needle}`
-  return sql`substr(${column}, -length(${needle})) = ${needle}`
+  const bytes = sql`CAST(${column} AS BLOB)`
+  const wanted = sql`CAST(${needle} AS BLOB)`
+  if (op === "contains") return sql`instr(${bytes}, ${wanted}) > 0`
+  if (op === "startsWith") return sql`instr(${bytes}, ${wanted}) = 1`
+  // substr of an empty BLOB is NULL, not empty, so the length test makes a string shorter than the needle FALSE (and NULL stays NULL).
+  const length = new TextEncoder().encode(needle).byteLength
+  return sql`(length(${bytes}) >= ${length} AND substr(${bytes}, ${-length}) = ${wanted})`
+}
+
+/** The string members of a condition's value (a scalar, a list or a range). */
+function stringValues(value: PredicateValue | undefined): string[] {
+  const members = Array.isArray(value) ? value : value !== null && typeof value === "object" && !(value instanceof Date) ? [value.from, value.to] : [value]
+  return members.filter((member): member is string => typeof member === "string")
 }
 
 function compileCondition(columnMap: DrizzleColumnMap, condition: PredicateCondition, options: PredicateCompilerOptions): SQL<unknown> {
@@ -450,6 +543,11 @@ function compileCondition(columnMap: DrizzleColumnMap, condition: PredicateCondi
   const dialect = options.dialect ?? "generic"
   const comparison = new Comparison(column, options)
   const { cls } = comparison.info
+  // PostgreSQL text cannot contain U+0000: the server rejects such a value as a parameter. No row can hold it either, but approximating
+  // the answer here (an empty or full result) would be a guess, so the predicate is refused outright instead.
+  if (dialect === "postgres" && cls !== "number" && cls !== "boolean" && stringValues(condition.value).some((text) => text.includes("\u0000"))) {
+    throw new ConfigurationError(`PostgreSQL text cannot contain U+0000: a ${condition.op} predicate on "${condition.field}" with a value containing it is refused`)
+  }
   // Equality to no row: FALSE, or UNKNOWN for a NULL value.
   const equalsNothing = () => sql`(${column} is null and null)`
   // TRUE for every non-NULL value (UNKNOWN for NULL).
@@ -476,7 +574,30 @@ function compileCondition(columnMap: DrizzleColumnMap, condition: PredicateCondi
       }
       return greater === below ? holdsForAll() : equalsNothing()
     }
-    return operator(operand.left as AnyColumn, operand.right as never)
+    const range = comparison.integerRange()
+    if (range !== undefined && purpose === "ordered" && typeof operand.right === "number") {
+      // An integer column is ordered against integer bounds: gt x is gt floor(x), gte x is gte ceil(x), and so on; a bound beyond
+      // the type's range is every row or none (the server would raise an error for the literal instead).
+      const { lo, hi } = range
+      const bound = operator === gt || operator === lte ? Math.floor(operand.right) : Math.ceil(operand.right)
+      if (operator === gt) return bound >= hi ? equalsNothing() : bound < lo ? holdsForAll() : gt(column, bound)
+      if (operator === gte) return bound > hi ? equalsNothing() : bound <= lo ? holdsForAll() : gte(column, bound)
+      if (operator === lt) return bound > hi ? holdsForAll() : bound <= lo ? equalsNothing() : lt(column, bound)
+      return bound >= hi ? holdsForAll() : bound < lo ? equalsNothing() : lte(column, bound)
+    }
+    return nanAware(operator, operator(operand.left as AnyColumn, operand.right as never))
+  }
+  /**
+   * PostgreSQL orders NaN above every number and equates it with itself, but core compares NaN as UNKNOWN, so a float or numeric
+   * column's comparison is made UNKNOWN for a NaN row, whichever way the engine would have answered (NOT must not turn the
+   * engine's FALSE into TRUE). Where the engine answers TRUE for NaN (>, >=, <>) the guard is a conjunct, leaving the comparison
+   * itself index-usable; where it answers FALSE (=, <, <=, IN) a NaN row is UNKNOWN through a disjunct.
+   */
+  const nanAware = (operator: typeof eq | undefined, expression: SQL<unknown>): SQL<unknown> => {
+    if (!comparison.holdsNaN()) return expression
+    return operator === gt || operator === gte || operator === ne
+      ? sql`(${expression} AND (${column} <> 'NaN' OR NULL))`
+      : sql`(${expression} OR (${column} = 'NaN' AND NULL))`
   }
   const textMatch = (op: "contains" | "startsWith" | "endsWith"): SQL<unknown> => {
     const value = requireScalarValue(condition)
@@ -537,7 +658,7 @@ function compileCondition(columnMap: DrizzleColumnMap, condition: PredicateCondi
       const groups = new Map<AnyColumn | SQL<unknown>, unknown[]>()
       for (const operand of comparable) groups.set(operand.left, [...(groups.get(operand.left) ?? []), operand.right])
       const disjuncts: SQL<unknown>[] = []
-      for (const [left, values] of groups) disjuncts.push(inArray(left as AnyColumn, values as never[]))
+      for (const [left, values] of groups) disjuncts.push(nanAware(undefined, inArray(left as AnyColumn, values as never[])))
       if (someIncomparable) disjuncts.push(unknown())
       if (disjuncts.length === 0) return equalsNothing()
       return disjuncts.length === 1 ? disjuncts[0]! : or(...disjuncts) ?? disjuncts[0]!

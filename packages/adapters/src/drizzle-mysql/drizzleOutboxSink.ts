@@ -18,7 +18,7 @@ export const createDrizzleMySqlOutboxSinkFactory=(table:AnyMySqlTable,mapRecord:
 
 const MYSQL_OUTBOX_RETENTION_DIALECT={
   label:"MySQL",
-  olderThan:(column:AnyColumn,olderThanMs:number)=>sql`${column}<TIMESTAMPADD(MICROSECOND,${-olderThanMs}*1000,CURRENT_TIMESTAMP(3))`,
+  olderThan:(column:AnyColumn,olderThanMs:number)=>sql`${column}<TIMESTAMPADD(MICROSECOND,${-olderThanMs}*1000,UTC_TIMESTAMP(3))`,
   affectedRows:getMySqlAffectedRows,
 }
 /** Deletes delivered rows of the transactional outbox table a {@link DrizzleMySqlOutboxSink} writes; see OutboxTableRetention. */

@@ -1,6 +1,6 @@
 import { Predicate, type PredicateNode } from "./predicate"
 import { buildTieredPolicyOutcome } from "./policyTierResolver"
-import type { AbacPolicyBundle, AbacReadScope } from "./abacTypes"
+import type { AbacPolicyBundle, AbacReadScope, NormalizedAbacPolicy } from "./abacTypes"
 import { assertVerifiedAbacBundle } from "./abacBundleIntegrity"
 import { markTrustedPredicate } from "./trustedPredicate"
 
@@ -16,25 +16,21 @@ function combineAnd(filters: PredicateNode[]): PredicateNode {
   return filters.length === 1 && first !== undefined ? first : Predicate.and(...filters)
 }
 
-export function buildActionScope(args: {
-  bundle: AbacPolicyBundle
-  action: string
-}): AbacReadScope {
-  assertVerifiedAbacBundle(args.bundle)
-  const defaultEffect = (args.bundle as AbacPolicyBundle).defaultEffect
-
-  const relevant = args.bundle.policies.filter(
-    (policy) => policy.moduleKey === args.bundle.moduleKey && policy.payload.actions.includes(args.action),
+/** The bundle's policies that govern `action` in its module. */
+export function policiesForAction(bundle: AbacPolicyBundle, action: string): NormalizedAbacPolicy[] {
+  return bundle.policies.filter(
+    (policy) => policy.moduleKey === bundle.moduleKey && policy.payload.actions.includes(action),
   )
-  if (relevant.length === 0) {
-    return {
-      filter: markTrustedPredicate(defaultEffect === "allow" ? Predicate.alwaysTrue() : Predicate.alwaysFalse()),
-      ...(args.bundle.cacheScopeKey !== undefined ? { cacheScopeKey: args.bundle.cacheScopeKey } : {}),
-    }
-  }
+}
 
-  const filter = buildTieredPolicyOutcome({
-    policies: relevant.map((policy) => ({
+/**
+ * The tiered row scope of `policies`, before simplification. Shared by enforcement (`buildActionScope`) and the
+ * authorization plan explanation, which re-runs it on subsets of the policies to attribute each conjunct.
+ */
+export function buildScopeFromPolicies(policies: NormalizedAbacPolicy[], defaultEffect: AbacPolicyBundle["defaultEffect"]): PredicateNode {
+  if (policies.length === 0) return defaultEffect === "allow" ? Predicate.alwaysTrue() : Predicate.alwaysFalse()
+  return buildTieredPolicyOutcome({
+    policies: policies.map((policy) => ({
       effect: policy.effect,
       priority: policy.priority,
       match: policy.compiledConditions,
@@ -50,6 +46,30 @@ export function buildActionScope(args: {
       not: (expression) => Predicate.not(expression),
     },
   })
+}
+
+/**
+ * The repository predicate of a collection read: the framework's structural (tenant) scope, the ABAC action scope and
+ * an optional caller filter, ANDed in that order. Enforcement and the authorization plan explanation both build it here.
+ */
+export function buildCollectionAccessPredicate(args: {
+  structuralScope?: PredicateNode
+  actionScope?: PredicateNode
+  extra?: PredicateNode
+}): PredicateNode {
+  const filters: PredicateNode[] = []
+  if (args.structuralScope) filters.push(args.structuralScope)
+  if (args.actionScope) filters.push(args.actionScope)
+  if (args.extra) filters.push(args.extra)
+  return Predicate.and(...filters)
+}
+
+export function buildActionScope(args: {
+  bundle: AbacPolicyBundle
+  action: string
+}): AbacReadScope {
+  assertVerifiedAbacBundle(args.bundle)
+  const filter = buildScopeFromPolicies(policiesForAction(args.bundle, args.action), args.bundle.defaultEffect)
 
   // A mandatory scope: query budgets validate it separately from caller filters.
   return { filter: markTrustedPredicate(filter), ...(args.bundle.cacheScopeKey !== undefined ? { cacheScopeKey: args.bundle.cacheScopeKey } : {}) }

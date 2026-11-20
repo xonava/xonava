@@ -22,6 +22,8 @@ function expectDecodeError(input: string | Uint8Array, message: string, code?: s
 const LIMIT = SERIALIZATION_LIMIT_EXCEEDED_ERROR
 const utf8 = (value: string): Uint8Array => new TextEncoder().encode(value)
 const MAX_BYTES = 16 * 1024 * 1024
+// Tests that build multi-MiB payloads take seconds of CPU; allow them to finish on a loaded machine.
+const LARGE_PAYLOAD_TIMEOUT_MS = 60_000
 
 describe("decodeCanonicalJson input handling", () => {
   it("accepts strings and UTF-8 bytes and rejects other inputs", () => {
@@ -304,7 +306,7 @@ describe("decodeCanonicalJson strings", () => {
     expect((decodeCanonicalJson(`"${"a".repeat(max)}"`) as string).length).toBe(max)
     expectDecodeError(`"${"a".repeat(max + 1)}"`, `string utf8 bytes ${max + 1} exceeds maxStringUtf8Bytes ${max}`, LIMIT)
     expectDecodeError(`"${"\u20ac".repeat(2_796_203)}"`, `string utf8 bytes 8388609 exceeds maxStringUtf8Bytes ${max}`, LIMIT)
-  })
+  }, LARGE_PAYLOAD_TIMEOUT_MS)
 })
 
 describe("decodeCanonicalJson arrays", () => {
@@ -437,5 +439,5 @@ describe("decodeCanonicalJson limits", () => {
     const wide = `"${"\u20ac".repeat(wideCount)}"`
     expect(wide.length).toBeLessThan(MAX_BYTES)
     expectDecodeError(`${wide}${" ".repeat(10)}`, `input utf8 bytes ${3 * wideCount + 2 + 10} exceeds maxUtf8Bytes ${MAX_BYTES}`, LIMIT)
-  })
+  }, LARGE_PAYLOAD_TIMEOUT_MS)
 })

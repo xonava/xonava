@@ -57,3 +57,16 @@ export {
   type OperationResourceDeclaration,
   type OperationResourceKind,
 } from "./operationResources"
+export {
+  INVARIANT_MANIFEST_VERSION,
+  assertInvariantManifest,
+  compileInvariantManifest,
+  serializeInvariantManifest,
+  type AnyOperationRunner,
+  type CompileInvariantManifestInput,
+  type InvariantAtomicityMode,
+  type InvariantEntryPoint,
+  type InvariantManifestEntry,
+  type OperationInvariantManifest,
+  type OperationInvariantSection,
+} from "./invariantManifest"

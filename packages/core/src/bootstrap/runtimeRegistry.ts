@@ -1,10 +1,12 @@
 import { ConfigurationError } from "../domain/errors.js"
 import type { CompiledFrameworkPlan } from "./compiledPlan.js"
 import type { FrameworkDefinitionRegistry } from "./definitionRegistry.js"
+import { CERTIFIED_OPERATIONS_CHECK_KEY } from "./certifiedCapabilities.js"
 import { assertFrameworkReady, FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, runFrameworkStartupChecks, type FrameworkStartupCheck } from "./readiness.js"
 
 /** Rejects a caller-supplied readiness set that claims the framework schema version check without running it. */
 function assertNoClaimedFrameworkSchemaVersion(satisfied: ReadonlySet<string>): void {
+  if (satisfied.has(CERTIFIED_OPERATIONS_CHECK_KEY)) throw new ConfigurationError(`readiness ${CERTIFIED_OPERATIONS_CHECK_KEY} is satisfied only by a passed startup check; pass createCertifiedOperationsStartupCheck to readyAfterStartupChecks`)
   if (satisfied.has(FRAMEWORK_SCHEMA_VERSION_CHECK_KEY)) throw new ConfigurationError(`readiness ${FRAMEWORK_SCHEMA_VERSION_CHECK_KEY} is satisfied only by a passed startup check; pass the adapter's framework schema check to readyAfterStartupChecks`)
 }
 
