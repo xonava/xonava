@@ -179,9 +179,9 @@ describe("MySQL sequence and job progress statements", () => {
     })
     await new DrizzleMySqlJobProgressStore(scripted.pool as never).write(fence, 2, { percent: 55, checkpoint: { a: 1 } })
     expect(scripted.calls.map((call) => [call.sql, call.params])).toEqual([
-      ["SELECT 1 FROM `jobs` WHERE id=? AND worker_id=? AND claim_token=? AND attempt=? AND lease_expires_at>CURRENT_TIMESTAMP(3) FOR UPDATE", ["j1", "w1", "tok", 2]],
+      ["SELECT 1 FROM `jobs` WHERE id=? AND worker_id=? AND claim_token=? AND attempt=? AND lease_expires_at>UTC_TIMESTAMP(3) FOR UPDATE", ["j1", "w1", "tok", 2]],
       ["SELECT sequence FROM `job_progress` WHERE job_id=? FOR UPDATE", ["j1"]],
-      ["INSERT INTO `job_progress`(job_id,attempt,sequence,percent,checkpoint,updated_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE attempt=VALUES(attempt),sequence=VALUES(sequence),percent=VALUES(percent),checkpoint=VALUES(checkpoint),updated_at=VALUES(updated_at)", ["j1", 2, 3, 55, '{"a":1}']],
+      ["INSERT INTO `job_progress`(job_id,attempt,sequence,percent,checkpoint,updated_at) VALUES(?,?,?,?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE attempt=VALUES(attempt),sequence=VALUES(sequence),percent=VALUES(percent),checkpoint=VALUES(checkpoint),updated_at=VALUES(updated_at)", ["j1", 2, 3, 55, '{"a":1}']],
       ["SELECT job_id,attempt,sequence,CAST(percent AS CHAR) AS percent,checkpoint,updated_at FROM `job_progress` WHERE job_id=?", ["j1"]],
     ])
     expect(scripted.calls.map((call) => call.via)).toEqual(["connection", "connection", "connection", "connection"])
@@ -248,7 +248,7 @@ describe("MySQL atomic record backend", () => {
   const outboxKey: OutboxDeliveryKey = { messageId: "m", scopeId: SCOPE }
   const responder = (record: unknown) => (call: PoolCall) => {
     if (call.sql.startsWith("SELECT record")) return record === undefined ? [] : [{ record }]
-    if (call.sql.startsWith("SELECT CURRENT_TIMESTAMP")) return [{ now: "2026-01-01 00:00:00.000" }]
+    if (call.sql.startsWith("SELECT CAST(TIMESTAMPDIFF")) return [{ now: 1767225600000 }]
     return { affectedRows: 1 }
   }
 
@@ -279,7 +279,7 @@ describe("MySQL atomic record backend", () => {
     expect(scripted.calls.map((call) => [call.sql, call.params])).toEqual([
       ["INSERT IGNORE INTO `app`.`atomic_records`(record_key,record,revision) VALUES(?,NULL,0)", ["the-key"]],
       ["SELECT record FROM `app`.`atomic_records` WHERE record_key=? FOR UPDATE", ["the-key"]],
-      ["SELECT CURRENT_TIMESTAMP(3) now", []],
+      ["SELECT CAST(TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(3)) DIV 1000 AS UNSIGNED) now", []],
       ["UPDATE `app`.`atomic_records` SET record=?,revision=revision+1 WHERE record_key=?", ['{"n":2}', "the-key"]],
     ])
     expect(seen[0]).toEqual({ n: 1 })
@@ -358,8 +358,8 @@ describe("MySQL atomic lease backend", () => {
   const resourceKey = { scopeId: SCOPE, namespace: "ns", resourceId: "r1" }
   const responder = (current: unknown) => (call: PoolCall) => {
     if (call.sql.startsWith("SELECT lease FROM")) return [{ lease: current }]
-    if (call.sql.startsWith("SELECT CURRENT_TIMESTAMP")) return [{ now: "2026-01-01 00:00:00.000" }]
-    if (call.sql.startsWith("SELECT (SELECT lease")) return [{ lease: current, now: "2026-01-01 00:00:00.000" }]
+    if (call.sql.startsWith("SELECT CAST(TIMESTAMPDIFF")) return [{ now: 1767225600000 }]
+    if (call.sql.startsWith("SELECT (SELECT lease")) return [{ lease: current, now: 1767225600000 }]
     return { affectedRows: 1 }
   }
 
@@ -373,7 +373,7 @@ describe("MySQL atomic lease backend", () => {
     expect(scripted.calls.map((call) => [call.sql, call.params])).toEqual([
       ["INSERT IGNORE INTO `app`.`app_leases`(resource_key,lease,revision) VALUES(?,NULL,0)", [key]],
       ["SELECT lease FROM `app`.`app_leases` WHERE resource_key=? FOR UPDATE", [key]],
-      ["SELECT CURRENT_TIMESTAMP(3) now", []],
+      ["SELECT CAST(TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(3)) DIV 1000 AS UNSIGNED) now", []],
       ["UPDATE `app`.`app_leases` SET lease=?,revision=revision+1 WHERE resource_key=?", ['{"owner":"b"}', key]],
     ])
     expect(seen[0]).toEqual(lease)
@@ -395,7 +395,7 @@ describe("MySQL atomic lease backend", () => {
     const scripted = createScriptedMySqlPool(responder({ owner: "a" }))
     const read = await new MySqlAtomicLeaseBackend(scripted.pool as never, "app_leases", { database: "app" }).read(resourceKey as never)
     expect(read).toEqual({ lease: { owner: "a" }, backendNow: new Date("2026-01-01 00:00:00.000") })
-    expect(scripted.calls).toEqual([{ via: "connection", sql: "SELECT (SELECT lease FROM `app`.`app_leases` WHERE resource_key=?) lease,CURRENT_TIMESTAMP(3) now", params: [`${SCOPE}:ns:r1`] }])
+    expect(scripted.calls).toEqual([{ via: "connection", sql: "SELECT (SELECT lease FROM `app`.`app_leases` WHERE resource_key=?) lease,CAST(TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(3)) DIV 1000 AS UNSIGNED) now", params: [`${SCOPE}:ns:r1`] }])
     expect(scripted.events).toEqual(["release"])
     const none = await new MySqlAtomicLeaseBackend(createScriptedMySqlPool(responder(undefined)).pool as never).read(resourceKey as never)
     expect(none.lease).toBeNull()
@@ -430,7 +430,16 @@ describe("MySQL collation and session assertions", () => {
   it("accepts multi-character identifiers and issues one query with every column as a parameter", async () => {
     const f = recording([{ name: "col_1", collation: "utf8mb4_0900_bin", pad: "NO PAD" }, { name: "Col2", collation: "utf8mb4_0900_bin", pad: "NO PAD" }])
     await assertMySqlBinaryCollation(f.db, "tbl_9", ["col_1", "Col2"])
-    expect(f.calls).toEqual([{ sql: "SELECT c.COLUMN_NAME AS name, c.COLLATION_NAME AS collation, k.PAD_ATTRIBUTE AS pad FROM information_schema.COLUMNS c LEFT JOIN information_schema.COLLATIONS k ON k.COLLATION_NAME = c.COLLATION_NAME WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=? AND c.COLUMN_NAME IN (?,?)", params: ["tbl_9", "col_1", "Col2"] }])
+    expect(f.calls).toEqual([{ sql: "SELECT c.COLUMN_NAME AS name, c.COLLATION_NAME AS collation, k.PAD_ATTRIBUTE AS pad FROM information_schema.COLUMNS c LEFT JOIN information_schema.COLLATIONS k ON k.COLLATION_NAME = c.COLLATION_NAME WHERE c.TABLE_SCHEMA=COALESCE(?,DATABASE()) AND c.TABLE_NAME=? AND c.COLUMN_NAME IN (?,?)", params: [null, "tbl_9", "col_1", "Col2"] }])
+  })
+
+  it("qualifies the lookup with a given database and rejects an unsafe one before querying", async () => {
+    const f = recording([{ name: "a", collation: "utf8mb4_0900_bin", pad: "NO PAD" }])
+    await assertMySqlBinaryCollation(f.db, "tbl", ["a"], { database: "other_db" })
+    expect(f.calls[0]!.params).toEqual(["other_db", "tbl", "a"])
+    const g = recording([])
+    await expect(assertMySqlBinaryCollation(g.db, "tbl", ["a"], { database: "bad db" })).rejects.toThrow(new ConfigurationError("Unsafe MySQL identifier"))
+    expect(g.calls).toEqual([])
   })
 
   it("does not query when there are no columns", async () => {
@@ -584,7 +593,7 @@ describe("MySQL atomic lease backend: empty and legacy cases", () => {
   it("hands a null lease to the transition when the row query returns no rows", async () => {
     const scripted = createScriptedMySqlPool((call) => {
       if (call.sql.startsWith("SELECT lease FROM")) return []
-      if (call.sql.startsWith("SELECT CURRENT_TIMESTAMP")) return [{ now: "2026-01-01 00:00:00.000" }]
+      if (call.sql.startsWith("SELECT CAST(TIMESTAMPDIFF")) return [{ now: 1767225600000 }]
       return { affectedRows: 1 }
     })
     let seen: unknown = "unset"
@@ -593,7 +602,7 @@ describe("MySQL atomic lease backend: empty and legacy cases", () => {
   })
 
   it("accepts a legacy table name string for the lease store", async () => {
-    const scripted = createScriptedMySqlPool(() => [{ lease: null, now: "2026-01-01 00:00:00.000" }])
+    const scripted = createScriptedMySqlPool(() => [{ lease: null, now: 1767225600000 }])
     await createMySqlLeaseStore(scripted.pool as never, "legacy_leases").assertCurrent({ resource: resourceKey, owner: "a", fencingToken: 1 } as never).catch(() => undefined)
     expect(scripted.calls[0]!.sql).toContain("`legacy_leases`")
   })

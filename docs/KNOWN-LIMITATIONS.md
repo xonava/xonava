@@ -79,6 +79,7 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0009_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` text column to `jobs`, `schedules` and `workflows`; map it as `authority` in the job and schedule column maps. Without it a job or workflow cannot be enqueued with authority (the store throws), and rows without authority fail closed; apply it after `0008` |
 | MySQL      | `0010_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` MEDIUMTEXT column to `jobs`, `schedules` and `workflows`; apply it after `0009` |
 | D1         | `0009_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` TEXT column to `framework_workflows`, `jobs` and `schedules`; map it as `authority` in the job and schedule tables; apply it after `0008` |
+| MySQL      | `0011_utc_timestamp_defaults.sql`      | Yes (0.5.0); changes six `DATETIME(3)` column defaults from `CURRENT_TIMESTAMP(3)` to `(UTC_TIMESTAMP(3))` so a row inserted without an explicit time gets UTC in any session zone. Metadata only (no rebuild). Needs MySQL 8.0.13 or later (expression defaults); apply it after `0010` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -256,10 +257,19 @@ During a rolling deploy, expect these transitional effects:
 
 ### MySQL session time zone
 
-MySQL `TIMESTAMP` columns compare in the session time zone, so every MySQL session must run in UTC.
-`assertMySqlUtcSession` checks one connection. The adapter does not own your connection pool, so make
-every pooled connection use a UTC session (for example, set `time_zone` to `'+00:00'` when a connection
-opens). `DATE` and `DATETIME` columns are not affected.
+The framework does not depend on the MySQL session `time_zone`. Every framework time column is `DATETIME(3)` and holds a UTC
+instant; the adapter's SQL uses `UTC_TIMESTAMP(3)` (never `CURRENT_TIMESTAMP`, which is evaluated in the session zone), reads the
+database clock as UTC epoch milliseconds, and migration `0011` makes the column defaults UTC. Lease expiry, job claims, schedule due
+checks, idempotency expiry and retention cutoffs therefore behave the same in a session set to any zone (an integration test runs them
+under several non-UTC zones). Predicates on application `TIMESTAMP` columns bind an instant as `FROM_UNIXTIME(<epoch seconds>)`, which the
+server renders in the session zone and compares with the column in the same zone, so they are exact in any session zone; `DATETIME` and
+`DATE` columns compare against a UTC literal and are not affected. Two things remain your configuration, because they belong to the pool
+you own and not to the session: create it with `timezone: "Z"` in `mysql2` (the driver converts JavaScript `Date` values to and from
+`DATETIME` text in that zone; with the default `"local"` the process zone must be UTC), and keep your own SQL on `UTC_TIMESTAMP`. Two
+limits: the engine's own text form of a `TIMESTAMP` (what a string-mode column hydrates, and so what a cursor value carries) is relative to the session
+zone and round-trips only within one zone, and during the repeated hour of a daylight-saving change a named session zone cannot tell
+two instants of a `TIMESTAMP` apart in its text form (use a fixed offset or UTC). A time-zone test with a named zone needs the server's
+time zone tables loaded. `assertMySqlUtcSession` is deprecated (see [Deprecations](#deprecations)).
 
 ### Workflow signal identifiers are per instance
 
@@ -393,6 +403,8 @@ These differences are intentional. The differential suites accept exactly these 
   (`kind: "internal"`) from `@xonava/core/events`; see [outbox provenance](spec/events/outbox-inbox.md#provenance).
   The alias is the classified union, so a record without provenance and without `kind: "internal"` is now rejected at
   registration. The alias is removed in 0.5.0.
+- **`assertMySqlUtcSession`.** The framework no longer depends on the session time zone (see
+  [MySQL session time zone](#mysql-session-time-zone)), so the check has no purpose of its own. It is removed in 0.5.0.
 
 ## Entities, queries, and idempotency
 

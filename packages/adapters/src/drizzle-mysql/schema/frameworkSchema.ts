@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -47,7 +47,7 @@ const ascii = collatedVarchar("ascii", "ascii_bin")
 const ms = (name: string) => datetime(name, { mode: "date", fsp: 3 })
 const unsigned = (name: string) => bigint(name, { mode: "number", unsigned: true })
 const bigintNumber = (name: string) => bigint(name, { mode: "number" })
-const NOW = sql.raw("CURRENT_TIMESTAMP(3)")
+const NOW = sql.raw("(UTC_TIMESTAMP(3))")
 const SCOPE_HASH = sql.raw("UNHEX(SHA2(scope_id,256))")
 const KINDS = sql.raw("kind IN ('created','updated','deleted','restored')")
 /** Scope id up to 1024 characters; keys use `scope_hash`, its SHA-256 (0006). */

@@ -35,9 +35,9 @@ describe("MySQL migration 0008_schedule_failure_count", () => {
     await applyMySqlJobScopeKeyMigration(pool)
     await applyMySqlByteExactIdentifiersMigration(pool, ["schedules"])
     await applyMySqlSchemaVersionMigration(pool)
-    await pool.query(insert("idle", "TIMESTAMPADD(MINUTE,-1,CURRENT_TIMESTAMP(3)),'fired',NULL,NULL,NULL,NULL"))
-    await pool.query(insert("backing-off", "TIMESTAMPADD(MINUTE,-1,CURRENT_TIMESTAMP(3)),'failed','boom',NULL,TIMESTAMPADD(HOUR,1,CURRENT_TIMESTAMP(3)),NULL"))
-    await pool.query(insert("held", "TIMESTAMPADD(MINUTE,-1,CURRENT_TIMESTAMP(3)),'running',NULL,'worker-9',TIMESTAMPADD(HOUR,1,CURRENT_TIMESTAMP(3)),'tok'"))
+    await pool.query(insert("idle", "TIMESTAMPADD(MINUTE,-1,UTC_TIMESTAMP(3)),'fired',NULL,NULL,NULL,NULL"))
+    await pool.query(insert("backing-off", "TIMESTAMPADD(MINUTE,-1,UTC_TIMESTAMP(3)),'failed','boom',NULL,TIMESTAMPADD(HOUR,1,UTC_TIMESTAMP(3)),NULL"))
+    await pool.query(insert("held", "TIMESTAMPADD(MINUTE,-1,UTC_TIMESTAMP(3)),'running',NULL,'worker-9',TIMESTAMPADD(HOUR,1,UTC_TIMESTAMP(3)),'tok'"))
   })
   afterAll(async () => {
     await pool.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``)
@@ -57,7 +57,7 @@ describe("MySQL migration 0008_schedule_failure_count", () => {
       { id: "held", failure_count: 0, last_status: "running", last_error: null, worker_id: "worker-9", claim_token: "tok" },
       { id: "idle", failure_count: 0, last_status: "fired", last_error: null, worker_id: null, claim_token: null },
     ])
-    await pool.query(insert("written-later", "CURRENT_TIMESTAMP(3),NULL,NULL,NULL,NULL,NULL"))
+    await pool.query(insert("written-later", "UTC_TIMESTAMP(3),NULL,NULL,NULL,NULL,NULL"))
     const [later] = await pool.query<RowDataPacket[]>("SELECT failure_count FROM schedules WHERE id='written-later'")
     expect(later.map((row) => ({ ...row }))).toEqual([{ failure_count: 0 }])
     await expect(pool.query("UPDATE schedules SET failure_count=NULL WHERE id='idle'")).rejects.toThrow(/cannot be null/)

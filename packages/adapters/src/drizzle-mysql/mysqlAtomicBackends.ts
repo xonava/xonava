@@ -17,6 +17,12 @@ const withTransactionRetry=async<T>(pool:Pick<Pool,"getConnection">,work:(connec
 }
 /** Insert-then-lock rounds tried when a prune removes the row in between. */
 const LOCK_ATTEMPTS=3
+/**
+ * The database clock as epoch milliseconds, computed from UTC_TIMESTAMP so neither the session `time_zone` nor the driver's
+ * `timezone` option (which converts DATETIME values to Dates) can shift it.
+ */
+const DB_NOW_MS="CAST(TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(3)) DIV 1000 AS UNSIGNED)"
+const databaseInstant=(value:unknown)=>new Date(Number(value))
 const affected=(result:unknown)=>(result as {affectedRows?:number}).affectedRows??0
 export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBackend<TKey,TRecord>{
   readonly transactional=true
@@ -35,8 +41,8 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
         const [rows]=await connection.query(`SELECT record FROM ${this.table} WHERE record_key=? FOR UPDATE`,[recordKey])
         current=(rows as {record:unknown}[])[0]
       }
-      const [times]=await connection.query("SELECT CURRENT_TIMESTAMP(3) now")
-      const now=new Date((times as {now:Date|string}[])[0]!.now)
+      const [times]=await connection.query(`SELECT ${DB_NOW_MS} now`)
+      const now=databaseInstant((times as {now:unknown}[])[0]!.now)
       const outcome=await transition(parsed<TRecord>(current.record),now,uuidv7,connection)
       const [updated]=await connection.query(`UPDATE ${this.table} SET record=?,revision=revision+1 WHERE record_key=?`,[JSON.stringify(outcome.record),recordKey])
       if(affected(updated)!==1)throw new Error("Atomic-record row vanished while locked")
@@ -50,15 +56,15 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
   async prune(spec:DeliveryPruneSpec):Promise<number>{
     assertDeliveryPruneSpec(spec)
     return withTransactionRetry(this.pool,async connection=>{
-      const [times]=await connection.query("SELECT CURRENT_TIMESTAMP(3) now")
-      const cutoff=deliveryPruneCutoff(new Date((times as {now:Date|string}[])[0]!.now),spec.ttlMs)
+      const [times]=await connection.query(`SELECT ${DB_NOW_MS} now`)
+      const cutoff=deliveryPruneCutoff(databaseInstant((times as {now:unknown}[])[0]!.now),spec.ttlMs)
       // The field is one of two validated literals; the limit is a validated integer (inlined for prepared statements).
       const [result]=await connection.query(`DELETE FROM ${this.table} WHERE JSON_UNQUOTE(JSON_EXTRACT(record,'$.state'))=? AND JSON_UNQUOTE(JSON_EXTRACT(record,'$.${spec.timeField}'))<? ORDER BY record_key LIMIT ${spec.limit}`,[spec.state,cutoff])
       return affected(result)
     })
   }
 }
-export class MySqlAtomicLeaseBackend implements AtomicLeaseBackend{private readonly table:string;/** @param options.database optional database (MySQL schema) qualifier for `table`. */constructor(private readonly pool:Pick<Pool,"getConnection">,table="leases",options:{database?:string}={}){this.table=mysqlQualifiedTable(table,options.database)}private key(resource:LeaseResourceKey){return `${resource.scopeId}:${resource.namespace}:${resource.resourceId}`}async transition<T>(resource:LeaseResourceKey,change:Parameters<AtomicLeaseBackend["transition"]>[1]):Promise<T>{const key=this.key(resource);return withTransactionRetry(this.pool,async connection=>{await connection.query(`INSERT IGNORE INTO ${this.table}(resource_key,lease,revision) VALUES(?,NULL,0)`,[key]);const [rows]=await connection.query(`SELECT lease FROM ${this.table} WHERE resource_key=? FOR UPDATE`,[key]);const [times]=await connection.query("SELECT CURRENT_TIMESTAMP(3) now");const outcome=change(parsed<FencedLease>((rows as {lease:unknown}[])[0]?.lease),new Date((times as {now:Date|string}[])[0]!.now),uuidv7);await connection.query(`UPDATE ${this.table} SET lease=?,revision=revision+1 WHERE resource_key=?`,[outcome.lease===null?null:JSON.stringify(outcome.lease),key]);return outcome.result as T})}async read(resource:LeaseResourceKey):Promise<{lease:FencedLease|null;backendNow:Date}>{const connection=await this.pool.getConnection();try{const [rows]=await connection.query(`SELECT (SELECT lease FROM ${this.table} WHERE resource_key=?) lease,CURRENT_TIMESTAMP(3) now`,[this.key(resource)]);const row=(rows as {lease:unknown;now:Date|string}[])[0]!;return {lease:parsed<FencedLease>(row.lease),backendNow:new Date(row.now)}}finally{connection.release()}}}
+export class MySqlAtomicLeaseBackend implements AtomicLeaseBackend{private readonly table:string;/** @param options.database optional database (MySQL schema) qualifier for `table`. */constructor(private readonly pool:Pick<Pool,"getConnection">,table="leases",options:{database?:string}={}){this.table=mysqlQualifiedTable(table,options.database)}private key(resource:LeaseResourceKey){return `${resource.scopeId}:${resource.namespace}:${resource.resourceId}`}async transition<T>(resource:LeaseResourceKey,change:Parameters<AtomicLeaseBackend["transition"]>[1]):Promise<T>{const key=this.key(resource);return withTransactionRetry(this.pool,async connection=>{await connection.query(`INSERT IGNORE INTO ${this.table}(resource_key,lease,revision) VALUES(?,NULL,0)`,[key]);const [rows]=await connection.query(`SELECT lease FROM ${this.table} WHERE resource_key=? FOR UPDATE`,[key]);const [times]=await connection.query(`SELECT ${DB_NOW_MS} now`);const outcome=change(parsed<FencedLease>((rows as {lease:unknown}[])[0]?.lease),databaseInstant((times as {now:unknown}[])[0]!.now),uuidv7);await connection.query(`UPDATE ${this.table} SET lease=?,revision=revision+1 WHERE resource_key=?`,[outcome.lease===null?null:JSON.stringify(outcome.lease),key]);return outcome.result as T})}async read(resource:LeaseResourceKey):Promise<{lease:FencedLease|null;backendNow:Date}>{const connection=await this.pool.getConnection();try{const [rows]=await connection.query(`SELECT (SELECT lease FROM ${this.table} WHERE resource_key=?) lease,${DB_NOW_MS} now`,[this.key(resource)]);const row=(rows as {lease:unknown;now:unknown}[])[0]!;return {lease:parsed<FencedLease>(row.lease),backendNow:databaseInstant(row.now)}}finally{connection.release()}}}
 const inboxKey=(key:InboxKey)=>`${key.scopeId}:${key.consumerKey}:${key.messageId}`
 const outboxKey=(key:OutboxDeliveryKey)=>`${key.scopeId}:${key.messageId}`
 /** Production table names for the inbox/outbox delivery records and fenced leases. */

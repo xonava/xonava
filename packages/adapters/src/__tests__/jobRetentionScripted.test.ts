@@ -87,7 +87,7 @@ describe("MySQL job store prune", () => {
   it("selects, deletes and drops history in one transaction, then sweeps orphans", async () => {
     const scripted = createScriptedMySqlPool(respond(["a", "b"], 2))
     expect(await new DrizzleMySqlJobStore(scripted.pool as never).prune({ completedTtlMs: DAY, limit: 3 })).toEqual({ deleted: 2 })
-    const expired = "status IN ('succeeded','failed','dead_letter','cancelled') AND completed_at<TIMESTAMPADD(MICROSECOND,?*-1000,CURRENT_TIMESTAMP(3))"
+    const expired = "status IN ('succeeded','failed','dead_letter','cancelled') AND completed_at<TIMESTAMPADD(MICROSECOND,?*-1000,UTC_TIMESTAMP(3))"
     expect(scripted.calls.map((call) => [call.sql, call.params])).toEqual([
       [`SELECT id FROM \`jobs\` WHERE ${expired} ORDER BY id LIMIT 3 FOR UPDATE SKIP LOCKED`, [DAY]],
       [`DELETE FROM \`jobs\` WHERE id IN (?) AND ${expired}`, [["a", "b"], DAY]],

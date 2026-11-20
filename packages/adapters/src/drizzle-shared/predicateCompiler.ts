@@ -53,7 +53,12 @@ export type DrizzleColumnMap = Record<string, AnyColumn>
  *   stored value lies inside it). PostgreSQL compares an instant before its
  *   lower limit against -infinity (rows may hold ±infinity, which a constant
  *   would mis-order). A MySQL TIMESTAMP column compares in the session time
- *   zone, so it needs a UTC session ({@link assertMySqlUtcSession}).
+ *   zone, so an instant is bound as `FROM_UNIXTIME(<epoch seconds>)`: the
+ *   server renders it in the session zone and reads the column in the same
+ *   zone, which makes the comparison exact in any session zone (a UTC
+ *   string literal would be shifted by the zone offset). The engine's own
+ *   text form of a TIMESTAMP is session-zone-relative by nature and is
+ *   passed through as text (it round-trips within one session zone only).
  *   Engine-text literals are passed through only
  *   when the engine accepts them (PostgreSQL: its date/timestamp output form,
  *   BC and five-digit years included, offsets up to ±15:59; on MySQL years
@@ -223,6 +228,23 @@ function mysqlInstant(time: number, calendarDate: boolean): string | typeof BELO
   return calendarDate && isUtcMidnight(date) ? day : `${day} ${clockText(date)}`
 }
 
+/** Largest instant MySQL's FROM_UNIXTIME accepts (3001-01-18 23:59:59.999 UTC), in milliseconds; a TIMESTAMP column stores nothing near it. */
+const MYSQL_FROM_UNIXTIME_MAX = 32536771199999
+
+/**
+ * A MySQL TIMESTAMP compared with a constant: the instant as an epoch-seconds DECIMAL through FROM_UNIXTIME. The server
+ * renders the constant in the session `time_zone` and reads the column in the same zone, so the comparison is exactly
+ * instant against instant in ANY session zone (a bare UTC string literal would be read in the session zone: wrong unless the
+ * session is UTC). A TIMESTAMP stores only 1970-2038 UTC, so an instant before the epoch is below every value and one beyond
+ * FROM_UNIXTIME's range (year 3001) above every value, compared as constants. The column stays bare, so an index stays usable.
+ */
+function mysqlTimestampInstant(time: number): SQL<unknown> | typeof BELOW_RANGE | typeof ABOVE_RANGE {
+  if (time < 0) return BELOW_RANGE
+  if (time > MYSQL_FROM_UNIXTIME_MAX) return ABOVE_RANGE
+  const seconds = `${Math.floor(time / 1000)}.${pad(time % 1000, 3)}`
+  return sql`FROM_UNIXTIME(CAST(${new Param(seconds)} AS DECIMAL(20,3)))`
+}
+
 /** The left/right of one comparison, or why there is none. */
 type Operand =
   | { readonly left: AnyColumn | SQL<unknown>; readonly right: unknown }
@@ -370,6 +392,10 @@ class Comparison {
   private bindInstant(time: number): Operand {
     const { temporal } = this.info
     const column = this.column
+    if (this.dialect === "mysql" && temporal === "timestamp" && /^timestamp\b/.test(sqlTypeOf(column) ?? "")) {
+      const literal = mysqlTimestampInstant(time)
+      return typeof literal === "symbol" ? literal : { left: column, right: literal }
+    }
     if ((this.dialect === "postgres" || this.dialect === "mysql") && temporal !== "epoch") {
       const literal = this.dialect === "postgres" ? postgresInstant(time, temporal === "date") : mysqlInstant(time, temporal === "date")
       return typeof literal === "string" ? { left: column, right: new Param(literal) } : literal

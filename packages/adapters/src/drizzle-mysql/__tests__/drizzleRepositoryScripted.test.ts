@@ -14,6 +14,8 @@ const noteEntity = { name: "note", primaryKey: "id", fields: { id: { type: "stri
 type Repo = Record<string, (...args: unknown[]) => Promise<any>>
 function build(handler: ScriptedHandler, extra: Record<string, unknown> = {}, kind: "widget" | "note" = "widget") {
   const scripted = createScriptedDb("mysql", handler)
+  // The collation guard of `mysqlBinaryCollation` repositories reads the schema through `execute`: every character column is NO PAD binary here.
+  ;(scripted.db as { execute?: unknown }).execute = async () => [[{ name: "id", collation: "utf8mb4_0900_bin", pad: "NO PAD" }, { name: "name", collation: "utf8mb4_0900_bin", pad: "NO PAD" }, { name: "body", collation: "utf8mb4_0900_bin", pad: "NO PAD" }], []]
   const repo = createDrizzleMySqlRepository({
     db: scripted.db as never,
     table: (kind === "widget" ? widgets : notes) as never,

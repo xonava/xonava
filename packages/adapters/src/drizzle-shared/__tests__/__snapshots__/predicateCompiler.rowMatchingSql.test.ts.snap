@@ -5289,15 +5289,15 @@ exports[`predicate compiler row-matching SQL, mysql #2 > emits the exact SQL tex
   },
   "{"kind":"condition","field":"tst","op":"eq","value":"2024-01-01"}": {
     "params": [
-      "2024-01-01 00:00:00.000",
+      "1704067200.000",
     ],
-    "sql": "COALESCE(\`t\`.\`tst\` = ?, FALSE)",
+    "sql": "COALESCE(\`t\`.\`tst\` = FROM_UNIXTIME(CAST(? AS DECIMAL(20,3))), FALSE)",
   },
   "{"kind":"condition","field":"tst","op":"eq","value":"2024-01-01T05:30:00+05:30"}": {
     "params": [
-      "2024-01-01 00:00:00.000",
+      "1704067200.000",
     ],
-    "sql": "COALESCE(\`t\`.\`tst\` = ?, FALSE)",
+    "sql": "COALESCE(\`t\`.\`tst\` = FROM_UNIXTIME(CAST(? AS DECIMAL(20,3))), FALSE)",
   },
   "{"kind":"condition","field":"tst","op":"eq","value":"2024-02-30 00:00:00"}": {
     "params": [
@@ -6551,21 +6551,21 @@ exports[`predicate compiler row-matching SQL, mysql #2 > emits the exact SQL tex
   },
   "{"kind":"condition","field":"x_tsDate","op":"eq","value":"2024-01-01"}": {
     "params": [
-      "2024-01-01 00:00:00.000",
+      "1704067200.000",
     ],
-    "sql": "COALESCE(\`t\`.\`s\` = ?, FALSE)",
+    "sql": "COALESCE(\`t\`.\`s\` = FROM_UNIXTIME(CAST(? AS DECIMAL(20,3))), FALSE)",
   },
   "{"kind":"condition","field":"x_tsDate","op":"eq","value":"2024-01-01T05:30:00+05:30"}": {
     "params": [
-      "2024-01-01 00:00:00.000",
+      "1704067200.000",
     ],
-    "sql": "COALESCE(\`t\`.\`s\` = ?, FALSE)",
+    "sql": "COALESCE(\`t\`.\`s\` = FROM_UNIXTIME(CAST(? AS DECIMAL(20,3))), FALSE)",
   },
   "{"kind":"condition","field":"x_tsDate","op":"eq","value":"2024-12-01"}": {
     "params": [
-      "2024-12-01 00:00:00.000",
+      "1733011200.000",
     ],
-    "sql": "COALESCE(\`t\`.\`s\` = ?, FALSE)",
+    "sql": "COALESCE(\`t\`.\`s\` = FROM_UNIXTIME(CAST(? AS DECIMAL(20,3))), FALSE)",
   },
   "{"kind":"condition","field":"x_tsDate","op":"eq","value":"x"}": {
     "params": [],
