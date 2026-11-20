@@ -14,8 +14,8 @@ import { Predicate } from "@xonava/core/domain"
 import { mysqlCertificationUrl } from "../../integration/mysql/database.js"
 import { applyShippedMySqlMigrations } from "../../integration/mysql/frameworkMigrations.js"
 import { mapNestedOutboxRecord } from "../../integration/shared/nestedDurableEffects.js"
-import { pushdownEntity, type PredicatePushdownDriver, type PushdownColumn } from "./predicatePushdown.js"
-import { BEYOND_2_53_VECTORS, BEYOND_INT64_VECTORS, NON_FINITE_VECTORS, NOT_SCALAR_VECTORS, beyondSafeInteger, hasNul, infinite, nonFinite, outsideDecimal24x4, outsideInt32, outsideInt64, rule } from "./pushdownStorability.js"
+import { pushdownEntity, readsWideDecimal, type PredicatePushdownDriver, type PushdownColumn } from "./predicatePushdown.js"
+import { BEYOND_2_53_VECTORS, BEYOND_INT64_VECTORS, NON_FINITE_VECTORS, NOT_SCALAR_VECTORS, beyondSafeInteger, hasNul, infinite, nonFinite, outsideDecimal15x4, outsideInt32, outsideInt64, rule } from "./pushdownStorability.js"
 import { ConformanceEvidenceTracker } from "../../src/conformance/guaranteeEvidence.js"
 import {
   assertRunsBuiltAdapter, auditRecordFor, guaranteeRecordEntity, loadAdapterBuild, observeAppliedMigrations, outboxRecordFor, registerGuaranteeScenarios,
@@ -31,12 +31,12 @@ const DATABASE = "xonava_guarantees_mysql"
 const records = mysqlTable("guarantee_records", { id: varchar("id", { length: 100 }).primaryKey(), tenantId: varchar("tenant_id", { length: 100 }).notNull(), name: varchar("name", { length: 255 }).notNull(), status: varchar("status", { length: 30 }).notNull(), version: bigint("version", { mode: "number" }).notNull() })
 // The business table of the predicate pushdown scenarios: every column kind a predicate can compare.
 const pushdownRows = mysqlTable("pushdown_rows", {
-  id: int("id").primaryKey(), t: varchar("t", { length: 255 }).notNull(), tn: varchar("tn", { length: 255 }), i: int("i"), bi: bigint("bi", { mode: "bigint" }), dec: decimal("dec", { precision: 24, scale: 4 }), dbl: double("dbl"),
+  id: int("id").primaryKey(), t: varchar("t", { length: 255 }).notNull(), tn: varchar("tn", { length: 255 }), i: int("i"), bi: bigint("bi", { mode: "bigint" }), dec: decimal("dec", { precision: 15, scale: 4 }), decw: decimal("decw", { precision: 24, scale: 4 }), dbl: double("dbl"),
   b: boolean("b"), ts: datetime("ts", { mode: "date", fsp: 3 }), ts2: timestamp("ts2", { mode: "date", fsp: 3 }),
 })
-const PUSHDOWN_COLUMNS: readonly PushdownColumn[] = ["t", "tn", "i", "bi", "dec", "dbl", "b", "ts", "ts2"]
+const PUSHDOWN_COLUMNS: readonly PushdownColumn[] = ["t", "tn", "i", "bi", "dec", "decw", "dbl", "b", "ts", "ts2"]
 const pushdown = pushdownEntity(PUSHDOWN_COLUMNS)
-const PUSHDOWN_DDL = "CREATE TABLE pushdown_rows (`id` INT PRIMARY KEY, `t` VARCHAR(255) NOT NULL, `tn` VARCHAR(255) NULL, `i` INT NULL, `bi` BIGINT NULL, `dec` DECIMAL(24,4) NULL, `dbl` DOUBLE NULL, `b` BOOLEAN NULL, `ts` DATETIME(3) NULL, `ts2` TIMESTAMP(3) NULL DEFAULT NULL) ENGINE=InnoDB"
+const PUSHDOWN_DDL = "CREATE TABLE pushdown_rows (`id` INT PRIMARY KEY, `t` VARCHAR(255) NOT NULL, `tn` VARCHAR(255) NULL, `i` INT NULL, `bi` BIGINT NULL, `dec` DECIMAL(15,4) NULL, `decw` DECIMAL(24,4) NULL, `dbl` DOUBLE NULL, `b` BOOLEAN NULL, `ts` DATETIME(3) NULL, `ts2` TIMESTAMP(3) NULL DEFAULT NULL) ENGINE=InnoDB"
 const BUSINESS_DDL = "CREATE TABLE guarantee_records (id VARCHAR(100) PRIMARY KEY, tenant_id VARCHAR(100) NOT NULL, name VARCHAR(255) NOT NULL, status VARCHAR(30) NOT NULL, version BIGINT NOT NULL) ENGINE=InnoDB"
 const guarantees = ["transaction.interactive", "persistence.conditionalVersionedMutation", "persistence.conditionalAuthorizedMutation", "idempotency.atomicCommitReceipt", "audit.atomic", "outbox.atomic", "cacheGeneration.atomic", "predicate.pushdownEquivalence"] as const
 
@@ -45,7 +45,7 @@ const databaseUrl = () => { const url = new URL(mysqlCertificationUrl()); url.pa
 const pool = mysql.createPool({ uri: databaseUrl(), connectionLimit: 24, supportBigNumbers: true })
 const db = drizzle(pool) as unknown as MySqlDatabaseLike
 const registry = new DrizzleMySqlEntityRegistry().register(guaranteeRecordEntity, records, { id: records.id, tenantId: records.tenantId, name: records.name, status: records.status, version: records.version })
-registry.register(pushdown, pushdownRows, { id: pushdownRows.id, t: pushdownRows.t, tn: pushdownRows.tn, i: pushdownRows.i, bi: pushdownRows.bi, dec: pushdownRows.dec, dbl: pushdownRows.dbl, b: pushdownRows.b, ts: pushdownRows.ts, ts2: pushdownRows.ts2 })
+registry.register(pushdown, pushdownRows, { id: pushdownRows.id, t: pushdownRows.t, tn: pushdownRows.tn, i: pushdownRows.i, bi: pushdownRows.bi, dec: pushdownRows.dec, decw: pushdownRows.decw, dbl: pushdownRows.dbl, b: pushdownRows.b, ts: pushdownRows.ts, ts2: pushdownRows.ts2 })
 const provider = createDrizzleMySqlPersistenceProvider({ db, registry })
 const store = createDrizzleMySqlIdempotencyStore<unknown>(db, xonavaIdempotency)
 const auditFactory = createDrizzleMySqlAuditSinkFactory(xonavaAudit)
@@ -67,13 +67,15 @@ const driver: GuaranteeDriver = {
   pushdown: {
     repository: provider.repository(pushdown) as PredicatePushdownDriver["repository"],
     columns: PUSHDOWN_COLUMNS,
-    encode: (column, value) => (column === "dec" ? String(value) : value),
+    encode: (column, value) => (column === "dec" || column === "decw" ? String(value) : value),
     async clear() { await pool.query("DELETE FROM `pushdown_rows`") },
+    expectedRefusals: [{ message: /more than 15 digits of precision/, when: readsWideDecimal }],
+    async rawExactDecimalCount(literal) { const [found] = await pool.query<RowDataPacket[]>("SELECT COUNT(*) AS c FROM `pushdown_rows` WHERE `decw` = CAST(? AS DECIMAL(24,4))", [String(literal)]); return Number(found[0]!.c) },
     unstorable: [
       rule("i", "INT is 32 bits", outsideInt32),
       rule("bi", "BIGINT is 64 bits", outsideInt64),
       rule("dbl", "DOUBLE holds neither NaN nor an infinity", nonFinite),
-      rule("dec", "DECIMAL holds no NaN or infinity, 20 integer digits and 4 decimals", value => nonFinite(value) || outsideDecimal24x4(value)),
+      rule("dec", "DECIMAL(15, 4) holds no NaN or infinity, 11 integer digits and 4 decimals", value => nonFinite(value) || outsideDecimal15x4(value)),
       rule("ts2", "TIMESTAMP holds 1970-01-01 00:00:01 to 2038-01-19 03:14:07 UTC", value => value instanceof Date && (value.getTime() < 1000 || value.getTime() > 2147483647999)),
     ],
     unstorableVectors: [...NOT_SCALAR_VECTORS, ...BEYOND_INT64_VECTORS, ...NON_FINITE_VECTORS],

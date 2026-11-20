@@ -26,15 +26,16 @@ import { PARITY_ITERATIONS, PARITY_SEED, parityDataset, predicateGenerator } fro
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-export type PushdownColumn = "t" | "tn" | "i" | "bi" | "dec" | "dbl" | "b" | "ts" | "ts2"
-export const PUSHDOWN_COLUMNS: readonly PushdownColumn[] = ["t", "tn", "i", "bi", "dec", "dbl", "b", "ts", "ts2"]
+/** `dec` is an exact decimal of at most 15 digits; `decw` (PostgreSQL, MySQL) is a wider one, whose number comparisons are refused. */
+export type PushdownColumn = "t" | "tn" | "i" | "bi" | "dec" | "decw" | "dbl" | "b" | "ts" | "ts2"
+export const PUSHDOWN_COLUMNS: readonly PushdownColumn[] = ["t", "tn", "i", "bi", "dec", "decw", "dbl", "b", "ts", "ts2"]
 
 /** A row as the adapter hydrates it (decimals as numbers, as entities do; bigint columns as bigint where the driver has them). */
 export type PushdownRow = { id: number } & Partial<Record<PushdownColumn, unknown>>
 
 export function pushdownEntity(columns: readonly PushdownColumn[]): UnversionedEntityDescriptor<PushdownRow> {
   const type: Record<PushdownColumn, "string" | "integer" | "decimal" | "number" | "boolean" | "datetime"> = {
-    t: "string", tn: "string", i: "integer", bi: "integer", dec: "decimal", dbl: "number", b: "boolean", ts: "datetime", ts2: "datetime",
+    t: "string", tn: "string", i: "integer", bi: "integer", dec: "decimal", decw: "decimal", dbl: "number", b: "boolean", ts: "datetime", ts2: "datetime",
   }
   return {
     name: "PredicatePushdownRow",
@@ -50,6 +51,11 @@ export interface PredicatePushdownDriver {
   readonly columns: readonly PushdownColumn[]
   /** The driver-facing form of a value written through the repository (decimals as strings, bigint where the column is a bigint). */
   encode(column: PushdownColumn, value: unknown): unknown
+  /**
+   * Dialects with a decimal column wider than a double holds exactly (`decw`): the count of rows whose `decw` the database itself
+   * finds equal to the number, by a raw exact-decimal comparison. Proves what the refused comparison would have answered.
+   */
+  rawExactDecimalCount?(literal: number): Promise<number>
   /** Empties the business table. */
   clear(): Promise<void>
   /**
@@ -157,6 +163,14 @@ export interface PushdownSummary {
   refusals: Map<string, number>
 }
 
+/** Whether the predicate reads the wide decimal column. */
+export const readsWideDecimal = (predicate: PredicateNode): boolean => {
+  if (predicate.kind === "condition") return predicate.field === "decw"
+  if (predicate.kind === "not") return readsWideDecimal(predicate.filter)
+  if (predicate.kind === "and" || predicate.kind === "or") return predicate.filters.some(readsWideDecimal)
+  return false
+}
+
 /** Whether the predicate compares anything with a text value containing U+0000. */
 export const hasNulText = (predicate: PredicateNode): boolean => {
   if (predicate.kind === "condition") {
@@ -173,7 +187,7 @@ const TEXT_VALUES = ["", " ", "a", "A", "a ", "a  ", "a\t", "ab", "Ab", "é", "e
 const DOUBLE_VALUES = [0, -0, 1, -1, 1.5, 2.5, 0.1, 0.2, 0.3, 0.30000000000000004, 1e15, 1e21, 1e-7, 9007199254740991, 9007199254740992, -9007199254740991, 123456789.12345, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]
 const INTEGER_VALUES = [0, 1, -1, 2, 5, 10, 2147483647, -2147483648, 4294967296]
 const BIGINT_VALUES = [0n, 1n, -1n, 9007199254740991n, 9007199254740992n, 9007199254740993n, -9007199254740993n, 4611686018427387904n, 9223372036854775807n, -9223372036854775808n]
-const DECIMAL_VALUES = [0, 0.1, 0.2, 0.3, 0.1235, 1.5, 2.5, -2.5, 123456789.1234, 99999999999999.9999]
+const DECIMAL_VALUES = [0, 0.1, 0.2, 0.3, 0.1235, 1.5, 2.5, -2.5, 123456789.1234, 9999999999.9999]
 const NUMBER_LITERALS = [0, -0, 1, -1, 1.5, 2.5, 0.1, 0.2, 0.3, 0.30000000000000004, 0.1235, 5, 10, 2147483647, 2147483648, -2147483649, 4294967296, 9007199254740991, 9007199254740992, -9007199254740992, 1e15, 4611686018427387904, 9223372036854775807, 1e19, 1e21, 1e-7, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]
 const INSTANTS = [
   "1970-01-01T00:00:00.000Z", "1970-01-01T00:00:00.001Z", "1969-12-31T23:59:59.999Z", "1999-12-31T23:59:59.999Z", "2026-01-02T03:04:05.678Z", "2038-01-19T03:14:07.000Z", "2038-01-19T03:14:08.000Z",
@@ -288,7 +302,7 @@ export function registerPredicatePushdownScenarios(host: PushdownScenarioHost, d
   /** Entities hydrate DECIMAL as numbers; the driver returns strings. */
   function normalize(column: PushdownColumn, value: unknown): unknown {
     if (value === null || value === undefined) return null
-    if (column === "dec" && typeof value === "string") return Number(value)
+    if ((column === "dec" || column === "decw") && typeof value === "string") return Number(value)
     return value
   }
 
@@ -457,6 +471,34 @@ export function registerPredicatePushdownScenarios(host: PushdownScenarioHost, d
     const problems = await failures(predicates.map((predicate, index) => ({ label: `adversarial#${index}`, predicate })))
     expect(problems, problems.join("\n")).toEqual([])
   }, 1_800_000)
+
+  host.test("refuses, rather than answers, a number compared with a decimal column of more than 15 digits (it would have disagreed with the oracle)", async () => {
+    await ensureLoaded()
+    if (driver.rawExactDecimalCount === undefined) { expect(columns).not.toContain("decw"); return }
+    // 18 significant digits: the entity hydrates the double 99999999999999.98, which is not the stored decimal.
+    const id = 9_000_000
+    await repository.insert({ id, t: "", decw: "99999999999999.9999" } as never)
+    try {
+      const stored = (await repository.findById(id))!
+      const hydrated = Number(stored.decw)
+      expect(Number.isFinite(hydrated)).toBe(true)
+      const oracle = evaluatePredicate({ id, decw: hydrated }, Predicate.eq("decw", hydrated))
+      expect(oracle, "the oracle sees equal doubles").toBe(true)
+      expect(await driver.rawExactDecimalCount(hydrated), "an exact-decimal comparison would have returned nothing: the disagreement").toBe(0)
+      for (const predicate of [Predicate.eq("decw", hydrated), Predicate.neq("decw", hydrated), Predicate.gt("decw", hydrated), Predicate.lte("decw", hydrated), Predicate.in("decw", [hydrated]), Predicate.between("decw", { from: hydrated }), Predicate.not(Predicate.eq("decw", hydrated))]) {
+        const error = await repository.findMany({ filter: predicate }).then(() => undefined, (caught: unknown) => caught)
+        expect(error, show(predicate)).toBeInstanceOf(ConfigurationError)
+        summary.refusals.set(`${refusalKey(predicate)} ${(error as Error).message}`, 1)
+        expect(driver.expectedRefusals?.some(allowed => allowed.message.test((error as Error).message) && allowed.when(predicate))).toBe(true)
+        await expect(repository.countUpTo!(predicate, 5)).rejects.toBeInstanceOf(ConfigurationError)
+        await expect(repository.findOneWhere!(predicate)).rejects.toBeInstanceOf(ConfigurationError)
+      }
+      // What is not a number comparison still works: the NULL test is answered by the database.
+      expect(await repository.countUpTo!(Predicate.isNotNull("decw"), 5)).toBe(1)
+    } finally {
+      await repository.delete(id)
+    }
+  }, 60_000)
 
   host.test("states what it cannot store and what it refuses, and admits nothing from a refused or unstorable predicate", async () => {
     await ensureLoaded()

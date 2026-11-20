@@ -16,8 +16,8 @@ export const outsideInt32 = (value: unknown): boolean => isNumber(value) && (val
 export const outsideInt64 = (value: unknown): boolean => typeof value === "bigint" && (value > 9223372036854775807n || value < -9223372036854775808n)
 /** Past what a JavaScript number holds exactly: a driver that returns integers as numbers cannot round-trip it. */
 export const beyondSafeInteger = (value: unknown): boolean => typeof value === "bigint" && (value > BigInt(Number.MAX_SAFE_INTEGER) || value < -BigInt(Number.MAX_SAFE_INTEGER))
-/** DECIMAL(24, 4): twenty integer digits and four decimals; anything else is rounded or rejected. */
-export const outsideDecimal24x4 = (value: unknown): boolean => isNumber(value) && Number.isFinite(value) && (Math.abs(value) >= 1e20 || Number(value.toFixed(4)) !== value)
+/** DECIMAL(15, 4): eleven integer digits and four decimals; anything else is rounded or rejected. */
+export const outsideDecimal15x4 = (value: unknown): boolean => isNumber(value) && Number.isFinite(value) && (Math.abs(value) >= 1e11 || Number(value.toFixed(4)) !== value)
 export const hasNul = (value: unknown): boolean => typeof value === "string" && value.includes("\u0000")
 export const rule = (column: PushdownColumn, why: string, when: (value: unknown) => boolean): Rule => ({ column, why, when })
 

@@ -106,6 +106,8 @@ interface ColumnInfo {
 const CHARACTER_SQL_TYPE = /^(text|tinytext|mediumtext|longtext|varchar|character varying|char|character|nchar|nvarchar|bpchar|enum)\b/
 const NUMERIC_SQL_TYPE = /^(numeric|decimal)\b/
 /** PostgreSQL types whose values include NaN, which the engine orders above every number and equates with itself (core: UNKNOWN). */
+/** Significant decimal digits a JavaScript number holds exactly (DBL_DIG). */
+const MAX_EXACT_DECIMAL_DIGITS = 15
 const POSTGRES_NAN_SQL_TYPE = /^(double precision|real|float4|float8|numeric|decimal)\b/
 /**
  * PostgreSQL integer types and the range of values each holds. The server types a bound literal as the column's type, so a
@@ -362,6 +364,21 @@ class Comparison {
     return found === undefined ? undefined : { lo: found[1], hi: found[2] }
   }
 
+  /**
+   * A PostgreSQL numeric or MySQL DECIMAL column that can hold more than 15 significant digits (declared precision above 15; on
+   * PostgreSQL also an unconstrained `numeric`). Entities hydrate it as a JavaScript number, which keeps 15 digits exactly; the
+   * database compares the exact decimal, so a stored 99999999999999.9999 differs from the literal 99999999999999.98 that is the same
+   * double. Such a comparison cannot be proven equal to the oracle, so it is refused. A column of precision 15 or less is exact.
+   */
+  holdsWideDecimal(): boolean {
+    if ((this.dialect !== "postgres" && this.dialect !== "mysql") || this.info.cls !== "number") return false
+    const sqlType = sqlTypeOf(this.column) ?? ""
+    if (!NUMERIC_SQL_TYPE.test(sqlType)) return false
+    const precision = /^(?:numeric|decimal)\s*\(\s*(\d+)/.exec(sqlType)?.[1]
+    // MySQL's DECIMAL without a precision is DECIMAL(10, 0).
+    return precision === undefined ? this.dialect === "postgres" : Number(precision) > MAX_EXACT_DECIMAL_DIGITS
+  }
+
   /** Whether the column can hold NaN, which PostgreSQL does not treat as UNKNOWN (float and numeric columns). */
   holdsNaN(): boolean {
     return this.dialect === "postgres" && this.info.cls === "number" && POSTGRES_NAN_SQL_TYPE.test(sqlTypeOf(this.column) ?? "")
@@ -373,6 +390,7 @@ class Comparison {
     switch (this.info.cls) {
       case "number": {
         if (typeof value !== "number" || Number.isNaN(value)) return INCOMPARABLE
+        if (this.holdsWideDecimal()) throw new ConfigurationError(`A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than ${MAX_EXACT_DECIMAL_DIGITS} digits of precision (or none); the predicate is refused`)
         // A bigint compares exactly with a bigint or a safe integer number; any other number is not comparable (core).
         if (this.info.hydratesBigint === true && !(Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER)) return INCOMPARABLE
         const range = this.integerRange()

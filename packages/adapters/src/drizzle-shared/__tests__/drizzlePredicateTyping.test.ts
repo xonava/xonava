@@ -28,13 +28,13 @@ const pgRows = pgTable("rows", {
   active: boolean("active"),
   dueOn: date("due_on"),
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }),
-  price: numeric("price", { precision: 40, scale: 20 }),
+  price: numeric("price", { precision: 15, scale: 4 }),
   key: uuid("key"),
 })
 const pgMap = { name: pgRows.name, amount: pgRows.amount, active: pgRows.active, dueOn: pgRows.dueOn, updatedAt: pgRows.updatedAt, price: pgRows.price, key: pgRows.key }
 const pgSql = (node: Parameters<typeof compilePg>[0]) => pg.sqlToQuery(compilePg(node, pgMap))
 
-const myRows = mysqlTable("rows", { name: varchar("name", { length: 64 }), updatedAt: datetime("updated_at", { mode: "date", fsp: 3 }), price: decimal("price", { precision: 40, scale: 20 }) })
+const myRows = mysqlTable("rows", { name: varchar("name", { length: 64 }), updatedAt: datetime("updated_at", { mode: "date", fsp: 3 }), price: decimal("price", { precision: 15, scale: 4 }) })
 const myMap = { name: myRows.name, updatedAt: myRows.updatedAt, price: myRows.price }
 
 const liteRows = sqliteTable("rows", { name: sqliteText("name"), updatedAt: integer("updated_at", { mode: "timestamp_ms" }) })

@@ -4,8 +4,8 @@ import { PgDialect } from "drizzle-orm/pg-core/dialect"
 import { MySqlDialect } from "drizzle-orm/mysql-core/dialect"
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core/dialect"
 import { bigint as pgBigint, boolean as pgBoolean, doublePrecision, integer as pgInteger, numeric, pgTable, real, smallint, text as pgText } from "drizzle-orm/pg-core"
-import { bigint as myBigint, int, mysqlTable, double as myDouble } from "drizzle-orm/mysql-core"
-import { integer, real as liteReal, sqliteTable, text as liteText } from "drizzle-orm/sqlite-core"
+import { bigint as myBigint, decimal as myDecimal, int, mysqlTable, double as myDouble } from "drizzle-orm/mysql-core"
+import { integer, numeric as numericLite, real as liteReal, sqliteTable, text as liteText } from "drizzle-orm/sqlite-core"
 import { ConfigurationError, Predicate, evaluatePredicate, type PredicateNode } from "@xonava/core/domain"
 import { compileDrizzlePredicate as compilePg } from "../../drizzle-pg/postgresPredicate"
 import { compileDrizzlePredicate as compileMySql } from "../../drizzle-mysql/mysqlPredicate"
@@ -20,10 +20,10 @@ const my = new MySqlDialect()
 const lite = new SQLiteSyncDialect()
 
 const pgRows = pgTable("r", {
-  d: doublePrecision("d"), f: real("f"), n: numeric("n", { precision: 24, scale: 4 }), i: pgInteger("i"), s: smallint("s"), b: pgBigint("b", { mode: "bigint" }), bn: pgBigint("bn", { mode: "number" }),
+  d: doublePrecision("d"), f: real("f"), n: numeric("n", { precision: 15, scale: 4 }), w: numeric("w", { precision: 24, scale: 4 }), u: numeric("u"), i: pgInteger("i"), s: smallint("s"), b: pgBigint("b", { mode: "bigint" }), bn: pgBigint("bn", { mode: "number" }),
   t: pgText("t"), flag: pgBoolean("flag"),
 })
-const pgMap = { d: pgRows.d, f: pgRows.f, n: pgRows.n, i: pgRows.i, s: pgRows.s, b: pgRows.b, bn: pgRows.bn, t: pgRows.t, flag: pgRows.flag }
+const pgMap = { w: pgRows.w, u: pgRows.u, d: pgRows.d, f: pgRows.f, n: pgRows.n, i: pgRows.i, s: pgRows.s, b: pgRows.b, bn: pgRows.bn, t: pgRows.t, flag: pgRows.flag }
 const pgSql = (node: PredicateNode) => pg.sqlToQuery(compilePg(node, pgMap))
 
 describe("PostgreSQL: NaN is UNKNOWN in float and numeric columns", () => {
@@ -118,7 +118,7 @@ describe("PostgreSQL: integer columns are compared with integer bounds", () => {
     expect(pgSql(Predicate.eq("bn", 1.5)).sql).toBe('COALESCE(("r"."bn" is null and null), FALSE)')
   })
 
-  it("compiles the same bound the same way for fractional doubles and numeric columns, and leaves them alone", () => {
+  it("compiles the same bound the same way for fractional doubles and exact numeric columns, and leaves them alone", () => {
     expect(pgSql(Predicate.gt("d", 1.5)).params).toEqual([1.5])
     expect(pgSql(Predicate.gt("n", 1.5)).params).toEqual([1.5])
   })
@@ -128,6 +128,40 @@ describe("PostgreSQL: integer columns are compared with integer bounds", () => {
     expect(my.sqlToQuery(compileMySql(Predicate.gt("i", 1.5), { i: t.i })).params).toEqual([1.5])
     const l = sqliteTable("r", { i: integer("i") })
     expect(lite.sqlToQuery(compileSqlite(Predicate.gt("i", 1.5), { i: l.i })).params).toEqual([1.5])
+  })
+})
+
+describe("DECIMAL and NUMERIC columns wider than a double holds exactly", () => {
+  const myT = mysqlTable("r", { p: myDecimal("p", { precision: 15, scale: 4 }), w: myDecimal("w", { precision: 16, scale: 4 }), u: myDecimal("u") })
+  const mySql = (node: PredicateNode) => my.sqlToQuery(compileMySql(node, { p: myT.p, w: myT.w, u: myT.u }))
+  const REFUSAL = "A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused"
+  const numberComparisons = (field: string): PredicateNode[] => [
+    Predicate.eq(field, 1), Predicate.neq(field, 1), Predicate.gt(field, 1), Predicate.gte(field, 1), Predicate.lt(field, 1), Predicate.lte(field, 1), Predicate.in(field, [1, 2]),
+    Predicate.between(field, { from: 1 }), Predicate.between(field, { to: 1 }), Predicate.not(Predicate.eq(field, 1)),
+  ]
+
+  it("compares a column of precision 15 or less with numbers: its values are exact doubles", () => {
+    for (const node of numberComparisons("n")) expect(() => pgSql(node)).not.toThrow()
+    for (const node of numberComparisons("p")) expect(() => mySql(node)).not.toThrow()
+    expect(() => mySql(Predicate.gt("u", 1))).not.toThrow() // MySQL DECIMAL without a precision is DECIMAL(10, 0)
+  })
+
+  it("refuses a number compared with a column of precision above 15, or an unconstrained PostgreSQL numeric, with a detail-free ConfigurationError", () => {
+    for (const node of numberComparisons("w")) expect(() => pgSql(node), JSON.stringify(node)).toThrow(new ConfigurationError(REFUSAL))
+    for (const node of numberComparisons("u")) expect(() => pgSql(node)).toThrow(ConfigurationError)
+    for (const node of numberComparisons("w")) expect(() => mySql(node)).toThrow(new ConfigurationError(REFUSAL))
+    expect(() => pgSql(Predicate.eq("w", 123456.5))).not.toThrow(/123456/)
+  })
+
+  it("compares nothing it refuses: non-number literals, NULL tests and other kinds stay UNKNOWN or two-valued", () => {
+    expect(pgSql(Predicate.eq("w", "1")).sql).toBe("COALESCE((1 = NULL), FALSE)")
+    expect(pgSql(Predicate.isNull("w")).sql).toBe('COALESCE("r"."w" is null, FALSE)')
+    expect(pgSql(Predicate.isNotNull("u")).sql).toBe('COALESCE("r"."u" is not null, FALSE)')
+  })
+
+  it("leaves SQLite alone: its NUMERIC values are stored as doubles or integers", () => {
+    const t = sqliteTable("r", { n: numericLite("n") })
+    expect(() => lite.sqlToQuery(compileSqlite(Predicate.gt("n", 1), { n: t.n }))).not.toThrow()
   })
 })
 

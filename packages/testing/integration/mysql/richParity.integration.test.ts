@@ -22,7 +22,7 @@ const rows = mysqlTable(TABLE, {
   updatedAt: datetime("updated_at", { mode: "date", fsp: 3 }),
   tags: json("tags"),
   // DECIMAL is returned as a string by the driver; the entity declares a number.
-  price: decimal("price", { precision: 40, scale: 20 }),
+  price: decimal("price", { precision: 15, scale: 4 }),
 })
 
 const columnMap = {
@@ -45,7 +45,8 @@ function hydrate(row: Record<string, unknown>): ParityRecord {
   return { ...row, price: row.price === null || row.price === undefined ? null : Number(row.price) } as unknown as ParityRecord
 }
 
-const dataset = generateDataset()
+// `price` is a DECIMAL(15, 4): a number comparison with a wider decimal is refused (it could not agree with the oracle), so the stored values fit it.
+const dataset = generateDataset().map((record) => ({ ...record, price: typeof record.price !== "number" || Math.abs(record.price) >= 1e11 ? null : Number(record.price.toFixed(4)) }))
 
 interface Variant {
   readonly collation: string
@@ -67,7 +68,7 @@ async function openVariant(variant: Variant): Promise<{ pool: mysql.Pool; driver
   const pool = mysql.createPool({ host: url.hostname, port: Number(url.port || 3306), user: decodeURIComponent(url.username), password: decodeURIComponent(url.password), database: url.pathname.slice(1), connectionLimit: 2, charset: "utf8mb4", timezone: "Z" })
   const text = `VARCHAR(64) CHARACTER SET utf8mb4 COLLATE ${variant.collation} NULL`
   await pool.query(`DROP TABLE IF EXISTS ${TABLE}`)
-  await pool.query(`CREATE TABLE ${TABLE} (id INT PRIMARY KEY, name ${text}, code ${text}, owner_id ${text}, amount DOUBLE NULL, \`rank\` DOUBLE NULL, active BOOLEAN NULL, due_on DATE NULL, updated_at DATETIME(3) NULL, tags JSON NULL, price DECIMAL(40,20) NULL) ENGINE=InnoDB`)
+  await pool.query(`CREATE TABLE ${TABLE} (id INT PRIMARY KEY, name ${text}, code ${text}, owner_id ${text}, amount DOUBLE NULL, \`rank\` DOUBLE NULL, active BOOLEAN NULL, due_on DATE NULL, updated_at DATETIME(3) NULL, tags JSON NULL, price DECIMAL(15,4) NULL) ENGINE=InnoDB`)
   const db = drizzle(pool)
   await db.insert(rows).values(dataset.map((record) => ({ ...record, price: record.price === null ? null : String(record.price) }) as unknown as typeof rows.$inferInsert))
   const repository = createDrizzleMySqlRepository<ParityRecord, number>({ db, table: rows, entity, columnMap, maxPageSize: 10_000, mysqlBinaryCollation: variant.binaryCollation })

@@ -13,8 +13,8 @@ import { Predicate } from "@xonava/core/domain"
 import { pgCertificationUrl } from "../../integration/pg/database.js"
 import { applyShippedPgMigrations } from "../../integration/pg/frameworkMigrations.js"
 import { mapNestedOutboxRecord } from "../../integration/shared/nestedDurableEffects.js"
-import { hasNulText, pushdownEntity, type PredicatePushdownDriver, type PushdownColumn } from "./predicatePushdown.js"
-import { BEYOND_2_53_VECTORS, BEYOND_INT64_VECTORS, NON_FINITE_VECTORS, NOT_SCALAR_VECTORS, beyondSafeInteger, hasNul, infinite, nonFinite, outsideDecimal24x4, outsideInt32, outsideInt64, rule } from "./pushdownStorability.js"
+import { hasNulText, pushdownEntity, readsWideDecimal, type PredicatePushdownDriver, type PushdownColumn } from "./predicatePushdown.js"
+import { BEYOND_2_53_VECTORS, BEYOND_INT64_VECTORS, NON_FINITE_VECTORS, NOT_SCALAR_VECTORS, beyondSafeInteger, hasNul, infinite, nonFinite, outsideDecimal15x4, outsideInt32, outsideInt64, rule } from "./pushdownStorability.js"
 import { ConformanceEvidenceTracker } from "../../src/conformance/guaranteeEvidence.js"
 import {
   assertRunsBuiltAdapter, auditRecordFor, guaranteeRecordEntity, loadAdapterBuild, observeAppliedMigrations, outboxRecordFor, registerGuaranteeScenarios,
@@ -50,10 +50,10 @@ const generations = app.table("tag_generations", { tag: text("tag").primaryKey()
 
 // The business table of the predicate pushdown scenarios: every column kind a predicate can compare.
 const pushdownRows = app.table("pushdown_rows", {
-  id: integer("id").primaryKey(), t: text("t").notNull(), tn: text("tn"), i: integer("i"), bi: bigint("bi", { mode: "bigint" }), dec: numeric("dec", { precision: 24, scale: 4 }), dbl: doublePrecision("dbl"),
+  id: integer("id").primaryKey(), t: text("t").notNull(), tn: text("tn"), i: integer("i"), bi: bigint("bi", { mode: "bigint" }), dec: numeric("dec", { precision: 15, scale: 4 }), decw: numeric("decw", { precision: 24, scale: 4 }), dbl: doublePrecision("dbl"),
   b: boolean("b"), ts: timestamp("ts", { withTimezone: true, precision: 3, mode: "date" }), ts2: timestamp("ts2", { precision: 3, mode: "date" }),
 })
-const PUSHDOWN_COLUMNS: readonly PushdownColumn[] = ["t", "tn", "i", "bi", "dec", "dbl", "b", "ts", "ts2"]
+const PUSHDOWN_COLUMNS: readonly PushdownColumn[] = ["t", "tn", "i", "bi", "dec", "decw", "dbl", "b", "ts", "ts2"]
 const pushdown = pushdownEntity(PUSHDOWN_COLUMNS)
 
 const APP_DDL = `
@@ -63,14 +63,14 @@ CREATE TABLE ${APP_SCHEMA}.audit (id text PRIMARY KEY, created_at timestamptz NO
 CREATE TABLE ${APP_SCHEMA}.outbox (id text PRIMARY KEY, tenant_id text, idempotency_scope text NOT NULL, idempotency_key text NOT NULL, event_fingerprint text NOT NULL, event_type text NOT NULL, event_version integer NOT NULL, aggregate_type text NOT NULL, aggregate_id text NOT NULL, payload jsonb NOT NULL, occurred_at timestamptz NOT NULL, UNIQUE (idempotency_scope, idempotency_key));
 CREATE TABLE ${APP_SCHEMA}.idempotency (id text NOT NULL, scope text NOT NULL, key text NOT NULL, fingerprint text NOT NULL, token text NOT NULL, status text NOT NULL, result text, resource_entity text, resource_id text, resource_version text, pending_invalidations text, finalizer_claim_owner text, finalizer_claim_token text, finalizer_claim_expires_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz, PRIMARY KEY (scope, key));
 CREATE TABLE ${APP_SCHEMA}.tag_generations (tag text PRIMARY KEY, generation integer NOT NULL);
-CREATE TABLE ${APP_SCHEMA}.pushdown_rows (id integer PRIMARY KEY, t text NOT NULL, tn text, i integer, bi bigint, dec numeric(24,4), dbl double precision, b boolean, ts timestamptz(3), ts2 timestamp(3));`
+CREATE TABLE ${APP_SCHEMA}.pushdown_rows (id integer PRIMARY KEY, t text NOT NULL, tn text, i integer, bi bigint, dec numeric(15,4), decw numeric(24,4), dbl double precision, b boolean, ts timestamptz(3), ts2 timestamp(3));`
 
 // Evidence is written only when every test below passes; see ConformanceEvidenceTracker.
 const guarantees = ["transaction.interactive", "persistence.conditionalVersionedMutation", "persistence.conditionalAuthorizedMutation", "idempotency.atomicCommitReceipt", "audit.atomic", "outbox.atomic", "cacheGeneration.atomic", "predicate.pushdownEquivalence"] as const
 const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 24 })
 const db = drizzle(pool)
 const registry = new DrizzleEntityRegistry().register(guaranteeRecordEntity, records, { id: records.id, tenantId: records.tenantId, name: records.name, status: records.status, version: records.version })
-registry.register(pushdown, pushdownRows, { id: pushdownRows.id, t: pushdownRows.t, tn: pushdownRows.tn, i: pushdownRows.i, bi: pushdownRows.bi, dec: pushdownRows.dec, dbl: pushdownRows.dbl, b: pushdownRows.b, ts: pushdownRows.ts, ts2: pushdownRows.ts2 })
+registry.register(pushdown, pushdownRows, { id: pushdownRows.id, t: pushdownRows.t, tn: pushdownRows.tn, i: pushdownRows.i, bi: pushdownRows.bi, dec: pushdownRows.dec, decw: pushdownRows.decw, dbl: pushdownRows.dbl, b: pushdownRows.b, ts: pushdownRows.ts, ts2: pushdownRows.ts2 })
 const provider: InteractiveTransactionProvider = createDrizzlePersistenceProvider({ db, registry })
 const store = createDrizzlePgIdempotencyStore<unknown>(db as never, idempotency)
 const auditFactory = createDrizzleAuditSinkFactory(audit)
@@ -89,17 +89,18 @@ const driver: GuaranteeDriver = {
   pushdown: {
     repository: provider.repository(pushdown) as PredicatePushdownDriver["repository"],
     columns: PUSHDOWN_COLUMNS,
-    encode: (column, value) => (column === "dec" ? String(value) : value),
+    encode: (column, value) => (column === "dec" || column === "decw" ? String(value) : value),
     async clear() { await pool.query(`DELETE FROM ${APP_SCHEMA}.pushdown_rows`) },
     // PostgreSQL text cannot hold U+0000, so a predicate carrying it is refused instead of answered by a guess.
-    expectedRefusals: [{ message: /U\+0000/, when: hasNulText }],
+    expectedRefusals: [{ message: /U\+0000/, when: hasNulText }, { message: /more than 15 digits of precision/, when: readsWideDecimal }],
+    async rawExactDecimalCount(literal) { return Number((await pool.query(`SELECT count(*)::int AS c FROM ${APP_SCHEMA}.pushdown_rows WHERE decw = $1`, [String(literal)])).rows[0].c) },
     unstorable: [
       rule("t", "PostgreSQL text cannot hold U+0000", hasNul),
       rule("tn", "PostgreSQL text cannot hold U+0000", hasNul),
       rule("i", "integer is 32 bits", outsideInt32),
       rule("bi", "bigint is 64 bits", outsideInt64),
       // numeric(24, 4) stores NaN but not an infinity, and rounds to four decimals.
-      rule("dec", "numeric(24, 4) holds no infinity, 20 integer digits and 4 decimals", value => infinite(value) || outsideDecimal24x4(value)),
+      rule("dec", "numeric(15, 4) holds no infinity, 11 integer digits and 4 decimals", value => infinite(value) || outsideDecimal15x4(value)),
       // The pg driver parses a two-digit-or-fewer year of a timestamp as 19xx/20xx, and year 0 does not exist.
       rule("ts", "years 0000-0099 do not round-trip through the driver", value => value instanceof Date && value.getUTCFullYear() < 100),
       rule("ts2", "years 0000-0099 do not round-trip through the driver", value => value instanceof Date && value.getUTCFullYear() < 100),

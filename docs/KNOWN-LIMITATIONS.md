@@ -378,11 +378,9 @@ These differences are intentional. The differential suites accept exactly these 
   does not return the widened predicate fields throws a `ConfigurationError`. `countUpTo` cannot be rechecked
   and relies on the `predicate.pushdownEquivalence` guarantee, which every built-in adapter proves against its
   database (a custom adapter must prove it, or production startup of an operation with data access refuses it).
-  The proof covers the value domains its suites state (see [predicates](spec/persistence/predicates.md#per-dialect-behaviour-the-differential-proves)):
-  a decimal column compares as the JavaScript number the entity hydrates, so a decimal of more than 15
-  significant digits can disagree with a literal that rounds to the same double (PostgreSQL compares the exact
-  decimal); the recheck turns a returned row that fails into an error, but a row the database wrongly omits
-  cannot be detected. Keep authorization-relevant decimals within 15 significant digits.
+  A number compared with a PostgreSQL `numeric` or MySQL `DECIMAL` column of more than 15 digits of
+  precision (or an unconstrained PostgreSQL `numeric`) is refused with a `ConfigurationError`; see
+  [predicates](spec/persistence/predicates.md#per-dialect-behaviour-the-differential-proves).
 - **Predicate oracle precision.** Instants are compared at millisecond precision: an RFC 3339 literal with a
   non-zero sub-millisecond digit is UNKNOWN in the evaluator and a validation error in policies. A bigint
   compares exactly only with bigints and safe-magnitude numbers; larger numbers, infinities and NaN are UNKNOWN.
