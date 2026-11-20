@@ -11,6 +11,7 @@ export const GUARANTEE_IDS = [
   "transaction.atomicBatch",
   "persistence.conditionalVersionedMutation",
   "persistence.conditionalAuthorizedMutation",
+  "predicate.pushdownEquivalence",
   "audit.atomic",
   "audit.durableEventual",
   "outbox.atomic",

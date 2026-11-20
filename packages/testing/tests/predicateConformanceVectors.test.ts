@@ -13,6 +13,9 @@ function decode(value: unknown): unknown {
   const record = value as Record<string, unknown>
   if (Object.keys(record).length === 1 && record.$nan === true) return Number.NaN
   if (Object.keys(record).length === 1 && typeof record.$date === "string") return new Date(record.$date)
+  if (Object.keys(record).length === 1 && (record.$inf === "+" || record.$inf === "-")) return record.$inf === "+" ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY
+  if (Object.keys(record).length === 1 && record.$negzero === true) return -0
+  if (Object.keys(record).length === 1 && typeof record.$bigint === "string") return BigInt(record.$bigint)
   return Object.fromEntries(Object.entries(record).map(([key, item]) => [key, decode(item)]))
 }
 
@@ -22,7 +25,7 @@ describe("predicate-semantics conformance vectors", () => {
     .flatMap((suite) => suite.vectors)
 
   it("publishes a substantial language-neutral suite", () => {
-    expect(vectors.length).toBeGreaterThanOrEqual(80)
+    expect(vectors.length).toBeGreaterThanOrEqual(150)
     for (const vector of vectors) expect(["true", "false", "unknown"]).toContain(vector.expected)
   })
 

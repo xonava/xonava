@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { ConflictError, ConfigurationError, ForbiddenError, Predicate, encodeExecutionScopeId } from "../../domain"
+import { ConflictError, ConfigurationError, ForbiddenError, PersistenceError, Predicate, encodeExecutionScopeId } from "../../domain"
 import type { PersistenceProvider } from "../../persistence"
 import { createAuthorizedExecutionPlan } from "../../security"
 import { createOperationContext, type AuthorizationOperationContext } from "../operationContext"
@@ -64,7 +64,7 @@ describe("authorization enforcement defensive convergence", () => {
     const repository = {
       findById: vi.fn(async () => ({ id: "2", tenantId: "tenant-2", status: "old" })),
       findOneWhere: vi.fn(async () => ({ id: "1", tenantId: "tenant-1", status: "old" })),
-      findMany: vi.fn(async () => ({ rows: [{ id: "1", tenantId: "tenant-1" }, { id: "2", tenantId: "tenant-2" }], rowCount: 2, page: 1, pageSize: 10 })),
+      findMany: vi.fn(async () => ({ rows: [{ id: "1", tenantId: "tenant-1" }, { id: "2", tenantId: "tenant-1" }], rowCount: 2, page: 1, pageSize: 10 })),
       insert: vi.fn(async (data: object) => ({ id: "1", tenantId: "tenant-1", ...data })),
       bulkInsert: vi.fn(async (data: object[]) => data.map((entry, index) => ({ id: String(index), tenantId: "tenant-1", ...entry }))),
       update: vi.fn(async (_id: string, data: object) => ({ id: "1", ...data })),
@@ -80,8 +80,7 @@ describe("authorization enforcement defensive convergence", () => {
     await expect(repo.findById("2")).resolves.toBeNull()
     await expect(repo.findOneWhere!(Predicate.eq("id", "1"))).resolves.toMatchObject({ id: "1" })
     const listed = await repo.findMany()
-    expect(listed).toMatchObject({ rows: [{ id: "1", tenantId: "tenant-1" }] })
-    expect(listed).not.toHaveProperty("rowCount")
+    expect(listed).toMatchObject({ rows: [{ id: "1", tenantId: "tenant-1" }, { id: "2", tenantId: "tenant-1" }], rowCount: 2 })
     await expect(repo.insert(null as never)).rejects.toThrow(ConfigurationError)
     await expect(repo.insert({ tenantId: "tenant-1", forbidden: true } as never)).rejects.toThrow(ForbiddenError)
     await expect(repo.insert({ status: "new" } as never)).rejects.toThrow(/resource predicate/)
@@ -142,12 +141,18 @@ describe("authorization enforcement defensive convergence", () => {
 })
 
 describe("plan-constrained queries with projections", () => {
-  it("does not drop rows whose projection omits a predicate field, but still re-checks complete rows", async () => {
+  it("never trusts a row that omits a predicate field: the adapter is asked for it and a missing field fails closed", async () => {
     const constrained = plan({ mandatoryResourcePredicate: Predicate.eq("ownerId", "u1") })
-    const rows = [{ id: "a", ownerId: "u1" }, { id: "b" }, { id: "c", ownerId: "intruder" }]
-    const base = { dialect: "test", capabilities: { interactiveTransactions: false }, repository: () => ({ findById: async () => null, findMany: async () => ({ rows, rowCount: rows.length, page: 1, pageSize: 10 }), insert: async () => ({}), update: async () => ({}), delete: async () => undefined }) } as never
-    const provider = createPlanConstrainedPersistenceProvider(base, constrained)
-    const result = await provider.repository({ name: "doc", fields: {} } as never).findMany({ projection: { fields: ["id"] } } as never)
-    expect(result.rows).toEqual([{ id: "a", ownerId: "u1" }, { id: "b" }])
+    const seen: unknown[] = []
+    const base = (rows: object[]) => ({ dialect: "test", capabilities: { interactiveTransactions: false }, repository: () => ({ findById: async () => null, findMany: async (options: unknown) => { seen.push(options); return { rows, rowCount: rows.length, page: 1, pageSize: 10 } }, insert: async () => ({}), update: async () => ({}), delete: async () => undefined }) }) as never
+    const repo = (rows: object[]) => createPlanConstrainedPersistenceProvider(base(rows), constrained).repository({ name: "doc", fields: {} } as never)
+    const ok = await repo([{ id: "a", ownerId: "u1" }]).findMany({ projection: { fields: ["id"] } } as never)
+    expect((seen[0] as { projection: { fields: string[] } }).projection.fields).toEqual(["id", "ownerId"])
+    expect(ok.rows).toEqual([{ id: "a" }])
+    // An adapter that ignores the widened projection is broken: fail closed, naming nothing.
+    await expect(repo([{ id: "a" }]).findMany({ projection: { fields: ["id"] } } as never)).rejects.toThrow(ConfigurationError)
+    await expect(repo([{ id: "a" }]).findMany({ projection: { fields: ["id"] } } as never)).rejects.not.toThrow(/ownerId/)
+    // A row the database returned but the oracle rejects is a push-down bug: loud, not a silent drop.
+    await expect(repo([{ id: "c", ownerId: "intruder" }]).findMany({ projection: { fields: ["id"] } } as never)).rejects.toThrow(PersistenceError)
   })
 })

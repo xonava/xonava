@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { ConfigurationError, ConflictError, ForbiddenError, Predicate, encodeExecutionScopeId } from "../../domain"
+import { ConfigurationError, ConflictError, ForbiddenError, PersistenceError, Predicate, encodeExecutionScopeId } from "../../domain"
 import type { PersistenceProvider } from "../../persistence"
 import { createAuthorizedExecutionPlan } from "../../security"
 import type { PredicateNode } from "../../domain/predicate"
@@ -264,12 +264,14 @@ describe("constrained persistence reads", () => {
     expect("insert" in constrained).toBe(false)
   })
 
-  it("adds the mandatory predicate to findOneWhere and drops foreign rows", async () => {
+  it("adds the mandatory predicate to findOneWhere and fails loudly on a foreign row", async () => {
     const repository = mutationRepository()
     const constrained = constrain(repository, plan({ mandatoryResourcePredicate: mandatory }))
     await expect(constrained.findOneWhere!(Predicate.eq("id", "1"))).resolves.toMatchObject({ id: "1", tenantId: "tenant-1" })
     expect(repository.findOneWhere).toHaveBeenCalledWith(Predicate.and(Predicate.eq("id", "1"), mandatory))
     repository.findOneWhere.mockResolvedValueOnce({ id: "9", tenantId: "tenant-2" } as never)
+    await expect(constrained.findOneWhere!(Predicate.eq("id", "9"))).rejects.toThrow(PersistenceError)
+    repository.findOneWhere.mockResolvedValueOnce(null as never)
     await expect(constrained.findOneWhere!(Predicate.eq("id", "9"))).resolves.toBeNull()
   })
 
@@ -297,9 +299,7 @@ describe("constrained persistence reads", () => {
       findMany: vi.fn(async () => ({
         rows: [
           { id: "1", tenantId: "tenant-1" },
-          { id: "2", tenantId: "tenant-2" },
-          { id: "3" },
-          null,
+          { id: "3", tenantId: "tenant-1" },
         ],
         rowCount: 4, page: 3, pageSize: 10,
       })),
@@ -309,10 +309,9 @@ describe("constrained persistence reads", () => {
       rows: unknown[]; rowCount: number; page: number; pageSize: number
     }
     expect(repository.findMany).toHaveBeenCalledWith({ page: 3, filter: Predicate.and(Predicate.eq("status", "open"), mandatory) })
-    expect(result.rows).toEqual([{ id: "1", tenantId: "tenant-1" }, { id: "3" }])
-    // The re-check dropped rows, so the repository's total (4) cannot be trusted and is withheld.
-    expect(result).toMatchObject({ page: 3, pageSize: 10 })
-    expect(result).not.toHaveProperty("rowCount")
+    expect(result.rows).toEqual([{ id: "1", tenantId: "tenant-1" }, { id: "3", tenantId: "tenant-1" }])
+    // The recheck drops nothing (a disagreement throws), so the repository's total stays exact.
+    expect(result).toMatchObject({ page: 3, pageSize: 10, rowCount: 4 })
     expect(Object.isFrozen(result)).toBe(true)
     expect(Object.isFrozen(result.rows)).toBe(true)
   })

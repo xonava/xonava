@@ -49,7 +49,11 @@ describe("normative predicate semantics", () => {
     const at = new Date("2026-01-02T00:00:00.000Z")
     expect(evaluatePredicate({ at }, Predicate.eq("at", "2026-01-02"))).toBe(true)
     expect(evaluatePredicate({ at }, Predicate.eq("at", "2026-01-02T01:00:00+01:00"))).toBe(true)
-    expect(evaluatePredicate({ at }, Predicate.gt("at", "2026-01-01T23:59:59.999999999Z"))).toBe(true)
+    expect(evaluatePredicate({ at }, Predicate.gt("at", "2026-01-01T23:59:59.999Z"))).toBe(true)
+    // Trailing zero digits past the millisecond are the same instant; any other sub-millisecond digit is not an instant (milliseconds are normative).
+    expect(evaluatePredicate({ at }, Predicate.eq("at", "2026-01-02T00:00:00.000000000Z"))).toBe(true)
+    expect(evaluatePredicateTruth({ at }, Predicate.gt("at", "2026-01-01T23:59:59.999999999Z"))).toBeNull()
+    expect(evaluatePredicateTruth({ at }, Predicate.eq("at", "2026-01-02T00:00:00.0000001Z"))).toBeNull()
     for (const lenient of ["1", "Jan 2 2026", "2026-1-2", "2026-02-30", "2026-01-02T24:00:00Z", "2026-01-02T00:00:00+24:00", "2026-01-02T00:00:00"]) {
       expect(evaluatePredicateTruth({ at }, Predicate.eq("at", lenient)), lenient).toBeNull()
     }

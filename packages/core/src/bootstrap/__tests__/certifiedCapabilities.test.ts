@@ -18,7 +18,7 @@ import {
   verifyCertificateSet,
   type GuaranteeCertificateSetV1,
 } from "../certifiedCapabilities"
-import type { GuaranteeId } from "../../spec/guarantees"
+import { GUARANTEE_IDS, V1_REQUIRED_GUARANTEES, type GuaranteeId } from "../../spec/guarantees"
 
 const FW = "0.4.4"
 const REV = "fw-rev-1"
@@ -36,8 +36,9 @@ function cert(guarantee: GuaranteeId, status: "proven" | "experimental" | "unsup
     ...over,
   } as GuaranteeCertificationV1
 }
-function makeSet(guarantees: readonly GuaranteeId[], adapter = PG, over: Partial<GuaranteeCertificateSetV1> = {}): GuaranteeCertificateSetV1 {
-  return { schema: "framework.guarantee-certificate-set", schemaVersion: 1, adapter, frameworkVersion: FW, frameworkSourceRevision: REV, certifications: guarantees.map(g => cert(g, "proven", adapter)), ...over }
+/** Sets prove `predicate.pushdownEquivalence` by default: every datasource-bound entry now requires it (see the dedicated describe block). */
+function makeSet(guarantees: readonly GuaranteeId[], adapter = PG, over: Partial<GuaranteeCertificateSetV1> = {}, withPushdown = guarantees.length > 0): GuaranteeCertificateSetV1 {
+  return { schema: "framework.guarantee-certificate-set", schemaVersion: 1, adapter, frameworkVersion: FW, frameworkSourceRevision: REV, certifications: [...new Set<GuaranteeId>([...guarantees, ...(withPushdown ? ["predicate.pushdownEquivalence" as const] : [])])].map(g => cert(g, "proven", adapter)), ...over }
 }
 function verify(set: unknown, over: Record<string, unknown> = {}) {
   return verifyCertificateSet(set, { pinnedSha256: over.pinnedSha256 ?? canonicalSha256Hex(set), expectedAdapter: { packageName: PG.packageName, adapterBuildId: PG.adapterBuildId }, frameworkVersion: FW, ...over } as never)
@@ -89,7 +90,11 @@ function fixture(runners: OperationRunner<any, any>[], options: { routes?: Route
   const plan = compileFramework(registry, { frameworkVersion: FW, sourceRevision: "app-rev", scopeResolvers: [resolver], compiledAt: "2026-11-19T00:00:00.000Z", ...(options.production ? { production: true } : {}) })
   return { plan, runners, registry }
 }
-const flat = (derived: ReturnType<typeof deriveGuaranteeRequirements>, key: string) => derived.get(key)!.requirements.map(r => r.anyOf.join("|")).sort()
+const PUSHDOWN = "predicate.pushdownEquivalence"
+const flatAll = (derived: ReturnType<typeof deriveGuaranteeRequirements>, key: string) => derived.get(key)!.requirements.map(r => r.anyOf.join("|")).sort()
+/** The pre-existing guarantees only; the pushdown requirement has its own tests. */
+const flat = (derived: ReturnType<typeof deriveGuaranteeRequirements>, key: string) => flatAll(derived, key).filter(id => id !== PUSHDOWN)
+const nonPush = <T extends { anyOf: readonly string[] }>(requirements: readonly T[]) => requirements.filter(r => r.anyOf[0] !== PUSHDOWN)
 
 describe("verifyCertificateSet", () => {
   it("verifies a pinned set, freezes it deeply and brands it", () => {
@@ -163,7 +168,7 @@ describe("verifyCertificateSet", () => {
 
 describe("deriveGuaranteeRequirements", () => {
   it("documents every rule once", () => {
-    expect(GUARANTEE_DERIVATION_RULES.map(r => r.id)).toEqual(["transaction.interactive", "transaction.atomicBatch", "audit.atomic", "audit.durableEventual", "outbox.atomic", "idempotency.atomicCommitReceipt", "persistence.conditionalAuthorizedMutation", "persistence.conditionalVersionedMutation"])
+    expect(GUARANTEE_DERIVATION_RULES.map(r => r.id)).toEqual(["transaction.interactive", "transaction.atomicBatch", "audit.atomic", "audit.durableEventual", "outbox.atomic", "idempotency.atomicCommitReceipt", "persistence.conditionalAuthorizedMutation", "predicate.pushdownEquivalence", "persistence.conditionalVersionedMutation"])
   })
 
   it("derives from each manifest shape", () => {
@@ -239,8 +244,14 @@ describe("assertCertifiedOperations", () => {
     expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [verify(makeSet(["transaction.interactive"]))] })).toThrow(/missing proven transaction.interactive/)
   })
 
-  it("does not require anything of operations without derived guarantees", () => {
+  it("requires only predicate pushdown equivalence of a plain read", () => {
     const f = fixture([read("plain")])
+    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [] }))).toBe("operations are not certified (1):\n- plain: missing proven predicate.pushdownEquivalence on @x/pg")
+    expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [verify(makeSet([PUSHDOWN]))] })).not.toThrow()
+  })
+
+  it("requires nothing of an operation that declares no data access", () => {
+    const f = fixture([createOperation<any, any>({ key: "pure", kind: "read", execute: async () => ({}) } as never)])
     expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [] })).not.toThrow()
   })
 })
@@ -314,10 +325,10 @@ describe("resource datasources", () => {
   it("certifies a tenant write against the resource's own datasource", () => {
     const f = fixture([runner("w", { source: "secondary" })], { datasources: two, routes: [{ operation: "w", scope: "tenant" }] })
     const d = deriveGuaranteeRequirements(f.plan, f.runners, ENT).get("w")!
-    expect(d.requirements.map(r => `${r.datasourceKey ?? "op"}:${r.anyOf[0]}`).sort()).toEqual(["op:transaction.interactive", "secondary:persistence.conditionalAuthorizedMutation"])
+    expect(nonPush(d.requirements).map(r => `${r.datasourceKey ?? "op"}:${r.anyOf[0]}`).sort()).toEqual(["op:transaction.interactive", "secondary:persistence.conditionalAuthorizedMutation"])
     const pgOnly = verify(makeSet(["transaction.interactive", "persistence.conditionalAuthorizedMutation"]))
-    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [pgOnly] }))).toBe("operations are not certified (1):\n- w: missing proven persistence.conditionalAuthorizedMutation on @x/mysql")
-    expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [pgOnly, mySet(["persistence.conditionalAuthorizedMutation"])] })).not.toThrow()
+    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [pgOnly] }))).toBe("operations are not certified (2):\n- w: missing proven persistence.conditionalAuthorizedMutation on @x/mysql\n- w: missing proven predicate.pushdownEquivalence on @x/mysql")
+    expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [pgOnly, mySet(["persistence.conditionalAuthorizedMutation", PUSHDOWN])] })).not.toThrow()
   })
 
   it("refuses a resource source that is not in the plan", () => {
@@ -356,7 +367,7 @@ describe("compileFramework certificateSets", () => {
   const options = { frameworkVersion: FW, sourceRevision: "app-rev-differs-from-framework-rev", compiledAt: "2026-11-19T00:00:00.000Z" }
 
   it("satisfies requiredGuarantees from a verified set whose evidence binds to the framework revision, not the app's", () => {
-    const plan = compileFramework(registryWith("primary"), { ...options, certificateSets: [verify(makeSet(["audit.atomic"]))] })
+    const plan = compileFramework(registryWith("primary"), { ...options, certificateSets: [verify(makeSet(["audit.atomic"], PG, {}, false))] })
     expect([...plan.guarantees.certifications.keys()]).toEqual(["@x/pg:pg-b1:audit.atomic"])
   })
 
@@ -426,10 +437,10 @@ describe("derivation edge cases", () => {
   it("accepts either transaction guarantee when an atomic-batch fallback is declared", () => {
     const op = createOperation<any, any>({ key: "fb", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, atomicBatch: { prepare: () => ({ commands: [], result: {} }) }, dataAccess: { kind: "declared", datasourceKey: "primary", resources: [{ kind: "entity", key: "o", access: "write" }] }, execute: async () => ({}) } as never)
     const f = fixture([op])
-    expect(deriveGuaranteeRequirements(f.plan, f.runners, ENT).get("fb")!.requirements).toEqual([{ anyOf: ["transaction.interactive", "transaction.atomicBatch"] }])
+    expect(deriveGuaranteeRequirements(f.plan, f.runners, ENT).get("fb")!.requirements.filter(r => r.anyOf[0] !== PUSHDOWN)).toEqual([{ anyOf: ["transaction.interactive", "transaction.atomicBatch"] }])
     const batchOnly = verify(makeSet(["transaction.atomicBatch"]))
     expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [batchOnly] })).not.toThrow()
-    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [] }))).toBe("operations are not certified (1):\n- fb: missing proven transaction.interactive or transaction.atomicBatch on @x/pg")
+    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [] }))).toBe("operations are not certified (2):\n- fb: missing proven transaction.interactive or transaction.atomicBatch on @x/pg\n- fb: missing proven predicate.pushdownEquivalence on @x/pg")
   })
 
   it("treats a fixed tenant scope as tenant-scoped", () => {
@@ -455,7 +466,7 @@ describe("derivation edge cases", () => {
   it("keeps one requirement per resource datasource, and derives versioning on a resource's own datasource", () => {
     const two = [{ key: "primary", adapter: PG.packageName, adapterBuildId: PG.adapterBuildId }, { key: "secondary", adapter: "@x/mysql" }]
     const f = fixture([runner("m", { source: "secondary", extraSource: "secondary" })], { datasources: two, routes: [{ operation: "m", scope: "tenant" }] })
-    const requirements = deriveGuaranteeRequirements(f.plan, f.runners, [{ name: "orders", versionField: "v" }, { name: "orders2", versionField: "v" }]).get("m")!.requirements
+    const requirements = nonPush(deriveGuaranteeRequirements(f.plan, f.runners, [{ name: "orders", versionField: "v" }, { name: "orders2", versionField: "v" }]).get("m")!.requirements)
     expect(requirements.map(r => `${r.datasourceKey ?? "op"}:${r.anyOf[0]}`).sort()).toEqual(["op:transaction.interactive", "secondary:persistence.conditionalAuthorizedMutation", "secondary:persistence.conditionalVersionedMutation"])
     const g = fixture([runner("n", { source: "primary" })], { datasources: two })
     expect(deriveGuaranteeRequirements(g.plan, g.runners, [{ name: "orders", versionField: "v" }]).get("n")!.requirements).toContainEqual({ anyOf: ["persistence.conditionalVersionedMutation"], datasourceKey: "primary" })
@@ -479,7 +490,7 @@ describe("assertCertifiedOperations reporting", () => {
 describe("requirement merging and ordering", () => {
   it("keeps a single requirement for several write resources on one datasource", () => {
     const f = fixture([runner("m", { extraSource: "primary" })], { routes: [{ operation: "m", scope: "tenant" }] })
-    const requirements = deriveGuaranteeRequirements(f.plan, f.runners, ENT).get("m")!.requirements
+    const requirements = nonPush(deriveGuaranteeRequirements(f.plan, f.runners, ENT).get("m")!.requirements)
     expect(requirements.filter(r => r.anyOf[0] === "persistence.conditionalAuthorizedMutation")).toHaveLength(1)
     expect(requirements).toHaveLength(2)
   })
@@ -497,9 +508,54 @@ describe("operations no route binds", () => {
     const two = [{ key: "primary", adapter: PG.packageName, adapterBuildId: PG.adapterBuildId }, { key: "secondary", adapter: "@x/mysql" }]
     const f = fixture([runner("job-write", { source: "secondary" }), runner("job-read", { write: false }), runner("bound-write", {})], { datasources: two, unbound: ["job-write", "job-read"] })
     const d = deriveGuaranteeRequirements(f.plan, f.runners, ENT)
-    expect(d.get("job-write")!.requirements.map(r => `${r.datasourceKey ?? "op"}:${r.anyOf[0]}`).sort()).toEqual(["op:transaction.interactive", "secondary:persistence.conditionalAuthorizedMutation"])
+    expect(nonPush(d.get("job-write")!.requirements).map(r => `${r.datasourceKey ?? "op"}:${r.anyOf[0]}`).sort()).toEqual(["op:transaction.interactive", "secondary:persistence.conditionalAuthorizedMutation"])
     expect(flat(d, "job-read")).toEqual(["transaction.interactive"])
     expect(flat(d, "bound-write")).toEqual(["transaction.interactive"])
     expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [verify(makeSet(["transaction.interactive"]))] }))).toContain("job-write: missing proven persistence.conditionalAuthorizedMutation on @x/mysql")
+  })
+})
+
+describe("predicate.pushdownEquivalence derivation", () => {
+  it("is a guarantee id", () => {
+    expect(GUARANTEE_IDS).toContain(PUSHDOWN)
+  })
+
+  it("is required for reads and writes on a tenant-scoped route", () => {
+    const f = fixture([runner("tenRead", { write: false }), runner("tenWrite", {})], { routes: [{ operation: "tenRead", scope: "tenant" }, { operation: "tenWrite", scope: "tenant" }] })
+    const d = deriveGuaranteeRequirements(f.plan, f.runners, ENT)
+    expect(flatAll(d, "tenRead")).toContain(PUSHDOWN)
+    expect(flatAll(d, "tenWrite")).toContain(PUSHDOWN)
+  })
+
+  it("is required for a route with an authorization policy and data access, even when the scope is not tenant", () => {
+    const f = fixture([read("plain")])
+    expect(flatAll(deriveGuaranteeRequirements(f.plan, f.runners, ENT), "plain")).toEqual([PUSHDOWN])
+  })
+
+  it("is required for an operation no route binds (a job, workflow or consumer): its scope is unknown, so fail closed", () => {
+    const f = fixture([runner("job-read", { write: false })], { unbound: ["job-read"] })
+    expect(flatAll(deriveGuaranteeRequirements(f.plan, f.runners, ENT), "job-read")).toContain(PUSHDOWN)
+  })
+
+  it("is not required of an operation that declares no data access", () => {
+    const f = fixture([runner("t", { datasource: null })], { routes: [{ operation: "t", scope: "tenant" }] })
+    expect(flatAll(deriveGuaranteeRequirements(f.plan, f.runners, ENT), "t")).not.toContain(PUSHDOWN)
+  })
+
+  it("binds to the datasource of each resource, once per datasource", () => {
+    const two = [{ key: "primary", adapter: PG.packageName, adapterBuildId: PG.adapterBuildId }, { key: "secondary", adapter: "@x/mysql" }]
+    const f = fixture([runner("m", { source: "secondary", extraSource: "secondary" })], { datasources: two })
+    const pushes = deriveGuaranteeRequirements(f.plan, f.runners, ENT).get("m")!.requirements.filter(r => r.anyOf[0] === PUSHDOWN)
+    expect(pushes).toEqual([{ anyOf: [PUSHDOWN], datasourceKey: "secondary" }])
+  })
+
+  it("fails startup when the adapter does not prove it", () => {
+    const f = fixture([read("plain")])
+    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [verify(makeSet(["transaction.interactive"], PG, {}, false))] }))).toBe("operations are not certified (1):\n- plain: missing proven predicate.pushdownEquivalence on @x/pg")
+  })
+
+  it("is not yet part of V1_REQUIRED_GUARANTEES (adapters cannot prove it until their database suites land)", () => {
+    // Flip this assertion in the adapters change that ships the proofs: every adapter in the table must then list the id.
+    for (const adapter of Object.values(V1_REQUIRED_GUARANTEES)) expect(adapter as readonly string[]).not.toContain(PUSHDOWN)
   })
 })
