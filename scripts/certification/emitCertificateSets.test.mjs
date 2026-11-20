@@ -100,6 +100,15 @@ describe("emitCertificateSets", () => {
     await assert.rejects(access(join(fixture.root, "packages/adapters/dist/certificates/pg.json")))
   })
 
+  it("requires predicate.pushdownEquivalence of every built-in adapter: evidence without it is refused", async () => {
+    for (const key of ["pg", "mysql", "d1"]) {
+      assert.ok(V1_REQUIRED_GUARANTEES[ADAPTER_PROFILES[key].requirementsKey].includes("predicate.pushdownEquivalence"), `${key} requires it`)
+      const fixture = await release({ drop: { [key]: ["predicate.pushdownEquivalence"] } })
+      await assert.rejects(emit(fixture), error => error instanceof CertificateEmitError && error.message.includes(`${key} has no proven evidence for required guarantee(s): predicate.pushdownEquivalence`))
+      await assert.rejects(access(join(fixture.root, "packages/adapters/dist/certificates/pg.json")))
+    }
+  })
+
   it("refuses evidence that changed after the release summary hashed it", async () => {
     const fixture = await release()
     await writeFile(join(fixture.root, fixture.summary.evidence[0].path), "{}\n")

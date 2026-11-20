@@ -15,6 +15,7 @@ import { assertCertifiedOperations, compileFramework, FrameworkDefinitionRegistr
 import { ConfigurationError } from "@xonava/core/domain"
 import { createOperation } from "@xonava/core/operation"
 import { createVerifiedScopeResolution } from "@xonava/core/security"
+import { canonicalSha256Hex } from "@xonava/core/serialization"
 import { ADAPTER_PROFILES } from "../../../../scripts/certification/adapterProfiles.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -86,6 +87,19 @@ describe.skipIf(!enabled)("shipped built-in certificate set, end to end", () => 
     const set = verifyCertificateSet(JSON.parse(text), { pinnedSha256: pin, expectedAdapter: { packageName: built.ADAPTER_PACKAGE_NAME, adapterBuildId: built.ADAPTER_BUILD_ID }, frameworkVersion: built.ADAPTER_PACKAGE_VERSION })
     const { plan, operations, entities } = placeOrderPlan(built.ADAPTER_PACKAGE_NAME, built.ADAPTER_PACKAGE_VERSION, built.ADAPTER_BUILD_ID)
     expect(() => assertCertifiedOperations({ plan, operations, entities, certificateSets: [set] })).not.toThrow()
+  })
+
+  it("certifies predicate.pushdownEquivalence, and the operation with data access passes only with it: a set lacking it is refused", async () => {
+    const built = await builtModule()
+    const { text } = await loadShipped()
+    const shipped = JSON.parse(text) as GuaranteeCertificateSetV1
+    expect(shipped.certifications.filter(cert => cert.guarantee === "predicate.pushdownEquivalence" && cert.status === "proven")).toHaveLength(1)
+    const without = { ...shipped, certifications: shipped.certifications.filter(cert => cert.guarantee !== "predicate.pushdownEquivalence") }
+    expect(without.certifications).toHaveLength(shipped.certifications.length - 1)
+    // The reduced set is a genuine, correctly pinned set (a deployer who pinned this file would get it verified): the refusal is the guarantee's, not the pin's.
+    const verified = verifyCertificateSet(without, { pinnedSha256: canonicalSha256Hex(without), expectedAdapter: { packageName: built.ADAPTER_PACKAGE_NAME, adapterBuildId: built.ADAPTER_BUILD_ID }, frameworkVersion: built.ADAPTER_PACKAGE_VERSION })
+    const { plan, operations, entities } = placeOrderPlan(built.ADAPTER_PACKAGE_NAME, built.ADAPTER_PACKAGE_VERSION, built.ADAPTER_BUILD_ID)
+    expect(message(() => assertCertifiedOperations({ plan, operations, entities, certificateSets: [verified] }))).toBe(`operations are not certified (1):\n- placeOrder: missing proven predicate.pushdownEquivalence on ${built.ADAPTER_PACKAGE_NAME}`)
   })
 
   it("refuses the operation when no verified set is supplied", async () => {

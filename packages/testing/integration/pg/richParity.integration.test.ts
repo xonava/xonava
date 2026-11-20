@@ -42,7 +42,7 @@ const rows = pgTable(TABLE, {
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date", precision: 3 }),
   tags: text("tags").array(),
   // NUMERIC is returned as a string by the driver; the entity declares a number.
-  price: numeric("price", { precision: 40, scale: 20 }),
+  price: numeric("price", { precision: 15, scale: 4 }),
   status: status("status"),
   addr: inet("addr"),
   ref: uuid("ref"),
@@ -68,7 +68,8 @@ function hydrate(row: Record<string, unknown>): ParityRecord {
   return { ...row, price: row.price === null || row.price === undefined ? null : Number(row.price) } as unknown as ParityRecord
 }
 
-const dataset = generateDataset(undefined, undefined, EXTRA_FIELDS)
+// `price` is a DECIMAL(15, 4): a number comparison with a wider decimal is refused (it could not agree with the oracle), so the stored values fit it.
+const dataset = generateDataset(undefined, undefined, EXTRA_FIELDS).map((record) => ({ ...record, price: typeof record.price !== "number" || Math.abs(record.price) >= 1e11 ? null : Number(record.price.toFixed(4)) }))
 
 async function openVariant(collation: string | null): Promise<{ pool: pg.Pool; driver: ParityDriver }> {
   const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 2 })
@@ -76,7 +77,7 @@ async function openVariant(collation: string | null): Promise<{ pool: pg.Pool; d
   await pool.query(`DROP TABLE IF EXISTS ${TABLE}`)
   await pool.query(`DROP TYPE IF EXISTS ${STATUS_TYPE}`)
   await pool.query(`CREATE TYPE ${STATUS_TYPE} AS ENUM (${STATUS_VALUES.map((value) => `'${value}'`).join(", ")})`)
-  await pool.query(`CREATE TABLE ${TABLE} (id integer PRIMARY KEY, name ${textType}, code ${textType}, owner_id ${textType}, amount double precision, rank double precision, active boolean, due_on date, updated_at timestamptz(3), tags text[], price numeric(40,20), status ${STATUS_TYPE}, addr inet, ref uuid)`)
+  await pool.query(`CREATE TABLE ${TABLE} (id integer PRIMARY KEY, name ${textType}, code ${textType}, owner_id ${textType}, amount double precision, rank double precision, active boolean, due_on date, updated_at timestamptz(3), tags text[], price numeric(15,4), status ${STATUS_TYPE}, addr inet, ref uuid)`)
   const db = drizzle(pool)
   await db.insert(rows).values(dataset.map((record) => ({ ...record, price: record.price === null ? null : String(record.price) }) as typeof rows.$inferInsert))
   const repository = createDrizzleRepository<ParityRecord, number>({ db: db as never, table: rows, entity, columnMap, maxPageSize: 10_000 })

@@ -14,6 +14,7 @@ import { expect } from "vitest"
 import { OptimisticConcurrencyError, Predicate, encodeExecutionScopeId, type PredicateNode } from "@xonava/core/domain"
 import type { AuditRecord, IdempotencyAcquireResult, IdempotencyCommitItem, IdempotencyCompletion, IdempotencyRequest, OutboxRecord } from "@xonava/core/events"
 import { createTenantScopedPersistenceProvider, type PersistenceProvider, type VersionedEntityDescriptor } from "@xonava/core/persistence"
+import { registerPredicatePushdownScenarios, type PredicatePushdownDriver } from "./predicatePushdown.js"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import type { EvidenceAdapterBuild, ObservedMigrations, TestRegistrar } from "../../src/conformance/guaranteeEvidence.js"
@@ -94,6 +95,8 @@ export interface GuaranteeDriver {
   observe(): Promise<Observed>
   /** Another writer changing a row behind the adapter (a raw statement on an independent connection). */
   tamper(change: { id: string; set: { status?: string; bumpVersion?: boolean } }): Promise<void>
+  /** The business table the predicate pushdown scenarios load and query through the adapter's repository. */
+  readonly pushdown?: PredicatePushdownDriver
   /** Receipt-obligation route only: claims, advances and acknowledges every pending invalidation, as the finalizer does. */
   settleInvalidations(owner: string): Promise<string[]>
 }
@@ -127,10 +130,10 @@ export function registerGuaranteeScenarios(it: TestRegistrar, driver: GuaranteeD
   const coverage: Record<string, string[]> = {}
   const interactive = driver.mechanism === "interactive-transaction"
   const unitGuarantee = interactive ? "transaction.interactive" : "transaction.atomicBatch"
-  const test = (name: string, guarantees: readonly string[], body: () => Promise<void>): void => {
+  const test = (name: string, guarantees: readonly string[], body: () => Promise<void>, timeoutMs?: number): void => {
     tests.push(name)
     for (const guarantee of guarantees) (coverage[guarantee] ??= []).push(name)
-    it(name, async () => { await driver.reset(); await body() })
+    it(name, async () => { await driver.reset(); await body() }, timeoutMs)
   }
 
   const repository = () => driver.provider.repository(guaranteeRecordEntity)
@@ -473,6 +476,10 @@ export function registerGuaranteeScenarios(it: TestRegistrar, driver: GuaranteeD
       expect((await driver.observe()).generations).toEqual({ "obligation-hot": writers })
     })
   }
+
+  // ---- predicate.pushdownEquivalence ----------------------------------------------------------------------------------------
+
+  if (driver.pushdown) registerPredicatePushdownScenarios({ test: (name, body, timeoutMs) => test(name, ["predicate.pushdownEquivalence"], body, timeoutMs) }, driver.pushdown)
 
   return { coverage, tests }
 }
