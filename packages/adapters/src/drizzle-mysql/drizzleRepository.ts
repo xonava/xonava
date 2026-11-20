@@ -13,6 +13,7 @@ import {assertVersionFieldIsFrameworkManaged,assertVersionedInsertValue,requireM
 import {mysqlConstraintField,normalizeDrizzleError} from "../drizzle-shared/errors"
 import {DrizzlePredicateCompiler,sortExpression,type DrizzleColumnMap} from "../drizzle-shared/predicateCompiler"
 import {getMySqlAffectedRows,validateMySqlConstraintMap} from "./mysqlUtils"
+import {createBinaryCollationGuard} from "./mysqlPredicate"
 
 // Drizzle's MySQL database HKT is intentionally contained at the adapter boundary.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -53,5 +54,12 @@ export function createDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:
     async deleteWhere(filter,options){guard(filter,"deleteWhere");assertVersionedWriteHasExpectedVersion(args.entity,options,false);let where=compiler.compileWhere(filter);const unversionedWhere=where;if(options?.optimisticConcurrency)where=and(where,eq(versionColumn!,options.optimisticConcurrency.expectedVersion))!;let deletedCount:number;try{deletedCount=getMySqlAffectedRows(await args.db.delete(args.table).where(where))}catch(error){fail(error)}if(options?.optimisticConcurrency&&deletedCount===0){let exists:boolean;try{exists=(await first(unversionedWhere))!==null}catch(error){fail(error)}if(exists)throw new OptimisticConcurrencyError(`${args.entity.name} version mismatch`);throw new NotFoundError(`${args.entity.name} record not found`)}return {deletedCount}},
   }
   if(versionField)delete repository.updateManyWhere
-  return repository
+  return args.mysqlBinaryCollation===true?withBinaryCollationGuard(repository,createBinaryCollationGuard(args.db,args.columnMap)):repository
+}
+/** Predicate-running operations: with `mysqlBinaryCollation` each awaits the (memoized) collation check first, so a repository over a non-binary or PAD SPACE column fails closed with ConfigurationError. */
+const PREDICATE_OPERATIONS=["findOneWhere","countUpTo","findMany","updateOneWhere","updateOneWhereReturning","updateManyWhere","deleteWhere"] as const
+function withBinaryCollationGuard<R extends object>(repository:R,verify:()=>Promise<void>):R{
+  const guarded={...repository} as Record<string,unknown>
+  for(const name of PREDICATE_OPERATIONS){const operation=(repository as Record<string,unknown>)[name];if(typeof operation!=="function")continue;guarded[name]=async(...operationArgs:unknown[])=>{await verify();return (operation as (...values:unknown[])=>unknown).apply(repository,operationArgs)}}
+  return guarded as R
 }
