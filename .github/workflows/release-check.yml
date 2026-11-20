@@ -125,6 +125,23 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Load MySQL time-zone tables
+        shell: bash
+        run: |
+          set -euo pipefail
+          cid='${{ job.services.mysql.id }}'
+          # The mysql:8 image may not ship the zone files: copy the runner's copies in when they are missing.
+          if ! docker exec "$cid" test -f /usr/share/zoneinfo/America/New_York; then
+            docker cp /usr/share/zoneinfo/. "$cid:/usr/share/zoneinfo/"
+          fi
+          docker exec -i "$cid" bash -s <<'ZONE_EOF'
+          set -euo pipefail
+          command -v mysql_tzinfo_to_sql >/dev/null || { echo "mysql_tzinfo_to_sql is not in the image" >&2; exit 1; }
+          mysql_tzinfo_to_sql /usr/share/zoneinfo | mysql -uroot -p"$MYSQL_ROOT_PASSWORD" mysql
+          zone=$(mysql -N -B -uroot -p"$MYSQL_ROOT_PASSWORD" -e "SELECT CONVERT_TZ('2024-07-01 12:00:00','UTC','America/New_York')" mysql)
+          if [ -z "$zone" ] || [ "$zone" = "NULL" ]; then echo "MySQL time-zone tables did not load" >&2; exit 1; fi
+          echo "CONVERT_TZ check: $zone"
+          ZONE_EOF
       - name: Run the mysql share of the release check
         run: node scripts/verification/runReleaseCheck.mjs
       - name: Upload evidence
