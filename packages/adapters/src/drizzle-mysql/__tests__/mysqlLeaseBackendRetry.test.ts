@@ -17,7 +17,7 @@ function pool(failures: number, code = "ER_LOCK_DEADLOCK") {
     query: async (sql: string, params?: unknown[]) => {
       if (sql.startsWith("INSERT IGNORE")) return [{}, undefined]
       if (sql.startsWith("SELECT lease")) return [[{ lease: stored }], undefined]
-      if (sql.startsWith("SELECT CURRENT_TIMESTAMP")) return [[{ now: new Date("2030-06-01T00:00:00.000Z") }], undefined]
+      if (sql.startsWith("SELECT CAST(TIMESTAMPDIFF")) return [[{ now: Date.parse("2030-06-01T00:00:00.000Z") }], undefined]
       if (sql.startsWith("UPDATE")) {
         if (remaining-- > 0) throw Object.assign(new Error("Deadlock found when trying to get lock"), { code, errno: ({ ER_LOCK_DEADLOCK: 1213, ER_LOCK_WAIT_TIMEOUT: 1205, ER_DUP_ENTRY: 1062 } as Record<string, number>)[code] })
         stored = params![0]

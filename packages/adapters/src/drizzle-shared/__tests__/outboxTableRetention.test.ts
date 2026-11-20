@@ -78,7 +78,7 @@ describe("outbox table retention", () => {
     const mysqlOutbox = mysqlTable("outbox", { id: varchar("id", { length: 9 }), idempotencyScope: varchar("s", { length: 9 }), createdAt: datetime("created_at", { fsp: 3 }) })
     const mysql = createScriptedDb("mysql", (op) => (op.kind === "select" ? [row("a")] : [{ affectedRows: 1 }, undefined]))
     expect(await createDrizzleMySqlOutboxTableRetention(mysql.db as never, mysqlOutbox, { delivery: state({ a: "published" }) }).prune({ olderThanMs: 5 })).toEqual({ deleted: 1, undelivered: 0 })
-    expect(mysql.ops[0]!.where).toEqual({ sql: "`outbox`.`created_at`<TIMESTAMPADD(MICROSECOND,?*1000,CURRENT_TIMESTAMP(3))", params: [-5] })
+    expect(mysql.ops[0]!.where).toEqual({ sql: "`outbox`.`created_at`<TIMESTAMPADD(MICROSECOND,?*1000,UTC_TIMESTAMP(3))", params: [-5] })
     const d1Outbox = sqliteTable("outbox", { id: text("id"), idempotencyScope: text("s"), createdAt: integer("created_at", { mode: "timestamp_ms" }) })
     const d1 = createScriptedDb("sqlite", (op) => (op.kind === "select" ? [row("a")] : { meta: { changes: 1 } }))
     expect(await createDrizzleD1OutboxTableRetention(d1.db as never, d1Outbox, { delivery: state({ a: "published" }) }).prune({ olderThanMs: 5 })).toEqual({ deleted: 1, undelivered: 0 })

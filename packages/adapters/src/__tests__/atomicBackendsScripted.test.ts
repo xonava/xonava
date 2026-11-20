@@ -110,7 +110,7 @@ describe("MySQL atomic backends", () => {
     return createScriptedMySqlPool((call) => {
       if (call.sql.startsWith("INSERT IGNORE")) { exists = true; return { affectedRows: 1 } }
       if (call.sql.startsWith("SELECT record")) return !exists ? [] : [{ record: record === null ? null : typeof record === "string" ? record : JSON.stringify(record) }]
-      if (call.sql.startsWith("SELECT CURRENT_TIMESTAMP")) return [{ now: new Date("2026-01-01T00:00:00.000Z") }]
+      if (call.sql.startsWith("SELECT CAST(TIMESTAMPDIFF")) return [{ now: Date.parse("2026-01-01T00:00:00.000Z") }]
       if (call.sql.startsWith("UPDATE")) { record = JSON.parse(String(call.params[0])); return { affectedRows: 1 } }
       return { affectedRows: 1 }
     })
@@ -127,7 +127,7 @@ describe("MySQL atomic backends", () => {
     let failures = 3
     const flaky = createScriptedMySqlPool((call) => {
       if (call.sql.startsWith("SELECT record") && failures-- > 0) throw Object.assign(new Error("deadlock"), { errno: 1213 })
-      return call.sql.startsWith("SELECT CURRENT_TIMESTAMP") ? [{ now: "2026-01-01 00:00:00.000" }] : call.sql.startsWith("SELECT record") ? [{ record: null }] : { affectedRows: 1 }
+      return call.sql.startsWith("SELECT CAST(TIMESTAMPDIFF") ? [{ now: 1767225600000 }] : call.sql.startsWith("SELECT record") ? [{ record: null }] : { affectedRows: 1 }
     })
     const flakyBackend = new MySqlAtomicRecordBackend<InboxKey, { n: number }>(flaky.pool as never, "atomic_records", () => "k")
     expect(await flakyBackend.transact(key, () => ({ record: { n: 1 }, result: 7 }))).toBe(7)
@@ -145,7 +145,7 @@ describe("MySQL atomic backends", () => {
     let now = new Date("2026-01-01T00:00:00.000Z")
     const scripted = createScriptedMySqlPool((call) => {
       if (call.sql.startsWith("SELECT lease FROM")) return [{ lease }]
-      if (call.sql.startsWith("SELECT CURRENT_TIMESTAMP")) return [{ now }]
+      if (call.sql.startsWith("SELECT CAST(TIMESTAMPDIFF")) return [{ now }]
       if (call.sql.startsWith("SELECT (SELECT lease")) return [{ lease, now }]
       if (call.sql.startsWith("UPDATE")) { lease = call.params[0] === null ? null : JSON.parse(String(call.params[0])); return { affectedRows: 1 } }
       return { affectedRows: 1 }

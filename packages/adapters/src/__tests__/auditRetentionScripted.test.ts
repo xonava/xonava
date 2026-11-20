@@ -44,7 +44,7 @@ describe("MySQL audit retention", () => {
   it("deletes an id-ordered batch judged by the database clock", async () => {
     const scripted = createScriptedDb("mysql", () => header(3))
     expect(await new DrizzleMySqlAuditRetention(scripted.db as never, audit).prune({ olderThanMs: 60_000, limit: 7 })).toEqual({ deleted: 3 })
-    expect(deletes(scripted.ops)).toEqual([{ sql: "`audit`.`created_at` < TIMESTAMPADD(MICROSECOND, ? * 1000, CURRENT_TIMESTAMP(3)) ORDER BY `audit`.`id` LIMIT 7", params: [-60_000] }])
+    expect(deletes(scripted.ops)).toEqual([{ sql: "`audit`.`created_at` < TIMESTAMPADD(MICROSECOND, ? * 1000, UTC_TIMESTAMP(3)) ORDER BY `audit`.`id` LIMIT 7", params: [-60_000] }])
   })
 
   it("retries a deadlock up to five times, then rethrows; other errors are not retried", async () => {

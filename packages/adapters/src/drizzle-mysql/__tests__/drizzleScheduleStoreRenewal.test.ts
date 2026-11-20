@@ -8,6 +8,6 @@ describe("MySQL schedule store lease renewal", () => {
     const pool = { query: async (sql: string) => { statements.push(sql); return [{ affectedRows: 1 }] } } as unknown as Pool
     const store = new DrizzleMySqlScheduleStore(pool)
     await expect(store.renewScheduleLease({ scheduleId: "s", workerId: "w", claimToken: "t", now: new Date(), extendByMs: 1_000 })).resolves.toBe(true)
-    expect(statements[0]).toMatch(/SET lease_expires_at=GREATEST\(lease_expires_at,TIMESTAMPADD\(MICROSECOND,\?\*1000,CURRENT_TIMESTAMP\(3\)\)\)/)
+    expect(statements[0]).toMatch(/SET lease_expires_at=GREATEST\(lease_expires_at,TIMESTAMPADD\(MICROSECOND,\?\*1000,UTC_TIMESTAMP\(3\)\)\)/)
   })
 })
