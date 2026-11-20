@@ -1,5 +1,0 @@
----
-"@xonava/adapters": patch
----
-
-Declare an entity once. `defineDrizzleEntity(table, options)` in `@xonava/adapters/drizzle-pg`, `/drizzle-mysql` and `/drizzle-d1` reads a Drizzle table and derives the entity `fields` (nullable unless `NOT NULL`), the primary key (the column marked `.primaryKey()`), the tenant field (`tenantId` for a tenant-scoped entity), the version field (`version`), the registry column map and, when `validation` is omitted, strict create and update bodies of the writable columns. It calls `defineEntity` with the result, so the compiled entity is exactly what `defineEntity` returns; every other option passes through unchanged, and `registry` registers it. Each derived part can be overridden (`entity.primaryKey`, `entity.tenantField`, `entity.versionField` or `false`, `entity.fields`, `validation`). A column whose Drizzle type has no field type, an override for a column that does not exist, and a table without exactly one primary column are `ConfigurationError`s. `defineEntity` and the registries are unchanged.
