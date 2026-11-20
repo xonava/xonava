@@ -153,6 +153,23 @@ describe("DECIMAL and NUMERIC columns wider than a double holds exactly", () => 
     expect(() => pgSql(Predicate.eq("w", 123456.5))).not.toThrow(/123456/)
   })
 
+  it("reads the declared precision from the engine's type text, however it is spelled", () => {
+    const fake = (sqlType: string) => ({ dataType: "string", columnType: "X", name: "c", table: { _: { name: "r" } }, getSQLType: () => sqlType }) as never
+    const run = (compile: typeof compileMySql, sqlType: string) => () => compile(Predicate.gt("c", 1), { c: fake(sqlType) })
+    expect(run(compileMySql, "decimal")).not.toThrow() // DECIMAL(10, 0)
+    expect(run(compilePg, "numeric")).toThrow(ConfigurationError)
+    for (const sqlType of ["decimal (16, 2)", "decimal( 16,2)", "numeric ( 40 )", "DECIMAL(16,2)"]) {
+      expect(run(compileMySql, sqlType), sqlType).toThrow(ConfigurationError)
+      expect(run(compilePg, sqlType), sqlType).toThrow(ConfigurationError)
+    }
+    for (const sqlType of ["decimal (15, 2)", "numeric(15)", "numeric(1, 0)"]) {
+      expect(run(compileMySql, sqlType), sqlType).not.toThrow()
+      expect(run(compilePg, sqlType), sqlType).not.toThrow()
+    }
+    // A type that merely contains the word is not a decimal.
+    expect(run(compilePg, "xnumeric(40, 2)")).not.toThrow()
+  })
+
   it("compares nothing it refuses: non-number literals, NULL tests and other kinds stay UNKNOWN or two-valued", () => {
     expect(pgSql(Predicate.eq("w", "1")).sql).toBe("COALESCE((1 = NULL), FALSE)")
     expect(pgSql(Predicate.isNull("w")).sql).toBe('COALESCE("r"."w" is null, FALSE)')
