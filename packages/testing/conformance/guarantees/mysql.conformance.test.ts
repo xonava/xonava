@@ -46,10 +46,9 @@ const rows = async <T>(sql: string) => (await pool.query<RowDataPacket[]>(sql))[
 const driver: GuaranteeDriver = {
   label: "mysql",
   mechanism: "interactive-transaction",
-  // The MySQL tag generation store runs its own transaction on its own connection, so it cannot join a business transaction.
-  // The invalidation obligation is committed with the mutation in the idempotency receipt instead, and a claim-fenced
-  // finalizer advances the generation afterwards (the route the HTTP write handler takes without in-batch generations).
-  invalidationRoute: "receipt-obligation",
+  // The generation advance runs on the business transaction's session (joinTransaction), as on PostgreSQL. The invalidation
+  // obligation route is proven by the receipt-obligation scenarios below, which settle the obligations through claim-fenced finalizers.
+  invalidationRoute: "in-unit",
   receiptObligations: true,
   provider,
   idempotency: store,
@@ -68,6 +67,8 @@ const driver: GuaranteeDriver = {
       if (work.audit) await auditFactory.create(scoped).write(auditRecordFor(work.audit.id, work.audit.resourceId, "tenant-a"))
       if (work.outbox) await outboxFactory.create(scoped).append(outboxRecordFor(work.outbox.id, work.outbox.key, work.outbox.n))
       if (work.receipt) await store.markCommittedInTransaction(work.receipt, scoped)
+      // The generation store runs on the transaction's own session, so its row is written inside the transaction.
+      if (work.invalidate) await tags.joinTransaction(scoped).advanceTagGeneration(work.invalidate)
       if (work.insert) await scoped.repository(guaranteeRecordEntity).insert({ ...work.insert, status: "open", version: 1 })
       if (work.fail === "throw") throw new Error("injected failure")
       await work.beforeCommit?.()
