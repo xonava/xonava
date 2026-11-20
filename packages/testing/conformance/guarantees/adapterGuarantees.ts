@@ -445,6 +445,33 @@ export function registerGuaranteeScenarios(it: TestRegistrar, driver: GuaranteeD
       expect(await driver.settleInvalidations("finalizer-3")).toEqual([])
       expect((await driver.observe()).generations).toEqual({ "tag-a": 1, "tag-b": 1 })
     })
+
+    test("settles the obligations of concurrent units on one tag exactly once each, and a rolled-back unit commits none", ["cacheGeneration.atomic", "idempotency.atomicCommitReceipt", unitGuarantee], async () => {
+      const writers = 6
+      for (let index = 0; index < writers; index++) await seed(`o${index}`)
+      await seed("clash")
+      const tokens = await Promise.all(Array.from({ length: writers }, (_, index) => reserve(`ob${index}`)))
+      const badToken = await reserve("ob-bad")
+      const outcomes = await Promise.allSettled(tokens.map((token, index) => driver.atomically({
+        update: { id: `o${index}`, tenantId: TENANT_A, expectedVersion: 1, name: `w${index}` },
+        receipt: receiptFor(`ob${index}`, token, { invalidations: ["obligation-hot"] }),
+      })))
+      expect(outcomes.filter(outcome => outcome.status === "fulfilled")).toHaveLength(writers)
+      // The unit's valid update and its obligation both run; its last participant fails, so neither commits.
+      await refused(driver.atomically({
+        update: { id: "o0", tenantId: TENANT_A, expectedVersion: 2, name: "discarded" },
+        receipt: receiptFor("ob-bad", badToken, { invalidations: ["obligation-bad"] }),
+        insert: { id: "clash", tenantId: TENANT_A, name: "again" },
+        fail: "constraint",
+      }), "CONFLICT")
+      const claims = await Promise.all([driver.settleInvalidations("finalizer-1"), driver.settleInvalidations("finalizer-2")])
+      expect(claims.flat()).toEqual(Array.from({ length: writers }, () => "obligation-hot"))
+      const settled = await driver.observe()
+      expect(settled.generations).toEqual({ "obligation-hot": writers })
+      expect(receiptOf(settled, "ob-bad")).toMatchObject({ status: "in-progress", pendingInvalidations: false })
+      expect(await driver.settleInvalidations("finalizer-3")).toEqual([])
+      expect((await driver.observe()).generations).toEqual({ "obligation-hot": writers })
+    })
   }
 
   return { coverage, tests }
