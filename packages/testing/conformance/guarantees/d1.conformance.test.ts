@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it as vitestIt } from "vitest"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
 import { drizzle } from "drizzle-orm/d1"
-import { integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
+import { integer, numeric, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 import {
   D1_IDEMPOTENCY_ASSERTION_CAPABILITY, DrizzleEntityRegistry, assertD1FrameworkSchemaVersion, createDrizzleD1IdempotencyStore, createDrizzlePersistenceProvider,
   type DrizzleD1Command,
@@ -11,6 +11,8 @@ import { Predicate } from "@xonava/core/domain"
 import type { OutboxRecord } from "@xonava/core/events"
 import type { AtomicBatchItem, AtomicBatchPlan, AtomicBatchResult, PersistenceProvider, TenantScopedAtomicBatchCommandEncoder } from "@xonava/core/persistence"
 import { openShippedD1Database, type D1Fixture } from "../../integration/d1/database.js"
+import { pushdownEntity, type PredicatePushdownDriver, type PushdownColumn } from "./predicatePushdown.js"
+import { BEYOND_2_53_VECTORS, BEYOND_INT64_VECTORS, NON_FINITE_VECTORS, NOT_SCALAR_VECTORS, beyondSafeInteger, hasNul, infinite, nonFinite, outsideDecimal24x4, outsideInt32, outsideInt64, rule } from "./pushdownStorability.js"
 import { ConformanceEvidenceTracker } from "../../src/conformance/guaranteeEvidence.js"
 import {
   assertRunsBuiltAdapter, auditRecordFor, guaranteeRecordEntity, loadAdapterBuild, observeAppliedMigrations, outboxRecordFor, registerGuaranteeScenarios,
@@ -42,7 +44,18 @@ const assertions = Object.assign(sqliteTable("guarantee_assertions", {
 }), { idempotencyAssertionCapability: D1_IDEMPOTENCY_ASSERTION_CAPABILITY })
 const generations = sqliteTable("guarantee_tag_generations", { tag: text("tag").primaryKey(), generation: integer("generation").notNull() })
 
+// The business table of the predicate pushdown scenarios. SQLite has no 128-bit or fixed-scale types: DECIMAL is NUMERIC affinity,
+// INTEGER holds 64 bits but D1 returns numbers (so integers past 2^53 do not survive the binding), and there is one temporal
+// representation, epoch milliseconds.
+const pushdownRows = sqliteTable("pushdown_rows", {
+  id: integer("id").primaryKey(), t: text("t").notNull(), tn: text("tn"), i: integer("i"), bi: integer("bi"), dec: numeric("dec"), dbl: real("dbl"),
+  b: integer("b", { mode: "boolean" }), ts: integer("ts", { mode: "timestamp_ms" }),
+})
+const PUSHDOWN_COLUMNS: readonly PushdownColumn[] = ["t", "tn", "i", "bi", "dec", "dbl", "b", "ts"]
+const pushdown = pushdownEntity(PUSHDOWN_COLUMNS)
+
 const APP_DDL = [
+  "CREATE TABLE pushdown_rows (id INTEGER PRIMARY KEY, t TEXT NOT NULL, tn TEXT, i INTEGER, bi INTEGER, dec NUMERIC, dbl REAL, b INTEGER, ts INTEGER)",
   "CREATE TABLE guarantee_records (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, version INTEGER NOT NULL)",
   "CREATE TABLE guarantee_audit (id TEXT PRIMARY KEY, created_at INTEGER, tenant_id TEXT, action TEXT NOT NULL, resource_type TEXT, resource_id TEXT, actor_id TEXT, actor_type TEXT, impersonated_by_admin_id TEXT, old_value TEXT, new_value TEXT, metadata TEXT)",
   "CREATE TABLE guarantee_outbox (id TEXT PRIMARY KEY, type TEXT, payload TEXT, idempotency_scope TEXT NOT NULL, idempotency_key TEXT NOT NULL, event_fingerprint TEXT NOT NULL, provenance TEXT, UNIQUE (idempotency_scope, idempotency_key))",
@@ -51,7 +64,7 @@ const APP_DDL = [
   "CREATE TRIGGER guarantee_ownership_fence BEFORE INSERT ON guarantee_assertions WHEN NEW.expected_affected_rows IS NULL AND NOT EXISTS (SELECT 1 FROM guarantee_idempotency WHERE scope = NEW.scope AND key = NEW.key AND fingerprint = NEW.fingerprint AND token = NEW.token AND status = 'in-progress') BEGIN SELECT RAISE(ABORT, 'idempotency ownership lost'); END",
   "CREATE TABLE guarantee_tag_generations (tag TEXT PRIMARY KEY, generation INTEGER NOT NULL)",
 ]
-const guarantees = ["transaction.atomicBatch", "persistence.conditionalVersionedMutation", "persistence.conditionalAuthorizedMutation", "idempotency.atomicCommitReceipt", "audit.atomic", "outbox.atomic", "cacheGeneration.atomic"] as const
+const guarantees = ["transaction.atomicBatch", "persistence.conditionalVersionedMutation", "persistence.conditionalAuthorizedMutation", "idempotency.atomicCommitReceipt", "audit.atomic", "outbox.atomic", "cacheGeneration.atomic", "predicate.pushdownEquivalence"] as const
 
 type AtomicProvider = PersistenceProvider & {
   executeAtomicBatch(plan: AtomicBatchPlan<DrizzleD1Command>): Promise<AtomicBatchResult>
@@ -60,6 +73,7 @@ type AtomicProvider = PersistenceProvider & {
 
 let fixture: D1Fixture
 let provider: AtomicProvider
+let pushdownRepository: PredicatePushdownDriver["repository"]
 let store: ReturnType<typeof createDrizzleD1IdempotencyStore<unknown>>
 const all = async <T>(sql: string, ...params: unknown[]) => ((await fixture.db.prepare(sql).bind(...params).all()).results ?? []) as T[]
 const run = async (sql: string, ...params: unknown[]) => { await fixture.db.prepare(sql).bind(...params).run() }
@@ -74,6 +88,30 @@ const driver: GuaranteeDriver = {
   receiptObligations: false,
   provider: lazy(() => provider),
   idempotency: lazy(() => store),
+  pushdown: {
+    repository: lazy(() => pushdownRepository),
+    columns: PUSHDOWN_COLUMNS,
+    encode: (column, value) => {
+      if (column === "dec") {
+        // NUMERIC affinity keeps a string that is not a number as TEXT, which SQLite orders above every number: not a decimal.
+        if (typeof value === "number" && !Number.isFinite(value)) throw new Error("SQLite NUMERIC holds finite numbers; NaN and Infinity would be stored as text")
+        return String(value)
+      }
+      if (column === "bi" && typeof value === "bigint") {
+        if (value > BigInt(Number.MAX_SAFE_INTEGER) || value < -BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("D1 returns integers as JavaScript numbers; beyond 2^53 they are not exact")
+        return Number(value)
+      }
+      return value
+    },
+    async clear() { await run("DELETE FROM pushdown_rows") },
+    unstorable: [
+      // The binding is JSON: NaN and the infinities arrive as NULL.
+      rule("dbl", "the D1 binding turns NaN and the infinities into NULL", nonFinite),
+      rule("dec", "NUMERIC affinity would keep NaN and the infinities as TEXT", nonFinite),
+      rule("bi", "D1 returns integers as JavaScript numbers, exact only up to 2^53", beyondSafeInteger),
+    ],
+    unstorableVectors: [...NOT_SCALAR_VECTORS, ...BEYOND_INT64_VECTORS, ...NON_FINITE_VECTORS, ...BEYOND_2_53_VECTORS],
+  },
   async reset() { for (const table of ["guarantee_records", "guarantee_audit", "guarantee_outbox", "guarantee_idempotency", "guarantee_assertions", "guarantee_tag_generations"]) await run(`DELETE FROM ${table}`) },
   async atomically(work: AtomicWork) {
     const items: AtomicBatchItem<DrizzleD1Command>[] = []
@@ -123,6 +161,8 @@ describe("D1 guarantee conformance through the adapter", () => {
       db, registry, auditTable: audit, outboxTable: outbox, idempotencyTable: idempotency, idempotencyAssertionTable: assertions, mutationAssertionTable: assertions, tagGenerationTable: generations,
       mapOutboxRecord: (record: OutboxRecord) => ({ type: record.type, payload: JSON.stringify(record.payload) }),
     } as never) as AtomicProvider
+    registry.register(pushdown as never, pushdownRows, { id: pushdownRows.id, t: pushdownRows.t, tn: pushdownRows.tn, i: pushdownRows.i, bi: pushdownRows.bi, dec: pushdownRows.dec, dbl: pushdownRows.dbl, b: pushdownRows.b, ts: pushdownRows.ts })
+    pushdownRepository = provider.repository(pushdown) as PredicatePushdownDriver["repository"]
     store = createDrizzleD1IdempotencyStore<unknown>(db as never, idempotency)
   })
 
