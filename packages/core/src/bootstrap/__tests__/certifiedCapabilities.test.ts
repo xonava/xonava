@@ -554,8 +554,8 @@ describe("predicate.pushdownEquivalence derivation", () => {
     expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [verify(makeSet(["transaction.interactive"], PG, {}, false))] }))).toBe("operations are not certified (1):\n- plain: missing proven predicate.pushdownEquivalence on @x/pg")
   })
 
-  it("is not yet part of V1_REQUIRED_GUARANTEES (adapters cannot prove it until their database suites land)", () => {
-    // Flip this assertion in the adapters change that ships the proofs: every adapter in the table must then list the id.
-    for (const adapter of Object.values(V1_REQUIRED_GUARANTEES)) expect(adapter as readonly string[]).not.toContain(PUSHDOWN)
+  it("is part of V1_REQUIRED_GUARANTEES for every built-in adapter (each proves it against its database)", () => {
+    expect(Object.keys(V1_REQUIRED_GUARANTEES).sort()).toEqual(["d1", "mysql", "postgresql"])
+    for (const adapter of Object.values(V1_REQUIRED_GUARANTEES)) expect(adapter as readonly string[]).toContain(PUSHDOWN)
   })
 })
