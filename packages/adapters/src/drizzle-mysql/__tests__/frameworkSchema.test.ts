@@ -91,7 +91,7 @@ describe("assertMySqlFrameworkSchemaVersion", () => {
   })
 
   it("names the migrations that are not recorded", async () => {
-    await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, all.slice(0, 5))), "MySQL framework schema is missing reference migrations: 0006_byte_exact_identifiers, 0007_schema_version, 0008_schedule_failure_count, 0009_workflow_signal_scope, 0010_durable_execution_authority (not recorded in xonava_schema_version)")
+    await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, all.slice(0, 5))), "MySQL framework schema is missing reference migrations: 0006_byte_exact_identifiers, 0007_schema_version, 0008_schedule_failure_count, 0009_workflow_signal_scope, 0010_durable_execution_authority, 0011_utc_timestamp_defaults (not recorded in xonava_schema_version)")
     await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, [])), `MySQL framework schema is missing reference migrations: ${allMissing} (not recorded in xonava_schema_version)`)
     await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, all, (rows) => [rows.length === 1 ? rows : "not rows", []])), `MySQL framework schema is missing reference migrations: ${allMissing} (not recorded in xonava_schema_version)`)
   })

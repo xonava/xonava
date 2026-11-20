@@ -47,8 +47,8 @@ describe("MySQL durable execution authority (migration 0010)", () => {
     await applyMySqlSchemaVersionMigration(pool)
     await applyMySqlScheduleFailureCountMigration(pool)
     await applyMySqlWorkflowSignalScopeMigration(pool)
-    await pool.query("INSERT INTO jobs (id,job_type,job_version,tenant_id,scope,payload,status,priority,attempt,max_attempts,run_at,next_attempt_at,idempotency_key,idempotency_scope,fingerprint) VALUES ('pre-job','pre.job',1,?, 'tenant','{}','pending',0,0,3,NOW(3)-INTERVAL 1 MINUTE,NOW(3)-INTERVAL 1 MINUTE,'pre-k',?, 'fp')", [LEGACY_TENANT, `tenant:${LEGACY_TENANT}`])
-    await pool.query("INSERT INTO schedules (id,scope,job_type,job_version,tenant_id,payload,cron_expression,timezone,overlap_policy,misfire_policy,next_run_at) VALUES ('pre-schedule','tenant','pre.scheduled',1,?, '{}','*/5 * * * *','UTC','allow','fire_now',NOW(3)-INTERVAL 1 MINUTE)", [LEGACY_TENANT])
+    await pool.query("INSERT INTO jobs (id,job_type,job_version,tenant_id,scope,payload,status,priority,attempt,max_attempts,run_at,next_attempt_at,idempotency_key,idempotency_scope,fingerprint) VALUES ('pre-job','pre.job',1,?, 'tenant','{}','pending',0,0,3,UTC_TIMESTAMP(3)-INTERVAL 1 MINUTE,UTC_TIMESTAMP(3)-INTERVAL 1 MINUTE,'pre-k',?, 'fp')", [LEGACY_TENANT, `tenant:${LEGACY_TENANT}`])
+    await pool.query("INSERT INTO schedules (id,scope,job_type,job_version,tenant_id,payload,cron_expression,timezone,overlap_policy,misfire_policy,next_run_at) VALUES ('pre-schedule','tenant','pre.scheduled',1,?, '{}','*/5 * * * *','UTC','allow','fire_now',UTC_TIMESTAMP(3)-INTERVAL 1 MINUTE)", [LEGACY_TENANT])
     await pool.query("INSERT INTO workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables,compensation_stack) VALUES ('pre-workflow','pre.flow',1,?, 'pending','a','{}','[]')", [JSON.stringify({ kind: "tenant", tenantId: LEGACY_TENANT })])
     jobStore = new DrizzleMySqlJobStore(pool)
     workflowStore = new DrizzleMySqlWorkflowStore(pool)
@@ -95,7 +95,7 @@ describe("MySQL durable execution authority (migration 0010)", () => {
   it("persists, reads back and runs authority for jobs, workflows and schedules", async () => {
     const backend: AuthorityBackend = {
       jobStore, workflowStore, scheduleStore,
-      insertSchedule: async (row) => { await pool.query("INSERT INTO schedules (id,scope,job_type,job_version,tenant_id,payload,cron_expression,timezone,overlap_policy,misfire_policy,next_run_at,authority) VALUES (?,'tenant',?,?,?,'{}','*/5 * * * *','UTC','allow','fire_now',NOW(3)-INTERVAL 1 MINUTE,?)", [row.id, row.jobType, row.jobVersion, row.tenantId, row.authority]) },
+      insertSchedule: async (row) => { await pool.query("INSERT INTO schedules (id,scope,job_type,job_version,tenant_id,payload,cron_expression,timezone,overlap_policy,misfire_policy,next_run_at,authority) VALUES (?,'tenant',?,?,?,'{}','*/5 * * * *','UTC','allow','fire_now',UTC_TIMESTAMP(3)-INTERVAL 1 MINUTE,?)", [row.id, row.jobType, row.jobVersion, row.tenantId, row.authority]) },
       rawAuthority: async (table, id) => ((await rows(`SELECT authority FROM ${table} WHERE id=?`, [id]))[0]?.authority as string | null | undefined) ?? null,
       setRawAuthority: async (table, id, value) => { await pool.query(`UPDATE ${table} SET authority=? WHERE id=?`, [value, id]) },
     }

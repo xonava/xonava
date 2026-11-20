@@ -430,7 +430,16 @@ describe("MySQL collation and session assertions", () => {
   it("accepts multi-character identifiers and issues one query with every column as a parameter", async () => {
     const f = recording([{ name: "col_1", collation: "utf8mb4_0900_bin", pad: "NO PAD" }, { name: "Col2", collation: "utf8mb4_0900_bin", pad: "NO PAD" }])
     await assertMySqlBinaryCollation(f.db, "tbl_9", ["col_1", "Col2"])
-    expect(f.calls).toEqual([{ sql: "SELECT c.COLUMN_NAME AS name, c.COLLATION_NAME AS collation, k.PAD_ATTRIBUTE AS pad FROM information_schema.COLUMNS c LEFT JOIN information_schema.COLLATIONS k ON k.COLLATION_NAME = c.COLLATION_NAME WHERE c.TABLE_SCHEMA=DATABASE() AND c.TABLE_NAME=? AND c.COLUMN_NAME IN (?,?)", params: ["tbl_9", "col_1", "Col2"] }])
+    expect(f.calls).toEqual([{ sql: "SELECT c.COLUMN_NAME AS name, c.COLLATION_NAME AS collation, k.PAD_ATTRIBUTE AS pad FROM information_schema.COLUMNS c LEFT JOIN information_schema.COLLATIONS k ON k.COLLATION_NAME = c.COLLATION_NAME WHERE c.TABLE_SCHEMA=COALESCE(?,DATABASE()) AND c.TABLE_NAME=? AND c.COLUMN_NAME IN (?,?)", params: [null, "tbl_9", "col_1", "Col2"] }])
+  })
+
+  it("qualifies the lookup with a given database and rejects an unsafe one before querying", async () => {
+    const f = recording([{ name: "a", collation: "utf8mb4_0900_bin", pad: "NO PAD" }])
+    await assertMySqlBinaryCollation(f.db, "tbl", ["a"], { database: "other_db" })
+    expect(f.calls[0]!.params).toEqual(["other_db", "tbl", "a"])
+    const g = recording([])
+    await expect(assertMySqlBinaryCollation(g.db, "tbl", ["a"], { database: "bad db" })).rejects.toThrow(new ConfigurationError("Unsafe MySQL identifier"))
+    expect(g.calls).toEqual([])
   })
 
   it("does not query when there are no columns", async () => {

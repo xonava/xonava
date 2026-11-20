@@ -31,7 +31,7 @@ describe("MySQL job partition-head index", () => {
     for (let i = 0; i < 20_000; i++) {
       const status = i % 20 === 1 ? "running" : i % 20 === 2 || i % 20 === 3 ? "pending" : "succeeded"
       const partition = status === "running" ? `r${i}` : i % 3 === 0 ? null : `p${i % 1500}`
-      rows.push(`('j${i}','t',1,${i % 2 ? "'t1'" : "NULL"},'tenant','{}','${status}',${i % 5},0,3,NOW(3),'fp','sc',${partition === null ? "NULL" : `'${partition}'`},${status === "running" ? "TIMESTAMPADD(HOUR,1,NOW(3))" : "NULL"})`)
+      rows.push(`('j${i}','t',1,${i % 2 ? "'t1'" : "NULL"},'tenant','{}','${status}',${i % 5},0,3,UTC_TIMESTAMP(3),'fp','sc',${partition === null ? "NULL" : `'${partition}'`},${status === "running" ? "TIMESTAMPADD(HOUR,1,UTC_TIMESTAMP(3))" : "NULL"})`)
     }
     await pool.query(`INSERT INTO jobs(id,job_type,job_version,tenant_id,scope,payload,status,priority,attempt,max_attempts,run_at,fingerprint,idempotency_scope,partition_key,lease_expires_at) VALUES ${rows.join(",")}`)
   }, 60_000)
