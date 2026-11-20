@@ -21,7 +21,7 @@ const BIN = "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin"
 describe("MySQL job progress store differential", () => {
   // The pool connects lazily; the database is created in beforeAll before the first query.
   const pool: Pool = mysql.createPool({ uri: databaseUrl(), connectionLimit: 12 })
-  const lease = (live: boolean): string => (live ? "DATE_ADD(CURRENT_TIMESTAMP(3), INTERVAL 1 HOUR)" : "DATE_SUB(CURRENT_TIMESTAMP(3), INTERVAL 1 MINUTE)")
+  const lease = (live: boolean): string => (live ? "DATE_ADD(UTC_TIMESTAMP(3), INTERVAL 1 HOUR)" : "DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 1 MINUTE)")
   const driver: JobProgressStoreDifferentialDriver = {
     label: "mysql",
     store: new DrizzleMySqlJobProgressStore(pool),

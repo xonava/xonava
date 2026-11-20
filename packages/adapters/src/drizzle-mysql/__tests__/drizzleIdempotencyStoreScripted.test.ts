@@ -205,7 +205,7 @@ describe("MySQL idempotency store: prune", () => {
     expect(await store.prune({ retention, limit: 9 })).toEqual({ deleted: 4 })
     const where = ops.filter((op) => op.kind === "delete")[0]!.where!
     expect(where.sql).toBe(
-      "((status='completed' AND completed_at<TIMESTAMPADD(MICROSECOND,?*1000,CURRENT_TIMESTAMP(3))) OR (status='in-progress' AND created_at<TIMESTAMPADD(MICROSECOND,?*1000,CURRENT_TIMESTAMP(3)))) ORDER BY scope, `key` LIMIT 9",
+      "((status='completed' AND completed_at<TIMESTAMPADD(MICROSECOND,?*1000,UTC_TIMESTAMP(3))) OR (status='in-progress' AND created_at<TIMESTAMPADD(MICROSECOND,?*1000,UTC_TIMESTAMP(3)))) ORDER BY scope, `key` LIMIT 9",
     )
     expect(where.params).toEqual([-3_600_000, -86_400_000])
   })

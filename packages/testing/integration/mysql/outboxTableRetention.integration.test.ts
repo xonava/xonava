@@ -23,7 +23,7 @@ describe("MySQL outbox table retention", () => {
     retention: createDrizzleMySqlOutboxTableRetention(drizzle(pool) as never, outbox, { delivery }),
     delivery,
     reset: async () => { await pool.query("DELETE FROM df_outbox_retention"); await pool.query("DELETE FROM df_outbox_retention_records") },
-    insert: async (id, ageMs) => { await pool.query("INSERT INTO df_outbox_retention (id, idempotency_scope, created_at) VALUES (?, ?, TIMESTAMPADD(MICROSECOND, ? * -1000, CURRENT_TIMESTAMP(3)))", [id, OUTBOX_RETENTION_SCOPE, ageMs]) },
+    insert: async (id, ageMs) => { await pool.query("INSERT INTO df_outbox_retention (id, idempotency_scope, created_at) VALUES (?, ?, TIMESTAMPADD(MICROSECOND, ? * -1000, UTC_TIMESTAMP(3)))", [id, OUTBOX_RETENTION_SCOPE, ageMs]) },
     ids: async () => ((await pool.query<RowDataPacket[]>("SELECT id FROM df_outbox_retention ORDER BY id"))[0] as { id: string }[]).map((row) => row.id),
   })
 })

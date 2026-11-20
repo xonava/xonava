@@ -41,7 +41,7 @@ describe("MySQL framework schema", () => {
   })
 
   it("lists the reference migrations in order", () => {
-    expect(MYSQL_FRAMEWORK_MIGRATIONS).toEqual(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority"])
+    expect(MYSQL_FRAMEWORK_MIGRATIONS).toEqual(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults"])
     expect(Object.isFrozen(MYSQL_FRAMEWORK_MIGRATIONS)).toBe(true)
     expect(Object.isFrozen(MYSQL_FRAMEWORK_TABLES)).toBe(true)
   })

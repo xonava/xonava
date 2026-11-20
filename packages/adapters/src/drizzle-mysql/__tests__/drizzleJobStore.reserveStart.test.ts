@@ -17,9 +17,9 @@ const jobRow = (overrides: Record<string, unknown> = {}) => ({
 const startedRow = jobRow({ status: "running", attempt: 1, worker_id: "w", claim_token: "t", started_at: STARTED_AT })
 
 const OWNED = "id=? AND worker_id=? AND claim_token=? AND status='running'"
-const START_UPDATE = `UPDATE \`jobs\` SET attempt=attempt+1,started_at=COALESCE(?,CURRENT_TIMESTAMP(3)) WHERE ${OWNED} AND started_at IS NULL AND attempt<max_attempts AND lease_expires_at>CURRENT_TIMESTAMP(3)`
+const START_UPDATE = `UPDATE \`jobs\` SET attempt=attempt+1,started_at=COALESCE(?,UTC_TIMESTAMP(3)) WHERE ${OWNED} AND started_at IS NULL AND attempt<max_attempts AND lease_expires_at>UTC_TIMESTAMP(3)`
 const START_READ = `SELECT * FROM \`jobs\` WHERE ${OWNED}`
-const START_CLASSIFY = `SELECT id FROM \`jobs\` WHERE ${OWNED} AND lease_expires_at>CURRENT_TIMESTAMP(3)`
+const START_CLASSIFY = `SELECT id FROM \`jobs\` WHERE ${OWNED} AND lease_expires_at>UTC_TIMESTAMP(3)`
 const args = { jobId: "j1", workerId: "w", claimToken: "t" }
 
 describe("MySQL job store: capabilities", () => {

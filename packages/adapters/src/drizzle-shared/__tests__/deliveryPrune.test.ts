@@ -107,13 +107,13 @@ describe("PostgreSQL delivery record prune", () => {
 })
 
 describe("MySQL delivery record prune", () => {
-  const respond = (affectedRows: number) => (call: PoolCall) => (call.sql.startsWith("SELECT CURRENT_TIMESTAMP") ? [{ now: NOW }] : { affectedRows })
+  const respond = (affectedRows: number) => (call: PoolCall) => (call.sql.startsWith("SELECT CAST(TIMESTAMPDIFF") ? [{ now: NOW.getTime() }] : { affectedRows })
 
   it("deletes a key-ordered batch in a transaction, judged by the database clock", async () => {
     const scripted = createScriptedMySqlPool(respond(2))
     expect(await new MySqlAtomicRecordBackend(scripted.pool as never, "atomic_records", () => "k", { database: "app" }).prune(processed)).toBe(2)
     expect(scripted.calls.map((call) => [call.sql, call.params])).toEqual([
-      ["SELECT CURRENT_TIMESTAMP(3) now", []],
+      ["SELECT CAST(TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(3)) DIV 1000 AS UNSIGNED) now", []],
       ["DELETE FROM `app`.`atomic_records` WHERE JSON_UNQUOTE(JSON_EXTRACT(record,'$.state'))=? AND JSON_UNQUOTE(JSON_EXTRACT(record,'$.processedAt'))<? ORDER BY record_key LIMIT 7", ["processed", "2026-01-09T00:00:00.000Z"]],
     ])
     expect(scripted.events).toEqual(["begin", "commit", "release"])

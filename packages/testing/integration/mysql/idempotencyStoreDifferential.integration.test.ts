@@ -18,7 +18,7 @@ const DDL = `CREATE TABLE idempotency (
   result JSON NULL, resource_entity VARCHAR(255) NULL, resource_id VARCHAR(255) NULL,
   resource_version VARCHAR(100) NULL, pending_invalidations JSON NULL,
   finalizer_claim_owner VARCHAR(100) NULL, finalizer_claim_token VARCHAR(100) NULL,
-  finalizer_claim_expires_at DATETIME(3) NULL, created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  finalizer_claim_expires_at DATETIME(3) NULL, created_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3)),
   completed_at DATETIME(3) NULL, PRIMARY KEY (\`scope\`,\`key\`), UNIQUE KEY idempotency_id_uq(id)
 ) ENGINE=InnoDB`
 
@@ -47,9 +47,9 @@ describe("MySQL idempotency store differential", () => {
     store,
     commit: (item) => provider.runInTransaction((transaction) => store.markCommittedInTransaction(item, transaction)),
     reset: async () => { await pool.query("DELETE FROM idempotency") },
-    expireLease: async (scope, key) => { await pool.query("UPDATE idempotency SET created_at = LEAST(created_at, CURRENT_TIMESTAMP(3) - INTERVAL 2 HOUR) WHERE `scope` = ? AND `key` = ?", [scope, key]) },
-    expireClaim: async (scope, key) => { await pool.query("UPDATE idempotency SET finalizer_claim_expires_at = CURRENT_TIMESTAMP(3) - INTERVAL 1 HOUR WHERE `scope` = ? AND `key` = ? AND finalizer_claim_token IS NOT NULL", [scope, key]) },
-    age: async (scope, key) => { await pool.query("UPDATE idempotency SET created_at = CURRENT_TIMESTAMP(3) - INTERVAL 3 DAY, completed_at = CASE WHEN completed_at IS NULL THEN NULL ELSE CURRENT_TIMESTAMP(3) - INTERVAL 3 DAY END WHERE `scope` = ? AND `key` = ?", [scope, key]) },
+    expireLease: async (scope, key) => { await pool.query("UPDATE idempotency SET created_at = LEAST(created_at, UTC_TIMESTAMP(3) - INTERVAL 2 HOUR) WHERE `scope` = ? AND `key` = ?", [scope, key]) },
+    expireClaim: async (scope, key) => { await pool.query("UPDATE idempotency SET finalizer_claim_expires_at = UTC_TIMESTAMP(3) - INTERVAL 1 HOUR WHERE `scope` = ? AND `key` = ? AND finalizer_claim_token IS NOT NULL", [scope, key]) },
+    age: async (scope, key) => { await pool.query("UPDATE idempotency SET created_at = UTC_TIMESTAMP(3) - INTERVAL 3 DAY, completed_at = CASE WHEN completed_at IS NULL THEN NULL ELSE UTC_TIMESTAMP(3) - INTERVAL 3 DAY END WHERE `scope` = ? AND `key` = ?", [scope, key]) },
     corruptInvalidations: async (scope, key) => { await pool.query("UPDATE idempotency SET pending_invalidations = CAST('\"not json\"' AS JSON) WHERE `scope` = ? AND `key` = ?", [scope, key]) },
     dump: async (): Promise<RawIdempotencyRow[]> => (await q("SELECT *, JSON_TYPE(result) AS result_type FROM idempotency")).map((r) => ({
       scope: r.scope as string, key: r.key as string, fingerprint: r.fingerprint as string, token: r.token as string, status: r.status as string,

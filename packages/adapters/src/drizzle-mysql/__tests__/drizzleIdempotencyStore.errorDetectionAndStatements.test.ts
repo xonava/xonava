@@ -120,11 +120,11 @@ describe("MySQL idempotency store: exact statements", () => {
     const result = await taken.store.acquire(request)
     const takeover = taken.ops.find((op) => op.kind === "update")!
     expect(result).toEqual({ outcome: "acquired", token: (takeover.set as { token: string }).token })
-    expect(takeover.where).toEqual({ sql: "scope=? AND `key`=? AND fingerprint=? AND status='in-progress' AND created_at<TIMESTAMPADD(MICROSECOND,?*1000,CURRENT_TIMESTAMP(3))", params: ["tenant:t1", "k1", "fp", -30_000] })
+    expect(takeover.where).toEqual({ sql: "scope=? AND `key`=? AND fingerprint=? AND status='in-progress' AND created_at<TIMESTAMPADD(MICROSECOND,?*1000,UTC_TIMESTAMP(3))", params: ["tenant:t1", "k1", "fp", -30_000] })
     expect(Object.keys(takeover.set as object).sort()).toEqual(["createdAt", "token"])
-    expect(render((takeover.set as { createdAt: unknown }).createdAt)).toEqual({ sql: "CURRENT_TIMESTAMP(3)", params: [] })
+    expect(render((takeover.set as { createdAt: unknown }).createdAt)).toEqual({ sql: "UTC_TIMESTAMP(3)", params: [] })
     const insert = taken.ops[0]!
-    expect(render((insert.values as { createdAt: unknown }).createdAt)).toEqual({ sql: "CURRENT_TIMESTAMP(3)", params: [] })
+    expect(render((insert.values as { createdAt: unknown }).createdAt)).toEqual({ sql: "UTC_TIMESTAMP(3)", params: [] })
 
     const held = build((op) => { if (op.kind === "insert") throw duplicate(); if (op.kind === "select") return [stored()]; return header(2) })
     expect(await held.store.acquire(request)).toEqual({ outcome: "in-progress" })
@@ -161,11 +161,11 @@ describe("MySQL idempotency store: exact statements", () => {
       ["update", "scope=? AND `key`=? AND fingerprint=? AND token=? AND status='business-committed'", params],
     ])
     expect(Object.keys(ops[0]!.set as object)).toEqual(["createdAt"])
-    expect(render((ops[0]!.set as { createdAt: unknown }).createdAt)).toEqual({ sql: "CURRENT_TIMESTAMP(3)", params: [] })
+    expect(render((ops[0]!.set as { createdAt: unknown }).createdAt)).toEqual({ sql: "UTC_TIMESTAMP(3)", params: [] })
     expect(ops[2]!.set).toMatchObject({ status: "completed", pendingInvalidations: null, finalizerClaimOwner: null, finalizerClaimToken: null, finalizerClaimExpiresAt: null })
     expect(Object.keys(ops[2]!.set as object).sort()).toEqual(["completedAt", "finalizerClaimExpiresAt", "finalizerClaimOwner", "finalizerClaimToken", "pendingInvalidations", "result", "status"])
     expect(render((ops[2]!.set as { result: unknown }).result)).toEqual({ sql: "CAST(? AS JSON)", params: ['{"ok":1}'] })
-    expect(render((ops[2]!.set as { completedAt: unknown }).completedAt)).toEqual({ sql: "CURRENT_TIMESTAMP(3)", params: [] })
+    expect(render((ops[2]!.set as { completedAt: unknown }).completedAt)).toEqual({ sql: "UTC_TIMESTAMP(3)", params: [] })
 
     const scripted = createScriptedDb("mysql", () => header(1))
     const provider = createDrizzleMySqlPersistenceProvider({ db: scripted.db as never, registry: new DrizzleMySqlEntityRegistry() })
@@ -174,7 +174,7 @@ describe("MySQL idempotency store: exact statements", () => {
     expect(receipt.where).toEqual({ sql: "scope=? AND `key`=? AND fingerprint=? AND token=? AND status='in-progress'", params })
     expect(receipt.set).toMatchObject({ status: "business-committed", result: null, resourceEntity: "Order", resourceId: "o1", resourceVersion: JSON.stringify({ type: "number", value: 0 }), pendingInvalidations: '["x"]' })
     expect(Object.keys(receipt.set as object).sort()).toEqual(["completedAt", "pendingInvalidations", "resourceEntity", "resourceId", "resourceVersion", "result", "status"])
-    expect(render((receipt.set as { completedAt: unknown }).completedAt)).toEqual({ sql: "CURRENT_TIMESTAMP(3)", params: [] })
+    expect(render((receipt.set as { completedAt: unknown }).completedAt)).toEqual({ sql: "UTC_TIMESTAMP(3)", params: [] })
   })
 
   it("reports the exact messages when ownership is lost, including a double match", async () => {
@@ -195,7 +195,7 @@ describe("MySQL idempotency store: exact statements", () => {
 describe("MySQL idempotency store: claiming pending invalidations", () => {
   const pending = (overrides: Record<string, unknown> = {}) => stored({ status: "business-committed", pendingInvalidations: '["tag:a"]', result: JSON.stringify({ ok: 1 }), ...overrides })
   const claimArgs = { limit: 5, claimOwner: "fin", leaseMs: 10_000, claimToken: "claim-1" }
-  const unleased = "(finalizer_claim_expires_at IS NULL OR finalizer_claim_expires_at<CURRENT_TIMESTAMP(3))"
+  const unleased = "(finalizer_claim_expires_at IS NULL OR finalizer_claim_expires_at<UTC_TIMESTAMP(3))"
 
   it("selects unleased or expired committed rows and claims each under a fence", async () => {
     const { store, ops } = build((op) => (op.kind === "select" ? [pending()] : header(1)))
@@ -209,7 +209,7 @@ describe("MySQL idempotency store: claiming pending invalidations", () => {
     expect(set.finalizerClaimOwner).toBe("fin")
     expect(set.finalizerClaimToken).toBe("claim-1")
     expect(Object.keys(set).sort()).toEqual(["finalizerClaimExpiresAt", "finalizerClaimOwner", "finalizerClaimToken"])
-    expect(render(set.finalizerClaimExpiresAt)).toEqual({ sql: "TIMESTAMPADD(MICROSECOND,?*1000,CURRENT_TIMESTAMP(3))", params: [10_000] })
+    expect(render(set.finalizerClaimExpiresAt)).toEqual({ sql: "TIMESTAMPADD(MICROSECOND,?*1000,UTC_TIMESTAMP(3))", params: [10_000] })
   })
 
   it("poisons an unparsable row by its exact identity and moves on to the next row", async () => {
@@ -228,13 +228,13 @@ describe("MySQL idempotency store: claiming pending invalidations", () => {
     const { store, ops } = build(() => header(1))
     await store.ackClaimedInvalidation(lease)
     await store.completeClaimedInvalidation({ ...lease, result: { ok: 1 } })
-    const fence = { sql: "scope=? AND `key`=? AND fingerprint=? AND token=? AND finalizer_claim_token=? AND status='business-committed' AND finalizer_claim_expires_at>CURRENT_TIMESTAMP(3)", params: ["tenant:t1", "k1", "fp", "tok", "c1"] }
+    const fence = { sql: "scope=? AND `key`=? AND fingerprint=? AND token=? AND finalizer_claim_token=? AND status='business-committed' AND finalizer_claim_expires_at>UTC_TIMESTAMP(3)", params: ["tenant:t1", "k1", "fp", "tok", "c1"] }
     expect(ops.map((op) => op.where)).toEqual([fence, fence])
     expect(ops[0]!.set).toEqual({ pendingInvalidations: null, finalizerClaimOwner: null, finalizerClaimToken: null, finalizerClaimExpiresAt: null })
     expect(Object.keys(ops[1]!.set as object).sort()).toEqual(["completedAt", "finalizerClaimExpiresAt", "finalizerClaimOwner", "finalizerClaimToken", "pendingInvalidations", "result", "status"])
     expect(ops[1]!.set).toMatchObject({ status: "completed", pendingInvalidations: null })
     expect(render((ops[1]!.set as { result: unknown }).result)).toEqual({ sql: "CAST(? AS JSON)", params: ['{"ok":1}'] })
-    expect(render((ops[1]!.set as { completedAt: unknown }).completedAt)).toEqual({ sql: "CURRENT_TIMESTAMP(3)", params: [] })
+    expect(render((ops[1]!.set as { completedAt: unknown }).completedAt)).toEqual({ sql: "UTC_TIMESTAMP(3)", params: [] })
   })
 
   it("decodes string results and keeps other stored results as they are", async () => {
