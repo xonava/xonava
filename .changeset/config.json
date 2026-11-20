@@ -2,10 +2,20 @@
   "$schema": "https://unpkg.com/@changesets/config@3.1.1/schema.json",
   "changelog": false,
   "commit": false,
-  "fixed": [["@xonava/core", "@xonava/adapters", "@xonava/testing"]],
+  "fixed": [
+    [
+      "@xonava/core",
+      "@xonava/adapters",
+      "@xonava/testing"
+    ]
+  ],
   "linked": [],
   "access": "restricted",
   "baseBranch": "dev",
   "updateInternalDependencies": "patch",
-  "ignore": []
+  "ignore": [],
+  "privatePackages": {
+    "version": true,
+    "tag": false
+  }
 }
