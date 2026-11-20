@@ -45,6 +45,7 @@ describe("projection widening helper", () => {
     const row = { a: 1 }
     expect(stripWidenedFields(row, new Set())).toBe(row)
     expect(stripWidenedFields(null, new Set(["a"]))).toBeNull()
+    expect(stripWidenedFields("text", new Set(["a"]))).toBe("text")
   })
 })
 
@@ -75,9 +76,11 @@ describe("findMany fail-closed recheck", () => {
     const missing = setup([{ id: "a" }], Predicate.eq("ownerField", secret))
     const missingError = await missing.repository.findMany({ projection: { fields: ["id"] } }).catch((error: Error) => error)
     expect(missingError).toBeInstanceOf(ConfigurationError)
+    expect((missingError as Error).message).toBe("Repository result cannot be rechecked against the authorization predicate.")
     const disagree = setup([{ id: "a", ownerField: "other" }], Predicate.eq("ownerField", secret))
     const disagreeError = await disagree.repository.findMany({}).catch((error: Error) => error)
     expect(disagreeError).toBeInstanceOf(PersistenceError)
+    expect((disagreeError as Error).message).toBe("Repository returned a row that fails the authorization predicate.")
     for (const error of [missingError, disagreeError] as Error[]) {
       expect(error.message).not.toContain("ownerField")
       expect(error.message).not.toContain(secret)

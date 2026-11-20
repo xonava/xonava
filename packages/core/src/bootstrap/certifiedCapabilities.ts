@@ -182,11 +182,9 @@ export const GUARANTEE_DERIVATION_RULES: readonly { readonly id: string; readonl
   { id: "predicate.pushdownEquivalence", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => {
     // A mandatory tenant scope or an authorization predicate is pushed down to the database for every read and write, and
     // `countUpTo` and cursor pages cannot be rechecked in memory. Fail closed: a bound route is covered by its authorization
-    // policy key (always present), by a tenant scope, or both; an operation no route binds has no scope known at compile time.
-    const entryPoint = entry.entryPoint
-    const predicateApplies = !entryPoint.boundByRoute || entryPoint.authorizationPolicyKey !== "" || entryPoint.scope.kind === "resolver" || entryPoint.scope.scopeKind === "tenant"
-    if (!predicateApplies) return []
-    return (entry.operation.dataAccess?.resources ?? []).filter(resource => resource.access === "read" || resource.access === "write").map(resource => ({ anyOf: ["predicate.pushdownEquivalence"], ...(resource.source === null ? {} : { datasourceKey: resource.source }) }))
+    // policy key (which every route carries), by a tenant scope, or both; an operation no route binds has no scope known at compile
+    // time. So every entry with data access qualifies and no entry point test is needed.
+    return (entry.operation.dataAccess?.resources ?? []).map(resource => ({ anyOf: ["predicate.pushdownEquivalence"], ...(resource.source === null ? {} : { datasourceKey: resource.source }) }))
   } },
   { id: "persistence.conditionalVersionedMutation", derive: (entry: InvariantManifestEntry, context: GuaranteeDerivationContext): readonly GuaranteeRequirement[] => {
     const out: GuaranteeRequirement[] = []
