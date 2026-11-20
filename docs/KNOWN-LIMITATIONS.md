@@ -133,6 +133,41 @@ transition, so an un-migrated workflow table breaks every workflow commit, not o
   (`IF NOT EXISTS`, and recorded rows are kept). Apply them only after every earlier file: the rows claim that
   those files were applied. Later reference migrations insert their own row.
 
+### After upgrading past D1 0008
+
+D1 `0008` keeps the old signal table as `framework_workflow_signals_before_0008`, because a published migration never drops a
+table. The framework never reads or writes that table: it works on `framework_workflow_signals` only. Remove it yourself once
+you have checked the copy:
+
+1. Check that the new table holds every row of the old one. Run the anti-join first; it must return `0`:
+
+   ```sql
+   SELECT COUNT(*) AS missing
+   FROM framework_workflow_signals_before_0008 AS old
+   WHERE NOT EXISTS (
+     SELECT 1 FROM framework_workflow_signals AS new
+     WHERE new.instance_id = old.instance_id AND new.id = old.id
+   );
+   ```
+
+   Then compare the counts. The new table can only be larger, because it keeps receiving signals after the upgrade and the
+   old table does not change; it must never be smaller:
+
+   ```sql
+   SELECT
+     (SELECT COUNT(*) FROM framework_workflow_signals_before_0008) AS old_rows,
+     (SELECT COUNT(*) FROM framework_workflow_signals) AS new_rows;
+   ```
+
+2. Only when `missing` is `0` and `new_rows >= old_rows`, drop the old table. It cannot be undone, so take a D1 backup first
+   if you need one:
+
+   ```sql
+   DROP TABLE framework_workflow_signals_before_0008;
+   ```
+
+Do not drop it if either check fails: the old table then holds the signals the new one lacks.
+
 ### Framework schema in drizzle-kit
 
 `@xonava/adapters/drizzle-pg/schema`, `/drizzle-mysql/schema` and `/drizzle-d1/schema` export the framework

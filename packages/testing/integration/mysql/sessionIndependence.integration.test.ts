@@ -25,6 +25,10 @@ const SCOPE = { kind: "system" as const, systemKey: "framework" }
 
 const stamps = mysqlTable("fw_session_stamps", { id: int("id").primaryKey(), ts: timestamp("ts", { mode: "date", fsp: 3 }), dt: datetime("dt", { mode: "date", fsp: 3 }), name: varchar("name", { length: 20 }) })
 const stampMap = { id: stamps.id, ts: stamps.ts, dt: stamps.dt }
+// Named-zone cases need the server's time-zone tables (mysql_tzinfo_to_sql). Locally they skip without them; in CI (CI is set by
+// GitHub Actions) they fail, so a missing load step can never turn the DST coverage into a silent skip.
+const IN_CI = Boolean(process.env.CI)
+const ZONE_TABLES_MISSING = "MySQL time-zone tables are not loaded (CONVERT_TZ with a named zone returns NULL). Load them with mysql_tzinfo_to_sql; in CI the named-zone cases fail rather than skip."
 
 async function hasZoneTables(pool: Pool): Promise<boolean> {
   const [rows] = await pool.query<RowDataPacket[]>("SELECT CONVERT_TZ('2024-07-01 12:00:00','+00:00','America/New_York') AS v")
@@ -56,7 +60,13 @@ describe.each(ZONES)("MySQL framework with session time_zone %s", (zone) => {
   }, 60_000)
   afterAll(async () => { await pool.query("DROP TABLE IF EXISTS fw_session_stamps").catch(() => undefined); await pool.end() })
 
-  const run = (name: string, body: () => Promise<void>) => it(name, async (context) => { if (!usable) context.skip(); await body() })
+  const run = (name: string, body: () => Promise<void>) => it(name, async (context) => {
+    if (!usable) {
+      if (IN_CI) throw new Error(ZONE_TABLES_MISSING)
+      context.skip()
+    }
+    await body()
+  })
 
   run("the session really runs in the zone under test", async () => {
     expect(String((await query<RowDataPacket>("SELECT @@session.time_zone AS tz"))[0]!.tz)).toBe(zone)
