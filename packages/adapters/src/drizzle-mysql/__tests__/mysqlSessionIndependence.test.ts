@@ -54,6 +54,15 @@ describe("binary collation guard", () => {
     expect(f.calls[1]).toMatchObject({ params: ["other", "things", "label"] })
   })
 
+  it("groups the mapped columns of one table into one query with the exact statement and parameters", async () => {
+    const two = mysqlTable("people", { a: varchar("a", { length: 5 }), b: varchar("b", { length: 5 }) })
+    const calls: unknown[] = []
+    const f = { calls, db: { execute: async (query: Parameters<typeof dialect.sqlToQuery>[0]) => { calls.push(dialect.sqlToQuery(query)); return [["a", "b"].map((name) => ({ name, collation: "utf8mb4_0900_bin", pad: "NO PAD" })), []] } } }
+    await createBinaryCollationGuard(f.db, { a: two.a, b: two.b, nothing: { not: "a column" } })()
+    expect(f.calls).toHaveLength(1)
+    expect(f.calls[0]).toEqual({ sql: "SELECT c.COLUMN_NAME AS name, c.COLLATION_NAME AS collation, k.PAD_ATTRIBUTE AS pad FROM information_schema.COLUMNS c LEFT JOIN information_schema.COLLATIONS k ON k.COLLATION_NAME = c.COLLATION_NAME WHERE c.TABLE_SCHEMA=COALESCE(?,DATABASE()) AND c.TABLE_NAME=? AND c.COLUMN_NAME IN (?,?)", params: [null, "people", "a", "b"], typings: ["none", "none", "none", "none"] })
+  })
+
   it("fails closed with ConfigurationError and re-checks on the next call", async () => {
     const f = recorder("utf8mb4_general_ci")
     const verify = createBinaryCollationGuard(f.db, { name: people.name })
@@ -77,6 +86,15 @@ describe("binary collation guard", () => {
     const calls: [string, unknown[]][] = [["findOneWhere", [filter]], ["countUpTo", [filter, 1]], ["findMany", [{ filter }]], ["deleteWhere", [filter, undefined]], ["updateManyWhere", [filter, { name: "b" }]], ["updateOneWhere", [filter, { name: "b" }]]]
     for (const [name, operationArgs] of calls) await expect((repo as unknown as Record<string, (...values: unknown[]) => Promise<unknown>>)[name]!(...operationArgs)).rejects.toThrow(ConfigurationError)
     expect(f.calls.length).toBe(6)
+  })
+
+  it("does not add operations a versioned repository lacks", () => {
+    const f = recorder("utf8mb4_0900_bin")
+    const entity = { name: "people", primaryKey: "id", versionField: "version", fields: { id: { type: "number" }, name: { type: "string" }, version: { type: "number" } } } as never
+    const versioned = mysqlTable("people", { id: int("id"), name: varchar("name", { length: 20 }), version: int("version") })
+    const repo = createDrizzleMySqlRepository({ db: f.db as never, table: versioned, entity, columnMap: { id: versioned.id, name: versioned.name, version: versioned.version }, mysqlBinaryCollation: true })
+    expect("updateManyWhere" in repo).toBe(false)
+    expect(typeof repo.findOneWhere).toBe("function")
   })
 
   it("leaves a repository without mysqlBinaryCollation unguarded", () => {
