@@ -52,7 +52,7 @@ await auditRetention.prune({ olderThanMs: 400 * 24 * 60 * 60 * 1000, limit: 1000
 ```
 
 - Rows whose `createdAt` is older than `olderThanMs` by the database clock are deleted, at most `limit` per call (default 1000, at most 10000). Calls are safe to repeat and to overlap.
-- The table needs an `id` column and a `createdAt` column: a timestamp on PostgreSQL, a datetime or timestamp on MySQL (with the UTC session every MySQL store requires), and on D1 ISO-8601 UTC text as `toISOString()` writes it, epoch milliseconds, or a drizzle integer timestamp. Another column type is refused when the store is created.
+- The table needs an `id` column and a `createdAt` column: a timestamp on PostgreSQL, a datetime or timestamp on MySQL (with the UTC session every MySQL store requires; the shipped `outbox` table has `created_at` since `0012`), and on D1 ISO-8601 UTC text as `toISOString()` writes it, epoch milliseconds, or a drizzle integer timestamp. Another column type is refused when the store is created.
 - Audit records are evidence. Choose `olderThanMs` from your compliance obligations; there is no default retention and nothing is deleted unless you call `prune`.
 
 ## Schedule failure backoff

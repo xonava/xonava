@@ -84,7 +84,7 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | MySQL      | `0011_utc_timestamp_defaults.sql`      | Yes (0.5.0); changes six `DATETIME(3)` column defaults from `CURRENT_TIMESTAMP(3)` to `(UTC_TIMESTAMP(3))` so a row inserted without an explicit time gets UTC in any session zone. Metadata only (no rebuild). Needs MySQL 8.0.13 or later (expression defaults); apply it after `0010` |
 | PostgreSQL | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; without them a schedule row with an unreadable scope still fails the whole claim), and `closed_at` and `closed_reason` to `workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them); apply it after `0010` |
 | D1         | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; without them a schedule row with an unreadable scope still fails the whole claim), and `closed_at_ms` and `closed_reason` to `framework_workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them), and creates `job_progress`, the table the D1 job progress store uses (copying the progress rows of jobs that exist in `jobs`); apply it after `0010` |
-| MySQL      | `0012_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules`, which the schedule store reads, and `closed_at` and `closed_reason` to `workflow_signals` with the key that excludes closed receipts (the workflow store reads them; the key swap rebuilds that index); apply it after `0011` |
+| MySQL      | `0012_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules`, which the schedule store reads, and `closed_at` and `closed_reason` to `workflow_signals` with the key that excludes closed receipts (the workflow store reads them; the key swap rebuilds that index), and `created_at` to `outbox` (`DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3))`, backfilled from `occurred_at`; needs MySQL 8.0.13 or later); apply it once, after `0011` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -204,8 +204,8 @@ Integration tests check them against the shipped migrations on every database. L
   `finalizers`, `ev1_business_effects`, `j1_jobs` on PostgreSQL) are left out; the framework tables of the same
   purpose have other names on PostgreSQL and D1 (`idempotency_receipts`, `audit_records`, `outbox_events`,
   `tag_generations`), so the two sets never collide. MySQL covers every table except the sample `records`.
-- **The outbox table of PostgreSQL and D1 (`outbox_events`) has a `created_at` column** that the outbox table
-  retention ages; the MySQL outbox table has none, so MySQL retention needs a table with a `createdAt` column of your own.
+- **The outbox table of every database has a `created_at` column** that the outbox table retention ages
+  (`outbox_events` on PostgreSQL and D1, `outbox` on MySQL since `0012`), so retention targets the shipped table on all three.
 - **D1 triggers are not in the Drizzle schema.** Drizzle cannot declare triggers; keep
   `framework_temporal_heads_initial` and `framework_temporal_heads_transition` from D1 `0001` in a custom
   drizzle-kit migration.
@@ -269,6 +269,11 @@ change below names the columns it adds.
   (MySQL and D1 take the same shape with their own time functions). PostgreSQL also adds the check
   `workflow_signals_closed_chk` (a closed receipt is never consumed); MySQL and D1 leave that to the store.
 
+- **MySQL outbox `created_at`.** `outbox.created_at` is added with the default `(UTC_TIMESTAMP(3))`, so the outbox sink needs no change and
+  new rows are stamped by the database. Existing rows are backfilled once with the earlier of their `occurred_at` and now (the event time is a
+  lower bound of when the row was written), so a backlog becomes eligible for outbox table retention as soon as its events are published; the prune still
+  deletes only rows whose event the delivery store reports published. The statement is not re-runnable (MySQL cannot guard `ADD COLUMN`): apply the file once.
+  Map the column as `createdAt` (the Drizzle export `xonavaOutbox` does) and pass the table to `createDrizzleMySqlOutboxTableRetention`.
 - **D1 job progress moves to `job_progress`.** The D1 progress store used to write `framework_job_progress` and fence on the
   fixture table `framework_j1_jobs`, which no job store ever writes, so a write for a real job failed unless you mirrored the claim into
   it by hand. It now fences on the live claim of the shipped `jobs` table (the job is `running`, with your worker, claim token,

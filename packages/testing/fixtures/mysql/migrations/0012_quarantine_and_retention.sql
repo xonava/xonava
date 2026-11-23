@@ -17,4 +17,11 @@ ALTER TABLE workflow_signals ADD COLUMN closed_reason VARCHAR(16) CHARACTER SET 
 ALTER TABLE workflow_signals DROP KEY workflow_signals_pending_idx, ADD KEY workflow_signals_pending_idx (instance_id, name, consumed_at, closed_at, seq);
 ALTER TABLE workflow_signals ADD KEY workflow_signals_closed_idx (closed_at);
 ALTER TABLE workflow_signals ADD KEY workflow_signals_consumed_idx (consumed_at);
+-- Outbox table created_at: the MySQL outbox table had no created_at, so the outbox table retention (which ages rows by it) could not target the shipped
+-- table. The column is NOT NULL with the default (UTC_TIMESTAMP(3)), so every new row gets its insert time without the sink writing it (needs
+-- MySQL 8.0.13 or later, like 0011). Existing rows are backfilled once with the earlier of their occurred_at (the event time, a lower bound of
+-- when the row was written) and now, so a backlog is old enough to prune as soon as its event is published; retention still deletes only rows whose event the
+-- delivery store reports published. The backfill runs only in the call that adds the column (the fixture applies it with it): apply this file once.
+ALTER TABLE outbox ADD COLUMN created_at DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3));
+UPDATE outbox SET created_at = LEAST(occurred_at, UTC_TIMESTAMP(3));
 INSERT IGNORE INTO xonava_schema_version (migration_id) VALUES ('0012_quarantine_and_retention');

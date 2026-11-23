@@ -125,6 +125,7 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "column aggregate_id varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn] not null",
     "column payload json [MySqlJson] not null",
     "column occurred_at datetime(3) [MySqlDateTime] not null",
+    "column created_at datetime(3) [MySqlDateTime] not null default (UTC_TIMESTAMP(3))",
     "unique outbox_scope_key_uq (idempotency_scope, idempotency_key)",
   ],
   "schedules": [

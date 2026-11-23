@@ -138,6 +138,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     aggregateId: id("aggregate_id", 100).notNull(),
     payload: json("payload").notNull(),
     occurredAt: ms("occurred_at").notNull(),
+    createdAt: ms("created_at").notNull().default(NOW),
   }, (t) => [unique(`${names.outbox}_scope_key_uq`).on(t.idempotencyScope, t.idempotencyKey)])
 
   const cacheGenerations = table(names.cacheGenerations, {
