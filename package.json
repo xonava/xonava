@@ -58,7 +58,7 @@
     "soak": "npm run soak -w @xonava/testing",
     "bench": "node scripts/verification/verifyBenchmarks.mjs",
     "bench:update-baseline": "node scripts/verification/verifyBenchmarks.mjs --update-baseline",
-    "test:verification": "node --test scripts/verification/differentialSupport.test.mjs scripts/verification/frameworkVersionPolicy.test.mjs scripts/verification/benchmarkComparison.test.mjs scripts/certification/adapterBuild.test.mjs scripts/certification/emitCertificateSets.test.mjs",
+    "test:verification": "node --test scripts/verification/differentialSupport.test.mjs scripts/verification/frameworkVersionPolicy.test.mjs scripts/verification/benchmarkComparison.test.mjs scripts/certification/adapterBuild.test.mjs scripts/certification/emitCertificateSets.test.mjs scripts/release/assertPrivateRegistry.test.mjs",
     "changeset": "changeset",
     "release:version": "node scripts/release/versionPackages.mjs"
   },

@@ -318,12 +318,6 @@ delivery, so it only sees receipts that exist: a default delivery of the same id
 accepted. The global check is a lookup in the same transaction (an advisory lock on PostgreSQL, a named lock on MySQL,
 and a conditional insert in D1's atomic batch) and costs one extra index probe on `workflow_signals.id`.
 
-### Entity cache prefixes
-
-Duplicate explicit cache prefixes are detected for entities registered with a Drizzle registry, either
-as compiled definitions or in the bootstrap `config.cache.keyPrefix`. `CRUD()` resources wired without a
-registry, or registered as bare descriptors, must call `assertUniqueEntityCachePrefixes` themselves.
-
 ## Accepted differences between databases
 
 These differences are intentional. The differential suites accept exactly these behaviours.
