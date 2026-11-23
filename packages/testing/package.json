@@ -17,7 +17,6 @@
     "url": "https://github.com/xonava/xonava/issues"
   },
   "license": "UNLICENSED",
-  "private": true,
   "author": "Suriyaprakash Somu",
   "repository": {
     "type": "git",
@@ -30,6 +29,9 @@
     "README.md",
     "LICENSE"
   ],
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
   "engines": {
     "node": ">=22"
   },
@@ -95,6 +97,7 @@
     "test:crash:d1": "vitest run --config vitest.integration.config.ts crash/d1.crash.test.ts crash/operationBoundary.d1.crash.test.ts crash/jobReserveStart.d1.crash.test.ts",
     "test:crash:mysql": "vitest run --config vitest.integration.config.ts crash/mysql.crash.test.ts crash/operationBoundary.mysql.crash.test.ts crash/jobReserveStart.mysql.crash.test.ts",
     "soak": "vitest run --config vitest.soak.config.ts",
+    "prepublishOnly": "node ../../scripts/release/assertPrivateRegistry.mjs",
     "prepack": "npm run build"
   },
   "peerDependencies": {
