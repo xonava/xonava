@@ -171,9 +171,10 @@ edit package versions or `CHANGELOG.md` by hand.
    bumps all three packages to the same version, writes the `CHANGELOG.md` entry, and refreshes the lockfile.
 2. Run `npm run verify:release` (or the manual `Release check` workflow).
 3. Open the pull request into `dev`, then merge `dev` into `main`.
-4. Nothing is published to npm: the packages are private and proprietary (see
-   [publishing](docs/guides/release-checks.md#publishing)). Tag the release on `main`; distribution to licensees is
-   arranged separately.
+4. From `main`, run the manual `Publish` workflow (`.github/workflows/publish.yml`) with the `dist_tag` you want
+   (`latest`, or `next` for a prerelease). It reruns the release check, publishes the three packages to GitHub
+   Packages, and pushes the tag `v<version>`. The packages are never published to npmjs.org; see
+   [publishing](docs/guides/release-checks.md#publishing).
 
 ## Security
 

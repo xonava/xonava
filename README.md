@@ -207,6 +207,7 @@ Typechecking an adapter does not show that it meets the contract. Behavior is ch
 ## Documentation
 
 - [Documentation index](docs/README.md)
+- [Installing the packages](docs/guides/installing.md) from GitHub Packages, with authentication and CI access
 - [Getting started](docs/guides/getting-started.md) and [using capabilities independently](docs/guides/independent-capabilities.md)
 - [Architecture overview](docs/architecture.md) and [principles](docs/architecture.md#principles)
 - [Specification](docs/spec/README.md) and [TypeScript profile](docs/typescript/README.md)
