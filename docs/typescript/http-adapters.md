@@ -164,6 +164,8 @@ const approve = createFrameworkWriteHandler({
 const handlers = CRUD(invoiceDefinition, { ...runtime, update: { protectedFields: ["status", "approvedAt"] } })
 ```
 
+`CRUD()` also checks explicit cache key prefixes across the resources it is given. Pass the other compiled entity definitions of the application as `resources` in the runtime, the same list to every `CRUD()` call of the set; a duplicate prefix fails construction with a `ConfigurationError` naming both entities. Entities in a Drizzle registry are checked when they are registered, so include them in `resources` to compare them with `CRUD()` resources.
+
 `approve` is admitted only by its own grant (an `update` grant does not imply it), a missing binding or a reserved name (`read`, `manage`, `create`, `update`, `delete`) fails at construction, and a generic update that touches a `protectedFields` entry is refused with 403. See [Business actions](../spec/operations.md#business-actions-normative).
 
 ## Committed responses in custom write handlers
