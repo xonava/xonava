@@ -120,3 +120,35 @@ const { deleted, undelivered } = await outboxTableRetention.prune({ olderThanMs:
 - `undelivered` counts the old rows kept. If it keeps growing, your relay is behind or stuck.
 - The delivery key defaults to `{ messageId: row.id, scopeId: row.idempotencyScope }`, which is how the sinks write the event identity. Pass `deliveryKey` for a table without an `idempotencyScope` column.
 - Keep this retention shorter than the outbox delivery-record retention. Once a published delivery record is pruned, its outbox row can no longer be proven delivered and is kept.
+
+## Retention runner
+
+Nothing in the framework deletes records on its own. `createRetentionRunner` (`@xonava/core/execution`) is the opt-in way to call the `prune` methods above on a schedule. It runs on the existing job and schedule machinery, so schedule leasing and the job claim make exactly one worker run each occurrence.
+
+```ts
+import {
+  auditRetentionPrune, createJobRegistry, createRetentionRunner, idempotencyRetentionPrune, jobRetentionPrune, outboxRetentionPrune,
+} from "@xonava/core/execution"
+
+const DAY = 24 * 60 * 60 * 1000
+const retention = createRetentionRunner({
+  prunes: [
+    jobRetentionPrune(jobStore, { completedTtlMs: 14 * DAY, limit: 1000 }),
+    idempotencyRetentionPrune(idempotencyStore, { retention: { completedTtlMs: 7 * DAY, abandonedTtlMs: DAY } }),
+    outboxRetentionPrune(outboxStore, { publishedTtlMs: DAY }),
+    auditRetentionPrune(auditRetentionStore, { olderThanMs: 400 * DAY }),
+  ],
+  maxBatchesPerPrune: 20,
+  maxDurationMsPerPrune: 20_000,
+})
+registry.register(retention.definition)
+// Create a system-scope schedule for retention.jobType (default "xonava.retention") with payload {} and a cron such as "17 3 * * *".
+```
+
+- **Windows are yours.** Each prune takes its retention window explicitly and validates it with the port's own rules when you build it (for example job retention of at least a day), so a bad window fails at startup, not at 03:17. There are no default windows. Ready-made prunes exist for the job, job-progress, idempotency, outbox, inbox, outbox-table and audit ports; any `{ name, limit, run(limit) }` object is also a prune, which is how a custom store or a prune added later plugs in. To use one port with two windows, give each prune a distinct `name`.
+- **Bounded batches.** A prune is called with its `limit` until a batch deletes fewer than `limit`. Each prune has its own budget of `maxBatchesPerPrune` batches (default 10) and `maxDurationMsPerPrune` (default 30 seconds, checked between batches, at least one batch runs), so a large backlog is drained over several runs and cannot starve the prunes after it. The job's cancellation signal also stops a run between batches.
+- **Report.** `runner.run()` returns, and the job stores as its result data, `{ ok, complete, deleted, prunes }`; each prune reports `deleted`, `batches`, `stoppedBy` (`drained`, `batches`, `time`, `aborted` or `error`), `moreRemaining` (stopped on a budget while the last batch was full) and, for the outbox table prune, `undelivered`. A growing `moreRemaining` means the schedule is too infrequent or the budgets too small for your write rate.
+- **One failure does not stop the rest.** A prune that throws (or reports an impossible count) is reported with its `error`, the other prunes still run, and the run is marked failed: the job fails (`maxAttempts` defaults to 1, the next occurrence retries). Calls are safe to repeat.
+- **Selection.** A schedule payload `{"only":["audit"]}` runs just those prunes, so one runner can back several schedules (daily audit, hourly jobs). An unknown or repeated name fails the job instead of running something else.
+- **Fails closed.** No prunes, a duplicate or malformed name, an invalid limit or window, or a non-positive budget throws `ConfigurationError` when the runner is created. The outbox table prune examines at most `limit` old rows and keeps undelivered ones, so a run ends for it as soon as a batch deletes less than `limit`; deletable rows behind a stuck undelivered one wait until it is delivered.
+- The job needs the usual stored authority for its schedule (a system-scope schedule created by your trusted setup code), like any scheduled job.

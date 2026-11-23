@@ -357,12 +357,6 @@ delivery, so it only sees receipts that exist: a default delivery of the same id
 accepted. The global check is a lookup in the same transaction (an advisory lock on PostgreSQL, a named lock on MySQL,
 and a conditional insert in D1's atomic batch) and costs one extra index probe on `workflow_signals.id`.
 
-### Entity cache prefixes
-
-Duplicate explicit cache prefixes are detected for entities registered with a Drizzle registry, either
-as compiled definitions or in the bootstrap `config.cache.keyPrefix`. `CRUD()` resources wired without a
-registry, or registered as bare descriptors, must call `assertUniqueEntityCachePrefixes` themselves.
-
 ## Accepted differences between databases
 
 These differences are intentional. The differential suites accept exactly these behaviours.
@@ -503,10 +497,9 @@ These differences are intentional. The differential suites accept exactly these 
   repository passes the real total through and omits it when its re-check drops a row.
 - **List cursors** do not expire unless the list handler sets the opt-in `cursorTtlMs`.
 - **Tenant idempotency scopes** have two encodings, `fscope:v1:` and `tenant:N:`. Both are recognised.
-- **Retention is manual.** Call `prune` on the idempotency, outbox delivery, inbox, audit, job, job-progress and outbox
-  table retention stores on a schedule; nothing is deleted automatically. Outbox table rows are deleted only once the
-  delivery store reports their event published, so keep that retention shorter than the delivery-record retention.
-  D1 job-progress rows (fenced by a lease table without job status) are not pruned and grow until you delete them.
+- **Outbox table and D1 job-progress retention.** Outbox table rows are deleted only once the delivery store reports
+  their event published, so keep that retention shorter than the delivery-record retention. D1 job-progress rows (fenced
+  by a lease table without job status) are not pruned and grow until you delete them.
 
 ## Jobs and schedules
 
