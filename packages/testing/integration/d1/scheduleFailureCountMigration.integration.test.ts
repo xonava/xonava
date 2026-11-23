@@ -25,6 +25,8 @@ describe("D1 migration 0007_schedule_failure_count", () => {
     fixture = await openD1Fixture()
     const d1 = fixture.db
     // The fixture bootstrap already ran 0007 against a database without a schedules table: it was skipped, not failed.
+    // 0010 (applied by the bootstrap) created the shipped schedules table; this suite starts from the pre-0007 shape.
+    await d1.exec("DROP TABLE IF EXISTS schedules")
     await d1.exec(PRE_0007)
     const past = Date.now() - 60_000
     const later = Date.now() + 3_600_000

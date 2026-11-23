@@ -15,8 +15,6 @@ const SCHEMA = "eq_framework_schema"
 const VERSION_SCHEMA = "eq_framework_version"
 /** Tables the reference migrations create for the @xonava/testing fixtures only; no store reads them, so the Drizzle schema omits them. */
 const FIXTURE_ONLY = ["records", "idempotency", "outbox", "audit", "cache_generations", "leases", "finalizers", "ev1_business_effects", "j1_jobs"]
-/** The fixture's `job_progress -> j1_jobs` key: deployments fence progress on their own jobs table, so the Drizzle schema has no such key. */
-const FIXTURE_ONLY_FOREIGN_KEYS = ["job_progress_job_id_fkey"]
 
 const dialect = new PgDialect()
 const render = (value: SQL) => dialect.sqlToQuery(value).sql
@@ -41,7 +39,7 @@ async function catalogShapes(pool: pg.Pool, schema: string): Promise<Record<stri
       uniques: sortedRecord(indexes.filter((index) => index.unique && !index.primary).map((index) => [index.name, index.columns])),
       indexes: sortedRecord(indexes.filter((index) => !index.unique).map((index) => [index.name, { columns: index.columns, where: index.predicate === null ? null : normalizeSqlExpression(index.predicate) }])),
       checks: sortedRecord(constraints.filter((constraint) => constraint.contype === "c").map((constraint) => [constraint.conname, constraint.definition])),
-      foreignKeys: sortedRecord(constraints.filter((constraint) => constraint.contype === "f" && !FIXTURE_ONLY_FOREIGN_KEYS.includes(constraint.conname)).map((constraint) => [constraint.conname, normalizeSqlExpression(String(constraint.definition).replace(`${schema}.`, ""))])),
+      foreignKeys: sortedRecord(constraints.filter((constraint) => constraint.contype === "f").map((constraint) => [constraint.conname, normalizeSqlExpression(String(constraint.definition).replace(`${schema}.`, ""))])),
     }])
   }
   return sortedRecord(shapes)
@@ -108,7 +106,7 @@ describe("PostgreSQL framework schema matches the shipped reference migrations",
     const catalog = await catalogShapes(pool, SCHEMA)
     const drizzle = await drizzleShapes(pool, SCHEMA, Object.values(createPgFrameworkSchema({ schema: SCHEMA })))
     expectSameTables(catalog, drizzle)
-    expect(Object.keys(drizzle)).toHaveLength(11)
+    expect(Object.keys(drizzle)).toHaveLength(18)
   })
 
   it("keeps the shapes after the migrations are re-applied", async () => {

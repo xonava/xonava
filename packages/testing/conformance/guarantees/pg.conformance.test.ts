@@ -2,11 +2,12 @@ import { afterAll, beforeAll, describe, expect, it as vitestIt } from "vitest"
 import { fileURLToPath } from "node:url"
 import pg from "pg"
 import { drizzle } from "drizzle-orm/node-postgres"
-import { bigint, boolean, doublePrecision, integer, jsonb, numeric, pgSchema, text, timestamp } from "drizzle-orm/pg-core"
+import { bigint, boolean, doublePrecision, integer, numeric, pgSchema, text, timestamp } from "drizzle-orm/pg-core"
 import {
   DrizzleEntityRegistry, assertPgFrameworkSchemaVersion, createDrizzleAuditSinkFactory, createDrizzleOutboxSinkFactory,
   createDrizzlePersistenceProvider, createDrizzlePgIdempotencyStore, getDrizzleSession,
 } from "@xonava/adapters/drizzle-pg"
+import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { createDbTagGenerationStore } from "@xonava/adapters/cache"
 import { createTenantScopedPersistenceProvider, type InteractiveTransactionProvider } from "@xonava/core/persistence"
 import { Predicate } from "@xonava/core/domain"
@@ -23,30 +24,15 @@ import {
 
 assertRunsBuiltAdapter()
 
-// The shipped migrations are applied, as shipped, to a schema of their own. The business, audit, outbox, idempotency and
-// generation tables are deployment-owned (the framework migrations do not create them), so the suite creates them beside
-// the framework schema in their documented shapes.
+// The shipped migrations are applied, as shipped, to a schema of their own. The audit, outbox, idempotency and tag generation tables
+// come from them, mapped with the adapter's own Drizzle definitions (@xonava/adapters/drizzle-pg/schema). Only the business tables
+// are deployment-owned and created here.
 const FRAMEWORK_SCHEMA = "xonava_guarantee_framework"
 const APP_SCHEMA = "xonava_guarantee_app"
 const app = pgSchema(APP_SCHEMA)
 const records = app.table("records", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), name: text("name").notNull(), status: text("status").notNull(), version: integer("version").notNull() })
-const audit = app.table("audit", {
-  id: text("id").primaryKey(), createdAt: timestamp("created_at", { withTimezone: true }).notNull(), tenantId: text("tenant_id"), action: text("action").notNull(),
-  resourceType: text("resource_type").notNull(), resourceId: text("resource_id").notNull(), actorId: text("actor_id").notNull(), actorType: text("actor_type").notNull(),
-  impersonatedByAdminId: text("impersonated_by_admin_id"), oldValue: text("old_value"), newValue: text("new_value"), metadata: text("metadata"),
-})
-const outbox = app.table("outbox", {
-  id: text("id").primaryKey(), tenantId: text("tenant_id"), idempotencyScope: text("idempotency_scope").notNull(), idempotencyKey: text("idempotency_key").notNull(),
-  eventFingerprint: text("event_fingerprint").notNull(), eventType: text("event_type").notNull(), eventVersion: integer("event_version").notNull(),
-  aggregateType: text("aggregate_type").notNull(), aggregateId: text("aggregate_id").notNull(), payload: jsonb("payload").notNull(), occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
-})
-const idempotency = app.table("idempotency", {
-  id: text("id").notNull(), scope: text("scope").notNull(), key: text("key").notNull(), fingerprint: text("fingerprint").notNull(), token: text("token").notNull(), status: text("status").notNull(),
-  result: text("result"), resourceEntity: text("resource_entity"), resourceId: text("resource_id"), resourceVersion: text("resource_version"), pendingInvalidations: text("pending_invalidations"),
-  finalizerClaimOwner: text("finalizer_claim_owner"), finalizerClaimToken: text("finalizer_claim_token"), finalizerClaimExpiresAt: timestamp("finalizer_claim_expires_at", { withTimezone: true }),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull(), completedAt: timestamp("completed_at", { withTimezone: true }),
-})
-const generations = app.table("tag_generations", { tag: text("tag").primaryKey(), generation: integer("generation").notNull() })
+const framework = createPgFrameworkSchema({ schema: FRAMEWORK_SCHEMA })
+const { auditRecords: audit, outboxEvents: outbox, idempotencyReceipts: idempotency, tagGenerations: generations } = framework
 
 // The business table of the predicate pushdown scenarios: every column kind a predicate can compare.
 const pushdownRows = app.table("pushdown_rows", {
@@ -59,10 +45,6 @@ const pushdown = pushdownEntity(PUSHDOWN_COLUMNS)
 const APP_DDL = `
 CREATE SCHEMA ${APP_SCHEMA};
 CREATE TABLE ${APP_SCHEMA}.records (id text PRIMARY KEY, tenant_id text NOT NULL, name text NOT NULL, status text NOT NULL, version integer NOT NULL);
-CREATE TABLE ${APP_SCHEMA}.audit (id text PRIMARY KEY, created_at timestamptz NOT NULL, tenant_id text, action text NOT NULL, resource_type text NOT NULL, resource_id text NOT NULL, actor_id text NOT NULL, actor_type text NOT NULL, impersonated_by_admin_id text, old_value text, new_value text, metadata text);
-CREATE TABLE ${APP_SCHEMA}.outbox (id text PRIMARY KEY, tenant_id text, idempotency_scope text NOT NULL, idempotency_key text NOT NULL, event_fingerprint text NOT NULL, event_type text NOT NULL, event_version integer NOT NULL, aggregate_type text NOT NULL, aggregate_id text NOT NULL, payload jsonb NOT NULL, occurred_at timestamptz NOT NULL, UNIQUE (idempotency_scope, idempotency_key));
-CREATE TABLE ${APP_SCHEMA}.idempotency (id text NOT NULL, scope text NOT NULL, key text NOT NULL, fingerprint text NOT NULL, token text NOT NULL, status text NOT NULL, result text, resource_entity text, resource_id text, resource_version text, pending_invalidations text, finalizer_claim_owner text, finalizer_claim_token text, finalizer_claim_expires_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(), completed_at timestamptz, PRIMARY KEY (scope, key));
-CREATE TABLE ${APP_SCHEMA}.tag_generations (tag text PRIMARY KEY, generation integer NOT NULL);
 CREATE TABLE ${APP_SCHEMA}.pushdown_rows (id integer PRIMARY KEY, t text NOT NULL, tn text, i integer, bi bigint, dec numeric(15,4), decw numeric(24,4), dbl double precision, b boolean, ts timestamptz(3), ts2 timestamp(3));`
 
 // Evidence is written only when every test below passes; see ConformanceEvidenceTracker.
@@ -107,7 +89,7 @@ const driver: GuaranteeDriver = {
     ],
     unstorableVectors: [...NOT_SCALAR_VECTORS, ...BEYOND_INT64_VECTORS],
   },
-  async reset() { await pool.query(`TRUNCATE ${APP_SCHEMA}.records, ${APP_SCHEMA}.audit, ${APP_SCHEMA}.outbox, ${APP_SCHEMA}.idempotency, ${APP_SCHEMA}.tag_generations`) },
+  async reset() { await pool.query(`TRUNCATE ${APP_SCHEMA}.records, ${FRAMEWORK_SCHEMA}.audit_records, ${FRAMEWORK_SCHEMA}.outbox_events, ${FRAMEWORK_SCHEMA}.idempotency_receipts, ${FRAMEWORK_SCHEMA}.tag_generations`) },
   async atomically(work: AtomicWork) {
     await provider.runInTransaction(async (scoped) => {
       if (work.update) {
@@ -132,10 +114,10 @@ const driver: GuaranteeDriver = {
   async observe(): Promise<Observed> {
     const observed: Observed = { records: {}, audit: [], outbox: [], receipts: [], generations: {} }
     for (const row of await rows<{ id: string; tenant_id: string; name: string; status: string; version: number }>(`SELECT * FROM ${APP_SCHEMA}.records ORDER BY id`)) observed.records[row.id] = { tenantId: row.tenant_id, name: row.name, status: row.status, version: Number(row.version) }
-    observed.audit = (await rows<{ id: string }>(`SELECT id FROM ${APP_SCHEMA}.audit ORDER BY id`)).map(row => row.id)
-    observed.outbox = (await rows<{ id: string }>(`SELECT id FROM ${APP_SCHEMA}.outbox ORDER BY id`)).map(row => row.id)
-    observed.receipts = (await rows<{ scope: string; key: string; status: string; pending: boolean }>(`SELECT scope, key, status, pending_invalidations IS NOT NULL AS pending FROM ${APP_SCHEMA}.idempotency ORDER BY scope, key`)).map(row => ({ scope: row.scope, key: row.key, status: row.status, pendingInvalidations: row.pending }))
-    for (const row of await rows<{ tag: string; generation: number }>(`SELECT tag, generation FROM ${APP_SCHEMA}.tag_generations ORDER BY tag`)) observed.generations[row.tag] = Number(row.generation)
+    observed.audit = (await rows<{ id: string }>(`SELECT id FROM ${FRAMEWORK_SCHEMA}.audit_records ORDER BY id`)).map(row => row.id)
+    observed.outbox = (await rows<{ id: string }>(`SELECT id FROM ${FRAMEWORK_SCHEMA}.outbox_events ORDER BY id`)).map(row => row.id)
+    observed.receipts = (await rows<{ scope: string; key: string; status: string; pending: boolean }>(`SELECT scope, key, status, pending_invalidations IS NOT NULL AS pending FROM ${FRAMEWORK_SCHEMA}.idempotency_receipts ORDER BY scope, key`)).map(row => ({ scope: row.scope, key: row.key, status: row.status, pendingInvalidations: row.pending }))
+    for (const row of await rows<{ tag: string; generation: number }>(`SELECT tag, generation FROM ${FRAMEWORK_SCHEMA}.tag_generations ORDER BY tag`)) observed.generations[row.tag] = Number(row.generation)
     return observed
   },
   async tamper({ id, set }) {

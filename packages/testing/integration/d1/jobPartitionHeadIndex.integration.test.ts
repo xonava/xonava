@@ -26,6 +26,8 @@ describe("D1 job partition-head index", () => {
   const captured: Array<{ sql: string; params: unknown[] }> = []
   beforeAll(async () => {
     fixture = await temporaryD1Fixture() // bootstraps every fixture migration; 0003 skips its index while the fixture has no jobs table
+    await fixture.db.exec("DROP TABLE IF EXISTS jobs") // 0010 created the shipped tables; this suite measures the plan on its own shape
+    await fixture.db.exec("DROP TABLE IF EXISTS job_executions")
     await fixture.db.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, job_type TEXT, job_version INTEGER, tenant_id TEXT, scope TEXT, payload TEXT, status TEXT, priority INTEGER, attempts INTEGER NOT NULL, max_attempts INTEGER NOT NULL, run_at INTEGER, next_attempt_at INTEGER, lease_owner TEXT, lease_expires_at INTEGER, claim_token TEXT, idempotency_key TEXT, idempotency_scope TEXT, fingerprint TEXT, correlation_id TEXT, last_error TEXT, result_payload TEXT, metadata TEXT, created_at INTEGER, started_at INTEGER, completed_at INTEGER, partition_key TEXT)")
     await fixture.db.exec("CREATE TABLE job_executions (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, attempt INTEGER, worker_id TEXT, status TEXT, error_message TEXT, started_at INTEGER, finished_at INTEGER)")
     // 30 000 rows, almost all finished; 0.2 % are due or running, spread over many partitions.
@@ -65,6 +67,7 @@ describe("D1 job partition-head index", () => {
   it("bootstrapping a fixture without a jobs table skips the index instead of failing", async () => {
     const empty = await temporaryD1Fixture()
     try {
+      await empty.db.exec("DROP TABLE jobs") // 0010 created the shipped jobs table; a deployment that ran 0001 to 0009 only has none (the index goes with the table)
       expect((await empty.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'jobs_partition_head_idx'").all()).results).toHaveLength(0)
       expect(await applyD1Migration(empty.db, "0003_job_partition_head_index.sql")).toBe(false)
     } finally { await empty.close(); await empty.cleanup() }

@@ -4,7 +4,7 @@ import { getTableConfig, SQLiteSyncDialect, type SQLiteTable } from "drizzle-orm
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { runFrameworkStartupChecks } from "@xonava/core/bootstrap"
 import { ConfigurationError } from "@xonava/core/domain"
-import { assertD1FrameworkSchemaVersion, createD1FrameworkSchemaCheck } from "@xonava/adapters/drizzle-d1"
+import { assertD1FrameworkSchemaVersion, createD1FrameworkSchemaCheck, D1_IDEMPOTENCY_ASSERTION_CAPABILITY } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema, D1_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-d1/schema"
 import { applyShippedD1Migrations as applyShipped, d1MigrationStatements as statements } from "./frameworkMigrations.js"
 import { expectSameTables, normalizeSqlExpression, readShippedMigrations, sortedRecord, type ColumnShape, type TableShape } from "../shared/frameworkSchemaShape.js"
@@ -15,6 +15,8 @@ const RETAINED_LEGACY = ["framework_workflow_signals_before_0008"]
 const FIXTURE_ONLY = ["framework_records", "framework_idempotency", "framework_outbox", "framework_audit", "framework_cache_generations", "framework_leases", "framework_finalizers", "framework_ev1_business_effects"]
 /** Drizzle cannot declare triggers; these stay in reference migration 0001 (a custom drizzle-kit migration for drizzle-kit users). */
 const TRIGGERS = ["framework_temporal_heads_initial", "framework_temporal_heads_transition"]
+/** The ownership fence of the idempotency assertion table (0010) is a trigger Drizzle cannot declare either; the table's `idempotencyAssertionCapability` token stands for it. */
+const ASSERTION_TRIGGER = { name: "idempotency_assertions_ownership_fence", tbl_name: "idempotency_assertions" }
 
 type D1 = Awaited<ReturnType<Miniflare["getD1Database"]>>
 type Row = Record<string, unknown>
@@ -120,11 +122,21 @@ describe("D1 framework schema matches the shipped reference migrations", () => {
     const catalog = await catalogShapes(db)
     const drizzle = drizzleShapes(Object.values(createD1FrameworkSchema()))
     expectSameTables(catalog, drizzle)
-    expect(Object.keys(drizzle)).toHaveLength(12)
+    expect(Object.keys(drizzle)).toHaveLength(20)
   })
 
-  it("leaves only the temporal triggers to the reference migration", async () => {
-    expect((await all(db, "SELECT name, tbl_name FROM sqlite_master WHERE type = 'trigger' ORDER BY name"))).toEqual(TRIGGERS.map((name) => ({ name, tbl_name: "framework_temporal_heads" })))
+  it("leaves only the temporal triggers and the idempotency ownership fence to the reference migrations", async () => {
+    expect((await all(db, "SELECT name, tbl_name FROM sqlite_master WHERE type = 'trigger' ORDER BY name"))).toEqual([...TRIGGERS.map((name) => ({ name, tbl_name: "framework_temporal_heads" })), ASSERTION_TRIGGER].sort((a, b) => a.name.localeCompare(b.name)))
+  })
+
+  it("marks the assertion table with the adapter-owned ownership fence capability", () => {
+    expect((createD1FrameworkSchema().idempotencyAssertions as unknown as { idempotencyAssertionCapability: unknown }).idempotencyAssertionCapability).toBe(D1_IDEMPOTENCY_ASSERTION_CAPABILITY)
+  })
+
+  it("keeps the shapes after 0010 is applied again", async () => {
+    const file = (await readShippedMigrations("d1")).find((migration) => migration.name === "0010_remaining_framework_tables.sql")!
+    for (const statement of statements(file.sql)) await db.exec(statement)
+    expectSameTables(await catalogShapes(db), drizzleShapes(Object.values(createD1FrameworkSchema())))
   })
 
   it("records every shipped migration in the schema version table", async () => {

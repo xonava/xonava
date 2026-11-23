@@ -2,15 +2,16 @@ import { afterAll, beforeAll, describe, expect, it as vitestIt } from "vitest"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
 import { drizzle } from "drizzle-orm/d1"
-import { integer, numeric, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
+import { integer, numeric, real, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import {
-  D1_IDEMPOTENCY_ASSERTION_CAPABILITY, DrizzleEntityRegistry, assertD1FrameworkSchemaVersion, createDrizzleD1IdempotencyStore, createDrizzlePersistenceProvider,
+  DrizzleEntityRegistry, assertD1FrameworkSchemaVersion, createDrizzleD1IdempotencyStore, createDrizzlePersistenceProvider,
   type DrizzleD1Command,
 } from "@xonava/adapters/drizzle-d1"
+import { xonavaAuditRecords, xonavaIdempotencyAssertions, xonavaIdempotencyReceipts, xonavaOutboxEvents, xonavaTagGenerations } from "@xonava/adapters/drizzle-d1/schema"
 import { Predicate } from "@xonava/core/domain"
-import type { OutboxRecord } from "@xonava/core/events"
 import type { AtomicBatchItem, AtomicBatchPlan, AtomicBatchResult, PersistenceProvider, TenantScopedAtomicBatchCommandEncoder } from "@xonava/core/persistence"
 import { openShippedD1Database, type D1Fixture } from "../../integration/d1/database.js"
+import { mapNestedOutboxRecord } from "../../integration/shared/nestedDurableEffects.js"
 import { pushdownEntity, type PredicatePushdownDriver, type PushdownColumn } from "./predicatePushdown.js"
 import { BEYOND_2_53_VECTORS, BEYOND_INT64_VECTORS, NON_FINITE_VECTORS, NOT_SCALAR_VECTORS, beyondSafeInteger, hasNul, infinite, nonFinite, outsideDecimal15x4, outsideInt32, outsideInt64, rule } from "./pushdownStorability.js"
 import { ConformanceEvidenceTracker } from "../../src/conformance/guaranteeEvidence.js"
@@ -21,28 +22,15 @@ import {
 
 assertRunsBuiltAdapter()
 
-// The shipped migrations are applied, as shipped, to a fresh local D1 database. The business, audit, outbox, idempotency,
-// assertion and generation tables are deployment-owned (the framework migrations do not create them), so the suite creates
-// them beside the framework tables in their documented shapes, including the ownership-fence trigger the adapter verifies.
+// The shipped migrations are applied, as shipped, to a fresh local D1 database. The audit, outbox, idempotency, assertion (with its
+// ownership-fence trigger) and tag generation tables come from them, mapped with the adapter's own Drizzle definitions
+// (@xonava/adapters/drizzle-d1/schema). Only the business tables are deployment-owned and created here.
 const records = sqliteTable("guarantee_records", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), name: text("name").notNull(), status: text("status").notNull(), version: integer("version").notNull() })
-const audit = sqliteTable("guarantee_audit", {
-  id: text("id").primaryKey(), createdAt: integer("created_at", { mode: "timestamp_ms" }), tenantId: text("tenant_id"), action: text("action").notNull(), resourceType: text("resource_type"), resourceId: text("resource_id"),
-  actorId: text("actor_id"), actorType: text("actor_type"), impersonatedByAdminId: text("impersonated_by_admin_id"), oldValue: text("old_value"), newValue: text("new_value"), metadata: text("metadata"),
-})
-const outbox = sqliteTable("guarantee_outbox", {
-  id: text("id").primaryKey(), type: text("type"), payload: text("payload"), idempotencyScope: text("idempotency_scope").notNull(), idempotencyKey: text("idempotency_key").notNull(), eventFingerprint: text("event_fingerprint").notNull(), provenance: text("provenance"),
-}, (table) => [uniqueIndex("guarantee_outbox_identity").on(table.idempotencyScope, table.idempotencyKey)])
-const idempotency = sqliteTable("guarantee_idempotency", {
-  id: text("id").primaryKey(), scope: text("scope"), key: text("key"), fingerprint: text("fingerprint"), token: text("token"), status: text("status"),
-  result: text("result"), resourceEntity: text("resource_entity"), resourceId: text("resource_id"), resourceVersion: text("resource_version"),
-  pendingInvalidations: text("pending_invalidations"), finalizerClaimOwner: text("finalizer_claim_owner"), finalizerClaimToken: text("finalizer_claim_token"),
-  finalizerClaimExpiresAt: integer("finalizer_claim_expires_at"), createdAt: integer("created_at"), completedAt: integer("completed_at"),
-})
-const assertions = Object.assign(sqliteTable("guarantee_assertions", {
-  scope: text("scope"), key: text("key"), fingerprint: text("fingerprint"), token: text("token"),
-  expectedAffectedRows: integer("expected_affected_rows"), actualAffectedRows: integer("actual_affected_rows"),
-}), { idempotencyAssertionCapability: D1_IDEMPOTENCY_ASSERTION_CAPABILITY })
-const generations = sqliteTable("guarantee_tag_generations", { tag: text("tag").primaryKey(), generation: integer("generation").notNull() })
+const audit = xonavaAuditRecords
+const outbox = xonavaOutboxEvents
+const idempotency = xonavaIdempotencyReceipts
+const assertions = xonavaIdempotencyAssertions
+const generations = xonavaTagGenerations
 
 // The business table of the predicate pushdown scenarios. SQLite has no 128-bit or fixed-scale types: DECIMAL is NUMERIC affinity,
 // INTEGER holds 64 bits but D1 returns numbers (so integers past 2^53 do not survive the binding), and there is one temporal
@@ -57,12 +45,6 @@ const pushdown = pushdownEntity(PUSHDOWN_COLUMNS)
 const APP_DDL = [
   "CREATE TABLE pushdown_rows (id INTEGER PRIMARY KEY, t TEXT NOT NULL, tn TEXT, i INTEGER, bi INTEGER, dec NUMERIC, dbl REAL, b INTEGER, ts INTEGER)",
   "CREATE TABLE guarantee_records (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, version INTEGER NOT NULL)",
-  "CREATE TABLE guarantee_audit (id TEXT PRIMARY KEY, created_at INTEGER, tenant_id TEXT, action TEXT NOT NULL, resource_type TEXT, resource_id TEXT, actor_id TEXT, actor_type TEXT, impersonated_by_admin_id TEXT, old_value TEXT, new_value TEXT, metadata TEXT)",
-  "CREATE TABLE guarantee_outbox (id TEXT PRIMARY KEY, type TEXT, payload TEXT, idempotency_scope TEXT NOT NULL, idempotency_key TEXT NOT NULL, event_fingerprint TEXT NOT NULL, provenance TEXT, UNIQUE (idempotency_scope, idempotency_key))",
-  "CREATE TABLE guarantee_idempotency (id TEXT PRIMARY KEY, scope TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, token TEXT NOT NULL, status TEXT NOT NULL, result TEXT, resource_entity TEXT, resource_id TEXT, resource_version TEXT, pending_invalidations TEXT, finalizer_claim_owner TEXT, finalizer_claim_token TEXT, finalizer_claim_expires_at INTEGER, created_at INTEGER NOT NULL, completed_at INTEGER, UNIQUE (scope, key))",
-  "CREATE TABLE guarantee_assertions (scope TEXT, key TEXT, fingerprint TEXT, token TEXT, expected_affected_rows INTEGER, actual_affected_rows INTEGER, CHECK (expected_affected_rows IS NULL OR expected_affected_rows = actual_affected_rows))",
-  "CREATE TRIGGER guarantee_ownership_fence BEFORE INSERT ON guarantee_assertions WHEN NEW.expected_affected_rows IS NULL AND NOT EXISTS (SELECT 1 FROM guarantee_idempotency WHERE scope = NEW.scope AND key = NEW.key AND fingerprint = NEW.fingerprint AND token = NEW.token AND status = 'in-progress') BEGIN SELECT RAISE(ABORT, 'idempotency ownership lost'); END",
-  "CREATE TABLE guarantee_tag_generations (tag TEXT PRIMARY KEY, generation INTEGER NOT NULL)",
 ]
 const guarantees = ["transaction.atomicBatch", "persistence.conditionalVersionedMutation", "persistence.conditionalAuthorizedMutation", "idempotency.atomicCommitReceipt", "audit.atomic", "outbox.atomic", "cacheGeneration.atomic", "predicate.pushdownEquivalence"] as const
 
@@ -112,7 +94,7 @@ const driver: GuaranteeDriver = {
     ],
     unstorableVectors: [...NOT_SCALAR_VECTORS, ...BEYOND_INT64_VECTORS, ...NON_FINITE_VECTORS, ...BEYOND_2_53_VECTORS],
   },
-  async reset() { for (const table of ["guarantee_records", "guarantee_audit", "guarantee_outbox", "guarantee_idempotency", "guarantee_assertions", "guarantee_tag_generations"]) await run(`DELETE FROM ${table}`) },
+  async reset() { for (const table of ["guarantee_records", "audit_records", "outbox_events", "idempotency_receipts", "idempotency_assertions", "tag_generations"]) await run(`DELETE FROM ${table}`) },
   async atomically(work: AtomicWork) {
     const items: AtomicBatchItem<DrizzleD1Command>[] = []
     const command = (tenantId: string, body: Record<string, unknown>) => items.push({ kind: "command", command: provider.createTenantScopedCommandEncoder(tenantId).encode({ entity: "GuaranteeRecord", ...body } as never) })
@@ -132,10 +114,10 @@ const driver: GuaranteeDriver = {
   async observe(): Promise<Observed> {
     const observed: Observed = { records: {}, audit: [], outbox: [], receipts: [], generations: {} }
     for (const row of await all<{ id: string; tenant_id: string; name: string; status: string; version: number }>("SELECT * FROM guarantee_records ORDER BY id")) observed.records[row.id] = { tenantId: row.tenant_id, name: row.name, status: row.status, version: Number(row.version) }
-    observed.audit = (await all<{ id: string }>("SELECT id FROM guarantee_audit ORDER BY id")).map(row => row.id)
-    observed.outbox = (await all<{ id: string }>("SELECT id FROM guarantee_outbox ORDER BY id")).map(row => row.id)
-    observed.receipts = (await all<{ scope: string; key: string; status: string; pending: number }>("SELECT scope, key, status, pending_invalidations IS NOT NULL AS pending FROM guarantee_idempotency ORDER BY scope, key")).map(row => ({ scope: row.scope, key: row.key, status: row.status, pendingInvalidations: Number(row.pending) === 1 }))
-    for (const row of await all<{ tag: string; generation: number }>("SELECT tag, generation FROM guarantee_tag_generations ORDER BY tag")) observed.generations[row.tag] = Number(row.generation)
+    observed.audit = (await all<{ id: string }>("SELECT id FROM audit_records ORDER BY id")).map(row => row.id)
+    observed.outbox = (await all<{ id: string }>("SELECT id FROM outbox_events ORDER BY id")).map(row => row.id)
+    observed.receipts = (await all<{ scope: string; key: string; status: string; pending: number }>("SELECT scope, key, status, pending_invalidations IS NOT NULL AS pending FROM idempotency_receipts ORDER BY scope, key")).map(row => ({ scope: row.scope, key: row.key, status: row.status, pendingInvalidations: Number(row.pending) === 1 }))
+    for (const row of await all<{ tag: string; generation: number }>("SELECT tag, generation FROM tag_generations ORDER BY tag")) observed.generations[row.tag] = Number(row.generation)
     return observed
   },
   async tamper({ id, set }) {
@@ -159,7 +141,7 @@ describe("D1 guarantee conformance through the adapter", () => {
     const registry = new DrizzleEntityRegistry().register(guaranteeRecordEntity as never, records, { id: records.id, tenantId: records.tenantId, name: records.name, status: records.status, version: records.version })
     provider = createDrizzlePersistenceProvider({
       db, registry, auditTable: audit, outboxTable: outbox, idempotencyTable: idempotency, idempotencyAssertionTable: assertions, mutationAssertionTable: assertions, tagGenerationTable: generations,
-      mapOutboxRecord: (record: OutboxRecord) => ({ type: record.type, payload: JSON.stringify(record.payload) }),
+      mapOutboxRecord: mapNestedOutboxRecord,
     } as never) as AtomicProvider
     registry.register(pushdown as never, pushdownRows, { id: pushdownRows.id, t: pushdownRows.t, tn: pushdownRows.tn, i: pushdownRows.i, bi: pushdownRows.bi, dec: pushdownRows.dec, dbl: pushdownRows.dbl, b: pushdownRows.b, ts: pushdownRows.ts })
     pushdownRepository = provider.repository(pushdown) as PredicatePushdownDriver["repository"]
