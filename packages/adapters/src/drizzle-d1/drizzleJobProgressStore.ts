@@ -57,7 +57,9 @@ export class DrizzleD1JobProgressStore implements JobProgressPort, JobProgressRe
       id: columnName(options.jobColumns, "id"), status: columnName(options.jobColumns, "status"), workerId: columnName(options.jobColumns, "leaseOwner"),
       claimToken: columnName(options.jobColumns, "claimToken"), attempt: columnName(options.jobColumns, "attempts"), leaseExpiresAt: columnName(options.jobColumns, "leaseExpiresAt"),
     } as Partial<D1JobProgressFenceColumns> : {}
-    const merged = { ...DEFAULT_FENCE_COLUMNS, ...fromJobStore, ...(options.fenceColumns ?? {}) }
+    // A column the job store's map does not declare keeps the shipped name instead of becoming undefined.
+    const defined = (columns: Partial<D1JobProgressFenceColumns>) => Object.fromEntries(Object.entries(columns).filter(([, value]) => value !== undefined))
+    const merged = { ...DEFAULT_FENCE_COLUMNS, ...defined(fromJobStore), ...defined(options.fenceColumns ?? {}) }
     this.fence = {
       id: identifier(merged.id, "id"), status: identifier(merged.status, "status"), workerId: identifier(merged.workerId, "workerId"),
       claimToken: identifier(merged.claimToken, "claimToken"), attempt: identifier(merged.attempt, "attempt"), leaseExpiresAt: identifier(merged.leaseExpiresAt, "leaseExpiresAt"),

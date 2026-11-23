@@ -52,6 +52,9 @@ describe("MySQL workflow store: closing pending receipts", () => {
       expect(await store.cancel("wf1"), status).toBe(true)
       expect(events, status).toEqual(["begin", "commit", "release"])
       expect(calls.find((call) => call.sql.startsWith("SELECT status"))!.sql, status).toBe("SELECT status FROM `workflows` WHERE id=? FOR UPDATE")
+      expect(calls.find((call) => call.sql.startsWith("SELECT status"))!.params, status).toEqual(["wf1"])
+      expect(calls.find((call) => call.sql.startsWith("UPDATE `workflows`"))!.params, status).toEqual(["wf1"])
+      expect(calls.find((call) => call.sql.startsWith("UPDATE `workflows`"))!.sql, status).toContain("status=IF(JSON_LENGTH(compensation_stack)>0,'compensating','cancelled')")
       if (reason === null) expect(closes(calls), status).toEqual([]); else expect(closes(calls).map((call) => [call.sql, call.params]), status).toEqual([[CLOSE, ["cancelled", "wf1"]]])
     }
     const nothing = build(() => header(0))
@@ -79,6 +82,13 @@ describe("MySQL workflow store: closing pending receipts", () => {
       return has(call, "SELECT id FROM") ? [] : header(1)
     })
     await delivered.store.deliverSignal({ id: "s1", instanceId: "wf1", name: "go", payload: {} })
+    // A receipt for a name the instance waits on is consumed only while it is waiting: a running instance keeps it pending.
+    const running = build((call) => {
+      if (has(call, "FROM `workflows`") && has(call, "FOR UPDATE")) return [{ status: "running", wake_at: null, waiting_signal: "go", revision: 1 }]
+      return has(call, "SELECT id FROM") ? [] : header(1)
+    })
+    await running.store.deliverSignal({ id: "s2", instanceId: "wf1", name: "go", payload: {} })
+    expect(running.calls.some((call) => has(call, "SET consumed_at"))).toBe(false)
     expect(delivered.calls.some((call) => has(call, "consumed_at IS NULL AND closed_at IS NULL ORDER BY consumed_at,closed_at,seq LIMIT 1 FOR UPDATE"))).toBe(true)
   })
 })

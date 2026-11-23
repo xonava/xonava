@@ -82,6 +82,11 @@ describe("D1 schedule quarantine", () => {
     expect(ops[0]!.set).toEqual({ quarantinedAt: null, quarantineReason: null })
     expect(norm(ops[0]!.where!.sql)).toBe('("schedules"."id" = ? and "schedules"."quarantined_at" is not null)')
     await expect(build(() => changes(0)).store.clearScheduleQuarantine("ok")).resolves.toBe(false)
-    await expect(build(() => changes(1), withoutQuarantine()).store.clearScheduleQuarantine("bad")).rejects.toThrow(ConfigurationError)
+    await expect(build(() => changes(1), withoutQuarantine()).store.clearScheduleQuarantine("bad")).rejects.toThrow(new ConfigurationError("Schedule store is missing the 'quarantinedAt' and 'quarantineReason' columns in its column map"))
+    // Either column missing is enough to refuse.
+    for (const key of ["quarantinedAt", "quarantineReason"]) {
+      const partial = Object.fromEntries(Object.entries(allColumns).filter(([name]) => name !== key))
+      await expect(build(() => changes(1), partial).store.clearScheduleQuarantine("bad"), key).rejects.toThrow(ConfigurationError)
+    }
   })
 })

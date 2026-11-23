@@ -306,6 +306,11 @@ describe("D1 job progress store", () => {
     expect(await store.prune()).toEqual({ deleted: 1 })
   })
 
+  it("counts a prune whose result carries no change count as zero deleted", async () => {
+    const stub = { prepare: () => ({ bind() { return this }, first: async () => null, run: async () => ({}) }), batch: async () => [] }
+    expect(await new DrizzleD1JobProgressStore(stub as never).prune()).toEqual({ deleted: 0 })
+  })
+
   it("honours another jobs table, progress table and column names, and refuses unsafe identifiers", async () => {
     d1.sqlite.exec("CREATE TABLE my_jobs (key TEXT PRIMARY KEY, state TEXT, owner TEXT, token TEXT, tries INTEGER, lease INTEGER)")
     d1.sqlite.exec("CREATE TABLE my_progress (job_id TEXT PRIMARY KEY, attempt INTEGER NOT NULL, sequence INTEGER NOT NULL, percent REAL, checkpoint TEXT, updated_at_ms INTEGER NOT NULL)")
@@ -319,6 +324,13 @@ describe("D1 job progress store", () => {
     const mapped = new DrizzleD1JobProgressStore(db(), { jobsTable: "my_jobs", progressTable: "my_progress", jobColumns: { id: named("key"), status: named("state"), leaseOwner: named("owner"), claimToken: named("token"), attempts: named("tries"), leaseExpiresAt: named("lease") } })
     d1.sqlite.exec("UPDATE my_jobs SET state = 'running'")
     expect(await mapped.write({ ...fence, jobId: "k1" }, 0, {})).toMatchObject({ sequence: 1 })
+    const refused = (options: object) => { try { new DrizzleD1JobProgressStore(db(), options as never) } catch (error) { return (error as Error).message } return "accepted" }
+    expect(refused({ jobsTable: "x y" })).toBe("Unsafe or missing D1 identifier for job progress 'jobsTable'")
+    expect(refused({ progressTable: 5 })).toBe("Unsafe or missing D1 identifier for job progress 'progressTable'")
+    for (const key of ["id", "status", "workerId", "claimToken", "attempt", "leaseExpiresAt"]) expect(refused({ fenceColumns: { [key]: "a b" } }), key).toBe(`Unsafe or missing D1 identifier for job progress '${key}'`)
+    // A job store map without some columns keeps the shipped names for them.
+    expect(refused({ jobColumns: { id: named("id") } })).toBe("accepted")
+    expect(refused({ jobColumns: {}, fenceColumns: { status: undefined } })).toBe("accepted")
     for (const options of [{ jobsTable: "jobs; DROP TABLE x" }, { progressTable: "" }, { fenceColumns: { id: "a b" } }, { jobsTable: "1jobs" }]) expect(() => new DrizzleD1JobProgressStore(db(), options)).toThrow(ConfigurationError)
   })
 })

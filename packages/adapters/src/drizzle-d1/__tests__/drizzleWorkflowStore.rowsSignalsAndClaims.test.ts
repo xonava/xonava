@@ -256,6 +256,13 @@ describe("d1 workflow store signal delivery and cancellation", () => {
     for (const [changes, expected] of [[1, true], [0, false], [2, false]] as const) expect(await stub({ batch: () => [{ success: true, meta: { changes } }, { success: true }] }).store.commit(fence, instance({ status: "succeeded" as never }))).toBe(expected)
   })
 
+  it("treats a batch result without a change count as a rejected commit or cancel", async () => {
+    for (const results of [[], [{ success: true }], [{ success: true, meta: {} }]]) {
+      expect(await stub({ batch: () => results }).store.commit(fence, instance({ status: "succeeded" as never }))).toBe(false)
+      expect(await stub({ batch: () => results }).store.cancel("wf1")).toBe(false)
+    }
+  })
+
   it("prunes closed receipts first, then consumed ones that no instance still resumes from, under one shared limit", async () => {
     const f = stub({ run: (sql) => ({ success: true, meta: { changes: sql.includes("closed_at_ms") ? 3 : 2 } }) })
     expect(await f.store.prune({ olderThanMs: 2 * 86_400_000, limit: 10 })).toEqual({ deleted: 5 })
