@@ -157,6 +157,8 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "column description varchar(255) [MySqlVarChar]",
     "column failure_count int [MySqlInt] not null default 0",
     "column authority mediumtext [MySqlText]",
+    "column quarantined_at datetime(3) [MySqlDateTime]",
+    "column quarantine_reason varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn]",
     "index schedules_due_idx (enabled, next_run_at)",
   ],
   "schemaVersion": [

@@ -175,6 +175,8 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column description text [SQLiteText]",
     "column failure_count integer [SQLiteInteger] not null default 0",
     "column authority text [SQLiteText]",
+    "column quarantined_at integer [SQLiteTimestamp]",
+    "column quarantine_reason text [SQLiteText]",
     "index schedules_due_idx (enabled, next_run_at)",
   ],
   "schemaVersion": [

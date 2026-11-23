@@ -1,14 +1,14 @@
-import { and, asc, eq, gt, isNull, lte, lt, or, sql } from "drizzle-orm"
+import { and, asc, eq, gt, isNotNull, isNull, lte, lt, or, sql } from "drizzle-orm"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
-import { ConfigurationError, ValidationError } from "@xonava/core/domain"
-import type { FencedScheduleClaim, ScheduleStore, FencedAdvanceScheduleArgs, FencedReleaseScheduleArgs, RenewScheduleLeaseArgs } from "@xonava/core/execution"
-import type { ClaimDueSchedulesArgs, ScheduleClaim, ScheduleScope, OverlapPolicy, MisfirePolicy } from "@xonava/core/execution"
+import { ConfigurationError } from "@xonava/core/domain"
+import type { FencedScheduleClaim, ScheduleStore, ScheduleQuarantineAdmin, FencedAdvanceScheduleArgs, FencedReleaseScheduleArgs, RenewScheduleLeaseArgs } from "@xonava/core/execution"
+import type { ClaimDueSchedulesArgs, ScheduleClaim, OverlapPolicy, MisfirePolicy } from "@xonava/core/execution"
 import { assertDurableIdentifier, scheduleOccurrencesConsumed } from "@xonava/core/execution"
 import type { DrizzleColumnMap } from "../drizzle-shared/predicateCompiler"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import { getAffectedRows } from "./pgUtils"
 import { uuidv7 } from "uuidv7"
-import { decodePersistedJobScope, readPersistedScopeKey } from "../drizzle-shared/jobScope"
+import { decodeScheduleScope, INVALID_SCOPE_QUARANTINE, isInvalidScheduleScope, reportScheduleQuarantine } from "../drizzle-shared/scheduleQuarantine"
 import { readStoredAuthority } from "../drizzle-shared/executionAuthority"
 import { FAILURE_COUNT_INCREMENT_CEILING, readScheduleFailureCount } from "../drizzle-shared/scheduleFailureCount"
 
@@ -20,19 +20,11 @@ export interface DrizzleScheduleStoreConfig {
 
 const PLATFORM_TZ_FALLBACK = "UTC"
 
-function readScheduleScope(row: Record<string, unknown>): ScheduleScope {
-  const scope = row.scope
-  if (scope !== "tenant" && scope !== "platform" && scope !== "system") {
-    throw new ValidationError(`Schedule ${String(row.id)} has a missing or invalid scope`)
-  }
-  return scope
-}
-
 function toScheduleClaim(row: Record<string, unknown>): ScheduleClaim {
-  const scope = readScheduleScope(row)
   const tenantId = (row.tenantId as string) ?? null
+  const { scope, executionScope } = decodeScheduleScope(row.id, row.scope, tenantId, row.scopeKey)
   return {
-    scheduleId: row.id as string, scope, executionScope: decodePersistedJobScope(scope, tenantId, readPersistedScopeKey(row.scopeKey)), jobType: row.jobType as string,
+    scheduleId: row.id as string, scope, executionScope, jobType: row.jobType as string,
     jobVersion: row.jobVersion as number, tenantId, payload: row.payload as string,
     cronExpression: row.cronExpression as string, timezone: row.timezone as string,
     overlapPolicy: { type: (row.overlapPolicy as string) ?? "allow" } as OverlapPolicy,
@@ -43,7 +35,7 @@ function toScheduleClaim(row: Record<string, unknown>): ScheduleClaim {
   }
 }
 
-export class DrizzleScheduleStore implements ScheduleStore {
+export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAdmin {
   private static readonly REQUIRED_SCHEDULE_COLUMNS = [
     "id", "jobType", "jobVersion", "tenantId", "scope", "payload", "cronExpression", "timezone",
     "enabled", "overlapPolicy", "misfirePolicy", "nextRunAt", "lastRunAt", "lastStatus",
@@ -68,6 +60,8 @@ export class DrizzleScheduleStore implements ScheduleStore {
     const now = args.now ?? new Date()
     const leaseExpiresAt = sql`now() + (${args.leaseDurationMs} * interval '1 millisecond')`
     const lifecycleConditions = [
+      // A quarantined schedule is never claimed until an operator clears it.
+      ...(schedules.quarantinedAt ? [isNull(schedules.quarantinedAt)] : []),
       ...(schedules.paused ? [eq(schedules.paused, false)] : []),
       ...(schedules.effectiveFrom ? [or(isNull(schedules.effectiveFrom), lte(schedules.effectiveFrom, now))!] : []),
       ...(schedules.effectiveUntil ? [or(isNull(schedules.effectiveUntil), gt(schedules.effectiveUntil, now))!] : []),
@@ -105,12 +99,21 @@ export class DrizzleScheduleStore implements ScheduleStore {
     )).limit(claimedIds.length)
     // The re-read has no defined order; hand the claims back oldest-due first, the order they were won in.
     const claimOrder = new Map(claimedIds.map(({ id }, index) => [id, index]))
-    const claimed = [...(claimedRows as Record<string, unknown>[])].sort((a, b) => claimOrder.get(a.id as string)! - claimOrder.get(b.id as string)!).map((row) => ({
-      // Claiming marks the scheduler lease as running. Keep the execution state
-      // observed before that write for overlapPolicy decisions.
-      ...toScheduleClaim({ ...row, lastStatus: priorStatuses.get(row.id as string) ?? null }),
-      claimToken: row.claimToken as string,
-    }))
+    const claimed: FencedScheduleClaim[] = []
+    for (const row of [...(claimedRows as Record<string, unknown>[])].sort((a, b) => claimOrder.get(a.id as string)! - claimOrder.get(b.id as string)!)) {
+      const priorStatus = priorStatuses.get(row.id as string) ?? null
+      try {
+        // Claiming marks the scheduler lease as running. Keep the execution state
+        // observed before that write for overlapPolicy decisions.
+        claimed.push({ ...toScheduleClaim({ ...row, lastStatus: priorStatus }), claimToken: row.claimToken as string })
+      } catch (error) {
+        // A row that cannot be decoded is set aside and the rest of the batch goes on; without quarantine columns it fails the claim as before.
+        if (!isInvalidScheduleScope(error) || !schedules.quarantinedAt || !schedules.quarantineReason) throw error
+        const quarantined = await this.db.update(this.config.schedulesTable).set({ quarantinedAt: sql`now()`, quarantineReason: INVALID_SCOPE_QUARANTINE, lastStatus: priorStatus, leaseOwner: null, claimToken: null, leaseExpiresAt: null })
+          .where(and(eq(schedules.id!, row.id as string), eq(schedules.claimToken!, row.claimToken as string)))
+        if (getAffectedRows(quarantined) > 0) reportScheduleQuarantine(args, row.id as string, INVALID_SCOPE_QUARANTINE)
+      }
+    }
     const tenantIds = claimed.filter((claim) => claim.tenantId !== null).map((claim) => claim.tenantId as string)
     if (tenantIds.length > 0 && this.config.resolveTenantTimezones) {
       const tzMap = await this.config.resolveTenantTimezones(this.db, tenantIds, this.platformTimezone)
@@ -122,6 +125,14 @@ export class DrizzleScheduleStore implements ScheduleStore {
       if (!claim.timezone) claim.timezone = this.platformTimezone
     }
     return claimed
+  }
+
+  /** Clears a schedule's quarantine so it can be claimed again; false when it does not exist or is not quarantined. */
+  async clearScheduleQuarantine(scheduleId: string): Promise<boolean> {
+    const schedules = this.config.columnMap.schedules
+    if (!schedules.quarantinedAt || !schedules.quarantineReason) throw new ConfigurationError("Schedule store is missing the 'quarantinedAt' and 'quarantineReason' columns in its column map")
+    const result = await this.db.update(this.config.schedulesTable).set({ quarantinedAt: null, quarantineReason: null }).where(and(eq(schedules.id!, scheduleId), isNotNull(schedules.quarantinedAt)))
+    return getAffectedRows(result) > 0
   }
 
   async advanceSchedule(args: FencedAdvanceScheduleArgs): Promise<boolean> {

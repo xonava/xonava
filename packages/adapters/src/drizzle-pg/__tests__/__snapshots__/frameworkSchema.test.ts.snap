@@ -157,6 +157,8 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column description text [PgText]",
     "column failure_count integer [PgInteger] not null default 0",
     "column authority text [PgText]",
+    "column quarantined_at timestamp with time zone [PgTimestamp]",
+    "column quarantine_reason text [PgText]",
     "index schedules_due_idx (enabled, next_run_at)",
   ],
   "schemaVersion": [

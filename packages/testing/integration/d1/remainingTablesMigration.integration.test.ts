@@ -67,6 +67,8 @@ describe("D1 migration 0010_remaining_framework_tables", () => {
   it("is safe to re-run and records itself once", async () => {
     await applyFile(upgraded)
     await applyFile(fresh)
+    // The files after 0010 apply on top of it, as they do on a deployment that upgrades one release at a time.
+    await applyShippedD1Migrations(upgraded, Number.POSITIVE_INFINITY, 10)
     for (const db of [upgraded, fresh]) {
       expect(await all(db, "SELECT COUNT(*) AS n FROM xonava_schema_version WHERE migration_id = '0010_remaining_framework_tables'")).toEqual([{ n: 1 }])
       await expect(assertD1FrameworkSchemaVersion(db)).resolves.toBeUndefined()

@@ -3,7 +3,7 @@ import {dirname,join} from "node:path"
 import {fileURLToPath} from "node:url"
 import type {Pool} from "mysql2/promise"
 
-export const MYSQL_FIXTURE_MIGRATIONS=["0001_framework.sql","0002_workflow_signal_buffering.sql","0003_schedule_next_run_nullable.sql","0004_job_partition_head_index.sql","0005_job_scope_key.sql","0006_byte_exact_identifiers.sql","0007_schema_version.sql","0008_schedule_failure_count.sql","0009_workflow_signal_scope.sql","0010_durable_execution_authority.sql","0011_utc_timestamp_defaults.sql"] as const
+export const MYSQL_FIXTURE_MIGRATIONS=["0001_framework.sql","0002_workflow_signal_buffering.sql","0003_schedule_next_run_nullable.sql","0004_job_partition_head_index.sql","0005_job_scope_key.sql","0006_byte_exact_identifiers.sql","0007_schema_version.sql","0008_schedule_failure_count.sql","0009_workflow_signal_scope.sql","0010_durable_execution_authority.sql","0011_utc_timestamp_defaults.sql","0012_quarantine_and_retention.sql"] as const
 
 /** The statements of one fixture migration (`;`-separated, comment lines dropped). */
 export async function readMySqlMigrationStatements(name:(typeof MYSQL_FIXTURE_MIGRATIONS)[number]):Promise<string[]>{
@@ -11,7 +11,7 @@ export async function readMySqlMigrationStatements(name:(typeof MYSQL_FIXTURE_MI
   return source.split("\n").filter(line=>!line.trim().startsWith("--")).join("\n").split(";").map(value=>value.trim()).filter(Boolean)
 }
 
-export async function bootstrapMySqlFixture(pool:Pool):Promise<void>{for(const statement of await readMySqlMigrationStatements("0001_framework.sql"))await pool.query(statement);const [columns]=await pool.query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='temporal_heads'");const names=new Set((columns as {COLUMN_NAME:string}[]).map(row=>row.COLUMN_NAME));if(!names.has("occurred_at"))await pool.query("ALTER TABLE temporal_heads ADD occurred_at DATETIME(3) NOT NULL DEFAULT '1970-01-01 00:00:00.000'");if(!names.has("kind"))await pool.query("ALTER TABLE temporal_heads ADD kind VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'created'");const [workflowColumns]=await pool.query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='workflows' AND COLUMN_NAME='failure'");if((workflowColumns as unknown[]).length===0)await pool.query("ALTER TABLE workflows ADD failure JSON NULL");await applyMySqlSignalBufferingMigration(pool);await applyMySqlScheduleNextRunNullableMigration(pool);await applyMySqlJobPartitionHeadIndexMigration(pool);await applyMySqlJobScopeKeyMigration(pool);await applyMySqlByteExactIdentifiersMigration(pool);await applyMySqlSchemaVersionMigration(pool);await applyMySqlScheduleFailureCountMigration(pool);await applyMySqlWorkflowSignalScopeMigration(pool);await applyMySqlDurableExecutionAuthorityMigration(pool);await applyMySqlUtcTimestampDefaultsMigration(pool)}
+export async function bootstrapMySqlFixture(pool:Pool):Promise<void>{for(const statement of await readMySqlMigrationStatements("0001_framework.sql"))await pool.query(statement);const [columns]=await pool.query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='temporal_heads'");const names=new Set((columns as {COLUMN_NAME:string}[]).map(row=>row.COLUMN_NAME));if(!names.has("occurred_at"))await pool.query("ALTER TABLE temporal_heads ADD occurred_at DATETIME(3) NOT NULL DEFAULT '1970-01-01 00:00:00.000'");if(!names.has("kind"))await pool.query("ALTER TABLE temporal_heads ADD kind VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'created'");const [workflowColumns]=await pool.query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='workflows' AND COLUMN_NAME='failure'");if((workflowColumns as unknown[]).length===0)await pool.query("ALTER TABLE workflows ADD failure JSON NULL");await applyMySqlSignalBufferingMigration(pool);await applyMySqlScheduleNextRunNullableMigration(pool);await applyMySqlJobPartitionHeadIndexMigration(pool);await applyMySqlJobScopeKeyMigration(pool);await applyMySqlByteExactIdentifiersMigration(pool);await applyMySqlSchemaVersionMigration(pool);await applyMySqlScheduleFailureCountMigration(pool);await applyMySqlWorkflowSignalScopeMigration(pool);await applyMySqlDurableExecutionAuthorityMigration(pool);await applyMySqlUtcTimestampDefaultsMigration(pool);await applyMySqlQuarantineAndRetentionMigration(pool)}
 
 /** Applies 0002 once: MySQL cannot guard ADD COLUMN, so the migration runs only while `workflow_signals.seq` is missing. */
 export async function applyMySqlSignalBufferingMigration(pool:Pool):Promise<boolean>{
@@ -129,4 +129,35 @@ export async function applyMySqlUtcTimestampDefaultsMigration(pool:Pool):Promise
     const [found]=await pool.query("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",[table])
     if((found as unknown[]).length>0)await pool.query(statement)
   }
+}
+
+/**
+ * Applies 0012 (quarantine and retention columns). MySQL cannot guard ADD COLUMN or a key swap, so each ALTER runs only while its column
+ * (or key column) is missing; a statement whose table this database does not hold (isolated test databases create only some) is skipped,
+ * a backfill UPDATE runs only in the call that added its table's column, and the schema version row is recorded only where its table
+ * exists. Returns true when at least one change was applied.
+ */
+export async function applyMySqlQuarantineAndRetentionMigration(pool:Pool):Promise<boolean>{
+  let applied=false
+  const added=new Set<string>()
+  for(const statement of await readMySqlMigrationStatements("0012_quarantine_and_retention.sql")){
+    const table=/^(?:ALTER TABLE|UPDATE|INSERT IGNORE INTO) (\w+)/.exec(statement)?.[1]
+    if(table===undefined)continue
+    const [found]=await pool.query("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",[table])
+    if((found as unknown[]).length===0)continue
+    const column=/^ALTER TABLE \w+ ADD COLUMN (\w+) /.exec(statement)
+    const key=/^ALTER TABLE \w+ DROP KEY (\w+), ADD KEY \w+ \(([^)]*)\)/.exec(statement)
+    if(column){
+      const [existing]=await pool.query("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?",[table,column[1]])
+      if((existing as unknown[]).length>0)continue
+      added.add(table)
+    }else if(key){
+      const wanted=key[2]!.split(",").map(value=>value.trim())
+      const [existing]=await pool.query("SELECT COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND INDEX_NAME=? ORDER BY SEQ_IN_INDEX",[table,key[1]])
+      if(JSON.stringify((existing as {COLUMN_NAME:string}[]).map(row=>row.COLUMN_NAME))===JSON.stringify(wanted))continue
+    }else if(statement.startsWith("UPDATE")&&!added.has(table))continue
+    await pool.query(statement)
+    if(!statement.startsWith("INSERT"))applied=true
+  }
+  return applied
 }

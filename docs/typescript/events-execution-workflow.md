@@ -89,6 +89,22 @@ export const schedules = pgTable("schedules", {
 
 The MySQL store reads and writes `failure_count` in the table named by its `tables.schedules` option. Apply the migration for your database first; see [upgrading to 0.4.0](../KNOWN-LIMITATIONS.md#breaking-changes-in-040).
 
+## Schedule quarantine
+
+A schedule row whose scope cannot be decoded (a missing or unknown `scope`, a tenant schedule without a tenant, a platform or system schedule that carries one) used to make the whole claim throw, so the other schedules of the batch waited for their leases to expire. The PostgreSQL, MySQL and D1 schedule stores now set the row aside and return the rest of the batch:
+
+- The row gets `quarantined_at` and `quarantine_reason` (`invalid_scope`), its lease is released and its previous `last_status` restored. A quarantined row is never claimed again until you clear it.
+- `materializeDueSchedules` logs one warning per row (`Schedule quarantined`, with `scheduleId` and `reason` only) and returns the rows as `result.quarantined`. A store you call directly takes an `onQuarantined` callback in `claimDueSchedules`.
+- After you repair the row (fix `scope`, `tenant_id` or `scope_key`), clear it. The store classes implement `ScheduleQuarantineAdmin`:
+
+```ts
+import type { ScheduleQuarantineAdmin } from "@xonava/core/execution"
+
+const repaired = await (scheduleStore as ScheduleQuarantineAdmin).clearScheduleQuarantine("nightly-report") // true when the row was quarantined
+```
+
+A row that is cleared but still unreadable is quarantined again by the next claim. On PostgreSQL and D1 map `quarantinedAt` and `quarantineReason` in the schedule column map (the Drizzle exports of `@xonava/adapters/drizzle-pg/schema` and `/drizzle-d1/schema` already do); without them the claim keeps throwing `ValidationError` as before. MySQL needs migration `0012`. See [upgrading to 0.4.5](../KNOWN-LIMITATIONS.md#upgrading-to-045-quarantine-and-retention-columns).
+
 ## Job retention
 
 The PostgreSQL, MySQL and D1 job stores implement `JobRetentionPort`, and the PostgreSQL and MySQL progress stores implement `JobProgressRetentionPort`. Nothing is deleted unless you call `prune`:

@@ -82,6 +82,9 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0010_remaining_framework_tables.sql`  | Yes (0.4.5; the schema version check lists it); creates `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `audit_records`, `outbox_events` and `tag_generations` (with every column the earlier files add), and drops the fixture key from `job_progress` to `j1_jobs`; `IF NOT EXISTS`, so tables you created yourself are left as they are; apply it after `0009` (see [Upgrading to 0.4.5](#upgrading-to-045-framework-tables-you-created-yourself)) |
 | D1         | `0010_remaining_framework_tables.sql`  | Yes (0.4.5; the schema version check lists it); creates `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `idempotency_assertions` (with its ownership-fence trigger), `audit_records`, `outbox_events` and `tag_generations`; `IF NOT EXISTS`, so tables you created yourself are left as they are; apply it after `0009` (see [Upgrading to 0.4.5](#upgrading-to-045-framework-tables-you-created-yourself)) |
 | MySQL      | `0011_utc_timestamp_defaults.sql`      | Yes (0.5.0); changes six `DATETIME(3)` column defaults from `CURRENT_TIMESTAMP(3)` to `(UTC_TIMESTAMP(3))` so a row inserted without an explicit time gets UTC in any session zone. Metadata only (no rebuild). Needs MySQL 8.0.13 or later (expression defaults); apply it after `0010` |
+| PostgreSQL | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; without them a schedule row with an unreadable scope still fails the whole claim); apply it after `0010` |
+| D1         | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; without them a schedule row with an unreadable scope still fails the whole claim); apply it after `0010` |
+| MySQL      | `0012_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules`, which the schedule store reads; apply it after `0011` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -242,6 +245,19 @@ and on D1 `idempotency_assertions`). What it does to a database that already has
 - **PostgreSQL `0010` drops `job_progress_job_id_fkey`.** The key referenced the fixture table `j1_jobs`; with it, a progress write
   for a job of the `jobs` table failed with a foreign key violation. If you replaced the key with your own, re-add it after `0010`.
 
+### Upgrading to 0.4.5: quarantine and retention columns
+
+`0011` (PostgreSQL, D1) and `0012` (MySQL) add the columns the 0.4.5 quarantine and retention changes read and write. Each
+change below names the columns it adds.
+
+- **Schedule quarantine.** `schedules.quarantined_at` and `schedules.quarantine_reason` (nullable, no default, so no table is rewritten).
+  A claim that meets a schedule row whose scope cannot be decoded (a missing or unknown `scope`, a tenant schedule without
+  a tenant, a platform or system schedule that carries one) no longer throws: it marks the row, releases the lease it took,
+  returns the rest of the batch and reports the row (see [schedule quarantine](typescript/events-execution-workflow.md#schedule-quarantine)).
+  The MySQL store reads both columns, so apply `0012` before you run 0.4.5 workers. On PostgreSQL and D1 the columns are optional
+  in the column map you pass to the schedule store: a table without them keeps the old behaviour (the claim throws
+  `ValidationError`), so a map that predates `0011` still works.
+
 ### Breaking changes in 0.4.0
 
 **What fails now.** `compileFramework` adds the readiness requirement `framework-schema-version` to every plan that
@@ -380,9 +396,6 @@ These differences are intentional. The differential suites accept exactly these 
   A `datetime` column must hydrate as a `Date`, or as that exact canonical string. A column that stores
   datetimes as text in another format compares as text, so a date-time equality policy does not match
   it. `date` literals stay `YYYY-MM-DD` and match both string and `Date` hydration.
-- **Unknown schedule scope.** A schedule row whose `scope` is missing or invalid makes
-  `claimDueSchedules` raise `ValidationError` while the claimed rows are mapped. Other schedules in the
-  same batch keep their leases until those leases expire. They run late, not twice.
 
 ## Operations and transactions
 

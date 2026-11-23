@@ -45,6 +45,18 @@ export interface ScheduleStore {
   renewScheduleLease(args: RenewScheduleLeaseArgs): Promise<boolean>
 }
 
+/**
+ * Optional operator surface of a schedule store that quarantines unreadable rows (see `ClaimDueSchedulesArgs.onQuarantined`).
+ * A quarantined schedule is never claimed again until it is cleared.
+ */
+export interface ScheduleQuarantineAdmin {
+  /**
+   * Clears the quarantine of one schedule so it can be claimed again. Returns false when the schedule does not exist or is not
+   * quarantined. Repair the row first: a row that still cannot be decoded is quarantined again by the next claim that reaches it.
+   */
+  clearScheduleQuarantine(scheduleId: string): Promise<boolean>
+}
+
 /** Validates that a fenced claim token is present and durable (P1-08). */
 export function assertFencedScheduleClaim(claimToken: string | null | undefined, scheduleId: string): asserts claimToken is string {
   if (!claimToken || typeof claimToken !== "string" || claimToken.trim().length === 0) {
