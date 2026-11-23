@@ -76,9 +76,7 @@ export interface RetentionRunOptions {
   readonly signal?: AbortSignal
 }
 
-export interface RetentionJobPayload {
-  readonly only?: readonly string[]
-}
+export type RetentionJobPayload = { readonly only?: readonly string[] }
 
 export interface RetentionRunner {
   readonly jobType: string
@@ -218,5 +216,5 @@ export function createRetentionRunner(options: RetentionRunnerOptions): Retentio
       return { success: false, data, error: new Error(`Retention prunes failed: ${failed.join("; ")}`) }
     },
   }
-  return Object.freeze({ jobType, jobVersion, names, run, definition: Object.freeze(definition) as typeof definition })
+  return Object.freeze({ jobType, jobVersion, names, run, definition: Object.freeze(definition) })
 }
