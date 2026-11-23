@@ -2,9 +2,16 @@ name: Release check
 
 # The parallel form of `npm run verify:release`: one job per database runs that database's share
 # (RELEASE_CHECK_DATABASE), then `summary` runs the release check's final validation over all three shares
-# (RELEASE_CHECK_SUMMARIZE_ONLY). See docs/guides/release-checks.md. Manual only.
+# (RELEASE_CHECK_SUMMARIZE_ONLY). See docs/guides/release-checks.md. Manual, or called by publish.yml
+# (workflow_call), which needs the release-certificates artifact this workflow uploads.
 on:
   workflow_dispatch:
+    inputs:
+      soak:
+        description: Also run the 30-minute soak on every database (adds about 30 minutes to each job)
+        type: boolean
+        default: false
+  workflow_call:
     inputs:
       soak:
         description: Also run the 30-minute soak on every database (adds about 30 minutes to each job)
