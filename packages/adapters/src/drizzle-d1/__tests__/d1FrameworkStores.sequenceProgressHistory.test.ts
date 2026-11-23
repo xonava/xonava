@@ -79,7 +79,7 @@ describe("d1 job progress store", () => {
   it("reads and maps stored progress, omitting absent percent and checkpoint", async () => {
     const full = stub({ first: () => stored })
     expect(await new DrizzleD1JobProgressStore(full.db).read("j1")).toEqual({ jobId: "j1", attempt: 2, sequence: 4, percent: 50, checkpoint: { cursor: 3 }, updatedAt: new Date(5_000).toISOString() })
-    expect(full.prepared[0]).toMatchObject({ sql: "SELECT job_id,attempt,sequence,percent,checkpoint,updated_at_ms FROM framework_job_progress WHERE job_id=?", binds: ["j1"] })
+    expect(full.prepared[0]).toMatchObject({ sql: 'SELECT job_id,attempt,sequence,percent,checkpoint,updated_at_ms FROM "job_progress" WHERE job_id=?', binds: ["j1"] })
     const bare = await new DrizzleD1JobProgressStore(stub({ first: () => ({ ...stored, percent: null, checkpoint: null }) }).db).read("j1")
     expect(bare).toEqual({ jobId: "j1", attempt: 2, sequence: 4, updatedAt: new Date(5_000).toISOString() })
     expect(bare).not.toHaveProperty("percent")
@@ -109,7 +109,7 @@ describe("d1 job progress store", () => {
   it("tells a lost claim from a sequence conflict when nothing was written", async () => {
     const lost = stub({ first: (sql) => (sql.startsWith("INSERT") ? null : null) })
     await expect(new DrizzleD1JobProgressStore(lost.db).write(fence, 1, {})).rejects.toThrow(new StaleClaimError("Job progress ownership was lost"))
-    expect(lost.prepared[1]!.sql).toBe("SELECT 1 AS ok FROM framework_j1_jobs WHERE id=? AND worker_id=? AND claim_token=? AND attempt=? AND lease_expires_at_ms>CAST(unixepoch('subsec')*1000 AS INTEGER)")
+    expect(lost.prepared[1]!.sql).toBe(`SELECT 1 AS ok FROM "jobs" WHERE "id"=? AND "status"='running' AND "lease_owner"=? AND "claim_token"=? AND "attempts"=? AND "lease_expires_at">CAST(unixepoch('subsec')*1000 AS INTEGER)`)
     expect(lost.prepared[1]!.binds).toEqual(["j1", "w1", "tok", 2])
     const conflict = stub({ first: (sql) => (sql.startsWith("INSERT") ? null : { ok: 1 }) })
     const error = await new DrizzleD1JobProgressStore(conflict.db).write(fence, 1, {}).catch((e: unknown) => e)

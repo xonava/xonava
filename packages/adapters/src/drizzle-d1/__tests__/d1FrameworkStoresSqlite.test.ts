@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 import { beforeEach, describe, expect, it } from "vitest"
 import { ConfigurationError, ConflictError, ForbiddenError, StaleClaimError, encodeExecutionScopeId } from "@xonava/core/domain"
 import { createAuthorizedExecutionPlan } from "@xonava/core/security"
@@ -252,7 +254,12 @@ describe("D1 sequence store", () => {
 
 describe("D1 job progress store", () => {
   const fence = { jobId: "j1", workerId: "w1", claimToken: "tok", attempt: 1 }
-  const addJob = (leaseOffsetMs = 60_000) => d1.sqlite.exec(`INSERT INTO framework_j1_jobs (id, worker_id, claim_token, attempt, lease_expires_at_ms) VALUES ('j1','w1','tok',1, CAST(unixepoch('subsec')*1000 AS INTEGER) + ${leaseOffsetMs})`)
+  // The shipped jobs table (migration 0010), with the one job the fence checks.
+  const JOBS_DDL = readFileSync(fileURLToPath(new URL("../../../../testing/fixtures/d1/migrations/0010_remaining_framework_tables.sql", import.meta.url)), "utf8").split("\n").find((line) => line.startsWith("CREATE TABLE IF NOT EXISTS jobs "))!
+  const addJob = (leaseOffsetMs = 60_000, id = "j1", status = "running") => {
+    d1.sqlite.exec(JOBS_DDL)
+    d1.sqlite.exec(`INSERT INTO jobs (id, job_type, job_version, scope, payload, status, run_at, idempotency_scope, fingerprint, lease_owner, claim_token, attempts, lease_expires_at, created_at) VALUES ('${id}','t',1,'system','{}','${status}',0,'s','f','w1','tok',1, CAST(unixepoch('subsec')*1000 AS INTEGER) + ${leaseOffsetMs}, 0)`)
+  }
 
   it("writes monotonic progress under a live fence and reads it back", async () => {
     addJob()
@@ -273,9 +280,46 @@ describe("D1 job progress store", () => {
     await expect(store.write(fence, 0, { percent: 2 })).rejects.toBeInstanceOf(ConflictError)
     await expect(store.write(fence, 5, { percent: 2 })).rejects.toBeInstanceOf(ConflictError)
     await expect(store.write({ ...fence, claimToken: "other" }, 1, { percent: 2 })).rejects.toBeInstanceOf(StaleClaimError)
-    d1.sqlite.exec("UPDATE framework_j1_jobs SET lease_expires_at_ms = 1")
-    await expect(store.write(fence, 1, { percent: 2 })).rejects.toBeInstanceOf(StaleClaimError)
+    await expect(store.write({ ...fence, attempt: 2 }, 1, { percent: 2 }), "another attempt").rejects.toBeInstanceOf(StaleClaimError)
+    await expect(store.write({ ...fence, workerId: "w2" }, 1, { percent: 2 }), "another worker").rejects.toBeInstanceOf(StaleClaimError)
+    d1.sqlite.exec("UPDATE jobs SET status = 'retrying'")
+    await expect(store.write(fence, 1, { percent: 2 }), "a job that is not running").rejects.toBeInstanceOf(StaleClaimError)
+    d1.sqlite.exec("UPDATE jobs SET status = 'running', lease_expires_at = 1")
+    await expect(store.write(fence, 1, { percent: 2 }), "an expired lease").rejects.toBeInstanceOf(StaleClaimError)
     await expect(store.write(fence, 1, { percent: 500 })).rejects.toThrow()
+  })
+
+  it("prunes the progress of jobs that are gone or no longer runnable, up to the limit, and keeps the rest", async () => {
+    const store = new DrizzleD1JobProgressStore(db())
+    const progress = (id: string) => d1.sqlite.exec(`INSERT INTO job_progress (job_id, attempt, sequence, updated_at_ms) VALUES ('${id}', 1, 1, 0)`)
+    addJob(60_000, "running-job", "running")
+    for (const [id, status] of [["pending-job", "pending"], ["retrying-job", "retrying"], ["done-job", "succeeded"], ["dead-job", "dead_letter"], ["failed-job", "failed"], ["cancelled-job", "cancelled"]] as const) addJob(60_000, id, status)
+    for (const id of ["running-job", "pending-job", "retrying-job", "done-job", "dead-job", "failed-job", "cancelled-job", "gone-job"]) progress(id)
+    const remaining = () => rows("SELECT job_id FROM job_progress ORDER BY job_id").map((row) => row.job_id)
+    expect(await store.prune({ limit: 2 })).toEqual({ deleted: 2 })
+    expect(remaining()).toHaveLength(6)
+    expect(await store.prune()).toEqual({ deleted: 3 })
+    expect(remaining()).toEqual(["pending-job", "retrying-job", "running-job"])
+    expect(await store.prune()).toEqual({ deleted: 0 })
+    await expect(store.prune({ limit: 0 })).rejects.toThrow()
+    d1.sqlite.exec("UPDATE jobs SET status = 'succeeded' WHERE id = 'running-job'")
+    expect(await store.prune()).toEqual({ deleted: 1 })
+  })
+
+  it("honours another jobs table, progress table and column names, and refuses unsafe identifiers", async () => {
+    d1.sqlite.exec("CREATE TABLE my_jobs (key TEXT PRIMARY KEY, state TEXT, owner TEXT, token TEXT, tries INTEGER, lease INTEGER)")
+    d1.sqlite.exec("CREATE TABLE my_progress (job_id TEXT PRIMARY KEY, attempt INTEGER NOT NULL, sequence INTEGER NOT NULL, percent REAL, checkpoint TEXT, updated_at_ms INTEGER NOT NULL)")
+    d1.sqlite.exec("INSERT INTO my_jobs VALUES ('k1','running','w1','tok',1, CAST(unixepoch('subsec')*1000 AS INTEGER) + 60000)")
+    const store = new DrizzleD1JobProgressStore(db(), { jobsTable: "my_jobs", progressTable: "my_progress", fenceColumns: { id: "key", status: "state", workerId: "owner", claimToken: "token", attempt: "tries", leaseExpiresAt: "lease" } })
+    expect(await store.write({ ...fence, jobId: "k1" }, 0, { percent: 5 })).toMatchObject({ jobId: "k1", sequence: 1 })
+    expect(rows("SELECT job_id FROM my_progress")).toEqual([{ job_id: "k1" }])
+    d1.sqlite.exec("UPDATE my_jobs SET state = 'failed'")
+    expect(await store.prune()).toEqual({ deleted: 1 })
+    const named = (name: string) => ({ name }) as never
+    const mapped = new DrizzleD1JobProgressStore(db(), { jobsTable: "my_jobs", progressTable: "my_progress", jobColumns: { id: named("key"), status: named("state"), leaseOwner: named("owner"), claimToken: named("token"), attempts: named("tries"), leaseExpiresAt: named("lease") } })
+    d1.sqlite.exec("UPDATE my_jobs SET state = 'running'")
+    expect(await mapped.write({ ...fence, jobId: "k1" }, 0, {})).toMatchObject({ sequence: 1 })
+    for (const options of [{ jobsTable: "jobs; DROP TABLE x" }, { progressTable: "" }, { fenceColumns: { id: "a b" } }, { jobsTable: "1jobs" }]) expect(() => new DrizzleD1JobProgressStore(db(), options)).toThrow(ConfigurationError)
   })
 })
 

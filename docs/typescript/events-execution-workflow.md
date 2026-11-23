@@ -107,7 +107,7 @@ A row that is cleared but still unreadable is quarantined again by the next clai
 
 ## Job retention
 
-The PostgreSQL, MySQL and D1 job stores implement `JobRetentionPort`, and the PostgreSQL and MySQL progress stores implement `JobProgressRetentionPort`. Nothing is deleted unless you call `prune`:
+The PostgreSQL, MySQL and D1 job stores implement `JobRetentionPort`, and the PostgreSQL, MySQL and D1 progress stores implement `JobProgressRetentionPort`. Nothing is deleted unless you call `prune`:
 
 ```ts
 import { MIN_JOB_RETENTION_MS } from "@xonava/core/execution"
@@ -118,7 +118,7 @@ await jobProgressStore.prune({ limit: 1000 })
 
 - Only terminal jobs (`succeeded`, `failed`, `dead_letter`, `cancelled`) whose `completedAt` is older than `completedTtlMs` are deleted, with their execution history. Pending, retrying and running jobs are never deleted. Times use the database clock.
 - `completedTtlMs` must be at least `MIN_JOB_RETENTION_MS` (one day). A pruned job no longer deduplicates its idempotency key: enqueueing the same key again creates a new job.
-- The progress store deletes rows whose job is missing or terminal; progress only resumes a runnable job. The reference PostgreSQL schema also deletes them through its foreign key. D1's progress store fences writes with a separate lease table that records no job status, so it has no `prune`.
+- The progress store deletes rows whose job is missing or no longer `pending`, `retrying` or `running`; progress only resumes a runnable job. The reference PostgreSQL schema keeps no foreign key to `jobs`, and neither does D1's `job_progress`, so a job store prune that deletes a job leaves its progress row for the next progress prune. D1's progress store fences writes on the live claim of the shipped `jobs` table (status `running`, lease owner, claim token, attempt, unexpired lease).
 - One call deletes at most `limit` jobs (default 1000, at most 10000), and calls are safe to repeat and to run during dispatch.
 
 ## Workflow signal retention

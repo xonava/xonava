@@ -16,7 +16,9 @@ export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_f
  * `tag_generations` tables as Drizzle objects (`getTableColumns(table)` is their column map). The reference migrations' fixture-only
  * tables (`framework_records`, `framework_idempotency`, `framework_outbox`, `framework_audit`, `framework_cache_generations`,
  * `framework_leases`, `framework_finalizers`, `framework_ev1_business_effects`) are not part of the framework schema.
- * `framework_j1_jobs` is: the D1 job progress store fences its writes on it.
+ * The job progress table is `job_progress` (migration `0011`): the progress store fences its writes on the live claim of the `jobs` table.
+ * The reference migration 0001 still creates the fixture tables `framework_j1_jobs` and `framework_job_progress` (a published migration never
+ * drops a table); no store reads them any more.
  */
 export const D1_FRAMEWORK_TABLES = Object.freeze({
   workflows: "framework_workflows",
@@ -29,8 +31,7 @@ export const D1_FRAMEWORK_TABLES = Object.freeze({
   auditRecords: "audit_records",
   outboxEvents: "outbox_events",
   tagGenerations: "tag_generations",
-  jobFences: "framework_j1_jobs",
-  jobProgress: "framework_job_progress",
+  jobProgress: "job_progress",
   inboxRecords: "framework_inbox_records",
   outboxDeliveryRecords: "framework_outbox_delivery_records",
   leaseRecords: "framework_lease_records",
@@ -254,14 +255,6 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     generation: number("generation").notNull(),
   })
 
-  const jobFences = sqliteTable(names.jobFences, {
-    id: text("id").primaryKey(),
-    workerId: text("worker_id").notNull(),
-    claimToken: text("claim_token").notNull(),
-    attempt: number("attempt").notNull(),
-    leaseExpiresAtMs: number("lease_expires_at_ms").notNull(),
-  })
-
   const jobProgress = sqliteTable(names.jobProgress, {
     jobId: text("job_id").primaryKey(),
     attempt: number("attempt").notNull(),
@@ -269,7 +262,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     percent: real("percent"),
     checkpoint: text("checkpoint"),
     updatedAtMs: number("updated_at_ms").notNull(),
-  }, (t) => [foreignKey({ name: `${names.jobProgress}_job_id_fk`, columns: [t.jobId], foreignColumns: [jobFences.id] }).onDelete("cascade")])
+  })
 
   const recordTable = (name: string) => sqliteTable(name, {
     recordKey: text("record_key").primaryKey(),
@@ -344,7 +337,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     appliedAtMs: number("applied_at_ms").notNull(),
   })
 
-  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, outboxEvents, tagGenerations, jobFences, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion }
+  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, outboxEvents, tagGenerations, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion }
 }
 
 export type D1FrameworkSchema = ReturnType<typeof createD1FrameworkSchema>
@@ -361,7 +354,6 @@ export const xonavaIdempotencyAssertions: D1FrameworkSchema["idempotencyAssertio
 export const xonavaAuditRecords: D1FrameworkSchema["auditRecords"] = defaults.auditRecords
 export const xonavaOutboxEvents: D1FrameworkSchema["outboxEvents"] = defaults.outboxEvents
 export const xonavaTagGenerations: D1FrameworkSchema["tagGenerations"] = defaults.tagGenerations
-export const xonavaJobFences: D1FrameworkSchema["jobFences"] = defaults.jobFences
 export const xonavaJobProgress: D1FrameworkSchema["jobProgress"] = defaults.jobProgress
 export const xonavaInboxRecords: D1FrameworkSchema["inboxRecords"] = defaults.inboxRecords
 export const xonavaOutboxDeliveryRecords: D1FrameworkSchema["outboxDeliveryRecords"] = defaults.outboxDeliveryRecords

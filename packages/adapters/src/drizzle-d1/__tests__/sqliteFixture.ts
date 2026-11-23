@@ -122,8 +122,8 @@ const MIGRATIONS_DIRECTORY = new URL("../../../../testing/fixtures/d1/migrations
  * tables that this fixture defines itself, so only the framework-owned ones are applied.
  */
 export function applyFrameworkMigrations(d1: FakeD1): void {
-  // 0011 also alters the deployment-owned `schedules` table; only its statements on the framework-owned signal table apply here.
-  const only: Record<string, (statement: string) => boolean> = { "0011_quarantine_and_retention.sql": (statement) => statement.includes("framework_workflow_signals") }
+  // 0011 also alters the deployment-owned `schedules` table; only its statements on the framework-owned signal and progress tables apply here.
+  const only: Record<string, (statement: string) => boolean> = { "0011_quarantine_and_retention.sql": (statement) => statement.includes("framework_workflow_signals") || statement.startsWith("CREATE TABLE IF NOT EXISTS job_progress ") }
   for (const name of ["0001_framework.sql", "0002_workflow_signal_buffering.sql", "0004_lease_records.sql", "0011_quarantine_and_retention.sql"]) {
     const source = readFileSync(fileURLToPath(new URL(name, MIGRATIONS_DIRECTORY)), "utf8")
     for (const line of source.split("\n")) {
