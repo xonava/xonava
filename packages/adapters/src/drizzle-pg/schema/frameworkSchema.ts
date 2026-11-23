@@ -1,23 +1,32 @@
 import { sql } from "drizzle-orm"
-import { bigint, check, doublePrecision, foreignKey, index, integer, jsonb, pgSchema, pgTable, primaryKey, text, timestamp, unique } from "drizzle-orm/pg-core"
+import { bigint, boolean, check, doublePrecision, foreignKey, index, integer, jsonb, pgSchema, pgTable, primaryKey, text, timestamp, unique } from "drizzle-orm/pg-core"
 import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTableNames } from "../../drizzle-shared/frameworkSchema"
 
 /**
  * The PostgreSQL reference migrations (`migrations/postgres/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority"])
+export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables"])
 
 /**
- * Default physical names of the framework tables the PostgreSQL stores read and write with their own SQL, as the reference
- * migrations create them. The jobs, job execution, schedule, idempotency, outbox and audit tables are not here: those stores take
- * your own Drizzle tables. The reference migrations' fixture-only tables (`records`, `idempotency`, `outbox`, `audit`,
- * `cache_generations`, `leases`, `finalizers`, `ev1_business_effects`, `j1_jobs`) are not part of the framework schema.
+ * Default physical names of the PostgreSQL framework tables, as the reference migrations create them. The stores that read and
+ * write with their own SQL use the names of the workflow, progress, record, lease, temporal and sequence tables; the job, schedule,
+ * idempotency, audit, outbox and tag generation stores take these tables as Drizzle objects (`getTableColumns(table)` is their column
+ * map). The reference migrations' fixture-only tables (`records`, `idempotency`, `outbox`, `audit`, `cache_generations`, `leases`,
+ * `finalizers`, `ev1_business_effects`, `j1_jobs`) are not part of the framework schema; the framework tables of the same purpose
+ * (`idempotency_receipts`, `outbox_events`, `audit_records`, `tag_generations`) have other names so the two sets never collide.
  */
 export const PG_FRAMEWORK_TABLES = Object.freeze({
   workflows: "workflows",
   workflowSignals: "workflow_signals",
+  jobs: "jobs",
+  jobExecutions: "job_executions",
   jobProgress: "job_progress",
+  schedules: "schedules",
+  idempotencyReceipts: "idempotency_receipts",
+  auditRecords: "audit_records",
+  outboxEvents: "outbox_events",
+  tagGenerations: "tag_generations",
   inboxRecords: "inbox_records",
   outboxDeliveryRecords: "outbox_delivery_records",
   leaseRecords: "lease_records",
@@ -34,8 +43,9 @@ export interface PgFrameworkSchemaOptions {
   /** PostgreSQL schema holding the tables (default `public`, the stores' default; the reference migration files use `framework_test`). */
   readonly schema?: string
   /**
-   * Per-table physical name overrides. Rename only tables whose store lets you configure the name (the lease and atomic record
-   * backends take a table name); the workflow, temporal, sequence and job progress stores use the default names.
+   * Per-table physical name overrides. The job, schedule, idempotency, audit, outbox and tag generation stores take the Drizzle table,
+   * so any name works; of the others only the lease and atomic record backends take a table name, and the workflow, temporal,
+   * sequence and job progress stores use the default names.
    */
   readonly tables?: Partial<Record<PgFrameworkTableKey, string>>
 }
@@ -95,6 +105,141 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     index(`${names.workflowSignals}_id_idx`).on(t.id),
     index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.seq).where(sql.raw("consumed_at IS NULL")),
   ])
+
+  const jobs = table(names.jobs, {
+    id: text("id").primaryKey(),
+    jobType: text("job_type").notNull(),
+    jobVersion: integer("job_version").notNull(),
+    tenantId: text("tenant_id"),
+    scope: text("scope").notNull(),
+    scopeKey: text("scope_key"),
+    payload: text("payload").notNull(),
+    status: text("status").notNull(),
+    priority: integer("priority").notNull().default(0),
+    attempts: integer("attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(3),
+    runAt: timestamptz("run_at").notNull(),
+    nextAttemptAt: timestamptz("next_attempt_at"),
+    leaseOwner: text("lease_owner"),
+    leaseExpiresAt: timestamptz("lease_expires_at"),
+    claimToken: text("claim_token"),
+    idempotencyKey: text("idempotency_key"),
+    idempotencyScope: text("idempotency_scope").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    correlationId: text("correlation_id"),
+    lastError: text("last_error"),
+    resultPayload: text("result_payload"),
+    metadata: text("metadata"),
+    partitionKey: text("partition_key"),
+    authority: text("authority"),
+    createdAt: timestamptz("created_at").notNull().default(sql`clock_timestamp()`),
+    startedAt: timestamptz("started_at"),
+    completedAt: timestamptz("completed_at"),
+  }, (t) => [
+    unique(`${names.jobs}_idempotency_uq`).on(t.idempotencyScope, t.idempotencyKey),
+    index(`${names.jobs}_due_idx`).on(t.status, t.nextAttemptAt, t.priority),
+    index(`${names.jobs}_correlation_idx`).on(t.correlationId, t.runAt),
+    index(`${names.jobs}_partition_head_idx`).on(t.partitionKey, t.scope, t.tenantId, t.status).where(sql.raw("partition_key IS NOT NULL")),
+  ])
+
+  const jobExecutions = table(names.jobExecutions, {
+    id: text("id").primaryKey(),
+    jobId: text("job_id").notNull(),
+    attempt: integer("attempt").notNull(),
+    workerId: text("worker_id").notNull(),
+    status: text("status").notNull(),
+    errorMessage: text("error_message"),
+    startedAt: timestamptz("started_at").notNull(),
+    finishedAt: timestamptz("finished_at").notNull(),
+  })
+
+  const schedules = table(names.schedules, {
+    id: text("id").primaryKey(),
+    scope: text("scope").notNull(),
+    scopeKey: text("scope_key"),
+    jobType: text("job_type").notNull(),
+    jobVersion: integer("job_version").notNull(),
+    tenantId: text("tenant_id"),
+    payload: text("payload").notNull(),
+    cronExpression: text("cron_expression").notNull(),
+    timezone: text("timezone").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    overlapPolicy: text("overlap_policy").notNull(),
+    misfirePolicy: text("misfire_policy").notNull(),
+    nextRunAt: timestamptz("next_run_at"),
+    lastRunAt: timestamptz("last_run_at"),
+    lastStatus: text("last_status"),
+    lastError: text("last_error"),
+    leaseOwner: text("lease_owner"),
+    leaseExpiresAt: timestamptz("lease_expires_at"),
+    claimToken: text("claim_token"),
+    paused: boolean("paused").notNull().default(false),
+    effectiveFrom: timestamptz("effective_from"),
+    effectiveUntil: timestamptz("effective_until"),
+    remainingOccurrences: integer("remaining_occurrences"),
+    calendarExclusionKey: text("calendar_exclusion_key"),
+    owner: text("owner"),
+    description: text("description"),
+    failureCount: integer("failure_count").notNull().default(0),
+    authority: text("authority"),
+  }, (t) => [index(`${names.schedules}_due_idx`).on(t.enabled, t.nextRunAt)])
+
+  const idempotencyReceipts = table(names.idempotencyReceipts, {
+    id: text("id").notNull(),
+    scope: text("scope").notNull(),
+    key: text("key").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    token: text("token").notNull(),
+    status: text("status").notNull(),
+    result: text("result"),
+    resourceEntity: text("resource_entity"),
+    resourceId: text("resource_id"),
+    resourceVersion: text("resource_version"),
+    pendingInvalidations: text("pending_invalidations"),
+    finalizerClaimOwner: text("finalizer_claim_owner"),
+    finalizerClaimToken: text("finalizer_claim_token"),
+    finalizerClaimExpiresAt: timestamptz("finalizer_claim_expires_at"),
+    createdAt: timestamptz("created_at").notNull().default(sql`now()`),
+    completedAt: timestamptz("completed_at"),
+  }, (t) => [
+    primaryKey({ name: `${names.idempotencyReceipts}_pkey`, columns: [t.scope, t.key] }),
+    unique(`${names.idempotencyReceipts}_id_uq`).on(t.id),
+  ])
+
+  const auditRecords = table(names.auditRecords, {
+    id: text("id").primaryKey(),
+    createdAt: timestamptz("created_at").notNull(),
+    tenantId: text("tenant_id"),
+    action: text("action").notNull(),
+    resourceType: text("resource_type").notNull(),
+    resourceId: text("resource_id").notNull(),
+    actorId: text("actor_id").notNull(),
+    actorType: text("actor_type").notNull(),
+    oldValue: text("old_value"),
+    newValue: text("new_value"),
+    metadata: text("metadata"),
+  })
+
+  const outboxEvents = table(names.outboxEvents, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id"),
+    idempotencyScope: text("idempotency_scope").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    eventFingerprint: text("event_fingerprint").notNull(),
+    eventType: text("event_type").notNull(),
+    eventVersion: integer("event_version").notNull(),
+    aggregateType: text("aggregate_type").notNull(),
+    aggregateId: text("aggregate_id").notNull(),
+    payload: jsonb("payload").notNull(),
+    provenance: jsonb("provenance"),
+    occurredAt: timestamptz("occurred_at").notNull(),
+    createdAt: timestamptz("created_at").notNull().default(sql`now()`),
+  }, (t) => [unique(`${names.outboxEvents}_scope_key_uq`).on(t.idempotencyScope, t.idempotencyKey)])
+
+  const tagGenerations = table(names.tagGenerations, {
+    tag: text("tag").primaryKey(),
+    generation: integer("generation").notNull(),
+  })
 
   const jobProgress = table(names.jobProgress, {
     jobId: text("job_id").primaryKey(),
@@ -179,7 +324,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     appliedAt: timestamptz("applied_at").notNull().default(sql`now()`),
   })
 
-  return { workflows, workflowSignals, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion }
+  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion }
 }
 
 export type PgFrameworkSchema = ReturnType<typeof createPgFrameworkSchema>
@@ -188,7 +333,14 @@ const defaults: PgFrameworkSchema = createPgFrameworkSchema()
 /** The framework tables under their default names in the `public` schema; `export * from "@xonava/adapters/drizzle-pg/schema"` in a drizzle-kit schema file picks them up. */
 export const xonavaWorkflows: PgFrameworkSchema["workflows"] = defaults.workflows
 export const xonavaWorkflowSignals: PgFrameworkSchema["workflowSignals"] = defaults.workflowSignals
+export const xonavaJobs: PgFrameworkSchema["jobs"] = defaults.jobs
+export const xonavaJobExecutions: PgFrameworkSchema["jobExecutions"] = defaults.jobExecutions
 export const xonavaJobProgress: PgFrameworkSchema["jobProgress"] = defaults.jobProgress
+export const xonavaSchedules: PgFrameworkSchema["schedules"] = defaults.schedules
+export const xonavaIdempotencyReceipts: PgFrameworkSchema["idempotencyReceipts"] = defaults.idempotencyReceipts
+export const xonavaAuditRecords: PgFrameworkSchema["auditRecords"] = defaults.auditRecords
+export const xonavaOutboxEvents: PgFrameworkSchema["outboxEvents"] = defaults.outboxEvents
+export const xonavaTagGenerations: PgFrameworkSchema["tagGenerations"] = defaults.tagGenerations
 export const xonavaInboxRecords: PgFrameworkSchema["inboxRecords"] = defaults.inboxRecords
 export const xonavaOutboxDeliveryRecords: PgFrameworkSchema["outboxDeliveryRecords"] = defaults.outboxDeliveryRecords
 export const xonavaLeaseRecords: PgFrameworkSchema["leaseRecords"] = defaults.leaseRecords

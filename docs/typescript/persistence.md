@@ -8,9 +8,23 @@ The framework's own tables ship as reference SQL in `@xonava/adapters/migrations
 
 | Subpath | Factory | Default tables |
 | --- | --- | --- |
-| `@xonava/adapters/drizzle-pg/schema` | `createPgFrameworkSchema({ schema?, tables? })` | `xonavaWorkflows`, `xonavaWorkflowSignals`, `xonavaJobProgress`, `xonavaInboxRecords`, `xonavaOutboxDeliveryRecords`, `xonavaLeaseRecords`, `xonavaTemporalHeads`, `xonavaTemporalRevisions`, `xonavaTemporalSnapshots`, `xonavaSequences`, `xonavaSchemaVersion` |
-| `@xonava/adapters/drizzle-mysql/schema` | `createMySqlFrameworkSchema({ database?, tables? })` | the PostgreSQL set without inbox, outbox delivery and lease records, plus `xonavaAudit`, `xonavaOutbox`, `xonavaCacheGenerations`, `xonavaIdempotency`, `xonavaAtomicRecords`, `xonavaLeases`, `xonavaJobs`, `xonavaJobExecutions`, `xonavaSchedules` |
-| `@xonava/adapters/drizzle-d1/schema` | `createD1FrameworkSchema({ tables? })` | the PostgreSQL set (with the `framework_` table prefix) plus `xonavaJobFences` (`framework_j1_jobs`) |
+| `@xonava/adapters/drizzle-pg/schema` | `createPgFrameworkSchema({ schema?, tables? })` | `xonavaWorkflows`, `xonavaWorkflowSignals`, `xonavaJobs`, `xonavaJobExecutions`, `xonavaJobProgress`, `xonavaSchedules`, `xonavaIdempotencyReceipts`, `xonavaAuditRecords`, `xonavaOutboxEvents`, `xonavaTagGenerations`, `xonavaInboxRecords`, `xonavaOutboxDeliveryRecords`, `xonavaLeaseRecords`, `xonavaTemporalHeads`, `xonavaTemporalRevisions`, `xonavaTemporalSnapshots`, `xonavaSequences`, `xonavaSchemaVersion` |
+| `@xonava/adapters/drizzle-mysql/schema` | `createMySqlFrameworkSchema({ database?, tables? })` | the PostgreSQL set without inbox, outbox delivery and lease records, with `xonavaAudit`, `xonavaOutbox`, `xonavaCacheGenerations` and `xonavaIdempotency` in place of the `Receipts`/`Records`/`Events`/`Generations` tables, plus `xonavaAtomicRecords` and `xonavaLeases` |
+| `@xonava/adapters/drizzle-d1/schema` | `createD1FrameworkSchema({ tables? })` | the PostgreSQL set (the workflow, progress, record, lease, temporal, sequence and schema version tables with the `framework_` table prefix; the job, schedule, idempotency, audit, outbox and tag generation tables unprefixed) plus `xonavaIdempotencyAssertions` (with its ownership-fence capability) and `xonavaJobFences` (`framework_j1_jobs`) |
+
+The job, schedule, idempotency, audit, outbox and tag generation stores take these tables as Drizzle objects: pass the table and, where the store asks for one, `getTableColumns(table)` as the column map. For example, on PostgreSQL:
+
+```ts
+import { getTableColumns } from "drizzle-orm"
+import { createDrizzleJobStore, createDrizzlePgIdempotencyStore, createDrizzleAuditSinkFactory, createPgSession } from "@xonava/adapters/drizzle-pg"
+import { xonavaJobs, xonavaJobExecutions, xonavaIdempotencyReceipts, xonavaAuditRecords } from "@xonava/adapters/drizzle-pg/schema"
+
+const jobStore = createDrizzleJobStore(createPgSession(db), { jobsTable: xonavaJobs, executionsTable: xonavaJobExecutions, columnMap: { jobs: getTableColumns(xonavaJobs), executions: getTableColumns(xonavaJobExecutions) } })
+const idempotency = createDrizzlePgIdempotencyStore(db, xonavaIdempotencyReceipts)
+const auditSinks = createDrizzleAuditSinkFactory(xonavaAuditRecords)
+```
+
+The outbox table (`xonavaOutbox` on MySQL, `xonavaOutboxEvents` on PostgreSQL and D1) holds one column per outbox field; map the framework record onto it in the sink's `mapRecord`: `({ type, version, aggregateType, aggregateId, payload, occurredAt }) => ({ eventType: type, eventVersion: version, aggregateType, aggregateId, payload, occurredAt })`.
 
 The tables match the shipped migrations column for column: names, types, collations, nullability, defaults, keys, indexes and checks. An integration test compares them with the catalog of a database migrated with the shipped files, on every database. The default tables use the default names (PostgreSQL schema `public`, the stores' default). Use the factory to place them in another schema or database, or to rename the tables whose store takes a table name; index and constraint names follow the table names. Re-export the tables from a file in your drizzle-kit `schema`:
 
