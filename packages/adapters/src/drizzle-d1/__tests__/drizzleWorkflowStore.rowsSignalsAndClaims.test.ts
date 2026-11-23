@@ -221,12 +221,55 @@ describe("d1 workflow store signal delivery and cancellation", () => {
     expect(await none.store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: true })
   })
 
-  it("cancels only when exactly one live row changed", async () => {
+  it("cancels only when exactly one live row changed, in one batch with the close of the pending receipts", async () => {
     for (const [result, expected] of [[{ success: true, meta: { changes: 1 } }, true], [{ success: true, meta: { changes: 0 } }, false], [{ success: true, meta: {} }, false], [{ success: true }, false]] as const) {
-      const f = stub({ run: () => result })
+      const f = stub({ batch: () => [result, { success: true, meta: { changes: 0 } }] })
       expect(await f.store.cancel("wf1")).toBe(expected)
       expect(f.prepared[0]!.binds).toEqual(["wf1"])
+      expect(f.batches).toHaveLength(1)
+      expect(f.batches[0]).toEqual([f.prepared[0], f.prepared[1]])
     }
+  })
+
+  it("closes the pending receipts in the cancelling batch only for an instance that ended, and only when the cancel changed a row", async () => {
+    const f = stub({ batch: () => [{ success: true, meta: { changes: 1 } }, { success: true }] })
+    await f.store.cancel("wf1")
+    const [, close] = f.prepared
+    expect(close!.sql).toBe(`UPDATE framework_workflow_signals SET closed_at_ms=${NOW},closed_reason=? WHERE changes()=1 AND instance_id=? AND consumed_at_ms IS NULL AND closed_at_ms IS NULL AND EXISTS (SELECT 1 FROM framework_workflows WHERE id=? AND status IN ('succeeded','failed','cancelled','compensation_failed'))`)
+    expect(close!.binds).toEqual(["cancelled", "wf1", "wf1"])
+  })
+
+  it("commits a terminal transition as one batch with the close of the pending receipts, and a live one as a single statement", async () => {
+    const reasons: Array<[string, string | null]> = [["succeeded", "terminal"], ["failed", "terminal"], ["compensation_failed", "terminal"], ["cancelled", "cancelled"], ["pending", null], ["waiting", null], ["compensating", null]]
+    for (const [status, reason] of reasons) {
+      const f = stub({ batch: () => [{ success: true, meta: { changes: 1 } }, { success: true }] })
+      expect(await f.store.commit(fence, instance({ status: status as never, ...(status === "waiting" ? { wakeAt: new Date(9_000) } : {}) })), status).toBe(true)
+      if (reason === null) { expect(f.batches, status).toEqual([]); expect(f.prepared, status).toHaveLength(1) } else {
+        expect(f.batches, status).toHaveLength(1)
+        const [update, close] = f.prepared
+        expect(f.batches[0], status).toEqual([update, close])
+        expect(close!.sql, status).toBe(`UPDATE framework_workflow_signals SET closed_at_ms=${NOW},closed_reason=? WHERE changes()=1 AND instance_id=? AND consumed_at_ms IS NULL AND closed_at_ms IS NULL AND EXISTS (SELECT 1 FROM framework_workflows WHERE id=? AND status IN ('succeeded','failed','cancelled','compensation_failed'))`)
+        expect(close!.binds, status).toEqual([reason, "wf1", "wf1"])
+      }
+    }
+    // The fenced update decides: a batch whose update changed nothing is a rejected commit.
+    for (const [changes, expected] of [[1, true], [0, false], [2, false]] as const) expect(await stub({ batch: () => [{ success: true, meta: { changes } }, { success: true }] }).store.commit(fence, instance({ status: "succeeded" as never }))).toBe(expected)
+  })
+
+  it("prunes closed receipts first, then consumed ones that no instance still resumes from, under one shared limit", async () => {
+    const f = stub({ run: (sql) => ({ success: true, meta: { changes: sql.includes("closed_at_ms") ? 3 : 2 } }) })
+    expect(await f.store.prune({ olderThanMs: 2 * 86_400_000, limit: 10 })).toEqual({ deleted: 5 })
+    const [closed, consumed] = f.prepared
+    expect(closed!.sql).toBe(`DELETE FROM framework_workflow_signals WHERE seq IN (SELECT s.seq FROM framework_workflow_signals s WHERE s.closed_at_ms<${NOW}-? ORDER BY s.closed_at_ms,s.seq LIMIT ?)`)
+    expect(closed!.binds).toEqual([172_800_000, 10])
+    expect(consumed!.sql).toBe(`DELETE FROM framework_workflow_signals WHERE seq IN (SELECT s.seq FROM framework_workflow_signals s WHERE s.consumed_at_ms<${NOW}-? AND NOT EXISTS (SELECT 1 FROM framework_workflows w WHERE w.id=s.instance_id AND w.resume_signal_id=s.id) ORDER BY s.consumed_at_ms,s.seq LIMIT ?)`)
+    expect(consumed!.binds).toEqual([172_800_000, 7])
+    // A full closed batch leaves nothing for the consumed receipts; a missing change count is zero.
+    const full = stub({ run: () => ({ success: true, meta: { changes: 4 } }) })
+    expect(await full.store.prune({ olderThanMs: 2 * 86_400_000, limit: 4 })).toEqual({ deleted: 4 })
+    expect(full.prepared).toHaveLength(1)
+    expect(await stub({ run: () => ({ success: true }) }).store.prune({ olderThanMs: 2 * 86_400_000 })).toEqual({ deleted: 0 })
+    await expect(f.store.prune({ olderThanMs: 1_000 })).rejects.toThrow("at least")
   })
 
   it("starts an instance with durable variables and reads it back", async () => {

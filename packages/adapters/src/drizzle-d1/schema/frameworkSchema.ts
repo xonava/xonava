@@ -98,12 +98,16 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     seq: number("seq"),
     consumedAtMs: number("consumed_at_ms"),
     consumedRevision: number("consumed_revision"),
+    closedAtMs: number("closed_at_ms"),
+    closedReason: text("closed_reason"),
   }, (t) => [
     foreignKey({ name: `${names.workflowSignals}_instance_id_fk`, columns: [t.instanceId], foreignColumns: [workflows.id] }).onDelete("cascade"),
     uniqueIndex(`${names.workflowSignals}_seq_uq`).on(t.seq),
     primaryKey({ columns: [t.instanceId, t.id] }),
     index(`${names.workflowSignals}_id_idx`).on(t.id),
-    index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.seq).where(sql.raw("consumed_at_ms IS NULL")),
+    index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.seq).where(sql.raw("consumed_at_ms IS NULL AND closed_at_ms IS NULL")),
+    index(`${names.workflowSignals}_closed_idx`).on(t.closedAtMs).where(sql.raw("closed_at_ms IS NOT NULL")),
+    index(`${names.workflowSignals}_consumed_idx`).on(t.consumedAtMs).where(sql.raw("consumed_at_ms IS NOT NULL")),
   ])
 
   const jobs = sqliteTable(names.jobs, {

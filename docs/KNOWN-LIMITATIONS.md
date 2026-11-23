@@ -82,9 +82,9 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0010_remaining_framework_tables.sql`  | Yes (0.4.5; the schema version check lists it); creates `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `audit_records`, `outbox_events` and `tag_generations` (with every column the earlier files add), and drops the fixture key from `job_progress` to `j1_jobs`; `IF NOT EXISTS`, so tables you created yourself are left as they are; apply it after `0009` (see [Upgrading to 0.4.5](#upgrading-to-045-framework-tables-you-created-yourself)) |
 | D1         | `0010_remaining_framework_tables.sql`  | Yes (0.4.5; the schema version check lists it); creates `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `idempotency_assertions` (with its ownership-fence trigger), `audit_records`, `outbox_events` and `tag_generations`; `IF NOT EXISTS`, so tables you created yourself are left as they are; apply it after `0009` (see [Upgrading to 0.4.5](#upgrading-to-045-framework-tables-you-created-yourself)) |
 | MySQL      | `0011_utc_timestamp_defaults.sql`      | Yes (0.5.0); changes six `DATETIME(3)` column defaults from `CURRENT_TIMESTAMP(3)` to `(UTC_TIMESTAMP(3))` so a row inserted without an explicit time gets UTC in any session zone. Metadata only (no rebuild). Needs MySQL 8.0.13 or later (expression defaults); apply it after `0010` |
-| PostgreSQL | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; without them a schedule row with an unreadable scope still fails the whole claim); apply it after `0010` |
-| D1         | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; without them a schedule row with an unreadable scope still fails the whole claim); apply it after `0010` |
-| MySQL      | `0012_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules`, which the schedule store reads; apply it after `0011` |
+| PostgreSQL | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; without them a schedule row with an unreadable scope still fails the whole claim), and `closed_at` and `closed_reason` to `workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them); apply it after `0010` |
+| D1         | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; without them a schedule row with an unreadable scope still fails the whole claim), and `closed_at_ms` and `closed_reason` to `framework_workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them); apply it after `0010` |
+| MySQL      | `0012_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules`, which the schedule store reads, and `closed_at` and `closed_reason` to `workflow_signals` with the key that excludes closed receipts (the workflow store reads them; the key swap rebuilds that index); apply it after `0011` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -257,6 +257,17 @@ change below names the columns it adds.
   The MySQL store reads both columns, so apply `0012` before you run 0.4.5 workers. On PostgreSQL and D1 the columns are optional
   in the column map you pass to the schedule store: a table without them keeps the old behaviour (the claim throws
   `ValidationError`), so a map that predates `0011` still works.
+- **Closed signal receipts.** `workflow_signals.closed_at` and `closed_reason` (nullable). The stores close the pending receipts
+  of an instance in the same transaction (D1: atomic batch) as the transition that makes it terminal or cancelled, never consume
+  them, and delete settled receipts through `prune` (see [workflow signal retention](typescript/events-execution-workflow.md#workflow-signal-retention)).
+  The stores read both columns on every signal statement, so apply the migration before you run 0.4.5 workers; there is no map to
+  keep without them. The pending index is dropped and created again so it excludes closed receipts (PostgreSQL skips this when
+  the index already excludes them; D1 and MySQL run it once), which holds a lock on `workflow_signals` while it rebuilds (short for a
+  receipt table). The migration does not touch receipts that are pending today for instances that already ended: they stay open
+  and are never pruned. Close them once if you want them gone, for example on PostgreSQL
+  `UPDATE workflow_signals s SET closed_at = clock_timestamp(), closed_reason = CASE w.status WHEN 'cancelled' THEN 'cancelled' ELSE 'terminal' END FROM workflows w WHERE w.id = s.instance_id AND w.status IN ('succeeded', 'failed', 'cancelled', 'compensation_failed') AND s.consumed_at IS NULL AND s.closed_at IS NULL`
+  (MySQL and D1 take the same shape with their own time functions). PostgreSQL also adds the check
+  `workflow_signals_closed_chk` (a closed receipt is never consumed); MySQL and D1 leave that to the store.
 
 ### Breaking changes in 0.4.0
 
@@ -561,8 +572,6 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Workflows
 
-- **Pending receipts of terminal instances.** Pending signal receipts of an instance that later becomes
-  terminal or is cancelled are retained and never consumed.
 - **Buffered signals** are kept pending and consumed, at most once and oldest first, by the next `wait`
   for that name. Consumption is atomic with that `wait`'s commit.
 

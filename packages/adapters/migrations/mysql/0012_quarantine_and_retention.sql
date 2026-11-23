@@ -7,4 +7,14 @@
 -- Apply after 0011: the last statement records the migration in the schema version table.
 ALTER TABLE schedules ADD COLUMN quarantined_at DATETIME(3) NULL;
 ALTER TABLE schedules ADD COLUMN quarantine_reason VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL;
+-- Closed signal receipts: the pending receipts of an instance that becomes terminal or is cancelled used to be kept forever. The store now closes
+-- them in the same transaction as the transition: closed_at is when, closed_reason is 'terminal' or 'cancelled'. A closed receipt is not consumed
+-- (consumed_at stays NULL), so the consumed receipts of an (instance, name) stay a prefix of its delivery order. The pending key gains closed_at
+-- (between consumed_at and seq, the order the store's locking reads use), and two keys serve the retention prune. Swapping the key rebuilds that
+-- index (the table is a receipt table, small next to the instance table; plan the window).
+ALTER TABLE workflow_signals ADD COLUMN closed_at DATETIME(3) NULL;
+ALTER TABLE workflow_signals ADD COLUMN closed_reason VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL;
+ALTER TABLE workflow_signals DROP KEY workflow_signals_pending_idx, ADD KEY workflow_signals_pending_idx (instance_id, name, consumed_at, closed_at, seq);
+ALTER TABLE workflow_signals ADD KEY workflow_signals_closed_idx (closed_at);
+ALTER TABLE workflow_signals ADD KEY workflow_signals_consumed_idx (consumed_at);
 INSERT IGNORE INTO xonava_schema_version (migration_id) VALUES ('0012_quarantine_and_retention');

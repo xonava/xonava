@@ -212,11 +212,15 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     seq: bigintNumber("seq").notNull().autoincrement(),
     consumedAt: ms("consumed_at"),
     consumedRevision: bigintNumber("consumed_revision"),
+    closedAt: ms("closed_at"),
+    closedReason: id("closed_reason", 16),
   }, (t) => [
     unique(`${names.workflowSignals}_seq_uq`).on(t.seq),
     primaryKey({ columns: [t.instanceId, t.id] }),
     index(`${names.workflowSignals}_id_idx`).on(t.id),
-    index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.consumedAt, t.seq),
+    index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.consumedAt, t.closedAt, t.seq),
+    index(`${names.workflowSignals}_closed_idx`).on(t.closedAt),
+    index(`${names.workflowSignals}_consumed_idx`).on(t.consumedAt),
   ])
 
   const jobs = table(names.jobs, {

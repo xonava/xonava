@@ -67,6 +67,8 @@ describe("PostgreSQL platform scope", () => {
     await pool.query(await readPostgresMigration("0006_schema_version.sql", SCHEMA))
     await pool.query(await readPostgresMigration("0008_workflow_signal_scope.sql", SCHEMA))
     await pool.query(DDL)
+    // The store also reads the columns of 0011 (closed receipts); it needs the schedules and version tables above.
+    await pool.query(await readPostgresMigration("0011_quarantine_and_retention.sql", SCHEMA))
   })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
 

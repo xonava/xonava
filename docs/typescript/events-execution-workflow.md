@@ -121,6 +121,22 @@ await jobProgressStore.prune({ limit: 1000 })
 - The progress store deletes rows whose job is missing or terminal; progress only resumes a runnable job. The reference PostgreSQL schema also deletes them through its foreign key. D1's progress store fences writes with a separate lease table that records no job status, so it has no `prune`.
 - One call deletes at most `limit` jobs (default 1000, at most 10000), and calls are safe to repeat and to run during dispatch.
 
+## Workflow signal retention
+
+A signal receipt is never deleted by consumption, so a workflow's history stays auditable, and the pending receipts of an instance that becomes terminal or is cancelled used to stay forever. The PostgreSQL, MySQL and D1 workflow stores now close those receipts (`closed_at`, `closed_reason`: `terminal` or `cancelled`) in the same transaction, or D1 atomic batch, as the transition that ends the instance, and implement `WorkflowSignalRetentionPort` to delete settled receipts:
+
+```ts
+import { MIN_WORKFLOW_SIGNAL_RETENTION_MS } from "@xonava/core/workflow"
+
+const { deleted } = await workflowStore.prune({ olderThanMs: 30 * 24 * 60 * 60 * 1000, limit: 1000 })
+```
+
+- A closed receipt is never consumed and no wait selects it; `getSignal` and `getSignalById` still return it, and its id still counts as delivered, until it is pruned. A signal that races the end of an instance is closed with it or refused: an ended instance never keeps an open receipt.
+- `prune` deletes closed receipts older than the window (by `closed_at`), then consumed receipts older than the window (by `consumed_at`) unless an instance still names the receipt as the one that resumed its current step. Pending receipts of live instances are never deleted. One call deletes at most `limit` receipts in total (default 1000, at most 10000), and the window is at least `MIN_WORKFLOW_SIGNAL_RETENTION_MS` (one day).
+- A pruned id is free again: delivering it to a live instance stores a new receipt. Keep the window longer than any producer retries a signal for.
+- The retention runner calls it through `workflowSignalRetentionPrune(workflowStore, { olderThanMs })`.
+- PostgreSQL `0011`, D1 `0011` and MySQL `0012` add the columns and indexes; apply them before you run 0.4.5 workers. See [upgrading to 0.4.5](../KNOWN-LIMITATIONS.md#upgrading-to-045-quarantine-and-retention-columns).
+
 ## Outbox table retention
 
 The transactional outbox table that an outbox sink writes to is read back by your relay, not by the framework, so the framework cannot tell by itself when a row is delivered. `createDrizzlePgOutboxTableRetention`, `createDrizzleMySqlOutboxTableRetention` and `createDrizzleD1OutboxTableRetention` take the fenced outbox delivery store your relay appends to and use it as the proof:
@@ -143,7 +159,7 @@ Nothing in the framework deletes records on its own. `createRetentionRunner` (`@
 
 ```ts
 import {
-  auditRetentionPrune, createJobRegistry, createRetentionRunner, idempotencyRetentionPrune, jobRetentionPrune, outboxRetentionPrune,
+  auditRetentionPrune, createJobRegistry, createRetentionRunner, idempotencyRetentionPrune, jobRetentionPrune, outboxRetentionPrune, workflowSignalRetentionPrune,
 } from "@xonava/core/execution"
 
 const DAY = 24 * 60 * 60 * 1000
@@ -153,6 +169,7 @@ const retention = createRetentionRunner({
     idempotencyRetentionPrune(idempotencyStore, { retention: { completedTtlMs: 7 * DAY, abandonedTtlMs: DAY } }),
     outboxRetentionPrune(outboxStore, { publishedTtlMs: DAY }),
     auditRetentionPrune(auditRetentionStore, { olderThanMs: 400 * DAY }),
+    workflowSignalRetentionPrune(workflowStore, { olderThanMs: 30 * DAY }),
   ],
   maxBatchesPerPrune: 20,
   maxDurationMsPerPrune: 20_000,

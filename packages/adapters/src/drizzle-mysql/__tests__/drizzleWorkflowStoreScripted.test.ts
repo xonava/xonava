@@ -133,7 +133,7 @@ describe("MySQL workflow store: signals and cancellation", () => {
     if (has(call, "FROM `workflows`") && has(call, "FOR UPDATE")) return state ? [state] : []
     if (call.sql.startsWith("SELECT id FROM `workflow_signals` WHERE id=?")) return options.duplicateId ? [{ id: "s1" }] : []
     if (call.sql.startsWith("INSERT INTO `workflow_signals`")) { if (options.insertError) throw options.insertError; return header(1) }
-    if (has(call, "ORDER BY consumed_at,seq LIMIT 1 FOR UPDATE")) return [{ id: "s1", seq: 7 }]
+    if (has(call, "ORDER BY consumed_at,closed_at,seq LIMIT 1 FOR UPDATE")) return [{ id: "s1", seq: 7 }]
     if (has(call, "GET_LOCK")) return [{ got: options.lock ?? 1 }]
     return header(1)
   }
@@ -211,8 +211,12 @@ describe("MySQL workflow store: signals and cancellation", () => {
   })
 
   it("cancels live instances and reads signals back", async () => {
-    expect(await build(() => header(1)).store.cancel("wf1")).toBe(true)
-    expect(await build(() => header(0)).store.cancel("wf1")).toBe(false)
+    const cancelled = build((call) => (call.sql.startsWith("SELECT status") ? [{ status: "cancelled" }] : header(1)))
+    expect(await cancelled.store.cancel("wf1")).toBe(true)
+    expect(cancelled.events).toEqual(["begin", "commit", "release"])
+    const missing = build(() => header(0))
+    expect(await missing.store.cancel("wf1")).toBe(false)
+    expect(missing.events).toEqual(["begin", "rollback", "release"])
     const { store } = build(() => [{ id: "s1", instance_id: "wf1", name: "go", payload: '{"a":1}', delivered_at: NOW }])
     expect(await store.getSignal("wf1", "go")).toMatchObject({ id: "s1", payload: { a: 1 }, deliveredAt: NOW })
     expect(await store.getSignalById("wf1", "s1")).toMatchObject({ name: "go" })

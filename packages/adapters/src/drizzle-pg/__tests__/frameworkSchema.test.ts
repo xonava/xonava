@@ -53,7 +53,7 @@ describe("PostgreSQL framework schema", () => {
 
   it("renames tables and derives their index and constraint names from the new names", () => {
     const renamed = createPgFrameworkSchema({ tables: { workflowSignals: "alt_signals", temporalHeads: "alt_heads", leaseRecords: "alt_leases" } })
-    expect(describePgTable(renamed.workflowSignals)).toEqual(expect.arrayContaining(["table alt_signals", "unique alt_signals_seq_uq (seq)", "index alt_signals_pending_idx (instance_id, name, seq) where consumed_at IS NULL", "foreign key alt_signals_instance_id_fkey (instance_id) references workflows(id) on delete cascade"]))
+    expect(describePgTable(renamed.workflowSignals)).toEqual(expect.arrayContaining(["table alt_signals", "unique alt_signals_seq_uq (seq)", "index alt_signals_pending_idx (instance_id, name, seq) where consumed_at IS NULL AND closed_at IS NULL", "index alt_signals_closed_idx (closed_at) where closed_at IS NOT NULL", "check alt_signals_closed_chk (closed_at IS NULL AND closed_reason IS NULL) OR (closed_at IS NOT NULL AND closed_reason IN ('terminal', 'cancelled') AND consumed_at IS NULL)", "foreign key alt_signals_instance_id_fkey (instance_id) references workflows(id) on delete cascade"]))
     expect(describePgTable(renamed.temporalHeads)).toEqual(expect.arrayContaining(["table alt_heads", "check alt_heads_revision_check revision > 0", "check alt_heads_check revision > 1 OR kind = 'created'"]))
     expect(getTableConfig(renamed.temporalHeads).primaryKeys[0]!.getName()).toBe("alt_heads_pkey")
     expect(getTableConfig(renamed.leaseRecords).name).toBe("alt_leases")

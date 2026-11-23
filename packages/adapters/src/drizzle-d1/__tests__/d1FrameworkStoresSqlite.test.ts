@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest"
 import { ConfigurationError, ConflictError, ForbiddenError, StaleClaimError, encodeExecutionScopeId } from "@xonava/core/domain"
 import { createAuthorizedExecutionPlan } from "@xonava/core/security"
 import { issueReplayGrant, type InboxKey, type InboxRecord, type OutboxDeliveryKey, type OutboxDeliveryRecord } from "@xonava/core/events"
-import type { WorkflowFence, WorkflowInstance } from "@xonava/core/workflow"
+import { applyWorkflowStep, completeCompensation, type WorkflowFence, type WorkflowInstance } from "@xonava/core/workflow"
 import {
   createD1LeaseStore, createDrizzleD1InboxStore, createDrizzleD1OutboxStore, D1AtomicLeaseBackend, D1AtomicRecordBackend, DrizzleD1InboxStore,
   DrizzleD1JobProgressStore, DrizzleD1SequenceStore, DrizzleD1TemporalHistoryStore, DrizzleD1WorkflowStore, D1_LEASE_TABLES,
@@ -472,6 +472,76 @@ describe("D1 workflow store", () => {
     expect(await store.get(compensable.id)).toMatchObject({ status: "compensating", outcome: null })
     expect(await store.cancel(compensable.id)).toBe(false)
     expect(await store.deliverSignal({ id: "late", instanceId: plain.id, name: "n", payload: {} })).toEqual({ delivered: false, duplicate: false })
+  })
+
+  const receipts = () => rows("SELECT id, consumed_at_ms IS NOT NULL AS consumed, closed_at_ms IS NOT NULL AS closed, closed_reason FROM framework_workflow_signals ORDER BY seq").map((row) => `${row.id}:${row.consumed ? "consumed" : row.closed ? `closed(${row.closed_reason})` : "pending"}`)
+
+  it("closes the pending receipts of an instance that ends, in the commit or cancel that ends it", async () => {
+    const store = new DrizzleD1WorkflowStore(db())
+    const { instance, claimToken } = await claimed(store, "done")
+    await store.start({ id: "other", workflowType: "order", workflowVersion: 1, executionScope: scope, initialStep: "reserve", variables: {} })
+    await store.deliverSignal({ id: "a", instanceId: "done", name: "go", payload: {} })
+    await store.deliverSignal({ id: "b", instanceId: "done", name: "later", payload: {} })
+    await store.deliverSignal({ id: "x", instanceId: "other", name: "go", payload: {} })
+    expect(receipts()).toEqual(["a:pending", "b:pending", "x:pending"])
+    // A rejected fence closes nothing; the accepted commit closes only this instance's receipts.
+    expect(await store.commit(fenceOf(instance, "w1", "wrong"), applyWorkflowStep(instance, { kind: "complete" }, new Date()))).toBe(false)
+    expect(receipts()).toEqual(["a:pending", "b:pending", "x:pending"])
+    expect(await store.commit(fenceOf(instance, "w1", claimToken), applyWorkflowStep(instance, { kind: "complete" }, new Date()))).toBe(true)
+    expect(receipts()).toEqual(["a:closed(terminal)", "b:closed(terminal)", "x:pending"])
+    expect(rows("SELECT closed_at_ms FROM framework_workflow_signals WHERE id = 'a'")[0]!.closed_at_ms).toBeGreaterThan(0)
+    expect(await store.getSignalById("done", "a")).toMatchObject({ id: "a", name: "go" })
+    // Cancelling an instance with nothing to compensate closes its receipts as cancelled; cancelling one that compensates does not.
+    expect(await store.cancel("other")).toBe(true)
+    expect(receipts()).toEqual(["a:closed(terminal)", "b:closed(terminal)", "x:closed(cancelled)"])
+    await start(store, "comp")
+    d1.sqlite.exec("UPDATE framework_workflows SET compensation_stack = '[\"undo\"]' WHERE id = 'comp'")
+    await store.deliverSignal({ id: "c", instanceId: "comp", name: "go", payload: {} })
+    expect(await store.cancel("comp")).toBe(true)
+    expect(receipts()).toEqual(["a:closed(terminal)", "b:closed(terminal)", "x:closed(cancelled)", "c:pending"])
+    const [compensating] = await store.claimDue({ workerId: "w9", limit: 5, leaseDurationMs: 60_000 })
+    expect(compensating!.instance).toMatchObject({ id: "comp", status: "compensating" })
+    expect(await store.commit(fenceOf(compensating!.instance, "w9", compensating!.claimToken), completeCompensation(compensating!.instance, new Date()))).toBe(true)
+    expect(receipts()).toEqual(["a:closed(terminal)", "b:closed(terminal)", "x:closed(cancelled)", "c:closed(cancelled)"])
+  })
+
+  it("never consumes a closed receipt, and keeps a consumed receipt consumed when the instance ends", async () => {
+    const store = new DrizzleD1WorkflowStore(db())
+    const { instance, claimToken } = await claimed(store, "wait")
+    // Close a receipt by hand, then wait for its name: the wait must not resume from it.
+    await store.deliverSignal({ id: "old", instanceId: "wait", name: "go", payload: {} })
+    d1.sqlite.exec("UPDATE framework_workflow_signals SET closed_at_ms = 1, closed_reason = 'terminal' WHERE id = 'old'")
+    expect(await store.commit(fenceOf(instance, "w1", claimToken), applyWorkflowStep(instance, { kind: "wait", signal: "go" }, new Date()))).toBe(true)
+    expect(await store.get("wait")).toMatchObject({ status: "waiting", resumeSignalId: null })
+    expect(await store.deliverSignal({ id: "new", instanceId: "wait", name: "go", payload: {} })).toEqual({ delivered: true, duplicate: false })
+    expect(await store.get("wait")).toMatchObject({ status: "pending", resumeSignalId: "new" })
+    expect(receipts()).toEqual(["old:closed(terminal)", "new:consumed"])
+    const [again] = await store.claimDue({ workerId: "w2", limit: 5, leaseDurationMs: 60_000 })
+    expect(await store.commit(fenceOf(again!.instance, "w2", again!.claimToken), applyWorkflowStep(again!.instance, { kind: "complete" }, new Date()))).toBe(true)
+    expect(receipts()).toEqual(["old:closed(terminal)", "new:consumed"])
+  })
+
+  it("prunes closed receipts, then consumed ones that no instance still resumes from, past the window", async () => {
+    const store = new DrizzleD1WorkflowStore(db())
+    const day = 86_400_000
+    await start(store, "live")
+    d1.sqlite.exec("UPDATE framework_workflows SET resume_signal_id = 'resume' WHERE id = 'live'")
+    const insert = (id: string, instance: string, consumedAt: number | null, closedAt: number | null, seq: number) => d1.sqlite.exec(`INSERT INTO framework_workflow_signals (id, instance_id, name, payload, delivered_at_ms, seq, consumed_at_ms, closed_at_ms, closed_reason) VALUES ('${id}', '${instance}', 'n', '{}', 1, ${seq}, ${consumedAt ?? "NULL"}, ${closedAt ?? "NULL"}, ${closedAt === null ? "NULL" : "'terminal'"})`)
+    const ago = (ms: number) => Date.now() - ms
+    insert("closed-old", "live", null, ago(3 * day), 1)
+    insert("closed-new", "live", null, ago(1 * day), 2)
+    insert("consumed-old", "live", ago(3 * day), null, 3)
+    insert("resume", "live", ago(3 * day), null, 4)
+    insert("consumed-new", "live", ago(1 * day), null, 5)
+    insert("pending", "live", null, null, 6)
+    expect(await store.prune({ olderThanMs: 2 * day, limit: 1 })).toEqual({ deleted: 1 })
+    expect(receipts()).toEqual(["closed-new:closed(terminal)", "consumed-old:consumed", "resume:consumed", "consumed-new:consumed", "pending:pending"])
+    expect(await store.prune({ olderThanMs: 2 * day })).toEqual({ deleted: 1 })
+    expect(receipts()).toEqual(["closed-new:closed(terminal)", "resume:consumed", "consumed-new:consumed", "pending:pending"])
+    expect(await store.prune({ olderThanMs: 2 * day })).toEqual({ deleted: 0 })
+    d1.sqlite.exec("UPDATE framework_workflows SET resume_signal_id = NULL WHERE id = 'live'")
+    expect(await store.prune({ olderThanMs: 2 * day })).toEqual({ deleted: 1 })
+    expect(receipts()).toEqual(["closed-new:closed(terminal)", "consumed-new:consumed", "pending:pending"])
   })
 
   it("claims waiting instances whose timer elapsed and compensating ones whose delay passed", async () => {

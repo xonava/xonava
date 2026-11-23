@@ -57,6 +57,8 @@ describe("PostgreSQL migration 0008_workflow_signal_scope", () => {
   })
 
   it("lets the store deliver and consume per instance on the upgraded data, and enforce global dedupe against pre-upgrade receipts", async () => {
+    // The store reads the columns later migrations add (closed_at), so bring the upgraded database up to date first.
+    for (const name of POSTGRES_FIXTURE_MIGRATIONS.filter((file) => file > "0008")) await pool.query(await readPostgresMigration(name, SCHEMA))
     const store = new DrizzlePgWorkflowStore(pool, { schema: SCHEMA })
     // A pre-upgrade receipt id on another instance is now a separate receipt; the old instance still dedupes it.
     expect(await store.deliverSignal({ id: "pre-3", instanceId: "old-a", name: "go", payload: {} })).toEqual({ delivered: true, duplicate: false })

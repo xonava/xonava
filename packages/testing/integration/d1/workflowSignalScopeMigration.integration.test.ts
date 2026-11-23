@@ -65,6 +65,8 @@ describe("D1 migration 0008_workflow_signal_scope", () => {
   })
 
   it("lets the store deliver and consume per instance on the upgraded data, and enforce global dedupe against pre-upgrade receipts", async () => {
+    // The store reads the columns later migrations add (closed receipts).
+    for (const name of D1_FIXTURE_MIGRATIONS.filter((file) => file > "0008")) await applyD1Migration(db, name)
     const store = new DrizzleD1WorkflowStore(db as never)
     expect(await store.deliverSignal({ id: "pre-3", instanceId: "old-a", name: "go", payload: {} })).toEqual({ delivered: true, duplicate: false })
     expect(await store.get("old-a")).toMatchObject({ status: "pending", resumeSignalId: "pre-3" })

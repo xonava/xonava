@@ -146,7 +146,7 @@ export async function applyMySqlQuarantineAndRetentionMigration(pool:Pool):Promi
     const [found]=await pool.query("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",[table])
     if((found as unknown[]).length===0)continue
     const column=/^ALTER TABLE \w+ ADD COLUMN (\w+) /.exec(statement)
-    const key=/^ALTER TABLE \w+ DROP KEY (\w+), ADD KEY \w+ \(([^)]*)\)/.exec(statement)
+    const key=/^ALTER TABLE \w+ (?:DROP KEY \w+, )?ADD KEY (\w+) \(([^)]*)\)/.exec(statement)
     if(column){
       const [existing]=await pool.query("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?",[table,column[1]])
       if((existing as unknown[]).length>0)continue
