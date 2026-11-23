@@ -98,7 +98,6 @@ object works.
 | Pending receipts of ended workflows | Pending signal receipts of an instance that becomes terminal or is cancelled are kept forever (known limitations). | Close them when the instance ends, and prune them with the other delivery records. |
 | D1 job-progress retention | D1 job-progress rows are never pruned (known limitations, "Retention is manual"). | A D1 job-progress prune, which needs the job status the fence table lacks. |
 | Retention runs itself | Nothing calls `prune`; applications must schedule it (known limitations). | An opt-in retention runner on the existing schedule machinery that calls every configured `prune` with bounded batches and reports what it deleted. |
-| Cache-prefix check everywhere | Duplicate entity cache prefixes are detected only for entities in a Drizzle registry; `CRUD()` without a registry must call `assertUniqueEntityCachePrefixes` itself (known limitations). | `CRUD()` runs the check on the resources it is given. |
 
 After 0.4.5, what remains in [known limitations](KNOWN-LIMITATIONS.md) is either a provider fact (D1 has no interactive
 transactions, PostgreSQL `text` cannot hold U+0000, MySQL timeouts work through session limits), an operational
