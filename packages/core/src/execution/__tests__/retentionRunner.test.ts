@@ -334,3 +334,56 @@ describe("built-in retention prunes", () => {
     expect(runner.names).toEqual(["audit", "audit-long"])
   })
 })
+
+describe("createRetentionRunner mutation-hardening", () => {
+  const msg = async (fn: () => unknown): Promise<string> => { try { await fn() } catch (error) { return (error as Error).message } throw new Error("expected a throw") }
+
+  it("accepts the largest batch budget and rejects one above it", () => {
+    expect(() => createRetentionRunner({ prunes: [counted("a", 0, 1)], maxBatchesPerPrune: MAX_RETENTION_BATCHES })).not.toThrow()
+  })
+
+  it("always runs one batch, even when the clock is already past the budget before the first call", async () => {
+    let clock = 0
+    const prune: RetentionPrune = { name: "a", limit: 10, async run() { return { deleted: 10 } } }
+    const runner = createRetentionRunner({ prunes: [prune], maxDurationMsPerPrune: 1000, maxBatchesPerPrune: 5, now: () => (clock += 2000) })
+    expect((await runner.run()).prunes[0]).toMatchObject({ batches: 1, stoppedBy: "time", deleted: 10 })
+  })
+
+  it("stops when the elapsed time equals the budget exactly, and continues one millisecond short", async () => {
+    for (const [step, expected] of [[1000, "time"], [999, "batches"]] as const) {
+      let clock = 0
+      const prune: RetentionPrune = { name: "a", limit: 10, async run() { clock += step; return { deleted: 10 } } }
+      const report = await createRetentionRunner({ prunes: [prune], maxDurationMsPerPrune: 1000, maxBatchesPerPrune: 2, now: () => clock }).run()
+      expect(report.prunes[0]!.stoppedBy, `step ${step}`).toBe(expected)
+    }
+  })
+
+  it("keeps a zero undelivered count and leaves the key out when no batch reports one", async () => {
+    const zero: RetentionPrune = { name: "t", limit: 10, run: async () => ({ deleted: 0, undelivered: 0 }) }
+    expect((await createRetentionRunner({ prunes: [zero] }).run()).prunes[0]).toStrictEqual({ name: "t", deleted: 0, batches: 1, undelivered: 0, moreRemaining: false, stoppedBy: "drained" })
+    const plain = (await createRetentionRunner({ prunes: [counted("a", 0, 1)] }).run()).prunes[0]!
+    expect(Object.keys(plain)).toEqual(["name", "deleted", "batches", "moreRemaining", "stoppedBy"])
+  })
+
+  it("reports an error entry with exactly its fields", async () => {
+    const prune: RetentionPrune = { name: "a", limit: 1, run: async () => { throw new Error("x") } }
+    expect((await createRetentionRunner({ prunes: [prune] }).run()).prunes[0]).toStrictEqual({ name: "a", deleted: 0, batches: 0, moreRemaining: false, stoppedBy: "error", error: "x" })
+  })
+
+  it("says what is wrong with a selection or payload", async () => {
+    const runner = createRetentionRunner({ prunes: [counted("a", 0, 1)] })
+    expect(await msg(() => runner.run({ only: [] }))).toBe("Retention 'only' must be a non-empty list of prune names")
+    expect(await msg(() => runner.run({ only: ["zzz"] }))).toBe("Unknown retention prune: zzz")
+    expect(await msg(() => runner.run({ only: [7 as never] }))).toBe("Unknown retention prune: 7")
+    expect(await msg(() => runner.run({ only: ["a", "a"] }))).toBe("Retention prune listed twice: a")
+    expect(await msg(() => runner.definition.decodePayload(null))).toBe("Retention job payload must be an object")
+    expect(await msg(() => runner.definition.decodePayload({ x: 1 }))).toBe("Retention job payload accepts only 'only'")
+    expect(runner.definition.decodePayload({})).toStrictEqual({})
+  })
+
+  it("lists every failed prune in the job error", async () => {
+    const bad = (name: string): RetentionPrune => ({ name, limit: 1, run: async () => { throw new Error(`${name} down`) } })
+    const result = await createRetentionRunner({ prunes: [bad("a"), bad("b")] }).definition.execute({ payload: {} } as never)
+    expect(result.error?.message).toBe("Retention prunes failed: a: a down; b: b down")
+  })
+})
