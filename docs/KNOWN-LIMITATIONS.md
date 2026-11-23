@@ -23,9 +23,9 @@ The built-in PostgreSQL, MySQL and D1 certificate sets are emitted from the rele
 
 - **What the evidence exercises.** The conformance suites call the adapter's public API (built, from `dist/`) against a
   database migrated with the shipped migrations; the table in [certification](spec/certification.md#built-in-certificates)
-  lists, per guarantee, the API and the adversarial case. The deployment-owned tables (business, and on PostgreSQL and D1 audit,
-  outbox, idempotency, tag generations) are created by the suite in their documented shapes, so a deployment whose own tables
-  diverge from those shapes is outside the evidence.
+  lists, per guarantee, the API and the adversarial case. The audit, outbox, idempotency and tag generation tables (and, on D1, the
+  assertion table with its ownership-fence trigger) come from the shipped migrations on every database; only the business
+  tables are created by the suite. A deployment whose own tables diverge from the shipped shapes is outside the evidence.
 - **Temporal, sequence, delivery, job, schedule and workflow checks, and MySQL's `lease.fenced`, are not certified.** The old
   suites listed them without exercising the adapter. They have store-level differential suites, not certification evidence.
 - **Topology is single-instance.** Each set states one primary (PostgreSQL, MySQL) or one D1 database; replicas, read
@@ -79,6 +79,8 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0009_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` text column to `jobs`, `schedules` and `workflows`; map it as `authority` in the job and schedule column maps. Without it a job or workflow cannot be enqueued with authority (the store throws), and rows without authority fail closed; apply it after `0008` |
 | MySQL      | `0010_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` MEDIUMTEXT column to `jobs`, `schedules` and `workflows`; apply it after `0009` |
 | D1         | `0009_durable_execution_authority.sql` | Yes (0.4.3); adds a nullable `authority` TEXT column to `framework_workflows`, `jobs` and `schedules`; map it as `authority` in the job and schedule tables; apply it after `0008` |
+| PostgreSQL | `0010_remaining_framework_tables.sql`  | Yes (0.4.5; the schema version check lists it); creates `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `audit_records`, `outbox_events` and `tag_generations` (with every column the earlier files add), and drops the fixture key from `job_progress` to `j1_jobs`; `IF NOT EXISTS`, so tables you created yourself are left as they are; apply it after `0009` (see [Upgrading to 0.4.5](#upgrading-to-045-framework-tables-you-created-yourself)) |
+| D1         | `0010_remaining_framework_tables.sql`  | Yes (0.4.5; the schema version check lists it); creates `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `idempotency_assertions` (with its ownership-fence trigger), `audit_records`, `outbox_events` and `tag_generations`; `IF NOT EXISTS`, so tables you created yourself are left as they are; apply it after `0009` (see [Upgrading to 0.4.5](#upgrading-to-045-framework-tables-you-created-yourself)) |
 | MySQL      | `0011_utc_timestamp_defaults.sql`      | Yes (0.5.0); changes six `DATETIME(3)` column defaults from `CURRENT_TIMESTAMP(3)` to `(UTC_TIMESTAMP(3))` so a row inserted without an explicit time gets UTC in any session zone. Metadata only (no rebuild). Needs MySQL 8.0.13 or later (expression defaults); apply it after `0010` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
@@ -126,6 +128,14 @@ transition, so an un-migrated workflow table breaks every workflow commit, not o
   store the default in the catalog and MySQL 8.0.12 and later add the column `INSTANT`. Every existing row gets 0.
   Each file also records itself in `xonava_schema_version`. PostgreSQL `0007` is safe to re-run; the column change of
   MySQL `0008` and D1 `0007` must be applied once (their version-row insert is safe to repeat).
+- **Remaining framework tables (PostgreSQL and D1 `0010`, 0.4.5)** only create tables and indexes with `IF NOT EXISTS` and record
+  themselves: they are safe to re-run and touch no existing table, except that PostgreSQL `0010` drops the constraint
+  `job_progress_job_id_fkey` (the fixture key from `job_progress` to the fixture table `j1_jobs`, which made a progress
+  row of any real job fail with a foreign key violation; `DROP CONSTRAINT IF EXISTS` is safe to re-run). On a database that
+  already ran `0003`, `0005`, `0007` and `0009` against your own `jobs` and `schedules` tables, the files do nothing to them. D1
+  `0010` is the only file that creates `jobs` and `schedules`, so on a new database the statements of `0003`, `0005`, `0007` and `0009`
+  that target those tables still fail with "no such table" (skip them, as before): `0010` creates the tables with
+  those columns already in place.
 - **The job partition-head index** covers `(partition_key, scope, tenant_id, status)`. It is partial on
   `partition_key IS NOT NULL` on PostgreSQL and D1.
 - **The schema version migrations** (PostgreSQL and D1 `0006`, MySQL `0007`) create `xonava_schema_version`
@@ -180,14 +190,19 @@ Integration tests check them against the shipped migrations on every database. L
   every database), the MySQL `0002` and `0006` table rebuilds (`MODIFY`, the `scope_hash` primary keys), and the
   MySQL `0005` generated column change. Bring an existing database up to date with the reference migrations,
   then let drizzle-kit take over; never let drizzle-kit generate those changes for a populated database.
-- **PostgreSQL and D1 cover the tables the stores read with their own SQL**: workflows, workflow signals, job
-  progress, inbox and outbox delivery records, lease records, temporal history, sequences and the schema
-  version table (and, on D1, `framework_j1_jobs`, which the D1 job progress store fences on). Your jobs, job
-  executions, schedules, idempotency, outbox and audit tables are still yours: those stores take your Drizzle
-  tables. The reference files' fixture-only tables (`records`, the fixture `idempotency`, `outbox`, `audit`,
-  `cache_generations`, `leases`, `finalizers`, `ev1_business_effects`, `j1_jobs` on PostgreSQL) are left out,
-  as is the PostgreSQL fixture key from `job_progress` to `j1_jobs`. MySQL covers every table except the sample
-  `records`.
+- **Every database covers every table a store reads or writes** (0.4.5): workflows, workflow signals, jobs, job
+  executions, job progress, schedules, idempotency receipts, audit records, outbox events, tag generations,
+  inbox and outbox delivery records, lease records, temporal history, sequences and the schema version table
+  (on D1 also `framework_j1_jobs`, which the D1 job progress store fences on, and `idempotency_assertions`,
+  the table of the idempotency commit batch item). The job, schedule, idempotency, audit, outbox and tag generation
+  stores take these tables as Drizzle objects, so map them with `getTableColumns(xonavaJobs)` and so on; the
+  physical names are the defaults and `createPgFrameworkSchema({ tables })` renames them. The reference files'
+  fixture-only tables (`records`, the fixture `idempotency`, `outbox`, `audit`, `cache_generations`, `leases`,
+  `finalizers`, `ev1_business_effects`, `j1_jobs` on PostgreSQL) are left out; the framework tables of the same
+  purpose have other names on PostgreSQL and D1 (`idempotency_receipts`, `audit_records`, `outbox_events`,
+  `tag_generations`), so the two sets never collide. MySQL covers every table except the sample `records`.
+- **The outbox table of PostgreSQL and D1 (`outbox_events`) has a `created_at` column** that the outbox table
+  retention ages; the MySQL outbox table has none, so MySQL retention needs a table with a `createdAt` column of your own.
 - **D1 triggers are not in the Drizzle schema.** Drizzle cannot declare triggers; keep
   `framework_temporal_heads_initial` and `framework_temporal_heads_transition` from D1 `0001` in a custom
   drizzle-kit migration.
@@ -202,6 +217,30 @@ Integration tests check them against the shipped migrations on every database. L
 - **One requirement per plan.** A plan with several datasources has one `framework-schema-version` requirement: one
   passed check satisfies it. Check each database that holds framework tables by running its assert function as well
   (a startup check key can be used only once per `readyAfterStartupChecks` call).
+
+### Upgrading to 0.4.5: framework tables you created yourself
+
+Before 0.4.5, PostgreSQL and D1 shipped no tables for jobs, job executions, schedules, idempotency receipts, the audit trail,
+the outbox and tag generations; you declared them (the documented shapes are the column maps the stores take). `0010` ships
+those tables (`jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `audit_records`, `outbox_events`, `tag_generations`,
+and on D1 `idempotency_assertions`). What it does to a database that already has some of them:
+
+- **Your tables stay yours.** Every statement is `CREATE ... IF NOT EXISTS`, so a table with one of these names (typically `jobs`,
+  `job_executions` and `schedules`, which earlier files named in their comments) is left as it is, with the columns you gave it.
+  The Drizzle exports then do not describe it: keep using your own Drizzle table and column map, or move the data to the shipped
+  table. Nothing is renamed, dropped or altered.
+- **Record `0010` in your own migrations if you manage the tables with drizzle-kit.** Insert `0010_remaining_framework_tables` into
+  `xonava_schema_version` once your schema matches it (the table is created by `0010` itself on a database that ran the file). The
+  schema version check lists the id among the required migrations, so a database that skipped the file fails the check even
+  when all its tables exist.
+- **Shapes the stores need.** JSON is text on both databases except the outbox `payload` and `provenance` (PostgreSQL `jsonb`, D1
+  text read as JSON); the PostgreSQL idempotency `result` and `pending_invalidations` stay `text` (see
+  [persistence setup](guides/persistence-setup.md)); D1 times are epoch milliseconds. If one of your tables differs in a way a
+  store depends on (for example a `jsonb` idempotency result), keep it, or fix it with your own migration; the shipped file will not.
+- **The PostgreSQL fixture tables named `idempotency`, `outbox`, `audit` and `cache_generations` are untouched.** No store reads them.
+  The shipped tables have other names precisely so that a database that applied `0001` needs no rename.
+- **PostgreSQL `0010` drops `job_progress_job_id_fkey`.** The key referenced the fixture table `j1_jobs`; with it, a progress write
+  for a job of the `jobs` table failed with a foreign key violation. If you replaced the key with your own, re-add it after `0010`.
 
 ### Breaking changes in 0.4.0
 
