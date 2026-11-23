@@ -256,7 +256,7 @@ change below names the columns it adds.
   returns the rest of the batch and reports the row (see [schedule quarantine](typescript/events-execution-workflow.md#schedule-quarantine)).
   The MySQL store reads both columns, so apply `0012` before you run 0.4.5 workers. On PostgreSQL and D1 the columns are optional
   in the column map you pass to the schedule store: a table without them keeps the old behaviour (the claim throws
-  `ValidationError`), so a map that predates `0011` still works.
+  `ValidationError`), so a map that predates `0011` still works (deprecated: the columns become required in 0.5.0, see [Deprecations](#deprecations)).
 - **Closed signal receipts.** `workflow_signals.closed_at` and `closed_reason` (nullable). The stores close the pending receipts
   of an instance in the same transaction (D1: atomic batch) as the transition that makes it terminal or cancelled, never consume
   them, and delete settled receipts through `prune` (see [workflow signal retention](typescript/events-execution-workflow.md#workflow-signal-retention)).
@@ -281,8 +281,8 @@ change below names the columns it adds.
   deletes the rows of jobs that are gone or no longer `pending`, `retrying` or `running`. `0011` creates `job_progress` without a
   foreign key and copies the progress rows whose job exists in `jobs`; SQLite cannot drop the old key and a published migration never
   drops a table, so `framework_j1_jobs` and `framework_job_progress` stay, unused. Pass `jobsTable`, `progressTable`, `jobColumns` or
-  `fenceColumns` to the store for tables of your own. `createD1FrameworkSchema()` no longer has `jobFences` (and the package no longer
-  exports `xonavaJobFences`); `jobProgress` is `job_progress`.
+  `fenceColumns` to the store for tables of your own. `jobProgress` of `createD1FrameworkSchema()` is now `job_progress`; `jobFences`
+  and `xonavaJobFences` stay as deprecated exports until 0.5.0 (see [Deprecations](#deprecations)).
 
 ### Breaking changes in 0.4.0
 
@@ -497,6 +497,12 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Deprecations
 
+- **`xonavaJobFences` and `jobFences` of `createD1FrameworkSchema()` (`framework_j1_jobs`).** The D1 job progress store no longer
+  fences on this fixture table; it fences on the live claim of `jobs` and writes `job_progress` (`xonavaJobProgress`). The export and
+  the schema key stay so existing drizzle-kit setups keep matching the database, and are removed in 0.5.0.
+- **Schedule column maps without `quarantinedAt` and `quarantineReason` (PostgreSQL and D1).** A map that omits them keeps the old
+  behaviour (a schedule row with an unreadable scope fails the whole claim with `ValidationError`). That compatibility path is
+  deprecated: in 0.5.0 both columns become required, like `failureCount`. Map them now (the Drizzle schema exports already do).
 - **`compileFramework` `certifications` and `evidenceArtifactDigests`.** They bind certificate evidence to the application
   `sourceRevision`, which shipped adapter certificates cannot match. Pass `certificateSets` (from `verifyCertificateSet`) instead;
   both options keep working until they are removed in 0.5.0.

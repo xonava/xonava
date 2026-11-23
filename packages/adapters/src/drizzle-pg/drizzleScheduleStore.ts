@@ -107,7 +107,7 @@ export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAd
         // observed before that write for overlapPolicy decisions.
         claimed.push({ ...toScheduleClaim({ ...row, lastStatus: priorStatus }), claimToken: row.claimToken as string })
       } catch (error) {
-        // A row that cannot be decoded is set aside and the rest of the batch goes on; without quarantine columns it fails the claim as before.
+        // A row that cannot be decoded is set aside and the rest of the batch goes on. Without quarantine columns it fails the claim as before: a deprecated compatibility path, the columns become required in 0.5.0.
         if (!isInvalidScheduleScope(error) || !schedules.quarantinedAt || !schedules.quarantineReason) throw error
         const quarantined = await this.db.update(this.config.schedulesTable).set({ quarantinedAt: sql`now()`, quarantineReason: INVALID_SCOPE_QUARANTINE, lastStatus: priorStatus, leaseOwner: null, claimToken: null, leaseExpiresAt: null })
           .where(and(eq(schedules.id!, row.id as string), eq(schedules.claimToken!, row.claimToken as string)))

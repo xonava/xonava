@@ -11,8 +11,8 @@ import { expectSameTables, normalizeSqlExpression, readShippedMigrations, sorted
 
 /** Tables the reference migrations create for the @xonava/testing fixtures only; no store reads them, so the Drizzle schema omits them. */
 // 0008 keeps the pre-0008 signal table (a published migration never drops a table); it is outside the schema the stores use.
-// Tables a published migration kept: the signal table 0008 renamed, and the fixture progress tables 0011 replaced (it cannot drop the key between them).
-const RETAINED_LEGACY = ["framework_workflow_signals_before_0008", "framework_j1_jobs", "framework_job_progress"]
+// Tables a published migration kept: the signal table 0008 renamed, and the fixture progress table 0011 replaced (framework_j1_jobs stays in the schema as the deprecated jobFences).
+const RETAINED_LEGACY = ["framework_workflow_signals_before_0008", "framework_job_progress"]
 const FIXTURE_ONLY = ["framework_records", "framework_idempotency", "framework_outbox", "framework_audit", "framework_cache_generations", "framework_leases", "framework_finalizers", "framework_ev1_business_effects"]
 /** Drizzle cannot declare triggers; these stay in reference migration 0001 (a custom drizzle-kit migration for drizzle-kit users). */
 const TRIGGERS = ["framework_temporal_heads_initial", "framework_temporal_heads_transition"]
@@ -123,7 +123,7 @@ describe("D1 framework schema matches the shipped reference migrations", () => {
     const catalog = await catalogShapes(db)
     const drizzle = drizzleShapes(Object.values(createD1FrameworkSchema()))
     expectSameTables(catalog, drizzle)
-    expect(Object.keys(drizzle)).toHaveLength(19)
+    expect(Object.keys(drizzle)).toHaveLength(20)
   })
 
   it("leaves only the temporal triggers and the idempotency ownership fence to the reference migrations", async () => {

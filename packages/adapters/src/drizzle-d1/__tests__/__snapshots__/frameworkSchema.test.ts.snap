@@ -63,6 +63,14 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column started_at integer [SQLiteTimestamp] not null",
     "column finished_at integer [SQLiteTimestamp] not null",
   ],
+  "jobFences": [
+    "table framework_j1_jobs",
+    "column id text [SQLiteText] not null primary key",
+    "column worker_id text [SQLiteText] not null",
+    "column claim_token text [SQLiteText] not null",
+    "column attempt integer [SQLiteInteger] not null",
+    "column lease_expires_at_ms integer [SQLiteInteger] not null",
+  ],
   "jobProgress": [
     "table job_progress",
     "column job_id text [SQLiteText] not null primary key",
