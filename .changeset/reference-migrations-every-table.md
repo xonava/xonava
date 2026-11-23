@@ -1,5 +1,5 @@
 ---
-"@xonava/adapters": minor
+"@xonava/adapters": patch
 "@xonava/testing": patch
 ---
 
