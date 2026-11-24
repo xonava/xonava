@@ -46,7 +46,6 @@ export { OperationCommittedEffectError } from "./atomicBatchOperationPipeline"
 export { assertExecutionActive, createExecutionDeadline, type Clock, type ExecutionDeadline } from "./deadline"
 export { DEFAULT_EXECUTION_BUDGET, validateExecutionBudget, type ExecutionBudget } from "./executionBudget"
 export {
-  defineInfrastructureRawDataAccess,
   defineOperationDataAccess,
   issueRawDataAccessGrant,
   openRawDataAccess,

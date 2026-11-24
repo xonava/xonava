@@ -70,11 +70,8 @@ export function defineOperationDataAccess(
   return Object.freeze({ kind: "declared", datasourceKey: declaration.datasourceKey, resources: Object.freeze(resources) })
 }
 
-/**
- * @deprecated Returns a validated structural description that no longer opens raw access on its own;
- * use `issueRawDataAccessGrant` and `openRawDataAccess`. Removed in 0.5.0.
- */
-export function defineInfrastructureRawDataAccess(
+/** Validates an infrastructure raw-access capability and returns a frozen copy. Grants are issued only by `issueRawDataAccessGrant`. */
+function validateInfrastructureRawDataAccess(
   capability: InfrastructureRawDataAccessCapability,
 ): InfrastructureRawDataAccessCapability {
   if (!capability || typeof capability !== "object" || capability.kind !== "infrastructure-raw") throw new ConfigurationError("Infrastructure raw access kind is invalid.")
@@ -86,7 +83,7 @@ export function defineInfrastructureRawDataAccess(
 
 /** Issues a frozen grant bound to `capability.datasourceKey`. Infrastructure code only: never hand this factory to operation code. */
 export function issueRawDataAccessGrant(capability: InfrastructureRawDataAccessCapability): RawDataAccessGrant {
-  const grant = Object.freeze({ ...defineInfrastructureRawDataAccess(capability) }) as RawDataAccessGrant
+  const grant = Object.freeze({ ...validateInfrastructureRawDataAccess(capability) }) as RawDataAccessGrant
   issuedGrants.add(grant)
   return grant
 }

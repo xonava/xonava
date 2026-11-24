@@ -38,24 +38,6 @@ export async function assertMySqlBinaryCollation(db: CollationQueryable, table: 
   }
 }
 
-/**
- * @deprecated The framework no longer depends on the session time zone, so there is nothing left to verify for it: its SQL
- * uses UTC_TIMESTAMP(3), its DATETIME(3) columns hold UTC, and predicates on TIMESTAMP columns bind instants with
- * FROM_UNIXTIME, which is exact in any session zone. Removed in 0.5.0. Call it only for application SQL of your own that
- * compares TIMESTAMP columns with session-zone-relative literals.
- *
- * Verifies that the session (the connection this runs on) is in UTC: two instants either side of a daylight-saving change are
- * checked, so a named zone that is UTC only part of the year is rejected. It checks one connection only; the adapter does not own
- * the pool it is given.
- */
-export async function assertMySqlUtcSession(db: CollationQueryable): Promise<void> {
-  const [rows] = await db.query("SELECT UNIX_TIMESTAMP('2024-01-01 00:00:00') AS winter, UNIX_TIMESTAMP('2024-07-01 00:00:00') AS summer")
-  const row = (rows as { winter: unknown; summer: unknown }[])[0]
-  if (Number(row?.winter) !== 1704067200 || Number(row?.summer) !== 1719792000) {
-    throw new ConfigurationError("MySQL session time_zone is not UTC; TIMESTAMP predicates compare in the session zone (set time_zone='+00:00')")
-  }
-}
-
 /** The query surface the collation guard runs through (a Drizzle MySQL database). */
 interface GuardDatabase { execute(query: SQL): Promise<unknown> }
 

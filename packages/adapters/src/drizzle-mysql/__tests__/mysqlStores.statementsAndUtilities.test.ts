@@ -9,7 +9,7 @@ import { DrizzleMySqlTemporalHistoryStore, mysqlTemporalSchemaSql, MYSQL_TEMPORA
 import { DrizzleMySqlOutboxSink } from "../drizzleOutboxSink"
 import { MySqlTagGenerationStore } from "../mysqlTagGenerationStore"
 import { createMySqlInboxStore, createMySqlLeaseStore, createMySqlOutboxStore, MySqlAtomicLeaseBackend, MySqlAtomicRecordBackend } from "../mysqlAtomicBackends"
-import { assertMySqlBinaryCollation, assertMySqlUtcSession } from "../mysqlPredicate"
+import { assertMySqlBinaryCollation } from "../mysqlPredicate"
 import { mysqlIdentifier, mysqlQualifiedTable, resolveMySqlTableNames, resolveMySqlTables } from "../mysqlIdentifiers"
 import { getMySqlAffectedRows, validateMySqlConstraintMap, validateMySqlTransactionTimeout } from "../mysqlUtils"
 import { renderSql } from "../../__tests__/support/scriptedDb"
@@ -457,17 +457,6 @@ describe("MySQL collation and session assertions", () => {
     await expect(assertMySqlBinaryCollation(recording([{ name: "a", collation: "utf8mb4_bin", pad: null }]).db, "tbl", ["a"])).rejects.toThrow("PAD SPACE")
   })
 
-  it("checks both daylight-saving instants independently, with the exact query and message", async () => {
-    const calls: string[] = []
-    const session = (winter: unknown, summer: unknown) => ({ query: async (sql: string) => { calls.push(sql); return [[{ winter, summer }], undefined] as [unknown, unknown] } })
-    await expect(assertMySqlUtcSession(session(1704067200, 1719792000))).resolves.toBeUndefined()
-    expect(calls).toEqual(["SELECT UNIX_TIMESTAMP('2024-01-01 00:00:00') AS winter, UNIX_TIMESTAMP('2024-07-01 00:00:00') AS summer"])
-    const message = "MySQL session time_zone is not UTC; TIMESTAMP predicates compare in the session zone (set time_zone='+00:00')"
-    await expect(assertMySqlUtcSession(session(1704067200 + 3600, 1719792000))).rejects.toThrow(new ConfigurationError(message))
-    await expect(assertMySqlUtcSession(session(1704067200, 1719792000 + 3600))).rejects.toThrow(new ConfigurationError(message))
-    await expect(assertMySqlUtcSession(session(1704067200 + 3600, 1719792000 + 3600))).rejects.toThrow(new ConfigurationError(message))
-    await expect(assertMySqlUtcSession(session(1719792000, 1704067200))).rejects.toThrow(new ConfigurationError(message))
-  })
 })
 
 describe("MySQL identifiers", () => {

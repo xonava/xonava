@@ -3,7 +3,7 @@ import mysql from "mysql2/promise"
 import { drizzle } from "drizzle-orm/mysql2"
 import { datetime, int, mysqlTable, timestamp } from "drizzle-orm/mysql-core"
 import { Predicate, type PredicateNode } from "@xonava/core/domain"
-import { assertMySqlUtcSession, compileDrizzlePredicate } from "@xonava/adapters/drizzle-mysql"
+import { compileDrizzlePredicate } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl } from "./database.js"
 
 /**
@@ -56,23 +56,18 @@ describe("MySQL temporal range edges", () => {
 
   it("TIMESTAMP columns compare instants correctly in a UTC session", async () => {
     await pool.query("SET time_zone = '+00:00'")
-    await expect(assertMySqlUtcSession(pool)).resolves.toBeUndefined()
     expect(await tsIds(Predicate.eq("at", "2024-01-01T10:00:00Z"))).toEqual([1])
     expect(await tsIds(Predicate.gt("at", new Date("2024-01-01T00:00:00Z")))).toEqual([1])
     expect(await tsIds(Predicate.eq("atText", "2024-01-01 10:00:00.000"))).toEqual([1])
   })
 
-  it("TIMESTAMP columns compare the same instants in a non-UTC session (FROM_UNIXTIME binding); the UTC check still reports the zone", async () => {
+  it("TIMESTAMP columns compare the same instants in a non-UTC session (FROM_UNIXTIME binding)", async () => {
     try {
       await pool.query("SET time_zone = '+05:00'")
       // The stored UTC instant 10:00Z reads 15:00 in this session; the epoch-bound literal still finds it.
       expect(await tsIds(Predicate.eq("at", "2024-01-01T10:00:00Z"))).toEqual([1])
       expect(await tsIds(Predicate.eq("at", "2024-01-01T15:00:00+05:00"))).toEqual([1])
       expect(await tsIds(Predicate.gt("at", new Date("2024-01-01T00:00:00Z")))).toEqual([1])
-      await expect(assertMySqlUtcSession(pool)).rejects.toThrow(/UTC/)
-      await pool.query("SET time_zone = 'SYSTEM'")
-      const [[system]] = (await pool.query("SELECT @@system_time_zone AS tz")) as unknown as [[{ tz: string }]]
-      if (system!.tz === "UTC" || system!.tz === "+00:00") await expect(assertMySqlUtcSession(pool)).resolves.toBeUndefined()
     } finally {
       await pool.query("SET time_zone = '+00:00'")
     }
