@@ -81,8 +81,8 @@ npm run test:crash:d1
 
 ### When CI runs
 
-- `CI` (lint, typecheck, build, unit tests, docs and D1 checks) runs on every pull request into `dev` or `main` and on pushes to `dev`.
-- The database suites (`Databases` workflow: PostgreSQL and MySQL integration, conformance, race and crash) run on pushes to `dev` and on pull requests into `main`, not on every feature pull request into `dev`. `Security` (gitleaks secret scan, Semgrep static analysis, and an `npm audit` of production dependencies) runs on every pull request and on pushes to `dev`; the branch rules require it. Dependabot raises dependency alerts. For a change that touches database code, run the relevant integration tests locally with the commands above before opening the pull request.
+- `CI` (lint, typecheck, build, unit tests, docs and D1 checks) runs on every pull request into `dev` or `main`. Each merge runs it once, on the pull request.
+- The database suites (`Databases` workflow: PostgreSQL and MySQL integration, conformance, race and crash) run on pull requests into `main` and on manual dispatch, not on feature pull requests into `dev`. `Security` (gitleaks secret scan, Semgrep static analysis, and an `npm audit` of production dependencies) runs on every pull request into `dev` or `main`; the branch rules require it. Dependabot raises dependency alerts. For a change that touches database code, run the relevant integration tests locally with the commands above before opening the pull request.
 - `Nightly` (coverage, mutation slices, benchmarks, release-volume differentials) has no schedule: start it by hand before a release. `Release check` is manual only.
 - Superseded runs on a pull request are cancelled when you push again; runs on `dev` and `main` are never cancelled.
 
