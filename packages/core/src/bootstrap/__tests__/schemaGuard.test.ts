@@ -60,7 +60,7 @@ describe("createSchemaGuard", () => {
     expect(Object.isFrozen(guard)).toBe(true)
     expect(Object.isFrozen(guard.startupCheck)).toBe(true)
     expect(isSchemaGuard(guard)).toBe(true)
-    for (const other of [null, undefined, {}, { assert: () => undefined }, "guard", 1]) expect(isSchemaGuard(other)).toBe(false)
+    for (const other of [null, undefined, {}, { assert: () => undefined }, { startupCheck: {} }, { assert: "x", startupCheck: {} }, "guard", 1]) expect(isSchemaGuard(other)).toBe(false)
   })
 })
 
@@ -91,6 +91,6 @@ describe("withSchemaGuard", () => {
   })
 
   it("rejects a guard that was not created by createSchemaGuard", () => {
-    expect(() => withSchemaGuard(new Store(), { assert: async () => undefined } as never)).toThrow(ConfigurationError)
+    expect(() => withSchemaGuard(new Store(), { assert: async () => undefined } as never)).toThrow(new ConfigurationError("schemaGuard must be created by createSchemaGuard or an adapter's create<Dialect>SchemaGuard"))
   })
 })

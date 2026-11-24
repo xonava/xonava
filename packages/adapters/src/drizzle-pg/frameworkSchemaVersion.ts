@@ -34,7 +34,7 @@ export async function assertPgFrameworkSchemaVersion(client: PgSchemaVersionClie
 }
 
 const PG_TYPE_ALIASES: Readonly<Record<string, string>> = { varchar: "character varying", char: "character", int: "integer", int4: "integer", int8: "bigint", bool: "boolean", timestamptz: "timestamp with time zone" }
-const normalizePgType = (type: string): string => { const base = baseSqlType(type).replace(/\(\s*\d+(\s*,\s*\d+)?\s*\)/g, ""); return PG_TYPE_ALIASES[base] ?? base }
+const normalizePgType = (type: string): string => { const base = baseSqlType(String(type).replace(/\(\s*\d+(\s*,\s*\d+)?\s*\)/g, "")); return PG_TYPE_ALIASES[base] ?? base }
 
 /** The catalog query behind {@link assertPgFrameworkSchemaColumns}: one row per live column of the schema's ordinary tables. */
 const PG_COLUMNS_SQL = `SELECT c.relname AS table_name, a.attname AS column_name, format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull AS not_null,

@@ -64,6 +64,17 @@ describe("assertFrameworkColumnsMatch", () => {
     expect(message(swapped)).toBe(`${PREFIX} (primary keys differ: pairs)`)
   })
 
+  it("joins several names with a comma and a space", () => {
+    const live = healthy(); live.get("jobs")!.set("kind", col("bigint", true)); live.get("jobs")!.set("note", col("bigint", false))
+    live.get("jobs")!.set("id", col("text", true, false)); live.get("pairs")!.set("a", col("integer", false, false))
+    expect(message(live)).toBe(`${PREFIX} (column types differ: jobs.kind, jobs.note; primary keys differ: jobs, pairs)`)
+  })
+
+  it("detects a primary key that moved to another column of the same size", () => {
+    const live = healthy(); live.get("jobs")!.set("id", col("text", true, false)); live.get("jobs")!.set("kind", col("text", true, true))
+    expect(message(live)).toBe(`${PREFIX} (primary keys differ: jobs)`)
+  })
+
   it("reports every kind of difference together, in a fixed order", () => {
     const live = healthy(); live.delete("pairs"); live.get("jobs")!.delete("kind"); live.get("jobs")!.set("note", col("bigint", true))
     expect(message(live)).toBe(`${PREFIX} (missing tables: pairs; missing columns: jobs.kind; column types differ: jobs.note; column nullability differs: jobs.note)`)
