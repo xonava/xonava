@@ -1,6 +1,0 @@
----
-"@xonava/adapters": patch
-"@xonava/testing": patch
----
-
-Reference migrations and Drizzle schema exports for every framework table on PostgreSQL and D1, as MySQL already had. PostgreSQL and D1 `0010_remaining_framework_tables.sql` create `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `audit_records`, `outbox_events` and `tag_generations` (and, on D1, `idempotency_assertions` with its ownership-fence trigger) with `IF NOT EXISTS`, so tables you created yourself are left as they are. `@xonava/adapters/drizzle-pg/schema` and `/drizzle-d1/schema` export them (`xonavaJobs`, `xonavaJobExecutions`, `xonavaSchedules`, `xonavaIdempotencyReceipts`, `xonavaAuditRecords`, `xonavaOutboxEvents`, `xonavaTagGenerations`, and `xonavaIdempotencyAssertions` on D1), and integration tests prove they equal the migrated database and that the stores run on it. PostgreSQL `0010` drops the fixture key from `job_progress` to `j1_jobs`, which made progress writes for real jobs fail. The schema version check now lists `0010_remaining_framework_tables` as required. The built-in guarantee conformance suites and the certificate end-to-end run use only shipped migrations on every database. See "Upgrading to 0.4.5" in `docs/KNOWN-LIMITATIONS.md`.
