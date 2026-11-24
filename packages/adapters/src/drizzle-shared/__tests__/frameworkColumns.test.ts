@@ -95,7 +95,7 @@ describe("baseSqlType", () => {
 })
 
 describe("schemaCheckKey and runNamedSchemaCheck", () => {
-  it("keys a check per datasource, or with the legacy key", () => {
+  it("keys a check per datasource, or with the bare prefix that satisfies no requirement", () => {
     expect(schemaCheckKey("reporting")).toBe("framework-schema-version:reporting")
     expect(schemaCheckKey(undefined)).toBe("framework-schema-version")
   })

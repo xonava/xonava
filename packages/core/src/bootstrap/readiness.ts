@@ -7,10 +7,8 @@ import type { CompiledFrameworkPlan } from "./compiledPlan.js"
  * satisfies it (see `FrameworkRuntimeRegistry.readyAfterStartupChecks`): it cannot be declared by a definition or claimed through
  * `satisfiedReadiness`, and a check for one datasource never satisfies another.
  *
- * Used bare, this key is the legacy aggregate check: `readyAfterStartupChecks` maps it to the datasource of a plan that declares
- * exactly one, and it satisfies nothing in a plan with several datasources. Pass the datasource key to the adapter's check instead.
- *
- * @deprecated As a check key for new code: use {@link frameworkSchemaCheckKey}. Kept for one minor version.
+ * The bare prefix is never a readiness requirement: a startup check keyed with it (a check created without `datasourceKey`)
+ * satisfies nothing. Pass the datasource key to the adapter's check, or use {@link frameworkSchemaCheckKey} for the key.
  */
 export const FRAMEWORK_SCHEMA_VERSION_CHECK_KEY = "framework-schema-version"
 
@@ -20,7 +18,7 @@ export function frameworkSchemaCheckKey(datasourceKey: string): string {
   return `${FRAMEWORK_SCHEMA_VERSION_CHECK_KEY}:${datasourceKey}`
 }
 
-/** True for the legacy aggregate key and for every per-datasource key; these are satisfied only by a passed startup check. */
+/** True for the bare prefix and for every per-datasource key; a caller can never claim these through `satisfiedReadiness`. */
 export function isFrameworkSchemaCheckKey(key: string): boolean {
   return key === FRAMEWORK_SCHEMA_VERSION_CHECK_KEY || key.startsWith(`${FRAMEWORK_SCHEMA_VERSION_CHECK_KEY}:`)
 }
