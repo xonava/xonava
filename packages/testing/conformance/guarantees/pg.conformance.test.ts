@@ -5,7 +5,7 @@ import { drizzle } from "drizzle-orm/node-postgres"
 import { bigint, boolean, doublePrecision, integer, numeric, pgSchema, text, timestamp } from "drizzle-orm/pg-core"
 import {
   DrizzleEntityRegistry, assertPgFrameworkSchemaVersion, createDrizzleAuditSinkFactory, createDrizzleOutboxSinkFactory,
-  createDrizzlePersistenceProvider, createDrizzlePgIdempotencyStore, getDrizzleSession,
+  createDrizzlePersistenceProvider, createDrizzlePgIdempotencyStore, DrizzlePgSequenceStore, DrizzlePgTemporalHistoryStore, getDrizzleSession,
 } from "@xonava/adapters/drizzle-pg"
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { createDbTagGenerationStore } from "@xonava/adapters/cache"
@@ -18,7 +18,7 @@ import { hasNulText, pushdownEntity, readsWideDecimal, type PredicatePushdownDri
 import { BEYOND_2_53_VECTORS, BEYOND_INT64_VECTORS, NON_FINITE_VECTORS, NOT_SCALAR_VECTORS, beyondSafeInteger, hasNul, infinite, nonFinite, outsideDecimal15x4, outsideInt32, outsideInt64, rule } from "./pushdownStorability.js"
 import { ConformanceEvidenceTracker } from "../../src/conformance/guaranteeEvidence.js"
 import {
-  assertRunsBuiltAdapter, auditRecordFor, guaranteeRecordEntity, loadAdapterBuild, observeAppliedMigrations, outboxRecordFor, registerGuaranteeScenarios,
+  assertRunsBuiltAdapter, auditRecordFor, guaranteeRecordEntity, loadAdapterBuild, observeAppliedMigrations, outboxRecordFor, registerGuaranteeScenarios, STORE_CHECK_IDS,
   type AtomicWork, type GuaranteeDriver, type Observed,
 } from "./adapterGuarantees.js"
 
@@ -49,6 +49,7 @@ CREATE TABLE ${APP_SCHEMA}.pushdown_rows (id integer PRIMARY KEY, t text NOT NUL
 
 // Evidence is written only when every test below passes; see ConformanceEvidenceTracker.
 const guarantees = ["transaction.interactive", "persistence.conditionalVersionedMutation", "persistence.conditionalAuthorizedMutation", "idempotency.atomicCommitReceipt", "audit.atomic", "outbox.atomic", "cacheGeneration.atomic", "predicate.pushdownEquivalence"] as const
+const checks = STORE_CHECK_IDS
 const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 24 })
 const db = drizzle(pool)
 const registry = new DrizzleEntityRegistry().register(guaranteeRecordEntity, records, { id: records.id, tenantId: records.tenantId, name: records.name, status: records.status, version: records.version })
@@ -68,6 +69,13 @@ const driver: GuaranteeDriver = {
   receiptObligations: true,
   provider,
   idempotency: store,
+  // The temporal and sequence stores run on the shipped tables of the framework schema.
+  stores: {
+    conflictErrors: true,
+    temporal: new DrizzlePgTemporalHistoryStore(pool, FRAMEWORK_SCHEMA),
+    sequence: new DrizzlePgSequenceStore(pool, FRAMEWORK_SCHEMA),
+    async reset() { await pool.query(`TRUNCATE ${FRAMEWORK_SCHEMA}.sequences, ${FRAMEWORK_SCHEMA}.temporal_heads, ${FRAMEWORK_SCHEMA}.temporal_revisions, ${FRAMEWORK_SCHEMA}.temporal_snapshots`) },
+  },
   pushdown: {
     repository: provider.repository(pushdown) as PredicatePushdownDriver["repository"],
     columns: PUSHDOWN_COLUMNS,
@@ -139,7 +147,7 @@ const driver: GuaranteeDriver = {
 
 // A dry registration learns which test exercises which guarantee; the real one below runs them through the tracker.
 const { coverage } = registerGuaranteeScenarios(() => undefined, driver)
-const evidence = new ConformanceEvidenceTracker({ adapter: "pg", suite: "f2-pg-conformance", sourceFile: fileURLToPath(import.meta.url), guarantees, coverage })
+const evidence = new ConformanceEvidenceTracker({ adapter: "pg", suite: "f2-pg-conformance", sourceFile: fileURLToPath(import.meta.url), guarantees, checks, coverage })
 const it = evidence.wrap(vitestIt)
 
 describe("PostgreSQL guarantee conformance through the adapter", () => {
