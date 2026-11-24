@@ -88,16 +88,73 @@ describe("replay grant", () => {
     ]
     for (const candidate of forged) {
       expect(() => assertReplayGrant(candidate, key)).toThrow("Replay requires a grant issued by issueReplayGrant")
-      if (candidate !== undefined) expect(() => assertReplayAuthorization({ grant: candidate as never, authorized: true }, key)).toThrow(ForbiddenError)
+      if (candidate !== undefined) expect(() => assertReplayAuthorization({ grant: candidate as never, authorized: true } as never, key)).toThrow(ForbiddenError)
     }
   })
 
-  it("authorization gate: grant verified, deprecated boolean accepted, neither fails closed", () => {
+  it("authorization gate: only an issued grant is accepted; anything else fails closed", () => {
     const grant = issueReplayGrant(planOf(), key)
     expect(() => assertReplayAuthorization({ grant, requestedBy }, { ...key, messageId: "o" })).toThrow(ForbiddenError)
     expect(() => assertReplayAuthorization({ grant, requestedBy }, key)).not.toThrow()
-    expect(() => assertReplayAuthorization({ authorized: true }, key)).not.toThrow()
-    expect(() => assertReplayAuthorization({}, key)).toThrow("Replay requires authorization")
-    expect(() => assertReplayAuthorization({ authorized: false as never }, key)).toThrow("Replay requires authorization")
+    expect(() => assertReplayAuthorization({}, key)).toThrow(ConfigurationError)
+    expect(() => assertReplayAuthorization({}, key)).toThrow("Replay requires a grant issued by issueReplayGrant")
+    expect(() => assertReplayAuthorization({ requestedBy }, key)).toThrow("Replay requires a grant issued by issueReplayGrant")
+  })
+
+  it("refuses a request carrying the removed authorized: true boolean when it has no grant", () => {
+    const removed = { authorized: true } as never
+    expect(() => assertReplayAuthorization(removed, key)).toThrow(ConfigurationError)
+    expect(() => assertReplayAuthorization({ requestedBy, authorized: true } as never, key)).toThrow("Replay requires a grant issued by issueReplayGrant")
+    expect(() => assertReplayAuthorization({ grant: undefined, authorized: true } as never, key)).toThrow(ConfigurationError)
+  })
+
+  it("refuses forged grants: plain object, spread copy and JSON round trip, even with the boolean", () => {
+    const grant = issueReplayGrant(planOf(), key)
+    const forged = [{ kind: grant.kind, key, plan: grant.plan }, { ...grant }, JSON.parse(JSON.stringify(grant))]
+    for (const candidate of forged) {
+      expect(() => assertReplayAuthorization({ grant: candidate as never, requestedBy }, key)).toThrow(ForbiddenError)
+      expect(() => assertReplayAuthorization({ grant: candidate as never, requestedBy, authorized: true } as never, key)).toThrow(ForbiddenError)
+    }
+    // The issued grant itself still works, and is not affected by the forged attempts.
+    expect(() => assertReplayAuthorization({ grant, requestedBy }, key)).not.toThrow()
+  })
+
+  it("refuses a request whose requester is missing, on either side, and keeps the grant unspent", () => {
+    const grant = issueReplayGrant(planOf(), key)
+    const missing: unknown[] = [undefined, { format: "framework.authority-provenance", formatVersion: 1 }, { actor: undefined, subject: undefined }]
+    for (const requestedByCandidate of missing) {
+      expect(() => assertReplayAuthorization({ grant, requestedBy: requestedByCandidate as never }, key)).toThrow(new ForbiddenError("Replay grant was issued for a different requester"))
+    }
+    expect(() => assertReplayAuthorization({ grant, requestedBy }, key)).not.toThrow()
+  })
+
+  it("compares principal id and kind together: a matching id with another kind, or a matching kind with another id, is refused", () => {
+    const sameIdOtherKind = { ...principal, kind: "service" } as const
+    const otherIdSameKind = { ...principal, id: "someone-else" } as const
+    for (const [actor, subject] of [[sameIdOtherKind, principal], [principal, sameIdOtherKind], [otherIdSameKind, principal], [principal, otherIdSameKind]] as const) {
+      const grant = issueReplayGrant(planOf(), key)
+      expect(() => assertReplayAuthorization({ grant, requestedBy: { ...requestedBy, actor, subject } as never }, key)).toThrow(new ForbiddenError("Replay grant was issued for a different requester"))
+      expect(() => assertReplayAuthorization({ grant, requestedBy }, key)).not.toThrow()
+    }
+  })
+
+  it("refuses a request whose actor or subject is absent while the plan's is present, and does not throw a TypeError", () => {
+    const grant = issueReplayGrant(planOf(), key)
+    const noSubject = { ...requestedBy, subject: undefined } as never
+    const noActor = { ...requestedBy, actor: undefined } as never
+    expect(() => assertReplayAuthorization({ grant, requestedBy: noSubject }, key)).toThrow(ForbiddenError)
+    expect(() => assertReplayAuthorization({ grant, requestedBy: noActor }, key)).toThrow(ForbiddenError)
+    expect(() => assertReplayAuthorization({ grant, requestedBy }, key)).not.toThrow()
+  })
+
+  it("issuing a grant needs a plan whose identity is present; a copy without it is not an authorized plan", () => {
+    const plan = planOf()
+    expect(() => issueReplayGrant({ ...plan, identity: undefined } as never, key)).toThrow("authorized execution plan")
+    expect(() => issueReplayGrant({ ...plan, identity: { actor: principal } } as never, key)).toThrow("authorized execution plan")
+  })
+
+  it("accepts an issued grant for its own key and requester", () => {
+    const grant = issueReplayGrant(planOf(), key)
+    expect(() => assertReplayAuthorization({ grant, requestedBy }, key)).not.toThrow()
   })
 })

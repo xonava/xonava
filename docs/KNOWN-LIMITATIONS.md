@@ -515,9 +515,6 @@ These differences are intentional. The differential suites accept exactly these 
 - **`requireProvenPersistenceCapability` and string `execution.evidence` on providers.** A provider-declared path string is a
   self-claim. Use `verifyCertificateSet` and `assertCertifiedOperations` from `@xonava/core/bootstrap` (see
   [certification](spec/certification.md)); both are removed in 0.5.0.
-- **`InboxPort.replay()` `authorized: true`.** Any caller can pass this boolean. Pass `grant`, from
-  `issueReplayGrant(plan, key)` in `@xonava/core/events`, instead. The boolean is still accepted when no
-  grant is given and is removed in 0.5.0. A request with neither is refused.
 - **`execution: { kind: "retryable-transaction" }`.** It overlaps with whole-operation retry. Declare
   `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } }` instead (see
   [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); the execution mode is removed

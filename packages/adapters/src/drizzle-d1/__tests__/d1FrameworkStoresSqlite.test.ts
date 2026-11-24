@@ -76,7 +76,7 @@ describe("D1 atomic record backend, inbox and outbox stores", () => {
     const eligibility: string[] = []
     const request = { requestedBy: operator, reason: "retry after fix", grant: replayGrant(inboxKey), validateReplayEligibility: () => { eligibility.push("checked") } }
     expect(() => store.replay(inboxKey, { ...request, grant: { ...request.grant } })).toThrow(ForbiddenError)
-    expect(() => store.replay(inboxKey, { requestedBy: operator, reason: "r", authorized: false as never, validateReplayEligibility: () => undefined })).toThrow(ConfigurationError)
+    expect(() => store.replay(inboxKey, { requestedBy: operator, reason: "r", validateReplayEligibility: () => undefined } as never)).toThrow(ConfigurationError)
     expect(eligibility).toEqual([])
     const replayed = await store.replay(inboxKey, request)
     expect(replayed).toMatchObject({ state: "pending", replayGeneration: 1 })
