@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest"
 import { ConfigurationError, ValidationError } from "../../domain"
 import { validateOperationDefinition } from "../validateOperationDefinition"
 import {
-  defineInfrastructureRawDataAccess,
   defineOperationDataAccess,
+  issueRawDataAccessGrant,
 } from "../operationResources"
 
 const execute = async () => undefined
@@ -385,20 +385,20 @@ describe("infrastructure raw data access", () => {
   const capability = { kind: "infrastructure-raw", datasourceKey: "ds", justification: "migration", reviewKey: "REV-1" } as const
 
   it("validates every field", () => {
-    expect(() => defineInfrastructureRawDataAccess({ ...capability, kind: "declared" } as never)).toThrow(
+    expect(() => issueRawDataAccessGrant({ ...capability, kind: "declared" } as never)).toThrow(
       new ConfigurationError("Infrastructure raw access kind is invalid."),
     )
-    expect(() => defineInfrastructureRawDataAccess({ ...capability, datasourceKey: "" })).toThrow("Infrastructure datasource key must be non-empty.")
-    expect(() => defineInfrastructureRawDataAccess({ ...capability, justification: " " })).toThrow(
+    expect(() => issueRawDataAccessGrant({ ...capability, datasourceKey: "" })).toThrow("Infrastructure datasource key must be non-empty.")
+    expect(() => issueRawDataAccessGrant({ ...capability, justification: " " })).toThrow(
       "Infrastructure raw-access justification must be non-empty.",
     )
-    expect(() => defineInfrastructureRawDataAccess({ ...capability, reviewKey: "" })).toThrow(
+    expect(() => issueRawDataAccessGrant({ ...capability, reviewKey: "" })).toThrow(
       "Infrastructure raw-access review key must be non-empty.",
     )
   })
 
   it("returns a frozen copy of a valid capability", () => {
-    const result = defineInfrastructureRawDataAccess({ ...capability })
+    const result = issueRawDataAccessGrant({ ...capability })
     expect(result).toEqual(capability)
     expect(Object.isFrozen(result)).toBe(true)
     expect(result).not.toBe(capability)
