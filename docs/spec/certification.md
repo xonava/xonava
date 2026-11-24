@@ -141,9 +141,13 @@ written, a duplicate reservation race.
 Only the business tables are created by the suites: they belong to the application. The audit, outbox, idempotency and
 tag-generation tables (and on D1 the assertion table with its ownership-fence trigger) are the shipped ones on every database,
 created by the shipped migrations and mapped with the adapter's own `@xonava/adapters/drizzle-<pg|mysql|d1>/schema`
-definitions; the suites create none of them by hand. The suites no longer emit the temporal, sequence,
-delivery, job, schedule and workflow `checks` or MySQL's `lease.fenced`, which only exercised hand-written SQL; those stores
-have their own differential suites against the same engines, but they are not certification evidence.
+definitions; the suites create none of them by hand. The suites also run the temporal history and sequence stores of each adapter on those same shipped tables and record three
+`checks` (not guarantee ids): `temporal.atomicAppend` (racing creates commit exactly one revision; appends the lifecycle or the
+clock refuse leave no revision and do not move the head), `temporal.monotonicRevision` (concurrent appends are numbered without
+gaps or repeats) and `sequence.atomicGapless` (concurrent allocations are unique and gapless per scope, name and period). The
+release check requires all three in every adapter's evidence. The suites no longer emit the delivery, job, schedule and workflow
+`checks` or MySQL's `lease.fenced`, which only exercised hand-written SQL; those stores have their own differential suites against
+the same engines, but they are not certification evidence.
 
 **Limits of the built-in proof.** The evidence exercises the adapter's public API on one engine instance. It is not evidence
 of production topology (see [known limitations](../KNOWN-LIMITATIONS.md#certification-scope)), of the tables a deployment

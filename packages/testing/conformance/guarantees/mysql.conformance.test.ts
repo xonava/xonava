@@ -6,7 +6,7 @@ import { bigint, boolean, datetime, decimal, double, int, mysqlTable, timestamp,
 import { drizzle } from "drizzle-orm/mysql2"
 import {
   DrizzleMySqlEntityRegistry, assertMySqlFrameworkSchemaVersion, createDrizzleMySqlAuditSinkFactory, createDrizzleMySqlIdempotencyStore, createDrizzleMySqlOutboxSinkFactory,
-  createDrizzleMySqlPersistenceProvider, createMySqlTagGenerationStore, type MySqlDatabaseLike,
+  createDrizzleMySqlPersistenceProvider, createMySqlTagGenerationStore, DrizzleMySqlSequenceStore, DrizzleMySqlTemporalHistoryStore, type MySqlDatabaseLike,
 } from "@xonava/adapters/drizzle-mysql"
 import { xonavaAudit, xonavaCacheGenerations, xonavaIdempotency, xonavaOutbox } from "@xonava/adapters/drizzle-mysql/schema"
 import { createTenantScopedPersistenceProvider } from "@xonava/core/persistence"
@@ -18,7 +18,7 @@ import { pushdownEntity, readsWideDecimal, type PredicatePushdownDriver, type Pu
 import { BEYOND_2_53_VECTORS, BEYOND_INT64_VECTORS, NON_FINITE_VECTORS, NOT_SCALAR_VECTORS, beyondSafeInteger, hasNul, infinite, nonFinite, outsideDecimal15x4, outsideInt32, outsideInt64, rule } from "./pushdownStorability.js"
 import { ConformanceEvidenceTracker } from "../../src/conformance/guaranteeEvidence.js"
 import {
-  assertRunsBuiltAdapter, auditRecordFor, guaranteeRecordEntity, loadAdapterBuild, observeAppliedMigrations, outboxRecordFor, registerGuaranteeScenarios,
+  assertRunsBuiltAdapter, auditRecordFor, guaranteeRecordEntity, loadAdapterBuild, observeAppliedMigrations, outboxRecordFor, registerGuaranteeScenarios, STORE_CHECK_IDS,
   type AtomicWork, type GuaranteeDriver, type Observed,
 } from "./adapterGuarantees.js"
 
@@ -39,6 +39,7 @@ const pushdown = pushdownEntity(PUSHDOWN_COLUMNS)
 const PUSHDOWN_DDL = "CREATE TABLE pushdown_rows (`id` INT PRIMARY KEY, `t` VARCHAR(255) NOT NULL, `tn` VARCHAR(255) NULL, `i` INT NULL, `bi` BIGINT NULL, `dec` DECIMAL(15,4) NULL, `decw` DECIMAL(24,4) NULL, `dbl` DOUBLE NULL, `b` BOOLEAN NULL, `ts` DATETIME(3) NULL, `ts2` TIMESTAMP(3) NULL DEFAULT NULL) ENGINE=InnoDB"
 const BUSINESS_DDL = "CREATE TABLE guarantee_records (id VARCHAR(100) PRIMARY KEY, tenant_id VARCHAR(100) NOT NULL, name VARCHAR(255) NOT NULL, status VARCHAR(30) NOT NULL, version BIGINT NOT NULL) ENGINE=InnoDB"
 const guarantees = ["transaction.interactive", "persistence.conditionalVersionedMutation", "persistence.conditionalAuthorizedMutation", "idempotency.atomicCommitReceipt", "audit.atomic", "outbox.atomic", "cacheGeneration.atomic", "predicate.pushdownEquivalence"] as const
+const checks = STORE_CHECK_IDS
 
 const databaseUrl = () => { const url = new URL(mysqlCertificationUrl()); url.pathname = `/${DATABASE}`; return url.toString() }
 // BIGINT values past 2^53 come back as exact strings (not rounded numbers), which the bigint column maps to a bigint.
@@ -64,6 +65,13 @@ const driver: GuaranteeDriver = {
   receiptObligations: true,
   provider,
   idempotency: store,
+  // The temporal and sequence stores run on the shipped tables, over the pool: every statement and append commits on its own connection.
+  stores: {
+    conflictErrors: true,
+    temporal: new DrizzleMySqlTemporalHistoryStore(pool as never),
+    sequence: new DrizzleMySqlSequenceStore(pool as never),
+    async reset() { for (const table of ["temporal_snapshots", "temporal_revisions", "temporal_heads", "sequences"]) await pool.query(`DELETE FROM \`${table}\``) },
+  },
   pushdown: {
     repository: provider.repository(pushdown) as PredicatePushdownDriver["repository"],
     columns: PUSHDOWN_COLUMNS,
@@ -130,7 +138,7 @@ const driver: GuaranteeDriver = {
 
 // A dry registration learns which test exercises which guarantee; the real one below runs them through the tracker.
 const { coverage } = registerGuaranteeScenarios(() => undefined, driver)
-const evidence = new ConformanceEvidenceTracker({ adapter: "mysql", suite: "mysql1-conformance", sourceFile: fileURLToPath(import.meta.url), guarantees, coverage })
+const evidence = new ConformanceEvidenceTracker({ adapter: "mysql", suite: "mysql1-conformance", sourceFile: fileURLToPath(import.meta.url), guarantees, checks, coverage })
 const it = evidence.wrap(vitestIt)
 
 describe("MySQL guarantee conformance through the adapter", () => {
