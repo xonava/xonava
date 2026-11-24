@@ -242,7 +242,6 @@ export function defineDeliveryRegressions(driver: DeliveryDriver): void {
     await expect(driver.acknowledgeWithEffect(unseen, "t", "none", false)).rejects.toMatchObject({ code: "CONFLICT" })
     await expect(driver.inbox.scheduleRetry(unseen, "t", "E", 0, 3)).rejects.toMatchObject({ code: "CONFLICT" })
     await expect(driver.inbox.deadLetter(unseen, "t", "E")).rejects.toMatchObject({ code: "CONFLICT" })
-    await expect(driver.inbox.replay(unseen, { requestedBy: OPERATOR, reason: "r", authorized: true, validateReplayEligibility: () => undefined })).rejects.toMatchObject({ code: "CONFLICT" })
     await expect(driver.inbox.replay(unseen, { requestedBy: OPERATOR, reason: "r", grant: replayGrantFor(unseen), validateReplayEligibility: () => undefined })).rejects.toMatchObject({ code: "CONFLICT" })
     expect(await driver.inbox.get(unseen)).toBeNull()
     const unsent = OUTBOX_KEYS[3]!

@@ -46,13 +46,11 @@ export interface InboxReplayRequest {
    * record's scope and its provenance must be `requestedBy`. It is recorded on the replayed record.
    */
   readonly authority?: DurableExecutionAuthorityV1
-  /** Core-issued grant from `issueReplayGrant(plan, key)`; verified by the store. Preferred. */
-  readonly grant?: ReplayGrant
   /**
-   * @deprecated Any caller can pass this boolean. Use `grant` instead. Still
-   * accepted when no grant is given; removed in 0.5.0. With neither, replay fails closed.
+   * Core-issued grant from `issueReplayGrant(plan, key)`, verified by the store. Required: a replay without a grant
+   * issued for its inbox record is refused.
    */
-  readonly authorized?: true
+  readonly grant: ReplayGrant
   readonly validateReplayEligibility: () => void
 }
 export interface InboxPort {
