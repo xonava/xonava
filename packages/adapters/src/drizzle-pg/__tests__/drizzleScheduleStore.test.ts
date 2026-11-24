@@ -24,6 +24,8 @@ const schedulesTable = pgTable("platform_schedules", {
   leaseExpiresAt: timestamp("lease_expires_at"),
   claimToken: text("claim_token"),
   failureCount: integer("failure_count"),
+  quarantinedAt: timestamp("quarantined_at"),
+  quarantineReason: text("quarantine_reason"),
 })
 
 const config = {
@@ -35,6 +37,7 @@ const config = {
     misfirePolicy: schedulesTable.misfirePolicy, nextRunAt: schedulesTable.nextRunAt, lastRunAt: schedulesTable.lastRunAt,
     lastStatus: schedulesTable.lastStatus, lastError: schedulesTable.lastError, leaseOwner: schedulesTable.leaseOwner,
      leaseExpiresAt: schedulesTable.leaseExpiresAt, claimToken: schedulesTable.claimToken, failureCount: schedulesTable.failureCount,
+    quarantinedAt: schedulesTable.quarantinedAt, quarantineReason: schedulesTable.quarantineReason,
   } },
 } satisfies DrizzleScheduleStoreConfig
 
@@ -83,15 +86,18 @@ describe("PostgreSQL schedule store timezone resolution", () => {
     expect(claims[0]?.scope).toBe(scope)
   })
 
-  it.each([null, ""])("rejects an invalid schedule scope (%s)", async (scope) => {
-    await expect(createStore([schedule("corrupt-scope", null, "UTC", scope as string)]).store.claimDueSchedules(claimArgs))
-      .rejects.toThrow("missing or invalid scope")
+  it.each([null, ""])("quarantines a row with an invalid schedule scope (%s) instead of claiming it", async (scope) => {
+    const reported: { scheduleId: string; reason: string }[] = []
+    await expect(createStore([schedule("corrupt-scope", null, "UTC", scope as string)]).store.claimDueSchedules({ ...claimArgs, onQuarantined: (entry: { scheduleId: string; reason: string }) => { reported.push(entry) } })).resolves.toEqual([])
+    expect(reported).toEqual([{ scheduleId: "corrupt-scope", reason: "invalid_scope" }])
   })
 
-  it("rejects a missing schedule scope", async () => {
+  it("quarantines a row with a missing schedule scope", async () => {
     const row = schedule("corrupt-scope", null, "UTC")
     delete row.scope
-    await expect(createStore([row]).store.claimDueSchedules(claimArgs)).rejects.toThrow("missing or invalid scope")
+    const reported: string[] = []
+    await expect(createStore([row]).store.claimDueSchedules({ ...claimArgs, onQuarantined: (entry: { scheduleId: string }) => { reported.push(entry.scheduleId) } })).resolves.toEqual([])
+    expect(reported).toEqual(["corrupt-scope"])
   })
 
   it("preserves a stored Asia/Kolkata timezone for a platform schedule", async () => {
@@ -127,11 +133,11 @@ describe("PostgreSQL schedule store timezone resolution", () => {
     expect(row.lastStatus).toBe("running")
   })
 
-  it.each(["id", "jobType", "nextRunAt", "leaseExpiresAt", "claimToken"] as const)(
+  it.each(["id", "jobType", "nextRunAt", "leaseExpiresAt", "claimToken", "quarantinedAt", "quarantineReason"] as const)(
     "throws a precise ConfigurationError when the %s schedule column is missing from the map",
     (missing) => {
       const { [missing]: _removed, ...schedulesWithout } = config.columnMap.schedules
-      expect(() => createDrizzleScheduleStore({} as unknown as DrizzleSessionLike, { ...config, columnMap: { schedules: schedulesWithout } }))
+      expect(() => createDrizzleScheduleStore({} as unknown as DrizzleSessionLike, { ...config, columnMap: { schedules: schedulesWithout as unknown as DrizzleScheduleStoreConfig["columnMap"]["schedules"] } }))
         .toThrow(`'${missing}' column`)
     },
   )

@@ -11,12 +11,14 @@ const schedules = sqliteTable("platform_schedules", {
   nextRunAt: ts("next_run_at"), lastRunAt: ts("last_run_at"), lastStatus: text("last_status"), lastError: text("last_error"), leaseOwner: text("lease_owner"), leaseExpiresAt: ts("lease_expires_at"),
   claimToken: text("claim_token"), failureCount: integer("failure_count"), paused: integer("paused", { mode: "boolean" }), effectiveFrom: ts("effective_from"), effectiveUntil: ts("effective_until"), remainingOccurrences: integer("remaining_occurrences"),
   calendarExclusionKey: text("calendar_exclusion_key"), owner: text("owner"), description: text("description"),
+  quarantinedAt: ts("quarantined_at"), quarantineReason: text("quarantine_reason"),
 })
 const required = {
   id: schedules.id, jobType: schedules.jobType, jobVersion: schedules.jobVersion, tenantId: schedules.tenantId, scope: schedules.scope, scopeKey: schedules.scopeKey, payload: schedules.payload,
   cronExpression: schedules.cronExpression, timezone: schedules.timezone, enabled: schedules.enabled, overlapPolicy: schedules.overlapPolicy, misfirePolicy: schedules.misfirePolicy,
   nextRunAt: schedules.nextRunAt, lastRunAt: schedules.lastRunAt, lastStatus: schedules.lastStatus, lastError: schedules.lastError, leaseOwner: schedules.leaseOwner,
   leaseExpiresAt: schedules.leaseExpiresAt, claimToken: schedules.claimToken, failureCount: schedules.failureCount,
+  quarantinedAt: schedules.quarantinedAt, quarantineReason: schedules.quarantineReason,
 }
 const lifecycleColumns = { paused: schedules.paused, effectiveFrom: schedules.effectiveFrom, effectiveUntil: schedules.effectiveUntil, remainingOccurrences: schedules.remainingOccurrences }
 const optionalColumns = { ...lifecycleColumns, calendarExclusionKey: schedules.calendarExclusionKey, owner: schedules.owner, description: schedules.description }
