@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { dispatchDueJobs } from "../dispatcher"
+import { ConfigurationError } from "../../domain/errors"
 import { createJobRegistry } from "../jobRegistry"
 import type { ClaimDueJobsArgs, JobDefinition, JobStore, JobTransitionResult, StartJobArgs, JobStartResult, StoredJob } from "../types"
 import { withTestAuthority } from "./authorityFixtures"
@@ -14,6 +15,7 @@ const T0 = new Date("2030-01-01T00:00:00.000Z")
  */
 class ReservingStore implements JobStore {
   readonly calls: string[] = []
+  readonly capabilities = { reserveStart: true as const, atomicTerminalHistory: false }
   clock = T0.getTime()
   job: StoredJob
   private seq = 0
@@ -136,17 +138,34 @@ describe("dispatcher with a reserve/start store", () => {
     expect(execute).not.toHaveBeenCalled()
   })
 
-  it("reports a reserved job from a store without start as lease lost instead of running it", async () => {
+  it("refuses a store without start before claiming anything: attempts are only ever counted at start", async () => {
     const store = new ReservingStore()
-    const bare: JobStore = { ...store, claimDue: store.claimDue.bind(store), renewLease: store.renewLease.bind(store), markSucceeded: store.markSucceeded.bind(store), markRetrying: store.markRetrying.bind(store), markFailed: store.markFailed.bind(store) }
+    const bare = { ...store, claimDue: vi.fn(store.claimDue.bind(store)), renewLease: store.renewLease.bind(store), markSucceeded: store.markSucceeded.bind(store), markRetrying: store.markRetrying.bind(store), markFailed: store.markFailed.bind(store) }
     delete (bare as { start?: unknown }).start
     const execute = vi.fn(async () => ({ success: true as const }))
     const registry = createJobRegistry()
     registry.register(definition(execute))
-    const result = await dispatch(bare, registry)
-    expect(result).toMatchObject({ claimed: 1, leaseLost: 1 })
-    expect(result.errors[0]!.error).toBe("Job store cannot start a reserved job")
+    // @ts-expect-error start is required on JobStore
+    const refused: JobStore = bare
+    await expect(dispatch(refused, registry)).rejects.toThrow(ConfigurationError)
+    await expect(dispatch(refused, registry)).rejects.toThrow(/implement start\(\).*counted at start/)
+    expect(bare.claimDue).not.toHaveBeenCalled()
     expect(execute).not.toHaveBeenCalled()
+    expect(store.job).toMatchObject({ status: "pending", currentAttempt: 0 })
+  })
+
+  it("refuses a store that does not declare the reserve/start capability", async () => {
+    const registry = createJobRegistry()
+    registry.register(definition(async () => ({ success: true })))
+    const missing = new ReservingStore() as unknown as { capabilities?: unknown }
+    delete missing.capabilities
+    await expect(dispatch(missing as never, registry)).rejects.toThrow(ConfigurationError)
+    const counted = new ReservingStore()
+    const atClaim = Object.assign(Object.create(counted) as JobStore, { capabilities: { reserveStart: false, atomicTerminalHistory: false } })
+    await expect(dispatch(atClaim, registry)).rejects.toThrow(ConfigurationError)
+    const nulled = Object.assign(Object.create(counted) as JobStore, { capabilities: null })
+    await expect(dispatch(nulled, registry)).rejects.toThrow(ConfigurationError)
+    expect(counted.calls).toEqual([])
   })
 
   it("a reservation that expires before start spends nothing: the job runs as attempt 1 for the next worker", async () => {

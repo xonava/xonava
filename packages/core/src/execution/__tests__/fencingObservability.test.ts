@@ -7,6 +7,7 @@ import type { JobStore, StoredJob } from "../types"
 import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
 import { assertFencedScheduleClaim } from "../scheduleStore"
 import { testAuthority, testRunAuthority } from "./authorityFixtures"
+import { reserveStartFixture } from "./jobStoreStartFixture"
 
 function makeStoredJob(overrides: Partial<StoredJob> = {}): StoredJob {
   return {
@@ -54,7 +55,7 @@ describe("P1-08 fencing + P2-04 observability", () => {
     const store: JobStore = {
       enqueue: vi.fn(), getById: vi.fn(), getByCorrelationId: vi.fn(), getLatestPriorScheduleExecution: vi.fn(), getByIdempotencyKey: vi.fn(),
       claimDue: vi.fn(async () => [job]), renewLease: vi.fn(async () => true),
-      markSucceeded: vi.fn(async () => ({ applied: true })), markRetrying: vi.fn(), markFailed: vi.fn(), cancel: vi.fn(), findPending: vi.fn(),
+      markSucceeded: vi.fn(async () => ({ applied: true })), markRetrying: vi.fn(), markFailed: vi.fn(), cancel: vi.fn(), findPending: vi.fn(), ...reserveStartFixture(),
     }
     const registry = createJobRegistry()
     registry.register({ type: "test", version: 1, scope: "system", maxAttempts: 3, retryDelayMs: 0, retryBackoffMultiplier: 1, decodePayload: (i) => i as Record<string, unknown>, execute: async () => ({ success: true }) })
@@ -70,7 +71,7 @@ describe("P1-08 fencing + P2-04 observability", () => {
     const store: JobStore = {
       enqueue: vi.fn(), getById: vi.fn(), getByCorrelationId: vi.fn(), getLatestPriorScheduleExecution: vi.fn(), getByIdempotencyKey: vi.fn(),
       claimDue: vi.fn(async () => [job]), renewLease: vi.fn(async () => true),
-      markSucceeded: vi.fn(), markRetrying: vi.fn(), markFailed: vi.fn(), cancel: vi.fn(), findPending: vi.fn(),
+      markSucceeded: vi.fn(), markRetrying: vi.fn(), markFailed: vi.fn(), cancel: vi.fn(), findPending: vi.fn(), ...reserveStartFixture(),
     }
     const registry = createJobRegistry()
     registry.register({ type: "test", version: 1, scope: "system", maxAttempts: 3, retryDelayMs: 0, retryBackoffMultiplier: 1, decodePayload: (i) => i as Record<string, unknown>, execute: vi.fn(async () => ({ success: true })) })
@@ -85,7 +86,7 @@ describe("P1-08 fencing + P2-04 observability", () => {
     const store: JobStore = {
       enqueue: vi.fn(), getById: vi.fn(), getByCorrelationId: vi.fn(), getLatestPriorScheduleExecution: vi.fn(), getByIdempotencyKey: vi.fn(),
       claimDue: vi.fn(async () => [job]), renewLease: vi.fn(async () => false),
-      markSucceeded: vi.fn(), markRetrying: vi.fn(), markFailed: vi.fn(), cancel: vi.fn(), findPending: vi.fn(),
+      markSucceeded: vi.fn(), markRetrying: vi.fn(), markFailed: vi.fn(), cancel: vi.fn(), findPending: vi.fn(), ...reserveStartFixture(),
     }
     const registry = createJobRegistry()
     registry.register({ type: "test", version: 1, scope: "system", maxAttempts: 3, retryDelayMs: 0, retryBackoffMultiplier: 1, decodePayload: (i) => i as Record<string, unknown>, execute: vi.fn(async () => ({ success: true })) })

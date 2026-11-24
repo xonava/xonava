@@ -56,7 +56,7 @@ describe("D1 retention runner", () => {
     ageJob: async (id) => { await db().prepare(`UPDATE rr_jobs SET completed_at = ${NOW_MS} - 3 * 86400000 WHERE id = ? AND completed_at IS NOT NULL`).bind(id).run() },
     insertAudit: async (id, ageMs) => { await db().prepare(`INSERT INTO rr_audit (id, created_at) VALUES (?, ${NOW_MS} - ?)`).bind(id, ageMs).run() },
     auditIds: async () => (((await db().prepare("SELECT id FROM rr_audit ORDER BY id").all()).results ?? []) as { id: string }[]).map((row) => row.id),
-    insertSchedule: async (row) => { await db().prepare(`INSERT INTO rr_schedules(id,job_type,job_version,tenant_id,scope,payload,cron_expression,timezone,enabled,overlap_policy,misfire_policy,next_run_at) VALUES(?,?,1,NULL,'system',?,'0 * * * *','UTC',1,'allow','fire_now',${NOW_MS} - 60000)`).bind(row.id, row.jobType, JSON.stringify(row.payload)).run() },
+    insertSchedule: async (row) => { await db().prepare(`INSERT INTO rr_schedules(id,job_type,job_version,tenant_id,scope,payload,cron_expression,timezone,enabled,overlap_policy,misfire_policy,next_run_at,authority) VALUES(?,?,1,NULL,'system',?,'0 * * * *','UTC',1,'allow','fire_now',${NOW_MS} - 60000,?)`).bind(row.id, row.jobType, JSON.stringify(row.payload), row.authority).run() },
     readSchedule: async (id) => ({ lastStatus: (await db().prepare("SELECT last_status FROM rr_schedules WHERE id=?").bind(id).first<{ last_status: string | null }>())!.last_status }),
   })
 })

@@ -6,6 +6,7 @@ import { CancelledJobError, PermanentJobError } from "../types"
 import type { JobDefinition, JobStore, StoredJob } from "../types"
 import { RetryablePersistenceError } from "../../domain"
 import { withTestAuthority } from "./authorityFixtures"
+import { reserveStartFixture } from "./jobStoreStartFixture"
 
 function makeJob(): StoredJob {
   return withTestAuthority({
@@ -63,6 +64,7 @@ function makeStore(job: StoredJob, markRetrying: JobStore["markRetrying"]): {
       markFailed,
       cancel: vi.fn(),
       findPending: vi.fn(),
+      ...reserveStartFixture(),
     },
     markSucceeded,
     markRetrying,

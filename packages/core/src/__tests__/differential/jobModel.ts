@@ -9,6 +9,7 @@ import {
 } from "../../execution/types"
 import { createRng } from "./harness"
 import { withTestAuthority } from "../../execution/__tests__/authorityFixtures"
+import { reserveStartFixture } from "../../execution/__tests__/jobStoreStartFixture"
 
 /**
  * Model-based harness for the job dispatcher.
@@ -397,6 +398,7 @@ export class JobStoreModel {
       markFailed: (args) => wrap("markFailed", (workerNow) => this.fail(args, workerNow)),
       cancel: async (args: CancelJobArgs) => this.cancelRow(args.jobId),
       findPending: async (_args: FindPendingArgs) => [],
+      ...reserveStartFixture(),
     }
     if (this.hasRelease) store.release = (args) => wrap("release", (workerNow) => this.release(args, workerNow))
     return store

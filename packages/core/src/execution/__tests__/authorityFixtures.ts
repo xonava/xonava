@@ -66,11 +66,9 @@ export function withTestAuthority<T extends { readonly executionScope: Execution
 /** The run context a worker derives for `scope`, for tests that build a job execution context by hand. */
 export function testRunAuthority(scope: ExecutionScope, definitionVersion = 1): ExecutionAuthorityContext {
   return resolveRunAuthority({
-    stored: null,
+    stored: testAuthority(scope, { definitionVersion }),
     recordScope: scope,
     recordDefinitionVersion: definitionVersion,
     runDefinitionVersion: definitionVersion,
-    legacy: { mode: "system-identity", identityId: "test-system" },
-    now: () => new Date("2026-02-01T00:00:00.000Z"),
   })
 }

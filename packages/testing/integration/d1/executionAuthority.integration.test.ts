@@ -7,6 +7,8 @@ import { createJobRegistry, dispatchDueJobs, type JobExecutionContext } from "@x
 import { openD1Fixture, type D1Fixture } from "./database.js"
 import { applyD1Migration } from "../../fixtures/d1/bootstrap.js"
 import { assertOperationEnqueuesWithItsOwnAuthority } from "../shared/executionAuthorityOperation.js"
+import { encodeDurableExecutionAuthority } from "@xonava/core/security"
+import { authorityFor } from "../shared/executionAuthority.js"
 import { runAuthorityScenarios, tenantRequester, type AuthorityBackend } from "../shared/executionAuthorityScenarios.js"
 
 // Own Miniflare instance. The fixture bootstrap already ran 0009, but the deployment-owned `jobs` and `schedules` tables do not exist
@@ -77,7 +79,7 @@ describe("D1 durable execution authority (migration 0009)", () => {
     expect(await all("SELECT migration_id FROM xonava_schema_version WHERE migration_id = '0009_durable_execution_authority'")).toHaveLength(1)
   })
 
-  it("leaves a pre-existing job untouched, and runs it only under the named legacy opt-in", async () => {
+  it("leaves a pre-existing job untouched, ignores the removed legacy option, and runs it only once its authority is backfilled", async () => {
     const requester = tenantRequester(LEGACY_TENANT)
     expect((await jobStore.getById({ id: "pre-job", requester }))!.authority ?? null).toBeNull()
     const seen: JobExecutionContext[] = []
@@ -88,8 +90,14 @@ describe("D1 durable execution authority (migration 0009)", () => {
     expect(seen).toHaveLength(0)
     expect(await jobStore.getById({ id: "pre-job", requester })).toMatchObject({ status: "pending", currentAttempt: 0, lastError: null })
     expect(await jobStore.countWithoutAuthority!({ requester })).toBe(1)
-    expect(await dispatch({ legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })).toMatchObject({ succeeded: 1 })
-    expect(seen[0]!.authority).toMatchObject({ source: "legacy-system", identity: { actor: { id: "migration-bot" } }, scope: { kind: "tenant", tenantId: LEGACY_TENANT } })
+    // The removed legacyAuthority option has no effect: the row is still not claimed, run or consumed.
+    expect(await dispatch({ legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })).toMatchObject({ claimed: 0, succeeded: 0, deadLettered: 0 })
+    expect(seen).toHaveLength(0)
+    expect(await jobStore.countWithoutAuthority!({ requester })).toBe(1)
+    // Backfilling the column from a trusted source is the migration path: the job then runs as that stored authority.
+    await run("UPDATE jobs SET authority = ? WHERE id = ?", encodeDurableExecutionAuthority(authorityFor({ kind: "tenant", tenantId: LEGACY_TENANT })), "pre-job")
+    expect(await dispatch({})).toMatchObject({ succeeded: 1 })
+    expect(seen[0]!.authority).toMatchObject({ source: "stored", identity: { actor: { id: "integration-actor" } }, scope: { kind: "tenant", tenantId: LEGACY_TENANT } })
   })
 
   it("reads a pre-existing workflow instance as having no authority", async () => {

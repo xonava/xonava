@@ -100,8 +100,8 @@ class ScheduleLeaseLostError extends Error {
 function scheduleOccurrenceAuthority(claim: FencedScheduleClaim, now: Date): DurableExecutionAuthorityV1 | undefined {
   const stored = claim.authority
   if (stored === null || stored === undefined) return undefined
-  const checked = resolveRunAuthority({ stored, recordScope: claim.executionScope, recordDefinitionVersion: stored.definitionVersion, runDefinitionVersion: claim.jobVersion, now: () => now })
-  return deriveDurableExecutionAuthority(checked.authority!, {
+  const checked = resolveRunAuthority({ stored, recordScope: claim.executionScope, recordDefinitionVersion: stored.definitionVersion, runDefinitionVersion: claim.jobVersion })
+  return deriveDurableExecutionAuthority(checked.authority, {
     causation: { kind: "schedule", scheduleId: claim.scheduleId },
     definitionVersion: claim.jobVersion,
     now,

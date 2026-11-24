@@ -3,6 +3,7 @@ import { materializeDueSchedules, scheduleFailureBackoffDelayMs, validateSchedul
 import { ConfigurationError } from "../../domain"
 import { MAX_SCHEDULE_FAILURE_COUNT, type JobStore, type StoredJob } from "../types"
 import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
+import { reserveStartFixture } from "./jobStoreStartFixture"
 
 const now = new Date("2026-08-01T10:30:00Z")
 
@@ -21,7 +22,7 @@ function stores(claims: FencedScheduleClaim[]) {
   })
   const jobStore: JobStore = {
     enqueue, getById: vi.fn(), getByCorrelationId: vi.fn(async () => []), getLatestPriorScheduleExecution: vi.fn(async () => null),
-    getByIdempotencyKey: vi.fn(async ({ key }) => byKey.get(key) ?? null), claimDue: vi.fn(), renewLease: vi.fn(), markSucceeded: vi.fn(), markRetrying: vi.fn(), markFailed: vi.fn(), cancel: vi.fn(), findPending: vi.fn(),
+    getByIdempotencyKey: vi.fn(async ({ key }) => byKey.get(key) ?? null), claimDue: vi.fn(), renewLease: vi.fn(), markSucceeded: vi.fn(), markRetrying: vi.fn(), markFailed: vi.fn(), cancel: vi.fn(), findPending: vi.fn(), ...reserveStartFixture(),
   }
   return { scheduleStore, jobStore, advanceSchedule, enqueue, byKey }
 }

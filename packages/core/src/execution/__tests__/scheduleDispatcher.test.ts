@@ -4,6 +4,7 @@ import type { JobStore } from "../types"
 import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
 import { testAuthority, testProvenance } from "./authorityFixtures"
 import { createDurableExecutionAuthority, decodeDurableExecutionAuthority, encodeDurableExecutionAuthority } from "../../security/durableExecutionAuthority"
+import { reserveStartFixture } from "./jobStoreStartFixture"
 
 function makeClaim(overrides: Partial<FencedScheduleClaim> = {}): FencedScheduleClaim {
   return {
@@ -53,7 +54,7 @@ function makeStores(claims: FencedScheduleClaim[]) {
   const jobStore: JobStore = {
     enqueue,
     getById: vi.fn(), getByCorrelationId, getLatestPriorScheduleExecution, getByIdempotencyKey, claimDue: vi.fn(), renewLease: vi.fn(),
-    markSucceeded: vi.fn(), markRetrying: vi.fn(), markFailed: vi.fn(), cancel: vi.fn(), findPending: vi.fn(),
+    markSucceeded: vi.fn(), markRetrying: vi.fn(), markFailed: vi.fn(), cancel: vi.fn(), findPending: vi.fn(), ...reserveStartFixture(),
   }
   return { scheduleStore, jobStore, enqueued, claimDueSchedules, advanceSchedule, enqueue, getByIdempotencyKey, getByCorrelationId, getLatestPriorScheduleExecution }
 }

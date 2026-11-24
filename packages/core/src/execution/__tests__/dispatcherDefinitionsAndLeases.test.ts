@@ -5,6 +5,7 @@ import { decodeStoredJobMaxAttempts, encodeStoredJobMaxAttempts, JOB_MAX_ATTEMPT
 import type { JobDefinition, JobExecution, JobStore, StoredJob } from "../types"
 import { buildJobFingerprintInput } from "../jobFingerprint"
 import { withTestAuthority } from "./authorityFixtures"
+import { reserveStartFixture } from "./jobStoreStartFixture"
 
 const now = new Date("2026-10-01T00:00:00.000Z")
 
@@ -15,7 +16,7 @@ function storedJob(overrides: Partial<StoredJob> = {}): StoredJob {
 function memoryStore(job: StoredJob) {
   const applied = { applied: true as const }
   return {
-    enqueue: vi.fn(), getById: vi.fn(), getByCorrelationId: vi.fn(), getLatestPriorScheduleExecution: vi.fn(), getByIdempotencyKey: vi.fn(), cancel: vi.fn(), findPending: vi.fn(),
+    enqueue: vi.fn(), getById: vi.fn(), getByCorrelationId: vi.fn(), getLatestPriorScheduleExecution: vi.fn(), getByIdempotencyKey: vi.fn(), cancel: vi.fn(), findPending: vi.fn(), ...reserveStartFixture(),
     claimDue: vi.fn(async () => [job]),
     renewLease: vi.fn(async () => true),
     markSucceeded: vi.fn(async () => applied),

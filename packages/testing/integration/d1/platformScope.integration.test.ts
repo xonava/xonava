@@ -82,7 +82,7 @@ describe("D1 platform scope", () => {
     const { d1, jobStore, scheduleStore } = await setup()
     await assertSchedulesUnderScope({
       scheduleStore, jobStore, prefix: "ps-d1",
-      insertSchedule: async (row) => { await d1.prepare("INSERT INTO ps_schedules(id,job_type,job_version,tenant_id,scope,scope_key,payload,cron_expression,timezone,enabled,overlap_policy,misfire_policy,next_run_at) VALUES(?,?,1,NULL,?,?,'{}','0 * * * *','UTC',1,'allow','fire_now',?)").bind(row.id, row.jobType, row.scope, row.scopeKey, row.nextRunAt.getTime()).run() },
+      insertSchedule: async (row) => { await d1.prepare("INSERT INTO ps_schedules(id,job_type,job_version,tenant_id,scope,scope_key,payload,cron_expression,timezone,enabled,overlap_policy,misfire_policy,next_run_at,authority) VALUES(?,?,1,NULL,?,?,'{}','0 * * * *','UTC',1,'allow','fire_now',?,?)").bind(row.id, row.jobType, row.scope, row.scopeKey, row.nextRunAt.getTime(), row.authority).run() },
       readSchedule: async (scheduleId) => {
         const row = (await d1.prepare("SELECT next_run_at,last_status FROM ps_schedules WHERE id=?").bind(scheduleId).first<Record<string, unknown>>())!
         return { nextRunAt: new Date(Number(row.next_run_at)), lastStatus: row.last_status as string | null }

@@ -50,7 +50,7 @@ describe("PostgreSQL retention runner", () => {
     ageJob: async (id) => { await pool.query(`UPDATE ${SCHEMA}.jobs SET completed_at = now() - interval '3 days' WHERE id = $1 AND completed_at IS NOT NULL`, [id]) },
     insertAudit: async (id, ageMs) => { await pool.query(`INSERT INTO ${SCHEMA}.audit (id, created_at, action) VALUES ($1, now() - ($2 * interval '1 millisecond'), 'update')`, [id, ageMs]) },
     auditIds: async () => (await pool.query(`SELECT id FROM ${SCHEMA}.audit ORDER BY id`)).rows.map((row: { id: string }) => row.id),
-    insertSchedule: async (row) => { await pool.query(`INSERT INTO ${SCHEMA}.schedules(id,job_type,job_version,tenant_id,scope,payload,cron_expression,timezone,enabled,overlap_policy,misfire_policy,next_run_at) VALUES($1,$2,1,NULL,'system',$3,'0 * * * *','UTC',true,'allow','fire_now',now() - interval '1 minute')`, [row.id, row.jobType, JSON.stringify(row.payload)]) },
+    insertSchedule: async (row) => { await pool.query(`INSERT INTO ${SCHEMA}.schedules(id,job_type,job_version,tenant_id,scope,payload,cron_expression,timezone,enabled,overlap_policy,misfire_policy,next_run_at,authority) VALUES($1,$2,1,NULL,'system',$3,'0 * * * *','UTC',true,'allow','fire_now',now() - interval '1 minute',$4)`, [row.id, row.jobType, JSON.stringify(row.payload), row.authority]) },
     readSchedule: async (id) => ({ lastStatus: (await pool.query(`SELECT last_status FROM ${SCHEMA}.schedules WHERE id=$1`, [id])).rows[0]!.last_status as string | null }),
   })
 })

@@ -5,6 +5,7 @@ import { canonicalJsonString } from "../../serialization/canonicalJson"
 import { createJobRegistry } from "../../execution/jobRegistry"
 import type { JobDefinition, JobStore, NewJob, StoredJob } from "../../execution/types"
 import { withTestAuthority } from "../../execution/__tests__/authorityFixtures"
+import { reserveStartFixture } from "../../execution/__tests__/jobStoreStartFixture"
 
 /** Minimal deterministic regressions found by the job lifecycle differential suites (jobLifecycle / jobRetry / jobFingerprint). */
 
@@ -28,6 +29,7 @@ function setup(execute: JobDefinition["execute"], job: StoredJob = claimed(), de
     markRetrying: vi.fn(async (args: { error: string }) => { if (new TextEncoder().encode(args.error).byteLength > 65_535) throw new Error("Data too long for column 'last_error'"); return { applied: true as const } }),
     markFailed: vi.fn(async (args: { error: string }) => { if (new TextEncoder().encode(args.error).byteLength > 65_535) throw new Error("Data too long for column 'last_error'"); return { applied: true as const } }),
     release: vi.fn(async () => ({ applied: true as const })),
+    ...reserveStartFixture(),
   }
   const registry = createJobRegistry()
   registry.register({ type: "job", version: 1, scope: "system", maxAttempts: 3, retryDelayMs: 10, retryBackoffMultiplier: 2, decodePayload: (input) => input as Record<string, unknown>, execute, ...definition })
@@ -151,6 +153,7 @@ describe("hand-back time is stamped from the clock when each store call is issue
     const skewedClock = { now: () => new Date(reading), sleep: async () => undefined }
     const store = {
       claimDue: vi.fn(async () => [job]),
+      ...reserveStartFixture(),
       renewLease: vi.fn(async () => true),
       markSucceeded: vi.fn(async () => ({ applied: true as const })),
       markRetrying: vi.fn(async () => ({ applied: true as const })),
@@ -242,6 +245,7 @@ describe("one claimed job's setup failure stays with that job", () => {
     const jobs = [claimed({ id: "job-1", claimToken: "tok-1" }), claimed({ id: "job-2", claimToken: "tok-2" })]
     const store = {
       claimDue: vi.fn(async () => jobs),
+      ...reserveStartFixture(),
       renewLease: vi.fn(async () => true),
       markSucceeded: vi.fn(async () => ({ applied: true as const })),
       markRetrying: vi.fn(async () => ({ applied: true as const })),

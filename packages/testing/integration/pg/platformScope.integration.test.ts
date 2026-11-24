@@ -89,7 +89,7 @@ describe("PostgreSQL platform scope", () => {
   it("materializes platform and system schedules into jobs of the same scope", async () => {
     await assertSchedulesUnderScope({
       scheduleStore, jobStore, prefix: "ps-pg",
-      insertSchedule: async (row) => { await q(`INSERT INTO ${SCHEMA}.schedules(id,job_type,job_version,tenant_id,scope,scope_key,payload,cron_expression,timezone,enabled,overlap_policy,misfire_policy,next_run_at) VALUES($1,$2,1,NULL,$3,$4,'{}','0 * * * *','UTC',true,'allow','fire_now',$5)`, [row.id, row.jobType, row.scope, row.scopeKey, row.nextRunAt]) },
+      insertSchedule: async (row) => { await q(`INSERT INTO ${SCHEMA}.schedules(id,job_type,job_version,tenant_id,scope,scope_key,payload,cron_expression,timezone,enabled,overlap_policy,misfire_policy,next_run_at,authority) VALUES($1,$2,1,NULL,$3,$4,'{}','0 * * * *','UTC',true,'allow','fire_now',$5,$6)`, [row.id, row.jobType, row.scope, row.scopeKey, row.nextRunAt, row.authority]) },
       readSchedule: async (scheduleId) => { const row = (await q(`SELECT next_run_at,last_status FROM ${SCHEMA}.schedules WHERE id=$1`, [scheduleId]))[0]!; return { nextRunAt: new Date(row.next_run_at as string), lastStatus: row.last_status as string | null } },
     })
   })

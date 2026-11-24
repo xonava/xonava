@@ -9,7 +9,8 @@ import {
 import { createSoakJobDefinition, type SoakJobPayload } from "../soak/workload.js"
 import type { DbReceipt } from "../integration/shared/workflowSignalBuffering.js"
 import { resolveRunAuthority } from "@xonava/core/security"
-const runAuthority = resolveRunAuthority({ stored: null, recordScope: { kind: "system", systemKey: "framework" }, recordDefinitionVersion: 1, runDefinitionVersion: 1, legacy: { mode: "system-identity", identityId: "soak-test" }, now: () => new Date(0) })
+import { authorityFor } from "../integration/shared/executionAuthority.js"
+const runAuthority = resolveRunAuthority({ stored: authorityFor({ kind: "system", systemKey: "framework" }, { actorId: "soak-test" }), recordScope: { kind: "system", systemKey: "framework" }, recordDefinitionVersion: 1, runDefinitionVersion: 1 })
 
 // Every soak invariant must fire on a violation: a checker that cannot fail would make a green 30-minute run meaningless.
 

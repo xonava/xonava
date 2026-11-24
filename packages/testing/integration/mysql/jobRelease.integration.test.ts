@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { DrizzleMySqlJobStore } from "@xonava/adapters/drizzle-mysql"
 import { createJobRegistry, dispatchDueJobs } from "@xonava/core/execution"
 import { openMySqlFixture } from "./database.js"
-import { LEGACY_AUTHORITY } from "../shared/executionAuthority.js"
+import { authorityFor } from "../shared/executionAuthority.js"
 
 const requester = { scope: "tenant" as const, tenantId: "t1", actorId: "user-1" }
 
@@ -11,8 +11,8 @@ describe("job release", () => {
     const fixture = await openMySqlFixture()
     try {
       const store = new DrizzleMySqlJobStore(fixture.pool)
-      const job = await store.enqueue({ requester, job: { executionScope: { kind: "tenant", tenantId: "t1" }, jobType: "added-in-next-release", jobVersion: 1, payload: {}, idempotencyKey: "release-1", runAt: new Date(Date.now() - 1_000), maxAttempts: 2 } })
-      const result = await dispatchDueJobs({ legacyAuthority: LEGACY_AUTHORITY, store, registry: createJobRegistry(), workerId: "old-worker", leaseDurationMs: 60_000, claimLimit: 5, requester })
+      const job = await store.enqueue({ requester, job: { executionScope: { kind: "tenant", tenantId: "t1" }, jobType: "added-in-next-release", jobVersion: 1, payload: {}, idempotencyKey: "release-1", runAt: new Date(Date.now() - 1_000), maxAttempts: 2 }, authority: authorityFor({ kind: "tenant", tenantId: "t1" }) })
+      const result = await dispatchDueJobs({ store, registry: createJobRegistry(), workerId: "old-worker", leaseDurationMs: 60_000, claimLimit: 5, requester })
       expect(result).toMatchObject({ claimed: 1, retried: 1, failed: 0, deadLettered: 0 })
       const [rows] = await fixture.pool.query("SELECT status, attempt, worker_id, claim_token, last_error, next_attempt_at FROM jobs WHERE id=?", [job.id])
       const row = (rows as Record<string, unknown>[])[0]!

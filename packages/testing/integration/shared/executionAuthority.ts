@@ -1,4 +1,5 @@
 import { encodeExecutionScopeId, type DurableAuthorityProvenanceV1, type ExecutionScope, type Principal } from "@xonava/core/domain"
+import { encodeScheduleAuthority, type JobExecutionScope } from "@xonava/core/execution"
 import { createDurableExecutionAuthority, type CreateDurableExecutionAuthorityArgs, type DurableExecutionAuthorityV1, type ExecutionAuthorityCausation } from "@xonava/core/security"
 
 const AT = "2026-01-01T00:00:00.000Z"
@@ -43,5 +44,7 @@ export function authorityFor(scope: ExecutionScope, options: AuthorityOptions = 
   })
 }
 
-/** The deprecated opt-in that lets suites written before execution authority drain rows (and schedules) that carry none. */
-export const LEGACY_AUTHORITY = { mode: "system-identity", identityId: "integration-legacy" } as const
+/** The text a host stores in a schedule's `authority` column for work in `scope` (the schedule create path's gate). */
+export function scheduleAuthorityFor(scope: JobExecutionScope, options: AuthorityOptions = {}): string {
+  return encodeScheduleAuthority(authorityFor(scope, options), { executionScope: scope, jobVersion: options.definitionVersion ?? 1 })!
+}

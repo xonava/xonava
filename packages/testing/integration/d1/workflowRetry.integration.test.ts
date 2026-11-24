@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { DrizzleD1WorkflowStore } from "@xonava/adapters/drizzle-d1"
 import { createWorkflowRegistry, defineWorkflow, dispatchWorkflows, type WorkflowStepResult } from "@xonava/core/workflow"
 import { temporaryD1Fixture } from "./database.js"
-import { LEGACY_AUTHORITY } from "../shared/executionAuthority.js"
+import { authorityFor } from "../shared/executionAuthority.js"
 
 const noDelay = { maxAttempts: 2, initialDelayMs: 0, backoffMultiplier: 1, maxDelayMs: 0, jitter: "none" as const }
 
@@ -21,8 +21,8 @@ describe("W1 D1 workflow retry, failure, signal, and compensation persistence", 
           charge: { name: "charge", datasource: "primary", retry: noDelay, execute: async (): Promise<WorkflowStepResult> => ({ kind: "retry", error: "gateway busy" }) },
         },
       }))
-      const dispatch = () => dispatchWorkflows({ legacyAuthority: LEGACY_AUTHORITY, store, registry, workerId: "w", claimLimit: 5, leaseDurationMs: 30_000 })
-      await store.start({ id: "wf", workflowType: "order", workflowVersion: 1, executionScope: { kind: "tenant", tenantId: "t1" }, initialStep: "reserve", variables: {} })
+      const dispatch = () => dispatchWorkflows({ store, registry, workerId: "w", claimLimit: 5, leaseDurationMs: 30_000 })
+      await store.start({ id: "wf", workflowType: "order", workflowVersion: 1, executionScope: { kind: "tenant", tenantId: "t1" }, initialStep: "reserve", variables: {}, authority: authorityFor({ kind: "tenant", tenantId: "t1" }) })
 
       await expect(dispatch()).resolves.toMatchObject({ advanced: 1 })
       await expect(dispatch()).resolves.toMatchObject({ advanced: 1 })
@@ -53,7 +53,7 @@ describe("W1 D1 workflow retry, failure, signal, and compensation persistence", 
     const fixture = await temporaryD1Fixture()
     try {
       const store = new DrizzleD1WorkflowStore(fixture.db as never)
-      await store.start({ id: "wf-c", workflowType: "order", workflowVersion: 1, executionScope: { kind: "tenant", tenantId: "t1" }, initialStep: "reserve", variables: {} })
+      await store.start({ id: "wf-c", workflowType: "order", workflowVersion: 1, executionScope: { kind: "tenant", tenantId: "t1" }, initialStep: "reserve", variables: {}, authority: authorityFor({ kind: "tenant", tenantId: "t1" }) })
       await fixture.db.prepare("UPDATE framework_workflows SET compensation_stack='[\"reserve\"]', step_attempt=3 WHERE id='wf-c'").run()
       expect(await store.cancel("wf-c")).toBe(true)
       expect(await store.get("wf-c")).toMatchObject({ status: "compensating", stepAttempt: 0, failure: { code: "CANCELLED", step: "reserve", attempt: 3 } })

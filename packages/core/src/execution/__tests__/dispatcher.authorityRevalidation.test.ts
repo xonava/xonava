@@ -5,6 +5,7 @@ import { createJobRegistry } from "../jobRegistry"
 import type { JobStore, StoredJob } from "../types"
 import type { ExecutionAuthorityRevalidator } from "../../security/durableExecutionAuthority"
 import { testAuthority } from "./authorityFixtures"
+import { reserveStartFixture } from "./jobStoreStartFixture"
 
 const SCOPE = { kind: "system", systemKey: "framework" } as const
 
@@ -20,7 +21,7 @@ function setup(maxAttempts: number) {
   const markSucceeded = vi.fn<JobStore["markSucceeded"]>(async () => ({ applied: true }))
   const store = {
     enqueue: vi.fn(), getById: vi.fn(), getByCorrelationId: vi.fn(), getLatestPriorScheduleExecution: vi.fn(), getByIdempotencyKey: vi.fn(),
-    claimDue: vi.fn(async () => [stored]), renewLease: vi.fn(async () => true), markSucceeded, markRetrying, markFailed, cancel: vi.fn(), findPending: vi.fn(),
+    claimDue: vi.fn(async () => [stored]), renewLease: vi.fn(async () => true), markSucceeded, markRetrying, markFailed, cancel: vi.fn(), findPending: vi.fn(), ...reserveStartFixture(),
   } as unknown as JobStore
   const execute = vi.fn(async () => ({ success: true as const }))
   const registry = createJobRegistry()

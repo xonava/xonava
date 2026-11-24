@@ -19,7 +19,8 @@ export interface AuthorityBackend {
 
 export const tenantScope = (tenantId: string) => ({ kind: "tenant", tenantId }) as const
 export const tenantRequester = (tenantId: string): JobRequester => ({ scope: "tenant", tenantId, actorId: "worker" })
-const LEGACY = { mode: "system-identity", identityId: "migration-bot" } as const
+/** The removed 0.4.x opt-in. A JS caller that still passes it must get no effect: authority-less records are never run. */
+const REMOVED_LEGACY_OPT_IN = { mode: "system-identity", identityId: "migration-bot" } as const
 const noRetry = { maxAttempts: 1, initialDelayMs: 10, backoffMultiplier: 2, maxDelayMs: 100, jitter: "none" } as const
 
 function jobRegistry(type: string, seen: JobExecutionContext[]) {
@@ -78,7 +79,7 @@ export async function assertForgedAuthorityRefused(backend: AuthorityBackend, pr
   expect(await backend.workflowStore.get(`${prefix}-wf-forged`)).toBeNull()
 }
 
-/** Rows without authority fail closed; the named legacy opt-in runs only them, and never a corrupt or other-tenant authority. */
+/** Rows without authority are never claimed or run (not even with the removed legacy option); a backfilled row runs; a corrupt or other-tenant authority fails closed. */
 export async function assertMissingAndLegacyAuthority(backend: AuthorityBackend, prefix: string): Promise<void> {
   const tenantId = `${prefix}-tl`
   const type = `${prefix}.legacy`
@@ -86,7 +87,7 @@ export async function assertMissingAndLegacyAuthority(backend: AuthorityBackend,
   const missing = await backend.jobStore.enqueue({ requester, job: newJob(tenantId, type, `${prefix}-l1`) })
   expect(missing.authority ?? null).toBeNull()
   const seen: JobExecutionContext[] = []
-  // Upgrade safety: without the opt-in the authority-less job is not claimed at all. It stays pending, untouched, and is counted.
+  // Upgrade safety: the authority-less job is not claimed at all. It stays pending, untouched, and is counted.
   const closed = await dispatch(backend, jobRegistry(type, seen), tenantId, `${prefix}-closed`)
   expect(closed).toMatchObject({ claimed: 0, succeeded: 0, deadLettered: 0 })
   expect(seen).toHaveLength(0)
@@ -94,20 +95,29 @@ export async function assertMissingAndLegacyAuthority(backend: AuthorityBackend,
   expect(waiting).toMatchObject({ status: "pending", currentAttempt: 0, lastError: null })
   expect(await backend.jobStore.countWithoutAuthority!({ requester })).toBeGreaterThanOrEqual(1)
 
+  // The removed legacyAuthority option does nothing: a caller that still passes it gets the same refusal.
   const legacy = await backend.jobStore.enqueue({ requester, job: newJob(tenantId, type, `${prefix}-l2`) })
-  const ran = await dispatch(backend, jobRegistry(type, seen), tenantId, `${prefix}-legacy`, { legacyAuthority: LEGACY })
+  const ignored = await dispatch(backend, jobRegistry(type, seen), tenantId, `${prefix}-legacy`, { legacyAuthority: REMOVED_LEGACY_OPT_IN })
+  expect(ignored).toMatchObject({ claimed: 0, succeeded: 0, deadLettered: 0 })
+  expect(seen).toHaveLength(0)
+  expect(await backend.jobStore.countWithoutAuthority!({ requester })).toBeGreaterThanOrEqual(2)
+
+  // Backfilling the column from a trusted source is the way to drain them; the row then runs as its stored authority, not as a system identity.
+  await backend.setRawAuthority("jobs", missing.id, encodeDurableExecutionAuthority(authorityFor(tenantScope(tenantId), { actorId: "backfill-actor" })))
+  await backend.setRawAuthority("jobs", legacy.id, encodeDurableExecutionAuthority(authorityFor(tenantScope(tenantId), { actorId: "backfill-actor" })))
+  const ran = await dispatch(backend, jobRegistry(type, seen), tenantId, `${prefix}-backfilled`)
   expect(ran).toMatchObject({ succeeded: 2, deadLettered: 0 })
-  expect(seen[0]!.authority.source).toBe("legacy-system")
-  expect(seen[0]!.authority.identity.actor).toMatchObject({ id: "migration-bot", kind: "system" })
+  expect(seen.map((context) => context.authority.source)).toEqual(["stored", "stored"])
+  expect(seen[0]!.authority.identity.actor.id).toBe("backfill-actor")
   expect(seen[0]!.authority.scope).toEqual(tenantScope(tenantId))
   expect((await backend.jobStore.getById({ id: legacy.id, requester }))?.status).toBe("succeeded")
   expect((await backend.jobStore.getById({ id: missing.id, requester }))?.status).toBe("succeeded")
   expect(await backend.jobStore.countWithoutAuthority!({ requester })).toBe(0)
 
-  // A corrupt column is invalid, not missing: the opt-in does not run it.
+  // A corrupt column is invalid, not missing: it is dead-lettered, never run.
   const corrupt = await backend.jobStore.enqueue({ requester, job: newJob(tenantId, type, `${prefix}-l3`), authority: authorityFor(tenantScope(tenantId)) })
   await backend.setRawAuthority("jobs", corrupt.id, "{not json")
-  const invalid = await dispatch(backend, jobRegistry(type, seen), tenantId, `${prefix}-corrupt`, { legacyAuthority: LEGACY })
+  const invalid = await dispatch(backend, jobRegistry(type, seen), tenantId, `${prefix}-corrupt`)
   expect(invalid).toMatchObject({ succeeded: 0, deadLettered: 1 })
   expect((await backend.jobStore.getById({ id: corrupt.id, requester }))!.lastError).toContain("AUTHORITY_INVALID")
 
@@ -115,7 +125,7 @@ export async function assertMissingAndLegacyAuthority(backend: AuthorityBackend,
   const other = `${prefix}-tm`
   const crossed = await backend.jobStore.enqueue({ requester: tenantRequester(other), job: newJob(other, type, `${prefix}-l4`), authority: authorityFor(tenantScope(other)) })
   await backend.setRawAuthority("jobs", crossed.id, encodeDurableExecutionAuthority(authorityFor(tenantScope(tenantId))))
-  const mismatch = await dispatch(backend, jobRegistry(type, seen), other, `${prefix}-cross`, { legacyAuthority: LEGACY })
+  const mismatch = await dispatch(backend, jobRegistry(type, seen), other, `${prefix}-cross`)
   expect(mismatch).toMatchObject({ succeeded: 0, deadLettered: 1 })
   expect((await backend.jobStore.getById({ id: crossed.id, requester: tenantRequester(other) }))!.lastError).toContain("AUTHORITY_SCOPE_MISMATCH")
   expect(seen.filter((context) => context.authority.scope.kind === "tenant" && (context.authority.scope as { tenantId: string }).tenantId === other)).toHaveLength(0)
@@ -176,11 +186,18 @@ export async function assertWorkflowAuthority(backend: AuthorityBackend, prefix:
 
   const legacyId = `${prefix}-wf-legacy`
   await backend.workflowStore.start({ id: legacyId, workflowType: type, workflowVersion: 1, executionScope: tenantScope(tenantId), initialStep: "a", variables: {} })
-  await run({ legacyAuthority: LEGACY })
-  await run({ legacyAuthority: LEGACY })
+  // The removed legacyAuthority option does nothing: a caller that still passes it gets the same refusal.
+  await run({ legacyAuthority: REMOVED_LEGACY_OPT_IN })
+  await run({ legacyAuthority: REMOVED_LEGACY_OPT_IN })
+  expect(seen.some((context) => context.instanceId === legacyId)).toBe(false)
+  expect(await backend.workflowStore.get(legacyId)).toMatchObject({ status: "pending", stepAttempt: 0, revision: 0 })
+  // Backfilling the column from a trusted source drains it; it then runs as its stored authority.
+  await backend.setRawAuthority("workflows", legacyId, encodeDurableExecutionAuthority(authorityFor(tenantScope(tenantId), { actorId: "backfill-actor" })))
+  await run()
+  await run()
   const legacy = seen.filter((context) => context.instanceId === legacyId)
-  expect(legacy.map((context) => context.authority.source)).toEqual(["legacy-system", "legacy-system"])
-  expect(legacy[0]!.authority.identity.actor.id).toBe("migration-bot")
+  expect(legacy.map((context) => context.authority.source)).toEqual(["stored", "stored"])
+  expect(legacy[0]!.authority.identity.actor.id).toBe("backfill-actor")
   expect((await backend.workflowStore.get(legacyId))!.status).toBe("succeeded")
 }
 

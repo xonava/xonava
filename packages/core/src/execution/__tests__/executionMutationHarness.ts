@@ -4,6 +4,7 @@ import { createJobRegistry, type JobPayloadUpcaster, type JobRegistry } from "..
 import type { TelemetryEvent, TelemetryPort } from "../../telemetry/telemetry"
 import type { ExecutionClock, JobDefinition, JobStore, JobTransitionResult, StoredJob } from "../types"
 import { withTestAuthority } from "./authorityFixtures"
+import { reserveStartFixture } from "./jobStoreStartFixture"
 
 /** Shared fixtures for the execution test suites (not a test file). */
 
@@ -98,6 +99,7 @@ export function makeStore(jobs: StoredJob[], options: { withRelease?: boolean } 
     markFailed: mocks.markFailed,
     cancel: unused,
     findPending: unused,
+    ...reserveStartFixture(),
     ...(options.withRelease === false ? {} : { release: mocks.release }),
   }
   return { store, mocks }

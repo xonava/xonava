@@ -17,7 +17,7 @@ import { InvalidJobPayloadError, MalformedJobPayloadError } from "./types"
 import { assertJobScopeMatches, assertTimerDelayWithinLimit } from "./types"
 import { createExecutionContext } from "./executionContext"
 import { ConfigurationError } from "../domain"
-import { DurableExecutionAuthorityError, requiresExecutionAuthorityRevalidation, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator, type ExecutionAuthorityWork, type LegacyExecutionAuthorityOptIn } from "../security/durableExecutionAuthority"
+import { DurableExecutionAuthorityError, requiresExecutionAuthorityRevalidation, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator, type ExecutionAuthorityWork } from "../security/durableExecutionAuthority"
 import { createTelemetryLogger, type TelemetryLogger, type TelemetryPort } from "../telemetry/telemetry"
 
 export const MAX_STORED_JOB_PAYLOAD_BYTES = 1024 * 1024
@@ -88,13 +88,6 @@ export interface DispatcherConfig {
    * requires revalidation with no revalidator configured is dead-lettered (AUTHORITY_REVALIDATOR_MISSING), never run.
    */
   authorityRevalidator?: ExecutionAuthorityRevalidator
-  /**
-   * Deprecated migration opt-in, removed in 0.5.0. By default a job with no stored authority (a row written before 0.4.3, or
-   * enqueued without one) is dead-lettered with AUTHORITY_MISSING. Setting this runs such rows as the named system identity,
-   * scoped to the row's own scope, and logs a warning for each one. Rows that carry authority are unaffected.
-   * @deprecated Removed in 0.5.0: re-enqueue the work from a trusted operation or backfill the authority column.
-   */
-  legacyAuthority?: LegacyExecutionAuthorityOptIn
 }
 
 export interface JobTimeoutPolicy {
@@ -247,11 +240,10 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   const clock = config.clock ?? systemClock
   const result: DispatchResult = { claimed: 0, succeeded: 0, failed: 0, retried: 0, deadLettered: 0, leaseLost: 0, stalled: 0, errors: [] }
   const log = createTelemetryLogger(config.telemetry, "execution.dispatch", () => clock.now())
-  // Without the legacy opt-in, jobs that have no stored authority are not claimed at all: they wait, untouched, instead of being
-  // dead-lettered. (A job that reaches the worker without authority anyway still fails closed with AUTHORITY_MISSING.)
-  const requireAuthority = config.legacyAuthority === undefined
+  // Jobs that have no stored authority are never claimed: they wait, untouched, instead of being dead-lettered, and are
+  // counted and reported below. (A job that reaches the worker without authority anyway still fails closed with AUTHORITY_MISSING.)
   const jobs = await config.store.claimDue({
-    ...(requireAuthority ? { requireAuthority: true } : {}),
+    requireAuthority: true,
     limit: config.claimLimit,
     workerId: config.workerId,
     leaseDurationMs: config.leaseDurationMs,
@@ -259,13 +251,13 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
     now: clock.now(),
   })
   result.claimed = jobs.length
-  if (requireAuthority && typeof config.store.countWithoutAuthority === "function") {
+  if (typeof config.store.countWithoutAuthority === "function") {
     // A failed count is reported, not read as "nothing is waiting".
     const waiting = await config.store.countWithoutAuthority({ requester: config.requester }).catch((error: unknown) => {
       log.warn("Could not count jobs waiting without execution authority", { workerId: config.workerId, error: errorMessage(error) })
       return 0
     })
-    if (waiting > 0) log.warn("Jobs without execution authority are waiting: they are not claimed until legacyAuthority is set or they are re-enqueued from a trusted operation", { workerId: config.workerId, waiting })
+    if (waiting > 0) log.warn("Jobs without execution authority are waiting: they are never claimed until their authority is backfilled or they are re-enqueued from a trusted operation", { workerId: config.workerId, waiting })
   }
   log.info("Dispatch claimed jobs", { workerId: config.workerId, claimed: jobs.length, claimLimit: config.claimLimit })
   if (jobs.length === 0) log.debug?.("No jobs to dispatch", { workerId: config.workerId })
@@ -385,11 +377,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
   // Reserve versus start: a reserved job holds a lease but has spent no attempt. The attempt counts here, fenced on
   // the reservation's token, so a reservation that lapses while queued (or whose worker dies first) costs nothing.
   if (job.reserved === true) {
-    if (typeof store.start !== "function") {
-      log.error("Job store returned a reserved job but has no start", { jobId: job.id, jobType: job.jobType })
-      return { kind: "lease_lost", error: "Job store cannot start a reserved job" }
-    }
-    let started: Awaited<ReturnType<NonNullable<JobStore["start"]>>>
+    let started: Awaited<ReturnType<JobStore["start"]>>
     try {
       started = await store.start({ jobId: job.id, workerId, claimToken, now: clock.now() })
     } catch (error) {
@@ -424,12 +412,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
       recordScope: job.executionScope,
       recordDefinitionVersion: job.jobVersion,
       runDefinitionVersion: def.version,
-      ...(args.legacyAuthority ? { legacy: args.legacyAuthority } : {}),
-      now: () => clock.now(),
     })
-    if (runAuthority.source === "legacy-system") {
-      log.warn("Job has no stored authority and runs under the deprecated legacyAuthority opt-in", { jobId: job.id, jobType: job.jobType, identityId: runAuthority.identity.actor.id, scopeKind: runAuthority.scope.kind })
-    }
   } catch (error) {
     const message = errorMessage(error)
     const status = await markFailedState({ jobId: job.id, workerId, claimToken, error: message, status: "dead_letter", attempt: job.currentAttempt }, store)
@@ -770,6 +753,11 @@ async function deferUnrunnableJob(args: DispatcherConfig & { job: StoredJob; log
 }
 
 function validateDispatcherConfig(config: DispatcherConfig): void {
+  // Attempts are counted at start, never at claim: a store that cannot start a reservation is refused, not worked around.
+  const store = config.store as Partial<JobStore> | undefined
+  if (typeof store?.start !== "function" || store.capabilities === undefined || store.capabilities === null || store.capabilities.reserveStart !== true) {
+    throw new ConfigurationError("The job store must implement start() and declare capabilities with reserveStart: true: attempts are counted at start, and a store that counts them at claim time is no longer supported")
+  }
   if (typeof config.workerId !== "string" || config.workerId.trim().length === 0) throw new ConfigurationError("workerId must be a non-empty string")
   if (!Number.isInteger(config.claimLimit) || config.claimLimit < 1) throw new ConfigurationError("claimLimit must be a positive integer")
   const MAX_CLAIM_LIMIT = 100

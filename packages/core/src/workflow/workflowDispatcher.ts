@@ -7,7 +7,7 @@ import type { WorkflowRegistry } from "./workflowRegistry"
 import type { WorkflowDefinition, WorkflowInstance, WorkflowSignal, WorkflowStepDefinition, WorkflowStepResult } from "./types"
 import { TimeoutError } from "../domain/errors"
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
-import { DurableExecutionAuthorityError, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator, type LegacyExecutionAuthorityOptIn } from "../security/durableExecutionAuthority"
+import { DurableExecutionAuthorityError, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator } from "../security/durableExecutionAuthority"
 import { assertTimerDelayWithinLimit } from "../execution/types"
 import { canRetryAfter, computeBackoffDelayMs, DEFAULT_BACKOFF_POLICY, type BackoffPolicy } from "../resilience/backoff"
 
@@ -51,20 +51,13 @@ export interface WorkflowDispatchOptions {
   cancellationGraceMs?: number
   /** Source of jitter in [0, 1); injectable for deterministic tests. */
   random?: () => number
-  /** Receives a warning when instances without stored authority are waiting (see `legacyAuthority`). */
+  /** Receives a warning when instances without stored authority are waiting. */
   telemetry?: TelemetryPort
   /**
    * Rechecks an instance's stored authority before each step (and compensation) runs when the authority's policy is
    * `revalidate-on-run`. An instance that requires revalidation with none configured fails closed (AUTHORITY_REVALIDATOR_MISSING).
    */
   authorityRevalidator?: ExecutionAuthorityRevalidator
-  /**
-   * Deprecated migration opt-in, removed in 0.5.0. By default an instance with no stored authority fails with AUTHORITY_MISSING
-   * before its step runs. Setting this runs such instances as the named system identity, in the instance's own scope, and logs
-   * nothing but a `legacy-system` authority source on the step context. Instances that carry authority are unaffected.
-   * @deprecated Removed in 0.5.0: restart the work from a trusted operation or backfill the authority column.
-   */
-  legacyAuthority?: LegacyExecutionAuthorityOptIn
 }
 
 
@@ -332,8 +325,6 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
         stored: instance.authority,
         recordScope: instance.executionScope,
         runDefinitionVersion: definition.version,
-        ...(args.legacyAuthority ? { legacy: args.legacyAuthority } : {}),
-        now: () => validNow(now),
       })
       await bounded(revalidateStoredExecutionAuthority(runAuthority, { kind: "workflow", id: instance.id, type: instance.workflowType, version: instance.workflowVersion }, args.authorityRevalidator, controller.signal))
     } catch (error) {
@@ -443,10 +434,9 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
   const now = args.now ?? (() => clock.now())
   const result: WorkflowDispatchResult = { claimed: 0, advanced: 0, compensated: 0, retried: 0, deferred: 0, stalled: 0, leaseLost: 0, failed: 0 }
   if (args.signal?.aborted) return result
-  // Instances without a stored authority are not claimed unless the operator opts in: they wait, untouched, instead of failing.
-  const requireAuthority = args.legacyAuthority === undefined
-  const claims = await args.store.claimDue({ workerId: args.workerId, limit: args.claimLimit, leaseDurationMs: args.leaseDurationMs, now: validNow(now), ...(requireAuthority ? { requireAuthority: true } : {}) })
-  if (requireAuthority && typeof args.store.countWithoutAuthority === "function") {
+  // Instances without a stored authority are never claimed: they wait, untouched, instead of failing, and are counted and reported.
+  const claims = await args.store.claimDue({ workerId: args.workerId, limit: args.claimLimit, leaseDurationMs: args.leaseDurationMs, now: validNow(now), requireAuthority: true })
+  if (typeof args.store.countWithoutAuthority === "function") {
     // A failed count is reported, not read as "nothing is waiting".
     const waiting = await args.store.countWithoutAuthority().catch((error: unknown) => {
       if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.authority_count_failed", severity: "warn", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", errorName: error instanceof Error ? error.name : "unknown" }) })
