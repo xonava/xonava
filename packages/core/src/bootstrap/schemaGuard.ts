@@ -15,7 +15,10 @@ export interface SchemaGuard {
 }
 
 export interface SchemaGuardOptions {
-  /** The datasource the check covers. Names the check in readiness (`framework-schema-version:<key>`). */
+  /**
+   * The datasource the check covers. Names the check in readiness (`framework-schema-version:<key>`). Without it the guard still
+   * works as a plain `assert()` for stores and handlers, but its `startupCheck` satisfies no readiness requirement.
+   */
   readonly datasourceKey?: string
   /** Rejects (for example with a ConfigurationError) when the schema is not usable. */
   readonly check: () => Promise<void>

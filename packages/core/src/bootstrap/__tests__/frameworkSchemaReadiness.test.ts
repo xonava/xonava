@@ -18,7 +18,7 @@ function compiled(...definitions: FrameworkDefinition[]) {
 
 const persistent = () => compiled(datasource("primary"), entity("orders", { datasourceKey: "primary" }))
 const twoDatasources = () => compiled(datasource("primary"), datasource("reporting"), entity("orders", { datasourceKey: "primary" }), entity("reports", { datasourceKey: "reporting" }))
-const passing = (log: string[] = []): FrameworkStartupCheck => ({ key: FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, check: async () => { log.push("schema") } })
+const passing = (log: string[] = []): FrameworkStartupCheck => ({ key: frameworkSchemaCheckKey("primary"), check: async () => { log.push("schema") } })
 const failure = (promise: Promise<unknown>) => promise.then(() => { throw new Error("expected a rejection") }, (caught: unknown) => caught as Error)
 const requirementFor = (key: string) => ({ key: `framework-schema-version:${key}`, description: `framework schema version check passed for datasource ${key} (run by readyAfterStartupChecks)` })
 const FRAMEWORK_SCHEMA_VERSION_REQUIREMENT = requirementFor("primary")
@@ -90,7 +90,7 @@ describe("READY with the framework schema version requirement", () => {
   it("stays SEALED when the check fails, and can retry once the schema is migrated", async () => {
     const { runtime, registry } = persistent()
     const behind = new ConfigurationError("PostgreSQL framework schema is missing reference migrations: 0006_schema_version (not recorded in public.xonava_schema_version)")
-    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: [{ key: FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, check: async () => { throw behind } }] }))).toBe(behind)
+    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: [{ key: frameworkSchemaCheckKey("primary"), check: async () => { throw behind } }] }))).toBe(behind)
     expect(registry.state).toBe("SEALED")
     await runtime.readyAfterStartupChecks({ startupChecks: [passing()] })
     expect(registry.state).toBe("READY")
@@ -119,11 +119,15 @@ describe("READY with the framework schema version requirement", () => {
     expect(registry.state).toBe("READY")
   })
 
-  it("does not let the legacy aggregate key satisfy a plan with several datasources, but maps it to the only datasource of a plan with one", async () => {
-    const { runtime, registry } = twoDatasources()
-    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: [passing()] }))).toEqual(new ConfigurationError("framework readiness requirements missing: framework-schema-version:primary, framework-schema-version:reporting"))
-    expect(registry.state).toBe("SEALED")
+  it("no longer maps the bare legacy key to a datasource: it satisfies nothing, with one datasource or several", async () => {
+    const bare: FrameworkStartupCheck = { key: FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, check: async () => undefined }
+    const several = twoDatasources()
+    expect(await failure(several.runtime.readyAfterStartupChecks({ startupChecks: [bare] }))).toEqual(new ConfigurationError("framework readiness requirements missing: framework-schema-version:primary, framework-schema-version:reporting"))
+    expect(several.registry.state).toBe("SEALED")
     const single = persistent()
+    expect(await failure(single.runtime.readyAfterStartupChecks({ startupChecks: [bare] }))).toEqual(new ConfigurationError(MISSING))
+    expect(single.registry.state).toBe("SEALED")
+    expect(single.runtime.plan.readiness.requirements.map((requirement) => requirement.key)).not.toContain(FRAMEWORK_SCHEMA_VERSION_CHECK_KEY)
     await single.runtime.readyAfterStartupChecks({ startupChecks: [passing()] })
     expect(single.registry.state).toBe("READY")
   })

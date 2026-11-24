@@ -48,9 +48,9 @@ function fail(message: string): never { throw new ConfigurationError(message) }
 function nonEmpty(value: unknown, name: string): asserts value is string { if (typeof value !== "string" || value.trim() === "") fail(`${name} must be a non-empty string`) }
 
 /**
- * The one checker of a single guarantee certification. Used by `compileFramework` (`options.certifications`, bound to the
- * compile options) and by {@link verifyCertificateSet} (bound to the set's framework version and revision). It does not
- * compare evidence with the application revision: the caller says which framework build the evidence must bind to.
+ * The one checker of a single guarantee certification. Used by {@link verifyCertificateSet}, bound to the set's framework
+ * version and revision. It does not compare evidence with the application revision: the caller says which framework build the
+ * evidence must bind to.
  * Returns the index key `<package>:<buildId>:<guarantee>`.
  */
 export function assertGuaranteeCertification(cert: GuaranteeCertificationV1, binding: { readonly frameworkVersion: string; readonly sourceRevision: string }): string {

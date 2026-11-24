@@ -13,8 +13,9 @@ const schedules = sqliteTable("dx_schedules", {
   nextRunAt: ts("next_run_at"), lastRunAt: ts("last_run_at"), lastStatus: text("last_status"), lastError: text("last_error"), leaseOwner: text("lease_owner"), leaseExpiresAt: integer("lease_expires_at"),
   claimToken: text("claim_token"), failureCount: integer("failure_count"), paused: integer("paused", { mode: "boolean" }), effectiveFrom: ts("effective_from"), effectiveUntil: ts("effective_until"), remainingOccurrences: integer("remaining_occurrences"),
   calendarExclusionKey: text("calendar_exclusion_key"), owner: text("owner"), description: text("description"),
+  quarantinedAt: ts("quarantined_at"), quarantineReason: text("quarantine_reason"),
 })
-const SCHEMA = ["CREATE TABLE dx_schedules (id TEXT PRIMARY KEY, job_type TEXT, job_version INTEGER, tenant_id TEXT, scope TEXT, scope_key TEXT, payload TEXT, cron_expression TEXT, timezone TEXT, enabled INTEGER, overlap_policy TEXT, misfire_policy TEXT, next_run_at INTEGER, last_run_at INTEGER, last_status TEXT, last_error TEXT, lease_owner TEXT, lease_expires_at INTEGER, claim_token TEXT, failure_count INTEGER NOT NULL DEFAULT 0, paused INTEGER, effective_from INTEGER, effective_until INTEGER, remaining_occurrences INTEGER, calendar_exclusion_key TEXT, owner TEXT, description TEXT)"]
+const SCHEMA = ["CREATE TABLE dx_schedules (id TEXT PRIMARY KEY, job_type TEXT, job_version INTEGER, tenant_id TEXT, scope TEXT, scope_key TEXT, payload TEXT, cron_expression TEXT, timezone TEXT, enabled INTEGER, overlap_policy TEXT, misfire_policy TEXT, next_run_at INTEGER, last_run_at INTEGER, last_status TEXT, last_error TEXT, lease_owner TEXT, lease_expires_at INTEGER, claim_token TEXT, failure_count INTEGER NOT NULL DEFAULT 0, paused INTEGER, effective_from INTEGER, effective_until INTEGER, remaining_occurrences INTEGER, calendar_exclusion_key TEXT, owner TEXT, description TEXT, quarantined_at INTEGER, quarantine_reason TEXT)"]
 
 const PAST = Date.now() - 60_000
 async function build(config: { resolveTenantTimezones?: never; platformTimezone?: string; columns?: Record<string, unknown> } = {}) {
@@ -97,10 +98,12 @@ describe("D1 schedule store on a real SQLite engine", () => {
     for (const patch of [{ limit: 0 }, { limit: 1.5 }, { leaseDurationMs: -1 }, { leaseDurationMs: Number.NaN }]) expect(await store.claimDueSchedules({ ...claimArgs, ...patch })).toEqual([])
   })
 
-  it("rejects stored rows with an invalid scope", async () => {
-    const { store, insert } = await build()
+  it("quarantines stored rows with an invalid scope instead of failing the claim", async () => {
+    const { store, insert, state } = await build()
     insert("bad", { scope: "bogus" })
-    await expect(store.claimDueSchedules(claimArgs)).rejects.toBeInstanceOf(ValidationError)
+    await expect(store.claimDueSchedules(claimArgs)).resolves.toEqual([])
+    expect(state("bad")).toMatchObject({ quarantine_reason: "invalid_scope", lease_owner: null, claim_token: null })
+    expect(state("bad").quarantined_at).not.toBeNull()
   })
 
   it("advances under the fence, consuming occurrences and backing off failures", async () => {

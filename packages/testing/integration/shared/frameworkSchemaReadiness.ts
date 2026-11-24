@@ -54,9 +54,15 @@ export function defineFrameworkSchemaReadinessScenarios(driver: FrameworkSchemaR
 
   it("reaches READY against a migrated database once the check passes", async () => {
     const { registry, runtime } = sealedRuntime(driver.adapter)
-    await runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated()] })
+    await runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated("primary")] })
     expect(registry.state).toBe("READY")
     expect(runtime.get("database")).toEqual({ adapter: driver.adapter })
+  })
+
+  it("no longer lets a check created without datasourceKey satisfy a plan, even with one datasource", async () => {
+    const { registry, runtime } = sealedRuntime(driver.adapter)
+    expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated()] }))).message).toBe(MISSING_REQUIREMENT)
+    expect(registry.state).toBe("SEALED")
   })
 
   it("stays SEALED against a migrated database when the check is not run", async () => {
@@ -76,7 +82,7 @@ export function defineFrameworkSchemaReadinessScenarios(driver: FrameworkSchemaR
   it("requires one check per datasource: a plan with two datasources stays SEALED until each has its own passed check", async () => {
     const { registry, runtime } = sealedRuntime(driver.adapter, ["primary", "reporting"])
     expect(runtime.plan.readiness.requirements.map((requirement) => requirement.key)).toEqual([frameworkSchemaCheckKey("primary"), frameworkSchemaCheckKey("reporting")])
-    // One passed check, for either key, never satisfies the other datasource; the legacy key satisfies neither.
+    // One passed check, for either key, never satisfies the other datasource; a check without datasourceKey satisfies neither.
     expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated("primary")] }))).message).toBe("framework readiness requirements missing: framework-schema-version:reporting")
     expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated("reporting")] }))).message).toBe("framework readiness requirements missing: framework-schema-version:primary")
     expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated()] }))).message).toBe("framework readiness requirements missing: framework-schema-version:primary, framework-schema-version:reporting")
@@ -134,7 +140,7 @@ export function defineFrameworkSchemaReadinessScenarios(driver: FrameworkSchemaR
     await expect(guard.assert()).rejects.toThrow(new ConfigurationError(driver.beforeVersionTableError))
     await driver.applyVersionMigration()
     await expect(guard.assert()).resolves.toBeUndefined()
-    await runtime.readyAfterStartupChecks({ startupChecks: [driver.beforeVersionTable()] })
+    await runtime.readyAfterStartupChecks({ startupChecks: [driver.beforeVersionTable("primary")] })
     expect(registry.state).toBe("READY")
   })
 }

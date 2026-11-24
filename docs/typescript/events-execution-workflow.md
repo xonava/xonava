@@ -103,7 +103,7 @@ import type { ScheduleQuarantineAdmin } from "@xonava/core/execution"
 const repaired = await (scheduleStore as ScheduleQuarantineAdmin).clearScheduleQuarantine("nightly-report") // true when the row was quarantined
 ```
 
-A row that is cleared but still unreadable is quarantined again by the next claim. On PostgreSQL and D1 map `quarantinedAt` and `quarantineReason` in the schedule column map (the Drizzle exports of `@xonava/adapters/drizzle-pg/schema` and `/drizzle-d1/schema` already do); without them the claim keeps throwing `ValidationError` as before (deprecated: both columns become required in 0.5.0). MySQL needs migration `0012`. See [upgrading to 0.4.5](../KNOWN-LIMITATIONS.md#upgrading-to-045-quarantine-and-retention-columns).
+A row that is cleared but still unreadable is quarantined again by the next claim. On PostgreSQL and D1 map `quarantinedAt` and `quarantineReason` in the schedule column map (the Drizzle exports of `@xonava/adapters/drizzle-pg/schema` and `/drizzle-d1/schema` already do); both columns are required since 0.5.0 (a map without them is a type error, and the store throws `ConfigurationError` at construction). MySQL needs migration `0012`. See [upgrading to 0.4.5](../KNOWN-LIMITATIONS.md#upgrading-to-045-quarantine-and-retention-columns).
 
 ## Job retention
 

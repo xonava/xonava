@@ -419,13 +419,13 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
     execution: Object.freeze({
       "transaction.interactive": { status: "unsupported" },
       "transaction.atomicBatch": adapter
-        ? { status: "proven", evidence: "framework-conformance/release/d1-guarantees.json" }
+        ? { status: "proven" }
         : { status: "unsupported" },
       "locking.pessimistic": { status: "unsupported" },
       "bulk.versioned.atomic": { status: "unsupported" },
       "bulk.versioned.partial": { status: "unsupported" },
       "read.streaming": { status: "unsupported" },
-      "read.boundedPagedScan": { status: "proven", evidence: "framework-conformance/q1/query-envelope-conformance.json" },
+      "read.boundedPagedScan": { status: "proven" },
     }),
   }
 

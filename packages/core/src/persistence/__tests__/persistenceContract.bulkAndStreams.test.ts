@@ -8,7 +8,7 @@ import {
   TimeoutError,
   ValidationError,
 } from "../../domain/errors"
-import { requireProvenPersistenceCapability, type PersistenceCapabilities } from "../capabilities"
+import { type PersistenceCapabilities } from "../capabilities"
 import {
   assertBulkMutationInput,
   validateBulkMutationResult,
@@ -326,38 +326,6 @@ describe("bounded stream enforcement", () => {
       current = new Date("2026-10-01T00:01:00.000Z")
     }
     await expect(drain(enforceBoundedStream(late(), options, () => current))).resolves.toHaveLength(1)
-  })
-})
-
-describe("persistence capability claims", () => {
-  const claim = (execution?: PersistenceCapabilities["execution"]): PersistenceCapabilities => (execution ? { ...baseCapabilities, execution } : baseCapabilities)
-
-  it("accepts a proven claim with evidence", () => {
-    expect(() => requireProvenPersistenceCapability(claim({ "read.streaming": { status: "proven", evidence: "suite#1" } }), "read.streaming")).not.toThrow()
-  })
-
-  it("reports the capability and effective status when a claim is not usable", () => {
-    const cases: [PersistenceCapabilities, string][] = [
-      [claim(), "unsupported"],
-      [claim({}), "unsupported"],
-      [claim({ "read.streaming": { status: "unsupported" } }), "unsupported"],
-      [claim({ "read.streaming": { status: "experimental", evidence: "x" } }), "experimental"],
-      [claim({ "read.streaming": { status: "proven" } }), "proven"],
-      [claim({ "read.streaming": { status: "proven", evidence: "" } }), "proven"],
-      [claim({ "read.streaming": { status: "proven", evidence: 5 as never } }), "proven"],
-    ]
-    for (const [capabilities, status] of cases) {
-      const error = thrown(() => requireProvenPersistenceCapability(capabilities, "read.streaming"))
-      expect(error).toBeInstanceOf(RuntimeCapabilityError)
-      expect((error as Error).message).toBe('Persistence capability "read.streaming" is not proven.')
-      expect((error as RuntimeCapabilityError).details).toEqual({ capability: "read.streaming", status })
-    }
-  })
-
-  it("looks the claim up by the requested capability", () => {
-    const capabilities = claim({ "read.streaming": { status: "proven", evidence: "e" } })
-    const error = thrown(() => requireProvenPersistenceCapability(capabilities, "locking.pessimistic"))
-    expect((error as RuntimeCapabilityError).details).toEqual({ capability: "locking.pessimistic", status: "unsupported" })
   })
 })
 

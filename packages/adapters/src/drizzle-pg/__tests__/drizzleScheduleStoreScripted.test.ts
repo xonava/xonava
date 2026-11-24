@@ -13,6 +13,7 @@ const schedules = pgTable("schedules", {
   leaseExpiresAt: timestamp("lease_expires_at"), claimToken: text("claim_token"), failureCount: integer("failure_count"),
   paused: boolean("paused"), effectiveFrom: timestamp("effective_from"), effectiveUntil: timestamp("effective_until"), remainingOccurrences: integer("remaining_occurrences"),
   calendarExclusionKey: text("calendar_exclusion_key"), owner: text("owner"), description: text("description"),
+  quarantinedAt: timestamp("quarantined_at"), quarantineReason: text("quarantine_reason"),
 })
 const baseColumns = () => {
   const { paused, effectiveFrom, effectiveUntil, remainingOccurrences, calendarExclusionKey, owner, description, ...required } = getTableColumns(schedules)
@@ -109,7 +110,7 @@ describe("PostgreSQL schedule store: claiming", () => {
     for (const patch of [{ limit: 0 }, { limit: 1.5 }, { leaseDurationMs: -1 }, { leaseDurationMs: Number.NaN }]) expect(await store.claimDueSchedules({ ...claimArgs, ...patch })).toEqual([])
     expect(ops).toEqual([])
     const bad = build(claimResponder([scheduleRow({ scope: "bogus" })]))
-    await expect(bad.store.claimDueSchedules(claimArgs)).rejects.toBeInstanceOf(ValidationError)
+    await expect(bad.store.claimDueSchedules(claimArgs)).resolves.toEqual([])
   })
 })
 
