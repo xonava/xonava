@@ -14,6 +14,8 @@ import { expect } from "vitest"
 import { OptimisticConcurrencyError, Predicate, encodeExecutionScopeId, type PredicateNode } from "@xonava/core/domain"
 import type { AuditRecord, IdempotencyAcquireResult, IdempotencyCommitItem, IdempotencyCompletion, IdempotencyRequest, OutboxRecord } from "@xonava/core/events"
 import { createTenantScopedPersistenceProvider, type PersistenceProvider, type VersionedEntityDescriptor } from "@xonava/core/persistence"
+import type { SequenceStore } from "@xonava/core/sequence"
+import type { TemporalHistoryStore } from "@xonava/core/temporal"
 import { registerPredicatePushdownScenarios, type PredicatePushdownDriver } from "./predicatePushdown.js"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -86,6 +88,18 @@ export interface GuaranteeDriver {
   readonly idempotency: {
     acquire(request: IdempotencyRequest): Promise<IdempotencyAcquireResult<unknown>>
     complete(completion: IdempotencyCompletion<unknown>): Promise<void>
+  }
+  /**
+   * The adapter's temporal history and sequence stores over the shipped framework tables. When present, the scenarios also prove the
+   * `temporal.*` and `sequence.*` checks, which the release check requires of every built-in adapter.
+   */
+  readonly stores?: {
+    readonly temporal: TemporalHistoryStore
+    readonly sequence: SequenceStore
+    /** Whether a refused append surfaces as the framework's ConflictError (PostgreSQL, MySQL) or as the engine's own constraint error (D1's triggers). */
+    readonly conflictErrors: boolean
+    /** Removes every temporal and sequence row (and only those). */
+    reset(): Promise<void>
   }
   /** Removes every row the scenarios wrote (and only those). */
   reset(): Promise<void>
@@ -477,11 +491,93 @@ export function registerGuaranteeScenarios(it: TestRegistrar, driver: GuaranteeD
     })
   }
 
+  // ---- temporal.* and sequence.* checks --------------------------------------------------------------------------------------
+
+  if (driver.stores) registerStoreChecks(test, driver.stores)
+
   // ---- predicate.pushdownEquivalence ----------------------------------------------------------------------------------------
 
   if (driver.pushdown) registerPredicatePushdownScenarios({ test: (name, body, timeoutMs) => test(name, ["predicate.pushdownEquivalence"], body, timeoutMs) }, driver.pushdown)
 
   return { coverage, tests }
+}
+
+/** The check ids the store scenarios prove; the release check requires every one of them in each built-in adapter's evidence. */
+export const STORE_CHECK_IDS = ["temporal.atomicAppend", "temporal.monotonicRevision", "sequence.atomicGapless"] as const
+
+/**
+ * The temporal history and sequence stores, driven through their public interfaces on the shipped tables, with adversarial
+ * concurrency: racing allocations, racing creates, and appends the lifecycle or the clock must refuse. Each scenario is
+ * cited as evidence for the check it proves.
+ */
+function registerStoreChecks(
+  test: (name: string, guarantees: readonly string[], body: () => Promise<void>, timeoutMs?: number) => void,
+  stores: NonNullable<GuaranteeDriver["stores"]>,
+): void {
+  const scopeId = encodeExecutionScopeId(platformScope)
+  const otherScopeId = encodeExecutionScopeId({ kind: "platform", platformKey: "guarantees-other" })
+  const at = new Date("2026-03-01T12:00:00.000Z")
+  const resource = (entityId: string) => ({ scopeId, entityType: "GuaranteeRecord", entityId })
+  // A refused append must reject and leave nothing behind; the ConflictError class is required where the adapter maps it.
+  const refused = async (append: Promise<unknown>) => { if (stores.conflictErrors) await expect(append).rejects.toMatchObject({ code: "CONFLICT" }); else await expect(append).rejects.toThrow() }
+  const history = async (entityId: string) => (await stores.temporal.revisions(resource(entityId), { afterRevision: 0, asOf: new Date("2027-01-01T00:00:00.000Z"), limit: 100 })).items
+
+  test("sequence: concurrent allocations are gapless and unique per scope, name and period", ["sequence.atomicGapless"], async () => {
+    await stores.reset()
+    const racers = 40
+    const values = await Promise.all(Array.from({ length: racers }, () => stores.sequence.next(scopeId, "invoice", "2026")))
+    expect([...values].sort((a, b) => a - b)).toEqual(Array.from({ length: racers }, (_, index) => index + 1))
+    // Another period, name or scope is its own counter, and the first one carries on from where it stopped.
+    expect(await stores.sequence.next(scopeId, "invoice", "2027")).toBe(1)
+    expect(await stores.sequence.next(scopeId, "receipt", "2026")).toBe(1)
+    expect(await stores.sequence.next(otherScopeId, "invoice", "2026")).toBe(1)
+    expect(await stores.sequence.next(scopeId, "invoice", "2026")).toBe(racers + 1)
+  }, 60_000)
+
+  test("temporal: racing creates of one entity commit exactly one revision", ["temporal.atomicAppend"], async () => {
+    await stores.reset()
+    const racers = 8
+    const outcomes = await Promise.allSettled(Array.from({ length: racers }, (_, index) => stores.temporal.append({ ...resource("race-create"), occurredAt: at, kind: "created", state: { racer: index } })))
+    expect(outcomes.filter(outcome => outcome.status === "fulfilled")).toHaveLength(1)
+    for (const outcome of outcomes) if (outcome.status === "rejected") { if (stores.conflictErrors) expect(outcome.reason).toMatchObject({ code: "CONFLICT" }); else expect(outcome.reason).toBeInstanceOf(Error) }
+    const winner = (outcomes.find(outcome => outcome.status === "fulfilled") as PromiseFulfilledResult<{ revision: number; state: unknown }>).value
+    const committed = await history("race-create")
+    expect(committed).toHaveLength(1)
+    expect(committed[0]).toMatchObject({ revision: 1, kind: "created", state: winner.state })
+  }, 60_000)
+
+  test("temporal: appends the lifecycle or the clock refuse leave no revision behind", ["temporal.atomicAppend"], async () => {
+    await stores.reset()
+    // An update, a delete or a restore of an entity that was never created.
+    for (const kind of ["updated", "deleted", "restored"] as const) {
+      await refused(stores.temporal.append({ ...resource("never-created"), occurredAt: at, kind, state: kind === "deleted" ? null : { n: 1 } }))
+    }
+    expect(await history("never-created")).toEqual([])
+    await stores.temporal.append({ ...resource("lifecycle"), occurredAt: at, kind: "created", state: { n: 1 } })
+    // A second create, a restore of a live entity, and a revision dated before the head.
+    await refused(stores.temporal.append({ ...resource("lifecycle"), occurredAt: at, kind: "created", state: { n: 2 } }))
+    await refused(stores.temporal.append({ ...resource("lifecycle"), occurredAt: at, kind: "restored", state: { n: 2 } }))
+    await refused(stores.temporal.append({ ...resource("lifecycle"), occurredAt: new Date(at.getTime() - 1), kind: "updated", state: { n: 2 } }))
+    expect((await history("lifecycle")).map(revision => [revision.revision, revision.kind, revision.state])).toEqual([[1, "created", { n: 1 }]])
+    // The refused appends did not move the head: the next accepted revision is 2, not 5.
+    expect(await stores.temporal.append({ ...resource("lifecycle"), occurredAt: at, kind: "updated", state: { n: 3 } })).toMatchObject({ revision: 2 })
+  }, 60_000)
+
+  test("temporal: concurrent appends are numbered strictly monotonically with no gaps", ["temporal.monotonicRevision"], async () => {
+    await stores.reset()
+    await stores.temporal.append({ ...resource("race-update"), occurredAt: at, kind: "created", state: { n: 0 } })
+    const racers = 12
+    const appended = await Promise.all(Array.from({ length: racers }, (_, index) => stores.temporal.append({ ...resource("race-update"), occurredAt: at, kind: "updated", state: { n: index + 1 } })))
+    expect(appended.map(revision => revision.revision).sort((a, b) => a - b)).toEqual(Array.from({ length: racers }, (_, index) => index + 2))
+    const committed = await history("race-update")
+    expect(committed.map(revision => revision.revision)).toEqual(Array.from({ length: racers + 1 }, (_, index) => index + 1))
+    // Each revision keeps the state of the append that was given its number.
+    for (const revision of appended) expect(committed.find(item => item.revision === revision.revision)?.state).toEqual(revision.state)
+    expect(await stores.temporal.append({ ...resource("race-update"), occurredAt: at, kind: "deleted", state: null })).toMatchObject({ revision: racers + 2 })
+    expect(await stores.temporal.append({ ...resource("race-update"), occurredAt: at, kind: "restored", state: { n: 99 } })).toMatchObject({ revision: racers + 3 })
+    // Another entity numbers from one on its own.
+    expect(await stores.temporal.append({ ...resource("other-entity"), occurredAt: at, kind: "created", state: {} })).toMatchObject({ revision: 1 })
+  }, 60_000)
 }
 
 /**

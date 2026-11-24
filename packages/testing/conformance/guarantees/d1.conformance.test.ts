@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url"
 import { drizzle } from "drizzle-orm/d1"
 import { integer, numeric, real, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import {
-  DrizzleEntityRegistry, assertD1FrameworkSchemaVersion, createDrizzleD1IdempotencyStore, createDrizzlePersistenceProvider,
+  DrizzleEntityRegistry, assertD1FrameworkSchemaVersion, createDrizzleD1IdempotencyStore, createDrizzlePersistenceProvider, DrizzleD1SequenceStore, DrizzleD1TemporalHistoryStore,
   type DrizzleD1Command,
 } from "@xonava/adapters/drizzle-d1"
 import { xonavaAuditRecords, xonavaIdempotencyAssertions, xonavaIdempotencyReceipts, xonavaOutboxEvents, xonavaTagGenerations } from "@xonava/adapters/drizzle-d1/schema"
@@ -16,7 +16,7 @@ import { pushdownEntity, type PredicatePushdownDriver, type PushdownColumn } fro
 import { BEYOND_2_53_VECTORS, BEYOND_INT64_VECTORS, NON_FINITE_VECTORS, NOT_SCALAR_VECTORS, beyondSafeInteger, hasNul, infinite, nonFinite, outsideDecimal15x4, outsideInt32, outsideInt64, rule } from "./pushdownStorability.js"
 import { ConformanceEvidenceTracker } from "../../src/conformance/guaranteeEvidence.js"
 import {
-  assertRunsBuiltAdapter, auditRecordFor, guaranteeRecordEntity, loadAdapterBuild, observeAppliedMigrations, outboxRecordFor, registerGuaranteeScenarios,
+  assertRunsBuiltAdapter, auditRecordFor, guaranteeRecordEntity, loadAdapterBuild, observeAppliedMigrations, outboxRecordFor, registerGuaranteeScenarios, STORE_CHECK_IDS,
   type AtomicWork, type GuaranteeDriver, type Observed,
 } from "./adapterGuarantees.js"
 
@@ -47,6 +47,7 @@ const APP_DDL = [
   "CREATE TABLE guarantee_records (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL, status TEXT NOT NULL, version INTEGER NOT NULL)",
 ]
 const guarantees = ["transaction.atomicBatch", "persistence.conditionalVersionedMutation", "persistence.conditionalAuthorizedMutation", "idempotency.atomicCommitReceipt", "audit.atomic", "outbox.atomic", "cacheGeneration.atomic", "predicate.pushdownEquivalence"] as const
+const checks = STORE_CHECK_IDS
 
 type AtomicProvider = PersistenceProvider & {
   executeAtomicBatch(plan: AtomicBatchPlan<DrizzleD1Command>): Promise<AtomicBatchResult>
@@ -68,6 +69,13 @@ const driver: GuaranteeDriver = {
   mechanism: "atomic-batch",
   invalidationRoute: "in-unit",
   receiptObligations: false,
+  // The temporal and sequence stores run on the shipped tables; the database exists only once the suite has started.
+  stores: {
+    conflictErrors: false,
+    temporal: lazy(() => new DrizzleD1TemporalHistoryStore(fixture.db as never)),
+    sequence: lazy(() => new DrizzleD1SequenceStore(fixture.db as never)),
+    async reset() { for (const table of ["framework_temporal_snapshots", "framework_temporal_revisions", "framework_temporal_heads", "framework_sequences"]) await run(`DELETE FROM ${table}`) },
+  },
   provider: lazy(() => provider),
   idempotency: lazy(() => store),
   pushdown: {
@@ -130,7 +138,7 @@ const driver: GuaranteeDriver = {
 
 // A dry registration learns which test exercises which guarantee; the real one below runs them through the tracker.
 const { coverage } = registerGuaranteeScenarios(() => undefined, driver)
-const evidence = new ConformanceEvidenceTracker({ adapter: "d1", suite: "f2-d1-conformance", sourceFile: fileURLToPath(import.meta.url), guarantees, coverage })
+const evidence = new ConformanceEvidenceTracker({ adapter: "d1", suite: "f2-d1-conformance", sourceFile: fileURLToPath(import.meta.url), guarantees, checks, coverage })
 const it = evidence.wrap(vitestIt)
 
 describe("D1 guarantee conformance through the adapter", () => {
