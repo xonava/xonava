@@ -43,18 +43,39 @@ drizzle-kit creates a new database in the final shape. For a database created wi
 
 The reference migrations record themselves in `xonava_schema_version` (one row per migration id, the file name without `.sql`; PostgreSQL and D1 `0006`, MySQL `0007`). If drizzle-kit creates your tables, insert the rows for the reference migrations your schema matches (the `PG_FRAMEWORK_MIGRATIONS`, `MYSQL_FRAMEWORK_MIGRATIONS` or `D1_FRAMEWORK_MIGRATIONS` ids), for example in a custom migration. `assertPgFrameworkSchemaVersion(pool, { schema? })`, `assertMySqlFrameworkSchemaVersion(pool, { database? })` and `assertD1FrameworkSchemaVersion(db)` throw a `ConfigurationError` that names the missing table or the missing migrations. Each takes `requiredMigrations` to check a subset of the ids instead of all of them.
 
-**The check is required to reach READY.** `compileFramework` adds the readiness requirement `framework-schema-version` (`FRAMEWORK_SCHEMA_VERSION_CHECK_KEY` in `@xonava/core/bootstrap`) to every plan that declares a datasource. Only a passed startup check with that key satisfies it, so start the runtime with the adapter's check:
+**The check is required to reach READY, once per datasource.** `compileFramework` adds one readiness requirement per datasource, `framework-schema-version:<datasource key>` (`frameworkSchemaCheckKey(key)` in `@xonava/core/bootstrap`). Only a passed startup check with that key satisfies it, and a check for datasource A never satisfies B, so start the runtime with the adapter's check for each datasource:
 
 ```ts
 import { createPgFrameworkSchemaCheck } from "@xonava/adapters/drizzle-pg"
 // MySQL: createMySqlFrameworkSchemaCheck(pool); D1: createD1FrameworkSchemaCheck(env.DB)
 
 await runtime.readyAfterStartupChecks({
-  startupChecks: [createPgFrameworkSchemaCheck(pool)],
+  startupChecks: [createPgFrameworkSchemaCheck(pool, { datasourceKey: "primary" })],
   satisfiedReadiness: new Set(["database"]), // your plan's other requirements, if any
 })
 ```
 
-Without the check, `ready()` and `readyAfterStartupChecks()` throw `framework readiness requirements missing: framework-schema-version`. A failing check rejects with its own error (for example `PostgreSQL framework schema is missing reference migrations: 0006_schema_version (not recorded in public.xonava_schema_version)`) and the runtime stays `SEALED`; fix the database and call `readyAfterStartupChecks` again. The key cannot be claimed through `satisfiedReadiness` (that throws), and a definition cannot declare a readiness requirement with that key: the compiler owns it. There is no opt-out. A plan without a datasource has no such requirement.
+Without the check, `ready()` and `readyAfterStartupChecks()` throw `framework readiness requirements missing: framework-schema-version:primary` (every datasource without a passed check is listed). A failing check names its datasource: `framework schema check failed for datasource reporting: ...`. A failing check rejects with its own error (for example `PostgreSQL framework schema is missing reference migrations: 0006_schema_version (not recorded in public.xonava_schema_version)`) and the runtime stays `SEALED`; fix the database and call `readyAfterStartupChecks` again. The key cannot be claimed through `satisfiedReadiness` (that throws), and a definition cannot declare a readiness requirement with that key: the compiler owns it. There is no opt-out. A plan without a datasource has no such requirement.
 
-An application that serves `CRUD()` handlers without a compiled plan has no READY state. Call the `assert*FrameworkSchemaVersion` function of your database before it starts serving.
+A check created without `datasourceKey` is the legacy aggregate check: it satisfies a plan with exactly one datasource and nothing else (deprecated, see [Deprecations](../KNOWN-LIMITATIONS.md#deprecations)).
+
+### Column comparison
+
+The migration ids say which files ran, not what the tables look like. Pass `columns: true` to the check, the guard or `assert*FrameworkSchemaVersion` to also compare the live catalog (`pg_catalog`, `information_schema`, `pragma_table_info`) with the shipped Drizzle schema of the dialect (`createPgFrameworkSchema`, `createMySqlFrameworkSchema`, `createD1FrameworkSchema`): every framework table and column must exist with the same type, nullability and primary key. A difference throws a `ConfigurationError` that lists names only, for example `PostgreSQL framework schema differs from the shipped schema (missing columns: schedules.last_error; column types differ: jobs.priority)`; types, defaults and values are never printed. Extra tables and columns are ignored, indexes, defaults and checks are not compared, and the option is off by default (one more catalog query at startup). If you renamed tables, pass the same `tables` (and `schema` / `database`) you gave the schema factory.
+
+### Schema guard
+
+`CRUD()` handlers and plain stores have no READY state, so they never ran the check. Create a guard and hand it to them:
+
+```ts
+import { createPgSchemaGuard } from "@xonava/adapters/drizzle-pg"
+// MySQL: createMySqlSchemaGuard(pool, { database?, columns? }); D1: createD1SchemaGuard(env.DB, { columns? })
+
+const schemaGuard = createPgSchemaGuard(pool, { datasourceKey: "primary", columns: true })
+
+const handlers = CRUD(orders, { ...runtime, schemaGuard })
+const jobs = createDrizzleJobStore(db, { ...config, schemaGuard })        // also schedule stores and repositories (PostgreSQL, D1; MySQL repositories)
+await runtime.readyAfterStartupChecks({ startupChecks: [schemaGuard.startupCheck] }) // the same check, same memo
+```
+
+Every handler or store method awaits the guard before it does anything else. A passed check is remembered, so no query is added after the first success; a failed check is never remembered, so every call re-checks and rejects with the check's `ConfigurationError` until the schema is fixed. Concurrent first calls share one check. The guard is recommended wherever a plan is not compiled (an HTTP-only service, a worker that builds stores directly), and `columns: true` is recommended after hand-written or drizzle-kit migrations. Share one guard per datasource. For stores that take no `schemaGuard` option (the MySQL job and schedule stores, idempotency, outbox and audit sinks), wrap them: `withSchemaGuard(store, schemaGuard)` from `@xonava/core/bootstrap` returns the store with every method guarded (all wrapped methods return promises).
