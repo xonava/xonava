@@ -4,7 +4,7 @@ import type { ScopeResolver } from "../security/scopeResolver.js"
 import { COMPILED_DURABLE_FORMAT_REGISTRY_V1, validateRegistry, type CompiledDurableFormatRegistry } from "../serialization/formatRegistry.js"
 import { canonicalSha256Hex } from "../serialization/canonicalJson.js"
 import type { GuaranteeId } from "../spec/guarantees.js"
-import { assertGuaranteeCertification, CERTIFIED_OPERATIONS_CHECK_KEY, isVerifiedCertificateSet, type VerifiedCertificateSet } from "./certifiedCapabilities.js"
+import { CERTIFIED_OPERATIONS_CHECK_KEY, isVerifiedCertificateSet, type VerifiedCertificateSet } from "./certifiedCapabilities.js"
 import type { DatasourceDefinition, DelegationRuleDefinition, FrameworkDefinition, FrameworkDefinitionKind, FrameworkReference, RouteDefinition, ScopeResolverDefinition } from "./definition.js"
 import type { CompiledConsumerPlan, CompiledDatasourceBinding, CompiledDefinitionPlan, CompiledDelegationRule, CompiledEntityPlan, CompiledEventPlan, CompiledFrameworkPlan, CompiledJobPlan, CompiledOperationPlan, CompiledPolicyPlan, CompiledPortBindingRequirement, CompiledReadinessRequirement, CompiledReadModelPlan, CompiledRoutePlan, CompiledSchedulePlan, CompiledScopeResolverBinding, CompiledWorkerBinding, CompiledWorkflowPlan, GuaranteeCertificationV1 } from "./compiledPlan.js"
 import { definitionId, resolveDependencyOrder } from "./dependencyGraph.js"
@@ -22,10 +22,7 @@ export interface CompileFrameworkOptions {
    * a definition without a datasource is satisfied when any set proves the guarantee. Each set's framework version must equal `frameworkVersion`.
    */
   readonly certificateSets?: readonly VerifiedCertificateSet[]
-  /** @deprecated Binds evidence to the application `sourceRevision`, which shipped certificates cannot match. Use `certificateSets`. Removed in 0.5.0. */
-  readonly certifications?: readonly GuaranteeCertificationV1[]
-  readonly durableFormats?: CompiledDurableFormatRegistry; /** @deprecated Only used with the deprecated `certifications`; a certificate set is pinned by its digest. Removed in 0.5.0. */
-  readonly evidenceArtifactDigests?: Readonly<Record<string, string>>
+  readonly durableFormats?: CompiledDurableFormatRegistry
   readonly compiledAt?: string; 
   /** Production plan: adds the reserved readiness requirement `framework-certified-operations`, which only a passed `createCertifiedOperationsStartupCheck` satisfies, so the runtime is not READY before `assertCertifiedOperations` has passed. */
   readonly production?: boolean
@@ -50,14 +47,6 @@ function implicitReferences(definition: FrameworkDefinition): readonly Framework
 function normalize(definition: FrameworkDefinition): FrameworkDefinition {
   const clone = cloneAndFreezeDefinition(definition, true)
   return cloneAndFreezeDefinition({ ...clone, ...(clone.requiredCapabilities ? { requiredCapabilities: [...new Set(clone.requiredCapabilities)].sort() } : {}), references: implicitReferences(clone) }, true)
-}
-function assertCertification(cert: GuaranteeCertificationV1, options: CompileFrameworkOptions): string {
-  const key = assertGuaranteeCertification(cert, { frameworkVersion: options.frameworkVersion, sourceRevision: options.sourceRevision })
-  if (cert.status === "proven") {
-    const observed = options.evidenceArtifactDigests?.[cert.evidence!.artifactPath]
-    if (observed === undefined || observed !== cert.evidence!.artifactSha256) fail(`evidence digest mismatch for ${cert.guarantee}`)
-  }
-  return key
 }
 function validateFormats(registry: CompiledDurableFormatRegistry, definitions: readonly FrameworkDefinition[]): void {
   validateRegistry(registry.entries)
@@ -182,7 +171,7 @@ function compileOpenedRegistry(registry: FrameworkDefinitionRegistry, options: C
     routeEntries.push([raw.key, deepFreeze({ key: raw.key, routeKey: raw.key, definitionVersion: raw.definitionVersion, transport: "http", method, pathTemplate: raw.path, exposure: raw.exposure, operationKey: raw.operationKey, scopeResolution, anonymousPrincipal: isPublic ? { allowed: true, principal: { kind: "anonymous", id: "anonymous", authentication: { kind: "anonymous" } } } : { allowed: false }, inputPolicy: raw.inputPolicy ?? {}, outputPolicy: raw.outputPolicy ?? {}, mutation: raw.mutation ?? { allowed: false }, authorizationPlanKey: policyKey })])
   }
   for (const raw of definitions.filter(d => d.kind === "delegationRule") as DelegationRuleDefinition[]) { unique(raw.fromKinds, "delegation source kind"); unique(raw.toKinds, "delegation target kind"); unique(raw.capabilities, "delegation capability"); if ((raw.maximumDepth ?? 1) !== 1) fail(`delegation rule ${raw.key} must use maximum depth 1`); if (raw.allowImpersonation) fail(`delegation rule ${raw.key} cannot enable nested impersonation`) }
-  const certificationEntries: [string, GuaranteeCertificationV1][] = []; for (const cert of options.certifications ?? []) { const key = assertCertification(cert, options); if (certificationEntries.some(([k]) => k === key)) fail(`duplicate guarantee certification ${key}`); certificationEntries.push([key, cloneAndFreezeDefinition(cert, true)]) }
+  const certificationEntries: [string, GuaranteeCertificationV1][] = []
   for (const set of options.certificateSets ?? []) {
     if (!isVerifiedCertificateSet(set)) fail("certificate set is not verified; pass the result of verifyCertificateSet")
     if (set.frameworkVersion !== options.frameworkVersion) fail(`certificate set for ${set.adapter.packageName}: framework version mismatch`)

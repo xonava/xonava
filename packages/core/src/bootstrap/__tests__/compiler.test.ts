@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest"
 import { ConfigurationError } from "../../domain/errors"
 import { FrameworkDefinitionRegistry } from "../definitionRegistry"
 import { compileFramework } from "../compiler"
+import { verifyCertificateSet } from "../certifiedCapabilities"
+import { canonicalSha256Hex } from "../../serialization/canonicalJson"
 import { FrameworkRuntimeRegistry } from "../runtimeRegistry"
-import { FRAMEWORK_SCHEMA_VERSION_CHECK_KEY } from "../readiness"
+import { frameworkSchemaCheckKey } from "../readiness"
 import { createVerifiedScopeResolution } from "../../security/scopeResolver"
 
 describe("bootstrap compiler", () => {
@@ -54,7 +56,7 @@ describe("bootstrap compiler", () => {
     const runtime = new FrameworkRuntimeRegistry(plan, registry).bind("clock", {})
     expect(() => runtime.ready()).toThrow("framework readiness requirements missing: database, framework-schema-version:primary")
     expect(() => runtime.ready(new Set(["database"]))).toThrow("framework readiness requirements missing: framework-schema-version:primary")
-    await runtime.readyAfterStartupChecks({ satisfiedReadiness: new Set(["database"]), startupChecks: [{ key: FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, check: async () => undefined }] })
+    await runtime.readyAfterStartupChecks({ satisfiedReadiness: new Set(["database"]), startupChecks: [{ key: frameworkSchemaCheckKey("primary"), check: async () => undefined }] })
     expect(registry.state).toBe("READY")
   })
 
@@ -69,20 +71,23 @@ describe("bootstrap compiler", () => {
     expect(() => compileFramework(datasource, { frameworkVersion: "2", sourceRevision: "x", availableCapabilities: ["transactions"] })).toThrow(/datasource d lacks capability/)
   })
 
-  it("validates exact guarantee evidence identity and artifact digest", () => {
+  it("satisfies a required guarantee only from a verified certificate set, never from the removed `certifications` option", () => {
     const registry = new FrameworkDefinitionRegistry()
     registry.register({ kind: "datasource", key: "pg", definitionVersion: 1, adapter: "@adapter/pg", adapterBuildId: "build-1", capabilities: [] })
     registry.register({ kind: "entity", key: "orders", definitionVersion: 1, datasourceKey: "pg", requiredGuarantees: ["audit.atomic"] })
     const digest = "a".repeat(64)
-    const certification = { schema: "framework.guarantee-certification", schemaVersion: 1, guarantee: "audit.atomic", adapter: { packageName: "@adapter/pg", packageVersion: "2.0.0", adapterBuildId: "build-1" }, status: "proven", evidence: { suiteId: "pg", suiteVersion: 1, artifactPath: "evidence/pg.json", artifactSha256: digest, sourceRevision: "rev", frameworkVersion: "2.0.0", executedAt: "2026-09-10T00:00:00.000Z", environment: { runtime: "node", runtimeVersion: "24", databaseEngine: "postgresql", databaseVersion: "17" } }, topology: { mode: "single", limits: {}, assumptions: [] }, failureBehavior: { startupWhenRequired: "reject-configuration", runtimeIfTopologyChanges: "fail-closed" }, migration: { state: "not-required", migrationIds: [] } } as const
-    expect(() => compileFramework(registry, { frameworkVersion: "2.0.0", sourceRevision: "rev", certifications: [certification] })).toThrow(/evidence digest mismatch/)
-    const ok = new FrameworkDefinitionRegistry(); for (const d of registry.snapshot()) ok.register(d)
-    const plan = compileFramework(ok, { frameworkVersion: "2.0.0", sourceRevision: "rev", certifications: [certification], evidenceArtifactDigests: { "evidence/pg.json": digest } })
-    expect(plan.guarantees.certifications.size).toBe(1)
-    // Before the fix HEX_256.test([digest]) coerced the array to its element and passed the shape check.
-    const arrayDigest = { ...certification, evidence: { ...certification.evidence, artifactSha256: [digest] } }
-    const fresh = new FrameworkDefinitionRegistry(); for (const d of registry.snapshot()) fresh.register(d)
-    expect(() => compileFramework(fresh, { frameworkVersion: "2.0.0", sourceRevision: "rev", certifications: [arrayDigest as never], evidenceArtifactDigests: { "evidence/pg.json": digest } })).toThrow(/invalid evidence/)
+    const adapter = { packageName: "@adapter/pg", packageVersion: "2.0.0", adapterBuildId: "build-1" }
+    const certification = { schema: "framework.guarantee-certification", schemaVersion: 1, guarantee: "audit.atomic", adapter, status: "proven", evidence: { suiteId: "pg", suiteVersion: 1, artifactPath: "evidence/pg.json", artifactSha256: digest, sourceRevision: "fw-rev", frameworkVersion: "2.0.0", executedAt: "2026-09-10T00:00:00.000Z", environment: { runtime: "node", runtimeVersion: "24", databaseEngine: "postgresql", databaseVersion: "17" } }, topology: { mode: "single", limits: {}, assumptions: [] }, failureBehavior: { startupWhenRequired: "reject-configuration", runtimeIfTopologyChanges: "fail-closed" }, migration: { state: "not-required", migrationIds: [] } } as const
+    const document = { schema: "framework.guarantee-certificate-set", schemaVersion: 1, adapter, frameworkVersion: "2.0.0", frameworkSourceRevision: "fw-rev", certifications: [certification] }
+    const set = verifyCertificateSet(document, { pinnedSha256: canonicalSha256Hex(document), expectedAdapter: { packageName: adapter.packageName, adapterBuildId: adapter.adapterBuildId }, frameworkVersion: "2.0.0" })
+    const fresh = () => { const next = new FrameworkDefinitionRegistry(); for (const d of registry.snapshot()) next.register(d); return next }
+    // The application revision differs from the framework revision the evidence binds to: a set still satisfies the requirement.
+    expect(compileFramework(fresh(), { frameworkVersion: "2.0.0", sourceRevision: "app-rev", certificateSets: [set] }).guarantees.certifications.size).toBe(1)
+    // @ts-expect-error `certifications` was removed in 0.5.0
+    expect(() => compileFramework(fresh(), { frameworkVersion: "2.0.0", sourceRevision: "fw-rev", certifications: [certification], evidenceArtifactDigests: { "evidence/pg.json": digest } })).toThrow(/missing proven certification audit.atomic/)
+    // A tampered digest in a set is a verification failure, not an array-coercion pass (the old digest check coerced `[digest]`).
+    const arrayDigest = { ...document, certifications: [{ ...certification, evidence: { ...certification.evidence, artifactSha256: [digest] } }] }
+    expect(() => verifyCertificateSet(arrayDigest, { pinnedSha256: canonicalSha256Hex(arrayDigest), expectedAdapter: { packageName: adapter.packageName, adapterBuildId: adapter.adapterBuildId }, frameworkVersion: "2.0.0" })).toThrow(/invalid evidence/)
   })
 
   it("rejects incompatible formats, unsupported delegation, duplicate resolver bindings and mutation", () => {

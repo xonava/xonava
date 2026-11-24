@@ -4,6 +4,7 @@ import type { ExecutionScope } from "../../domain/executionScope"
 import type { ScopeResolver } from "../../security/scopeResolver"
 import { createVerifiedScopeResolution } from "../../security/scopeResolver"
 import { canonicalSha256Hex } from "../../serialization/canonicalJson"
+import { verifyCertificateSet, type VerifiedCertificateSet } from "../certifiedCapabilities"
 import { COMPILED_DURABLE_FORMAT_REGISTRY_V1, type CompiledDurableFormat, type CompiledDurableFormatRegistry } from "../../serialization/formatRegistry"
 import type { GuaranteeId } from "../../spec/guarantees"
 import { compileFramework, type CompileFrameworkOptions } from "../compiler"
@@ -422,105 +423,53 @@ function cert(overrides: Record<string, unknown> = {}, evidence: Record<string, 
     migration: { state: "not-required", migrationIds: [] }, ...overrides,
   } as never
 }
-const DIGESTS = { "ev/pg.json": "a".repeat(64) }
-
-describe("guarantee certifications", () => {
-  const certify = (c: GuaranteeCertificationV1, digests: Record<string, string> = DIGESTS): string => failure(reg(), { certifications: [c], evidenceArtifactDigests: digests })
-
-  it("accepts a proven certification and indexes it by package, build and guarantee", () => {
-    const input = cert()
-    const plan = compileFramework(reg(), { ...BASE, certifications: [input], evidenceArtifactDigests: DIGESTS })
-    expect([...plan.guarantees.certifications.keys()]).toEqual(["@a/pg:b1:audit.atomic"])
-    const stored = plan.guarantees.certifications.get("@a/pg:b1:audit.atomic")!
-    expect(stored).toEqual(input)
-    expect(stored).not.toBe(input)
-    expect(Object.isFrozen(stored)).toBe(true)
-    expect(Object.isFrozen(stored.evidence)).toBe(true)
+/** Verified certificate sets for `certs`: one per adapter package and build, pinned by their own digest. */
+function setsOf(...certs: GuaranteeCertificationV1[]): VerifiedCertificateSet[] {
+  const byAdapter = new Map<string, GuaranteeCertificationV1[]>()
+  for (const c of certs) { const key = `${c.adapter.packageName}:${c.adapter.adapterBuildId}`; byAdapter.set(key, [...(byAdapter.get(key) ?? []), c]) }
+  return [...byAdapter.values()].map((group) => {
+    const adapter = group[0]!.adapter
+    const set = { schema: "framework.guarantee-certificate-set", schemaVersion: 1, adapter, frameworkVersion: "2.0.0", frameworkSourceRevision: "rev", certifications: group }
+    return verifyCertificateSet(set, { pinnedSha256: canonicalSha256Hex(set), expectedAdapter: { packageName: adapter.packageName, adapterBuildId: adapter.adapterBuildId }, frameworkVersion: "2.0.0" })
   })
+}
 
-  it("rejects wrong schema, version, guarantee and status", () => {
-    expect(certify(cert({ schema: "other" }))).toBe("invalid guarantee certification schema")
-    expect(certify(cert({ schemaVersion: 2 }))).toBe("invalid guarantee certification schema")
-    expect(certify(cert({ guarantee: "nope" }))).toBe("invalid guarantee nope")
-    expect(certify(cert({ status: "bad" }))).toBe("invalid guarantee status bad")
-  })
-
-  it("requires non-blank adapter identity", () => {
-    expect(certify(cert({ adapter: undefined }))).toBe("adapter.packageName must be a non-empty string")
-    expect(certify(cert({ adapter: { packageName: "", packageVersion: "1", adapterBuildId: "b" } }))).toBe("adapter.packageName must be a non-empty string")
-    expect(certify(cert({ adapter: { packageName: "p", packageVersion: " ", adapterBuildId: "b" } }))).toBe("adapter.packageVersion must be a non-empty string")
-    expect(certify(cert({ adapter: { packageName: "p", packageVersion: "1", adapterBuildId: "" } }))).toBe("adapter.adapterBuildId must be a non-empty string")
-  })
-
-  it("requires evidence for proven certifications", () => {
-    expect(certify(cert({}, null))).toBe("proven certification audit.atomic has no evidence")
-  })
-
-  it("rejects malformed evidence", () => {
-    const bad = (evidence: Record<string, unknown>): string => certify(cert({}, evidence))
-    for (const suiteVersion of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "1", Number.MAX_SAFE_INTEGER + 1]) {
-      expect(bad({ suiteVersion })).toBe("invalid evidence for audit.atomic")
-    }
-    for (const artifactSha256 of ["a".repeat(63), "a".repeat(65), "A".repeat(64), "g".repeat(64), "", 5, null, `${"a".repeat(64)}\n`, ` ${"a".repeat(64)}`]) {
-      expect(bad({ artifactSha256 })).toBe("invalid evidence for audit.atomic")
-    }
-    expect(bad({ suiteId: "" })).toBe("evidence.suiteId must be a non-empty string")
-    expect(bad({ suiteId: "  " })).toBe("evidence.suiteId must be a non-empty string")
-    expect(bad({ artifactPath: "" })).toBe("evidence.artifactPath must be a non-empty string")
-  })
-
-  it("accepts the smallest suite version and a safe integer ceiling", () => {
-    for (const suiteVersion of [1, 2, Number.MAX_SAFE_INTEGER]) {
-      expect(compileFramework(reg(), { ...BASE, certifications: [cert({}, { suiteVersion })], evidenceArtifactDigests: DIGESTS }).guarantees.certifications.size).toBe(1)
-    }
-  })
-
-  it("rejects stale evidence on either revision or framework version", () => {
-    expect(certify(cert({}, { sourceRevision: "old" }))).toBe("stale evidence for audit.atomic")
-    expect(certify(cert({}, { frameworkVersion: "1.0.0" }))).toBe("stale evidence for audit.atomic")
-  })
-
-  it("rejects an unparsable execution timestamp", () => {
-    expect(certify(cert({}, { executedAt: "yesterday" }))).toBe("invalid evidence timestamp for audit.atomic")
-    expect(certify(cert({}, { executedAt: "" }))).toBe("invalid evidence timestamp for audit.atomic")
-  })
-
-  it("rejects missing or different artifact digests", () => {
-    expect(failure(reg(), { certifications: [cert()] })).toBe("evidence digest mismatch for audit.atomic")
-    expect(certify(cert(), {})).toBe("evidence digest mismatch for audit.atomic")
-    expect(certify(cert(), { "ev/pg.json": "b".repeat(64) })).toBe("evidence digest mismatch for audit.atomic")
-    expect(certify(cert(), { "other.json": "a".repeat(64) })).toBe("evidence digest mismatch for audit.atomic")
-  })
-
-  it("rejects unapplied required migrations only", () => {
-    expect(certify(cert({ migration: { state: "required-not-applied", migrationIds: ["m1"] } }))).toBe("required migration not applied for audit.atomic")
-    for (const state of ["not-required", "required-and-applied"]) {
-      expect(compileFramework(reg(), { ...BASE, certifications: [cert({ migration: { state, migrationIds: [] } })], evidenceArtifactDigests: DIGESTS }).guarantees.certifications.size).toBe(1)
-    }
-  })
-
-  it("skips evidence checks for unsupported and experimental certifications", () => {
-    for (const status of ["unsupported", "experimental"]) {
-      const c = cert({ status, migration: { state: "required-not-applied", migrationIds: [] } }, null)
-      expect(compileFramework(reg(), { ...BASE, certifications: [c] }).guarantees.certifications.size).toBe(1)
-    }
-  })
-
-  it("rejects duplicate certification keys and keeps different builds, packages and guarantees apart", () => {
-    expect(failure(reg(), { certifications: [cert(), cert()], evidenceArtifactDigests: DIGESTS })).toBe("duplicate guarantee certification @a/pg:b1:audit.atomic")
-    const keys = [
-      cert(), cert({ guarantee: "outbox.atomic" }), cert({ adapter: { packageName: "@a/pg", packageVersion: "2.0.0", adapterBuildId: "b2" } }),
-      cert({ adapter: { packageName: "@a/my", packageVersion: "2.0.0", adapterBuildId: "b1" } }),
-    ]
-    const plan = compileFramework(reg(), { ...BASE, certifications: keys, evidenceArtifactDigests: DIGESTS })
+describe("certificate sets in the plan", () => {
+  it("indexes each certification by package, build and guarantee, in set order, frozen", () => {
+    const certs = [cert(), cert({ guarantee: "outbox.atomic" }), cert({ adapter: { packageName: "@a/pg", packageVersion: "2.0.0", adapterBuildId: "b2" } }), cert({ adapter: { packageName: "@a/my", packageVersion: "2.0.0", adapterBuildId: "b1" } })]
+    const plan = compileFramework(reg(), { ...BASE, certificateSets: setsOf(...certs) })
     expect([...plan.guarantees.certifications.keys()]).toEqual(["@a/pg:b1:audit.atomic", "@a/pg:b1:outbox.atomic", "@a/pg:b2:audit.atomic", "@a/my:b1:audit.atomic"])
+    expect(Object.isFrozen(plan.guarantees.certifications.get("@a/pg:b1:audit.atomic"))).toBe(true)
+  })
+
+  it("keeps unsupported and experimental certifications in the index without letting them satisfy anything", () => {
+    for (const status of ["unsupported", "experimental"]) {
+      const c = cert({ status }, null)
+      expect(compileFramework(reg(), { ...BASE, certificateSets: setsOf(c) }).guarantees.certifications.size).toBe(1)
+    }
+  })
+
+  it("rejects two sets that certify the same package, build and guarantee", () => {
+    expect(failure(reg(), { certificateSets: [...setsOf(cert()), ...setsOf(cert())] })).toBe("duplicate guarantee certification @a/pg:b1:audit.atomic")
+  })
+
+  it("rejects a set that was not verified, and a set for another framework version", () => {
+    expect(failure(reg(), { certificateSets: [{ ...setsOf(cert())[0]! }] })).toBe("certificate set is not verified; pass the result of verifyCertificateSet")
+    expect(failure(reg(), { frameworkVersion: "2.0.1", certificateSets: setsOf(cert()) })).toBe("certificate set for @a/pg: framework version mismatch")
+  })
+
+  it("no longer accepts the removed `certifications` and `evidenceArtifactDigests` options: they satisfy no requirement", () => {
+    const registry = (): FrameworkDefinitionRegistry => reg({ kind: "datasource", key: "d", definitionVersion: 1, adapter: "@a/pg", capabilities: [] } as DatasourceDefinition, { kind: "entity", key: "e", definitionVersion: 1, datasourceKey: "d", requiredGuarantees: ["audit.atomic"] })
+    // @ts-expect-error removed in 0.5.0; pass certificateSets from verifyCertificateSet
+    expect(() => compileFramework(registry(), { ...BASE, certifications: [cert()], evidenceArtifactDigests: { "ev/pg.json": "a".repeat(64) } })).toThrow("missing proven certification audit.atomic required by entity:e")
+    expect(compileFramework(registry(), { ...BASE, certificateSets: setsOf(cert()) }).guarantees.requirementsByPlan.get("entity:e")).toEqual(["audit.atomic"])
   })
 })
 
 describe("required guarantees", () => {
   const ds = (extra: Partial<DatasourceDefinition> = {}): DatasourceDefinition => ({ kind: "datasource", key: "d", definitionVersion: 1, adapter: "@a/pg", capabilities: [], ...extra })
   const needy = (extra: Loose<FrameworkDefinition> = {}): FrameworkDefinition => ({ kind: "entity", key: "e", definitionVersion: 1, datasourceKey: "d", requiredGuarantees: ["audit.atomic"], ...extra } as FrameworkDefinition)
-  const opts = (...certs: GuaranteeCertificationV1[]): Partial<CompileFrameworkOptions> => ({ certifications: certs, evidenceArtifactDigests: DIGESTS })
+  const opts = (...certs: GuaranteeCertificationV1[]): Partial<CompileFrameworkOptions> => ({ certificateSets: setsOf(...certs) })
   const MISSING = "missing proven certification audit.atomic required by entity:e"
 
   it("records de-duplicated requirements per plan", () => {

@@ -143,6 +143,29 @@ describe("verifyCertificateSet", () => {
     expect(message(() => verify(makeSet([]), { frameworkVersion: "0.4.5" }))).toBe("certificate set for @x/pg: framework version mismatch")
   })
 
+  it("rejects malformed certification fields and evidence (the checks the compiler once ran on loose certifications)", () => {
+    const withCert = (over: Record<string, unknown>, evidence: Record<string, unknown> | null | undefined = undefined) => {
+      const base = cert("audit.atomic", "proven", PG, over)
+      return { ...makeSet([]), certifications: [evidence === undefined ? base : { ...base, evidence: evidence === null ? null : { ...base.evidence, ...evidence } }] }
+    }
+    const bad = (set: unknown, text: string) => expect(message(() => verify(set))).toBe(`certificate set for @x/pg: ${text}`)
+    bad(withCert({ schema: "other" }), "invalid guarantee certification schema")
+    bad(withCert({ schemaVersion: 2 }), "invalid guarantee certification schema")
+    bad(withCert({ status: "bad" }), "invalid guarantee status bad")
+    // Non-finite and unsafe integers have no canonical JSON form, so the set cannot even be digested.
+    for (const suiteVersion of [Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) expect(message(() => verify(withCert({}, { suiteVersion }), { pinnedSha256: "a".repeat(64) }))).toBe("certificate set for @x/pg: certificate digest mismatch")
+    for (const suiteVersion of [0, -1, 1.5, "1"]) bad(withCert({}, { suiteVersion }), "invalid evidence for audit.atomic")
+    for (const artifactSha256 of ["a".repeat(63), "a".repeat(65), "A".repeat(64), "g".repeat(64), "", 5, null, [("a".repeat(64))], `${"a".repeat(64)}\n`, ` ${"a".repeat(64)}`]) bad(withCert({}, { artifactSha256 }), "invalid evidence for audit.atomic")
+    bad(withCert({}, { suiteId: "  " }), "evidence.suiteId must be a non-empty string")
+    bad(withCert({}, { artifactPath: "" }), "evidence.artifactPath must be a non-empty string")
+    bad(withCert({}, { sourceRevision: "old" }), "stale evidence for audit.atomic")
+    bad(withCert({}, { executedAt: "yesterday" }), "invalid evidence timestamp for audit.atomic")
+    bad(withCert({}, { executedAt: "" }), "invalid evidence timestamp for audit.atomic")
+    for (const suiteVersion of [1, 2, Number.MAX_SAFE_INTEGER]) expect(() => verify(withCert({}, { suiteVersion }))).not.toThrow()
+    for (const state of ["not-required", "required-and-applied"]) expect(() => verify(withCert({ migration: { state, migrationIds: [] } }))).not.toThrow()
+    for (const status of ["unsupported", "experimental"]) expect(() => verify(withCert({ status, migration: { state: "required-not-applied", migrationIds: [] } }, null))).not.toThrow()
+  })
+
   it("rejects stale evidence, unknown guarantee ids, a foreign certification adapter and duplicates", () => {
     const stale = makeSet(["audit.atomic"]); (stale.certifications[0] as any).evidence.frameworkVersion = "0.4.3"
     expect(() => verify(stale)).toThrow(/stale evidence for audit.atomic/)
@@ -262,12 +285,12 @@ describe("production readiness", () => {
     expect(f.plan.readiness.requirements.map(r => r.key)).toContain(CERTIFIED_OPERATIONS_CHECK_KEY)
     const input = { plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [] as never[] }
     expect(() => new FrameworkRuntimeRegistry(f.plan, f.registry).ready(new Set([CERTIFIED_OPERATIONS_CHECK_KEY]))).toThrow(/satisfied only by a passed startup check/)
-    await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version", check: async () => undefined }] })).rejects.toThrow(/framework-certified-operations/)
-    await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version", check: async () => undefined }, createCertifiedOperationsStartupCheck(input)] })).rejects.toThrow(/not certified/)
+    await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version:primary", check: async () => undefined }] })).rejects.toThrow(/framework-certified-operations/)
+    await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version:primary", check: async () => undefined }, createCertifiedOperationsStartupCheck(input)] })).rejects.toThrow(/not certified/)
     const passing = fixture([runner("op", {})], { production: true })
     const ok = { plan: passing.plan, operations: passing.runners, entities: ENT, certificateSets: [verify(makeSet(["transaction.interactive"]))] }
     const runtime = new FrameworkRuntimeRegistry(passing.plan, passing.registry)
-    await runtime.readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version", check: async () => undefined }, createCertifiedOperationsStartupCheck(ok)] })
+    await runtime.readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version:primary", check: async () => undefined }, createCertifiedOperationsStartupCheck(ok)] })
     expect(runtime.get).toBeDefined()
   })
 
