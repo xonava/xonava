@@ -13,9 +13,9 @@ const schedules = sqliteTable("schedules", {
   id: text("id").primaryKey(), jobType: text("job_type"), jobVersion: integer("job_version"), tenantId: text("tenant_id"), scope: text("scope"), scopeKey: text("scope_key"), payload: text("payload"),
   cronExpression: text("cron_expression"), timezone: text("timezone"), enabled: integer("enabled", { mode: "boolean" }), paused: integer("paused", { mode: "boolean" }),
   overlapPolicy: text("overlap_policy"), misfirePolicy: text("misfire_policy"), nextRunAt: ts("next_run_at"), lastRunAt: ts("last_run_at"), lastStatus: text("last_status"),
-  lastError: text("last_error"), leaseOwner: text("lease_owner"), leaseExpiresAt: integer("lease_expires_at"), claimToken: text("claim_token"), failureCount: integer("failure_count"),
+  lastError: text("last_error"), leaseOwner: text("lease_owner"), leaseExpiresAt: integer("lease_expires_at"), claimToken: text("claim_token"), failureCount: integer("failure_count"), quarantinedAt: integer("quarantined_at", { mode: "timestamp_ms" }), quarantineReason: text("quarantine_reason"),
 })
-const PRE_0007 = "CREATE TABLE schedules (id TEXT PRIMARY KEY, job_type TEXT NOT NULL, job_version INTEGER NOT NULL, tenant_id TEXT, scope TEXT NOT NULL, scope_key TEXT, payload TEXT NOT NULL, cron_expression TEXT NOT NULL, timezone TEXT NOT NULL, enabled INTEGER NOT NULL, paused INTEGER NOT NULL DEFAULT 0, overlap_policy TEXT NOT NULL, misfire_policy TEXT NOT NULL, next_run_at INTEGER, last_run_at INTEGER, last_status TEXT, last_error TEXT, lease_owner TEXT, lease_expires_at INTEGER, claim_token TEXT)"
+const PRE_0007 = "CREATE TABLE schedules (id TEXT PRIMARY KEY, job_type TEXT NOT NULL, job_version INTEGER NOT NULL, tenant_id TEXT, scope TEXT NOT NULL, scope_key TEXT, payload TEXT NOT NULL, cron_expression TEXT NOT NULL, timezone TEXT NOT NULL, enabled INTEGER NOT NULL, paused INTEGER NOT NULL DEFAULT 0, overlap_policy TEXT NOT NULL, misfire_policy TEXT NOT NULL, next_run_at INTEGER, last_run_at INTEGER, last_status TEXT, last_error TEXT, lease_owner TEXT, lease_expires_at INTEGER, claim_token TEXT, quarantined_at INTEGER, quarantine_reason TEXT)"
 const insert = "INSERT INTO schedules (id, job_type, job_version, scope, payload, cron_expression, timezone, enabled, overlap_policy, misfire_policy, next_run_at, last_status, last_error, lease_owner, lease_expires_at, claim_token) VALUES (?, 'job', 1, 'system', '{}', '*/5 * * * *', 'UTC', 1, 'allow', 'fire_now', ?, ?, ?, ?, ?, ?)"
 
 describe("D1 migration 0007_schedule_failure_count", () => {
@@ -36,7 +36,7 @@ describe("D1 migration 0007_schedule_failure_count", () => {
   })
   afterAll(async () => { await fixture?.close() })
 
-  it("adds failure_count INTEGER NOT NULL DEFAULT 0, giving every existing row 0; a second application is detected", async () => {
+  it("adds failure_count INTEGER NOT NULL DEFAULT 0, quarantined_at INTEGER, quarantine_reason TEXT, giving every existing row 0; a second application is detected", async () => {
     const d1 = fixture.db
     expect(await applyD1Migration(d1, "0007_schedule_failure_count.sql")).toBe(true)
     expect(await applyD1Migration(d1, "0007_schedule_failure_count.sql")).toBe(false)
