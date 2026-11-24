@@ -3,7 +3,7 @@ import { getTableConfig } from "drizzle-orm/pg-core"
 import { describe, expect, it } from "vitest"
 import * as schemaEntry from "../schema"
 import { createPgFrameworkSchema, PG_FRAMEWORK_MIGRATIONS, PG_FRAMEWORK_TABLES } from "../schema"
-import { assertPgFrameworkSchemaVersion, createPgFrameworkSchemaCheck, FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, type PgSchemaVersionClient } from "../frameworkSchemaVersion"
+import { assertPgFrameworkSchemaVersion, createPgFrameworkSchemaCheck, createPgSchemaGuard, FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, type PgSchemaVersionClient } from "../frameworkSchemaVersion"
 import { describePgTable } from "../../__tests__/support/describeDrizzleTable"
 
 const rejection = async (promise: Promise<unknown>, message: string) => {
@@ -122,5 +122,35 @@ describe("assertPgFrameworkSchemaVersion", () => {
     await expect(check.check()).resolves.toBeUndefined()
     expect(passing.calls[0]!.values).toEqual(["framework_test", "xonava_schema_version"])
     await rejection(createPgFrameworkSchemaCheck(scripted(false)).check(), "PostgreSQL framework schema version table public.xonava_schema_version is missing; apply the reference migrations (missing: 0001_framework, 0002_workflow_signal_buffering, 0003_job_partition_head_index, 0004_lease_records, 0005_job_scope_key, 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority, 0010_remaining_framework_tables, 0011_quarantine_and_retention)")
+  })
+
+  it("keys the startup check per datasource and names the datasource in its failure", async () => {
+    const check = createPgFrameworkSchemaCheck(scripted(false), { datasourceKey: "reporting" })
+    expect(check.key).toBe("framework-schema-version:reporting")
+    await rejection(check.check(), "framework schema check failed for datasource reporting: PostgreSQL framework schema version table public.xonava_schema_version is missing; apply the reference migrations (missing: " + PG_FRAMEWORK_MIGRATIONS.join(", ") + ")")
+  })
+
+  it("provides a guard that checks once, fails closed while the schema is behind, and adds no query after it passed", async () => {
+    let present = false
+    const client = scripted(false, all)
+    const live: PgSchemaVersionClient = { query: (text, values) => { const asked = client.query(text, values); return text.startsWith("SELECT to_regclass") ? Promise.resolve({ rows: [{ present }] }) : asked } }
+    const guard = createPgSchemaGuard(live, { datasourceKey: "primary" })
+    expect(guard.datasourceKey).toBe("primary")
+    expect(guard.startupCheck.key).toBe("framework-schema-version:primary")
+    const missing = "framework schema check failed for datasource primary: PostgreSQL framework schema version table public.xonava_schema_version is missing; apply the reference migrations (missing: " + PG_FRAMEWORK_MIGRATIONS.join(", ") + ")"
+    await rejection(guard.assert(), missing)
+    await rejection(guard.assert(), missing)
+    present = true
+    await expect(guard.assert()).resolves.toBeUndefined()
+    const queries = client.calls.length
+    await expect(guard.assert()).resolves.toBeUndefined()
+    await expect(guard.startupCheck.check()).resolves.toBeUndefined()
+    expect(client.calls).toHaveLength(queries)
+  })
+
+  it("has no datasource key on a guard created without one", () => {
+    const guard = createPgSchemaGuard(scripted(true, all))
+    expect(guard.datasourceKey).toBeUndefined()
+    expect(guard.startupCheck.key).toBe(FRAMEWORK_SCHEMA_VERSION_CHECK_KEY)
   })
 })

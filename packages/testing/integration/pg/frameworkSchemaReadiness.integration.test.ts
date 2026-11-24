@@ -1,6 +1,6 @@
 import pg from "pg"
 import { afterAll, beforeAll, describe } from "vitest"
-import { createPgFrameworkSchemaCheck } from "@xonava/adapters/drizzle-pg"
+import { createPgFrameworkSchemaCheck, createPgSchemaGuard } from "@xonava/adapters/drizzle-pg"
 import { PG_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-pg/schema"
 import { pgCertificationUrl } from "./database.js"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
@@ -29,10 +29,12 @@ describe("PostgreSQL: READY requires the framework schema version check", () => 
 
   defineFrameworkSchemaReadinessScenarios({
     adapter: "@xonava/adapters/drizzle-pg",
-    migrated: () => createPgFrameworkSchemaCheck(pool, { schema: MIGRATED }),
-    missingRows: () => createPgFrameworkSchemaCheck(pool, { schema: MISSING_ROWS }),
+    migrated: (datasourceKey) => createPgFrameworkSchemaCheck(pool, { schema: MIGRATED, ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
+    missingRows: (datasourceKey) => createPgFrameworkSchemaCheck(pool, { schema: MISSING_ROWS, ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     missingRowsError: `PostgreSQL framework schema is missing reference migrations: 0003_job_partition_head_index, 0006_schema_version (not recorded in ${MISSING_ROWS}.xonava_schema_version)`,
-    beforeVersionTable: () => createPgFrameworkSchemaCheck(pool, { schema: BEFORE_VERSION_TABLE }),
+    beforeVersionTable: (datasourceKey) => createPgFrameworkSchemaCheck(pool, { schema: BEFORE_VERSION_TABLE, ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
+    migratedGuard: (datasourceKey) => createPgSchemaGuard(pool, { schema: MIGRATED, ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
+    beforeVersionTableGuard: (datasourceKey) => createPgSchemaGuard(pool, { schema: BEFORE_VERSION_TABLE, ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     beforeVersionTableError: `PostgreSQL framework schema version table ${BEFORE_VERSION_TABLE}.xonava_schema_version is missing; apply the reference migrations (missing: ${PG_FRAMEWORK_MIGRATIONS.join(", ")})`,
     applyVersionMigration: () => applyShippedPgMigrations(pool, BEFORE_VERSION_TABLE),
   })
