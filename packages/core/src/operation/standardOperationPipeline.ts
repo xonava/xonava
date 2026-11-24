@@ -1,12 +1,12 @@
 import { runAfterHooks, runBeforeHooks } from "./hooks"
-import { assertRequestBoundToOperation, createOperationRunContext, createPostCommitOperationContext, createReadExecutionContext, createMutationOperationContext, createRetryableOperationContext, createRepresentationContext, createAuthorizationOperationContext, createPreparationOperationContext, type AuthorizationOperationContext, type PostCommitContext } from "./operationContext"
+import { assertRequestBoundToOperation, createOperationRunContext, createPostCommitOperationContext, createReadExecutionContext, createMutationOperationContext, createRepresentationContext, createAuthorizationOperationContext, createPreparationOperationContext, type AuthorizationOperationContext, type PostCommitContext } from "./operationContext"
 import type { InternalOperationRunContext } from "./operationRunContext"
 import { runAfterCommitHooks } from "./hooks"
 import { classifyAuditValue, defaultAuditSanitizer, type AuditRecord } from "../events/durability/audit"
 import type { InteractiveTransactionProvider } from "../persistence/provider"
 import { supportsInteractiveTransactions } from "../persistence/provider"
-import { AuditActorMissingError, AuditSinkMissingError, ConfigurationError, OutboxSinkMissingError, RetryablePersistenceError, TransactionRolledBackError } from "../domain"
-import type { StandardOperationDefinition, StandardAtomicityMode, RetryableTransactionExecution, RetryableMutationOperationDefinition } from "./operationDefinition"
+import { AuditActorMissingError, AuditSinkMissingError, ConfigurationError, OutboxSinkMissingError, TransactionRolledBackError } from "../domain"
+import type { StandardOperationDefinition, StandardAtomicityMode } from "./operationDefinition"
 import { requireRuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import { runAtomicBatchOperation } from "./atomicBatchOperationPipeline"
 import { abortSignalError, assertExecutionActive } from "./deadline"
@@ -16,14 +16,12 @@ import { reportCommittedEffectFailure } from "./committedEffectFailure"
 import { isRetryableTransactionFailure, resolveTransactionRetry, transactionRetryDelayMs, waitForRetry, type ResolvedTransactionRetry } from "./transactionRetry"
 import { guardPersistence, trackNestedInvocations, type NestedInvocationTracker, type NestedInvokeFactory } from "./nestedOperationScope"
 
-type ExecutableStandardOperationDefinition<TInput, TResult> = StandardOperationDefinition<TInput, TResult> | RetryableMutationOperationDefinition<TInput, TResult>
-
 /** Creates the `invoke` exposed to one execution of an operation's `execute`. */
 export type { NestedInvokeFactory } from "./nestedOperationScope"
 
 export async function runStandardOperation<TInput, TResult>(args: {
   operation: InternalOperationRunContext
-  definition: ExecutableStandardOperationDefinition<TInput, TResult>
+  definition: StandardOperationDefinition<TInput, TResult>
   input: TInput
   onBusinessResult?: (result: TResult, operation: PostCommitContext) => Promise<void>
   /** The parent run whose open transaction this nested run joins. */
@@ -81,9 +79,7 @@ export async function runStandardOperation<TInput, TResult>(args: {
     const input = await runBeforeHooks({ operation: createPreparationOperationContext(executionOperation), input: args.input, ...(args.definition.before !== undefined ? { hooks: args.definition.before } : {}) })
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     let result: TResult
-    if (isRetryableDefinition(args.definition)) {
-      result = await args.definition.execute({ operation: createRetryableOperationContext(executionOperation), input })
-    } else if (args.definition.kind === "read") {
+    if (args.definition.kind === "read") {
       result = await args.definition.execute({ operation: createReadExecutionContext(executionOperation, nested.invoke), input })
     } else {
       result = await args.definition.execute({ operation: createMutationOperationContext(executionOperation, nested.invoke, plan), input })
@@ -171,7 +167,6 @@ export async function runStandardOperation<TInput, TResult>(args: {
   }
   if (mode !== "none" && supportsTransactions) {
     const provider = args.operation.persistence as InteractiveTransactionProvider
-    const execution = args.definition.execution
     // Retry replays an interactive transaction, so a provider without them (D1 atomic batch) never gets here:
     // it is refused above with a ConfigurationError rather than silently not retrying. A joined child returned
     // earlier: it never retries on its own, its failure reaches the root.
@@ -184,7 +179,6 @@ export async function runStandardOperation<TInput, TResult>(args: {
       definition: args.definition,
       input: args.input,
       run,
-      ...(execution?.kind === "retryable-transaction" ? { retryPolicy: execution } : {}),
       ...(transactionRetry !== undefined ? { retry: transactionRetry } : {}),
       ...(args.definition.atomicity?.transactionOptions !== undefined ? { transactionOptions: args.definition.atomicity.transactionOptions } : {}),
     })
@@ -200,13 +194,7 @@ export async function runStandardOperation<TInput, TResult>(args: {
   return finish(completed.operation, completed.input, completed.result, pendingEffects, args.onBusinessResult)
 }
 
-function isRetryableDefinition<TInput, TResult>(
-  definition: ExecutableStandardOperationDefinition<TInput, TResult>,
-): definition is RetryableMutationOperationDefinition<TInput, TResult> {
-  return definition.kind === "mutation" && definition.execution?.kind === "retryable-transaction"
-}
-
-function resolveMode<TInput, TResult>(definition: ExecutableStandardOperationDefinition<TInput, TResult>): StandardAtomicityMode {
+function resolveMode<TInput, TResult>(definition: StandardOperationDefinition<TInput, TResult>): StandardAtomicityMode {
   if (definition.atomicity?.kind === "standard") return definition.atomicity.mode
   return "none"
 }
@@ -215,7 +203,7 @@ function requireRuntimeCapabilities(operation: InternalOperationRunContext, capa
   for (const capability of capabilities ?? []) requireRuntimeCapability(operation.runtimeCapabilities, capability)
 }
 
-function resolveAuditDelivery<TInput, TResult>(definition: ExecutableStandardOperationDefinition<TInput, TResult>, supportsTransactions: boolean, inTransaction: boolean) {
+function resolveAuditDelivery<TInput, TResult>(definition: StandardOperationDefinition<TInput, TResult>, supportsTransactions: boolean, inTransaction: boolean) {
   const config = definition.audit
   const requested = config?.auditGuarantee ?? "best-effort"
   // The provider has transactions but this run opens none (atomicity "none"): an optional durable audit takes its declared
@@ -230,7 +218,7 @@ function resolveAuditDelivery<TInput, TResult>(definition: ExecutableStandardOpe
   return "best-effort" as const
 }
 
-function preflight<TInput, TResult>(args: { operation: InternalOperationRunContext; definition: ExecutableStandardOperationDefinition<TInput, TResult>; mode: StandardAtomicityMode; auditMode: string }) {
+function preflight<TInput, TResult>(args: { operation: InternalOperationRunContext; definition: StandardOperationDefinition<TInput, TResult>; mode: StandardAtomicityMode; auditMode: string }) {
   const audit = args.definition.audit
   if (audit && audit.required === true && args.auditMode === "best-effort") throw new ConfigurationError(`Required audit cannot use best-effort delivery: ${audit.action}`)
   if (audit && audit.required !== false && !args.operation.request?.identity.actor) throw new AuditActorMissingError(`Audit actor missing for operation: ${audit.action}`)
@@ -242,7 +230,7 @@ function preflight<TInput, TResult>(args: { operation: InternalOperationRunConte
   if (args.definition.outbox?.required && (!args.operation.outboxSinkFactory || args.mode !== "required")) throw new ConfigurationError("Required outbox needs a required standard atomicity and an outbox sink.")
 }
 
-function buildAudit<TInput, TResult>(args: { operation: InternalOperationRunContext; definition: ExecutableStandardOperationDefinition<TInput, TResult>; input: TInput; result: TResult; auditMode: string }): AuditRecord | null {
+function buildAudit<TInput, TResult>(args: { operation: InternalOperationRunContext; definition: StandardOperationDefinition<TInput, TResult>; input: TInput; result: TResult; auditMode: string }): AuditRecord | null {
   const config = args.definition.audit
   const actor = args.operation.request?.identity.actor
   if (!config || !actor) return null
@@ -298,10 +286,9 @@ async function runPendingEffects(operation: InternalOperationRunContext, postCom
 async function runTransactionWithRetry<TInput, TResult>(args: {
   provider: InteractiveTransactionProvider
   operation: InternalOperationRunContext
-  definition: ExecutableStandardOperationDefinition<TInput, TResult>
+  definition: StandardOperationDefinition<TInput, TResult>
   input: TInput
   run: (operation: InternalOperationRunContext) => Promise<{ input: TInput; result: TResult; operation: InternalOperationRunContext }>
-  retryPolicy?: RetryableTransactionExecution
   /** Whole-operation retry (the operation's `atomicity.retry`). */
   retry?: ResolvedTransactionRetry
   transactionOptions?: import("../persistence/provider").TransactionOptions
@@ -317,8 +304,7 @@ async function runTransactionWithRetry<TInput, TResult>(args: {
   // Any other provider error after the callback returned has an unknown commit
   // outcome and is never retried.
   //
-  // No framework-registered effect can escape a rolled-back attempt: the
-  // retryable execute context exposes no effect registration, and best-effort
+  // No framework-registered effect can escape a rolled-back attempt: best-effort
   // effects only run after commit. External calls made directly by user code
   // are the operation author's responsibility, which is why retry is opt-in.
   //
@@ -327,10 +313,10 @@ async function runTransactionWithRetry<TInput, TResult>(args: {
   // so the effect collector (outbox records, best-effort effects, commit
   // markers) and the nested-invocation tracker never carry state from a
   // failed attempt into the next one; audit records are rebuilt per attempt.
-  const maxAttempts = args.retry?.maxAttempts ?? args.retryPolicy?.maxAttempts ?? 1
+  const maxAttempts = args.retry?.maxAttempts ?? 1
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     let callbackFailed = false
-    const attemptContext = args.retryPolicy || args.retry
+    const attemptContext = args.retry
       ? createOperationRunContext(args.operation, {
           operationId: args.operation.operationId,
           effectFailures: args.operation.effectFailures,
@@ -360,9 +346,7 @@ async function runTransactionWithRetry<TInput, TResult>(args: {
         await waitForRetry(delayMs, args.operation.signal, args.operation.services.clock)
         continue
       }
-      const rolledBack = callbackFailed || error instanceof TransactionRolledBackError
-      if (!rolledBack || !(error instanceof RetryablePersistenceError) || attempt >= maxAttempts) throw error
-      await waitBeforeRetry(args.operation, args.retryPolicy!, attempt, error)
+      throw error
     }
   }
   throw new ConfigurationError(`Transaction retry policy for ${args.definition.key} produced no attempt.`)
@@ -378,27 +362,6 @@ function transactionOptionsFor(provider: InteractiveTransactionProvider, operati
   const deadlineMs = Math.max(1, Number.isFinite(remaining) ? remaining : 1)
   const timeoutMs = options?.timeoutMs !== undefined ? Math.min(options.timeoutMs, deadlineMs) : deadlineMs
   return { ...options, timeoutMs }
-}
-
-/**
- * Jittered exponential backoff that never outlives the operation: it aborts
- * with the operation signal and gives up (rethrowing the last error) when the
- * delay would cross the execution deadline. Timers and listeners are always
- * released.
- */
-async function waitBeforeRetry(operation: InternalOperationRunContext, policy: RetryableTransactionExecution, failedAttempt: number, lastError: unknown): Promise<void> {
-  const base = Math.min(policy.maxDelay, policy.delay * Math.pow(policy.backoff, Math.min(failedAttempt - 1, 64)))
-  const delayMs = Math.max(0, Math.floor(base / 2 + (Math.random() * base) / 2))
-  const signal = operation.signal
-  if (signal.aborted) throw abortSignalError(signal)
-  const remaining = operation.deadline.expiresAt.getTime() - operation.services.clock.now().getTime()
-  if (!Number.isFinite(remaining) || remaining <= delayMs) throw lastError
-  if (delayMs === 0) return
-  await new Promise<void>((resolve, reject) => {
-    const onAbort = (): void => { clearTimeout(timer); reject(abortSignalError(signal)) }
-    const timer = setTimeout(() => { signal.removeEventListener("abort", onAbort); resolve() }, delayMs)
-    signal.addEventListener("abort", onAbort, { once: true })
-  })
 }
 
 function asArray<T>(value: T | T[] | undefined): T[] {

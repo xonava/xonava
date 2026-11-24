@@ -108,9 +108,9 @@ describe("release hardening regression chains", () => {
     await expect(runOperation({ operation: createOperationContext({ persistence: provider(), runtimeCapabilities: caps }), definition: { key: "read", kind: "read", execute: () => { throw error } }, input: {} })).rejects.toBe(error)
   })
   it("does not trust caller-controlled retry flags", async () => {
-    const error = Object.assign(new RetryablePersistenceError("retry"), { __hadSideEffects: true })
+    const error = Object.assign(new RetryablePersistenceError("retry", undefined, "deadlock"), { __hadSideEffects: true })
     const execute = vi.fn().mockRejectedValueOnce(error).mockResolvedValue("ok")
-    await expect(runOperation({ operation: createOperationContext({ persistence: provider(), runtimeCapabilities: caps }), definition: { key: "retry", kind: "mutation", authorization: { authorize: async () => ({ allowed: true }) }, atomicity: { kind: "standard", mode: "required" }, execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 1, maxDelay: 0 }, execute }, input: {} })).resolves.toBe("ok")
+    await expect(runOperation({ operation: createOperationContext({ persistence: provider(), runtimeCapabilities: caps }), definition: { key: "retry", kind: "mutation", authorization: { authorize: async () => ({ allowed: true }) }, atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["deadlock"], backoff: { initialMs: 1, maxMs: 1, jitter: "none" } } }, execute }, input: {} })).resolves.toBe("ok")
     expect(execute).toHaveBeenCalledTimes(2)
   })
   it("rejects missing interactive transaction execution before callbacks", async () => {

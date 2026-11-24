@@ -1,4 +1,4 @@
-import type { AuthorizationOperationContext, PreparationOperationContext, ReadOperationContext, ReadExecutionContext, MutationOperationContext, PostCommitContext, RetryableOperationContext } from "./operationContext"
+import type { AuthorizationOperationContext, PreparationOperationContext, ReadOperationContext, ReadExecutionContext, MutationOperationContext, PostCommitContext } from "./operationContext"
 import type { AfterCommitHook, OperationHooks } from "./hooks"
 import type { RuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import type { TransactionOptions } from "../persistence/provider"
@@ -14,28 +14,14 @@ export type StandardAtomicityMode = "none" | "preferred" | "required"
 export type OperationKind = "read" | "mutation"
 
 /**
- * Bounded retries for failures raised before an interactive transaction commits.
- * The operation callback, including its hooks and transactional effects, is
- * rerun from the beginning for each attempt. Best-effort effects are never
- * part of a retry attempt.
+ * Runs the operation in an interactive transaction without retrying it. To replay the whole attempt on a classified
+ * pre-commit failure, declare `atomicity.retry` (`TransactionRetryConfig`) instead.
  */
 export interface TransactionExecution {
   kind: "transaction"
 }
 
-/**
- * @deprecated Use `atomicity.retry` (`TransactionRetryConfig`), which retries on classified failures and keeps the
- * full `execute` context. Removed in 0.5.0.
- */
-export interface RetryableTransactionExecution {
-  kind: "retryable-transaction"
-  maxAttempts: number
-  delay: number
-  backoff: number
-  maxDelay: number
-}
-
-export type OperationExecution = TransactionExecution | RetryableTransactionExecution
+export type OperationExecution = TransactionExecution
 
 export interface StandardAtomicity {
   kind: "standard"
@@ -116,18 +102,9 @@ export interface StandardMutationOperationDefinition<TInput, TResult> extends Om
   }
 }
 
-export interface RetryableMutationOperationDefinition<TInput, TResult> extends Omit<BaseOperationDefinition<TInput, TResult, PreparationOperationContext>, "kind" | "atomicity" | "authorization" | "execution"> {
-  kind: "mutation"
-  atomicity: StandardAtomicity & { mode: "required" }
-  execution: RetryableTransactionExecution
-  authorization: OperationAuthorizationPort<TInput>
-  execute: (args: { operation: RetryableOperationContext; input: TInput }) => MaybePromise<TResult>
-}
-
 export type StandardOperationDefinition<TInput, TResult> =
   | StandardReadOperationDefinition<TInput, TResult>
   | StandardMutationOperationDefinition<TInput, TResult>
-  | RetryableMutationOperationDefinition<TInput, TResult>
 
 export interface PreparedAtomicBatch<TCommand, TResult> {
   commands: readonly TCommand[]

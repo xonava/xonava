@@ -179,35 +179,33 @@ describe("standard atomicity", () => {
     expect(validateOperationDefinition(read({ atomicity: { kind: "standard", mode: "preferred" }, execution: { kind: "transaction" } })).key).toBe("op")
   })
 
-  it("validates retryable transaction execution", () => {
-    const retry = (overrides: Record<string, unknown> = {}) => mutation({
-      execution: { kind: "retryable-transaction", maxAttempts: 3, delay: 10, backoff: 2, maxDelay: 100, ...overrides },
-    })
-    expect(validateOperationDefinition(retry()).key).toBe("m")
-    expect(() => validateOperationDefinition(read({ atomicity: { kind: "standard", mode: "preferred" }, execution: { kind: "retryable-transaction", maxAttempts: 1, delay: 0, backoff: 1, maxDelay: 0 } }))).toThrow(
-      "Retryable transaction execution requires required atomicity for operation op.",
-    )
-    expect(() => validateOperationDefinition(retry({ extra: 1 }))).toThrow(
-      'Unknown property "extra" in execution for operation m.',
-    )
-    expect(() => validateOperationDefinition(retry({ maxAttempts: 0 }))).toThrow(
-      "Execution maxAttempts must be an integer from 1 through 5 for operation m.",
-    )
-    expect(() => validateOperationDefinition(retry({ maxAttempts: 6 }))).toThrow("Execution maxAttempts must be an integer from 1 through 5 for operation m.")
-    expect(() => validateOperationDefinition(retry({ maxAttempts: 1.5 }))).toThrow("Execution maxAttempts must be an integer from 1 through 5")
-    expect(validateOperationDefinition(retry({ maxAttempts: 1 })).key).toBe("m")
-    expect(validateOperationDefinition(retry({ maxAttempts: 5 })).key).toBe("m")
-    expect(() => validateOperationDefinition(retry({ delay: -1 }))).toThrow(
-      "Execution delay must be finite and non-negative for operation m.",
-    )
-    expect(() => validateOperationDefinition(retry({ delay: Number.POSITIVE_INFINITY }))).toThrow("Execution delay must be finite and non-negative")
-    expect(() => validateOperationDefinition(retry({ backoff: 0.5 }))).toThrow(
-      "Execution backoff must be finite and at least 1 for operation m.",
-    )
-    expect(() => validateOperationDefinition(retry({ maxDelay: 5, delay: 10 }))).toThrow(
-      "Execution maxDelay must be finite, non-negative, and at least delay for operation m.",
-    )
-    expect(validateOperationDefinition(retry({ maxDelay: 10, delay: 10, backoff: 1 })).key).toBe("m")
+  it("refuses the removed retryable-transaction execution mode and names the replacement", () => {
+    const REPLACEMENT = 'Declare atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } } instead.'
+    const removed = (overrides: Record<string, unknown> = {}) => ({ kind: "retryable-transaction", maxAttempts: 3, delay: 10, backoff: 2, maxDelay: 100, ...overrides })
+    const failure = (definition: never): ConfigurationError => {
+      try { validateOperationDefinition(definition) } catch (error) { return error as ConfigurationError }
+      throw new Error("expected the removed execution mode to be refused")
+    }
+    for (const definition of [
+      mutation({ execution: removed() }),
+      mutation({ execution: removed({ maxAttempts: 99, extra: 1 }) }),
+      read({ atomicity: { kind: "standard", mode: "preferred" }, execution: removed() }),
+      read({ execution: removed() }),
+      mutation({ atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["deadlock"] } }, execution: removed() }),
+      batch({ execution: removed() }),
+    ]) {
+      const error = failure(definition)
+      expect(error).toBeInstanceOf(ConfigurationError)
+      expect(error.message).toContain('execution { kind: "retryable-transaction" }, which was removed in 0.5.0.')
+      expect(error.message).toContain(REPLACEMENT)
+    }
+    expect(failure(mutation({ execution: removed() })).message).toBe(`Operation m uses execution { kind: "retryable-transaction" }, which was removed in 0.5.0. ${REPLACEMENT}`)
+    expect(failure(read({ execution: removed() })).message).toContain("Operation op uses")
+  })
+
+  it("keeps validating the transaction execution kind that remains", () => {
+    expect(() => validateOperationDefinition(mutation({ execution: { kind: "retryable" } }))).toThrow("Invalid execution kind for operation m.")
+    expect(validateOperationDefinition(mutation({ execution: { kind: "transaction" } })).key).toBe("m")
   })
 })
 

@@ -313,8 +313,8 @@ describe("run context disposal without AbortSignal.any", () => {
     await expect(runOperation({ operation: environment, definition: read({ key: "needs-store", kind: "read", requiredRuntimeCapabilities: ["objectStore"], execute: () => "never" }), input: null })).rejects.toThrow()
     expect(baseline()).toEqual([0, 0])
 
-    // A retryable-transaction run (outer and attempt contexts).
-    await expect(runOperation({ operation: environment, definition: { key: "retryable", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 2, maxDelay: 0 }, execute: async () => "ok" }, input: {} })).resolves.toBe("ok")
+    // A whole-operation retry run (outer and attempt contexts).
+    await expect(runOperation({ operation: environment, definition: { key: "retryable", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["deadlock"] } }, execute: async () => "ok" }, input: {} })).resolves.toBe("ok")
     expect(baseline()).toEqual([0, 0])
 
     // A joined child whose parent rolls back.

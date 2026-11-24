@@ -465,10 +465,10 @@ describe("transaction retry configuration", () => {
     await expect(run(define({ maxAttempts: 1, on: ["deadlock"], backoff: { initialMs: 1_000, jitter: "none" } }))).resolves.toBe("ok")
   })
 
-  it("requires required atomicity on a read, and rejects the legacy execution mode, atomic batches and atomic-batch atomicity", async () => {
+  it("requires required atomicity on a read, and rejects the removed execution mode, atomic batches and atomic-batch atomicity", async () => {
     const readDefinition = { key: "read-preferred", kind: "read", atomicity: { kind: "standard", mode: "preferred", retry: retry() }, execute: async () => 1 } as never
     await expect(run(readDefinition)).rejects.toThrow(/requires required atomicity/)
-    await expect(run(define(retry(), { execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 1, maxDelay: 0 } }))).rejects.toThrow(/cannot be combined with retryable-transaction/)
+    await expect(run(define(retry(), { execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 1, maxDelay: 0 } }))).rejects.toThrow(/retryable-transaction.*removed in 0\.5\.0.*atomicity: \{ kind: "standard", mode: "required", retry/)
     await expect(run(define(retry(), { atomicBatch: { prepare: async () => ({ commands: [], result: "ok" }) } }))).rejects.toThrow(/atomic-batch fallback/)
     const batch = { key: "batch", kind: "mutation", authorization: allow, atomicity: { kind: "atomic-batch", retry: retry() }, prepare: async () => ({ commands: [], result: 1 }) } as never
     await expect(run(batch)).rejects.toThrow(/not supported for atomic-batch/)

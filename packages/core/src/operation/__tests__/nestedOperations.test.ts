@@ -147,10 +147,10 @@ describe("nested operations join the parent transaction", () => {
 
   it("rejects children that manage their own transaction or use atomic batches", async () => {
     const { root } = recordingProvider()
-    const retrying: OperationDefinition<null, string> = { key: "retrying", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 2, maxDelay: 0 }, execute: () => "x" }
+    const ownTransaction: OperationDefinition<null, string> = { key: "own-transaction", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execution: { kind: "transaction" }, execute: () => "x" }
     await expect(runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities }),
-      definition: mutation({ key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: ({ operation }) => operation.invoke(retrying, null) }),
+      definition: mutation({ key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: ({ operation }) => operation.invoke(ownTransaction, null) }),
       input: {},
     })).rejects.toThrow("cannot run inside another transaction")
   })
