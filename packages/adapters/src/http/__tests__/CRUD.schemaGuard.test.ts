@@ -28,7 +28,7 @@ function runtime() {
 const behind = new ConfigurationError("PostgreSQL framework schema is missing reference migrations: 0006_schema_version (not recorded in public.xonava_schema_version)")
 const requests = {
   list: (handlers: ReturnType<typeof CRUD>) => handlers.list(new Request("http://localhost/people")),
-  detail: (handlers: ReturnType<typeof CRUD>) => handlers.detail(new Request("http://localhost/people/1"), { params: Promise.resolve({ id: "1" }) }),
+  detail: (handlers: ReturnType<typeof CRUD>) => handlers.detail(new Request("http://localhost/people/1"), { id: "1" }),
   create: (handlers: ReturnType<typeof CRUD>) => handlers.create(new Request("http://localhost/people", { method: "POST", body: "{}" })),
   update: (handlers: ReturnType<typeof CRUD>) => handlers.update(new Request("http://localhost/people/1", { method: "PATCH", body: "{}" }), { params: Promise.resolve({ id: "1" }) }),
   delete: (handlers: ReturnType<typeof CRUD>) => handlers.delete(new Request("http://localhost/people/1", { method: "DELETE" }), { params: Promise.resolve({ id: "1" }) }),
