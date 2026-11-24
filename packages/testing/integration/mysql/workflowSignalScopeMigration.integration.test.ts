@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzleMySqlWorkflowStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl } from "./database.js"
 import {
-  applyMySqlByteExactIdentifiersMigration, applyMySqlJobPartitionHeadIndexMigration, applyMySqlJobScopeKeyMigration, applyMySqlScheduleFailureCountMigration,
+  applyMySqlByteExactIdentifiersMigration, applyMySqlJobPartitionHeadIndexMigration, applyMySqlJobScopeKeyMigration, applyMySqlQuarantineAndRetentionMigration, applyMySqlScheduleFailureCountMigration,
   applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration, applyMySqlSignalBufferingMigration, applyMySqlWorkflowSignalScopeMigration, readMySqlMigrationStatements,
 } from "../../fixtures/mysql/bootstrap.js"
 
@@ -93,6 +93,8 @@ describe("MySQL migration 0009_workflow_signal_scope", () => {
   })
 
   it("lets the store deliver and consume per instance on the upgraded data, and enforce global dedupe against pre-upgrade receipts", async () => {
+    // The store reads the columns later migrations add (closed receipts).
+    await applyMySqlQuarantineAndRetentionMigration(pool)
     const store = new DrizzleMySqlWorkflowStore(pool)
     expect(await store.deliverSignal({ id: "pre-3", instanceId: "old-a", name: "go", payload: {} })).toEqual({ delivered: true, duplicate: false })
     expect(await store.get("old-a")).toMatchObject({ status: "pending", resumeSignalId: "pre-3" })

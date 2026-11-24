@@ -6,7 +6,7 @@ import {
 } from "../retentionRunner"
 import {
   auditRetentionPrune, idempotencyRetentionPrune, inboxRetentionPrune, jobProgressRetentionPrune, jobRetentionPrune,
-  outboxRetentionPrune, outboxTableRetentionPrune,
+  outboxRetentionPrune, outboxTableRetentionPrune, workflowSignalRetentionPrune,
 } from "../retentionPrunes"
 import { MIN_JOB_RETENTION_MS } from "../jobRetention"
 
@@ -310,6 +310,19 @@ describe("built-in retention prunes", () => {
     ])
     expect(auditRetentionPrune(port, { olderThanMs: 1, name: "audit-short" }).name).toBe("audit-short")
     expect(auditRetentionPrune(port, { olderThanMs: 1 }).limit).toBe(1000)
+  })
+
+  it("workflow signal prune forwards its window, defaults its name and limit, and rejects a window below the minimum", async () => {
+    const { requests, port } = recorder()
+    const prune = workflowSignalRetentionPrune(port, { olderThanMs: 2 * DAY, limit: 5 })
+    expect([prune.name, prune.limit]).toEqual(["workflow-signals", 5])
+    await prune.run(3)
+    expect(requests).toEqual([{ olderThanMs: 2 * DAY, limit: 3 }])
+    expect(workflowSignalRetentionPrune(port, { olderThanMs: DAY }).limit).toBe(1000)
+    expect(workflowSignalRetentionPrune(port, { olderThanMs: DAY, name: "signals-30d" }).name).toBe("signals-30d")
+    expect(configError(() => workflowSignalRetentionPrune(port, { olderThanMs: DAY - 1 }))).toContain("at least")
+    expect(configError(() => workflowSignalRetentionPrune(port, { olderThanMs: DAY, limit: 10_001 }))).toContain("limit")
+    expect(configError(() => workflowSignalRetentionPrune(port, {} as never))).toContain("olderThanMs")
   })
 
   it("rejects missing, non-positive or too-short windows and bad limits when built", () => {

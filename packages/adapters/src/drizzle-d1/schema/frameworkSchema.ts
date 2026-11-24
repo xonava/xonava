@@ -7,7 +7,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../.
  * The D1 reference migrations (`migrations/d1/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables"])
+export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention"])
 
 /**
  * Default physical names of the D1 framework tables, as the reference migrations create them. The workflow, progress, record,
@@ -16,7 +16,10 @@ export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_f
  * `tag_generations` tables as Drizzle objects (`getTableColumns(table)` is their column map). The reference migrations' fixture-only
  * tables (`framework_records`, `framework_idempotency`, `framework_outbox`, `framework_audit`, `framework_cache_generations`,
  * `framework_leases`, `framework_finalizers`, `framework_ev1_business_effects`) are not part of the framework schema.
- * `framework_j1_jobs` is: the D1 job progress store fences its writes on it.
+ * The job progress table is `job_progress` (migration `0011`): the progress store fences its writes on the live claim of the `jobs` table.
+ * The reference migration 0001 still creates the fixture tables `framework_j1_jobs` and `framework_job_progress` (a published migration never
+ * drops a table); no store reads them any more. `jobFences` (`framework_j1_jobs`) stays in the schema as a deprecated export so existing
+ * drizzle-kit setups keep matching the database; it is removed in 0.5.0.
  */
 export const D1_FRAMEWORK_TABLES = Object.freeze({
   workflows: "framework_workflows",
@@ -29,8 +32,9 @@ export const D1_FRAMEWORK_TABLES = Object.freeze({
   auditRecords: "audit_records",
   outboxEvents: "outbox_events",
   tagGenerations: "tag_generations",
+  /** @deprecated The D1 job progress store no longer fences on this fixture table; it fences on the live claim of `jobs` and writes `job_progress`. Removed in 0.5.0. */
   jobFences: "framework_j1_jobs",
-  jobProgress: "framework_job_progress",
+  jobProgress: "job_progress",
   inboxRecords: "framework_inbox_records",
   outboxDeliveryRecords: "framework_outbox_delivery_records",
   leaseRecords: "framework_lease_records",
@@ -98,12 +102,16 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     seq: number("seq"),
     consumedAtMs: number("consumed_at_ms"),
     consumedRevision: number("consumed_revision"),
+    closedAtMs: number("closed_at_ms"),
+    closedReason: text("closed_reason"),
   }, (t) => [
     foreignKey({ name: `${names.workflowSignals}_instance_id_fk`, columns: [t.instanceId], foreignColumns: [workflows.id] }).onDelete("cascade"),
     uniqueIndex(`${names.workflowSignals}_seq_uq`).on(t.seq),
     primaryKey({ columns: [t.instanceId, t.id] }),
     index(`${names.workflowSignals}_id_idx`).on(t.id),
-    index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.seq).where(sql.raw("consumed_at_ms IS NULL")),
+    index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.seq).where(sql.raw("consumed_at_ms IS NULL AND closed_at_ms IS NULL")),
+    index(`${names.workflowSignals}_closed_idx`).on(t.closedAtMs).where(sql.raw("closed_at_ms IS NOT NULL")),
+    index(`${names.workflowSignals}_consumed_idx`).on(t.consumedAtMs).where(sql.raw("consumed_at_ms IS NOT NULL")),
   ])
 
   const jobs = sqliteTable(names.jobs, {
@@ -182,6 +190,8 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     description: text("description"),
     failureCount: number("failure_count").notNull().default(0),
     authority: text("authority"),
+    quarantinedAt: ms("quarantined_at"),
+    quarantineReason: text("quarantine_reason"),
   }, (t) => [index(`${names.schedules}_due_idx`).on(t.enabled, t.nextRunAt)])
 
   const idempotencyReceipts = sqliteTable(names.idempotencyReceipts, {
@@ -248,6 +258,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     generation: number("generation").notNull(),
   })
 
+  /** @deprecated Fixture table no store reads any more (see `jobProgress`). Removed in 0.5.0. */
   const jobFences = sqliteTable(names.jobFences, {
     id: text("id").primaryKey(),
     workerId: text("worker_id").notNull(),
@@ -263,7 +274,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     percent: real("percent"),
     checkpoint: text("checkpoint"),
     updatedAtMs: number("updated_at_ms").notNull(),
-  }, (t) => [foreignKey({ name: `${names.jobProgress}_job_id_fk`, columns: [t.jobId], foreignColumns: [jobFences.id] }).onDelete("cascade")])
+  })
 
   const recordTable = (name: string) => sqliteTable(name, {
     recordKey: text("record_key").primaryKey(),
@@ -355,6 +366,7 @@ export const xonavaIdempotencyAssertions: D1FrameworkSchema["idempotencyAssertio
 export const xonavaAuditRecords: D1FrameworkSchema["auditRecords"] = defaults.auditRecords
 export const xonavaOutboxEvents: D1FrameworkSchema["outboxEvents"] = defaults.outboxEvents
 export const xonavaTagGenerations: D1FrameworkSchema["tagGenerations"] = defaults.tagGenerations
+/** @deprecated `framework_j1_jobs` is a fixture table; the D1 job progress store fences on the live claim of `jobs` and writes `job_progress` (`xonavaJobProgress`). Removed in 0.5.0. */
 export const xonavaJobFences: D1FrameworkSchema["jobFences"] = defaults.jobFences
 export const xonavaJobProgress: D1FrameworkSchema["jobProgress"] = defaults.jobProgress
 export const xonavaInboxRecords: D1FrameworkSchema["inboxRecords"] = defaults.inboxRecords

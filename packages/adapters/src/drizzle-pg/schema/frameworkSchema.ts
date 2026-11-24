@@ -6,7 +6,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTa
  * The PostgreSQL reference migrations (`migrations/postgres/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables"])
+export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention"])
 
 /**
  * Default physical names of the PostgreSQL framework tables, as the reference migrations create them. The stores that read and
@@ -98,12 +98,17 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     seq: bigintNumber("seq").notNull().generatedAlwaysAsIdentity(),
     consumedAt: timestamptz("consumed_at"),
     consumedRevision: bigintNumber("consumed_revision"),
+    closedAt: timestamptz("closed_at"),
+    closedReason: text("closed_reason"),
   }, (t) => [
     foreignKey({ name: `${names.workflowSignals}_instance_id_fkey`, columns: [t.instanceId], foreignColumns: [workflows.id] }).onDelete("cascade"),
     unique(`${names.workflowSignals}_seq_uq`).on(t.seq),
     primaryKey({ name: `${names.workflowSignals}_pkey`, columns: [t.instanceId, t.id] }),
     index(`${names.workflowSignals}_id_idx`).on(t.id),
-    index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.seq).where(sql.raw("consumed_at IS NULL")),
+    index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.seq).where(sql.raw("consumed_at IS NULL AND closed_at IS NULL")),
+    index(`${names.workflowSignals}_closed_idx`).on(t.closedAt).where(sql.raw("closed_at IS NOT NULL")),
+    index(`${names.workflowSignals}_consumed_idx`).on(t.consumedAt).where(sql.raw("consumed_at IS NOT NULL")),
+    check(`${names.workflowSignals}_closed_chk`, sql.raw("(closed_at IS NULL AND closed_reason IS NULL) OR (closed_at IS NOT NULL AND closed_reason IN ('terminal', 'cancelled') AND consumed_at IS NULL)")),
   ])
 
   const jobs = table(names.jobs, {
@@ -182,6 +187,8 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     description: text("description"),
     failureCount: integer("failure_count").notNull().default(0),
     authority: text("authority"),
+    quarantinedAt: timestamptz("quarantined_at"),
+    quarantineReason: text("quarantine_reason"),
   }, (t) => [index(`${names.schedules}_due_idx`).on(t.enabled, t.nextRunAt)])
 
   const idempotencyReceipts = table(names.idempotencyReceipts, {

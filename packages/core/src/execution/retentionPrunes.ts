@@ -3,6 +3,7 @@ import {
   type AuditRetentionPort, type IdempotencyRetentionPolicy, type IdempotencyRetentionPort, type InboxRetentionPort,
   type OutboxRetentionPort, type OutboxTableRetentionPort,
 } from "../events"
+import { validateWorkflowSignalPrune, type WorkflowSignalRetentionPort } from "../workflow/signalRetention"
 import { validateJobProgressPrune, validateJobPrune, type JobProgressRetentionPort, type JobRetentionPort } from "./jobRetention"
 import type { RetentionPrune } from "./retentionRunner"
 
@@ -50,4 +51,13 @@ export function outboxTableRetentionPrune(store: OutboxTableRetentionPort, optio
 export function auditRetentionPrune(store: AuditRetentionPort, options: RetentionPruneOptions & { readonly olderThanMs: number }): RetentionPrune {
   const { limit } = validateAuditPrune({ olderThanMs: options.olderThanMs, ...(options.limit === undefined ? {} : { limit: options.limit }) })
   return { name: options.name ?? "audit", limit, run: (batch) => store.prune({ olderThanMs: options.olderThanMs, limit: batch }) }
+}
+
+/**
+ * Deletes settled workflow signal receipts (closed because their instance ended, or consumed) older than `olderThanMs`; receipts
+ * still pending for a live instance, and the receipt a live instance's current step resumed from, are kept.
+ */
+export function workflowSignalRetentionPrune(store: WorkflowSignalRetentionPort, options: RetentionPruneOptions & { readonly olderThanMs: number }): RetentionPrune {
+  const { limit } = validateWorkflowSignalPrune({ olderThanMs: options.olderThanMs, ...(options.limit === undefined ? {} : { limit: options.limit }) })
+  return { name: options.name ?? "workflow-signals", limit, run: (batch) => store.prune({ olderThanMs: options.olderThanMs, limit: batch }) }
 }

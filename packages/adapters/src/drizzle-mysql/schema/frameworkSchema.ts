@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -138,6 +138,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     aggregateId: id("aggregate_id", 100).notNull(),
     payload: json("payload").notNull(),
     occurredAt: ms("occurred_at").notNull(),
+    createdAt: ms("created_at").notNull().default(NOW),
   }, (t) => [unique(`${names.outbox}_scope_key_uq`).on(t.idempotencyScope, t.idempotencyKey)])
 
   const cacheGenerations = table(names.cacheGenerations, {
@@ -212,11 +213,15 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     seq: bigintNumber("seq").notNull().autoincrement(),
     consumedAt: ms("consumed_at"),
     consumedRevision: bigintNumber("consumed_revision"),
+    closedAt: ms("closed_at"),
+    closedReason: id("closed_reason", 16),
   }, (t) => [
     unique(`${names.workflowSignals}_seq_uq`).on(t.seq),
     primaryKey({ columns: [t.instanceId, t.id] }),
     index(`${names.workflowSignals}_id_idx`).on(t.id),
-    index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.consumedAt, t.seq),
+    index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.consumedAt, t.closedAt, t.seq),
+    index(`${names.workflowSignals}_closed_idx`).on(t.closedAt),
+    index(`${names.workflowSignals}_consumed_idx`).on(t.consumedAt),
   ])
 
   const jobs = table(names.jobs, {
@@ -307,6 +312,8 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     description: varchar("description", { length: 255 }),
     failureCount: int("failure_count").notNull().default(0),
     authority: mediumtext("authority"),
+    quarantinedAt: ms("quarantined_at"),
+    quarantineReason: id("quarantine_reason", 32),
   }, (t) => [index(`${names.schedules}_due_idx`).on(t.enabled, t.nextRunAt)])
 
   const schemaVersion = table(names.schemaVersion, {

@@ -2,7 +2,8 @@ import { encodeStartAuthority } from "@xonava/core/workflow"
 import { readStoredAuthority } from "../drizzle-shared/executionAuthority"
 import type { StartWorkflowInput, WorkflowFence, WorkflowStore } from "@xonava/core/workflow"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal, WorkflowSignalDelivery } from "@xonava/core/workflow"
-import { assertWorkflowDurableValue, isWorkflowSignalWait, resolveWorkflowSignalDedupe } from "@xonava/core/workflow"
+import { assertWorkflowDurableValue, isWorkflowSignalWait, resolveWorkflowSignalDedupe, validateWorkflowSignalPrune, workflowSignalClosedReason } from "@xonava/core/workflow"
+import type { WorkflowSignalPruneRequest, WorkflowSignalPruneResult, WorkflowSignalRetentionPort } from "@xonava/core/workflow"
 import { decodeWorkflowFailure, encodeWorkflowFailure } from "../drizzle-shared/workflowFailureCodec"
 
 interface D1Result { success: boolean; meta?: { changes?: number }; results?: Record<string, unknown>[] }
@@ -13,7 +14,7 @@ function decode(row: Record<string,unknown>): WorkflowInstance { return { id:Str
 const NOW = "CAST(unixepoch('subsec')*1000 AS INTEGER)"
 const TERMINAL = "('succeeded','failed','cancelled','compensation_failed')"
 function decodeSignal(row: Record<string,unknown>|null): WorkflowSignal|null { if(!row) return null; let payload:unknown; try { payload=JSON.parse(String(row.payload)) } catch { return null } if(!payload||typeof payload!=="object"||Array.isArray(payload)) return null; return { id:String(row.id),instanceId:String(row.instance_id),name:String(row.name),payload:payload as Record<string,unknown>,deliveredAt:new Date(Number(row.delivered_at_ms)) } }
-export class DrizzleD1WorkflowStore implements WorkflowStore {
+export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowSignalRetentionPort {
   constructor(private readonly db:D1Database){}
   async start(input:StartWorkflowInput):Promise<WorkflowInstance>{ assertWorkflowDurableValue(input.variables); const authority=encodeStartAuthority(input); await this.db.prepare(`INSERT INTO framework_workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables${authority===null?"":",authority"},created_at_ms,updated_at_ms) VALUES (?,?,?,?, 'pending',?,?${authority===null?"":",?"},CAST(unixepoch('subsec')*1000 AS INTEGER),CAST(unixepoch('subsec')*1000 AS INTEGER))`).bind(input.id,input.workflowType,input.workflowVersion,JSON.stringify(input.executionScope),input.initialStep,JSON.stringify(input.variables),...(authority===null?[]:[authority])).run(); return (await this.get(input.id))! }
   async get(id:string):Promise<WorkflowInstance|null>{ const row=await this.db.prepare("SELECT * FROM framework_workflows WHERE id=?").bind(id).first(); return row?decode(row):null }
@@ -43,10 +44,15 @@ export class DrizzleD1WorkflowStore implements WorkflowStore {
     const fenceBinds=[f.instanceId,f.workerId,f.claimToken,f.revision]
     const common=[next.workflowVersion,next.currentStep,JSON.stringify(next.variables),JSON.stringify(next.compensationStack),next.waitingSignal,next.outcome,encodeWorkflowFailure(next.failure)] as const
     if(!isWorkflowSignalWait(next)){
-      const r=await this.db.prepare(`UPDATE framework_workflows SET workflow_version=?,status=?,current_step=?,variables=?,step_attempt=?,compensation_stack=?,waiting_signal=?,wake_at_ms=?,outcome=?,failure=?,resume_signal_id=?,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at_ms=NULL,updated_at_ms=${NOW} WHERE ${fenced}`).bind(next.workflowVersion,next.status,next.currentStep,JSON.stringify(next.variables),next.stepAttempt,JSON.stringify(next.compensationStack),next.waitingSignal,next.wakeAt?.getTime()??null,next.outcome,encodeWorkflowFailure(next.failure),next.resumeSignalId??null,...fenceBinds).run()
-      return r.meta?.changes===1
+      const update=this.db.prepare(`UPDATE framework_workflows SET workflow_version=?,status=?,current_step=?,variables=?,step_attempt=?,compensation_stack=?,waiting_signal=?,wake_at_ms=?,outcome=?,failure=?,resume_signal_id=?,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at_ms=NULL,updated_at_ms=${NOW} WHERE ${fenced}`).bind(next.workflowVersion,next.status,next.currentStep,JSON.stringify(next.variables),next.stepAttempt,JSON.stringify(next.compensationStack),next.waitingSignal,next.wakeAt?.getTime()??null,next.outcome,encodeWorkflowFailure(next.failure),next.resumeSignalId??null,...fenceBinds)
+      const closedReason=workflowSignalClosedReason(next.status)
+      if(closedReason===null) return (await update.run()).meta?.changes===1
+      // An instance that ends takes its pending receipts with it, in the same batch: the close runs only when the fenced update changed the row (`changes()`),
+      // and D1 runs a batch as one transaction, so a delivery is either stored before it (and closed here) or finds the instance terminal and stores nothing.
+      const results=await this.db.batch([update,this.closePendingSignals(f.instanceId,closedReason)])
+      return results[0]?.meta?.changes===1
     }
-    const consume=this.db.prepare(`UPDATE framework_workflow_signals SET consumed_at_ms=${NOW},consumed_revision=? WHERE seq=(SELECT seq FROM framework_workflow_signals WHERE instance_id=? AND name=? AND consumed_at_ms IS NULL ORDER BY seq LIMIT 1) AND EXISTS (SELECT 1 FROM framework_workflows WHERE ${fenced})`).bind(f.revision+1,f.instanceId,next.waitingSignal,...fenceBinds)
+    const consume=this.db.prepare(`UPDATE framework_workflow_signals SET consumed_at_ms=${NOW},consumed_revision=? WHERE seq=(SELECT seq FROM framework_workflow_signals WHERE instance_id=? AND name=? AND consumed_at_ms IS NULL AND closed_at_ms IS NULL ORDER BY seq LIMIT 1) AND EXISTS (SELECT 1 FROM framework_workflows WHERE ${fenced})`).bind(f.revision+1,f.instanceId,next.waitingSignal,...fenceBinds)
     const resumed=`(SELECT id FROM framework_workflow_signals WHERE instance_id=? AND name=? AND consumed_revision=?)`
     const resumeBinds=[f.instanceId,next.waitingSignal,f.revision+1]
     const update=this.db.prepare(`UPDATE framework_workflows SET workflow_version=?,status=CASE WHEN ${resumed} IS NOT NULL THEN 'pending' ELSE ? END,current_step=?,variables=?,step_attempt=CASE WHEN ${resumed} IS NOT NULL THEN 0 ELSE ? END,compensation_stack=?,waiting_signal=?,wake_at_ms=CASE WHEN ${resumed} IS NOT NULL THEN NULL ELSE ? END,outcome=?,failure=?,resume_signal_id=${resumed},revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at_ms=NULL,updated_at_ms=${NOW} WHERE ${fenced}`).bind(common[0],...resumeBinds,next.status,common[1],common[2],...resumeBinds,next.stepAttempt,common[3],common[4],...resumeBinds,next.wakeAt?.getTime()??null,common[5],common[6],...resumeBinds,...fenceBinds)
@@ -65,14 +71,30 @@ export class DrizzleD1WorkflowStore implements WorkflowStore {
     const global=resolveWorkflowSignalDedupe(signal.dedupe)==="global"?1:0
     const waiting=`status='waiting' AND wake_at_ms IS NULL AND waiting_signal=?`
     const insert=this.db.prepare(`INSERT INTO framework_workflow_signals (id,instance_id,name,payload,delivered_at_ms,seq) SELECT ?,?,?,?,${NOW},(SELECT COALESCE(MAX(seq),0)+1 FROM framework_workflow_signals) WHERE EXISTS (SELECT 1 FROM framework_workflows WHERE id=? AND status NOT IN ${TERMINAL}) AND NOT EXISTS (SELECT 1 FROM framework_workflow_signals WHERE id=? AND (?=1 OR instance_id=?))`).bind(signal.id,signal.instanceId,signal.name,JSON.stringify(signal.payload),signal.instanceId,signal.id,global,signal.instanceId)
-    const consume=this.db.prepare(`UPDATE framework_workflow_signals SET consumed_at_ms=${NOW},consumed_revision=(SELECT revision+1 FROM framework_workflows WHERE id=?) WHERE changes()=1 AND EXISTS (SELECT 1 FROM framework_workflows WHERE id=? AND ${waiting}) AND seq=(SELECT seq FROM framework_workflow_signals WHERE instance_id=? AND name=? AND consumed_at_ms IS NULL ORDER BY seq LIMIT 1)`).bind(signal.instanceId,signal.instanceId,signal.name,signal.instanceId,signal.name)
+    const consume=this.db.prepare(`UPDATE framework_workflow_signals SET consumed_at_ms=${NOW},consumed_revision=(SELECT revision+1 FROM framework_workflows WHERE id=?) WHERE changes()=1 AND EXISTS (SELECT 1 FROM framework_workflows WHERE id=? AND ${waiting}) AND seq=(SELECT seq FROM framework_workflow_signals WHERE instance_id=? AND name=? AND consumed_at_ms IS NULL AND closed_at_ms IS NULL ORDER BY seq LIMIT 1)`).bind(signal.instanceId,signal.instanceId,signal.name,signal.instanceId,signal.name)
     const wake=this.db.prepare(`UPDATE framework_workflows SET status='pending',wake_at_ms=NULL,step_attempt=0,resume_signal_id=(SELECT id FROM framework_workflow_signals WHERE instance_id=framework_workflows.id AND name=? AND consumed_revision=framework_workflows.revision+1),revision=revision+1,updated_at_ms=${NOW} WHERE changes()=1 AND id=? AND ${waiting}`).bind(signal.name,signal.instanceId,signal.name)
     const [result]=await this.db.batch([insert,consume,wake])
     if(result?.meta?.changes===1) return {delivered:true,duplicate:false}
     const state=await this.db.prepare("SELECT (SELECT 1 FROM framework_workflows WHERE id=?) AS instance,(SELECT 1 FROM framework_workflow_signals WHERE id=? AND (?=1 OR instance_id=?)) AS stored").bind(signal.instanceId,signal.id,global,signal.instanceId).first<{instance:number|null;stored:number|null}>()
     return {delivered:false,duplicate:state?.instance!=null&&state.stored!=null}
   }
-  async cancel(id:string):Promise<boolean>{ const r=await this.db.prepare(`UPDATE framework_workflows SET status=CASE WHEN json_array_length(compensation_stack)>0 THEN 'compensating' ELSE 'cancelled' END,outcome=CASE WHEN json_array_length(compensation_stack)>0 THEN NULL ELSE 'cancelled' END,failure=json_object('code','CANCELLED','message','Workflow was cancelled','step',current_step,'phase','execute','attempt',step_attempt,'at',strftime('%Y-%m-%dT%H:%M:%fZ','now')),step_attempt=0,waiting_signal=NULL,resume_signal_id=NULL,wake_at_ms=NULL,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at_ms=NULL,updated_at_ms=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE id=? AND status NOT IN ('succeeded','failed','cancelled','compensation_failed','compensating')`).bind(id).run(); return r.meta?.changes===1 }
+  /** Closes the pending receipts of an instance that just ended; runs only when the statement before it changed a row (`changes()`) and, for a cancellation, only when that row is now `cancelled`. */
+  private closePendingSignals(instanceId:string,reason:string){ return this.db.prepare(`UPDATE framework_workflow_signals SET closed_at_ms=${NOW},closed_reason=? WHERE changes()=1 AND instance_id=? AND consumed_at_ms IS NULL AND closed_at_ms IS NULL AND EXISTS (SELECT 1 FROM framework_workflows WHERE id=? AND status IN ${TERMINAL})`).bind(reason,instanceId,instanceId) }
+  async cancel(id:string):Promise<boolean>{ const update=this.db.prepare(`UPDATE framework_workflows SET status=CASE WHEN json_array_length(compensation_stack)>0 THEN 'compensating' ELSE 'cancelled' END,outcome=CASE WHEN json_array_length(compensation_stack)>0 THEN NULL ELSE 'cancelled' END,failure=json_object('code','CANCELLED','message','Workflow was cancelled','step',current_step,'phase','execute','attempt',step_attempt,'at',strftime('%Y-%m-%dT%H:%M:%fZ','now')),step_attempt=0,waiting_signal=NULL,resume_signal_id=NULL,wake_at_ms=NULL,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at_ms=NULL,updated_at_ms=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE id=? AND status NOT IN ('succeeded','failed','cancelled','compensation_failed','compensating')`).bind(id)
+    // One batch: an instance with nothing to compensate is cancelled at once and its pending receipts are closed with it; one that compensates first stays open.
+    const results=await this.db.batch([update,this.closePendingSignals(id,"cancelled")]); return results[0]?.meta?.changes===1 }
+  /**
+   * Deletes settled receipts older than `olderThanMs` by the database clock: closed receipts (the instance ended), then consumed ones the
+   * instance no longer names as the receipt of its current step. Two bounded statements share the limit; each is one atomic statement, and D1 serializes writes.
+   */
+  async prune(request:WorkflowSignalPruneRequest):Promise<WorkflowSignalPruneResult>{
+    const {olderThanMs,limit}=validateWorkflowSignalPrune(request)
+    const statement=(column:string,extra:string)=>`DELETE FROM framework_workflow_signals WHERE seq IN (SELECT s.seq FROM framework_workflow_signals s WHERE s.${column}<${NOW}-?${extra} ORDER BY s.${column},s.seq LIMIT ?)`
+    const unreferenced=" AND NOT EXISTS (SELECT 1 FROM framework_workflows w WHERE w.id=s.instance_id AND w.resume_signal_id=s.id)"
+    const closed=(await this.db.prepare(statement("closed_at_ms","")).bind(olderThanMs,limit).run()).meta?.changes??0
+    const consumed=closed>=limit?0:(await this.db.prepare(statement("consumed_at_ms",unreferenced)).bind(olderThanMs,limit-closed).run()).meta?.changes??0
+    return {deleted:closed+consumed}
+  }
   /** The latest receipt of this name by delivery order, pending or consumed (name-based lookup; see `getSignalById`). */
   async getSignal(instanceId:string,name:string):Promise<WorkflowSignal|null>{ return decodeSignal(await this.db.prepare("SELECT id,instance_id,name,payload,delivered_at_ms FROM framework_workflow_signals WHERE instance_id=? AND name=? ORDER BY seq DESC LIMIT 1").bind(instanceId,name).first()) }
   /** The receipt with this id for this instance, pending or consumed. */

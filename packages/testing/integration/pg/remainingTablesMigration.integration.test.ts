@@ -65,6 +65,8 @@ describe("PostgreSQL migration 0010_remaining_framework_tables", () => {
   it("is safe to re-run and records itself once", async () => {
     await pool.query((await file()).sql.replaceAll("framework_test", UPGRADED))
     await pool.query((await file()).sql.replaceAll("framework_test", FRESH))
+    // The files after 0010 apply on top of it, as they do on a deployment that upgrades one release at a time.
+    await applyShippedPgMigrations(pool, UPGRADED, Number.POSITIVE_INFINITY, 10)
     for (const schema of [UPGRADED, FRESH]) {
       expect((await pool.query(`SELECT count(*)::int AS n FROM ${schema}.xonava_schema_version WHERE migration_id = '0010_remaining_framework_tables'`)).rows[0].n).toBe(1)
       await expect(assertPgFrameworkSchemaVersion(pool, { schema })).resolves.toBeUndefined()

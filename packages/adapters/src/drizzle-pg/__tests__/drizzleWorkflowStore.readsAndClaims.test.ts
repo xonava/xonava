@@ -26,7 +26,7 @@ const none: PoolResponder = () => ({ rows: [], rowCount: 0 })
 const one: PoolResponder = () => ({ rows: [{}], rowCount: 1 })
 
 const LOCK = "SELECT 1 FROM public.workflows WHERE id=$1 AND lease_owner=$2 AND claim_token=$3 AND revision=$4 AND lease_expires_at>clock_timestamp() FOR UPDATE"
-const CONSUME = "UPDATE public.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE seq=(SELECT seq FROM public.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id"
+const CONSUME = "UPDATE public.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE seq=(SELECT seq FROM public.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL AND closed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id"
 const COMMIT_UPDATE = "UPDATE public.workflows SET workflow_version=$1,status=$2,current_step=$3,variables=$4,step_attempt=$5,compensation_stack=$6,waiting_signal=$7,wake_at=$8,outcome=$9,failure=$14,resume_signal_id=$15,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id=$10 AND lease_owner=$11 AND claim_token=$12 AND revision=$13"
 
 describe("workflow store reads and claims", () => {
@@ -100,14 +100,17 @@ describe("workflow store reads and claims", () => {
     expect(invalid.calls).toEqual([])
   })
 
-  it("cancel moves the instance to compensation or cancelled unless it is already finished", async () => {
-    const { store, calls } = build(one)
+  it("cancel moves the instance to compensation or cancelled unless it is already finished, in one transaction", async () => {
+    const { store, calls, events } = build((call) => (call.sql.startsWith("UPDATE public.workflows") ? { rows: [{ status: "compensating" }], rowCount: 1 } : none(call)))
     expect(await store.cancel("wf1")).toBe(true)
-    expect(statements(calls)).toEqual([[
-      "UPDATE public.workflows SET status=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN 'compensating' ELSE 'cancelled' END,outcome=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN NULL ELSE 'cancelled' END,failure=jsonb_build_object('code','CANCELLED','message','Workflow was cancelled','step',current_step,'phase','execute','attempt',step_attempt,'at',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')),step_attempt=0,waiting_signal=NULL,resume_signal_id=NULL,wake_at=NULL,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id=$1 AND status NOT IN ('succeeded','failed','cancelled','compensation_failed','compensating')",
+    expect(statements(calls)).toEqual([["BEGIN", []], [
+      "UPDATE public.workflows SET status=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN 'compensating' ELSE 'cancelled' END,outcome=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN NULL ELSE 'cancelled' END,failure=jsonb_build_object('code','CANCELLED','message','Workflow was cancelled','step',current_step,'phase','execute','attempt',step_attempt,'at',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')),step_attempt=0,waiting_signal=NULL,resume_signal_id=NULL,wake_at=NULL,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id=$1 AND status NOT IN ('succeeded','failed','cancelled','compensation_failed','compensating') RETURNING status",
       ["wf1"],
-    ]])
-    expect(await build(none).store.cancel("wf1")).toBe(false)
+    ], ["COMMIT", []]])
+    expect(events).toEqual(["BEGIN", "UPDATE PUBLIC.WORKFLOWS", "COMMIT", "release"])
+    const missing = build(none)
+    expect(await missing.store.cancel("wf1")).toBe(false)
+    expect(missing.events).toEqual(["BEGIN", "UPDATE PUBLIC.WORKFLOWS", "ROLLBACK", "release"])
     expect(await build(() => ({ rows: [], rowCount: 2 })).store.cancel("wf1")).toBe(false)
   })
 })

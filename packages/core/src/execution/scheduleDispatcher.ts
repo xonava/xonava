@@ -1,5 +1,5 @@
 import type { TimerClock } from "../kernel/clock"
-import type { JobStore, NewJob, CronTimezoneAdapter, JobRequester, JobStatus, PriorScheduleExecutionStatus } from "./types"
+import type { JobStore, NewJob, CronTimezoneAdapter, JobRequester, JobStatus, PriorScheduleExecutionStatus, ScheduleQuarantine } from "./types"
 import { assertTimerDelayWithinLimit, MAX_SCHEDULE_FAILURE_COUNT, scheduleCorrelationId } from "./types"
 import type { FencedScheduleClaim, ScheduleStore } from "./scheduleStore"
 import { computeScheduleOccurrences, shouldFireSchedule, calculateNextRun } from "./scheduleCalculator"
@@ -19,6 +19,11 @@ export interface MaterializeResult {
    * enqueued; the schedule stays due so the rest drain on later ticks.
    */
   backlogTruncated?: string[]
+  /**
+   * Schedules the store quarantined while claiming this tick (an unreadable row is set aside, not claimed, and the rest of the batch
+   * runs). Present only when the store quarantined something; clear a repaired row with `ScheduleQuarantineAdmin`.
+   */
+  quarantined?: ScheduleQuarantine[]
 }
 
 /** Clock/timer boundary used by schedule lease renewal. Timer handles are opaque. */
@@ -137,6 +142,11 @@ export async function materializeDueSchedules(args: {
     limit,
     now,
     leaseDurationMs,
+    onQuarantined: (quarantine) => {
+      // Detail-free on purpose: the id and a reason code, nothing from the row.
+      ;(result.quarantined ??= []).push({ scheduleId: quarantine.scheduleId, reason: quarantine.reason })
+      log.warn("Schedule quarantined", { workerId: args.workerId, scheduleId: quarantine.scheduleId, reason: quarantine.reason })
+    },
   })
   log.info("Schedules claimed", { workerId: args.workerId, claimed: claims.length, leaseDurationMs })
 

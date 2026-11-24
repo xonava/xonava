@@ -43,6 +43,8 @@ export async function applyD1Migration(database: D1FixtureDatabase, name: (typeo
       // Column additions to deployment-owned tables (jobs, schedules): one missing table or already-added column must not stop the others.
       if (index > 0 && /^ALTER TABLE \w+ ADD COLUMN /i.test(statement) && (isMissingTable(error) || isDuplicateColumn(error))) continue
       if (index === 0 && /^ALTER TABLE \w+ ADD COLUMN /i.test(statement) && isMissingTable(error)) continue
+      // The progress copy reads the deployment-owned jobs table; without it there is nothing to copy.
+      if (index > 0 && /^INSERT OR IGNORE INTO job_progress /i.test(statement) && isMissingTable(error)) continue
       throw error
     }
   }

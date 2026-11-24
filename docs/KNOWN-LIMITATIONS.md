@@ -82,6 +82,9 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0010_remaining_framework_tables.sql`  | Yes (0.4.5; the schema version check lists it); creates `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `audit_records`, `outbox_events` and `tag_generations` (with every column the earlier files add), and drops the fixture key from `job_progress` to `j1_jobs`; `IF NOT EXISTS`, so tables you created yourself are left as they are; apply it after `0009` (see [Upgrading to 0.4.5](#upgrading-to-045-framework-tables-you-created-yourself)) |
 | D1         | `0010_remaining_framework_tables.sql`  | Yes (0.4.5; the schema version check lists it); creates `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `idempotency_assertions` (with its ownership-fence trigger), `audit_records`, `outbox_events` and `tag_generations`; `IF NOT EXISTS`, so tables you created yourself are left as they are; apply it after `0009` (see [Upgrading to 0.4.5](#upgrading-to-045-framework-tables-you-created-yourself)) |
 | MySQL      | `0011_utc_timestamp_defaults.sql`      | Yes (0.5.0); changes six `DATETIME(3)` column defaults from `CURRENT_TIMESTAMP(3)` to `(UTC_TIMESTAMP(3))` so a row inserted without an explicit time gets UTC in any session zone. Metadata only (no rebuild). Needs MySQL 8.0.13 or later (expression defaults); apply it after `0010` |
+| PostgreSQL | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; without them a schedule row with an unreadable scope still fails the whole claim), and `closed_at` and `closed_reason` to `workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them); apply it after `0010` |
+| D1         | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; without them a schedule row with an unreadable scope still fails the whole claim), and `closed_at_ms` and `closed_reason` to `framework_workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them), and creates `job_progress`, the table the D1 job progress store uses (copying the progress rows of jobs that exist in `jobs`); apply it after `0010` |
+| MySQL      | `0012_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules`, which the schedule store reads, and `closed_at` and `closed_reason` to `workflow_signals` with the key that excludes closed receipts (the workflow store reads them; the key swap rebuilds that index), and `created_at` to `outbox` (`DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3))`, backfilled from `occurred_at`; needs MySQL 8.0.13 or later); apply it once, after `0011` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -193,16 +196,16 @@ Integration tests check them against the shipped migrations on every database. L
 - **Every database covers every table a store reads or writes** (0.4.5): workflows, workflow signals, jobs, job
   executions, job progress, schedules, idempotency receipts, audit records, outbox events, tag generations,
   inbox and outbox delivery records, lease records, temporal history, sequences and the schema version table
-  (on D1 also `framework_j1_jobs`, which the D1 job progress store fences on, and `idempotency_assertions`,
-  the table of the idempotency commit batch item). The job, schedule, idempotency, audit, outbox and tag generation
+  (on D1 also `idempotency_assertions`, the table of the idempotency commit batch item; D1 job progress is the
+  table `job_progress`, fenced on the live claim of `jobs`). The job, schedule, idempotency, audit, outbox and tag generation
   stores take these tables as Drizzle objects, so map them with `getTableColumns(xonavaJobs)` and so on; the
   physical names are the defaults and `createPgFrameworkSchema({ tables })` renames them. The reference files'
   fixture-only tables (`records`, the fixture `idempotency`, `outbox`, `audit`, `cache_generations`, `leases`,
   `finalizers`, `ev1_business_effects`, `j1_jobs` on PostgreSQL) are left out; the framework tables of the same
   purpose have other names on PostgreSQL and D1 (`idempotency_receipts`, `audit_records`, `outbox_events`,
   `tag_generations`), so the two sets never collide. MySQL covers every table except the sample `records`.
-- **The outbox table of PostgreSQL and D1 (`outbox_events`) has a `created_at` column** that the outbox table
-  retention ages; the MySQL outbox table has none, so MySQL retention needs a table with a `createdAt` column of your own.
+- **The outbox table of every database has a `created_at` column** that the outbox table retention ages
+  (`outbox_events` on PostgreSQL and D1, `outbox` on MySQL since `0012`), so retention targets the shipped table on all three.
 - **D1 triggers are not in the Drizzle schema.** Drizzle cannot declare triggers; keep
   `framework_temporal_heads_initial` and `framework_temporal_heads_transition` from D1 `0001` in a custom
   drizzle-kit migration.
@@ -241,6 +244,45 @@ and on D1 `idempotency_assertions`). What it does to a database that already has
   The shipped tables have other names precisely so that a database that applied `0001` needs no rename.
 - **PostgreSQL `0010` drops `job_progress_job_id_fkey`.** The key referenced the fixture table `j1_jobs`; with it, a progress write
   for a job of the `jobs` table failed with a foreign key violation. If you replaced the key with your own, re-add it after `0010`.
+
+### Upgrading to 0.4.5: quarantine and retention columns
+
+`0011` (PostgreSQL, D1) and `0012` (MySQL) add the columns the 0.4.5 quarantine and retention changes read and write. Each
+change below names the columns it adds.
+
+- **Schedule quarantine.** `schedules.quarantined_at` and `schedules.quarantine_reason` (nullable, no default, so no table is rewritten).
+  A claim that meets a schedule row whose scope cannot be decoded (a missing or unknown `scope`, a tenant schedule without
+  a tenant, a platform or system schedule that carries one) no longer throws: it marks the row, releases the lease it took,
+  returns the rest of the batch and reports the row (see [schedule quarantine](typescript/events-execution-workflow.md#schedule-quarantine)).
+  The MySQL store reads both columns, so apply `0012` before you run 0.4.5 workers. On PostgreSQL and D1 the columns are optional
+  in the column map you pass to the schedule store: a table without them keeps the old behaviour (the claim throws
+  `ValidationError`), so a map that predates `0011` still works (deprecated: the columns become required in 0.5.0, see [Deprecations](#deprecations)).
+- **Closed signal receipts.** `workflow_signals.closed_at` and `closed_reason` (nullable). The stores close the pending receipts
+  of an instance in the same transaction (D1: atomic batch) as the transition that makes it terminal or cancelled, never consume
+  them, and delete settled receipts through `prune` (see [workflow signal retention](typescript/events-execution-workflow.md#workflow-signal-retention)).
+  The stores read both columns on every signal statement, so apply the migration before you run 0.4.5 workers; there is no map to
+  keep without them. The pending index is dropped and created again so it excludes closed receipts (PostgreSQL skips this when
+  the index already excludes them; D1 and MySQL run it once), which holds a lock on `workflow_signals` while it rebuilds (short for a
+  receipt table). The migration does not touch receipts that are pending today for instances that already ended: they stay open
+  and are never pruned. Close them once if you want them gone, for example on PostgreSQL
+  `UPDATE workflow_signals s SET closed_at = clock_timestamp(), closed_reason = CASE w.status WHEN 'cancelled' THEN 'cancelled' ELSE 'terminal' END FROM workflows w WHERE w.id = s.instance_id AND w.status IN ('succeeded', 'failed', 'cancelled', 'compensation_failed') AND s.consumed_at IS NULL AND s.closed_at IS NULL`
+  (MySQL and D1 take the same shape with their own time functions). PostgreSQL also adds the check
+  `workflow_signals_closed_chk` (a closed receipt is never consumed); MySQL and D1 leave that to the store.
+
+- **MySQL outbox `created_at`.** `outbox.created_at` is added with the default `(UTC_TIMESTAMP(3))`, so the outbox sink needs no change and
+  new rows are stamped by the database. Existing rows are backfilled once with the earlier of their `occurred_at` and now (the event time is a
+  lower bound of when the row was written), so a backlog becomes eligible for outbox table retention as soon as its events are published; the prune still
+  deletes only rows whose event the delivery store reports published. The statement is not re-runnable (MySQL cannot guard `ADD COLUMN`): apply the file once.
+  Map the column as `createdAt` (the Drizzle export `xonavaOutbox` does) and pass the table to `createDrizzleMySqlOutboxTableRetention`.
+- **D1 job progress moves to `job_progress`.** The D1 progress store used to write `framework_job_progress` and fence on the
+  fixture table `framework_j1_jobs`, which no job store ever writes, so a write for a real job failed unless you mirrored the claim into
+  it by hand. It now fences on the live claim of the shipped `jobs` table (the job is `running`, with your worker, claim token,
+  attempt and an unexpired lease), reads and writes `job_progress`, and implements `JobProgressRetentionPort`: `prune`
+  deletes the rows of jobs that are gone or no longer `pending`, `retrying` or `running`. `0011` creates `job_progress` without a
+  foreign key and copies the progress rows whose job exists in `jobs`; SQLite cannot drop the old key and a published migration never
+  drops a table, so `framework_j1_jobs` and `framework_job_progress` stay, unused. Pass `jobsTable`, `progressTable`, `jobColumns` or
+  `fenceColumns` to the store for tables of your own. `jobProgress` of `createD1FrameworkSchema()` is now `job_progress`; `jobFences`
+  and `xonavaJobFences` stay as deprecated exports until 0.5.0 (see [Deprecations](#deprecations)).
 
 ### Breaking changes in 0.4.0
 
@@ -380,9 +422,6 @@ These differences are intentional. The differential suites accept exactly these 
   A `datetime` column must hydrate as a `Date`, or as that exact canonical string. A column that stores
   datetimes as text in another format compares as text, so a date-time equality policy does not match
   it. `date` literals stay `YYYY-MM-DD` and match both string and `Date` hydration.
-- **Unknown schedule scope.** A schedule row whose `scope` is missing or invalid makes
-  `claimDueSchedules` raise `ValidationError` while the claimed rows are mapped. Other schedules in the
-  same batch keep their leases until those leases expire. They run late, not twice.
 
 ## Operations and transactions
 
@@ -458,6 +497,12 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Deprecations
 
+- **`xonavaJobFences` and `jobFences` of `createD1FrameworkSchema()` (`framework_j1_jobs`).** The D1 job progress store no longer
+  fences on this fixture table; it fences on the live claim of `jobs` and writes `job_progress` (`xonavaJobProgress`). The export and
+  the schema key stay so existing drizzle-kit setups keep matching the database, and are removed in 0.5.0.
+- **Schedule column maps without `quarantinedAt` and `quarantineReason` (PostgreSQL and D1).** A map that omits them keeps the old
+  behaviour (a schedule row with an unreadable scope fails the whole claim with `ValidationError`). That compatibility path is
+  deprecated: in 0.5.0 both columns become required, like `failureCount`. Map them now (the Drizzle schema exports already do).
 - **`compileFramework` `certifications` and `evidenceArtifactDigests`.** They bind certificate evidence to the application
   `sourceRevision`, which shipped adapter certificates cannot match. Pass `certificateSets` (from `verifyCertificateSet`) instead;
   both options keep working until they are removed in 0.5.0.
@@ -497,9 +542,8 @@ These differences are intentional. The differential suites accept exactly these 
   repository passes the real total through and omits it when its re-check drops a row.
 - **List cursors** do not expire unless the list handler sets the opt-in `cursorTtlMs`.
 - **Tenant idempotency scopes** have two encodings, `fscope:v1:` and `tenant:N:`. Both are recognised.
-- **Outbox table and D1 job-progress retention.** Outbox table rows are deleted only once the delivery store reports
-  their event published, so keep that retention shorter than the delivery-record retention. D1 job-progress rows (fenced
-  by a lease table without job status) are not pruned and grow until you delete them.
+- **Outbox table retention.** Outbox table rows are deleted only once the delivery store reports
+  their event published, so keep that retention shorter than the delivery-record retention.
 
 ## Jobs and schedules
 
@@ -548,8 +592,6 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Workflows
 
-- **Pending receipts of terminal instances.** Pending signal receipts of an instance that later becomes
-  terminal or is cancelled are retained and never consumed.
 - **Buffered signals** are kept pending and consumed, at most once and oldest first, by the next `wait`
   for that name. Consumption is atomic with that `wait`'s commit.
 

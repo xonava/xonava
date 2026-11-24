@@ -122,7 +122,7 @@ describe("schedule dispatcher", () => {
 
     const result = await materializeDueSchedules({ ...stores, workerId: "worker-1", now })
 
-    expect(stores.claimDueSchedules).toHaveBeenCalledWith({ workerId: "worker-1", limit: 20, now, leaseDurationMs: 30_000 })
+    expect(stores.claimDueSchedules).toHaveBeenCalledWith({ workerId: "worker-1", limit: 20, now, leaseDurationMs: 30_000, onQuarantined: expect.any(Function) })
     expect(result).toMatchObject({ schedulesProcessed: 1, jobsEnqueued: 1, errors: [] })
     expect(stores.enqueued[0]?.job).toMatchObject({ jobType: "test.job", payload: { source: "schedule" }, runAt: now, idempotencyKey: "schedule:schedule-1:2026-08-01T10:00:00.000Z" })
     expect(stores.getByIdempotencyKey).toHaveBeenCalledWith({

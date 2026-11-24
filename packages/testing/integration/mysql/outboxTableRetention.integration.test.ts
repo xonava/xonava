@@ -1,29 +1,41 @@
 import mysql from "mysql2/promise"
-import type { RowDataPacket } from "mysql2/promise"
+import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
 import { drizzle } from "drizzle-orm/mysql2"
-import { datetime, mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import { createDrizzleMySqlOutboxTableRetention, createMySqlOutboxStore } from "@xonava/adapters/drizzle-mysql"
+import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
 import { mysqlCertificationUrl } from "./database.js"
 import { OUTBOX_RETENTION_SCOPE, defineOutboxTableRetentionScenarios } from "../shared/outboxTableRetention.js"
+import { applyShippedMySqlMigrations, mysqlPoolFor } from "./frameworkMigrations.js"
 
-const outbox = mysqlTable("df_outbox_retention", { id: varchar("id", { length: 100 }).primaryKey(), idempotencyScope: varchar("idempotency_scope", { length: 255 }).notNull(), createdAt: datetime("created_at", { mode: "date", fsp: 3 }).notNull() })
+const DATABASE = "framework_df_outbox_retention"
+// The table is the shipped one: the reference migrations applied to a database of its own, mapped with the adapter's Drizzle schema.
+const { outbox } = createMySqlFrameworkSchema()
 
 describe("MySQL outbox table retention", () => {
-  const pool = mysql.createPool({ uri: mysqlCertificationUrl(), connectionLimit: 8 })
-  const delivery = createMySqlOutboxStore(pool, "df_outbox_retention_records")
+  let pool: Pool
+  let delivery: ReturnType<typeof createMySqlOutboxStore>
+  let retention: ReturnType<typeof createDrizzleMySqlOutboxTableRetention>
   beforeAll(async () => {
-    for (const table of ["df_outbox_retention", "df_outbox_retention_records"]) await pool.query(`DROP TABLE IF EXISTS ${table}`)
-    await pool.query("CREATE TABLE df_outbox_retention (id VARCHAR(100) PRIMARY KEY, idempotency_scope VARCHAR(255) NOT NULL, created_at DATETIME(3) NOT NULL) ENGINE=InnoDB")
+    const admin = mysql.createPool({ uri: mysqlCertificationUrl(), connectionLimit: 2 })
+    await admin.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``)
+    await admin.query(`CREATE DATABASE \`${DATABASE}\``)
+    await admin.end()
+    pool = mysqlPoolFor(DATABASE)
+    await applyShippedMySqlMigrations(pool)
+    delivery = createMySqlOutboxStore(pool, "df_outbox_retention_records")
     await pool.query("CREATE TABLE df_outbox_retention_records (record_key VARCHAR(512) PRIMARY KEY, record JSON NULL, revision BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB")
+    retention = createDrizzleMySqlOutboxTableRetention(drizzle(pool) as never, outbox, { delivery })
   })
-  afterAll(async () => { for (const table of ["df_outbox_retention", "df_outbox_retention_records"]) await pool.query(`DROP TABLE IF EXISTS ${table}`); await pool.end() })
+  afterAll(async () => { await pool.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``); await pool.end() })
   defineOutboxTableRetentionScenarios({
     label: "mysql",
-    retention: createDrizzleMySqlOutboxTableRetention(drizzle(pool) as never, outbox, { delivery }),
-    delivery,
-    reset: async () => { await pool.query("DELETE FROM df_outbox_retention"); await pool.query("DELETE FROM df_outbox_retention_records") },
-    insert: async (id, ageMs) => { await pool.query("INSERT INTO df_outbox_retention (id, idempotency_scope, created_at) VALUES (?, ?, TIMESTAMPADD(MICROSECOND, ? * -1000, UTC_TIMESTAMP(3)))", [id, OUTBOX_RETENTION_SCOPE, ageMs]) },
-    ids: async () => ((await pool.query<RowDataPacket[]>("SELECT id FROM df_outbox_retention ORDER BY id"))[0] as { id: string }[]).map((row) => row.id),
+    retention: new Proxy({} as typeof retention, { get: (_target, property) => (...args: unknown[]) => ((retention as never)[property as never] as (...a: unknown[]) => unknown).apply(retention, args) }),
+    delivery: new Proxy({} as typeof delivery, { get: (_target, property) => (...args: unknown[]) => ((delivery as never)[property as never] as (...a: unknown[]) => unknown).apply(delivery, args) }),
+    reset: async () => { await pool.query("DELETE FROM outbox"); await pool.query("DELETE FROM df_outbox_retention_records") },
+    insert: async (id, ageMs) => {
+      await pool.query("INSERT INTO outbox (id, idempotency_scope, idempotency_key, event_fingerprint, event_type, event_version, aggregate_type, aggregate_id, payload, occurred_at, created_at) VALUES (?, ?, ?, 'fp', 'e.created', 1, 'item', ?, '{}', UTC_TIMESTAMP(3), TIMESTAMPADD(MICROSECOND, ? * -1000, UTC_TIMESTAMP(3)))", [id, OUTBOX_RETENTION_SCOPE, id, id, ageMs])
+    },
+    ids: async () => ((await pool.query<RowDataPacket[]>("SELECT id FROM outbox ORDER BY id"))[0] as { id: string }[]).map((row) => row.id),
   })
 })
