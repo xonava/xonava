@@ -286,7 +286,7 @@ change below names the columns it adds.
   foreign key and copies the progress rows whose job exists in `jobs`; SQLite cannot drop the old key and a published migration never
   drops a table, so `framework_j1_jobs` and `framework_job_progress` stay, unused. Pass `jobsTable`, `progressTable`, `jobColumns` or
   `fenceColumns` to the store for tables of your own. `jobProgress` of `createD1FrameworkSchema()` is now `job_progress`; `jobFences`
-  and `xonavaJobFences` stay as deprecated exports until 0.5.0 (see [Deprecations](#deprecations)).
+  and `xonavaJobFences` were removed in 0.5.0.
 
 ### Breaking changes in 0.4.0
 
@@ -389,7 +389,7 @@ you own and not to the session: create it with `timezone: "Z"` in `mysql2` (the 
 limits: the engine's own text form of a `TIMESTAMP` (what a string-mode column hydrates, and so what a cursor value carries) is relative to the session
 zone and round-trips only within one zone, and during the repeated hour of a daylight-saving change a named session zone cannot tell
 two instants of a `TIMESTAMP` apart in its text form (use a fixed offset or UTC). A time-zone test with a named zone needs the server's
-time zone tables loaded. `assertMySqlUtcSession` is deprecated (see [Deprecations](#deprecations)).
+time zone tables loaded.
 
 ### Workflow signal identifiers are per instance
 
@@ -506,9 +506,6 @@ These differences are intentional. The differential suites accept exactly these 
   (`frameworkSchemaCheckKey(datasourceKey)` is the key). The legacy mapping is removed in 0.5.0; the constant stays exported as the
   prefix of the per-datasource keys.
 
-- **`xonavaJobFences` and `jobFences` of `createD1FrameworkSchema()` (`framework_j1_jobs`).** The D1 job progress store no longer
-  fences on this fixture table; it fences on the live claim of `jobs` and writes `job_progress` (`xonavaJobProgress`). The export and
-  the schema key stay so existing drizzle-kit setups keep matching the database, and are removed in 0.5.0.
 - **Schedule column maps without `quarantinedAt` and `quarantineReason` (PostgreSQL and D1).** A map that omits them keeps the old
   behaviour (a schedule row with an unreadable scope fails the whole claim with `ValidationError`). That compatibility path is
   deprecated: in 0.5.0 both columns become required, like `failureCount`. Map them now (the Drizzle schema exports already do).
@@ -521,9 +518,6 @@ These differences are intentional. The differential suites accept exactly these 
 - **`InboxPort.replay()` `authorized: true`.** Any caller can pass this boolean. Pass `grant`, from
   `issueReplayGrant(plan, key)` in `@xonava/core/events`, instead. The boolean is still accepted when no
   grant is given and is removed in 0.5.0. A request with neither is refused.
-- **`defineInfrastructureRawDataAccess`.** Its structural result no longer opens raw access. Use
-  `issueRawDataAccessGrant` and `openRawDataAccess` from `@xonava/core/operation`; the function is removed
-  in 0.5.0.
 - **`execution: { kind: "retryable-transaction" }`.** It overlaps with whole-operation retry. Declare
   `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } }` instead (see
   [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); the execution mode is removed
@@ -534,12 +528,6 @@ These differences are intentional. The differential suites accept exactly these 
 - **`legacyAuthority` on the job and workflow dispatchers.** It claims and runs records that have no stored execution authority
   as a named system identity during migration. It is removed in 0.5.0; from then on a record without authority is never run.
   See [Jobs and schedules](#jobs-and-schedules).
-- **`NewOutboxRecord`.** Use `NewDurableOutboxRecord` (provenance required) or `NewInternalOutboxRecord`
-  (`kind: "internal"`) from `@xonava/core/events`; see [outbox provenance](spec/events/outbox-inbox.md#provenance).
-  The alias is the classified union, so a record without provenance and without `kind: "internal"` is now rejected at
-  registration. The alias is removed in 0.5.0.
-- **`assertMySqlUtcSession`.** The framework no longer depends on the session time zone (see
-  [MySQL session time zone](#mysql-session-time-zone)), so the check has no purpose of its own. It is removed in 0.5.0.
 
 ## Entities, queries, and idempotency
 
