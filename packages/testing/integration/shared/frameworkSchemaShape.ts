@@ -6,10 +6,14 @@ import { expect } from "vitest"
 /**
  * The normalized shape of one table, read either from a database catalog (after applying the shipped reference migrations) or
  * from a Drizzle table definition. The framework schema equivalence tests build both and compare them with `toEqual`.
+ *
+ * Tables, columns, types, nullability and primary keys are NOT part of the shape: the shipped column comparison
+ * (`assert*FrameworkSchemaColumns`, `drizzle-shared/frameworkColumns.ts`) is the single implementation of that part, and the tests
+ * call it. The shape holds only what that comparison does not cover: defaults, generated columns, identities, collations,
+ * unique constraints, indexes, checks and foreign keys.
  */
 export interface TableShape {
   readonly columns: Record<string, ColumnShape>
-  readonly primaryKey: readonly string[]
   /** Unique constraints and unique indexes other than the primary key, by name. */
   readonly uniques: Record<string, readonly string[]>
   /** Non-unique indexes by name: columns, and the partial-index predicate (normalized) or null. */
@@ -21,8 +25,6 @@ export interface TableShape {
 }
 
 export interface ColumnShape {
-  readonly type: string
-  readonly nullable: boolean
   readonly default: string | null
   /** Normalized expression and storage of a generated column, or null. */
   readonly generated: string | null

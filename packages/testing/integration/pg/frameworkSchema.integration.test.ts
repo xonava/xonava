@@ -4,7 +4,7 @@ import { getTableConfig, PgDialect, type PgTable } from "drizzle-orm/pg-core"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { runFrameworkStartupChecks } from "@xonava/core/bootstrap"
 import { ConfigurationError } from "@xonava/core/domain"
-import { assertPgFrameworkSchemaVersion, createPgFrameworkSchemaCheck } from "@xonava/adapters/drizzle-pg"
+import { assertPgFrameworkSchemaColumns, assertPgFrameworkSchemaVersion, createPgFrameworkSchemaCheck } from "@xonava/adapters/drizzle-pg"
 import { createPgFrameworkSchema, PG_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-pg/schema"
 import { pgCertificationUrl } from "./database.js"
 import { applyShippedPgMigrations as applyShipped } from "./frameworkMigrations.js"
@@ -31,11 +31,10 @@ async function catalogShapes(pool: pg.Pool, schema: string): Promise<Record<stri
     const constraints = (await pool.query("SELECT conname, contype, pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conrelid = $1::regclass AND contype IN ('c', 'f')", [oid])).rows
     shapes.push([table, {
       columns: sortedRecord(columns.map((column): [string, ColumnShape] => [column.column_name, {
-        type: column.data_type, nullable: column.is_nullable === "YES", default: column.column_default,
+        default: column.column_default,
         generated: column.is_generated === "ALWAYS" ? normalizeSqlExpression(`${column.generation_expression} stored`) : null,
         identity: column.is_identity === "YES" ? String(column.identity_generation).toLowerCase() : null,
       }])),
-      primaryKey: indexes.find((index) => index.primary)?.columns ?? [],
       uniques: sortedRecord(indexes.filter((index) => index.unique && !index.primary).map((index) => [index.name, index.columns])),
       indexes: sortedRecord(indexes.filter((index) => !index.unique).map((index) => [index.name, { columns: index.columns, where: index.predicate === null ? null : normalizeSqlExpression(index.predicate) }])),
       checks: sortedRecord(constraints.filter((constraint) => constraint.contype === "c").map((constraint) => [constraint.conname, constraint.definition])),
@@ -67,12 +66,10 @@ async function drizzleShapes(pool: pg.Pool, schema: string, tables: readonly PgT
     }
     shapes.push([config.name, {
       columns: sortedRecord(config.columns.map((column): [string, ColumnShape] => [column.name, {
-        type: column.getSQLType(), nullable: !column.notNull,
         default: column.default === undefined ? null : is(column.default, SQL) ? render(column.default) : String(column.default),
         generated: column.generated ? normalizeSqlExpression(`${render(column.generated.as as SQL)} stored`) : null,
         identity: column.generatedIdentity ? column.generatedIdentity.type : null,
       }])),
-      primaryKey: config.primaryKeys[0]?.columns.map((column) => column.name) ?? config.columns.filter((column) => column.primary).map((column) => column.name),
       uniques: sortedRecord([
         ...config.uniqueConstraints.map((unique): [string, string[]] => [unique.name!, unique.columns.map((column) => column.name)]),
         ...config.indexes.filter((index) => index.config.unique).map((index): [string, string[]] => [index.config.name!, index.config.columns.map((column) => (column as { name: string }).name)]),
@@ -107,6 +104,8 @@ describe("PostgreSQL framework schema matches the shipped reference migrations",
     const drizzle = await drizzleShapes(pool, SCHEMA, Object.values(createPgFrameworkSchema({ schema: SCHEMA })))
     expectSameTables(catalog, drizzle)
     expect(Object.keys(drizzle)).toHaveLength(18)
+    // Tables, columns, types, nullability and primary keys: the shipped comparison, the one implementation.
+    await expect(assertPgFrameworkSchemaColumns(pool, { schema: SCHEMA })).resolves.toBeUndefined()
   })
 
   it("keeps the shapes after the migrations are re-applied", async () => {

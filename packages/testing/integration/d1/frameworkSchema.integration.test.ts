@@ -4,7 +4,7 @@ import { getTableConfig, SQLiteSyncDialect, type SQLiteTable } from "drizzle-orm
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { runFrameworkStartupChecks } from "@xonava/core/bootstrap"
 import { ConfigurationError } from "@xonava/core/domain"
-import { assertD1FrameworkSchemaVersion, createD1FrameworkSchemaCheck, D1_IDEMPOTENCY_ASSERTION_CAPABILITY } from "@xonava/adapters/drizzle-d1"
+import { assertD1FrameworkSchemaColumns, assertD1FrameworkSchemaVersion, createD1FrameworkSchemaCheck, D1_IDEMPOTENCY_ASSERTION_CAPABILITY } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema, D1_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-d1/schema"
 import { applyShippedD1Migrations as applyShipped, d1MigrationStatements as statements } from "./frameworkMigrations.js"
 import { expectSameTables, normalizeSqlExpression, readShippedMigrations, sortedRecord, type ColumnShape, type TableShape } from "../shared/frameworkSchemaShape.js"
@@ -54,15 +54,10 @@ async function catalogShapes(db: D1): Promise<Record<string, TableShape>> {
       indexShapes.push({ name: String(index.name), unique: Number(index.unique) === 1, columns: (await all(db, `PRAGMA index_info('${String(index.name)}')`)).map((column) => String(column.name)), where: where === undefined ? null : normalizeSqlExpression(where) })
     }
     const keys = await all(db, `PRAGMA foreign_key_list('${table}')`)
-    const pk = columns.filter((column) => Number(column.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk))
     shapes.push([table, {
       columns: sortedRecord(columns.map((column): [string, ColumnShape] => [String(column.name), {
-        type: String(column.type).toLowerCase(),
-        // A non-INTEGER SQLite primary key accepts NULL unless declared NOT NULL; drizzle-kit declares it NOT NULL, which is stricter.
-        nullable: Number(column.notnull) === 0 && Number(column.pk) === 0,
         default: column.dflt_value === null ? null : String(column.dflt_value), generated: null, identity: null,
       }])),
-      primaryKey: pk.map((column) => String(column.name)),
       uniques: sortedRecord(indexShapes.filter((index) => index.unique).map((index) => [index.name, index.columns])),
       indexes: sortedRecord(indexShapes.filter((index) => !index.unique).map((index) => [index.name, { columns: index.columns, where: index.where }])),
       checks: sortedRecord(checkExpressions(String(sql)).map((expression) => [expression, expression])),
@@ -77,11 +72,9 @@ function drizzleShapes(tables: readonly SQLiteTable[]): Record<string, TableShap
     const config = getTableConfig(table)
     return [config.name, {
       columns: sortedRecord(config.columns.map((column): [string, ColumnShape] => [column.name, {
-        type: column.getSQLType().toLowerCase(), nullable: !column.notNull && !column.primary,
         default: column.default === undefined ? null : is(column.default, SQL) ? render(column.default) : typeof column.default === "string" ? `'${column.default}'` : String(column.default),
         generated: null, identity: null,
       }])),
-      primaryKey: config.primaryKeys[0]?.columns.map((column) => column.name) ?? config.columns.filter((column) => column.primary).map((column) => column.name),
       uniques: sortedRecord(config.indexes.filter((index) => index.config.unique).map((index) => [index.config.name, index.config.columns.map((column) => (column as { name: string }).name)])),
       indexes: sortedRecord(config.indexes.filter((index) => !index.config.unique).map((index) => [index.config.name, { columns: index.config.columns.map((column) => (column as { name: string }).name), where: index.config.where ? normalizeSqlExpression(render(index.config.where)) : null }])),
       checks: sortedRecord(config.checks.map((check) => { const value = normalizeSqlExpression(render(check.value)); return [value, value] })),
@@ -124,6 +117,8 @@ describe("D1 framework schema matches the shipped reference migrations", () => {
     const drizzle = drizzleShapes(Object.values(createD1FrameworkSchema()))
     expectSameTables(catalog, drizzle)
     expect(Object.keys(drizzle)).toHaveLength(20)
+    // Tables, columns, types, nullability and primary keys: the shipped comparison, the one implementation.
+    await expect(assertD1FrameworkSchemaColumns(db)).resolves.toBeUndefined()
   })
 
   it("leaves only the temporal triggers and the idempotency ownership fence to the reference migrations", async () => {
