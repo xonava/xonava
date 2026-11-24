@@ -82,8 +82,8 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0010_remaining_framework_tables.sql`  | Yes (0.4.5; the schema version check lists it); creates `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `audit_records`, `outbox_events` and `tag_generations` (with every column the earlier files add), and drops the fixture key from `job_progress` to `j1_jobs`; `IF NOT EXISTS`, so tables you created yourself are left as they are; apply it after `0009` (see [Upgrading to 0.4.5](#upgrading-to-045-framework-tables-you-created-yourself)) |
 | D1         | `0010_remaining_framework_tables.sql`  | Yes (0.4.5; the schema version check lists it); creates `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `idempotency_assertions` (with its ownership-fence trigger), `audit_records`, `outbox_events` and `tag_generations`; `IF NOT EXISTS`, so tables you created yourself are left as they are; apply it after `0009` (see [Upgrading to 0.4.5](#upgrading-to-045-framework-tables-you-created-yourself)) |
 | MySQL      | `0011_utc_timestamp_defaults.sql`      | Yes (0.5.0); changes six `DATETIME(3)` column defaults from `CURRENT_TIMESTAMP(3)` to `(UTC_TIMESTAMP(3))` so a row inserted without an explicit time gets UTC in any session zone. Metadata only (no rebuild). Needs MySQL 8.0.13 or later (expression defaults); apply it after `0010` |
-| PostgreSQL | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; without them a schedule row with an unreadable scope still fails the whole claim), and `closed_at` and `closed_reason` to `workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them); apply it after `0010` |
-| D1         | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; without them a schedule row with an unreadable scope still fails the whole claim), and `closed_at_ms` and `closed_reason` to `framework_workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them), and creates `job_progress`, the table the D1 job progress store uses (copying the progress rows of jobs that exist in `jobs`); apply it after `0010` |
+| PostgreSQL | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; the schedule store requires both in its column map since 0.5.0), and `closed_at` and `closed_reason` to `workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them); apply it after `0010` |
+| D1         | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; the schedule store requires both in its column map since 0.5.0), and `closed_at_ms` and `closed_reason` to `framework_workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them), and creates `job_progress`, the table the D1 job progress store uses (copying the progress rows of jobs that exist in `jobs`); apply it after `0010` |
 | MySQL      | `0012_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules`, which the schedule store reads, and `closed_at` and `closed_reason` to `workflow_signals` with the key that excludes closed receipts (the workflow store reads them; the key swap rebuilds that index), and `created_at` to `outbox` (`DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3))`, backfilled from `occurred_at`; needs MySQL 8.0.13 or later); apply it once, after `0011` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
@@ -217,9 +217,10 @@ Integration tests check them against the shipped migrations on every database. L
 A plan with several datasources now has one readiness requirement per datasource, `framework-schema-version:<datasource key>`,
 and READY needs a passed check for each. Pass `datasourceKey` to the adapter's check:
 `createPgFrameworkSchemaCheck(pool, { datasourceKey: "reporting" })`. A check for one datasource never satisfies another, and a failure
-names the datasource (`framework schema check failed for datasource reporting: ...`). A plan with exactly one datasource keeps
-working with a check created without `datasourceKey`; with several datasources that check satisfies none of them and
-`readyAfterStartupChecks` throws `framework readiness requirements missing: framework-schema-version:primary, ...`. Plans with
+names the datasource (`framework schema check failed for datasource reporting: ...`). In 0.4.5 a plan with exactly one datasource
+kept working with a check created without `datasourceKey`. That legacy mapping was removed in 0.5.0: a check without `datasourceKey`
+(key `framework-schema-version`) satisfies no plan, and `readyAfterStartupChecks` throws `framework readiness requirements missing: framework-schema-version:primary, ...`
+until the check is created with `datasourceKey`. Plans with
 several datasources that ran one check against one database must now check every database that holds framework tables. A definition
 cannot declare any `framework-schema-version` or `framework-schema-version:*` requirement, and neither can `satisfiedReadiness` claim one.
 
@@ -258,9 +259,10 @@ change below names the columns it adds.
   A claim that meets a schedule row whose scope cannot be decoded (a missing or unknown `scope`, a tenant schedule without
   a tenant, a platform or system schedule that carries one) no longer throws: it marks the row, releases the lease it took,
   returns the rest of the batch and reports the row (see [schedule quarantine](typescript/events-execution-workflow.md#schedule-quarantine)).
-  The MySQL store reads both columns, so apply `0012` before you run 0.4.5 workers. On PostgreSQL and D1 the columns are optional
-  in the column map you pass to the schedule store: a table without them keeps the old behaviour (the claim throws
-  `ValidationError`), so a map that predates `0011` still works (deprecated: the columns become required in 0.5.0, see [Deprecations](#deprecations)).
+  The MySQL store reads both columns, so apply `0012` before you run 0.4.5 workers. On PostgreSQL and D1 the columns were optional
+  in the column map you pass to the schedule store in 0.4.5. Since 0.5.0 they are required, like `failureCount`: a map without
+  `quarantinedAt` or `quarantineReason` is a type error and the store throws `ConfigurationError` at construction. Map both
+  (the Drizzle schema exports already do) and apply `0011` first.
 - **Closed signal receipts.** `workflow_signals.closed_at` and `closed_reason` (nullable). The stores close the pending receipts
   of an instance in the same transaction (D1: atomic batch) as the transition that makes it terminal or cancelled, never consume
   them, and delete settled receipts through `prune` (see [workflow signal retention](typescript/events-execution-workflow.md#workflow-signal-retention)).
@@ -501,20 +503,6 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Deprecations
 
-- **`FRAMEWORK_SCHEMA_VERSION_CHECK_KEY` as a startup check key (and a check created without `datasourceKey`).** The bare key stands
-  for "the" datasource, so it satisfies only a plan that declares exactly one. Create checks with `datasourceKey`
-  (`frameworkSchemaCheckKey(datasourceKey)` is the key). The legacy mapping is removed in 0.5.0; the constant stays exported as the
-  prefix of the per-datasource keys.
-
-- **Schedule column maps without `quarantinedAt` and `quarantineReason` (PostgreSQL and D1).** A map that omits them keeps the old
-  behaviour (a schedule row with an unreadable scope fails the whole claim with `ValidationError`). That compatibility path is
-  deprecated: in 0.5.0 both columns become required, like `failureCount`. Map them now (the Drizzle schema exports already do).
-- **`compileFramework` `certifications` and `evidenceArtifactDigests`.** They bind certificate evidence to the application
-  `sourceRevision`, which shipped adapter certificates cannot match. Pass `certificateSets` (from `verifyCertificateSet`) instead;
-  both options keep working until they are removed in 0.5.0.
-- **`requireProvenPersistenceCapability` and string `execution.evidence` on providers.** A provider-declared path string is a
-  self-claim. Use `verifyCertificateSet` and `assertCertifiedOperations` from `@xonava/core/bootstrap` (see
-  [certification](spec/certification.md)); both are removed in 0.5.0.
 - **`execution: { kind: "retryable-transaction" }`.** It overlaps with whole-operation retry. Declare
   `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } }` instead (see
   [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); the execution mode is removed

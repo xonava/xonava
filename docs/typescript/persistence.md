@@ -57,7 +57,7 @@ await runtime.readyAfterStartupChecks({
 
 Without the check, `ready()` and `readyAfterStartupChecks()` throw `framework readiness requirements missing: framework-schema-version:primary` (every datasource without a passed check is listed). A failing check names its datasource: `framework schema check failed for datasource reporting: ...`. A failing check rejects with its own error (for example `PostgreSQL framework schema is missing reference migrations: 0006_schema_version (not recorded in public.xonava_schema_version)`) and the runtime stays `SEALED`; fix the database and call `readyAfterStartupChecks` again. The key cannot be claimed through `satisfiedReadiness` (that throws), and a definition cannot declare a readiness requirement with that key: the compiler owns it. There is no opt-out. A plan without a datasource has no such requirement.
 
-A check created without `datasourceKey` is the legacy aggregate check: it satisfies a plan with exactly one datasource and nothing else (deprecated, see [Deprecations](../KNOWN-LIMITATIONS.md#deprecations)).
+A check created without `datasourceKey` carries the bare `framework-schema-version` key (the prefix `FRAMEWORK_SCHEMA_VERSION_CHECK_KEY`). It satisfies no plan: since 0.5.0 the legacy mapping of that key to the only datasource is gone, so always pass `datasourceKey`. Such a check is still useful as a plain `assert()` guard for stores and handlers.
 
 ### Column comparison
 

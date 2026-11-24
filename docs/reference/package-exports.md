@@ -33,7 +33,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/workflow` | Workflow definitions, state machine, dispatcher, store; `StartWorkflowInput.authority`, `WorkflowInstance.authority`, `WorkflowStepContext.authority`, `WorkflowDispatchOptions.legacyAuthority` and `authorityRevalidator` |
 | `@xonava/core/security` | Scope resolution and authorized execution plans (`createAuthorizedExecutionPlan`, `createUnrestrictedMutationPlan`); durable execution authority for deferred work (`DurableExecutionAuthorityV1`, `createDurableExecutionAuthority`, `deriveDurableExecutionAuthority`, `validateDurableExecutionAuthority`, `encodeDurableExecutionAuthority`, `decodeDurableExecutionAuthority`, `resolveRunAuthority`, `ExecutionAuthorityRevalidator`, `createFactBackedAuthorityRevalidator`, `LegacyExecutionAuthorityOptIn`) |
 | `@xonava/core/storage` | Attachment contract |
-| `@xonava/core/bootstrap` | Definition compilation, dependency/readiness/runtime plan, startup checks (`FrameworkStartupCheck`, `frameworkSchemaCheckKey`, `FRAMEWORK_SCHEMA_VERSION_CHECK_KEY`), schema guards (`createSchemaGuard`, `withSchemaGuard`, `SchemaGuard`) |
+| `@xonava/core/bootstrap` | Definition compilation, dependency/readiness/runtime plan, startup checks (`FrameworkStartupCheck`, `frameworkSchemaCheckKey`, `FRAMEWORK_SCHEMA_VERSION_CHECK_KEY`, the prefix of the per-datasource keys), schema guards (`createSchemaGuard`, `withSchemaGuard`, `SchemaGuard`) |
 | `@xonava/core/serialization` | Canonical JSON, fingerprints, envelopes, codecs, versions |
 
 ## Adapters
