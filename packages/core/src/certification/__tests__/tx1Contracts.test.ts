@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest"
-import { assertStreamingReadOptions, requireProvenPersistenceCapability } from "../../persistence"
+import { assertStreamingReadOptions, type CapabilityClaim } from "../../persistence"
 
 describe("TX1 persistence capability contracts", () => {
-  it("accepts only proven execution claims carrying evidence", () => {
-    expect(() => requireProvenPersistenceCapability({} as never, "read.streaming")).toThrow(/not proven/)
-    expect(() => requireProvenPersistenceCapability({ execution: { "read.streaming": { status: "experimental" } } } as never, "read.streaming")).toThrow(/not proven/)
-    expect(() => requireProvenPersistenceCapability({ execution: { "read.streaming": { status: "proven" } } } as never, "read.streaming")).toThrow(/not proven/)
-    expect(() => requireProvenPersistenceCapability({ execution: { "read.streaming": { status: "proven", evidence: "tx1/pg-stream.json" } } } as never, "read.streaming")).not.toThrow()
+  it("no longer exports the string-evidence gate or accepts evidence on a claim", async () => {
+    const persistence = await import("../../persistence")
+    expect("requireProvenPersistenceCapability" in persistence).toBe(false)
+    // @ts-expect-error a claim is a declaration only; `evidence` was removed in 0.5.0
+    const claim: CapabilityClaim = { status: "proven", evidence: "tx1/pg-stream.json" }
+    expect(claim.status).toBe("proven")
   })
 
   it("requires bounded, cancellable streaming", () => {

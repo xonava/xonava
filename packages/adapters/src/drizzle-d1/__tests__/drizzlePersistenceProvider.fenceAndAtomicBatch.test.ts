@@ -368,12 +368,12 @@ describe("d1 provider construction, adapter resolution and capabilities", () => 
       maxPageSize: 100, maxBindParams: 100, maxStatementBytes: 100_000, maxBatchItems: 100,
       execution: {
         "transaction.interactive": { status: "unsupported" },
-        "transaction.atomicBatch": { status: "proven", evidence: "framework-conformance/release/d1-guarantees.json" },
+        "transaction.atomicBatch": { status: "proven" },
         "locking.pessimistic": { status: "unsupported" },
         "bulk.versioned.atomic": { status: "unsupported" },
         "bulk.versioned.partial": { status: "unsupported" },
         "read.streaming": { status: "unsupported" },
-        "read.boundedPagedScan": { status: "proven", evidence: "framework-conformance/q1/query-envelope-conformance.json" },
+        "read.boundedPagedScan": { status: "proven" },
       },
     })
     expect(Object.isFrozen(provider.capabilities.execution)).toBe(true)

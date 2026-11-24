@@ -115,13 +115,13 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
     transactionTimeouts: true,
     maxPageSize: maxPageSize ?? 100,
     execution: Object.freeze({
-      "transaction.interactive": { status: "proven", evidence: "framework-conformance/release/pg-guarantees.json" },
+      "transaction.interactive": { status: "proven" },
       "transaction.atomicBatch": { status: "unsupported" },
       "locking.pessimistic": { status: "unsupported" },
       "bulk.versioned.atomic": { status: "unsupported" },
       "bulk.versioned.partial": { status: "unsupported" },
       "read.streaming": { status: "unsupported" },
-      "read.boundedPagedScan": { status: "proven", evidence: "framework-conformance/q1/query-envelope-conformance.json" },
+      "read.boundedPagedScan": { status: "proven" },
     }),
   }
 
