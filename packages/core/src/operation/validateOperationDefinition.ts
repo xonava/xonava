@@ -122,11 +122,10 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
  * `execution: { kind: "retryable-transaction" }` was removed in 0.5.0. A definition that still declares it is refused (a runtime
  * check for JavaScript callers; the type is gone for TypeScript ones) with the replacement named, before any other validation.
  */
-function assertExecutionModeNotRemoved(definition: unknown): void {
-  const execution = (definition as { execution?: unknown } | null)?.execution
+function assertExecutionModeNotRemoved(definition: { readonly key: string }): void {
+  const execution = (definition as { execution?: unknown }).execution
   if (typeof execution !== "object" || execution === null || (execution as { kind?: unknown }).kind !== "retryable-transaction") return
-  const key = (definition as { key?: unknown }).key
-  throw new ConfigurationError(`Operation ${typeof key === "string" ? key : "definition"} uses execution { kind: "retryable-transaction" }, which was removed in 0.5.0. Declare atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } } instead.`)
+  throw new ConfigurationError(`Operation ${definition.key} uses execution { kind: "retryable-transaction" }, which was removed in 0.5.0. Declare atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } } instead.`)
 }
 
 function validateExecution(execution: unknown, operationKey: string, mode: string): void {

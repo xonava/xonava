@@ -483,7 +483,7 @@ describe("upgrade safety: authority-less rows are never claimed", () => {
   it("warns with the count of waiting authority-less jobs, and only when it matters", async () => {
     const warned = await jobRun({}, 3)
     expect(JSON.stringify(warned.events)).toContain("Jobs without execution authority are waiting")
-    expect(JSON.stringify(warned.events)).toContain("3")
+    expect(JSON.stringify(warned.events)).toContain('"waiting":3')
     expect(JSON.stringify((await jobRun({}, 0)).events)).not.toContain("without execution authority")
     const opted = await jobRun({ legacyAuthority: LEGACY }, 5)
     expect(JSON.stringify(opted.events)).toContain("Jobs without execution authority are waiting")
@@ -496,6 +496,23 @@ describe("upgrade safety: authority-less rows are never claimed", () => {
     await expect(dispatchDueJobs({ store: store as never, registry: createJobRegistry(), workerId: "w", leaseDurationMs: 900, claimLimit: 5, requester: { scope: "system" }, telemetry: { emit: (event: never) => { events.push(event) } } } as never)).resolves.toMatchObject({ claimed: 0 })
     expect(JSON.stringify(events)).toContain("Could not count jobs waiting without execution authority")
     expect(JSON.stringify(events)).toContain("store is down")
+  })
+  it("workflow dispatcher reports the waiting authority-less instances exactly, and only when there are some", async () => {
+    const dispatchWith = async (countWithoutAuthority: (() => Promise<number>) | undefined, telemetry: boolean) => {
+      const events: Array<{ name: string; severity: string; attributes: Record<string, unknown> }> = []
+      const store = { claimDue: vi.fn(async () => [] as never[]), ...(countWithoutAuthority ? { countWithoutAuthority } : {}) }
+      await dispatchWorkflows({ store: store as never, registry: {} as never, workerId: "w", claimLimit: 1, leaseDurationMs: 1000, ...(telemetry ? { telemetry: { emit: (event: never) => { events.push(event) } } } : {}) } as never)
+      return events
+    }
+    const waiting = await dispatchWith(async () => 3, true)
+    expect(waiting).toEqual([expect.objectContaining({ name: "workflow.dispatch.instances_without_authority", severity: "warn", attributes: expect.objectContaining({ component: "workflow", waiting: 3 }) })])
+    expect(await dispatchWith(async () => 0, true)).toEqual([])
+    await expect(dispatchWith(async () => 3, false)).resolves.toEqual([])
+    const failed = await dispatchWith(async () => { throw new TypeError("count down") }, true)
+    expect(failed).toEqual([expect.objectContaining({ name: "workflow.dispatch.authority_count_failed", severity: "warn", attributes: expect.objectContaining({ component: "workflow", errorName: "TypeError" }) })])
+    const unnamed = await dispatchWith(async () => { throw "boom" }, true)
+    expect(unnamed).toEqual([expect.objectContaining({ name: "workflow.dispatch.authority_count_failed", attributes: expect.objectContaining({ errorName: "unknown" }) })])
+    await expect(dispatchWith(async () => { throw new Error("count down") }, false)).resolves.toEqual([])
   })
   it("workflow dispatcher claims with requireAuthority and warns", async () => {
     const run = async (options: Record<string, unknown>, waiting: number) => {

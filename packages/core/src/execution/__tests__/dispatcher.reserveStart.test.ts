@@ -165,6 +165,7 @@ describe("dispatcher with a reserve/start store", () => {
     await expect(dispatch(atClaim, registry)).rejects.toThrow(ConfigurationError)
     const nulled = Object.assign(Object.create(counted) as JobStore, { capabilities: null })
     await expect(dispatch(nulled, registry)).rejects.toThrow(ConfigurationError)
+    await expect(dispatch(undefined as never, registry)).rejects.toThrow(ConfigurationError)
     expect(counted.calls).toEqual([])
   })
 

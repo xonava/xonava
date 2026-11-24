@@ -337,16 +337,12 @@ async function runTransactionWithRetry<TInput, TResult>(args: {
         : args.transactionOptions))
     } catch (error) {
       attemptContext.dispose()
-      if (args.retry) {
-        if (attempt >= maxAttempts || !isRetryableTransactionFailure(args.retry, error, callbackFailed)) throw error
-        const delayMs = transactionRetryDelayMs(args.retry, attempt, args.operation.services.clock, args.operation.deadline)
-        // Waiting would cross the deadline: surface the last failure now.
-        if (delayMs === undefined) throw error
-        emitTelemetry(args.operation.services.telemetry, { name: "operation.transaction.retry", severity: "warn", timestamp: args.operation.services.clock.now(), attributes: explicitlySafeTelemetryAttributes({ operationKey: args.definition.key, operationId: args.operation.operationId, attempt, nextAttempt: attempt + 1, maxAttempts, classification: (error as { classification: string }).classification, delayMs }) })
-        await waitForRetry(delayMs, args.operation.signal, args.operation.services.clock)
-        continue
-      }
-      throw error
+      if (args.retry === undefined || attempt >= maxAttempts || !isRetryableTransactionFailure(args.retry, error, callbackFailed)) throw error
+      const delayMs = transactionRetryDelayMs(args.retry, attempt, args.operation.services.clock, args.operation.deadline)
+      // Waiting would cross the deadline: surface the last failure now.
+      if (delayMs === undefined) throw error
+      emitTelemetry(args.operation.services.telemetry, { name: "operation.transaction.retry", severity: "warn", timestamp: args.operation.services.clock.now(), attributes: explicitlySafeTelemetryAttributes({ operationKey: args.definition.key, operationId: args.operation.operationId, attempt, nextAttempt: attempt + 1, maxAttempts, classification: (error as { classification: string }).classification, delayMs }) })
+      await waitForRetry(delayMs, args.operation.signal, args.operation.services.clock)
     }
   }
   throw new ConfigurationError(`Transaction retry policy for ${args.definition.key} produced no attempt.`)
