@@ -1,3 +1,4 @@
+import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { and, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lte, lt, ne, or, sql, asc, type AnyColumn, type SQL } from "drizzle-orm"
 import { ConfigurationError, ConflictError } from "@xonava/core/domain"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
@@ -38,6 +39,11 @@ export interface DrizzleJobStoreConfig {
     jobs: DrizzleColumnMap
     executions: DrizzleColumnMap
   }
+  /**
+   * A schema guard (for example `createPgSchemaGuard(...)`). Every method awaits it before it runs, so the first operation checks the
+   * schema and a failed check fails closed until the schema is fixed; a passed check adds no query. Without it the store never checks.
+   */
+  schemaGuard?: SchemaGuard
 }
 
 function parseMetadata(raw: unknown): Record<string, unknown> | null {
@@ -587,5 +593,5 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
 }
 
 export function createDrizzleJobStore(db: DrizzleSessionLike, config: DrizzleJobStoreConfig): DrizzleJobStore {
-  return new DrizzleJobStore(db, config)
+  return withSchemaGuard(new DrizzleJobStore(db, config), config.schemaGuard)
 }

@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm"
+import { D1_IDEMPOTENCY_ASSERTION_CAPABILITY } from "../d1IdempotencyAssertionCapability"
 import { check, foreignKey, index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
 import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../../drizzle-shared/frameworkSchema"
 
@@ -6,20 +7,34 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../.
  * The D1 reference migrations (`migrations/d1/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority"])
+export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention"])
 
 /**
- * Default physical names of the framework tables the D1 stores read and write with their own SQL, as the reference migrations
- * create them. The jobs, job execution, schedule, idempotency, outbox and audit tables are not here: those stores take your own
- * Drizzle tables. The reference migrations' fixture-only tables (`framework_records`, `framework_idempotency`, `framework_outbox`,
- * `framework_audit`, `framework_cache_generations`, `framework_leases`, `framework_finalizers`, `framework_ev1_business_effects`)
- * are not part of the framework schema. `framework_j1_jobs` is: the D1 job progress store fences its writes on it.
+ * Default physical names of the D1 framework tables, as the reference migrations create them. The workflow, progress, record,
+ * lease, temporal and sequence stores use their names in their own SQL; the job, schedule, idempotency, audit, outbox and tag
+ * generation stores take the `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `audit_records`, `outbox_events` and
+ * `tag_generations` tables as Drizzle objects (`getTableColumns(table)` is their column map). The reference migrations' fixture-only
+ * tables (`framework_records`, `framework_idempotency`, `framework_outbox`, `framework_audit`, `framework_cache_generations`,
+ * `framework_leases`, `framework_finalizers`, `framework_ev1_business_effects`) are not part of the framework schema.
+ * The job progress table is `job_progress` (migration `0011`): the progress store fences its writes on the live claim of the `jobs` table.
+ * The reference migration 0001 still creates the fixture tables `framework_j1_jobs` and `framework_job_progress` (a published migration never
+ * drops a table); no store reads them any more. `jobFences` (`framework_j1_jobs`) stays in the schema as a deprecated export so existing
+ * drizzle-kit setups keep matching the database; it is removed in 0.5.0.
  */
 export const D1_FRAMEWORK_TABLES = Object.freeze({
   workflows: "framework_workflows",
   workflowSignals: "framework_workflow_signals",
+  jobs: "jobs",
+  jobExecutions: "job_executions",
+  schedules: "schedules",
+  idempotencyReceipts: "idempotency_receipts",
+  idempotencyAssertions: "idempotency_assertions",
+  auditRecords: "audit_records",
+  outboxEvents: "outbox_events",
+  tagGenerations: "tag_generations",
+  /** @deprecated The D1 job progress store no longer fences on this fixture table; it fences on the live claim of `jobs` and writes `job_progress`. Removed in 0.5.0. */
   jobFences: "framework_j1_jobs",
-  jobProgress: "framework_job_progress",
+  jobProgress: "job_progress",
   inboxRecords: "framework_inbox_records",
   outboxDeliveryRecords: "framework_outbox_delivery_records",
   leaseRecords: "framework_lease_records",
@@ -34,13 +49,15 @@ export type D1FrameworkTableKey = keyof typeof D1_FRAMEWORK_TABLES
 
 export interface D1FrameworkSchemaOptions {
   /**
-   * Per-table physical name overrides. Rename only tables whose store lets you configure the name (the lease and atomic record
-   * backends take a table name); the workflow, temporal, sequence and job progress stores use the default names.
+   * Per-table physical name overrides. The job, schedule, idempotency, audit, outbox and tag generation stores take the Drizzle table,
+   * so any name works (an assertion table must keep its ownership-fence trigger, which names the tables); of the others only the lease
+   * and atomic record backends take a table name, and the workflow, temporal, sequence and job progress stores use the default names.
    */
   readonly tables?: Partial<Record<D1FrameworkTableKey, string>>
 }
 
 const number = (name: string) => integer(name, { mode: "number" })
+const ms = (name: string) => integer(name, { mode: "timestamp_ms" })
 const KINDS = sql.raw("kind IN ('created','updated','deleted','restored')")
 
 /**
@@ -85,14 +102,163 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     seq: number("seq"),
     consumedAtMs: number("consumed_at_ms"),
     consumedRevision: number("consumed_revision"),
+    closedAtMs: number("closed_at_ms"),
+    closedReason: text("closed_reason"),
   }, (t) => [
     foreignKey({ name: `${names.workflowSignals}_instance_id_fk`, columns: [t.instanceId], foreignColumns: [workflows.id] }).onDelete("cascade"),
     uniqueIndex(`${names.workflowSignals}_seq_uq`).on(t.seq),
     primaryKey({ columns: [t.instanceId, t.id] }),
     index(`${names.workflowSignals}_id_idx`).on(t.id),
-    index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.seq).where(sql.raw("consumed_at_ms IS NULL")),
+    index(`${names.workflowSignals}_pending_idx`).on(t.instanceId, t.name, t.seq).where(sql.raw("consumed_at_ms IS NULL AND closed_at_ms IS NULL")),
+    index(`${names.workflowSignals}_closed_idx`).on(t.closedAtMs).where(sql.raw("closed_at_ms IS NOT NULL")),
+    index(`${names.workflowSignals}_consumed_idx`).on(t.consumedAtMs).where(sql.raw("consumed_at_ms IS NOT NULL")),
   ])
 
+  const jobs = sqliteTable(names.jobs, {
+    id: text("id").primaryKey(),
+    jobType: text("job_type").notNull(),
+    jobVersion: number("job_version").notNull(),
+    tenantId: text("tenant_id"),
+    scope: text("scope").notNull(),
+    scopeKey: text("scope_key"),
+    payload: text("payload").notNull(),
+    status: text("status").notNull(),
+    priority: number("priority").notNull().default(0),
+    attempts: number("attempts").notNull().default(0),
+    maxAttempts: number("max_attempts").notNull().default(3),
+    runAt: ms("run_at").notNull(),
+    nextAttemptAt: ms("next_attempt_at"),
+    leaseOwner: text("lease_owner"),
+    leaseExpiresAt: number("lease_expires_at"),
+    claimToken: text("claim_token"),
+    idempotencyKey: text("idempotency_key"),
+    idempotencyScope: text("idempotency_scope").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    correlationId: text("correlation_id"),
+    lastError: text("last_error"),
+    resultPayload: text("result_payload"),
+    metadata: text("metadata"),
+    partitionKey: text("partition_key"),
+    authority: text("authority"),
+    createdAt: ms("created_at").notNull(),
+    startedAt: ms("started_at"),
+    completedAt: ms("completed_at"),
+  }, (t) => [
+    uniqueIndex(`${names.jobs}_idempotency_uq`).on(t.idempotencyScope, t.idempotencyKey),
+    index(`${names.jobs}_due_idx`).on(t.status, t.nextAttemptAt, t.priority),
+    index(`${names.jobs}_correlation_idx`).on(t.correlationId, t.runAt),
+    index(`${names.jobs}_partition_head_idx`).on(t.partitionKey, t.scope, t.tenantId, t.status).where(sql.raw("partition_key IS NOT NULL")),
+  ])
+
+  const jobExecutions = sqliteTable(names.jobExecutions, {
+    id: text("id").primaryKey(),
+    jobId: text("job_id").notNull(),
+    attempt: number("attempt").notNull(),
+    workerId: text("worker_id").notNull(),
+    status: text("status").notNull(),
+    errorMessage: text("error_message"),
+    startedAt: ms("started_at").notNull(),
+    finishedAt: ms("finished_at").notNull(),
+  })
+
+  const schedules = sqliteTable(names.schedules, {
+    id: text("id").primaryKey(),
+    scope: text("scope").notNull(),
+    scopeKey: text("scope_key"),
+    jobType: text("job_type").notNull(),
+    jobVersion: number("job_version").notNull(),
+    tenantId: text("tenant_id"),
+    payload: text("payload").notNull(),
+    cronExpression: text("cron_expression").notNull(),
+    timezone: text("timezone").notNull(),
+    enabled: integer("enabled", { mode: "boolean" }).notNull().default(sql`1` as unknown as boolean),
+    overlapPolicy: text("overlap_policy").notNull(),
+    misfirePolicy: text("misfire_policy").notNull(),
+    nextRunAt: ms("next_run_at"),
+    lastRunAt: ms("last_run_at"),
+    lastStatus: text("last_status"),
+    lastError: text("last_error"),
+    leaseOwner: text("lease_owner"),
+    leaseExpiresAt: number("lease_expires_at"),
+    claimToken: text("claim_token"),
+    paused: integer("paused", { mode: "boolean" }).notNull().default(sql`0` as unknown as boolean),
+    effectiveFrom: ms("effective_from"),
+    effectiveUntil: ms("effective_until"),
+    remainingOccurrences: number("remaining_occurrences"),
+    calendarExclusionKey: text("calendar_exclusion_key"),
+    owner: text("owner"),
+    description: text("description"),
+    failureCount: number("failure_count").notNull().default(0),
+    authority: text("authority"),
+    quarantinedAt: ms("quarantined_at"),
+    quarantineReason: text("quarantine_reason"),
+  }, (t) => [index(`${names.schedules}_due_idx`).on(t.enabled, t.nextRunAt)])
+
+  const idempotencyReceipts = sqliteTable(names.idempotencyReceipts, {
+    id: text("id").primaryKey(),
+    scope: text("scope").notNull(),
+    key: text("key").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    token: text("token").notNull(),
+    status: text("status").notNull(),
+    result: text("result"),
+    resourceEntity: text("resource_entity"),
+    resourceId: text("resource_id"),
+    resourceVersion: text("resource_version"),
+    pendingInvalidations: text("pending_invalidations"),
+    finalizerClaimOwner: text("finalizer_claim_owner"),
+    finalizerClaimToken: text("finalizer_claim_token"),
+    finalizerClaimExpiresAt: number("finalizer_claim_expires_at"),
+    createdAt: number("created_at").notNull(),
+    completedAt: number("completed_at"),
+  }, (t) => [uniqueIndex(`${names.idempotencyReceipts}_scope_key_uq`).on(t.scope, t.key)])
+
+  // Carries the adapter-owned capability token: the `idempotency_assertions_ownership_fence` trigger of the reference migration is installed.
+  const idempotencyAssertions = Object.assign(sqliteTable(names.idempotencyAssertions, {
+    scope: text("scope"),
+    key: text("key"),
+    fingerprint: text("fingerprint"),
+    token: text("token"),
+    expectedAffectedRows: number("expected_affected_rows"),
+    actualAffectedRows: number("actual_affected_rows"),
+  }, () => [check(`${names.idempotencyAssertions}_check`, sql.raw("expected_affected_rows IS NULL OR expected_affected_rows = actual_affected_rows"))]), { idempotencyAssertionCapability: D1_IDEMPOTENCY_ASSERTION_CAPABILITY })
+
+  const auditRecords = sqliteTable(names.auditRecords, {
+    id: text("id").primaryKey(),
+    createdAt: ms("created_at").notNull(),
+    tenantId: text("tenant_id"),
+    action: text("action").notNull(),
+    resourceType: text("resource_type").notNull(),
+    resourceId: text("resource_id").notNull(),
+    actorId: text("actor_id").notNull(),
+    actorType: text("actor_type").notNull(),
+    oldValue: text("old_value"),
+    newValue: text("new_value"),
+    metadata: text("metadata"),
+  })
+
+  const outboxEvents = sqliteTable(names.outboxEvents, {
+    id: text("id").primaryKey(),
+    tenantId: text("tenant_id"),
+    idempotencyScope: text("idempotency_scope").notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    eventFingerprint: text("event_fingerprint").notNull(),
+    eventType: text("event_type").notNull(),
+    eventVersion: number("event_version").notNull(),
+    aggregateType: text("aggregate_type").notNull(),
+    aggregateId: text("aggregate_id").notNull(),
+    payload: text("payload", { mode: "json" }).notNull(),
+    provenance: text("provenance", { mode: "json" }),
+    occurredAt: ms("occurred_at").notNull(),
+    createdAt: ms("created_at").notNull().default(sql`CAST(unixepoch('subsec')*1000 AS INTEGER)`),
+  }, (t) => [uniqueIndex(`${names.outboxEvents}_scope_key_uq`).on(t.idempotencyScope, t.idempotencyKey)])
+
+  const tagGenerations = sqliteTable(names.tagGenerations, {
+    tag: text("tag").primaryKey(),
+    generation: number("generation").notNull(),
+  })
+
+  /** @deprecated Fixture table no store reads any more (see `jobProgress`). Removed in 0.5.0. */
   const jobFences = sqliteTable(names.jobFences, {
     id: text("id").primaryKey(),
     workerId: text("worker_id").notNull(),
@@ -108,7 +274,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     percent: real("percent"),
     checkpoint: text("checkpoint"),
     updatedAtMs: number("updated_at_ms").notNull(),
-  }, (t) => [foreignKey({ name: `${names.jobProgress}_job_id_fk`, columns: [t.jobId], foreignColumns: [jobFences.id] }).onDelete("cascade")])
+  })
 
   const recordTable = (name: string) => sqliteTable(name, {
     recordKey: text("record_key").primaryKey(),
@@ -183,7 +349,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     appliedAtMs: number("applied_at_ms").notNull(),
   })
 
-  return { workflows, workflowSignals, jobFences, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion }
+  return { workflows, workflowSignals, jobs, jobExecutions, schedules, idempotencyReceipts, idempotencyAssertions, auditRecords, outboxEvents, tagGenerations, jobFences, jobProgress, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion }
 }
 
 export type D1FrameworkSchema = ReturnType<typeof createD1FrameworkSchema>
@@ -192,6 +358,15 @@ const defaults: D1FrameworkSchema = createD1FrameworkSchema()
 /** The framework tables under their default names; `export * from "@xonava/adapters/drizzle-d1/schema"` in a drizzle-kit schema file picks them up. */
 export const xonavaWorkflows: D1FrameworkSchema["workflows"] = defaults.workflows
 export const xonavaWorkflowSignals: D1FrameworkSchema["workflowSignals"] = defaults.workflowSignals
+export const xonavaJobs: D1FrameworkSchema["jobs"] = defaults.jobs
+export const xonavaJobExecutions: D1FrameworkSchema["jobExecutions"] = defaults.jobExecutions
+export const xonavaSchedules: D1FrameworkSchema["schedules"] = defaults.schedules
+export const xonavaIdempotencyReceipts: D1FrameworkSchema["idempotencyReceipts"] = defaults.idempotencyReceipts
+export const xonavaIdempotencyAssertions: D1FrameworkSchema["idempotencyAssertions"] = defaults.idempotencyAssertions
+export const xonavaAuditRecords: D1FrameworkSchema["auditRecords"] = defaults.auditRecords
+export const xonavaOutboxEvents: D1FrameworkSchema["outboxEvents"] = defaults.outboxEvents
+export const xonavaTagGenerations: D1FrameworkSchema["tagGenerations"] = defaults.tagGenerations
+/** @deprecated `framework_j1_jobs` is a fixture table; the D1 job progress store fences on the live claim of `jobs` and writes `job_progress` (`xonavaJobProgress`). Removed in 0.5.0. */
 export const xonavaJobFences: D1FrameworkSchema["jobFences"] = defaults.jobFences
 export const xonavaJobProgress: D1FrameworkSchema["jobProgress"] = defaults.jobProgress
 export const xonavaInboxRecords: D1FrameworkSchema["inboxRecords"] = defaults.inboxRecords

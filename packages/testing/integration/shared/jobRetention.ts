@@ -11,7 +11,7 @@ export interface JobRetentionDriver {
   /** Property-name suffix, e.g. "postgres". */
   readonly label: string
   readonly store: JobStore & JobRetentionPort
-  /** Absent where the progress store cannot prune (D1 fences progress with a lease table that has no job status). */
+  /** Absent where the progress store cannot prune. */
   readonly progress?: JobProgressPort & JobProgressRetentionPort
   reset(): Promise<void>
   /** Rewrites a job's completedAt (when set) three days into the DATABASE's past. */

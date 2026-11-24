@@ -3,7 +3,7 @@ import { getTableConfig } from "drizzle-orm/pg-core"
 import { describe, expect, it } from "vitest"
 import * as schemaEntry from "../schema"
 import { createPgFrameworkSchema, PG_FRAMEWORK_MIGRATIONS, PG_FRAMEWORK_TABLES } from "../schema"
-import { assertPgFrameworkSchemaVersion, createPgFrameworkSchemaCheck, FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, type PgSchemaVersionClient } from "../frameworkSchemaVersion"
+import { assertPgFrameworkSchemaVersion, createPgFrameworkSchemaCheck, createPgSchemaGuard, FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, type PgSchemaVersionClient } from "../frameworkSchemaVersion"
 import { describePgTable } from "../../__tests__/support/describeDrizzleTable"
 
 const rejection = async (promise: Promise<unknown>, message: string) => {
@@ -39,7 +39,7 @@ describe("PostgreSQL framework schema", () => {
   })
 
   it("lists the reference migrations in order", () => {
-    expect(PG_FRAMEWORK_MIGRATIONS).toEqual(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority"])
+    expect(PG_FRAMEWORK_MIGRATIONS).toEqual(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention"])
     expect(Object.isFrozen(PG_FRAMEWORK_MIGRATIONS)).toBe(true)
     expect(Object.isFrozen(PG_FRAMEWORK_TABLES)).toBe(true)
   })
@@ -53,7 +53,7 @@ describe("PostgreSQL framework schema", () => {
 
   it("renames tables and derives their index and constraint names from the new names", () => {
     const renamed = createPgFrameworkSchema({ tables: { workflowSignals: "alt_signals", temporalHeads: "alt_heads", leaseRecords: "alt_leases" } })
-    expect(describePgTable(renamed.workflowSignals)).toEqual(expect.arrayContaining(["table alt_signals", "unique alt_signals_seq_uq (seq)", "index alt_signals_pending_idx (instance_id, name, seq) where consumed_at IS NULL", "foreign key alt_signals_instance_id_fkey (instance_id) references workflows(id) on delete cascade"]))
+    expect(describePgTable(renamed.workflowSignals)).toEqual(expect.arrayContaining(["table alt_signals", "unique alt_signals_seq_uq (seq)", "index alt_signals_pending_idx (instance_id, name, seq) where consumed_at IS NULL AND closed_at IS NULL", "index alt_signals_closed_idx (closed_at) where closed_at IS NOT NULL", "check alt_signals_closed_chk (closed_at IS NULL AND closed_reason IS NULL) OR (closed_at IS NOT NULL AND closed_reason IN ('terminal', 'cancelled') AND consumed_at IS NULL)", "foreign key alt_signals_instance_id_fkey (instance_id) references workflows(id) on delete cascade"]))
     expect(describePgTable(renamed.temporalHeads)).toEqual(expect.arrayContaining(["table alt_heads", "check alt_heads_revision_check revision > 0", "check alt_heads_check revision > 1 OR kind = 'created'"]))
     expect(getTableConfig(renamed.temporalHeads).primaryKeys[0]!.getName()).toBe("alt_heads_pkey")
     expect(getTableConfig(renamed.leaseRecords).name).toBe("alt_leases")
@@ -63,7 +63,7 @@ describe("PostgreSQL framework schema", () => {
   it("rejects unsafe schema and table names and unknown table keys", () => {
     expect(() => createPgFrameworkSchema({ schema: "bad-schema" })).toThrow(new ConfigurationError("Unsafe PostgreSQL schema name"))
     expect(() => createPgFrameworkSchema({ tables: { workflows: "bad name" } })).toThrow(new ConfigurationError("Unsafe PostgreSQL table name"))
-    expect(() => createPgFrameworkSchema({ tables: { jobs: "jobs" } as never })).toThrow(new ConfigurationError("Unknown PostgreSQL framework table \"jobs\""))
+    expect(() => createPgFrameworkSchema({ tables: { records: "records" } as never })).toThrow(new ConfigurationError("Unknown PostgreSQL framework table \"records\""))
   })
 })
 
@@ -91,13 +91,13 @@ describe("assertPgFrameworkSchemaVersion", () => {
   it("names the missing table and every required migration without reading it", async () => {
     for (const present of [false, undefined, "t"]) {
       const client = scripted(present)
-      await rejection(assertPgFrameworkSchemaVersion(client, { schema: "framework_test" }), "PostgreSQL framework schema version table framework_test.xonava_schema_version is missing; apply the reference migrations (missing: 0001_framework, 0002_workflow_signal_buffering, 0003_job_partition_head_index, 0004_lease_records, 0005_job_scope_key, 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority)")
+      await rejection(assertPgFrameworkSchemaVersion(client, { schema: "framework_test" }), "PostgreSQL framework schema version table framework_test.xonava_schema_version is missing; apply the reference migrations (missing: 0001_framework, 0002_workflow_signal_buffering, 0003_job_partition_head_index, 0004_lease_records, 0005_job_scope_key, 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority, 0010_remaining_framework_tables, 0011_quarantine_and_retention)")
       expect(client.calls).toHaveLength(1)
     }
   })
 
   it("names the migrations that are not recorded", async () => {
-    await rejection(assertPgFrameworkSchemaVersion(scripted(true, all.slice(0, 4))), "PostgreSQL framework schema is missing reference migrations: 0005_job_scope_key, 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority (not recorded in public.xonava_schema_version)")
+    await rejection(assertPgFrameworkSchemaVersion(scripted(true, all.slice(0, 4))), "PostgreSQL framework schema is missing reference migrations: 0005_job_scope_key, 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority, 0010_remaining_framework_tables, 0011_quarantine_and_retention (not recorded in public.xonava_schema_version)")
     await rejection(assertPgFrameworkSchemaVersion(scripted(true, [])), `PostgreSQL framework schema is missing reference migrations: ${PG_FRAMEWORK_MIGRATIONS.join(", ")} (not recorded in public.xonava_schema_version)`)
   })
 
@@ -121,6 +121,36 @@ describe("assertPgFrameworkSchemaVersion", () => {
     expect(passing.calls).toEqual([])
     await expect(check.check()).resolves.toBeUndefined()
     expect(passing.calls[0]!.values).toEqual(["framework_test", "xonava_schema_version"])
-    await rejection(createPgFrameworkSchemaCheck(scripted(false)).check(), "PostgreSQL framework schema version table public.xonava_schema_version is missing; apply the reference migrations (missing: 0001_framework, 0002_workflow_signal_buffering, 0003_job_partition_head_index, 0004_lease_records, 0005_job_scope_key, 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority)")
+    await rejection(createPgFrameworkSchemaCheck(scripted(false)).check(), "PostgreSQL framework schema version table public.xonava_schema_version is missing; apply the reference migrations (missing: 0001_framework, 0002_workflow_signal_buffering, 0003_job_partition_head_index, 0004_lease_records, 0005_job_scope_key, 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority, 0010_remaining_framework_tables, 0011_quarantine_and_retention)")
+  })
+
+  it("keys the startup check per datasource and names the datasource in its failure", async () => {
+    const check = createPgFrameworkSchemaCheck(scripted(false), { datasourceKey: "reporting" })
+    expect(check.key).toBe("framework-schema-version:reporting")
+    await rejection(check.check(), "framework schema check failed for datasource reporting: PostgreSQL framework schema version table public.xonava_schema_version is missing; apply the reference migrations (missing: " + PG_FRAMEWORK_MIGRATIONS.join(", ") + ")")
+  })
+
+  it("provides a guard that checks once, fails closed while the schema is behind, and adds no query after it passed", async () => {
+    let present = false
+    const client = scripted(false, all)
+    const live: PgSchemaVersionClient = { query: (text, values) => { const asked = client.query(text, values); return text.startsWith("SELECT to_regclass") ? Promise.resolve({ rows: [{ present }] }) : asked } }
+    const guard = createPgSchemaGuard(live, { datasourceKey: "primary" })
+    expect(guard.datasourceKey).toBe("primary")
+    expect(guard.startupCheck.key).toBe("framework-schema-version:primary")
+    const missing = "framework schema check failed for datasource primary: PostgreSQL framework schema version table public.xonava_schema_version is missing; apply the reference migrations (missing: " + PG_FRAMEWORK_MIGRATIONS.join(", ") + ")"
+    await rejection(guard.assert(), missing)
+    await rejection(guard.assert(), missing)
+    present = true
+    await expect(guard.assert()).resolves.toBeUndefined()
+    const queries = client.calls.length
+    await expect(guard.assert()).resolves.toBeUndefined()
+    await expect(guard.startupCheck.check()).resolves.toBeUndefined()
+    expect(client.calls).toHaveLength(queries)
+  })
+
+  it("has no datasource key on a guard created without one", () => {
+    const guard = createPgSchemaGuard(scripted(true, all))
+    expect(guard.datasourceKey).toBeUndefined()
+    expect(guard.startupCheck.key).toBe(FRAMEWORK_SCHEMA_VERSION_CHECK_KEY)
   })
 })

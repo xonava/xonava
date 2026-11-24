@@ -1,9 +1,9 @@
 import { ConfigurationError } from "@xonava/core/domain"
-import { isCompiledEntityDefinition, type CompiledEntityDefinition } from "@xonava/core/entity"
+import { assertUniqueEntityCachePrefixes, isCompiledEntityDefinition, type CompiledEntityDefinition } from "@xonava/core/entity"
 import type { AuditSink, OutboxSink } from "@xonava/core/events"
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { PersistenceProvider } from "@xonava/core/persistence"
-import type { RuntimeCapabilities } from "@xonava/core/bootstrap"
+import { withSchemaGuard, type RuntimeCapabilities, type SchemaGuard } from "@xonava/core/bootstrap"
 import type { RequestContext } from "@xonava/core/domain"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
 import { createCrudHandlersInternal } from "./createCrudHandlers"
@@ -26,6 +26,23 @@ export interface CrudRuntime {
    * action write handler instead.
    */
   update?: { protectedFields?: readonly string[] }
+  /**
+   * Other compiled entity definitions served by the same application. CRUD()
+   * checks them together with this definition for duplicate explicit cache
+   * key prefixes and refuses construction on a clash. Pass the same list to
+   * every CRUD() call of the set: a definition that is identical to the one
+   * being built, or repeated in the list, is one resource and never a
+   * duplicate of itself. Entities registered in a Drizzle registry are checked
+   * at registration; include them here to check them against CRUD() resources.
+   */
+  resources?: readonly CompiledEntityDefinition<any, any, any, any, any, any, any>[]
+  /**
+   * A schema guard (for example `createPgSchemaGuard(pool, { datasourceKey })`). Every handler awaits it before it does anything
+   * else, so a database that has not been migrated refuses the first request instead of failing inside a query, and a request
+   * after a failed check fails closed until the schema is fixed. A passed check is remembered: no query is added afterwards.
+   * Without it CRUD() never checks the schema (it has no READY state). Share one guard between the handlers of a datasource.
+   */
+  schemaGuard?: SchemaGuard
 }
 
 export function CRUD<
@@ -70,7 +87,16 @@ export function CRUD<
     }
   }
 
-  return createCrudHandlersInternal({
+  const resources = runtime.resources ?? []
+  for (const resource of resources) {
+    if (!isCompiledEntityDefinition(resource)) {
+      throw new ConfigurationError("CRUD() resources must be entity definitions created by defineEntity().")
+    }
+  }
+  // Same check the Drizzle registries run at registration; one set, one function.
+  assertUniqueEntityCachePrefixes(new Set<CompiledEntityDefinition<any, any, any, any, any, any, any>>([compiled, ...resources]))
+
+  const handlers = createCrudHandlersInternal({
     adapterDeps: runtime.adapterDeps,
     requestNormalization: runtime.requestNormalization,
     scope: runtime.scope,
@@ -106,4 +132,5 @@ export function CRUD<
       ...(compiled.optimisticConcurrency ? { optimisticConcurrency: compiled.optimisticConcurrency } : {}),
       ...(protectedFields !== undefined ? { update: { protectedFields: [...protectedFields] } } : {}),
   })
+  return withSchemaGuard(handlers, runtime.schemaGuard)
 }

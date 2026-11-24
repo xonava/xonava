@@ -1,7 +1,7 @@
 import mysql from "mysql2/promise"
 import type { Pool } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
-import { createMySqlFrameworkSchemaCheck } from "@xonava/adapters/drizzle-mysql"
+import { createMySqlFrameworkSchemaCheck, createMySqlSchemaGuard } from "@xonava/adapters/drizzle-mysql"
 import { MYSQL_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-mysql/schema"
 import { mysqlCertificationUrl } from "./database.js"
 import { applyShippedMySqlMigrations, mysqlPoolFor } from "./frameworkMigrations.js"
@@ -37,10 +37,12 @@ describe("MySQL: READY requires the framework schema version check", () => {
 
   defineFrameworkSchemaReadinessScenarios({
     adapter: "@xonava/adapters/drizzle-mysql",
-    migrated: () => createMySqlFrameworkSchemaCheck(pool(MIGRATED)),
-    missingRows: () => createMySqlFrameworkSchemaCheck(pool(MISSING_ROWS)),
+    migrated: (datasourceKey) => createMySqlFrameworkSchemaCheck(pool(MIGRATED), { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
+    missingRows: (datasourceKey) => createMySqlFrameworkSchemaCheck(pool(MISSING_ROWS), { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     missingRowsError: "MySQL framework schema is missing reference migrations: 0006_byte_exact_identifiers, 0007_schema_version (not recorded in xonava_schema_version)",
-    beforeVersionTable: () => createMySqlFrameworkSchemaCheck(pool(BEFORE_VERSION_TABLE)),
+    beforeVersionTable: (datasourceKey) => createMySqlFrameworkSchemaCheck(pool(BEFORE_VERSION_TABLE), { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
+    migratedGuard: (datasourceKey) => createMySqlSchemaGuard(pool(MIGRATED), { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
+    beforeVersionTableGuard: (datasourceKey) => createMySqlSchemaGuard(pool(BEFORE_VERSION_TABLE), { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     beforeVersionTableError: `MySQL framework schema version table xonava_schema_version is missing; apply the reference migrations (missing: ${MYSQL_FRAMEWORK_MIGRATIONS.join(", ")})`,
     // The version migration and every later reference file (each records itself).
     applyVersionMigration: () => applyShippedMySqlMigrations(pool(BEFORE_VERSION_TABLE), Number.POSITIVE_INFINITY, LAST_BEFORE_VERSION_TABLE),

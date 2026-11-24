@@ -1,3 +1,4 @@
+import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import {and,asc,count,desc,eq,sql,type AnyColumn,type SQL} from "drizzle-orm"
 import type {AnyMySqlTable,MySqlColumn} from "drizzle-orm/mysql-core"
 import type {MySql2Database} from "drizzle-orm/mysql2"
@@ -24,9 +25,13 @@ const isAlwaysTruePredicate=(node:PredicateNode):boolean=>{switch(node.kind){cas
 const isAlwaysFalsePredicate=(node:PredicateNode):boolean=>{switch(node.kind){case "literal":return node.value===false;case "or":return node.filters.length===0||node.filters.every(isAlwaysFalsePredicate);case "and":return node.filters.length>0&&node.filters.some(isAlwaysFalsePredicate);case "not":return isAlwaysTruePredicate(node.filter);default:return false}}
 const guard=(filter:PredicateNode|undefined,operation:string)=>{if(!filter)throw new ValidationError(`${operation} requires a predicate`);if(isAlwaysTruePredicate(filter))throw new ConfigurationError(`All-row ${operation} is forbidden`)}
 
-export function createDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:MySqlDatabaseLike;table:AnyMySqlTable;entity:VersionedEntityDescriptor<T>;columnMap:DrizzleColumnMap;maxPageSize?:number;mysqlBinaryCollation?:boolean;constraintMap?:Record<string,string>}):VersionedRepository<T,TId>
-export function createDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:MySqlDatabaseLike;table:AnyMySqlTable;entity:UnversionedEntityDescriptor<T>;columnMap:DrizzleColumnMap;maxPageSize?:number;mysqlBinaryCollation?:boolean;constraintMap?:Record<string,string>}):UnversionedRepository<T,TId>
-export function createDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:MySqlDatabaseLike;table:AnyMySqlTable;entity:EntityDescriptor<T>;columnMap:DrizzleColumnMap;maxPageSize?:number;mysqlBinaryCollation?:boolean;constraintMap?:Record<string,string>}):InternalDynamicRepository<T,TId>{
+export function createDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:MySqlDatabaseLike;table:AnyMySqlTable;entity:VersionedEntityDescriptor<T>;columnMap:DrizzleColumnMap;maxPageSize?:number;mysqlBinaryCollation?:boolean;constraintMap?:Record<string,string>;schemaGuard?:SchemaGuard}):VersionedRepository<T,TId>
+export function createDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:MySqlDatabaseLike;table:AnyMySqlTable;entity:UnversionedEntityDescriptor<T>;columnMap:DrizzleColumnMap;maxPageSize?:number;mysqlBinaryCollation?:boolean;constraintMap?:Record<string,string>;schemaGuard?:SchemaGuard}):UnversionedRepository<T,TId>
+export function createDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:MySqlDatabaseLike;table:AnyMySqlTable;entity:EntityDescriptor<T>;columnMap:DrizzleColumnMap;maxPageSize?:number;mysqlBinaryCollation?:boolean;constraintMap?:Record<string,string>;schemaGuard?:SchemaGuard}):InternalDynamicRepository<T,TId>{
+  return withSchemaGuard(buildDrizzleMySqlRepository<T,TId>(args),args.schemaGuard)
+}
+
+function buildDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:MySqlDatabaseLike;table:AnyMySqlTable;entity:EntityDescriptor<T>;columnMap:DrizzleColumnMap;maxPageSize?:number;mysqlBinaryCollation?:boolean;constraintMap?:Record<string,string>;schemaGuard?:SchemaGuard}):InternalDynamicRepository<T,TId>{
   const primaryKey=args.entity.primaryKey??("id" as keyof T&string);const primaryColumn=args.columnMap[primaryKey];if(!primaryColumn)throw new ConfigurationError(`Entity ${args.entity.name} is missing its primary-key mapping`)
   const versionField=args.entity.versionField;const versionColumn=requireMappedVersionColumn(args.entity,versionField,args.columnMap);const compilerOptions={dialect:"mysql" as const,...(args.mysqlBinaryCollation!==undefined?{mysqlBinaryCollation:args.mysqlBinaryCollation}:{})};const compiler=new DrizzlePredicateCompiler(args.columnMap,compilerOptions);/* Cursor pages need sort keys that order exactly like keyset predicates compare; offset pages keep native (index-friendly) order. */const sortKeyFor=(cursor:boolean)=>(column:AnyColumn)=>(cursor?sortExpression(column,compilerOptions):column) as MySqlColumn;const maxPageSize=args.maxPageSize??DEFAULT_MAX_PAGE_SIZE
   const constraintMap=validateMySqlConstraintMap(args.constraintMap)

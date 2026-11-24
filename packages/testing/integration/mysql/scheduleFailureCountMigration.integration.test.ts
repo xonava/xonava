@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzleMySqlScheduleStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl } from "./database.js"
 import {
-  applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration, applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration, readMySqlMigrationStatements,
+  applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration, applyMySqlQuarantineAndRetentionMigration, applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration, readMySqlMigrationStatements,
 } from "../../fixtures/mysql/bootstrap.js"
 
 // Own databases: other suites share this server.
@@ -75,6 +75,7 @@ describe("MySQL migration 0008_schedule_failure_count", () => {
   })
 
   it("lets the store count failures on migrated rows", async () => {
+    await applyMySqlQuarantineAndRetentionMigration(pool)
     const store = new DrizzleMySqlScheduleStore(pool)
     const now = new Date()
     const [claim] = await store.claimDueSchedules({ workerId: "w1", limit: 1, now, leaseDurationMs: 60_000 })

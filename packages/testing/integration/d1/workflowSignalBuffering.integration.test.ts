@@ -71,6 +71,8 @@ describe("D1 buffered workflow signals", () => {
       expect(migrated.map((row) => row.id)).toEqual(["a-second", "z-first", "m-third"])
       for (const row of migrated) { expect(row.consumed_at_ms).toBe(row.delivered_at_ms); expect(row.consumed_revision).toBeNull() }
       // A second application is detected and skipped, so it cannot swallow pending receipts.
+      // The store reads the signal columns 0011 adds (closed receipts); only its statements on the signal table apply to this database.
+      for (const statement of d1MigrationStatements(await readD1Migration("0011_quarantine_and_retention.sql"))) if (statement.includes("framework_workflow_signals")) await db.exec(statement)
       const store = new DrizzleD1WorkflowStore(db as never)
       await store.start({ id: "fresh", workflowType: "t", workflowVersion: 1, executionScope: scope, initialStep: "approve", variables: {} })
       await store.deliverSignal({ id: "new-early", instanceId: "fresh", name: "go", payload: {} })

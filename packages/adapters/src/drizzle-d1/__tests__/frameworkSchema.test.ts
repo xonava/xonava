@@ -49,7 +49,7 @@ describe("D1 framework schema", () => {
   })
 
   it("lists the reference migrations in order", () => {
-    expect(D1_FRAMEWORK_MIGRATIONS).toEqual(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority"])
+    expect(D1_FRAMEWORK_MIGRATIONS).toEqual(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention"])
     expect(Object.isFrozen(D1_FRAMEWORK_MIGRATIONS)).toBe(true)
     expect(Object.isFrozen(D1_FRAMEWORK_TABLES)).toBe(true)
   })
@@ -58,7 +58,8 @@ describe("D1 framework schema", () => {
     const renamed = createD1FrameworkSchema({ tables: { workflows: "alt_workflows", workflowSignals: "alt_signals", jobProgress: "alt_progress", sequences: "alt_sequences" } })
     expect(describeSQLiteTable(renamed.workflowSignals)).toEqual(expect.arrayContaining(["table alt_signals", "unique index alt_signals_seq_uq (seq)", "foreign key alt_signals_instance_id_fk (instance_id) references alt_workflows(id) on delete cascade"]))
     expect(describeSQLiteTable(renamed.workflows)).toEqual(expect.arrayContaining(["index alt_workflows_due_idx (status, wake_at_ms, lease_expires_at_ms, updated_at_ms)"]))
-    expect(describeSQLiteTable(renamed.jobProgress)).toEqual(expect.arrayContaining(["foreign key alt_progress_job_id_fk (job_id) references framework_j1_jobs(id) on delete cascade"]))
+    expect(describeSQLiteTable(renamed.jobProgress)).toEqual(expect.arrayContaining(["table alt_progress", "column job_id text [SQLiteText] not null primary key"]))
+    expect(describeSQLiteTable(renamed.jobProgress).some((entry) => entry.startsWith("foreign key"))).toBe(false)
     expect(describeSQLiteTable(renamed.sequences)).toEqual(expect.arrayContaining(["check alt_sequences_value_check value > 0"]))
     expect(getTableConfig(renamed.leaseRecords).name).toBe("framework_lease_records")
   })
@@ -92,7 +93,7 @@ describe("assertD1FrameworkSchemaVersion", () => {
   })
 
   it("names the migrations that are not recorded", async () => {
-    await rejection(assertD1FrameworkSchemaVersion(scripted(true, all.slice(0, 5))), "D1 framework schema is missing reference migrations: 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority (not recorded in xonava_schema_version)")
+    await rejection(assertD1FrameworkSchemaVersion(scripted(true, all.slice(0, 5))), "D1 framework schema is missing reference migrations: 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority, 0010_remaining_framework_tables, 0011_quarantine_and_retention (not recorded in xonava_schema_version)")
     await rejection(assertD1FrameworkSchemaVersion(scripted(true, all, () => ({}))), `D1 framework schema is missing reference migrations: ${allMissing} (not recorded in xonava_schema_version)`)
   })
 

@@ -4,17 +4,20 @@ import { getTableConfig, SQLiteSyncDialect, type SQLiteTable } from "drizzle-orm
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { runFrameworkStartupChecks } from "@xonava/core/bootstrap"
 import { ConfigurationError } from "@xonava/core/domain"
-import { assertD1FrameworkSchemaVersion, createD1FrameworkSchemaCheck } from "@xonava/adapters/drizzle-d1"
+import { assertD1FrameworkSchemaColumns, assertD1FrameworkSchemaVersion, createD1FrameworkSchemaCheck, D1_IDEMPOTENCY_ASSERTION_CAPABILITY } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema, D1_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-d1/schema"
 import { applyShippedD1Migrations as applyShipped, d1MigrationStatements as statements } from "./frameworkMigrations.js"
 import { expectSameTables, normalizeSqlExpression, readShippedMigrations, sortedRecord, type ColumnShape, type TableShape } from "../shared/frameworkSchemaShape.js"
 
 /** Tables the reference migrations create for the @xonava/testing fixtures only; no store reads them, so the Drizzle schema omits them. */
 // 0008 keeps the pre-0008 signal table (a published migration never drops a table); it is outside the schema the stores use.
-const RETAINED_LEGACY = ["framework_workflow_signals_before_0008"]
+// Tables a published migration kept: the signal table 0008 renamed, and the fixture progress table 0011 replaced (framework_j1_jobs stays in the schema as the deprecated jobFences).
+const RETAINED_LEGACY = ["framework_workflow_signals_before_0008", "framework_job_progress"]
 const FIXTURE_ONLY = ["framework_records", "framework_idempotency", "framework_outbox", "framework_audit", "framework_cache_generations", "framework_leases", "framework_finalizers", "framework_ev1_business_effects"]
 /** Drizzle cannot declare triggers; these stay in reference migration 0001 (a custom drizzle-kit migration for drizzle-kit users). */
 const TRIGGERS = ["framework_temporal_heads_initial", "framework_temporal_heads_transition"]
+/** The ownership fence of the idempotency assertion table (0010) is a trigger Drizzle cannot declare either; the table's `idempotencyAssertionCapability` token stands for it. */
+const ASSERTION_TRIGGER = { name: "idempotency_assertions_ownership_fence", tbl_name: "idempotency_assertions" }
 
 type D1 = Awaited<ReturnType<Miniflare["getD1Database"]>>
 type Row = Record<string, unknown>
@@ -51,15 +54,10 @@ async function catalogShapes(db: D1): Promise<Record<string, TableShape>> {
       indexShapes.push({ name: String(index.name), unique: Number(index.unique) === 1, columns: (await all(db, `PRAGMA index_info('${String(index.name)}')`)).map((column) => String(column.name)), where: where === undefined ? null : normalizeSqlExpression(where) })
     }
     const keys = await all(db, `PRAGMA foreign_key_list('${table}')`)
-    const pk = columns.filter((column) => Number(column.pk) > 0).sort((a, b) => Number(a.pk) - Number(b.pk))
     shapes.push([table, {
       columns: sortedRecord(columns.map((column): [string, ColumnShape] => [String(column.name), {
-        type: String(column.type).toLowerCase(),
-        // A non-INTEGER SQLite primary key accepts NULL unless declared NOT NULL; drizzle-kit declares it NOT NULL, which is stricter.
-        nullable: Number(column.notnull) === 0 && Number(column.pk) === 0,
         default: column.dflt_value === null ? null : String(column.dflt_value), generated: null, identity: null,
       }])),
-      primaryKey: pk.map((column) => String(column.name)),
       uniques: sortedRecord(indexShapes.filter((index) => index.unique).map((index) => [index.name, index.columns])),
       indexes: sortedRecord(indexShapes.filter((index) => !index.unique).map((index) => [index.name, { columns: index.columns, where: index.where }])),
       checks: sortedRecord(checkExpressions(String(sql)).map((expression) => [expression, expression])),
@@ -74,11 +72,9 @@ function drizzleShapes(tables: readonly SQLiteTable[]): Record<string, TableShap
     const config = getTableConfig(table)
     return [config.name, {
       columns: sortedRecord(config.columns.map((column): [string, ColumnShape] => [column.name, {
-        type: column.getSQLType().toLowerCase(), nullable: !column.notNull && !column.primary,
         default: column.default === undefined ? null : is(column.default, SQL) ? render(column.default) : typeof column.default === "string" ? `'${column.default}'` : String(column.default),
         generated: null, identity: null,
       }])),
-      primaryKey: config.primaryKeys[0]?.columns.map((column) => column.name) ?? config.columns.filter((column) => column.primary).map((column) => column.name),
       uniques: sortedRecord(config.indexes.filter((index) => index.config.unique).map((index) => [index.config.name, index.config.columns.map((column) => (column as { name: string }).name)])),
       indexes: sortedRecord(config.indexes.filter((index) => !index.config.unique).map((index) => [index.config.name, { columns: index.config.columns.map((column) => (column as { name: string }).name), where: index.config.where ? normalizeSqlExpression(render(index.config.where)) : null }])),
       checks: sortedRecord(config.checks.map((check) => { const value = normalizeSqlExpression(render(check.value)); return [value, value] })),
@@ -120,11 +116,23 @@ describe("D1 framework schema matches the shipped reference migrations", () => {
     const catalog = await catalogShapes(db)
     const drizzle = drizzleShapes(Object.values(createD1FrameworkSchema()))
     expectSameTables(catalog, drizzle)
-    expect(Object.keys(drizzle)).toHaveLength(12)
+    expect(Object.keys(drizzle)).toHaveLength(20)
+    // Tables, columns, types, nullability and primary keys: the shipped comparison, the one implementation.
+    await expect(assertD1FrameworkSchemaColumns(db)).resolves.toBeUndefined()
   })
 
-  it("leaves only the temporal triggers to the reference migration", async () => {
-    expect((await all(db, "SELECT name, tbl_name FROM sqlite_master WHERE type = 'trigger' ORDER BY name"))).toEqual(TRIGGERS.map((name) => ({ name, tbl_name: "framework_temporal_heads" })))
+  it("leaves only the temporal triggers and the idempotency ownership fence to the reference migrations", async () => {
+    expect((await all(db, "SELECT name, tbl_name FROM sqlite_master WHERE type = 'trigger' ORDER BY name"))).toEqual([...TRIGGERS.map((name) => ({ name, tbl_name: "framework_temporal_heads" })), ASSERTION_TRIGGER].sort((a, b) => a.name.localeCompare(b.name)))
+  })
+
+  it("marks the assertion table with the adapter-owned ownership fence capability", () => {
+    expect((createD1FrameworkSchema().idempotencyAssertions as unknown as { idempotencyAssertionCapability: unknown }).idempotencyAssertionCapability).toBe(D1_IDEMPOTENCY_ASSERTION_CAPABILITY)
+  })
+
+  it("keeps the shapes after 0010 is applied again", async () => {
+    const file = (await readShippedMigrations("d1")).find((migration) => migration.name === "0010_remaining_framework_tables.sql")!
+    for (const statement of statements(file.sql)) await db.exec(statement)
+    expectSameTables(await catalogShapes(db), drizzleShapes(Object.values(createD1FrameworkSchema())))
   })
 
   it("records every shipped migration in the schema version table", async () => {

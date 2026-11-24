@@ -43,6 +43,12 @@ export async function openAltDatabase():Promise<{pool:Pool;database:string;drop:
   for(const statement of await readMySqlMigrationStatements("0008_schedule_failure_count.sql"))if(statement.startsWith("ALTER TABLE"))await pool.query(statement.replace(/\bschedules\b/g,`\`${database}\`.\`${altName("schedules")}\``))
   for(const statement of await readMySqlMigrationStatements("0009_workflow_signal_scope.sql"))if(statement.startsWith("ALTER TABLE"))await pool.query(statement.replace(/\bworkflow_signals\b(?=\s+DROP)/,`\`${database}\`.\`${altName("workflow_signals")}\``))
   for(const statement of await readMySqlMigrationStatements("0010_durable_execution_authority.sql"))if(statement.startsWith("ALTER TABLE"))await pool.query(statement.replace(/\b(jobs|schedules|workflows)\b/,name=>`\`${database}\`.\`${altName(name as AltTable)}\``))
+  // 0012 changes schedules and workflow_signals (the outbox of its other statements is not an alternate table); the version row has no table here.
+  for(const statement of await readMySqlMigrationStatements("0012_quarantine_and_retention.sql")){
+    const table=/^ALTER TABLE ([a-z_]+)/.exec(statement)?.[1]
+    if(table===undefined||!alt.has(table))continue
+    await pool.query(statement.replace(`ALTER TABLE ${table}`,`ALTER TABLE \`${database}\`.\`${altName(table as AltTable)}\``))
+  }
   const [failure]=await pool.query("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND COLUMN_NAME='failure'",[database,altName("workflows")])
   if((failure as unknown[]).length===0)await pool.query(`ALTER TABLE \`${database}\`.\`${altName("workflows")}\` ADD failure JSON NULL`)
   return {pool,database,drop:async()=>{try{await pool.query(`DROP DATABASE IF EXISTS \`${database}\``)}finally{await pool.end()}}}

@@ -1,6 +1,8 @@
 import { expect, it } from "vitest"
-import { compileFramework, FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, FrameworkDefinitionRegistry, FrameworkRuntimeRegistry, type FrameworkStartupCheck } from "@xonava/core/bootstrap"
+import { CRUD } from "@xonava/adapters/http"
+import { compileFramework, frameworkSchemaCheckKey, FrameworkDefinitionRegistry, FrameworkRuntimeRegistry, type FrameworkStartupCheck, type SchemaGuard } from "@xonava/core/bootstrap"
 import { ConfigurationError } from "@xonava/core/domain"
+import { adapterDeps, inMemoryOrders, orders, ordersRequestNormalization } from "../../tests/ownershipGuideExample.js"
 
 /**
  * One database prepared three ways. Each check is the adapter's `create*FrameworkSchemaCheck` pointed at one of them.
@@ -8,27 +10,31 @@ import { ConfigurationError } from "@xonava/core/domain"
 export interface FrameworkSchemaReadinessDriver {
   /** The datasource adapter named in the compiled plan, e.g. "@xonava/adapters/drizzle-pg". */
   readonly adapter: string
-  /** Every shipped reference migration applied. */
-  migrated(): FrameworkStartupCheck
+  /** Every shipped reference migration applied. `datasourceKey` makes it the check of that datasource. */
+  migrated(datasourceKey?: string): FrameworkStartupCheck
   /** Every shipped migration applied, then some version rows deleted. */
-  missingRows(): FrameworkStartupCheck
+  missingRows(datasourceKey?: string): FrameworkStartupCheck
   /** The exact error of `missingRows()`. */
   readonly missingRowsError: string
   /** The migrations before the schema version file applied: a database last migrated before 0.3.5. */
-  beforeVersionTable(): FrameworkStartupCheck
+  beforeVersionTable(datasourceKey?: string): FrameworkStartupCheck
+  /** A schema guard over the `migrated()` database. */
+  migratedGuard(datasourceKey?: string): SchemaGuard
+  /** A schema guard over the `beforeVersionTable()` database. */
+  beforeVersionTableGuard(datasourceKey?: string): SchemaGuard
   /** The exact error of `beforeVersionTable()`. */
   readonly beforeVersionTableError: string
   /** Applies the schema version reference migration to the `beforeVersionTable()` database (the upgrade step). */
   applyVersionMigration(): Promise<void>
 }
 
-const MISSING_REQUIREMENT = "framework readiness requirements missing: framework-schema-version"
+const MISSING_REQUIREMENT = "framework readiness requirements missing: framework-schema-version:primary"
 
 /** A plan with one datasource and an entity stored in it, and a SEALED runtime for it. */
-function sealedRuntime(adapter: string) {
+function sealedRuntime(adapter: string, datasourceKeys: readonly string[] = ["primary"]) {
   const registry = new FrameworkDefinitionRegistry()
-  registry.register({ kind: "datasource", key: "primary", definitionVersion: 1, adapter, capabilities: ["transactions"] })
-  registry.register({ kind: "entity", key: "orders", definitionVersion: 1, datasourceKey: "primary", requiredCapabilities: ["transactions"], requiredPorts: [{ key: "database", capability: "database" }] })
+  for (const key of datasourceKeys) registry.register({ kind: "datasource", key, definitionVersion: 1, adapter, capabilities: ["transactions"] })
+  registry.register({ kind: "entity", key: "orders", definitionVersion: 1, datasourceKey: datasourceKeys[0]!, requiredCapabilities: ["transactions"], requiredPorts: [{ key: "database", capability: "database" }] })
   const plan = compileFramework(registry, { frameworkVersion: "0.4.0", sourceRevision: "integration", availableCapabilities: ["transactions"] })
   const runtime = new FrameworkRuntimeRegistry(plan, registry).bind("database", { adapter })
   return { plan, registry, runtime }
@@ -43,7 +49,7 @@ async function rejection(promise: Promise<unknown>): Promise<Error> {
 /** A runtime whose plan declares a datasource reaches READY only through the adapter's schema version check, on a real database. */
 export function defineFrameworkSchemaReadinessScenarios(driver: FrameworkSchemaReadinessDriver): void {
   it("requires the framework schema version check in a plan with a datasource", () => {
-    expect(sealedRuntime(driver.adapter).plan.readiness.requirements.map((requirement) => requirement.key)).toEqual([FRAMEWORK_SCHEMA_VERSION_CHECK_KEY])
+    expect(sealedRuntime(driver.adapter).plan.readiness.requirements.map((requirement) => requirement.key)).toEqual([frameworkSchemaCheckKey("primary")])
   })
 
   it("reaches READY against a migrated database once the check passes", async () => {
@@ -67,11 +73,67 @@ export function defineFrameworkSchemaReadinessScenarios(driver: FrameworkSchemaR
     expect(() => runtime.get("database")).toThrow(new ConfigurationError("runtime is not READY"))
   })
 
+  it("requires one check per datasource: a plan with two datasources stays SEALED until each has its own passed check", async () => {
+    const { registry, runtime } = sealedRuntime(driver.adapter, ["primary", "reporting"])
+    expect(runtime.plan.readiness.requirements.map((requirement) => requirement.key)).toEqual([frameworkSchemaCheckKey("primary"), frameworkSchemaCheckKey("reporting")])
+    // One passed check, for either key, never satisfies the other datasource; the legacy key satisfies neither.
+    expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated("primary")] }))).message).toBe("framework readiness requirements missing: framework-schema-version:reporting")
+    expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated("reporting")] }))).message).toBe("framework readiness requirements missing: framework-schema-version:primary")
+    expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated()] }))).message).toBe("framework readiness requirements missing: framework-schema-version:primary, framework-schema-version:reporting")
+    expect(registry.state).toBe("SEALED")
+    await runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated("primary"), driver.migrated("reporting")] })
+    expect(registry.state).toBe("READY")
+  })
+
+  it("refuses READY naming the datasource whose database is behind", async () => {
+    const { registry, runtime } = sealedRuntime(driver.adapter, ["primary", "reporting"])
+    const error = await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated("primary"), driver.missingRows("reporting")] }))
+    expect(error.message).toBe(`framework schema check failed for datasource reporting: ${driver.missingRowsError}`)
+    expect(registry.state).toBe("SEALED")
+    const first = await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.beforeVersionTable("primary"), driver.migrated("reporting")] }))
+    expect(first.message).toBe(`framework schema check failed for datasource primary: ${driver.beforeVersionTableError}`)
+    expect(registry.state).toBe("SEALED")
+  })
+
+  it("CRUD() with a schemaGuard refuses before its first query on a database that is not migrated", async () => {
+    const guard = driver.beforeVersionTableGuard("primary")
+    const store = inMemoryOrders([])
+    const queried: string[] = []
+    const handlers = CRUD(orders, {
+      adapterDeps,
+      requestNormalization: ordersRequestNormalization(async () => ({ userId: "alice", tenantId: "t1", sessionId: "s1" })),
+      scope: { scope: "tenant", idempotency: { required: false } },
+      createPersistence: (context) => { queried.push("persistence"); return store.createPersistence(context) },
+      getCacheAdapter: async () => ({}) as never,
+      schemaGuard: guard,
+    })
+    const refusal = `framework schema check failed for datasource primary: ${driver.beforeVersionTableError}`
+    expect((await rejection(handlers.list(new Request("https://shop.test/orders")))).message).toBe(refusal)
+    expect((await rejection(handlers.list(new Request("https://shop.test/orders")))).message).toBe(refusal)
+    expect(queried).toEqual([])
+  })
+
+  it("lets CRUD() through on a migrated database", async () => {
+    const handlers = CRUD(orders, {
+      adapterDeps,
+      requestNormalization: ordersRequestNormalization(async () => ({ userId: "alice", tenantId: "t1", sessionId: "s1" })),
+      scope: { scope: "tenant", idempotency: { required: false } },
+      createPersistence: inMemoryOrders([]).createPersistence,
+      getCacheAdapter: async () => ({}) as never,
+      schemaGuard: driver.migratedGuard("primary"),
+    })
+    expect((await handlers.list(new Request("https://shop.test/orders"))).status).toBe(200)
+    expect((await handlers.list(new Request("https://shop.test/orders"))).status).toBe(200)
+  })
+
   it("stays SEALED on a database migrated before the version table, and reaches READY after the version migration", async () => {
     const { registry, runtime } = sealedRuntime(driver.adapter)
     expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.beforeVersionTable()] }))).message).toBe(driver.beforeVersionTableError)
     expect(registry.state).toBe("SEALED")
+    const guard = driver.beforeVersionTableGuard()
+    await expect(guard.assert()).rejects.toThrow(new ConfigurationError(driver.beforeVersionTableError))
     await driver.applyVersionMigration()
+    await expect(guard.assert()).resolves.toBeUndefined()
     await runtime.readyAfterStartupChecks({ startupChecks: [driver.beforeVersionTable()] })
     expect(registry.state).toBe("READY")
   })

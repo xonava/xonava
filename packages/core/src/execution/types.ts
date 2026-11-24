@@ -727,11 +727,32 @@ export interface ScheduleClaim {
   lifecycle?: import("./scheduleLifecycle").ScheduleLifecycle
 }
 
+/**
+ * Why a store quarantined a schedule row. A code, never row content: `invalid_scope` means the row's `scope`, `tenant_id` or
+ * `scope_key` do not decode to an execution scope (a missing or unknown scope, a tenant schedule without a tenant, a platform or
+ * system schedule that carries one).
+ */
+export type ScheduleQuarantineReason = "invalid_scope"
+
+export const SCHEDULE_QUARANTINE_REASONS: readonly ScheduleQuarantineReason[] = Object.freeze(["invalid_scope"])
+
+/** A schedule a store set aside during a claim because its row cannot be turned into a claim. */
+export interface ScheduleQuarantine {
+  readonly scheduleId: string
+  readonly reason: ScheduleQuarantineReason
+}
+
 export interface ClaimDueSchedulesArgs {
   workerId: string
   limit: number
   now?: Date
   leaseDurationMs: number
+  /**
+   * Called once for each due schedule the store quarantined instead of claiming (see `ScheduleQuarantineAdmin`). A store that
+   * quarantines marks the row, releases its lease and returns the rest of the batch; without a callback the quarantine is silent.
+   * The callback is observational: an error it throws never fails the claim.
+   */
+  onQuarantined?: (quarantine: ScheduleQuarantine) => void
 }
 
 export interface AdvanceScheduleArgs {

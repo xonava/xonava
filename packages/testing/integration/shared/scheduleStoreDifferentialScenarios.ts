@@ -297,3 +297,66 @@ export async function assertStaleOwnerCannotChangeFailureCount(driver: ScheduleD
   expect((await driver.store.claimDueSchedules(claimArgs("worker-1", 1, T0)))[0]!.consecutiveFailures).toBe(MAX_SCHEDULE_FAILURE_COUNT)
   await clearRows(driver)
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Quarantine of unreadable rows
+
+interface QuarantineColumns { id: string; quarantinedAt: unknown; quarantineReason: string | null; leaseOwner: string | null; claimToken: string | null; lastStatus: string | null }
+
+async function readQuarantine(driver: ScheduleDriver): Promise<Map<string, QuarantineColumns>> {
+  const rows = await driver.all(`SELECT id, quarantined_at AS quarantinedAt, quarantine_reason AS quarantineReason, ${driver.dialect.leaseOwnerColumn} AS leaseOwner, claim_token AS claimToken, last_status AS lastStatus FROM ${driver.dialect.table}`, [])
+  const lower = (row: Record<string, unknown>, key: string) => (row[key] !== undefined ? row[key] : row[key.toLowerCase()])
+  return new Map(rows.map((row) => [String(row.id), { id: String(row.id), quarantinedAt: lower(row, "quarantinedAt") ?? null, quarantineReason: (lower(row, "quarantineReason") as string | null) ?? null, leaseOwner: (lower(row, "leaseOwner") as string | null) ?? null, claimToken: (lower(row, "claimToken") as string | null) ?? null, lastStatus: (lower(row, "lastStatus") as string | null) ?? null }]))
+}
+
+/**
+ * A schedule whose scope cannot be decoded is quarantined: the claim returns the rest of the batch (it does not throw), the bad row is
+ * marked, holds no lease, is reported to the observer, and is never claimed again until an operator clears it.
+ */
+export async function assertBadScheduleRowIsQuarantined(driver: ScheduleDriver): Promise<void> {
+  const admin = driver.store as ScheduleStore & { clearScheduleQuarantine(scheduleId: string): Promise<boolean> }
+  await clearRows(driver)
+  await insertRow(driver, scheduleRow("bad-scope", { scope: "bogus" as RefRow["scope"], nextRunAt: T0 - 6_000, lastStatus: "failed" }))
+  await insertRow(driver, scheduleRow("good-1", { nextRunAt: T0 - 5_000 }))
+  await insertRow(driver, scheduleRow("bad-tenant", { scope: "tenant", tenantId: null, nextRunAt: T0 - 4_000 }))
+  await insertRow(driver, scheduleRow("good-2", { nextRunAt: T0 - 3_000 }))
+  const reported: Array<{ scheduleId: string; reason: string }> = []
+  const claims = await driver.store.claimDueSchedules({ ...claimArgs("worker-1", 10, T0), onQuarantined: (entry) => { reported.push({ ...entry }) } })
+  expect(claims.map((claim) => claim.scheduleId), "the rest of the batch is claimed, in order").toEqual(["good-1", "good-2"])
+  expect(reported.sort((a, b) => a.scheduleId.localeCompare(b.scheduleId))).toEqual([{ scheduleId: "bad-scope", reason: "invalid_scope" }, { scheduleId: "bad-tenant", reason: "invalid_scope" }])
+  let state = await readQuarantine(driver)
+  for (const id of ["bad-scope", "bad-tenant"]) {
+    expect(state.get(id), `${id} is marked`).toMatchObject({ quarantineReason: "invalid_scope", leaseOwner: null, claimToken: null })
+    expect(state.get(id)!.quarantinedAt, `${id} records when`).not.toBeNull()
+    expect(state.get(id)!.lastStatus, `${id} is not left running`).not.toBe("running")
+  }
+  expect(state.get("bad-scope")!.lastStatus, "the prior status is restored").toBe("failed")
+  for (const id of ["good-1", "good-2"]) expect(state.get(id), id).toMatchObject({ quarantinedAt: null, quarantineReason: null, leaseOwner: "worker-1", lastStatus: "running" })
+
+  // Quarantined rows are never claimed again, with or without a free lease; a good row released meanwhile is.
+  for (const claim of claims) await expect(driver.store.releaseSchedule({ scheduleId: claim.scheduleId, workerId: "worker-1", claimToken: claim.claimToken })).resolves.toBe(true)
+  const second: string[] = []
+  const again = await driver.store.claimDueSchedules({ ...claimArgs("worker-2", 10, T0), onQuarantined: (entry) => { second.push(entry.scheduleId) } })
+  expect(again.map((claim) => claim.scheduleId)).toEqual(["good-1", "good-2"])
+  expect(second, "a quarantined row is not reached, so it is not reported again").toEqual([])
+
+  // Clearing: only a quarantined row clears; a row that is still unreadable is quarantined again; a repaired one is claimed.
+  for (const claim of again) await driver.store.releaseSchedule({ scheduleId: claim.scheduleId, workerId: "worker-2", claimToken: claim.claimToken })
+  await expect(admin.clearScheduleQuarantine("good-1"), "not quarantined").resolves.toBe(false)
+  await expect(admin.clearScheduleQuarantine("missing"), "unknown").resolves.toBe(false)
+  await expect(admin.clearScheduleQuarantine("bad-scope")).resolves.toBe(true)
+  await expect(admin.clearScheduleQuarantine("bad-scope"), "already cleared").resolves.toBe(false)
+  state = await readQuarantine(driver)
+  expect(state.get("bad-scope")).toMatchObject({ quarantinedAt: null, quarantineReason: null })
+  expect(state.get("bad-tenant")!.quarantinedAt, "other rows stay quarantined").not.toBeNull()
+  const requarantined: string[] = []
+  const third = await driver.store.claimDueSchedules({ ...claimArgs("worker-3", 10, T0), onQuarantined: (entry) => { requarantined.push(entry.scheduleId) } })
+  expect(third.map((claim) => claim.scheduleId)).toEqual(["good-1", "good-2"])
+  expect(requarantined, "cleared but not repaired: quarantined again").toEqual(["bad-scope"])
+  for (const claim of third) await driver.store.releaseSchedule({ scheduleId: claim.scheduleId, workerId: "worker-3", claimToken: claim.claimToken })
+  await updateRow(driver, "bad-scope", { scope: "system" })
+  await expect(admin.clearScheduleQuarantine("bad-scope")).resolves.toBe(true)
+  const fourth = await driver.store.claimDueSchedules(claimArgs("worker-4", 10, T0))
+  expect(fourth.map((claim) => claim.scheduleId), "repaired and cleared: claimed in due order").toEqual(["bad-scope", "good-1", "good-2"])
+  await clearRows(driver)
+}

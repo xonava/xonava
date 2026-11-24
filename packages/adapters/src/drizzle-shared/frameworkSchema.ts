@@ -1,10 +1,11 @@
+import { FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, frameworkSchemaCheckKey } from "@xonava/core/bootstrap"
 import { ConfigurationError } from "@xonava/core/domain"
 
 /** Default name of the table that records the applied reference migrations (one row per migration id). */
 export const FRAMEWORK_SCHEMA_VERSION_TABLE = "xonava_schema_version"
 
-/** Readiness key under which the framework schema version startup check reports; the core bootstrap requires it for plans with a datasource. */
-export { FRAMEWORK_SCHEMA_VERSION_CHECK_KEY } from "@xonava/core/bootstrap"
+/** Legacy readiness key of the framework schema version startup check (per datasource keys are preferred; see `datasourceKey`). */
+export { FRAMEWORK_SCHEMA_VERSION_CHECK_KEY }
 
 /** Identifiers accepted for framework table and schema names: an ASCII word of at most 63 characters (the PostgreSQL limit). */
 const FRAMEWORK_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/
@@ -34,6 +35,22 @@ export interface FrameworkSchemaVersionOptions {
   readonly table?: string
   /** Migration ids that must be recorded (default: every reference migration shipped for the database). */
   readonly requiredMigrations?: readonly string[]
+  /**
+   * Also compare the live catalog with the shipped Drizzle schema of the dialect: every framework table and column must exist with
+   * the same type, nullability and primary key. Off by default (one more catalog query, and a database may legitimately differ by
+   * extra columns, which are never reported). Differences are reported by table and column name only.
+   */
+  readonly columns?: boolean
+  /**
+   * The datasource this check covers. The check then satisfies `framework-schema-version:<datasourceKey>` in readiness and no other
+   * datasource. Without it the check keeps the legacy key, which satisfies only a plan that declares exactly one datasource.
+   */
+  readonly datasourceKey?: string
+}
+
+/** The readiness key of a schema check: per datasource when named, otherwise the legacy aggregate key. */
+export function schemaCheckKey(datasourceKey: string | undefined): string {
+  return datasourceKey === undefined ? FRAMEWORK_SCHEMA_VERSION_CHECK_KEY : frameworkSchemaCheckKey(datasourceKey)
 }
 
 /** Validates the required migration ids (non-empty, distinct strings). */
@@ -54,4 +71,15 @@ export function assertAppliedFrameworkMigrations(database: string, table: string
   const missing = required.filter((id) => !recorded.has(id))
   if (applied === null) throw new ConfigurationError(`${database} framework schema version table ${table} is missing; apply the reference migrations (missing: ${missing.join(", ")})`)
   if (missing.length > 0) throw new ConfigurationError(`${database} framework schema is missing reference migrations: ${missing.join(", ")} (not recorded in ${table})`)
+}
+
+/**
+ * Runs a schema check for a datasource and, when it has a key, names that key in a ConfigurationError it throws (the message still
+ * lists names only, never values), so a failing startup check or guard says which datasource is behind. Other errors pass through.
+ */
+export async function runNamedSchemaCheck(datasourceKey: string | undefined, run: () => Promise<void>): Promise<void> {
+  try { await run() } catch (error) {
+    if (datasourceKey !== undefined && error instanceof ConfigurationError) throw new ConfigurationError(`framework schema check failed for datasource ${datasourceKey}: ${error.message}`)
+    throw error
+  }
 }

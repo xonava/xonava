@@ -1,15 +1,15 @@
 import { drizzle } from "drizzle-orm/d1"
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { afterAll, beforeAll, describe } from "vitest"
 import { createDbTagGenerationStore } from "@xonava/adapters/cache"
-import { openD1Fixture, type D1Fixture } from "./database.js"
+import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
+import { openShippedD1Database, type D1Fixture } from "./database.js"
 import {
   defineConcurrentInvalidation, defineKvConcurrentInvalidation, defineKvGenerationDifferential, defineTagGenerationDifferential, defineTagGenerationRegressions,
   type TagGenerationStoreDifferentialDriver,
 } from "../shared/tagGenerationStoreDifferential.js"
 
-// The documented shape of the generation table (`tag`, `generation`) in an isolated table.
-const generations = sqliteTable("df_tag_generations", { tag: text("tag").primaryKey(), generation: integer("generation").notNull() })
+// The tables are the shipped ones: the reference migrations applied to a fresh database, mapped with the adapter's Drizzle schema.
+const { tagGenerations: generations } = createD1FrameworkSchema()
 
 describe("D1 tag generation store differential", () => {
   let fixture: D1Fixture
@@ -24,14 +24,13 @@ describe("D1 tag generation store differential", () => {
     concurrencyRuns: 50,
     light: true,
     maxWorkers: 6,
-    reset: async () => { await db().prepare("DELETE FROM df_tag_generations").run() },
-    dump: async () => (await all("SELECT tag, generation FROM df_tag_generations")).map((r) => ({ tag: r.tag as string, generation: Number(r.generation) })),
-    seed: async (tag, generation) => { await db().prepare("INSERT INTO df_tag_generations(tag,generation) VALUES(?,?)").bind(tag, generation).run() },
+    reset: async () => { await db().prepare("DELETE FROM tag_generations").run() },
+    dump: async () => (await all("SELECT tag, generation FROM tag_generations")).map((r) => ({ tag: r.tag as string, generation: Number(r.generation) })),
+    seed: async (tag, generation) => { await db().prepare("INSERT INTO tag_generations(tag,generation) VALUES(?,?)").bind(tag, generation).run() },
   }
 
   beforeAll(async () => {
-    fixture = await openD1Fixture()
-    await fixture.db.exec("CREATE TABLE IF NOT EXISTS df_tag_generations (tag TEXT PRIMARY KEY, generation INTEGER NOT NULL)")
+    fixture = await openShippedD1Database()
   })
   afterAll(async () => { await fixture?.close() })
 
