@@ -2,12 +2,12 @@ import { ConfigurationError } from "../domain/errors.js"
 import type { CompiledFrameworkPlan } from "./compiledPlan.js"
 import type { FrameworkDefinitionRegistry } from "./definitionRegistry.js"
 import { CERTIFIED_OPERATIONS_CHECK_KEY } from "./certifiedCapabilities.js"
-import { assertFrameworkReady, FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, runFrameworkStartupChecks, type FrameworkStartupCheck } from "./readiness.js"
+import { assertFrameworkReady, FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, frameworkSchemaCheckKey, isFrameworkSchemaCheckKey, runFrameworkStartupChecks, type FrameworkStartupCheck } from "./readiness.js"
 
 /** Rejects a caller-supplied readiness set that claims the framework schema version check without running it. */
 function assertNoClaimedFrameworkSchemaVersion(satisfied: ReadonlySet<string>): void {
   if (satisfied.has(CERTIFIED_OPERATIONS_CHECK_KEY)) throw new ConfigurationError(`readiness ${CERTIFIED_OPERATIONS_CHECK_KEY} is satisfied only by a passed startup check; pass createCertifiedOperationsStartupCheck to readyAfterStartupChecks`)
-  if (satisfied.has(FRAMEWORK_SCHEMA_VERSION_CHECK_KEY)) throw new ConfigurationError(`readiness ${FRAMEWORK_SCHEMA_VERSION_CHECK_KEY} is satisfied only by a passed startup check; pass the adapter's framework schema check to readyAfterStartupChecks`)
+  for (const key of satisfied) if (isFrameworkSchemaCheckKey(key)) throw new ConfigurationError(`readiness ${key} is satisfied only by a passed startup check; pass the adapter's framework schema check to readyAfterStartupChecks`)
 }
 
 export class FrameworkRuntimeRegistry {
@@ -23,7 +23,7 @@ export class FrameworkRuntimeRegistry {
   }
   /**
    * Becomes READY when every required port is bound and every readiness requirement is in `satisfiedReadiness`. A plan that declares
-   * a datasource also requires `framework-schema-version`, which only {@link readyAfterStartupChecks} can satisfy; passing that key
+   * a datasource also requires `framework-schema-version:<datasource key>` for each datasource, which only {@link readyAfterStartupChecks} can satisfy; passing that key
    * here throws.
    */
   ready(satisfiedReadiness: ReadonlySet<string> = new Set()): void {
@@ -32,13 +32,15 @@ export class FrameworkRuntimeRegistry {
   }
   /**
    * Runs `startupChecks` in order, then becomes READY with each passed check's key added to `satisfiedReadiness`. This is how a plan
-   * that declares a datasource satisfies `framework-schema-version`: pass the adapter's check, for example
-   * `createPgFrameworkSchemaCheck(pool)`. A failing check rejects with its error and the runtime stays SEALED.
+   * that declares a datasource satisfies `framework-schema-version`: pass the adapter's check for each datasource, for example
+   * `createPgFrameworkSchemaCheck(pool, { datasourceKey: "primary" })`. A failing check rejects with its error and the runtime stays SEALED.
    */
   async readyAfterStartupChecks(options: { readonly satisfiedReadiness?: ReadonlySet<string>; readonly startupChecks?: readonly FrameworkStartupCheck[] } = {}): Promise<void> {
     const claimed = options.satisfiedReadiness ?? new Set<string>()
     assertNoClaimedFrameworkSchemaVersion(claimed)
-    const passed = await runFrameworkStartupChecks(options.startupChecks ?? [])
+    const passed = new Set(await runFrameworkStartupChecks(options.startupChecks ?? []))
+    // The legacy aggregate key can only mean the one datasource of a plan that declares exactly one.
+    if (passed.has(FRAMEWORK_SCHEMA_VERSION_CHECK_KEY) && this.plan.datasources.size === 1) passed.add(frameworkSchemaCheckKey([...this.plan.datasources.keys()][0]!))
     this.#becomeReady(new Set([...claimed, ...passed]))
   }
   #becomeReady(satisfiedReadiness: ReadonlySet<string>): void {
