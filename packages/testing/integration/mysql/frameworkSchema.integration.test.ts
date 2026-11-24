@@ -5,7 +5,7 @@ import { getTableConfig, MySqlDialect, type MySqlTable } from "drizzle-orm/mysql
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { runFrameworkStartupChecks } from "@xonava/core/bootstrap"
 import { ConfigurationError } from "@xonava/core/domain"
-import { assertMySqlFrameworkSchemaVersion, createMySqlFrameworkSchemaCheck } from "@xonava/adapters/drizzle-mysql"
+import { assertMySqlFrameworkSchemaColumns, assertMySqlFrameworkSchemaVersion, createMySqlFrameworkSchemaCheck } from "@xonava/adapters/drizzle-mysql"
 import { createMySqlFrameworkSchema, MYSQL_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-mysql/schema"
 import { mysqlCertificationUrl } from "./database.js"
 import { applyShippedMySqlMigrations as applyShipped, mysqlMigrationStatements as statements, mysqlPoolFor as poolFor } from "./frameworkMigrations.js"
@@ -38,13 +38,12 @@ async function catalogShapes(pool: Pool, database: string): Promise<Record<strin
       columns: sortedRecord(columns.map((column): [string, ColumnShape] => {
         const extra = String(column.extra)
         return [String(column.name), {
-          type: String(column.type), nullable: column.nullable === "YES", default: column.dflt === null ? null : normalizeDefault(String(column.dflt)),
+          default: column.dflt === null ? null : normalizeDefault(String(column.dflt)),
           generated: extra.includes("STORED GENERATED") ? normalizeSqlExpression(`${String(column.generation)} stored`) : null,
           identity: extra.includes("auto_increment") ? "auto_increment" : null,
           collation: column.collation === null ? null : String(column.collation),
         }]
       })),
-      primaryKey: indexes.find((index) => index.name === "PRIMARY") ? columnsOf(indexes.find((index) => index.name === "PRIMARY")!) : [],
       uniques: sortedRecord(indexes.filter((index) => index.name !== "PRIMARY" && Number(index.nonUnique) === 0).map((index) => [String(index.name), columnsOf(index)])),
       indexes: sortedRecord(indexes.filter((index) => Number(index.nonUnique) === 1).map((index) => [String(index.name), { columns: columnsOf(index), where: null }])),
       checks: sortedRecord(checks.map((check) => [String(check.name), normalizeSqlExpression(String(check.clause))])),
@@ -56,11 +55,10 @@ async function catalogShapes(pool: Pool, database: string): Promise<Record<strin
 
 const STRING_TYPE = /^(varchar|char|text|tinytext|mediumtext|longtext)\b/
 /** drizzle's type: a custom type carries `CHARACTER SET x COLLATE y`; a plain string column takes the database default collation. */
-function drizzleColumnType(sqlType: string, defaultCollation: string): { type: string; collation: string | null } {
+function drizzleCollation(sqlType: string, defaultCollation: string): string | null {
   const collated = /^(.*) CHARACTER SET \w+ COLLATE (\w+)$/.exec(sqlType)
-  if (collated) return { type: collated[1]!, collation: collated[2]! }
-  if (sqlType === "boolean") return { type: "tinyint(1)", collation: null }
-  return { type: sqlType, collation: STRING_TYPE.test(sqlType) ? defaultCollation : null }
+  if (collated) return collated[2]!
+  return STRING_TYPE.test(sqlType) ? defaultCollation : null
 }
 
 function drizzleShapes(tables: readonly MySqlTable[], database: string, defaultCollation: string): Record<string, TableShape> {
@@ -71,14 +69,12 @@ function drizzleShapes(tables: readonly MySqlTable[], database: string, defaultC
       columns: sortedRecord(config.columns.map((column): [string, ColumnShape] => {
         const value = column.default
         return [column.name, {
-          ...drizzleColumnType(column.getSQLType(), defaultCollation),
-          nullable: !column.notNull,
+          collation: drizzleCollation(column.getSQLType(), defaultCollation),
           default: value === undefined ? null : is(value, SQL) ? normalizeDefault(render(value)) : typeof value === "boolean" ? (value ? "1" : "0") : String(value),
           generated: column.generated ? normalizeSqlExpression(`${render(column.generated.as as SQL)} ${column.generated.mode}`) : null,
           identity: (column as { autoIncrement?: boolean }).autoIncrement ? "auto_increment" : null,
         }]
       })),
-      primaryKey: config.primaryKeys[0]?.columns.map((column) => column.name) ?? config.columns.filter((column) => column.primary).map((column) => column.name),
       uniques: sortedRecord([
         ...config.uniqueConstraints.map((unique): [string, string[]] => [unique.name!, unique.columns.map((column) => column.name)]),
         ...config.indexes.filter((index) => index.config.unique).map((index): [string, string[]] => [index.config.name, index.config.columns.map((column) => (column as { name: string }).name)]),
@@ -114,6 +110,8 @@ describe("MySQL framework schema matches the shipped reference migrations", () =
     const drizzle = drizzleShapes(Object.values(createMySqlFrameworkSchema({ database: DATABASE })), DATABASE, collation)
     expectSameTables(catalog, drizzle)
     expect(Object.keys(drizzle)).toHaveLength(17)
+    // Tables, columns, types, nullability and primary keys: the shipped comparison, the one implementation.
+    await expect(assertMySqlFrameworkSchemaColumns(pool, { database: DATABASE })).resolves.toBeUndefined()
   })
 
   it("records every shipped migration in the schema version table, and re-applying 0007 is harmless", async () => {

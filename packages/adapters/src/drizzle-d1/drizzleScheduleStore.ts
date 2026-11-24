@@ -1,3 +1,4 @@
+import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { and, asc, eq, gt, isNotNull, isNull, lte, or, sql } from "drizzle-orm"
 import { uuidv7 } from "uuidv7"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
@@ -16,6 +17,11 @@ export interface DrizzleScheduleStoreConfig {
   schedulesTable: AnySQLiteTable
   columnMap: { schedules: DrizzleColumnMap }
   resolveTenantTimezones?: (db: DrizzleSessionLike, tenantIds: string[], platformTimezone: string) => Promise<Map<string, string>>
+  /**
+   * A schema guard (for example `createD1SchemaGuard(...)`). Every method awaits it before it runs, so the first operation checks the
+   * schema and a failed check fails closed until the schema is fixed; a passed check adds no query. Without it the store never checks.
+   */
+  schemaGuard?: SchemaGuard
 }
 
 const PLATFORM_TZ_FALLBACK = "UTC"
@@ -178,5 +184,5 @@ export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAd
 }
 
 export function createDrizzleScheduleStore(db: DrizzleSessionLike, config: DrizzleScheduleStoreConfig, platformTimezone?: string): DrizzleScheduleStore {
-  return new DrizzleScheduleStore(db, config, platformTimezone)
+  return withSchemaGuard(new DrizzleScheduleStore(db, config, platformTimezone), config.schemaGuard)
 }

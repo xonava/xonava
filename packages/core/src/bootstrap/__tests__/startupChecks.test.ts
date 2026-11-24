@@ -64,9 +64,9 @@ describe("framework startup checks", () => {
 
   it("counts each passed check as satisfied readiness, alongside the given keys", async () => {
     const log: string[] = []
-    const { runtime, registry } = sealedRuntime(["database", "framework-schema-version"])
-    await runtime.readyAfterStartupChecks({ satisfiedReadiness: new Set(["database"]), startupChecks: [recording(log, "framework-schema-version")] })
-    expect(log).toEqual(["framework-schema-version"])
+    const { runtime, registry } = sealedRuntime(["database", "framework-schema-version:primary"])
+    await runtime.readyAfterStartupChecks({ satisfiedReadiness: new Set(["database"]), startupChecks: [recording(log, "framework-schema-version:primary")] })
+    expect(log).toEqual(["framework-schema-version:primary"])
     expect(registry.state).toBe("READY")
   })
 

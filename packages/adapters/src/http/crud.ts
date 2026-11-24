@@ -3,7 +3,7 @@ import { assertUniqueEntityCachePrefixes, isCompiledEntityDefinition, type Compi
 import type { AuditSink, OutboxSink } from "@xonava/core/events"
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { PersistenceProvider } from "@xonava/core/persistence"
-import type { RuntimeCapabilities } from "@xonava/core/bootstrap"
+import { withSchemaGuard, type RuntimeCapabilities, type SchemaGuard } from "@xonava/core/bootstrap"
 import type { RequestContext } from "@xonava/core/domain"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
 import { createCrudHandlersInternal } from "./createCrudHandlers"
@@ -36,6 +36,13 @@ export interface CrudRuntime {
    * at registration; include them here to check them against CRUD() resources.
    */
   resources?: readonly CompiledEntityDefinition<any, any, any, any, any, any, any>[]
+  /**
+   * A schema guard (for example `createPgSchemaGuard(pool, { datasourceKey })`). Every handler awaits it before it does anything
+   * else, so a database that has not been migrated refuses the first request instead of failing inside a query, and a request
+   * after a failed check fails closed until the schema is fixed. A passed check is remembered: no query is added afterwards.
+   * Without it CRUD() never checks the schema (it has no READY state). Share one guard between the handlers of a datasource.
+   */
+  schemaGuard?: SchemaGuard
 }
 
 export function CRUD<
@@ -89,7 +96,7 @@ export function CRUD<
   // Same check the Drizzle registries run at registration; one set, one function.
   assertUniqueEntityCachePrefixes(new Set<CompiledEntityDefinition<any, any, any, any, any, any, any>>([compiled, ...resources]))
 
-  return createCrudHandlersInternal({
+  const handlers = createCrudHandlersInternal({
     adapterDeps: runtime.adapterDeps,
     requestNormalization: runtime.requestNormalization,
     scope: runtime.scope,
@@ -125,4 +132,5 @@ export function CRUD<
       ...(compiled.optimisticConcurrency ? { optimisticConcurrency: compiled.optimisticConcurrency } : {}),
       ...(protectedFields !== undefined ? { update: { protectedFields: [...protectedFields] } } : {}),
   })
+  return withSchemaGuard(handlers, runtime.schemaGuard)
 }

@@ -211,15 +211,19 @@ Integration tests check them against the shipped migrations on every database. L
   drizzle-kit migration.
 - **D1 text primary keys** are declared `NOT NULL` by drizzle-kit; the reference files leave them nullable
   (SQLite's legacy rule). The stores never write a `NULL` key, so both behave the same.
-- **The schema version check gates READY, not every entry point.** A compiled plan that declares a datasource
-  requires `framework-schema-version`, so `FrameworkRuntimeRegistry` reaches READY only after
-  `create*FrameworkSchemaCheck` passes (see [Breaking changes in 0.4.0](#breaking-changes-in-040)). `CRUD()` handlers,
-  stores and providers built without a compiled plan have no READY state and do not run the check; call
-  `assertPgFrameworkSchemaVersion` / `assertMySqlFrameworkSchemaVersion` / `assertD1FrameworkSchemaVersion` before
-  serving. The check reads the recorded migration ids; it does not compare the tables' columns.
-- **One requirement per plan.** A plan with several datasources has one `framework-schema-version` requirement: one
-  passed check satisfies it. Check each database that holds framework tables by running its assert function as well
-  (a startup check key can be used only once per `readyAfterStartupChecks` call).
+
+### Upgrading to 0.4.5: the schema check is per datasource
+
+A plan with several datasources now has one readiness requirement per datasource, `framework-schema-version:<datasource key>`,
+and READY needs a passed check for each. Pass `datasourceKey` to the adapter's check:
+`createPgFrameworkSchemaCheck(pool, { datasourceKey: "reporting" })`. A check for one datasource never satisfies another, and a failure
+names the datasource (`framework schema check failed for datasource reporting: ...`). A plan with exactly one datasource keeps
+working with a check created without `datasourceKey`; with several datasources that check satisfies none of them and
+`readyAfterStartupChecks` throws `framework readiness requirements missing: framework-schema-version:primary, ...`. Plans with
+several datasources that ran one check against one database must now check every database that holds framework tables. A definition
+cannot declare any `framework-schema-version` or `framework-schema-version:*` requirement, and neither can `satisfiedReadiness` claim one.
+
+`CRUD()` handlers and the stores have no READY state; give them a schema guard (see [Schema guard](typescript/persistence.md#schema-guard)).
 
 ### Upgrading to 0.4.5: framework tables you created yourself
 
@@ -496,6 +500,11 @@ These differences are intentional. The differential suites accept exactly these 
   operator evaluates to `FALSE`; validated inputs never reach it.
 
 ## Deprecations
+
+- **`FRAMEWORK_SCHEMA_VERSION_CHECK_KEY` as a startup check key (and a check created without `datasourceKey`).** The bare key stands
+  for "the" datasource, so it satisfies only a plan that declares exactly one. Create checks with `datasourceKey`
+  (`frameworkSchemaCheckKey(datasourceKey)` is the key). The legacy mapping is removed in 0.5.0; the constant stays exported as the
+  prefix of the per-datasource keys.
 
 - **`xonavaJobFences` and `jobFences` of `createD1FrameworkSchema()` (`framework_j1_jobs`).** The D1 job progress store no longer
   fences on this fixture table; it fences on the live claim of `jobs` and writes `job_progress` (`xonavaJobProgress`). The export and

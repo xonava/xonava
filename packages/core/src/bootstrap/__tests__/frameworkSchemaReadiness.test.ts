@@ -3,7 +3,7 @@ import { ConfigurationError } from "../../domain/errors"
 import type { DatasourceDefinition, FrameworkDefinition } from "../definition"
 import { FrameworkDefinitionRegistry } from "../definitionRegistry"
 import { compileFramework } from "../compiler"
-import { FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, type FrameworkStartupCheck } from "../readiness"
+import { FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, frameworkSchemaCheckKey, isFrameworkSchemaCheckKey, type FrameworkStartupCheck } from "../readiness"
 import { FrameworkRuntimeRegistry } from "../runtimeRegistry"
 
 const datasource = (key: string): DatasourceDefinition => ({ kind: "datasource", key, definitionVersion: 1, adapter: "@xonava/adapters/drizzle-pg", capabilities: [] })
@@ -17,22 +17,26 @@ function compiled(...definitions: FrameworkDefinition[]) {
 }
 
 const persistent = () => compiled(datasource("primary"), entity("orders", { datasourceKey: "primary" }))
+const twoDatasources = () => compiled(datasource("primary"), datasource("reporting"), entity("orders", { datasourceKey: "primary" }), entity("reports", { datasourceKey: "reporting" }))
 const passing = (log: string[] = []): FrameworkStartupCheck => ({ key: FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, check: async () => { log.push("schema") } })
 const failure = (promise: Promise<unknown>) => promise.then(() => { throw new Error("expected a rejection") }, (caught: unknown) => caught as Error)
-const FRAMEWORK_SCHEMA_VERSION_REQUIREMENT = { key: "framework-schema-version", description: "framework schema version check passed (run by readyAfterStartupChecks)" }
-const MISSING = "framework readiness requirements missing: framework-schema-version"
+const requirementFor = (key: string) => ({ key: `framework-schema-version:${key}`, description: `framework schema version check passed for datasource ${key} (run by readyAfterStartupChecks)` })
+const FRAMEWORK_SCHEMA_VERSION_REQUIREMENT = requirementFor("primary")
+const MISSING = "framework readiness requirements missing: framework-schema-version:primary"
 const CLAIMED = "readiness framework-schema-version is satisfied only by a passed startup check; pass the adapter's framework schema check to readyAfterStartupChecks"
+const claimed = (key: string) => `readiness ${key} is satisfied only by a passed startup check; pass the adapter's framework schema check to readyAfterStartupChecks`
+const forDatasource = (key: string, log: string[] = []): FrameworkStartupCheck => ({ key: frameworkSchemaCheckKey(key), check: async () => { log.push(key) } })
 
 describe("framework schema version readiness requirement", () => {
-  it("is added once to a plan that declares a datasource, after the definitions' own requirements", () => {
+  it("is added once per datasource, after the definitions' own requirements", () => {
     const { plan } = compiled(
       datasource("primary"), datasource("reporting"),
       entity("orders", { datasourceKey: "primary", readiness: [{ key: "database", description: "database reachable" }] }),
       entity("reports", { datasourceKey: "reporting" }),
     )
-    expect(plan.readiness.requirements).toEqual([{ key: "database", description: "database reachable" }, FRAMEWORK_SCHEMA_VERSION_REQUIREMENT])
+    expect(plan.readiness.requirements).toEqual([{ key: "database", description: "database reachable" }, requirementFor("primary"), requirementFor("reporting")])
     expect(Object.isFrozen(plan.readiness.requirements.at(-1))).toBe(true)
-    expect(compiled(datasource("only")).plan.readiness.requirements).toEqual([FRAMEWORK_SCHEMA_VERSION_REQUIREMENT])
+    expect(compiled(datasource("only")).plan.readiness.requirements).toEqual([requirementFor("only")])
   })
 
   it("is absent from a plan without a datasource", () => {
@@ -42,13 +46,13 @@ describe("framework schema version readiness requirement", () => {
 
   it("cannot be declared by a definition, with or without a datasource", () => {
     const cases: FrameworkDefinition[][] = [
-      [entity("orders", { readiness: [FRAMEWORK_SCHEMA_VERSION_REQUIREMENT] })],
-      [datasource("primary"), entity("orders", { readiness: [{ key: "framework-schema-version", description: "mine" }] })],
+      [entity("orders", { readiness: [{ key: "framework-schema-version", description: "mine" }] })],
+      [datasource("primary"), entity("orders", { readiness: [FRAMEWORK_SCHEMA_VERSION_REQUIREMENT] })],
     ]
     for (const definitions of cases) {
       const registry = new FrameworkDefinitionRegistry()
       for (const definition of definitions) registry.register(definition)
-      expect(() => compileFramework(registry, { frameworkVersion: "0.4.0", sourceRevision: "test" })).toThrow(new ConfigurationError("readiness requirement framework-schema-version in entity:orders is reserved: the compiler adds it to every plan that declares a datasource"))
+      expect(() => compileFramework(registry, { frameworkVersion: "0.4.0", sourceRevision: "test" })).toThrow(new ConfigurationError(`readiness requirement ${definitions.at(-1)!.readiness![0]!.key} in entity:orders is reserved: the compiler adds it to every plan that declares a datasource`))
       expect(registry.state).toBe("OPEN")
     }
   })
@@ -100,6 +104,42 @@ describe("READY with the framework schema version requirement", () => {
     expect(registry.state).toBe("SEALED")
     await runtime.readyAfterStartupChecks({ satisfiedReadiness: new Set(["database"]), startupChecks: [passing()] })
     expect(registry.state).toBe("READY")
+  })
+
+  it("requires one check per datasource: a check for one datasource never satisfies another", async () => {
+    const { runtime, registry } = twoDatasources()
+    const log: string[] = []
+    const only = (key: string) => `framework readiness requirements missing: framework-schema-version:${key}`
+    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: [forDatasource("primary", log)] }))).toEqual(new ConfigurationError(only("reporting")))
+    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: [forDatasource("reporting", log)] }))).toEqual(new ConfigurationError(only("primary")))
+    expect(await failure(runtime.readyAfterStartupChecks())).toEqual(new ConfigurationError("framework readiness requirements missing: framework-schema-version:primary, framework-schema-version:reporting"))
+    expect(registry.state).toBe("SEALED")
+    await runtime.readyAfterStartupChecks({ startupChecks: [forDatasource("primary", log), forDatasource("reporting", log)] })
+    expect(log).toEqual(["primary", "reporting", "primary", "reporting"])
+    expect(registry.state).toBe("READY")
+  })
+
+  it("does not let the legacy aggregate key satisfy a plan with several datasources, but maps it to the only datasource of a plan with one", async () => {
+    const { runtime, registry } = twoDatasources()
+    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: [passing()] }))).toEqual(new ConfigurationError("framework readiness requirements missing: framework-schema-version:primary, framework-schema-version:reporting"))
+    expect(registry.state).toBe("SEALED")
+    const single = persistent()
+    await single.runtime.readyAfterStartupChecks({ startupChecks: [passing()] })
+    expect(single.registry.state).toBe("READY")
+  })
+
+  it("refuses every per-datasource key claimed through satisfiedReadiness", () => {
+    const { runtime } = twoDatasources()
+    expect(() => runtime.ready(new Set(["framework-schema-version:reporting"]))).toThrow(new ConfigurationError(claimed("framework-schema-version:reporting")))
+  })
+
+  it("names the check keys", () => {
+    expect(frameworkSchemaCheckKey("a b")).toBe("framework-schema-version:a b")
+    for (const bad of ["", "  ", undefined as unknown as string]) expect(() => frameworkSchemaCheckKey(bad)).toThrow(new ConfigurationError("framework schema check needs a non-empty datasource key"))
+    expect(isFrameworkSchemaCheckKey("framework-schema-version")).toBe(true)
+    expect(isFrameworkSchemaCheckKey("framework-schema-version:x")).toBe(true)
+    expect(isFrameworkSchemaCheckKey("framework-schema-versions")).toBe(false)
+    expect(isFrameworkSchemaCheckKey("database")).toBe(false)
   })
 
   it("lets a plan without a datasource become READY without the check", async () => {

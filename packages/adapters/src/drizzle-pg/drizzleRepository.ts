@@ -1,3 +1,4 @@
+import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { and, asc, count, desc, eq, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import { assertEntityVersion, assertEntityVersionCanIncrement } from "@xonava/core/serialization"
@@ -75,6 +76,11 @@ export interface CreateDrizzleRepositoryArgs<T> {
   maxPageSize?: number
   maxOffset?: number
   constraintMap?: Record<string, string>
+  /**
+   * A schema guard (for example `createPgSchemaGuard(...)`). Every method awaits it before it runs, so the first operation checks the
+   * schema and a failed check fails closed until the schema is fixed; a passed check adds no query. Without it the store never checks.
+   */
+  schemaGuard?: SchemaGuard
 }
 
 function resolvePrimaryKey<T>(entity: EntityDescriptor<T>, columnMap: DrizzleColumnMap): keyof T & string {
@@ -225,6 +231,10 @@ export function createDrizzleRepository<T extends SelectableRow, TId = string>(
 ): UnversionedRepository<T, TId>
 export function createDrizzleRepository<T extends SelectableRow, TId = string>(args: CreateDrizzleRepositoryArgs<T>): InternalDynamicRepository<T, TId>
 export function createDrizzleRepository<T extends SelectableRow, TId = string>(args: CreateDrizzleRepositoryArgs<T>): InternalDynamicRepository<T, TId> {
+  return withSchemaGuard(buildDrizzleRepository<T, TId>(args), args.schemaGuard)
+}
+
+function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: CreateDrizzleRepositoryArgs<T>): InternalDynamicRepository<T, TId> {
   const predicateCompiler = args.predicateCompiler ?? new DefaultDrizzlePredicateCompiler(args.columnMap, { dialect: "postgres" })
   const primaryKey = resolvePrimaryKey(args.entity, args.columnMap)
    const primaryKeyColumn = args.columnMap[primaryKey]!
