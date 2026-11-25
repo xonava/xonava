@@ -473,16 +473,15 @@ These differences are intentional. The differential suites accept exactly these 
   fields even when a higher tier decides the row, because read maps are allowlists.
 - **Soft deletes.** If an ABAC policy condition references a soft-delete field, plan-constrained soft
   deletes are refused, because the update would leave the policy's scope.
-- **Date fields on write.** ABAC `date` fields accept only `YYYY-MM-DD` strings or `Date` objects. A
-  `Date` that is not UTC midnight is evaluated as that instant. If the database casts it to a calendar
-  date, a date-equality deny can be bypassed. JSON request bodies cannot produce `Date` values, so this
-  affects only server-side hooks that write `Date`s. Write `date` values as `YYYY-MM-DD` strings in those
-  hooks, or opt the field in to strict calendar dates with `strictDate: true` in its ABAC catalog entry
-  (`{ key: "dueOn", type: "date", operators: [...], strictDate: true }`). A strict field accepts only a real
-  `YYYY-MM-DD` string and rejects every `Date` (even at UTC midnight: a driver serializes a `Date` in the
-  process's local time zone, so storage could write a different day than the one authorized), number or other
-  type with a `ValidationError` before the write is authorized. Strict becomes the
-  default in 0.5.0.
+- **Date fields on write.** ABAC `date` fields are strict by default from 0.5.0: only a real `YYYY-MM-DD`
+  string is accepted, and every `Date` (even at UTC midnight: a driver serializes a `Date` in the process's
+  local time zone, so storage could write a different day than the one authorized), number or other type is
+  rejected with a `ValidationError` before the write is authorized. JSON request bodies cannot produce `Date`
+  values, so this affects only server-side hooks that wrote `Date`s; write those `date` values as
+  `YYYY-MM-DD` strings. A field can opt out with `strictDate: false` in its ABAC catalog entry
+  (`{ key: "dueOn", type: "date", operators: [...], strictDate: false }`), which accepts a `Date` as an
+  instant. A `Date` that is not UTC midnight is then evaluated as that instant, and if the database casts it
+  to a calendar date, a date-equality deny can be bypassed. Opt out only where that gap is acceptable.
 - **Trusted scopes.** Trusted ABAC and structural scopes are exempt from the caller's query budget by
   identity brand. A cloned scope loses the brand and is charged to the caller, which fails closed.
 - **Push-down recheck fails loudly.** A plan-constrained `findMany` and `findOneWhere` re-evaluate every

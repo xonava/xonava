@@ -171,10 +171,13 @@ describe("regression: a non-canonical spelling of a forbidden date passed a date
   // the forbidden date. Writes therefore accept only YYYY-MM-DD or a UTC-midnight Date.
   const deny = policy({ id: "deny", effect: "deny", priority: 10, actions: ["create", "update"], when: Predicate.eq("dueOn", "2024-01-01") })
   const allow = policy({ id: "allow", priority: 1, actions: ["create", "update"] })
-  async function dated(): Promise<VerifiedAbacPolicyBundle> {
+  async function dated(strictDate?: boolean): Promise<VerifiedAbacPolicyBundle> {
     return bindAbacSecurityDigest({
       mode: "tenant", moduleKey: MODULE, policies: [deny, allow], context: { tenantId: "t1" }, defaultEffect: "deny",
-      fieldCatalog: { dueOn: { key: "dueOn", type: "date", operators: [] }, name: { key: "name", type: "string", operators: [] } },
+      fieldCatalog: {
+        dueOn: { key: "dueOn", type: "date", operators: [], ...(strictDate === undefined ? {} : { strictDate }) },
+        name: { key: "name", type: "string", operators: [] },
+      },
     })
   }
 
@@ -185,14 +188,16 @@ describe("regression: a non-canonical spelling of a forbidden date passed a date
     }
   })
 
-  it("still applies the deny to canonical spellings and accepts Date values", async () => {
+  it("still applies the deny to canonical spellings; a Date is refused by default and accepted only with strictDate: false", async () => {
     const verified = await dated()
-    for (const value of ["2024-01-01", new Date("2024-01-01T00:00:00.000Z")]) {
-      expect(() => enforceAbacWrite({ bundle: verified, action: "update", record: { dueOn: value }, changedFields: ["dueOn"] })).toThrow(ForbiddenError)
-    }
+    const lenient = await dated(false)
+    expect(() => enforceAbacWrite({ bundle: verified, action: "update", record: { dueOn: "2024-01-01" }, changedFields: ["dueOn"] })).toThrow(ForbiddenError)
+    expect(() => enforceAbacWrite({ bundle: verified, action: "update", record: { dueOn: new Date("2024-01-01T00:00:00.000Z") }, changedFields: ["dueOn"] })).toThrow(ValidationError)
+    expect(() => enforceAbacWrite({ bundle: lenient, action: "update", record: { dueOn: new Date("2024-01-01T00:00:00.000Z") }, changedFields: ["dueOn"] })).toThrow(ForbiddenError)
     for (const value of ["2024-01-02", new Date("2024-01-02T00:00:00.000Z")]) {
-      expect(() => enforceAbacWrite({ bundle: verified, action: "update", record: { dueOn: value, name: "2024-01-01T00:00:00Z" }, changedFields: ["dueOn", "name"] })).not.toThrow()
+      expect(() => enforceAbacWrite({ bundle: lenient, action: "update", record: { dueOn: value, name: "2024-01-01T00:00:00Z" }, changedFields: ["dueOn", "name"] })).not.toThrow()
     }
+    expect(() => enforceAbacWrite({ bundle: verified, action: "update", record: { dueOn: "2024-01-02", name: "2024-01-01T00:00:00Z" }, changedFields: ["dueOn", "name"] })).not.toThrow()
     expect(() => createAbacAuthorizer(verified).assertWrite({ action: "create", record: { dueOn: "2024-01-01T00:00:00.000Z" } })).toThrow(ValidationError)
   })
 })

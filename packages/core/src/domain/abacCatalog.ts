@@ -6,12 +6,13 @@ export interface AbacFieldDefinition {
   type: AbacFieldType
   operators: PolicyOperator[]
   /**
-   * `date` fields only. Opt in to strict calendar dates on write: the field
-   * accepts only a real `YYYY-MM-DD` string. Any `Date` (even at UTC midnight,
-   * because drivers serialize a `Date` in the process's local time zone and
-   * storage could write a different day than the one authorized), number or
-   * other type is a `ValidationError` raised before authorization. Off by
-   * default.
+   * `date` fields only. Strict calendar dates on write, on by default: the
+   * field accepts only a real `YYYY-MM-DD` string. Any `Date` (even at UTC
+   * midnight, because drivers serialize a `Date` in the process's local time
+   * zone and storage could write a different day than the one authorized),
+   * number or other type is a `ValidationError` raised before authorization.
+   * Set `strictDate: false` to opt out and keep the lenient behaviour, which
+   * accepts a `Date` as an instant. Unset is the same as `true`.
    */
   strictDate?: boolean
 }
