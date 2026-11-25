@@ -25,7 +25,7 @@ import {
 import { replayInboxRecord } from "../../events/durability/delivery"
 import type { InboxRecord } from "../../events/durability/inbox"
 import { createUnrestrictedMutationPlan } from "../authorizedExecutionPlan"
-import { reserveStartFixture } from "../../execution/__tests__/jobStoreStartFixture"
+import { asReserved, reserveStartFixture } from "../../execution/__tests__/jobStoreStartFixture"
 import { createMutationOperationContext, createOperationContext, createOperationRunContext } from "../../operation/operationContext"
 import { freezeRequestContext, encodeExecutionScopeId, type RequestContext } from "../../domain"
 
@@ -246,7 +246,7 @@ describe("job dispatcher authority", () => {
   function run(job: StoredJob, config: Record<string, unknown> = {}) {
     const markFailed = vi.fn(async (..._args: unknown[]) => ({ applied: true as const }))
     const execute = vi.fn(async (..._args: unknown[]) => ({ success: true as const }))
-    const claimDue = vi.fn(async (..._args: unknown[]) => [job])
+    const claimDue = vi.fn(async (..._args: unknown[]) => [asReserved(job)])
     const store = {
       enqueue: vi.fn(), getById: vi.fn(), getByCorrelationId: vi.fn(), getLatestPriorScheduleExecution: vi.fn(), getByIdempotencyKey: vi.fn(), cancel: vi.fn(), findPending: vi.fn(), ...reserveStartFixture(),
       claimDue, renewLease: vi.fn(async () => true), markSucceeded: vi.fn(async () => ({ applied: true as const })), markRetrying: vi.fn(async () => ({ applied: true as const })), markFailed,

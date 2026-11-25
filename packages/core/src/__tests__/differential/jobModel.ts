@@ -9,7 +9,6 @@ import {
 } from "../../execution/types"
 import { createRng } from "./harness"
 import { withTestAuthority } from "../../execution/__tests__/authorityFixtures"
-import { reserveStartFixture } from "../../execution/__tests__/jobStoreStartFixture"
 
 /**
  * Model-based harness for the job dispatcher.
@@ -391,14 +390,16 @@ export class JobStoreModel {
       getByCorrelationId: async (_args: GetByCorrelationIdArgs) => [],
       getLatestPriorScheduleExecution: async () => null,
       getByIdempotencyKey: async (_args: GetByIdempotencyKeyArgs) => null,
-      claimDue: (args: ClaimDueJobsArgs) => wrap("claimDue", (workerNow) => this.claim({ limit: args.limit, worker: args.workerId, leaseMs: args.leaseDurationMs, dueBefore: (args.now ?? new Date(workerNow)).getTime(), workerNow })),
+      claimDue: (args: ClaimDueJobsArgs) => wrap("claimDue", (workerNow) => this.claim({ limit: args.limit, worker: args.workerId, leaseMs: args.leaseDurationMs, dueBefore: (args.now ?? new Date(workerNow)).getTime(), workerNow })).then((jobs) => jobs.map((job) => ({ ...job, reserved: true, currentAttempt: Math.max(0, job.currentAttempt - 1), startedAt: null }))),
       renewLease: (args) => wrap("renewLease", (workerNow) => this.renew(args, workerNow)),
       markSucceeded: (args) => wrap("markSucceeded", (workerNow) => this.succeed(args, workerNow)),
       markRetrying: (args) => wrap("markRetrying", (workerNow) => this.retry(args, workerNow)),
       markFailed: (args) => wrap("markFailed", (workerNow) => this.fail(args, workerNow)),
       cancel: async (args: CancelJobArgs) => this.cancelRow(args.jobId),
       findPending: async (_args: FindPendingArgs) => [],
-      ...reserveStartFixture(),
+      // The model counts the attempt when it hands a job out, so `start` only confirms the reservation and returns the counted job.
+      start: async (args) => { const row = this.rows.get(args.jobId); return row && this.leaseLive(row, args.workerId, args.claimToken) ? { applied: true, job: this.toStored(row) } : { applied: false, reason: "LEASE_LOST" } },
+      capabilities: { reserveStart: true, atomicTerminalHistory: false },
     }
     if (this.hasRelease) store.release = (args) => wrap("release", (workerNow) => this.release(args, workerNow))
     return store

@@ -525,7 +525,7 @@ None at present.
   earlier job in the same batch, or whose worker dies before `start`, loses its lease without spending an attempt, and
   is claimable again with its attempts unchanged. The lease of a reservation is still bounded: the dispatcher renews it
   right before `start`, so a job that waits longer than one lease duration is reported as `lease_lost` and re-claimed
-  rather than run late. Every `JobStore` implements `start`: the dispatcher refuses a store without it.
+  rather than run late. Every `JobStore` implements `start`: the dispatcher refuses a store without it, and a claimed job that is not a reservation (`reserved: true`) is never run: it is reported as a `store_contract_violation` error and its lease is left to lapse.
 - **Terminal job history.** Every terminal transition writes one execution-history row, including the dead-lettering of
   an exhausted expired lease inside `claimDue`. The row is atomic with the state change only for a store configured
   with `executionHistory: "required"` (the MySQL default; `store.capabilities.atomicTerminalHistory` is `true`). With

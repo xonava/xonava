@@ -4,7 +4,7 @@ import { createJobRegistry, type JobPayloadUpcaster, type JobRegistry } from "..
 import type { TelemetryEvent, TelemetryPort } from "../../telemetry/telemetry"
 import type { ExecutionClock, JobDefinition, JobStore, JobTransitionResult, StoredJob } from "../types"
 import { withTestAuthority } from "./authorityFixtures"
-import { reserveStartFixture } from "./jobStoreStartFixture"
+import { asReserved, reserveStartFixture } from "./jobStoreStartFixture"
 
 /** Shared fixtures for the execution test suites (not a test file). */
 
@@ -76,7 +76,7 @@ const APPLIED: JobTransitionResult = { applied: true }
 /** A JobStore of vi.fn mocks that apply every transition; `withRelease: false` omits the optional release primitive. */
 export function makeStore(jobs: StoredJob[], options: { withRelease?: boolean } = {}): TestStore {
   const mocks: StoreMocks = {
-    claimDue: vi.fn<JobStore["claimDue"]>(async () => jobs),
+    claimDue: vi.fn<JobStore["claimDue"]>(async () => jobs.map(asReserved)),
     renewLease: vi.fn<JobStore["renewLease"]>(async () => true),
     markSucceeded: vi.fn<JobStore["markSucceeded"]>(async () => ({ ...APPLIED })),
     markRetrying: vi.fn<JobStore["markRetrying"]>(async () => ({ ...APPLIED })),

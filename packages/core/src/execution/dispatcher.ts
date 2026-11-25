@@ -63,7 +63,7 @@ export interface DispatchError {
   jobId: string
   jobType: string
   error: string
-  action: "retry" | "failed" | "dead_letter" | "lease_lost" | "stalled"
+  action: "retry" | "failed" | "dead_letter" | "lease_lost" | "stalled" | "store_contract_violation"
 }
 
 export type DispatcherClock = ExecutionClock
@@ -144,7 +144,7 @@ export function decodeJobPayload<TPayload = Record<string, unknown>>(payload: st
 }
 
 type OutcomeKind = "succeeded" | "retried" | "failed" | "dead_letter" | "lease_lost" | "stalled"
-type JobOutcome = { kind: OutcomeKind; error?: string }
+type JobOutcome = { kind: OutcomeKind; error?: string; contractViolation?: true; /** The attempt `start` counted, on a success. */ attempt?: number }
 type FailureKind = JobFailureKind
 
 function errorMessage(error: unknown): string {
@@ -276,12 +276,12 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
     else if (outcome.kind === "stalled") result.stalled++
     else result.leaseLost++
     if (outcome.error) {
-      const action = outcome.kind === "dead_letter" ? "dead_letter" : outcome.kind === "lease_lost" ? "lease_lost" : outcome.kind === "stalled" ? "stalled" : outcome.kind === "retried" ? "retry" : "failed"
+      const action = outcome.contractViolation === true ? "store_contract_violation" : outcome.kind === "dead_letter" ? "dead_letter" : outcome.kind === "lease_lost" ? "lease_lost" : outcome.kind === "stalled" ? "stalled" : outcome.kind === "retried" ? "retry" : "failed"
       result.errors.push({ jobId: job.id, jobType: job.jobType, error: outcome.error, action })
     }
     // P2-04 observability: structured per-job outcome logging
     if (outcome.kind === "succeeded" && !outcome.error) {
-      log.debug?.("Job succeeded", { jobId: job.id, jobType: job.jobType, attempt: job.currentAttempt })
+      log.debug?.("Job succeeded", { jobId: job.id, jobType: job.jobType, attempt: outcome.attempt })
     } else if (outcome.kind === "succeeded" && outcome.error) {
       log.warn?.("Job succeeded with history error", { jobId: job.id, jobType: job.jobType, error: outcome.error })
     } else if (outcome.kind === "lease_lost") {
@@ -349,6 +349,14 @@ async function releaseAfterSetupFailure(args: DispatcherConfig & { job: StoredJo
 async function executeJob(args: DispatcherConfig & { job: StoredJob; log: DispatcherLogger; clock: DispatcherClock }): Promise<JobOutcome> {
   const { store, registry, workerId, leaseDurationMs, log, clock } = args
   let job = args.job
+  // Attempts are counted only by `start`, so a claim that is not a reservation could run with no attempt counted, and retry
+  // without bound. The store broke its contract and its state cannot be trusted: nothing is run, marked or released; the lease
+  // is left to lapse and the violation is reported.
+  if (job.reserved !== true) {
+    const error = `STORE_CONTRACT_VIOLATION: claimDue returned job ${job.id} without reserved: true; attempts are counted at start, so the job was not run`
+    log.error("Job store contract violation: claimed job is not a reservation", { jobId: job.id, jobType: job.jobType })
+    return { kind: "lease_lost", error, contractViolation: true }
+  }
   if (!job.claimToken) {
     log.warn?.("Claimed job missing claim token", { jobId: job.id, jobType: job.jobType })
     return { kind: "lease_lost", error: "Claimed job has no claim token" }
@@ -376,20 +384,20 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
 
   // Reserve versus start: a reserved job holds a lease but has spent no attempt. The attempt counts here, fenced on
   // the reservation's token, so a reservation that lapses while queued (or whose worker dies first) costs nothing.
-  if (job.reserved === true) {
-    let started: Awaited<ReturnType<JobStore["start"]>>
-    try {
-      started = await store.start({ jobId: job.id, workerId, claimToken, now: clock.now() })
-    } catch (error) {
-      log.warn?.("Job start threw", { jobId: job.id, workerId, error: errorMessage(error) })
-      return { kind: "lease_lost", error: errorMessage(error) }
-    }
-    if (!started.applied || !started.job) {
-      log.warn?.("Job start rejected; reservation lost", { jobId: job.id, workerId, claimToken, reason: started.reason })
-      return { kind: "lease_lost", error: "Job lease was lost" }
-    }
-    job = started.job
+  // The clock is read outside the try: a clock that fails is a setup failure of this job (it is handed back), not a lost lease.
+  const startNow = clock.now()
+  let started: Awaited<ReturnType<JobStore["start"]>>
+  try {
+    started = await store.start({ jobId: job.id, workerId, claimToken, now: startNow })
+  } catch (error) {
+    log.warn?.("Job start threw", { jobId: job.id, workerId, error: errorMessage(error) })
+    return { kind: "lease_lost", error: errorMessage(error) }
   }
+  if (!started.applied || !started.job) {
+    log.warn?.("Job start rejected; reservation lost", { jobId: job.id, workerId, claimToken, reason: started.reason })
+    return { kind: "lease_lost", error: "Job lease was lost" }
+  }
+  job = started.job
 
   const resolved = resolveJobDefinition(registry, job)
   if (!resolved) return deferUnrunnableJob({ ...args, job }, claimToken, `Unknown job definition: ${job.jobType}@${job.jobVersion}`)
@@ -635,7 +643,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
       return { kind: "lease_lost", error: "Job lease was lost" }
     }
     if (status.historyError) log.warn?.("Job succeeded but history failed", { jobId: job.id, historyError: status.historyError })
-    return status.historyError ? { kind: "succeeded", error: status.historyError } : { kind: "succeeded" }
+    return status.historyError ? { kind: "succeeded", error: status.historyError, attempt: job.currentAttempt } : { kind: "succeeded", attempt: job.currentAttempt }
   } catch (error) {
     if (timedOut && executionPromise) {
       const settled = await waitForExecutionSettlement(executionPromise, cancellationGraceMs, clock)

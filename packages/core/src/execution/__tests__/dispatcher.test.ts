@@ -6,7 +6,7 @@ import { CancelledJobError, PermanentJobError } from "../types"
 import type { JobDefinition, JobStore, StoredJob } from "../types"
 import { RetryablePersistenceError } from "../../domain"
 import { withTestAuthority } from "./authorityFixtures"
-import { reserveStartFixture } from "./jobStoreStartFixture"
+import { asReserved, reserveStartFixture } from "./jobStoreStartFixture"
 
 function makeJob(): StoredJob {
   return withTestAuthority({
@@ -57,7 +57,7 @@ function makeStore(job: StoredJob, markRetrying: JobStore["markRetrying"]): {
       getByCorrelationId: vi.fn(),
       getLatestPriorScheduleExecution: vi.fn(),
       getByIdempotencyKey: vi.fn(),
-      claimDue: vi.fn(async () => [job]),
+      claimDue: vi.fn(async () => [asReserved(job)]),
       renewLease,
       markSucceeded,
       markRetrying,
@@ -342,7 +342,7 @@ describe("dispatchDueJobs timeout handling", () => {
     const secondJob = { ...firstJob, id: "job-2" }
     const markRetrying = vi.fn(async () => ({ applied: true as const }))
     const { store, markSucceeded } = makeStore(firstJob, markRetrying)
-    store.claimDue = vi.fn(async () => [firstJob, secondJob])
+    store.claimDue = vi.fn(async () => [asReserved(firstJob), asReserved(secondJob)])
     markSucceeded.mockRejectedValueOnce(new Error("completion unavailable"))
 
     const result = await dispatchDueJobs(makeConfig(store, vi.fn(async () => ({ success: true }))))
@@ -358,7 +358,7 @@ describe("dispatchDueJobs timeout handling", () => {
     const thirdJob = { ...secondJob, id: "job-3" }
     const markRetrying = vi.fn(async () => ({ applied: true as const }))
     const { store, markFailed } = makeStore(firstJob, markRetrying)
-    store.claimDue = vi.fn(async () => [firstJob, secondJob, thirdJob])
+    store.claimDue = vi.fn(async () => [asReserved(firstJob), asReserved(secondJob), asReserved(thirdJob)])
     markRetrying.mockRejectedValueOnce(new Error("retry unavailable"))
     markFailed.mockRejectedValueOnce(new Error("failure unavailable"))
     const execute = vi.fn(async () => ({ success: false, data: { errorMessage: "still failing" } }))
@@ -379,7 +379,7 @@ describe("dispatchDueJobs timeout handling", () => {
     const secondJob = { ...firstJob, id: "job-2", maxAttempts: 3 }
     const markRetrying = vi.fn(async () => ({ applied: true as const }))
     const { store, markFailed, markSucceeded } = makeStore(firstJob, markRetrying)
-    store.claimDue = vi.fn(async () => [firstJob, secondJob])
+    store.claimDue = vi.fn(async () => [asReserved(firstJob), asReserved(secondJob)])
     const execute = vi.fn(async () => ({ success: true }))
 
     const result = await dispatchDueJobs(makeConfig(store, execute))
@@ -406,7 +406,7 @@ describe("dispatchDueJobs timeout handling", () => {
     const cancelledJob = { ...permanentJob, id: "job-2", maxAttempts: 3 }
     const markRetrying = vi.fn(async () => ({ applied: true as const }))
     const { store, markFailed } = makeStore(permanentJob, markRetrying)
-    store.claimDue = vi.fn(async () => [permanentJob, cancelledJob])
+    store.claimDue = vi.fn(async () => [asReserved(permanentJob), asReserved(cancelledJob)])
     const execute = vi.fn()
       .mockResolvedValueOnce({ success: false as const, error: new PermanentJobError("invalid input") })
       .mockResolvedValueOnce({ success: false as const, error: new CancelledJobError("cancelled by requester") })
@@ -538,7 +538,7 @@ describe("dispatchDueJobs timeout handling", () => {
     const validJob = { ...makeJob(), id: "valid-job" }
     const markRetrying = vi.fn(async () => ({ applied: true as const }))
     const { store, markFailed, markSucceeded } = makeStore(invalidJob, markRetrying)
-    store.claimDue = vi.fn(async () => [invalidJob, validJob])
+    store.claimDue = vi.fn(async () => [asReserved(invalidJob), asReserved(validJob)])
     const execute = vi.fn(async () => ({ success: true }))
 
     const result = await dispatchDueJobs(makeConfig(store, execute))

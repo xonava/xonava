@@ -169,6 +169,42 @@ describe("dispatcher with a reserve/start store", () => {
     expect(counted.calls).toEqual([])
   })
 
+  it("never runs a claimed job that is not a reservation: it reports a store contract violation and leaves the lease to lapse", async () => {
+    const store = new ReservingStore()
+    const claimed = await store.claimDue({ limit: 1, workerId: "w1", leaseDurationMs: 30_000, requester })
+    // A store that counted the attempt at claim time and returned a started job, or one that forgot the flag.
+    for (const unreserved of [{ ...claimed[0]!, reserved: false, currentAttempt: 1 }, (({ reserved: _reserved, ...rest }) => rest)(claimed[0]!) as StoredJob]) {
+      const calls = { start: vi.fn(), renewLease: vi.fn(), markFailed: vi.fn(), markRetrying: vi.fn(), markSucceeded: vi.fn(), release: vi.fn() }
+      const execute = vi.fn(async () => ({ success: true as const }))
+      const registry = createJobRegistry()
+      registry.register(definition(execute))
+      const errors: string[] = []
+      const bad: JobStore = { ...store, claimDue: async () => [unreserved], ...calls, capabilities: store.capabilities }
+      const result = await dispatchDueJobs({ store: bad, registry, workerId: "w1", leaseDurationMs: 30_000, claimLimit: 5, requester, clock: { now: () => new Date(0), sleep: () => new Promise(() => undefined) }, telemetry: { emit: (event: { severity: string; attributes?: Record<string, unknown> }) => { if (event.severity === "error") errors.push(JSON.stringify(event)) } } as never })
+      expect(result).toMatchObject({ claimed: 1, succeeded: 0, failed: 0, retried: 0, deadLettered: 0, leaseLost: 1 })
+      expect(result.errors).toEqual([{ jobId: "job-1", jobType: "job", action: "store_contract_violation", error: expect.stringMatching(/^STORE_CONTRACT_VIOLATION: claimDue returned job job-1 without reserved: true/) }])
+      expect(execute).not.toHaveBeenCalled()
+      for (const [name, call] of Object.entries(calls)) expect(call, name).not.toHaveBeenCalled()
+      expect(errors.join("")).toContain("Job store contract violation")
+      expect(errors.join("")).toContain('"jobId":"job-1"')
+    }
+  })
+
+  it("a reserved claim always goes through start, and start is what counts the attempt", async () => {
+    const store = new ReservingStore()
+    const start = vi.spyOn(store, "start")
+    const registry = createJobRegistry()
+    const attempts: number[] = []
+    registry.register(definition(async (context) => { attempts.push(context.attempt); return { success: true } }))
+    const claimed = (await store.claimDue({ limit: 1, workerId: "w1", leaseDurationMs: 30_000, requester }))[0]!
+    expect(claimed).toMatchObject({ reserved: true, currentAttempt: 0 })
+    const bridge: JobStore = { ...store, claimDue: async () => [claimed], start: store.start.bind(store), renewLease: store.renewLease.bind(store), markSucceeded: store.markSucceeded.bind(store), markRetrying: store.markRetrying.bind(store), markFailed: store.markFailed.bind(store), capabilities: store.capabilities }
+    expect(await dispatch(bridge, registry)).toMatchObject({ claimed: 1, succeeded: 1 })
+    expect(start).toHaveBeenCalledOnce()
+    expect(attempts).toEqual([1])
+    expect(store.job.currentAttempt).toBe(1)
+  })
+
   it("a reservation that expires before start spends nothing: the job runs as attempt 1 for the next worker", async () => {
     const store = new ReservingStore(1)
     // Worker one reserves and never starts (killed, or queued behind a slow job until its lease lapsed).

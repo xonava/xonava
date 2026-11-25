@@ -7,7 +7,7 @@ import type { JobStore, StoredJob } from "../types"
 import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
 import { assertFencedScheduleClaim } from "../scheduleStore"
 import { testAuthority, testRunAuthority } from "./authorityFixtures"
-import { reserveStartFixture } from "./jobStoreStartFixture"
+import { asReserved, reserveStartFixture } from "./jobStoreStartFixture"
 
 function makeStoredJob(overrides: Partial<StoredJob> = {}): StoredJob {
   return {
@@ -54,7 +54,7 @@ describe("P1-08 fencing + P2-04 observability", () => {
     const job = makeStoredJob()
     const store: JobStore = {
       enqueue: vi.fn(), getById: vi.fn(), getByCorrelationId: vi.fn(), getLatestPriorScheduleExecution: vi.fn(), getByIdempotencyKey: vi.fn(),
-      claimDue: vi.fn(async () => [job]), renewLease: vi.fn(async () => true),
+      claimDue: vi.fn(async () => [asReserved(job)]), renewLease: vi.fn(async () => true),
       markSucceeded: vi.fn(async () => ({ applied: true })), markRetrying: vi.fn(), markFailed: vi.fn(), cancel: vi.fn(), findPending: vi.fn(), ...reserveStartFixture(),
     }
     const registry = createJobRegistry()
@@ -70,7 +70,7 @@ describe("P1-08 fencing + P2-04 observability", () => {
     const job = makeStoredJob({ claimToken: null })
     const store: JobStore = {
       enqueue: vi.fn(), getById: vi.fn(), getByCorrelationId: vi.fn(), getLatestPriorScheduleExecution: vi.fn(), getByIdempotencyKey: vi.fn(),
-      claimDue: vi.fn(async () => [job]), renewLease: vi.fn(async () => true),
+      claimDue: vi.fn(async () => [asReserved(job)]), renewLease: vi.fn(async () => true),
       markSucceeded: vi.fn(), markRetrying: vi.fn(), markFailed: vi.fn(), cancel: vi.fn(), findPending: vi.fn(), ...reserveStartFixture(),
     }
     const registry = createJobRegistry()
@@ -85,7 +85,7 @@ describe("P1-08 fencing + P2-04 observability", () => {
     const job = makeStoredJob()
     const store: JobStore = {
       enqueue: vi.fn(), getById: vi.fn(), getByCorrelationId: vi.fn(), getLatestPriorScheduleExecution: vi.fn(), getByIdempotencyKey: vi.fn(),
-      claimDue: vi.fn(async () => [job]), renewLease: vi.fn(async () => false),
+      claimDue: vi.fn(async () => [asReserved(job)]), renewLease: vi.fn(async () => false),
       markSucceeded: vi.fn(), markRetrying: vi.fn(), markFailed: vi.fn(), cancel: vi.fn(), findPending: vi.fn(), ...reserveStartFixture(),
     }
     const registry = createJobRegistry()
