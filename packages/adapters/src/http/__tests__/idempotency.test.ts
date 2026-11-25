@@ -5,7 +5,6 @@ import type { FrameworkAdapterDeps } from "../../server"
 import type { IdempotencyPort } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { bindAbacSecurityDigest, encodeExecutionScopeId } from "@xonava/core/domain"
-import { encodeTenantIdempotencyScope } from "@xonava/core/persistence"
 import { canonicalJsonString } from "@xonava/core/serialization"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
 import { allowUnrestricted } from "./allowUnrestricted"
@@ -79,7 +78,7 @@ describe("idempotency fingerprint version", () => {
 })
 
 describe("framework write handler idempotency", () => {
-  it("uses an exact length-prefixed tenant scope for delimiter-sharing tenant IDs", async () => {
+  it("uses the exact tenant scope id for delimiter-sharing tenant IDs", async () => {
     const acquire = vi.fn<SerializedResponseIdempotencyPort["acquire"]>(async () => ({ outcome: "acquired", token: "token" }))
     const port = createPort(acquire)
     const handler = createHandler(createDeps(port, "a:b"), vi.fn(async () => ({ id: "created" })), { required: true }, undefined, "tenant")
@@ -88,7 +87,7 @@ describe("framework write handler idempotency", () => {
       method: "POST", body: "{}", headers: { "content-type": "application/json", "Idempotency-Key": "key-1" },
     }))
 
-    expect(acquire.mock.calls[0]?.[0].scope).toBe(`${encodeTenantIdempotencyScope("a:b")}:test.module:create:principal:${encodeExecutionScopeId({ kind: "tenant", tenantId: "a:b" })}:human:actor-1:human:actor-1`)
+    expect(acquire.mock.calls[0]?.[0].scope).toBe(`${encodeExecutionScopeId({ kind: "tenant", tenantId: "a:b" })}:test.module:create:principal:${encodeExecutionScopeId({ kind: "tenant", tenantId: "a:b" })}:human:actor-1:human:actor-1`)
   })
 
   it("leaves requests without a key unchanged when idempotency is optional", async () => {

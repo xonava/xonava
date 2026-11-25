@@ -8,6 +8,9 @@ import { encodeExecutionScopeId } from "@xonava/core/domain"
 
 const RUN_AT = new Date("2026-01-01T00:00:00.000Z")
 const LATER = new Date("2026-01-02T00:00:00.000Z")
+const tenantScopeId = (tenantId: string): string => encodeExecutionScopeId({ kind: "tenant", tenantId })
+const SYSTEM_SCOPE_ID = encodeExecutionScopeId({ kind: "system", systemKey: "framework" })
+const PLATFORM_SCOPE_ID = encodeExecutionScopeId({ kind: "platform", platformKey: "default" })
 const system = { scope: "system" } as never
 const tenant = (tenantId: string) => ({ scope: "tenant", tenantId, actorId: "u" }) as never
 const baseJob = { jobType: "mail", jobVersion: 1, payload: { a: 1 }, executionScope: { kind: "system", systemKey: "framework" }, maxAttempts: 3, runAt: RUN_AT } as never
@@ -170,7 +173,7 @@ describe("MySQL job store: exact statements", () => {
     await plain.enqueue({ job, requester: tenant("t1") })
     const fingerprint = await fingerprintJob(buildJobFingerprintInput(job, RUN_AT))
     expect(scripted.calls[0]!.sql).toBe(ENQUEUE_INSERT)
-    expect(scripted.calls[0]!.params).toEqual([expect.any(String), "mail", 1, "t1", "tenant", null, '{"a":1}', 4, 3, RUN_AT, RUN_AT, "ik", "tenant:t1", fingerprint, "corr", '{"m":1}', "pk"])
+    expect(scripted.calls[0]!.params).toEqual([expect.any(String), "mail", 1, "t1", "tenant", null, '{"a":1}', 4, 3, RUN_AT, RUN_AT, "ik", tenantScopeId("t1"), fingerprint, "corr", '{"m":1}', "pk"])
     expect(scripted.calls[1]!.sql).toBe("SELECT * FROM `jobs` WHERE id=?")
     expect(scripted.calls[1]!.params).toEqual([scripted.calls[0]!.params[0]])
   })
@@ -178,7 +181,7 @@ describe("MySQL job store: exact statements", () => {
   it("defaults priority, optional columns and the idempotency scope for system jobs", async () => {
     const scripted = createScriptedMySqlPool((call) => (isSelect(call) ? [jobRow()] : header(1)))
     await new DrizzleMySqlJobStore(scripted.pool as never).enqueue({ job: baseJob, requester: system })
-    expect(scripted.calls[0]!.params.slice(3)).toEqual([null, "system", null, '{"a":1}', 0, 3, RUN_AT, RUN_AT, null, "system", expect.any(String), null, null, null])
+    expect(scripted.calls[0]!.params.slice(3)).toEqual([null, "system", null, '{"a":1}', 0, 3, RUN_AT, RUN_AT, null, SYSTEM_SCOPE_ID, expect.any(String), null, null, null])
   })
 
   it("on a duplicate key looks the existing job up by idempotency scope and key", async () => {
@@ -187,11 +190,11 @@ describe("MySQL job store: exact statements", () => {
     const fingerprint = await fingerprintJob(buildJobFingerprintInput(job, RUN_AT))
     const scripted = createScriptedMySqlPool((call) => { if (call.sql.startsWith("INSERT")) throw duplicate; return [jobRow({ id: "existing", fingerprint })] })
     expect((await new DrizzleMySqlJobStore(scripted.pool as never).enqueue({ job, requester: system }))?.id).toBe("existing")
-    expect(scripted.calls[1]).toMatchObject({ sql: "SELECT * FROM `jobs` WHERE idempotency_scope=? AND idempotency_key=?", params: ["system", "ik"] })
+    expect(scripted.calls[1]).toMatchObject({ sql: "SELECT * FROM `jobs` WHERE idempotency_scope=? AND idempotency_key=?", params: [SYSTEM_SCOPE_ID, "ik"] })
     const tenantScripted = createScriptedMySqlPool((call) => { if (call.sql.startsWith("INSERT")) throw duplicate; return [jobRow({ id: "existing", fingerprint: "v1:other" })] })
     const tenantJob = { ...(job as object), executionScope: { kind: "tenant", tenantId: "t9" } } as never
     await expect(new DrizzleMySqlJobStore(tenantScripted.pool as never).enqueue({ job: tenantJob, requester: tenant("t9") })).rejects.toThrow()
-    expect(tenantScripted.calls[1]!.params).toEqual(["tenant:t9", "ik"])
+    expect(tenantScripted.calls[1]!.params).toEqual([tenantScopeId("t9"), "ik"])
   })
 
   it("rethrows a duplicate error that is not a unique-key violation or has no idempotency key", async () => {
@@ -217,8 +220,8 @@ describe("MySQL job store: exact statements", () => {
       ["SELECT * FROM `jobs` WHERE id=? AND scope=? AND tenant_id IS NULL", ["j1", "system"]],
       ["SELECT * FROM `jobs` WHERE correlation_id=? AND scope=? AND tenant_id=? ORDER BY created_at DESC LIMIT 5", ["c", "tenant", "t1"]],
       ["SELECT * FROM `jobs` WHERE correlation_id=? AND run_at<? AND scope=? AND tenant_id IS NULL ORDER BY run_at DESC LIMIT 1", [expect.stringContaining("s1"), LATER, "system"]],
-      ["SELECT * FROM `jobs` WHERE idempotency_scope=? AND idempotency_key=? AND scope=? AND tenant_id=?", ["tenant:t1", "k", "tenant", "t1"]],
-      ["SELECT * FROM `jobs` WHERE idempotency_scope=? AND idempotency_key=? AND scope=? AND tenant_id IS NULL", ["system", "k", "system"]],
+      ["SELECT * FROM `jobs` WHERE idempotency_scope=? AND idempotency_key=? AND scope=? AND tenant_id=?", [tenantScopeId("t1"), "k", "tenant", "t1"]],
+      ["SELECT * FROM `jobs` WHERE idempotency_scope=? AND idempotency_key=? AND scope=? AND tenant_id IS NULL", [SYSTEM_SCOPE_ID, "k", "system"]],
     ])
   })
 

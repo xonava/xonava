@@ -1,6 +1,6 @@
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, describe } from "vitest"
-import { createD1FrameworkSchemaCheck, createD1SchemaGuard } from "@xonava/adapters/drizzle-d1"
+import { createD1FrameworkSchemaCheck, createD1LegacyIdempotencyScopeCheck, createD1SchemaGuard } from "@xonava/adapters/drizzle-d1"
 import { D1_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-d1/schema"
 import { applyShippedD1Migrations } from "./frameworkMigrations.js"
 import { defineFrameworkSchemaReadinessScenarios } from "../shared/frameworkSchemaReadiness.js"
@@ -27,6 +27,7 @@ describe("D1: READY requires the framework schema version check", () => {
   defineFrameworkSchemaReadinessScenarios({
     adapter: "@xonava/adapters/drizzle-d1",
     migrated: (datasourceKey) => createD1FrameworkSchemaCheck(migrated, { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
+    legacyScopes: (datasourceKey) => createD1LegacyIdempotencyScopeCheck(migrated, { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     missingRows: (datasourceKey) => createD1FrameworkSchemaCheck(missingRows, { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     missingRowsError: "D1 framework schema is missing reference migrations: 0004_lease_records, 0006_schema_version (not recorded in xonava_schema_version)",
     beforeVersionTable: (datasourceKey) => createD1FrameworkSchemaCheck(beforeVersionTable, { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),

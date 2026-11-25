@@ -10,6 +10,7 @@ import type {
 } from "../idempotency"
 import { isAtomicBatchIdempotencyPort, isDurableIdempotencyPort, isTransactionalIdempotencyPort } from "../idempotency"
 import { createTenantScopedIdempotencyPort } from "../../../persistence/scoped"
+import { encodeExecutionScopeId } from "../../../domain/executionScope"
 
 type MockStatus = "in-progress" | "business-committed" | "completed"
 
@@ -204,7 +205,7 @@ describe("idempotency port contract", () => {
       complete: async () => undefined,
     }, "tenant-a")
 
-    await expect(port.acquire({ scope: "tenant:8:tenant-a:orders:create", key: "key", fingerprint: "fp" }))
+    await expect(port.acquire({ scope: `${encodeExecutionScopeId({ kind: "tenant", tenantId: "tenant-a" })}:orders:create`, key: "key", fingerprint: "fp" }))
       .resolves.toEqual({ outcome: "acquired", token: "token" })
     await expect(port.acquire({ scope: "platform:orders:create", key: "key", fingerprint: "fp" }))
       .rejects.toThrow("tenant-a")

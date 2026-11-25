@@ -18,3 +18,4 @@ export { compileDrizzlePredicate, assertMySqlBinaryCollation } from "./mysqlPred
 export type { PredicateCompilerOptions, PredicateDialect } from "../drizzle-shared/predicateCompiler"
 export * from "./defineDrizzleEntity"
 export * from "./frameworkSchemaVersion"
+export * from "./legacyIdempotencyScopes"

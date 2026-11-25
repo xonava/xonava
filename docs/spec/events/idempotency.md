@@ -4,6 +4,12 @@ An idempotency namespace binds canonical execution scope, operation key, princip
 
 Acquire produces one of acquired, in-progress, replay, or conflict. Matching completed requests replay the durable response; the same key with a different fingerprint conflicts. Receipt, mutation, audit, outbox and required cache-generation effects commit atomically where that guarantee is claimed. Finalization is claim-fenced and restart-safe.
 
+## Scope encoding
+
+Every idempotency scope, whatever stores it, is rooted in the execution scope id of the request or job that owns it: `fscope:v1:<base64url canonical JSON>`, optionally followed by `:` and a suffix (`<scopeId>:<moduleKey>:<action>:principal:<identity>` for HTTP writes). There is no other encoding: the `tenant:<len>:<id>` form of earlier releases is not recognised, and a job's `idempotency_scope` is the execution scope id of its job scope (a platform or system key included).
+
+A tenant-scoped idempotency port (and a tenant-scoped atomic batch) accepts a scope only when it equals the tenant's execution scope id or starts with that id followed by `:`. The check is an exact prefix comparison against the encoded id, not a parse, so another tenant's id, an id that merely shares leading characters (no `:` boundary) and the removed `tenant:` forms are all refused with `TenantScopeViolationError`. Tenant-owned cache tags use the same root: `<scopeId>:<tag>`.
+
 ## Lost ownership
 
 Every operation that is fenced by the reservation token or by the finalizer claim token (`renew`, the commit fence `markCommittedInTransaction`, `complete`, `ackClaimedInvalidation`, `completeClaimedInvalidation`) MUST fail with `ConflictError` (`CONFLICT`) when the caller no longer owns the reservation or claim: the token is stale, the lease was taken over, or the claim expired. The error class is identical on every provider; a plain `Error` MUST NOT be used. `STALE_CLAIM` is reserved for outbox/inbox delivery claims and is not used by the idempotency store.

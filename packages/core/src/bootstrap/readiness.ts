@@ -23,6 +23,26 @@ export function isFrameworkSchemaCheckKey(key: string): boolean {
   return key === FRAMEWORK_SCHEMA_VERSION_CHECK_KEY || key.startsWith(`${FRAMEWORK_SCHEMA_VERSION_CHECK_KEY}:`)
 }
 
+/**
+ * Readiness key prefix of the legacy idempotency scope check. The compiler adds one requirement per datasource of the plan, keyed
+ * `framework-idempotency-scopes:<datasource key>` (see {@link frameworkIdempotencyScopesCheckKey}). Only a passed startup check
+ * with that key satisfies it: the adapter's check refuses to pass while an idempotency or job row still carries the removed
+ * `tenant:` scope encoding, until `migrateLegacyIdempotencyScopes` has rewritten it. It cannot be declared by a definition or
+ * claimed through `satisfiedReadiness`.
+ */
+export const FRAMEWORK_IDEMPOTENCY_SCOPES_CHECK_KEY = "framework-idempotency-scopes"
+
+/** Readiness requirement key of the legacy idempotency scope check for one datasource: `framework-idempotency-scopes:<datasource key>`. */
+export function frameworkIdempotencyScopesCheckKey(datasourceKey: string): string {
+  if (typeof datasourceKey !== "string" || !datasourceKey.trim()) throw new ConfigurationError("framework idempotency scopes check needs a non-empty datasource key")
+  return `${FRAMEWORK_IDEMPOTENCY_SCOPES_CHECK_KEY}:${datasourceKey}`
+}
+
+/** True for the bare prefix and for every per-datasource key; a caller can never claim these through `satisfiedReadiness`. */
+export function isFrameworkIdempotencyScopesCheckKey(key: string): boolean {
+  return key === FRAMEWORK_IDEMPOTENCY_SCOPES_CHECK_KEY || key.startsWith(`${FRAMEWORK_IDEMPOTENCY_SCOPES_CHECK_KEY}:`)
+}
+
 export function assertFrameworkReady(plan: CompiledFrameworkPlan, satisfied: ReadonlySet<string>): void {
   const missing = plan.readiness.requirements.filter((requirement) => !satisfied.has(requirement.key))
   if (missing.length) throw new ConfigurationError(`framework readiness requirements missing: ${missing.map((item) => item.key).join(", ")}`)

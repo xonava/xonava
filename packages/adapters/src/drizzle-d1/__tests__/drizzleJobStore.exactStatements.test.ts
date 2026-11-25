@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { getTableColumns } from "drizzle-orm"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
-import { ConfigurationError, ConflictError } from "@xonava/core/domain"
+import { ConfigurationError, ConflictError, encodeExecutionScopeId } from "@xonava/core/domain"
 import { buildJobFingerprintInput, CorruptJobMetadataError, fingerprintJob, JobIdempotencyConflictError } from "@xonava/core/execution"
 import { createDrizzleJobStore } from "../drizzleJobStore"
 import { createScriptedDb, renderSql, type ScriptedHandler, type ScriptedOp } from "../../__tests__/support/scriptedDb"
@@ -22,6 +22,9 @@ const jobColumns = getTableColumns(jobs) as Record<string, unknown>
 const execColumns = getTableColumns(executions) as Record<string, unknown>
 
 const RUN_AT = new Date("2026-01-01T00:00:00.000Z")
+const tenantScopeId = (tenantId: string): string => encodeExecutionScopeId({ kind: "tenant", tenantId })
+const SYSTEM_SCOPE_ID = encodeExecutionScopeId({ kind: "system", systemKey: "framework" })
+const PLATFORM_SCOPE_ID = encodeExecutionScopeId({ kind: "platform", platformKey: "default" })
 const system = { scope: "system" } as never
 const platform = { scope: "platform", actorId: "p" } as never
 const tenant = (tenantId: string) => ({ scope: "tenant", tenantId, actorId: "u" }) as never
@@ -175,8 +178,8 @@ describe("d1 job store lookups apply exact filters", () => {
     const f = build(() => [jobRow()])
     await f.store.getByIdempotencyKey({ key: "k", requester: tenant("t1") })
     await f.store.getByIdempotencyKey({ key: "k", requester: platform })
-    expect(whereOf(f.ops[0])).toEqual({ sql: `(${J}"idempotency_key" = ? and ${J}"idempotency_scope" = ? and ${J}"scope" = ? and ${J}"tenant_id" = ?)`, params: ["k", "tenant:t1", "tenant", "t1"] })
-    expect(whereOf(f.ops[1])).toEqual({ sql: `(${J}"idempotency_key" = ? and ${J}"idempotency_scope" = ? and ${J}"scope" = ?)`, params: ["k", "platform", "platform"] })
+    expect(whereOf(f.ops[0])).toEqual({ sql: `(${J}"idempotency_key" = ? and ${J}"idempotency_scope" = ? and ${J}"scope" = ? and ${J}"tenant_id" = ?)`, params: ["k", tenantScopeId("t1"), "tenant", "t1"] })
+    expect(whereOf(f.ops[1])).toEqual({ sql: `(${J}"idempotency_key" = ? and ${J}"idempotency_scope" = ? and ${J}"scope" = ?)`, params: ["k", PLATFORM_SCOPE_ID, "platform"] })
     expect(await build(() => []).store.getByIdempotencyKey({ key: "k", requester: system })).toBeNull()
   })
 
@@ -225,7 +228,7 @@ describe("d1 job store enqueue writes the exact row", () => {
     expect(values).toEqual({
       id: expect.any(String), jobType: "mail", jobVersion: 1, tenantId: null, scope: "system",
       payload: '{"a":1}', status: "pending", priority: 3, attempts: 0, maxAttempts: 3, runAt: RUN_AT, nextAttemptAt: RUN_AT,
-      idempotencyKey: null, idempotencyScope: "system", fingerprint: await fingerprintFor(job), correlationId: "c",
+      idempotencyKey: null, idempotencyScope: SYSTEM_SCOPE_ID, fingerprint: await fingerprintFor(job), correlationId: "c",
       metadata: '{"m":1}', claimToken: null, partitionKey: "p", createdAt: nowMs,
     })
     expect(f.ops[0]!.conflictDoNothing).toBe(false)
@@ -249,7 +252,7 @@ describe("d1 job store enqueue writes the exact row", () => {
     expect(f.ops[0]!.values).toEqual({
       id: expect.any(String), jobType: "mail", jobVersion: 1, tenantId: null, scope: "system",
       payload: '{"a":1}', status: "pending", priority: 3, attempts: 0, maxAttempts: 3, runAt: RUN_AT, nextAttemptAt: RUN_AT,
-      idempotencyKey: "k", idempotencyScope: "system", fingerprint: await fingerprintFor(job), correlationId: "c",
+      idempotencyKey: "k", idempotencyScope: SYSTEM_SCOPE_ID, fingerprint: await fingerprintFor(job), correlationId: "c",
       metadata: '{"m":1}', claimToken: null, partitionKey: "p", createdAt: nowMs,
     })
     const bare = build(insertedRow())
@@ -257,10 +260,10 @@ describe("d1 job store enqueue writes the exact row", () => {
     expect(bare.ops[0]!.values).toMatchObject({ priority: 0, correlationId: null, metadata: null, partitionKey: null })
   })
 
-  it("a tenant job is keyed by tenant:<id>, stores the tenant and omits the default scope key", async () => {
+  it("a tenant job is keyed by its tenant scope id, stores the tenant and omits the default scope key", async () => {
     const f = build(insertedRow())
     await f.store.enqueue({ job: { ...baseJob, executionScope: { kind: "tenant", tenantId: "t1" }, idempotencyKey: "k" } as never, requester: tenant("t1") })
-    expect(f.ops[0]!.values).toMatchObject({ tenantId: "t1", scope: "tenant", idempotencyScope: "tenant:t1" })
+    expect(f.ops[0]!.values).toMatchObject({ tenantId: "t1", scope: "tenant", idempotencyScope: tenantScopeId("t1") })
     expect(f.ops[0]!.values).not.toHaveProperty("scopeKey")
   })
 
@@ -279,7 +282,7 @@ describe("d1 job store enqueue writes the exact row", () => {
     const fingerprint = await fingerprintFor(job)
     const f = build((op) => (op.kind === "insert" ? changes(0) : [jobRow({ id: "existing", idempotencyKey: "k", fingerprint })]))
     expect((await f.store.enqueue({ job: job as never, requester: system })).id).toBe("existing")
-    expect(whereOf(f.ops[1])).toEqual({ sql: `(${J}"idempotency_scope" = ? and ${J}"idempotency_key" = ?)`, params: ["system", "k"] })
+    expect(whereOf(f.ops[1])).toEqual({ sql: `(${J}"idempotency_scope" = ? and ${J}"idempotency_key" = ?)`, params: [SYSTEM_SCOPE_ID, "k"] })
     expect(f.ops[1]).toMatchObject({ limit: 1 })
   })
 
