@@ -12,6 +12,7 @@ import type {
   RepresentationContext,
 } from "../operation"
 import { ConfigurationError } from "../domain"
+import { EXECUTION_SCOPE_ID_PREFIX } from "../spec/authority"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 import { compileEntity, defaultEntityNamespace, type CompiledEntityDefinition } from "./compileEntity"
 import type { EntityLifecyclePolicy } from "./lifecycle"
@@ -351,17 +352,12 @@ function normalizeCapabilityPolicy(config: CapabilityCheckConfig): CapabilityChe
  * Default cache tag and key prefix: `entity:` + defaultEntityNamespace (`entity:${moduleKey}:${name}`,
  * or `entity:${moduleKey}:${namespace}:${name}` for an entity with a persistence namespace).
  *
- * Format history: `${moduleKey}:${namespace}:${name}` (earlier this release)
- * could equal a tenant-owned tag `tenant:<len>:<tenantId>` — moduleKey
- * "tenant", namespace "1", name "x" gave "tenant:1:x", which a tenant-scoped
- * batch for tenant "x" was allowed to advance. The reserved "entity:" prefix
- * keeps defaults disjoint from tenant tags by construction. Upgrading changes
- * every default prefix/tag once (one cold cache); explicit configuration is
- * unaffected.
+ * Tenant-owned tags are `<fscope id>:<tag>` (see encodeTenantCacheTag in persistence/scoped.ts), so they all start with
+ * the reserved `fscope:v1:` prefix. The "entity:" prefix keeps defaults disjoint from them by construction.
  */
 const ENTITY_CACHE_NAMESPACE_PREFIX = "entity:"
-/** Prefix of tenant-owned cache tags (see encodeTenantCacheTag in persistence/scoped.ts). */
-const TENANT_CACHE_TAG_PREFIX = "tenant:"
+/** Prefix of tenant-owned cache tags: the execution scope id prefix (see encodeTenantCacheTag in persistence/scoped.ts). */
+const TENANT_CACHE_TAG_PREFIX = EXECUTION_SCOPE_ID_PREFIX
 
 function defaultCacheNamespace(moduleKey: string, entity: { readonly name: string; readonly namespace?: string }): string {
   return `${ENTITY_CACHE_NAMESPACE_PREFIX}${defaultEntityNamespace(moduleKey, entity)}`

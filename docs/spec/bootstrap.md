@@ -12,6 +12,8 @@ Dependency graphs MUST reject missing nodes and cycles and produce deterministic
 
 A plan that declares a datasource MUST carry one readiness requirement per datasource, `framework-schema-version:<datasource key>`, and the runtime MUST NOT become READY until a startup check with each of those keys has passed against that datasource's framework schema version table; a passed check for one datasource MUST NOT satisfy another. Code that has no READY state (HTTP handlers, stores) MAY take a schema guard that runs the same check once, remembers only success and fails closed otherwise. The requirement MUST NOT be satisfiable by a caller-supplied readiness claim or declared by an application definition, and there is no opt-out. A failing check MUST leave the runtime SEALED.
 
+The same plan MUST also carry one readiness requirement per datasource, `framework-idempotency-scopes:<datasource key>`, satisfied only by a passed startup check that found no idempotency or job row of that datasource whose scope is still in the encoding removed in 0.5.0 (`tenant:...`, or the bare job scopes `platform` and `system`). The check MUST fail closed with an error that names `migrateLegacyIdempotencyScopes` and MUST NOT be satisfiable by a caller-supplied readiness claim or declared by an application definition.
+
 ## Module catalogs
 
 Applications own their module registrations, capability mappings and initial grants. The compiler

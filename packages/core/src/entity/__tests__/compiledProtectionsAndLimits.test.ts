@@ -127,7 +127,7 @@ describe("cache namespace defaults", () => {
   })
 
   it("rejects explicit cache tags in the reserved tenant tag namespace", () => {
-    expect(() => defineEntity<Record<string, unknown>>({ ...base(), cache: { tag: "tenant:1:x", keyPrefix: "p" } })).toThrow(/reserved "tenant:" prefix/)
+    expect(() => defineEntity<Record<string, unknown>>({ ...base(), cache: { tag: "fscope:v1:x", keyPrefix: "p" } })).toThrow(/reserved "fscope:v1:" prefix/)
   })
 
   it("keeps explicit cache configuration unchanged", () => {

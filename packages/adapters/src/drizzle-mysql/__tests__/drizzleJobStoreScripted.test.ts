@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest"
-import { ConfigurationError } from "@xonava/core/domain"
+import { ConfigurationError, encodeExecutionScopeId } from "@xonava/core/domain"
 import { buildJobFingerprintInput, fingerprintJob, JobIdempotencyConflictError } from "@xonava/core/execution"
 import { DrizzleMySqlJobStore, MYSQL_JOB_LEASE_EXHAUSTED_REASON, MYSQL_JOB_STORE_TABLES } from "../drizzleJobStore"
 import { createScriptedMySqlPool, type PoolCall } from "../../__tests__/support/scriptedPool"
 
 const RUN_AT = new Date("2026-01-01T00:00:00.000Z")
+const tenantScopeId = (tenantId: string): string => encodeExecutionScopeId({ kind: "tenant", tenantId })
+const SYSTEM_SCOPE_ID = encodeExecutionScopeId({ kind: "system", systemKey: "framework" })
+const PLATFORM_SCOPE_ID = encodeExecutionScopeId({ kind: "platform", platformKey: "default" })
 const system = { scope: "system" } as never
 const tenant = (tenantId: string) => ({ scope: "tenant", tenantId, actorId: "u" }) as never
 const platform = { scope: "platform", actorId: "p" } as never
@@ -70,9 +73,9 @@ describe("MySQL job store: enqueue and lookups", () => {
     expect(await store.getByCorrelationId({ correlationId: "c", requester: system })).toHaveLength(1)
     expect(calls[2]!.sql).toContain("ORDER BY created_at DESC LIMIT 5")
     await store.getByIdempotencyKey({ key: "k", requester: tenant("t1") })
-    expect(calls[3]!.params).toEqual(["tenant:t1", "k", "tenant", "t1"])
+    expect(calls[3]!.params).toEqual([tenantScopeId("t1"), "k", "tenant", "t1"])
     await store.getByIdempotencyKey({ key: "k", requester: system })
-    expect(calls[4]!.params).toEqual(["system", "k", "system"])
+    expect(calls[4]!.params).toEqual([SYSTEM_SCOPE_ID, "k", "system"])
     await store.getLatestPriorScheduleExecution({ scheduleId: "s1", beforeOccurrence: RUN_AT, requester: system } as never)
     expect(calls[5]!.sql).toContain("run_at<?")
     expect(calls[5]!.params[0]).toContain("s1")

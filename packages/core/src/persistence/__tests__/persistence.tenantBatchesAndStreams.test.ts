@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { TenantScopeViolationError } from "../../domain/errors"
+import { encodeExecutionScopeId } from "../../domain/executionScope"
 import { supportsTenantScopedAtomicBatch, type AtomicBatchProvider, type PersistenceProvider } from "../provider"
 import { createTenantScopedPersistenceProvider, encodeTenantCacheTag } from "../scoped"
 import { enforceBoundedStream } from "../streaming"
@@ -19,9 +20,9 @@ function atomicBase() {
 }
 
 describe("tenant atomic batch cache-generation isolation", () => {
-  it("encodes tenant cache tags in the length-prefixed tenant namespace", () => {
-    expect(encodeTenantCacheTag("tenant-a", "rows")).toBe("tenant:8:tenant-a:rows")
-    expect(encodeTenantCacheTag("a:b", "rows")).toBe("tenant:3:a:b:rows")
+  it("encodes tenant cache tags in the tenant's execution scope namespace", () => {
+    expect(encodeTenantCacheTag("tenant-a", "rows")).toBe(`${encodeExecutionScopeId({ kind: "tenant", tenantId: "tenant-a" })}:rows`)
+    expect(encodeTenantCacheTag("a:b", "rows")).toBe(`${encodeExecutionScopeId({ kind: "tenant", tenantId: "a:b" })}:rows`)
   })
 
   it("forwards cache-generation items for the tenant's own tags unchanged", async () => {
@@ -39,7 +40,7 @@ describe("tenant atomic batch cache-generation isolation", () => {
 
   it("rejects global and foreign-tenant cache-generation tags without executing the batch", async () => {
     const { scoped, executeAtomicBatch } = atomicBase()
-    for (const tag of ["rows", encodeTenantCacheTag("tenant-b", "rows"), "tenant:8:tenant-ab:rows", "tenant:6:tenant-a:rows", encodeTenantCacheTag("tenant-a", "rows").replace("tenant-a", "tenant-b")]) {
+    for (const tag of ["rows", encodeTenantCacheTag("tenant-b", "rows"), "tenant:8:tenant-a:rows", `${encodeExecutionScopeId({ kind: "tenant", tenantId: "tenant-a" })}x:rows`, `${encodeExecutionScopeId({ kind: "tenant", tenantId: "tenant-a" })}rows`]) {
       await expect(scoped.executeAtomicBatch({ items: [{ kind: "cache-generation", tag }] })).rejects.toThrow(TenantScopeViolationError)
     }
     expect(executeAtomicBatch).not.toHaveBeenCalled()
@@ -86,7 +87,9 @@ describe("stream cancellation and deadline errors", () => {
 
 describe("tenant-scoped idempotency abandon", () => {
   it("forwards abandon for the tenant's own scope and rejects foreign scopes", async () => {
-    const { createTenantScopedIdempotencyPort, encodeTenantIdempotencyScope } = await import("../scoped")
+    const { createTenantScopedIdempotencyPort } = await import("../scoped")
+    const { encodeExecutionScopeId } = await import("../../domain/executionScope")
+    const encodeTenantIdempotencyScope = (tenantId: string) => encodeExecutionScopeId({ kind: "tenant", tenantId })
     const abandon = vi.fn(async () => undefined)
     const base = { acquire: vi.fn(), renew: vi.fn(), complete: vi.fn(), abandon }
     const scoped = createTenantScopedIdempotencyPort(base as never, "t1") as { abandon?: (lease: unknown) => Promise<void> }

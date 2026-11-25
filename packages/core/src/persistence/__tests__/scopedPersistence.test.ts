@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { Predicate } from "../../domain"
+import { encodeExecutionScopeId, Predicate } from "../../domain"
 import { ImmutableFieldViolationError, TenantScopeViolationError } from "../../domain/errors"
 import {
   createTenantScopedIdempotencyPort,
@@ -300,8 +300,8 @@ describe("tenant-scoped persistence protections", () => {
     const tenantA = createTenantScopedPersistenceProvider(base, "a")
     const tenantAB = createTenantScopedPersistenceProvider(base, "a:b")
 
-    const scopeForA = "tenant:1:a:orders:create"
-    const scopeForAB = "tenant:3:a:b:orders:create"
+    const scopeForA = `${encodeExecutionScopeId({ kind: "tenant", tenantId: "a" })}:orders:create`
+    const scopeForAB = `${encodeExecutionScopeId({ kind: "tenant", tenantId: "a:b" })}:orders:create`
     const portA = createTenantScopedIdempotencyPort<string, import("../../events/durability/idempotency").IdempotencyPort<string>>(
       { acquire: vi.fn(async () => ({ outcome: "acquired" as const, token: "token" })), renew: vi.fn(), complete: vi.fn() },
       tenantA.tenantId,

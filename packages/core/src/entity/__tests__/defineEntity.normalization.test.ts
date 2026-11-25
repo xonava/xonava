@@ -164,14 +164,14 @@ describe("defineEntity cache normalization", () => {
   })
 
   it("reserves the tenant cache tag prefix", () => {
-    expect(messageOf(() => define({ cache: { tag: "tenant:1:x", keyPrefix: "p" } }))).toBe(
-      'Entity "person" cache tag must not start with the reserved "tenant:" prefix.',
+    expect(messageOf(() => define({ cache: { tag: "fscope:v1:abc:x", keyPrefix: "p" } }))).toBe(
+      'Entity "person" cache tag must not start with the reserved "fscope:v1:" prefix.',
     )
-    expect(messageOf(() => define({ cache: { tag: "tenant:", keyPrefix: "p" } }))).toBe(
-      'Entity "person" cache tag must not start with the reserved "tenant:" prefix.',
+    expect(messageOf(() => define({ cache: { tag: "fscope:v1:", keyPrefix: "p" } }))).toBe(
+      'Entity "person" cache tag must not start with the reserved "fscope:v1:" prefix.',
     )
-    expect(define({ cache: { tag: "tenants", keyPrefix: "p" } }).cache).toStrictEqual({ tag: "tenants", keyPrefix: "p" })
-    expect(define({ cache: { tag: "x:tenant:", keyPrefix: "p" } }).cache).toStrictEqual({ tag: "x:tenant:", keyPrefix: "p" })
+    expect(define({ cache: { tag: "fscope:v2:", keyPrefix: "p" } }).cache).toStrictEqual({ tag: "fscope:v2:", keyPrefix: "p" })
+    expect(define({ cache: { tag: "x:fscope:v1:", keyPrefix: "p" } }).cache).toStrictEqual({ tag: "x:fscope:v1:", keyPrefix: "p" })
     expect(define({ cache: { keyPrefix: "tenant:p" } }).cache).toStrictEqual({ tag: "entity:tenant.people:person", keyPrefix: "tenant:p" })
   })
 

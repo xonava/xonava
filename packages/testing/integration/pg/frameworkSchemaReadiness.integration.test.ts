@@ -1,6 +1,6 @@
 import pg from "pg"
 import { afterAll, beforeAll, describe } from "vitest"
-import { createPgFrameworkSchemaCheck, createPgSchemaGuard } from "@xonava/adapters/drizzle-pg"
+import { createPgFrameworkSchemaCheck, createPgLegacyIdempotencyScopeCheck, createPgSchemaGuard } from "@xonava/adapters/drizzle-pg"
 import { PG_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-pg/schema"
 import { pgCertificationUrl } from "./database.js"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
@@ -30,6 +30,7 @@ describe("PostgreSQL: READY requires the framework schema version check", () => 
   defineFrameworkSchemaReadinessScenarios({
     adapter: "@xonava/adapters/drizzle-pg",
     migrated: (datasourceKey) => createPgFrameworkSchemaCheck(pool, { schema: MIGRATED, ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
+    legacyScopes: (datasourceKey) => createPgLegacyIdempotencyScopeCheck(pool, { schema: MIGRATED, ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     missingRows: (datasourceKey) => createPgFrameworkSchemaCheck(pool, { schema: MISSING_ROWS, ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     missingRowsError: `PostgreSQL framework schema is missing reference migrations: 0003_job_partition_head_index, 0006_schema_version (not recorded in ${MISSING_ROWS}.xonava_schema_version)`,
     beforeVersionTable: (datasourceKey) => createPgFrameworkSchemaCheck(pool, { schema: BEFORE_VERSION_TABLE, ...(datasourceKey === undefined ? {} : { datasourceKey }) }),

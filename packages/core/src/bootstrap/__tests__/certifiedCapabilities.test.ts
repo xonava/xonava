@@ -286,12 +286,12 @@ describe("production readiness", () => {
     expect(f.plan.readiness.requirements.map(r => r.key)).toContain(CERTIFIED_OPERATIONS_CHECK_KEY)
     const input = { plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [] as never[] }
     expect(() => new FrameworkRuntimeRegistry(f.plan, f.registry).ready(new Set([CERTIFIED_OPERATIONS_CHECK_KEY]))).toThrow(/satisfied only by a passed startup check/)
-    await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version:primary", check: async () => undefined }] })).rejects.toThrow(/framework-certified-operations/)
-    await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version:primary", check: async () => undefined }, createCertifiedOperationsStartupCheck(input)] })).rejects.toThrow(/not certified/)
+    await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version:primary", check: async () => undefined }, { key: "framework-idempotency-scopes:primary", check: async () => undefined }] })).rejects.toThrow(/framework-certified-operations/)
+    await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version:primary", check: async () => undefined }, { key: "framework-idempotency-scopes:primary", check: async () => undefined }, createCertifiedOperationsStartupCheck(input)] })).rejects.toThrow(/not certified/)
     const passing = fixture([runner("op", {})], { production: true })
     const ok = { plan: passing.plan, operations: passing.runners, entities: ENT, certificateSets: [verify(makeSet(["transaction.interactive"]))] }
     const runtime = new FrameworkRuntimeRegistry(passing.plan, passing.registry)
-    await runtime.readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version:primary", check: async () => undefined }, createCertifiedOperationsStartupCheck(ok)] })
+    await runtime.readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version:primary", check: async () => undefined }, { key: "framework-idempotency-scopes:primary", check: async () => undefined }, createCertifiedOperationsStartupCheck(ok)] })
     expect(runtime.get).toBeDefined()
   })
 

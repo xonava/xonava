@@ -111,7 +111,7 @@ The opt-ins above become the default: strict mutation authority, the `authorized
 durable outbox provenance required, strict `date` fields (`strictDate` defaults to true; `strictDate: false` opts out), attempts counted at start, and
 read operations declaring `exposure: "internal" | "protected" | "public"`, where `protected` requires authorization
 and `public` must be declared rather than implied by a missing authorizer. The older `tenant:N:` idempotency scope
-encoding is removed; only `fscope:v1:` remains, with a migration for stored keys. Per-instance signal ids are already
+encoding is removed; only `fscope:v1:` remains, with `migrateLegacyIdempotencyScopes` for stored keys and a startup check that refuses readiness until it has run. Per-instance signal ids are already
 the default since 0.4.3, so 0.5.0 changes nothing for them.
 
 ## Rules for every release

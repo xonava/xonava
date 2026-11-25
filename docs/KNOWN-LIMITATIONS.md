@@ -212,6 +212,39 @@ Integration tests check them against the shipped migrations on every database. L
 - **D1 text primary keys** are declared `NOT NULL` by drizzle-kit; the reference files leave them nullable
   (SQLite's legacy rule). The stores never write a `NULL` key, so both behave the same.
 
+### Upgrading to 0.5.0: idempotency scopes
+
+0.5.0 removes the `tenant:<len>:<id>` idempotency scope encoding. Every idempotency scope is now rooted in the execution scope id
+(`fscope:v1:<base64url canonical JSON>`, see [Idempotency](spec/events/idempotency.md#scope-encoding)). Stored keys cannot be
+re-encoded in SQL (base64url of canonical JSON; D1 has no base64), so the adapters ship a one-time helper and a startup check.
+
+| What | Before 0.5.0 | From 0.5.0 |
+| --- | --- | --- |
+| Tenant HTTP write scope | `tenant:<len>:<id>:<module>:<action>:principal:...` | `fscope:v1:<b64>:<module>:<action>:principal:...` |
+| Tenant idempotency port and batch check | `tenant:<len>:<id>` prefix | exact prefix `fscope:v1:<b64>` then `:` or end |
+| Job `idempotency_scope` | `tenant:<tenant id>`, `platform`, `system` | the job's execution scope id (platform and system keys included) |
+| Tenant cache tag | `tenant:<len>:<id>:<tag>` | `fscope:v1:<b64>:<tag>` |
+
+1. Deploy 0.5.0. The runtime stays `SEALED`: a plan with a datasource has a new readiness requirement per datasource,
+   `framework-idempotency-scopes:<datasource key>`, which only the adapter's check satisfies (`createPgLegacyIdempotencyScopeCheck`,
+   `createMySqlLegacyIdempotencyScopeCheck`, `createD1LegacyIdempotencyScopeCheck`, next to the schema check). It fails while any idempotency
+   or job row still has a `tenant:` scope (or a bare `platform` / `system` job scope), with an error that names `migrateLegacyIdempotencyScopes`.
+2. During a maintenance window, run `migrateLegacyIdempotencyScopes(client, options?)` from `@xonava/adapters/drizzle-pg`,
+   `drizzle-mysql` or `drizzle-d1`. It rewrites the idempotency receipts table (and `additionalIdempotencyTables`) and the jobs table in
+   bounded batches (`batchSize`, default 500), keeps the `:rest` suffix, takes the tenant of a job from its `tenant_id` column and
+   refuses a job row where the two disagree. It is idempotent and returns `{ rewritten, conflicts, conflictSamples }`.
+3. Resolve every conflict it reports, then run it again. A conflict is a legacy row left in place, never deleted: the rewritten
+   `(scope, key)` already exists (a request that already ran under the new scope; keep the row you trust and delete the other),
+   the scope is not a format 0.4.x wrote, or the rewritten scope does not fit the column.
+4. Start the application: the check passes and the runtime becomes `READY`.
+
+Responses stored under the old scope replay again after the migration. Cache entries and tag generations written under the old
+`tenant:` tags are not migrated: tenant cache entries simply go cold once, and the old `tag_generations` rows are never read again
+(delete them when convenient). Entities now reserve the `fscope:v1:` prefix for explicit cache tags instead of `tenant:`. Without
+the migration the new scopes would not see the old rows, so a retried request could run twice: do not skip step 2 by removing the
+startup check. `scope LIKE 'tenant:%'` is index-assisted only on MySQL and on PostgreSQL databases using the C collation; elsewhere the
+check reads each table once at startup, stopping at the first match.
+
 ### Upgrading to 0.4.5: the schema check is per datasource
 
 A plan with several datasources now has one readiness requirement per datasource, `framework-schema-version:<datasource key>`,
@@ -518,7 +551,17 @@ None at present.
   bounded probe before the page query. Offset responses keep `rowCount`; cursor responses omit it. A plan-constrained
   repository passes the real total through and omits it when its re-check drops a row.
 - **List cursors** do not expire unless the list handler sets the opt-in `cursorTtlMs`.
-- **Tenant idempotency scopes** have two encodings, `fscope:v1:` and `tenant:N:`. Both are recognised.
+- **Idempotency scopes have one encoding.** Since 0.5.0 every idempotency scope (HTTP writes, tenant-scoped port checks,
+  atomic-batch commits, the job stores) starts with the execution scope id, `fscope:v1:...`; the `tenant:N:` form is no
+  longer recognised and rows in it are migrated once (see [Upgrading to 0.5.0: idempotency scopes](#upgrading-to-050-idempotency-scopes)).
+  A tenant HTTP write scope now contains the tenant's scope id twice (once as the scope, once in the principal identity),
+  about 2 x (50 + 4/3 x tenant id length) characters. The MySQL `scope` columns are `VARCHAR(255)`, so with long tenant ids
+  (for example UUIDs) and long actor ids a write can exceed the column; the insert then fails with a data-too-long error
+  instead of storing a truncated scope. Keep tenant ids short or widen the column in your own migration.
+- **Job idempotency lookups by requester address the default keys.** `JobStore.getByIdempotencyKey` looks in the requester's own
+  scope id. A tenant requester finds its tenant's jobs; a platform or system requester carries no scope key, so it finds jobs
+  under the framework default key (`default` / `framework`) only. Enqueueing is unaffected: the unique
+  `(idempotency_scope, idempotency_key)` index still returns the existing job for a repeated enqueue under any key.
 - **Outbox table retention.** Outbox table rows are deleted only once the delivery store reports
   their event published, so keep that retention shorter than the delivery-record retention.
 

@@ -59,6 +59,27 @@ Without the check, `ready()` and `readyAfterStartupChecks()` throw `framework re
 
 A check created without `datasourceKey` carries the bare `framework-schema-version` key (the prefix `FRAMEWORK_SCHEMA_VERSION_CHECK_KEY`). It satisfies no plan: since 0.5.0 the legacy mapping of that key to the only datasource is gone, so always pass `datasourceKey`. Such a check is still useful as a plain `assert()` guard for stores and handlers.
 
+### Legacy idempotency scope check
+
+Since 0.5.0 `compileFramework` also adds `framework-idempotency-scopes:<datasource key>` (`frameworkIdempotencyScopesCheckKey(key)`) for every datasource. Pass the adapter's check next to the schema check; it fails closed, naming `migrateLegacyIdempotencyScopes`, while an idempotency or job row still has an idempotency scope in the encoding 0.4.x wrote (`tenant:...`, or the bare job scopes `platform` and `system`):
+
+```ts
+import { createPgFrameworkSchemaCheck, createPgLegacyIdempotencyScopeCheck, migrateLegacyIdempotencyScopes } from "@xonava/adapters/drizzle-pg"
+// MySQL: createMySqlLegacyIdempotencyScopeCheck(pool); D1: createD1LegacyIdempotencyScopeCheck(env.DB)
+
+// Once, in the maintenance window after deploying 0.5.0: { rewritten, conflicts, conflictSamples }
+const { rewritten, conflicts } = await migrateLegacyIdempotencyScopes(pool, { schema: "public" })
+
+await runtime.readyAfterStartupChecks({
+  startupChecks: [
+    createPgFrameworkSchemaCheck(pool, { datasourceKey: "primary" }),
+    createPgLegacyIdempotencyScopeCheck(pool, { datasourceKey: "primary" }),
+  ],
+})
+```
+
+The options name the tables when they are not the framework defaults (`tables: { idempotency, jobs }`, `null` skips one, `additionalIdempotencyTables` adds custom idempotency tables with `scope` and `key` columns) and the PostgreSQL `schema` or MySQL `database`. [Upgrading to 0.5.0: idempotency scopes](../KNOWN-LIMITATIONS.md#upgrading-to-050-idempotency-scopes) has the full procedure and what a conflict means.
+
 ### Column comparison
 
 The migration ids say which files ran, not what the tables look like. Pass `columns: true` to the check, the guard or `assert*FrameworkSchemaVersion` to also compare the live catalog (`pg_catalog`, `information_schema`, `pragma_table_info`) with the shipped Drizzle schema of the dialect (`createPgFrameworkSchema`, `createMySqlFrameworkSchema`, `createD1FrameworkSchema`): every framework table and column must exist with the same type, nullability and primary key. A difference throws a `ConfigurationError` that lists names only, for example `PostgreSQL framework schema differs from the shipped schema (missing columns: schedules.last_error; column types differ: jobs.priority)`; types, defaults and values are never printed. Extra tables and columns are ignored, indexes, defaults and checks are not compared, and the option is off by default (one more catalog query at startup). If you renamed tables, pass the same `tables` (and `schema` / `database`) you gave the schema factory.

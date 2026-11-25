@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { SQLiteSyncDialect, integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import type { SQL } from "drizzle-orm/sql/sql"
-import { ConfigurationError } from "@xonava/core/domain"
+import { ConfigurationError, encodeExecutionScopeId } from "@xonava/core/domain"
 import { createDrizzleJobStore, type DrizzleSessionLike } from "@xonava/adapters/drizzle-d1"
 
 const jobsTable = sqliteTable("platform_jobs", {
@@ -100,11 +100,15 @@ function createStore(options: { affectedRows?: number; historyRequired?: boolean
   }), getWhere: () => whereClause, getOrderBy: () => orderByClause, insert, update }
 }
 
+
+const tenantScopeId = (tenantId: string): string => encodeExecutionScopeId({ kind: "tenant", tenantId })
+const SYSTEM_SCOPE_ID = encodeExecutionScopeId({ kind: "system", systemKey: "framework" })
+const PLATFORM_SCOPE_ID = encodeExecutionScopeId({ kind: "platform", platformKey: "default" })
 describe("D1 job-store idempotency lookup", () => {
   it.each([
-    [{ scope: "system" as const }, "system"],
-    [{ scope: "platform" as const, actorId: "platform-user" }, "platform"],
-    [{ scope: "tenant" as const, tenantId: "tenant-a", actorId: "tenant-user" }, "tenant:tenant-a"],
+    [{ scope: "system" as const }, SYSTEM_SCOPE_ID],
+    [{ scope: "platform" as const, actorId: "platform-user" }, PLATFORM_SCOPE_ID],
+    [{ scope: "tenant" as const, tenantId: "tenant-a", actorId: "tenant-user" }, tenantScopeId("tenant-a")],
   ])("includes the %s idempotency scope", async (requester, scope) => {
     const { store, getWhere } = createStore()
 

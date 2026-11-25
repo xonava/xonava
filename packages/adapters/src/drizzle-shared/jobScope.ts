@@ -1,5 +1,5 @@
-import { ConfigurationError } from "@xonava/core/domain"
-import { assertDurableIdentifier, CorruptJobMetadataError, type JobExecutionScope, type JobScope } from "@xonava/core/execution"
+import { ConfigurationError, encodeExecutionScopeId } from "@xonava/core/domain"
+import { assertDurableIdentifier, CorruptJobMetadataError, requesterTenantId, type JobExecutionScope, type JobRequester, type JobScope } from "@xonava/core/execution"
 
 export function decodePersistedJobFingerprint(value: unknown): string {
   if (typeof value !== "string" || value.length === 0) {
@@ -51,4 +51,25 @@ export function encodeJobScope(scope: JobExecutionScope): { scope: JobScope; ten
   if (key === defaultKey) return { scope: scope.kind, tenantId: null, scopeKey: null }
   assertDurableIdentifier(key, `${scope.kind} scope key`, MAX_SCOPE_KEY_BYTES)
   return { scope: scope.kind, tenantId: null, scopeKey: key }
+}
+
+/**
+ * The idempotency scope of a job: its execution scope id (`fscope:v1:...`), the same encoding every other idempotency scope
+ * uses. It includes a platform or system key, so jobs of different keys never share an idempotency namespace.
+ */
+export function jobIdempotencyScope(scope: JobExecutionScope): string {
+  return encodeExecutionScopeId(scope)
+}
+
+/**
+ * The idempotency scope a requester looks jobs up in: the scope id of its own execution scope. A tenant requester owns its
+ * tenant scope. A platform or system requester carries no scope key, so it addresses the framework default key (the one jobs
+ * enqueued without an explicit key get); jobs under another platform or system key are not visible to this lookup.
+ */
+export function requesterIdempotencyScope(requester: JobRequester): string {
+  const tenantId = requesterTenantId(requester)
+  if (tenantId !== null) return encodeExecutionScopeId({ kind: "tenant", tenantId })
+  return requester.scope === "platform"
+    ? encodeExecutionScopeId({ kind: "platform", platformKey: DEFAULT_PLATFORM_KEY })
+    : encodeExecutionScopeId({ kind: "system", systemKey: DEFAULT_SYSTEM_KEY })
 }

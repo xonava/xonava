@@ -9,7 +9,7 @@ import {
 } from "../../domain/executionScope"
 import { CanonicalJsonError, canonicalJsonString, decodeBase64UrlUnpadded, encodeBase64UrlUnpadded } from "../../serialization/canonicalJson"
 import { EXECUTION_SCOPE_ID_PREFIX, PRINCIPAL_KINDS } from "../../spec/authority"
-import { assertTenantCacheTag, assertTenantIdempotencyScope, encodeTenantCacheTag, encodeTenantIdempotencyScope } from "../../persistence/scoped"
+import { assertTenantCacheTag, assertTenantIdempotencyScope, encodeTenantCacheTag } from "../../persistence/scoped"
 import { createIdempotencyNamespace } from "../../events/durability/idempotency"
 import { encodeQuotaSubject, type QuotaSubject } from "../../quota/quota"
 import { CacheService, buildKey, serializeCacheKeyPart, type CacheAdapter } from "../../cache/cache"
@@ -43,6 +43,8 @@ function collisionTracker<T>(identity: (value: T) => string) {
 }
 
 const scopeIdentity = (scope: ExecutionScope): string => JSON.stringify([scope.kind, scopeKey(scope)])
+
+const tenantScopeId = (tenantId: string): string => encodeExecutionScopeId({ kind: "tenant", tenantId })
 
 /** A pair of scopes chosen to stress injectivity: equal keys across kinds, normalization twins, prefix extensions. */
 function scopePair(rng: Rng): [ExecutionScope, ExecutionScope] {
@@ -144,21 +146,21 @@ describe("execution scope id (domain/executionScope.ts)", () => {
 })
 
 describe("tenant idempotency scope and cache tag (persistence/scoped.ts)", () => {
-  it("encodeTenantIdempotencyScope is injective on adversarial tenant ids", () => {
+  it("the tenant scope id is injective on adversarial tenant ids", () => {
     const track = collisionTracker((tenant: string) => tenant)
-    forAll("tenant idempotency scope injective", (rng) => collidingStringPair(rng, 2, { nonBlank: true }), ([left, right]) => {
-      for (const tenant of [left.join(":"), right.join(":"), left[0]!, right[0]!, `${left[0]}${left[1]}`]) track(encodeTenantIdempotencyScope(tenant), tenant)
+    forAll("tenant idempotency scope injective", (rng) => collidingStringPair(rng, 2, { nonBlank: true, maxLength: 300 }), ([left, right]) => {
+      for (const tenant of [left.join(":"), right.join(":"), left[0]!, right[0]!, `${left[0]}${left[1]}`]) track(tenantScopeId(tenant), tenant)
     }, { runs: 500 })
   })
 
   it("a tenant scope (and any ':'-suffixed sub-scope) is accepted only for its own tenant", () => {
     forAll("tenant idempotency scope ownership", (rng) => {
-      const [left, right] = collidingStringPair(rng, 2, { nonBlank: true })
+      const [left, right] = collidingStringPair(rng, 2, { nonBlank: true, maxLength: 300 })
       const owner = rng.bool() ? left.join(":") : left[0]!
       const other = rng.pick([right.join(":"), right[0]!, `${owner}:`, owner.slice(0, -1) || "x", `${owner}${rng.pick(ALL_ATOMS)}`, owner])
       return { owner, other, suffix: rng.bool() ? `:${adversarialString(rng)}` : "" }
     }, ({ owner, other, suffix }) => {
-      const scope = `${encodeTenantIdempotencyScope(owner)}${suffix}`
+      const scope = `${tenantScopeId(owner)}${suffix}`
       expect(() => assertTenantIdempotencyScope(scope, owner)).not.toThrow()
       if (other === owner) return
       expect(() => assertTenantIdempotencyScope(scope, other)).toThrow(TenantScopeViolationError)
@@ -167,7 +169,7 @@ describe("tenant idempotency scope and cache tag (persistence/scoped.ts)", () =>
 
   it("encodeTenantCacheTag is injective on (tenant, tag) and owned only by its tenant", () => {
     const track = collisionTracker(([tenant, tag]: readonly string[]) => JSON.stringify([tenant, tag]))
-    forAll("tenant cache tag injective", (rng) => collidingStringPair(rng, 2, { nonBlank: true }), ([left, right]) => {
+    forAll("tenant cache tag injective", (rng) => collidingStringPair(rng, 2, { nonBlank: true, maxLength: 300 }), ([left, right]) => {
       for (const pair of [left, right]) {
         const tag = encodeTenantCacheTag(pair[0]!, pair[1]!)
         track(tag, pair)
@@ -177,14 +179,14 @@ describe("tenant idempotency scope and cache tag (persistence/scoped.ts)", () =>
     }, { runs: 500, shrink: ([left, right]) => (function* () { for (const smaller of shrinkStrings([...left, ...right])) yield [smaller.slice(0, 2), smaller.slice(2)] as [string[], string[]] })() })
   })
 
-  // Regression: the length was parsed with Number(), so "tenant:01:x" was accepted for tenant "x".
-  it("accepts a tenant namespace only in its canonical spelling (no leading-zero lengths)", () => {
-    forAll("tenant scope canonical spelling", (rng) => {
+  it("refuses the removed tenant:<len>:<id> spelling and a scope id without the ':' boundary", () => {
+    forAll("tenant scope legacy and boundary", (rng) => {
       const tenant = nonBlankString(rng, { maxAtoms: 2 })
-      const zeros = "0".repeat(1 + rng.int(3))
-      return { tenant, scope: `tenant:${zeros}${tenant.length}:${tenant}` }
-    }, ({ tenant, scope }) => {
-      expect(() => assertTenantIdempotencyScope(scope, tenant)).toThrow(TenantScopeViolationError)
+      return { tenant, extra: rng.pick(["a", "A", "0", "-", "_"]) }
+    }, ({ tenant, extra }) => {
+      expect(() => assertTenantIdempotencyScope(`tenant:${tenant.length}:${tenant}`, tenant)).toThrow(TenantScopeViolationError)
+      expect(() => assertTenantIdempotencyScope(`tenant:${tenant.length}:${tenant}:create`, tenant)).toThrow(TenantScopeViolationError)
+      expect(() => assertTenantIdempotencyScope(`${tenantScopeId(tenant)}${extra}`, tenant)).toThrow(TenantScopeViolationError)
     }, { runs: 50 })
   })
 })
@@ -209,11 +211,12 @@ describe("idempotency namespace (events/durability/idempotency.ts)", () => {
     }, { runs: 300 })
   })
 
-  it("cross-builder: a framework idempotency namespace is never accepted as any tenant's length-prefixed scope", () => {
+  it("cross-builder: a framework idempotency namespace is accepted only for the tenant whose scope roots it", () => {
     forAll("idempotency namespace vs tenant scope", (rng) => ({ scope: executionScope(rng), operation: nonBlankString(rng), tenant: nonBlankString(rng) }), ({ scope, operation, tenant }) => {
       const namespace = createIdempotencyNamespace(scope, operation, RETENTION).value
-      expect(() => assertTenantIdempotencyScope(namespace, tenant)).toThrow(TenantScopeViolationError)
-      expect(namespace).not.toBe(encodeTenantIdempotencyScope(tenant))
+      if (scope.kind === "tenant" && scope.tenantId === tenant) expect(() => assertTenantIdempotencyScope(namespace, tenant)).not.toThrow()
+      else expect(() => assertTenantIdempotencyScope(namespace, tenant)).toThrow(TenantScopeViolationError)
+      expect(namespace).not.toBe(tenantScopeId(tenant))
     }, { runs: 300 })
   })
 })
@@ -388,7 +391,7 @@ describe("entity default cache namespace (entity/defineEntity.ts)", () => {
   })
 
   it("rejects an explicit entity cache tag inside the tenant tag namespace", () => {
-    expect(() => defineEntity({ ...defineInput("m", "x", undefined), cache: { tag: "tenant:1:x", keyPrefix: "p" } })).toThrow(ConfigurationError)
+    expect(() => defineEntity({ ...defineInput("m", "x", undefined), cache: { tag: encodeTenantCacheTag("x", "t"), keyPrefix: "p" } })).toThrow(ConfigurationError)
   })
 
   it("default idempotency namespaces are injective on (moduleKey, namespace, name)", () => {
@@ -531,13 +534,13 @@ describe("job fingerprint (execution/jobFingerprint.ts)", () => {
 })
 
 describe("cross-builder keyspaces", () => {
-  it("idempotency scopes: tenant length-prefixed scopes and framework namespaces never collide", () => {
+  it("idempotency scopes: tenant scope ids and framework namespaces never collide", () => {
     const track = collisionTracker((identity: string) => identity)
     forAll("idempotency keyspace", (rng) => {
       const [left, right] = collidingStringPair(rng, 2, { nonBlank: true, maxLength: 300 })
       return { tenants: [left.join(":"), right.join(":"), left[0]!, right[0]!], scope: executionScope(rng), operation: nonBlankString(rng) }
     }, ({ tenants, scope, operation }) => {
-      for (const tenant of tenants) track(encodeTenantIdempotencyScope(tenant), `tenant-scope:${tenant}`)
+      for (const tenant of tenants) track(tenantScopeId(tenant), `scope-id:${scopeIdentity({ kind: "tenant", tenantId: tenant })}`)
       track(createIdempotencyNamespace(scope, operation, RETENTION).value, `namespace:${scopeIdentity(scope)}:${operation}`)
       track(encodeExecutionScopeId(scope), `scope-id:${scopeIdentity(scope)}`)
     }, { runs: 500 })
