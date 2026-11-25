@@ -211,8 +211,17 @@ export function* shrinkRecord(record: Record<string, unknown>): Generator<Record
 }
 
 /** A catalog of {@link DIFFERENTIAL_FIELDS} for ABAC bundles. */
-export function differentialFieldCatalog(fields: readonly DifferentialField[] = DIFFERENTIAL_FIELDS): Record<string, AbacFieldDefinition> {
+/**
+ * `lenientDates` sets `strictDate: false` on every date field, opting the
+ * catalog out of the strict default so Date values are accepted as instants.
+ */
+export function differentialFieldCatalog(
+  fields: readonly DifferentialField[] = DIFFERENTIAL_FIELDS,
+  options: { lenientDates?: boolean } = {},
+): Record<string, AbacFieldDefinition> {
   const catalog = Object.create(null) as Record<string, AbacFieldDefinition>
-  for (const field of fields) catalog[field.key] = { key: field.key, type: field.type, operators: [] }
+  for (const field of fields) {
+    catalog[field.key] = { key: field.key, type: field.type, operators: [], ...(options.lenientDates && field.type === "date" ? { strictDate: false } : {}) }
+  }
   return catalog
 }

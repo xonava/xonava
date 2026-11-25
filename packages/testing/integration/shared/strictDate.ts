@@ -22,11 +22,12 @@ function policy(id: string, effect: "allow" | "deny", priority: number, when?: R
   }
 }
 
-export function strictDateBundle(strictDate: boolean): Promise<VerifiedAbacPolicyBundle> {
+/** `undefined` leaves `strictDate` unset (the default, strict); `false` is the lenient opt-out. */
+export function strictDateBundle(strictDate: boolean | undefined): Promise<VerifiedAbacPolicyBundle> {
   return bindAbacSecurityDigest({
     mode: "tenant", moduleKey: MODULE, context: { tenantId: "t1" }, defaultEffect: "deny",
     policies: [policy("deny-new-year", "deny", 10, Predicate.eq("dueOn", "2024-01-01")), policy("allow", "allow", 1)],
-    fieldCatalog: { dueOn: { key: "dueOn", type: "date", operators: [], ...(strictDate ? { strictDate: true } : {}) } },
+    fieldCatalog: { dueOn: { key: "dueOn", type: "date", operators: [], ...(strictDate === undefined ? {} : { strictDate }) } },
   })
 }
 
@@ -51,6 +52,14 @@ export function defineStrictDateSuite(name: string, store: () => StrictDateStore
       expect(await guardedWrite(bundle, store(), "2024-02-29")).toBe("2024-02-29")
     })
 
+    it("is strict by default (strictDate unset): a UTC-midnight Date is rejected and nothing is persisted", async () => {
+      const bundle = await strictDateBundle(undefined)
+      const s = store()
+      const before = await s.count()
+      await expect(guardedWrite(bundle, s, new Date("2024-01-02T00:00:00.000Z"))).rejects.toBeInstanceOf(ValidationError)
+      expect(await s.count()).toBe(before)
+    })
+
     it("rejects a UTC-midnight Date before authorization and persists nothing", async () => {
       const bundle = await strictDateBundle(true)
       const s = store()
@@ -69,7 +78,7 @@ export function defineStrictDateSuite(name: string, store: () => StrictDateStore
     })
 
     if (options.dateShiftsInLocalZone) {
-      it("explains why Dates are refused: without strictDate the driver shifts a UTC-midnight Date onto the previous day", async () => {
+      it("explains why Dates are refused: with strictDate: false the driver shifts a UTC-midnight Date onto the previous day", async () => {
         // authorization evaluates 2024-01-02 (UTC midnight) and allows it; storage writes the local calendar day
         const bundle = await strictDateBundle(false)
         expect(await guardedWrite(bundle, store(), new Date("2024-01-02T00:00:00.000Z"))).toBe("2024-01-01")
