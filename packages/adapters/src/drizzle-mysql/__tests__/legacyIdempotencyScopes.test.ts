@@ -52,6 +52,21 @@ describe("MySQL legacy idempotency scopes", () => {
     await expect(migrateLegacyIdempotencyScopes(broken, { tables: { jobs: null } })).rejects.toThrow("deadlock")
   })
 
+  it("passes the keyset cursor as parameters and rethrows non-object failures untouched, even with a cyclic cause", async () => {
+    let page = 0
+    const c = client((call) => (call.sql.startsWith("SELECT") ? { rows: call.sql.includes("`idempotency`") && ++page === 1 ? [{ scope: "tenant:2:t1", key: "k" }] : [] } : { affectedRows: 1 }))
+    await migrateLegacyIdempotencyScopes(c, { batchSize: 1, tables: { jobs: null } })
+    expect(c.calls[2]).toEqual({ sql: "SELECT `scope`, `key` FROM `idempotency` WHERE `scope` LIKE 'tenant:%' AND (`scope`, `key`) > (?, ?) ORDER BY `scope`, `key` LIMIT 1", values: ["tenant:2:t1", "k"] })
+    const rows = { rows: [{ scope: "tenant:2:t1", key: "k" }] }
+    const throwing = (failure: unknown): MySqlLegacyScopeClient => ({ query: async (sql) => { if (sql.startsWith("SELECT")) return [rows.rows, []]; throw failure } })
+    await expect(migrateLegacyIdempotencyScopes(throwing("boom"), { tables: { jobs: null } })).rejects.toBe("boom")
+    const cyclic = new Error("loop") as Error & { cause?: unknown }
+    cyclic.cause = cyclic
+    await expect(migrateLegacyIdempotencyScopes(throwing(cyclic), { tables: { jobs: null } })).rejects.toBe(cyclic)
+    const stringHeader: MySqlLegacyScopeClient = { query: async (sql) => (sql.startsWith("SELECT") ? [rows.rows, []] : [{ affectedRows: "1" }, undefined]) }
+    expect((await migrateLegacyIdempotencyScopes(stringHeader, { tables: { jobs: null } })).rewritten).toBe(0)
+  })
+
   it("rejects unsafe identifiers without echoing them", async () => {
     const c = client(() => ({ rows: [] }))
     await expect(migrateLegacyIdempotencyScopes(c, { database: "a`b" })).rejects.toThrow(new ConfigurationError("Unsafe MySQL database name"))

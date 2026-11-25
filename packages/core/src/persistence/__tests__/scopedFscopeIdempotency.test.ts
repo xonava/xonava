@@ -47,6 +47,13 @@ describe("tenant idempotency scopes are rooted in the execution scope id", () =>
     expect(() => assertTenantIdempotencyScope("tenant:t1", "t1")).toThrow(TenantScopeViolationError)
   })
 
+  it("refuses a tenant that has no scope id (blank or oversized) with a violation, not an encoding error", () => {
+    expect(() => assertTenantIdempotencyScope("fscope:v1:x", " ")).toThrow(TenantScopeViolationError)
+    expect(() => assertTenantIdempotencyScope("fscope:v1:x", "")).toThrow(TenantScopeViolationError)
+    expect(() => assertTenantIdempotencyScope("fscope:v1:x", "t".repeat(5000))).toThrow(TenantScopeViolationError)
+    expect(() => assertTenantCacheTag("fscope:v1:x:tag", " ")).toThrow(TenantScopeViolationError)
+  })
+
   it("rejects a non-string scope instead of coercing it", () => {
     expect(() => assertTenantIdempotencyScope(undefined as unknown as string, "t1")).toThrow(TenantScopeViolationError)
     expect(() => assertTenantIdempotencyScope({ toString: () => tenantScopeId("t1") } as unknown as string, "t1")).toThrow(TenantScopeViolationError)

@@ -21,7 +21,7 @@ describe("parseLegacyIdempotencyScope", () => {
   it("refuses everything 0.4.x did not write", () => {
     for (const scope of [
       "tenant:01:x", "tenant:00:", "tenant:0:", "tenant:1:", "tenant:x:y", "tenant:t1", "tenant:", "tenant:-1:x", "tenant:1.5:x",
-      "tenant:2:abc", "tenant:5:t1", "tenant:9007199254740993:x", "tenant:1: ", "Tenant:2:t1", " tenant:2:t1", "platform", "", tenantId("t1"),
+      "xtenant:2:t1", "tenant:2:abc", "tenant:5:t1", "tenant:9007199254740993:x", "tenant:1: ", "Tenant:2:t1", " tenant:2:t1", "platform", "", tenantId("t1"),
     ]) expect(parseLegacyIdempotencyScope(scope), scope).toBeNull()
   })
 })
@@ -85,6 +85,7 @@ describe("options", () => {
     expect(() => legacyScopeTableNames(null as never, DEFAULTS)).toThrow("legacy idempotency scope options must be an object")
     expect(() => legacyScopeTableNames({ tables: null as never }, DEFAULTS)).toThrow("legacy idempotency scope tables must be an object")
     expect(() => legacyScopeTableNames({ tables: { nope: "x" } as never }, DEFAULTS)).toThrow('Unknown legacy idempotency scope table "nope"')
+    expect(() => legacyScopeTableNames({ tables: { "no pe!": "x" } as never }, DEFAULTS)).toThrow('Unknown legacy idempotency scope table "nope"')
     expect(() => legacyScopeTableNames({ additionalIdempotencyTables: "x" as never }, DEFAULTS)).toThrow("additionalIdempotencyTables must be an array of table names")
     expect(() => legacyScopeTableNames({ additionalIdempotencyTables: ["idempotency_receipts"] }, DEFAULTS)).toThrow("legacy idempotency scope tables must be distinct")
   })
