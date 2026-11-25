@@ -29,7 +29,7 @@ function bundle(strictDate: boolean | undefined): Promise<VerifiedAbacPolicyBund
     policies: [policy("deny", "deny", 10, Predicate.eq("dueOn", "2024-01-01")), policy("allow", "allow", 1)],
     fieldCatalog: {
       dueOn: { key: "dueOn", type: "date", operators: [], ...(strictDate === undefined ? {} : { strictDate }) },
-      other: { key: "other", type: "date", operators: [] },
+      other: { key: "other", type: "date", operators: [], strictDate: false },
       name: { key: "name", type: "string", operators: [] },
     },
   })
@@ -37,6 +37,22 @@ function bundle(strictDate: boolean | undefined): Promise<VerifiedAbacPolicyBund
 
 const write = (b: VerifiedAbacPolicyBundle, value: unknown, action = "create") =>
   () => enforceAbacWrite({ bundle: b, action, record: { dueOn: value }, changedFields: ["dueOn"] })
+
+describe("strict date fields (default: strictDate unset)", () => {
+  it("is strict when strictDate is unset: a Date is rejected before authorization", async () => {
+    const b = await bundle(undefined)
+    expect(write(b, new Date("2024-01-02T00:00:00.000Z"))).toThrow(ValidationError)
+    expect(write(b, new Date("2024-01-01T10:00:00.000Z"), "update")).toThrow(ValidationError)
+    expect(write(b, 1704067200000)).toThrow(ValidationError)
+    expect(write(b, "2024-02-29")).not.toThrow()
+  })
+
+  it("rejects a non-calendar string when strictDate is unset", async () => {
+    const b = await bundle(undefined)
+    expect(write(b, "2026-02-30")).toThrow(ValidationError)
+    expect(write(b, "2026-01-01T00:00:00Z")).toThrow(ValidationError)
+  })
+})
 
 describe("strict date fields", () => {
   it.each(["2024-02-29", "2026-12-31", "0001-01-01"])("accepts %s", async (v) => {
@@ -120,9 +136,9 @@ describe("strict date validation errors", () => {
   })
 })
 
-describe("non-strict date fields (default, unchanged)", () => {
-  it.each([undefined, false])("strictDate %j keeps accepting any Date", async (flag) => {
-    const b = await bundle(flag)
+describe("non-strict date fields (strictDate: false opt-out, lenient)", () => {
+  it("keeps accepting any Date as an instant", async () => {
+    const b = await bundle(false)
     expect(write(b, new Date("2024-01-05T12:00:00.000Z"))).not.toThrow()
     expect(write(b, new Date("2024-01-01T00:00:00.000Z"))).toThrow(ForbiddenError)
     expect(write(b, "2024-01-01T00:00:00Z")).toThrow(ValidationError)
@@ -136,12 +152,12 @@ describe("the date-equality deny gap", () => {
   // the deny does not match.
   const sneaky = new Date("2024-01-01T10:00:00.000Z")
 
-  it("slips past the deny without strictDate", async () => {
-    expect(write(await bundle(undefined), sneaky)).not.toThrow()
+  it("slips past the deny with the strictDate: false opt-out", async () => {
+    expect(write(await bundle(false), sneaky)).not.toThrow()
   })
 
-  it("is closed with strictDate: the write is rejected as a validation error", async () => {
-    expect(write(await bundle(true), sneaky)).toThrow(ValidationError)
-    expect(write(await bundle(true), sneaky, "update")).toThrow(ValidationError)
+  it.each([undefined, true])("is closed by default and with strictDate %j: the write is rejected as a validation error", async (flag) => {
+    expect(write(await bundle(flag), sneaky)).toThrow(ValidationError)
+    expect(write(await bundle(flag), sneaky, "update")).toThrow(ValidationError)
   })
 })
