@@ -85,6 +85,7 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; the schedule store requires both in its column map since 0.5.0), and `closed_at` and `closed_reason` to `workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them); apply it after `0010` |
 | D1         | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; the schedule store requires both in its column map since 0.5.0), and `closed_at_ms` and `closed_reason` to `framework_workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them), and creates `job_progress`, the table the D1 job progress store uses (copying the progress rows of jobs that exist in `jobs`); apply it after `0010` |
 | MySQL      | `0012_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules`, which the schedule store reads, and `closed_at` and `closed_reason` to `workflow_signals` with the key that excludes closed receipts (the workflow store reads them; the key swap rebuilds that index), and `created_at` to `outbox` (`DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3))`, backfilled from `occurred_at`; needs MySQL 8.0.13 or later); apply it once, after `0011` |
+| MySQL      | `0013_idempotency_scope_width.sql`     | Yes (0.5.0; the schema version check lists it); widens `idempotency.scope`, `jobs.idempotency_scope` and `outbox.idempotency_scope` from `VARCHAR(255)` to `VARCHAR(512)` (a tenant HTTP write scope holds the tenant's scope id twice). Rebuilds the `(scope, key)` keys in place (plan the window on large tables); `(512 + 255) x 4 = 3068` bytes stays within InnoDB's 3072-byte key limit. Apply it after `0012`, before 0.5.0 workers write |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -225,6 +226,9 @@ re-encoded in SQL (base64url of canonical JSON; D1 has no base64), so the adapte
 | Job `idempotency_scope` | `tenant:<tenant id>`, `platform`, `system` | the job's execution scope id (platform and system keys included) |
 | Tenant cache tag | `tenant:<len>:<id>:<tag>` | `fscope:v1:<b64>:<tag>` |
 
+0. MySQL only: apply `0013_idempotency_scope_width.sql` (it widens the scope columns; see the table above). The job and outbox
+   `idempotency_scope` columns hold a bare scope id: at most 185 characters for a 100-character ASCII tenant id, 454 for 100
+   three-byte characters and 585 for 100 four-byte characters (the last would exceed even 512 and fails loudly).
 1. Deploy 0.5.0. The runtime stays `SEALED`: a plan with a datasource has a new readiness requirement per datasource,
    `framework-idempotency-scopes:<datasource key>`, which only the adapter's check satisfies (`createPgLegacyIdempotencyScopeCheck`,
    `createMySqlLegacyIdempotencyScopeCheck`, `createD1LegacyIdempotencyScopeCheck`, next to the schema check). It fails while any idempotency
@@ -554,10 +558,13 @@ None at present.
 - **Idempotency scopes have one encoding.** Since 0.5.0 every idempotency scope (HTTP writes, tenant-scoped port checks,
   atomic-batch commits, the job stores) starts with the execution scope id, `fscope:v1:...`; the `tenant:N:` form is no
   longer recognised and rows in it are migrated once (see [Upgrading to 0.5.0: idempotency scopes](#upgrading-to-050-idempotency-scopes)).
-  A tenant HTTP write scope now contains the tenant's scope id twice (once as the scope, once in the principal identity),
-  about 2 x (50 + 4/3 x tenant id length) characters. The MySQL `scope` columns are `VARCHAR(255)`, so with long tenant ids
-  (for example UUIDs) and long actor ids a write can exceed the column; the insert then fails with a data-too-long error
-  instead of storing a truncated scope. Keep tenant ids short or widen the column in your own migration.
+  A tenant HTTP write scope holds the tenant's scope id twice, so it can be much longer than the old `tenant:` form. On MySQL
+  the scope columns are `VARCHAR(512)` since migration `0013` (see below); a scope longer than 512 characters fails the write
+  with a data-too-long error and is never truncated. A scope id is `10 + 4/3 x (31 + bytes of the tenant id)` characters, so a
+  UUID tenant is 100 and the HTTP write scope is `2 x 100 + module + action + 2 x (actor kind + 36) + about 30`, about 330
+  characters with a UUID actor and subject; that fits. Roughly 512 characters is reached with a 36-character tenant id and
+  module, action and actor/subject ids totalling more than about 250 characters, or with tenant ids of more than about 100
+  four-byte characters. PostgreSQL and D1 columns are unbounded `text`.
 - **Job idempotency lookups by requester address the default keys.** `JobStore.getByIdempotencyKey` looks in the requester's own
   scope id. A tenant requester finds its tenant's jobs; a platform or system requester carries no scope key, so it finds jobs
   under the framework default key (`default` / `framework`) only. Enqueueing is unaffected: the unique

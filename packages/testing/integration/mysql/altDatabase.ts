@@ -49,6 +49,12 @@ export async function openAltDatabase():Promise<{pool:Pool;database:string;drop:
     if(table===undefined||!alt.has(table))continue
     await pool.query(statement.replace(`ALTER TABLE ${table}`,`ALTER TABLE \`${database}\`.\`${altName(table as AltTable)}\``))
   }
+  // 0013 widens idempotency_scope of the jobs copy (its idempotency and outbox statements are not alternate tables).
+  for(const statement of await readMySqlMigrationStatements("0013_idempotency_scope_width.sql")){
+    const table=/^ALTER TABLE ([a-z_]+)/.exec(statement)?.[1]
+    if(table===undefined||!alt.has(table))continue
+    await pool.query(statement.replace(`ALTER TABLE ${table}`,`ALTER TABLE \`${database}\`.\`${altName(table as AltTable)}\``))
+  }
   const [failure]=await pool.query("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND COLUMN_NAME='failure'",[database,altName("workflows")])
   if((failure as unknown[]).length===0)await pool.query(`ALTER TABLE \`${database}\`.\`${altName("workflows")}\` ADD failure JSON NULL`)
   return {pool,database,drop:async()=>{try{await pool.query(`DROP DATABASE IF EXISTS \`${database}\``)}finally{await pool.end()}}}
