@@ -16,6 +16,7 @@ import {
   auditEmit,
   assertProtectedCreateFields,
   buildScopedCreateRecord,
+  allowCrudMutation,
   resolveOperationRequestContext,
   toAuditObject,
   toCrudContext,
@@ -99,6 +100,8 @@ export function createCreateHandler<
        return { record, committedRead, hookPersistence: operation.persistence }
      },
     atomicBatch: {
+      // Adapter-bound commands that no plan can constrain; ABAC is enforced by the authorizer and prepare.
+      unconstrainedCommands: true,
       prepare: async ({ operation, input }) => {
         const session = resolveOperationRequestContext(operation)
         await enforceTransformedCreate(operation, input, session)
@@ -193,7 +196,7 @@ export function createCreateHandler<
             ),
             Object.keys(input.body as object)
           )
-        return { allowed: true }
+        return allowCrudMutation(operation, entity)
       },
     },
     ...(auditActive

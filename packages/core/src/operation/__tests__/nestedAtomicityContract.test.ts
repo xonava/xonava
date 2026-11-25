@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest"
 import { runOperation } from "../operationPipeline"
-import { createOperationContext } from "../operationContext"
+import { createOperationContext as createStrictOperationContext } from "../operationContext"
 import type { OperationDefinition, StandardMutationOperationDefinition } from "../operationDefinition"
 import type { InteractiveTransactionProvider, PersistenceProvider } from "../../persistence/provider"
+
+// These tests exercise pipeline mechanics, not mutation authority: their authorizers allow without a plan, so
+// they opt out of the strict default (strict authority is covered by mutationAuthorityPlan.test.ts).
+const createOperationContext: typeof createStrictOperationContext = (args) => createStrictOperationContext({ requireMutationPlan: false, ...args })
 
 /**
  * The `abort-parent` invariant (docs/spec/operations.md, "Nested atomicity"):

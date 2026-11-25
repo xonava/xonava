@@ -5,6 +5,7 @@ import type { FrameworkAdapterDeps, TrustedFrameworkSession } from "../../server
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
 import { createTenantScopedPersistenceProvider, type PersistenceProvider, type EntityDescriptor } from "@xonava/core/persistence"
 import { internalRepositoryForDescriptor, type InternalDynamicRepository } from "../../repository/dynamicRepository"
+import { allowUnrestricted } from "./allowUnrestricted"
 
 type TestRow = {
   id: string
@@ -86,7 +87,7 @@ function createHandler(session: TrustedFrameworkSession, repo: InternalDynamicRe
       key: "test.module.create",
       kind: "mutation",
       atomicity: { kind: "standard", mode: "required" },
-      authorization: { authorize: async () => ({ allowed: true }) },
+      authorization: allowUnrestricted,
       execute: async ({ operation }: { operation: import("@xonava/core/operation").MutationOperationContext }) => {
         const scopedRepo = internalRepositoryForDescriptor(operation.persistence, testEntity)
         await scopedRepo.findById("row-1")

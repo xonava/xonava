@@ -6,6 +6,7 @@ import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
 import type { SerializedResponse, SerializedResponseIdempotencyPort } from "../idempotency"
 import type { FrameworkAdapterDeps } from "../../server"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
+import { allowUnrestricted } from "./allowUnrestricted"
 
 const persistence = {
   dialect: "test",
@@ -45,7 +46,7 @@ function setup() {
     runtimeCapabilities: { deferredExecution: true, cache: true },
     createPersistence: () => persistence,
     resolveResourceIdentity: () => ({ entity: "test.module", id: "resource-1" }),
-    definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute } as never,
+    definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute } as never,
     resolveInput: vi.fn(async () => ({})),
     recoverCommittedResponse: vi.fn(async () => ({ id: "recovered" })),
     validation: { body: coercingSchema },

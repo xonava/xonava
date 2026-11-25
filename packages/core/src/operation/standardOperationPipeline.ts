@@ -47,6 +47,7 @@ export async function runStandardOperation<TInput, TResult>(args: {
       ...args.definition,
       atomicity: { kind: "atomic-batch" as const },
       prepare: args.definition.atomicBatch.prepare,
+      ...(args.definition.atomicBatch.unconstrainedCommands === true ? { unconstrainedCommands: true as const } : {}),
     }
     return runAtomicBatchOperation({
       operation: args.operation,
@@ -67,7 +68,7 @@ export async function runStandardOperation<TInput, TResult>(args: {
     // parent's execute is running; afterwards every call fails closed.
     const joinedScope = args.joinedScope
     const userOperation = joinedScope ? operation.withPersistence(guardPersistence(operation.persistence, joinedScope)) : operation
-    const plan = await authorizeOperation({ operation: createAuthorizationOperationContext(userOperation), definition: args.definition, input: args.input, ...(operation.requireMutationPlan === true ? { requireMutationPlan: true } : {}) })
+    const plan = await authorizeOperation({ operation: createAuthorizationOperationContext(userOperation), definition: args.definition, input: args.input, requireMutationPlan: operation.requireMutationPlan })
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     // Only lifecycle callbacks receive the plan-constrained persistence view.
     // Infrastructure sinks retain the concrete transaction provider below.

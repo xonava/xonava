@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
 import { describe, it, expect, vi } from "vitest"
-import { createOperationContext, createOperationRunContext } from "../operationContext"
+import { createOperationContext as createStrictOperationContext, createOperationRunContext } from "../operationContext"
 import { runOperation as frameworkRunOperation, runOperationDetailed as frameworkRunOperationDetailed } from "../operationPipeline"
 import type { PersistenceProvider, InteractiveTransactionProvider, AtomicBatchItem, AtomicBatchPlan, AtomicBatchProvider, AtomicBatchResult, TenantScopedAtomicBatchProvider } from "../../persistence"
 import { createTenantScopedPersistenceProvider } from "../../persistence"
@@ -12,6 +12,10 @@ import type { AtomicAfterCommitHook, AfterCommitHook } from "../hooks"
 import type { MutationOperationContext, OperationEnvironment, PostCommitContext, ReadOperationContext } from "../operationContext"
 import type { InternalOperationRunContext } from "../operationRunContext"
 import type { AtomicBatchPreparationContext, OperationAuditConfig, OperationDefinition } from "../operationDefinition"
+
+// These tests exercise pipeline mechanics, not mutation authority: their authorizers allow without a plan, so
+// they opt out of the strict default (strict authority is covered by mutationAuthorityPlan.test.ts).
+const createOperationContext: typeof createStrictOperationContext = (args) => createStrictOperationContext({ requireMutationPlan: false, ...args })
 
 function createNoTxProvider(): PersistenceProvider {
   return {

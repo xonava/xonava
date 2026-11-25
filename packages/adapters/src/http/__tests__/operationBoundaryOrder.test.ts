@@ -5,6 +5,7 @@ import type { FrameworkAdapterDeps } from "../../server"
 import type { IdempotencyPort, TransactionalIdempotencyPort } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization } from "./canonicalRequest"
+import { allowUnrestricted } from "./allowUnrestricted"
 
 /**
  * Pins the full operation boundary order of docs/spec/operation-ordering.md for
@@ -52,7 +53,7 @@ function setup(log: string[], options: { failExecute?: boolean } = {}) {
     createPersistence: () => persistence,
     definition: {
       key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" },
-      authorization: { authorize: async () => { log.push("pre-image.authorize"); return { allowed: true } } },
+      authorization: { authorize: async (args: Parameters<typeof allowUnrestricted.authorize>[0]) => { log.push("pre-image.authorize"); return allowUnrestricted.authorize(args) } },
       execute: async ({ operation }: { operation: { addBestEffortEffect(name: string, run: () => Promise<void>): void } }) => {
         log.push("mutation")
         if (options.failExecute) throw new Error("mutation failed")

@@ -53,14 +53,14 @@ function definition(decision: unknown, extra: Record<string, unknown> = {}): nev
 }
 
 function run(decision: unknown, extra: Record<string, unknown> = {}, operation = operationWith()) {
-  return authorizeOperation({ operation, definition: definition(decision, extra), input: {} })
+  return authorizeOperation({ operation, definition: definition(decision, extra), input: {}, requireMutationPlan: false })
 }
 
 describe("authorization decision validation", () => {
   it("rejects authorizers that are null or lack an authorize function", async () => {
-    await expect(authorizeOperation({ operation: operationWith(), definition: { key: "op", kind: "read", authorization: null } as never, input: {} }))
+    await expect(authorizeOperation({ operation: operationWith(), definition: { key: "op", kind: "read", authorization: null } as never, input: {}, requireMutationPlan: false }))
       .rejects.toThrow("Operation op authorization is invalid.")
-    await expect(authorizeOperation({ operation: operationWith(), definition: { key: "op", kind: "read", authorization: { authorize: 1 } } as never, input: {} }))
+    await expect(authorizeOperation({ operation: operationWith(), definition: { key: "op", kind: "read", authorization: { authorize: 1 } } as never, input: {}, requireMutationPlan: false }))
       .rejects.toThrow("Operation op authorization is invalid.")
   })
 

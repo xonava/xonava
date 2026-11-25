@@ -136,7 +136,8 @@ describe("MySQL first sequence allocation with whole-operation retry", () => {
       },
     })
     const harness = { persistence: provider(), outboxSinkFactory: { create: () => ({ append: async () => undefined }) } }
-    const environment = (index: number) => environmentFor({ ...harness, entity, rows: async () => ({}), outboxCount: async () => 0 } as WholeOperationRetryHarness, `seq-${index}`)
+    // The operation reaches for the raw connection of the transaction, which a plan-constrained view does not expose.
+    const environment = (index: number) => environmentFor({ ...harness, entity, rows: async () => ({}), outboxCount: async () => 0 } as WholeOperationRetryHarness, `seq-${index}`, { requireMutationPlan: false })
     const first = runOperation({ operation: environment(0), definition: definitionFor(0), input: {} }).then(() => "committed", (error: unknown) => error)
     await sleep(100)
     const others = await Promise.all(Array.from({ length: workers - 1 }, (_, index) => runOperation({ operation: environment(index + 1), definition: definitionFor(index + 1), input: {} })))

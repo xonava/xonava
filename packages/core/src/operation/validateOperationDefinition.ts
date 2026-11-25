@@ -19,6 +19,7 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
   }
 
   assertExecutionModeNotRemoved(definition)
+  assertUnconstrainedCommandsFlag(definition)
   const kind = (definition as unknown as { kind?: unknown }).kind
   if (kind !== "read" && kind !== "mutation") {
     throw new ValidationError(`Invalid operation kind for operation ${definition.key}.`)
@@ -44,6 +45,7 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
   if ("atomicBatch" in definition && definition.atomicBatch !== undefined) {
     if (definition.kind !== "mutation" || definition.atomicity?.kind !== "standard" || definition.execution !== undefined) throw new ConfigurationError("Atomic-batch fallback cannot replace an explicit execution mode.")
     if (!definition.atomicBatch || typeof definition.atomicBatch.prepare !== "function") throw new ValidationError("Atomic-batch fallback requires prepare.")
+    if ("unconstrainedCommands" in definition.atomicBatch && (definition.atomicBatch as { unconstrainedCommands?: unknown }).unconstrainedCommands !== true) throw new ConfigurationError(`unconstrainedCommands must be the boolean true for the atomic-batch fallback of operation ${definition.key}.`)
     if (definition.atomicity.transactionOptions !== undefined) throw new ConfigurationError("Atomic-batch fallback cannot enforce interactive transaction options.")
     if (definition.audit?.auditGuarantee === "durable") throw new ConfigurationError("Atomic-batch fallback cannot enforce durable standard audit delivery.")
   }
@@ -225,4 +227,18 @@ function assertFunction(name: string, value: unknown): asserts value is (...args
 
 function nonEmpty(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0
+}
+
+/**
+ * `unconstrainedCommands` is the atomic-batch mutation acknowledgement for strict mutation authority. It must be
+ * the boolean `true`, and it means nothing anywhere else, so it is refused rather than silently ignored.
+ */
+function assertUnconstrainedCommandsFlag(definition: { readonly key: string; readonly kind?: unknown; readonly atomicity?: unknown }): void {
+  if (!("unconstrainedCommands" in definition)) return
+  const value = (definition as { unconstrainedCommands?: unknown }).unconstrainedCommands
+  if (value !== true) throw new ConfigurationError(`unconstrainedCommands must be the boolean true for operation ${definition.key}.`)
+  const atomicity = definition.atomicity as { kind?: unknown } | undefined
+  if (definition.kind !== "mutation" || atomicity?.kind !== "atomic-batch") {
+    throw new ConfigurationError(`unconstrainedCommands is only allowed on atomic-batch mutation operations (operation ${definition.key}).`)
+  }
 }

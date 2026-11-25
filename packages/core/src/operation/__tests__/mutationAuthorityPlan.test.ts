@@ -3,7 +3,7 @@ import { ConfigurationError, ForbiddenError, encodeExecutionScopeId, type Princi
 import type { AtomicBatchPlan, AtomicBatchProvider, AtomicBatchResult, InteractiveTransactionProvider, PersistenceProvider } from "../../persistence"
 import type { RuntimeCapabilities } from "../../bootstrap/runtimeCapabilities"
 import { createAuthorizedExecutionPlan, createUnrestrictedMutationPlan, isAuthorizedExecutionPlan, isUnrestrictedMutationPlan } from "../../security"
-import { createOperationContext } from "../operationContext"
+import { createOperationContext, createOperationRunContext } from "../operationContext"
 import { runOperation } from "../operationPipeline"
 import type { AuthorizationDecision } from "../operationDefinition"
 
@@ -104,9 +104,23 @@ describe("mandatory mutation authority", () => {
       expect(execute).not.toHaveBeenCalled()
     })
 
-    it(`non-strict mode keeps an allowed ${kind} without a plan working (explicit false and default)`, async () => {
-      for (const strict of [undefined, false]) {
-        const { run, execute } = runStandard(kind, () => ({ allowed: true }), strict)
+    it(`strict is the default: an allowed ${kind} without a plan is rejected when requireMutationPlan is unset`, async () => {
+      const { run, execute } = runStandard(kind, () => ({ allowed: true }))
+      const error = await run().catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(ForbiddenError)
+      expect((error as Error).message).toContain(`strict-${kind}`)
+      expect(execute).not.toHaveBeenCalled()
+    })
+
+    it(`an explicit requireMutationPlan: false keeps an allowed ${kind} without a plan working`, async () => {
+      const { run, execute } = runStandard(kind, () => ({ allowed: true }), false)
+      await run()
+      expect(execute).toHaveBeenCalledTimes(1)
+    })
+
+    it(`the default accepts the unrestricted plan and a restricted plan for ${kind}`, async () => {
+      for (const plan of [unrestricted(), restrictedPlan()]) {
+        const { run, execute } = runStandard(kind, () => ({ allowed: true, plan }))
         await run()
         expect(execute).toHaveBeenCalledTimes(1)
       }
@@ -213,60 +227,136 @@ describe("mandatory mutation authority", () => {
   })
 
   describe("atomic-batch pipeline", () => {
-    function batchRun(decision: AuthorizationDecision, strict?: boolean) {
+    function batchRun(decision: AuthorizationDecision, options: { strict?: boolean; flag?: unknown } = {}) {
       const executeAtomicBatch = vi.fn(async (batch: AtomicBatchPlan<string>): Promise<AtomicBatchResult> => batch.items.map((item) => ({ kind: item.kind, result: item })))
       const atomic: AtomicBatchProvider<string> = {
         dialect: "test", capabilities: { ...capabilities, interactiveTransactions: false as const, atomicBatch: true as const },
         repository: () => { throw new Error("unused") }, executeAtomicBatch,
       }
       const prepare = vi.fn(async () => ({ commands: ["write"], result: { status: "changed" } }))
+      const authorize = vi.fn(async () => decision)
       const run = () => runOperation({
-        operation: createOperationContext({ persistence: atomic, runtimeCapabilities, request: request("batch"), ...(strict !== undefined ? { requireMutationPlan: strict } : {}) }),
-        definition: { key: "batch", kind: "mutation", atomicity: { kind: "atomic-batch" }, authorization: { authorize: async () => decision }, prepare },
+        operation: createOperationContext({ persistence: atomic, runtimeCapabilities, request: request("batch"), ...(options.strict !== undefined ? { requireMutationPlan: options.strict } : {}) }),
+        definition: {
+          key: "batch", kind: "mutation", atomicity: { kind: "atomic-batch" }, authorization: { authorize }, prepare,
+          ...("flag" in options ? { unconstrainedCommands: options.flag as true } : {}),
+        },
         input: {},
       })
-      return { run, prepare, executeAtomicBatch }
+      return { run, prepare, authorize, executeAtomicBatch }
     }
 
-    it("strict mode refuses an atomic-batch mutation with a clear limitation error, before authorizing or preparing", async () => {
-      for (const decision of [{ allowed: true }, { allowed: true, plan: unrestricted() }]) {
-        const { run, prepare, executeAtomicBatch } = batchRun(decision, true)
-        const error = await run().catch((e: unknown) => e)
-        expect(error).toBeInstanceOf(ConfigurationError)
-        expect((error as Error).message).toMatch(/batch.*requireMutationPlan.*adapter-bound command plans/)
-        expect(prepare).not.toHaveBeenCalled()
-        expect(executeAtomicBatch).not.toHaveBeenCalled()
+    it("the default refuses an atomic-batch mutation without unconstrainedCommands, naming the flag, before authorizing or preparing", async () => {
+      for (const decision of [{ allowed: true }, { allowed: true, plan: unrestricted() }] as AuthorizationDecision[]) {
+        for (const strict of [undefined, true]) {
+          const { run, prepare, authorize, executeAtomicBatch } = batchRun(decision, strict === undefined ? {} : { strict })
+          const error = await run().catch((e: unknown) => e)
+          expect(error).toBeInstanceOf(ConfigurationError)
+          expect((error as Error).message).toContain("unconstrainedCommands")
+          expect((error as Error).message).toContain("batch")
+          expect(authorize).not.toHaveBeenCalled()
+          expect(prepare).not.toHaveBeenCalled()
+          expect(executeAtomicBatch).not.toHaveBeenCalled()
+        }
       }
     })
 
-    it("non-strict mode is unchanged", async () => {
-      const { run, executeAtomicBatch } = batchRun({ allowed: true })
+    it("the default runs an atomic-batch mutation that declares unconstrainedCommands and is allowed without a plan", async () => {
+      const { run, authorize, executeAtomicBatch } = batchRun({ allowed: true }, { flag: true })
+      await expect(run()).resolves.toEqual({ status: "changed" })
+      expect(authorize).toHaveBeenCalledTimes(1)
+      expect(executeAtomicBatch).toHaveBeenCalledTimes(1)
+    })
+
+    it("rejects any mutation plan for an atomic batch, with or without the flag and in either mode", async () => {
+      for (const plan of [unrestricted(), restrictedPlan()]) {
+        for (const options of [{ flag: true }, { flag: true, strict: false }, { strict: false }]) {
+          const bad = batchRun({ allowed: true, plan }, options)
+          const error = await bad.run().catch((e: unknown) => e)
+          expect(error).toBeInstanceOf(ConfigurationError)
+          expect((error as Error).message).toMatch(/adapter-bound command plan/)
+          expect(bad.prepare).not.toHaveBeenCalled()
+          expect(bad.executeAtomicBatch).not.toHaveBeenCalled()
+        }
+      }
+    })
+
+    it("requireMutationPlan: false does not need the flag", async () => {
+      const { run, executeAtomicBatch } = batchRun({ allowed: true }, { strict: false })
       await expect(run()).resolves.toEqual({ status: "changed" })
       expect(executeAtomicBatch).toHaveBeenCalledTimes(1)
     })
 
-    it("every mutation plan, including the unrestricted one, is unsupported without strict mode", async () => {
-      for (const plan of [unrestricted(), restrictedPlan()]) {
-        const bad = batchRun({ allowed: true, plan })
-        await expect(bad.run()).rejects.toBeInstanceOf(ConfigurationError)
-        expect(bad.executeAtomicBatch).not.toHaveBeenCalled()
+    it("still denies by decision even with the flag", async () => {
+      const { run, prepare } = batchRun({ allowed: false, reason: "nope" }, { flag: true })
+      await expect(run()).rejects.toThrow("nope")
+      expect(prepare).not.toHaveBeenCalled()
+    })
+
+    it("the standard-mutation atomic-batch fallback follows the same gate through its own unconstrainedCommands", async () => {
+      const executeAtomicBatch = vi.fn(async (batch: AtomicBatchPlan<string>): Promise<AtomicBatchResult> => batch.items.map((item) => ({ kind: item.kind, result: item })))
+      const atomic: AtomicBatchProvider<string> = {
+        dialect: "test", capabilities: { ...capabilities, interactiveTransactions: false as const, atomicBatch: true as const },
+        repository: () => { throw new Error("unused") }, executeAtomicBatch,
       }
+      const definition = (fallback: Record<string, unknown>) => ({
+        key: "fallback", kind: "mutation" as const, atomicity: { kind: "standard" as const, mode: "required" as const },
+        authorization: { authorize: async () => ({ allowed: true as const }) },
+        execute: async () => "unused",
+        atomicBatch: { prepare: async () => ({ commands: ["write"], result: "done" }), ...fallback },
+      })
+      const run = (fallback: Record<string, unknown>) => runOperation({
+        operation: createOperationContext({ persistence: atomic, runtimeCapabilities, request: request("fallback") }),
+        definition: definition(fallback) as never,
+        input: {},
+      })
+      await expect(run({})).rejects.toThrow(/unconstrainedCommands/)
+      expect(executeAtomicBatch).not.toHaveBeenCalled()
+      await expect(run({ unconstrainedCommands: true })).resolves.toBe("done")
+      expect(executeAtomicBatch).toHaveBeenCalledTimes(1)
+      await expect(run({ unconstrainedCommands: "true" })).rejects.toBeInstanceOf(ConfigurationError)
     })
   })
 
-  it("nested operations inherit strict mode", async () => {
+  it("nested operations inherit strict mode, whether it was explicit or the default", async () => {
+    const { provider } = standardProvider()
+    for (const strict of [undefined, true]) {
+      const child = vi.fn(async () => "child")
+      const childDef = { key: "child", kind: "mutation" as const, atomicity: { kind: "standard" as const, mode: "required" as const }, authorization: { authorize: async () => ({ allowed: true }) }, execute: child }
+      await expect(runOperation({
+        operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("parent"), ...(strict !== undefined ? { requireMutationPlan: strict } : {}) }),
+        definition: {
+          key: "parent", kind: "mutation", atomicity: { kind: "standard", mode: "required" },
+          authorization: { authorize: async () => ({ allowed: true, plan: unrestricted() }) },
+          execute: async ({ operation }: { operation: { invoke(d: never, i: unknown): Promise<unknown> } }) => operation.invoke(childDef as never, {}),
+        },
+        input: {},
+      })).rejects.toBeInstanceOf(ForbiddenError)
+      expect(child).not.toHaveBeenCalled()
+    }
+  })
+
+  it("nested operations inherit an explicit opt-out", async () => {
     const { provider } = standardProvider()
     const child = vi.fn(async () => "child")
     const childDef = { key: "child", kind: "mutation" as const, atomicity: { kind: "standard" as const, mode: "required" as const }, authorization: { authorize: async () => ({ allowed: true }) }, execute: child }
     await expect(runOperation({
-      operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("parent"), requireMutationPlan: true }),
+      operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("parent"), requireMutationPlan: false }),
       definition: {
         key: "parent", kind: "mutation", atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => ({ allowed: true, plan: unrestricted() }) },
         execute: async ({ operation }: { operation: { invoke(d: never, i: unknown): Promise<unknown> } }) => operation.invoke(childDef as never, {}),
       },
       input: {},
-    })).rejects.toBeInstanceOf(ForbiddenError)
-    expect(child).not.toHaveBeenCalled()
+    })).resolves.toBe("child")
+    expect(child).toHaveBeenCalledTimes(1)
+  })
+
+  it("resolves requireMutationPlan to a concrete boolean on the run context", () => {
+    const { provider } = standardProvider()
+    const resolve = (value?: boolean) => createOperationRunContext(createOperationContext({ persistence: provider, runtimeCapabilities, ...(value !== undefined ? { requireMutationPlan: value } : {}) })).requireMutationPlan
+    expect(resolve()).toBe(true)
+    expect(resolve(true)).toBe(true)
+    expect(resolve(false)).toBe(false)
   })
 })

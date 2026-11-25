@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest"
 import { runOperation, runOperationDetailed } from "../operationPipeline"
-import { createOperationContext } from "../operationContext"
+import { createOperationContext as createStrictOperationContext } from "../operationContext"
 import { createExecutionDeadline } from "../deadline"
 import { ValidationError } from "../../domain/errors"
 import type { InteractiveTransactionProvider, PersistenceProvider } from "../../persistence/provider"
 import type { CommittedEffectFailure } from "../committedEffectFailure"
 import { MAX_RECORDED_EFFECT_FAILURES } from "../committedEffectFailure"
+
+// These tests exercise pipeline mechanics, not mutation authority: their authorizers allow without a plan, so
+// they opt out of the strict default (strict authority is covered by mutationAuthorityPlan.test.ts).
+const createOperationContext: typeof createStrictOperationContext = (args) => createStrictOperationContext({ requireMutationPlan: false, ...args })
 
 const capabilities = { interactiveTransactions: true, atomicBatch: false, returningInsert: true, readSessions: false, jsonQueries: true, exactDecimal: true, persistentConnection: true }
 const runtimeCapabilities = { deferredExecution: true } as never

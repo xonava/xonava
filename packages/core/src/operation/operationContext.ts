@@ -122,7 +122,9 @@ export interface CreateOperationContextArgs {
   /**
    * Strict mutation authority: an allowed mutation whose authorizer returns no
    * plan fails closed with a ForbiddenError. Use `createUnrestrictedMutationPlan`
-   * for deliberately unconstrained mutations. Off by default.
+   * for deliberately unconstrained mutations. On by default since 0.5.0: only an
+   * explicit `false` opts out (the lenient legacy behaviour). Atomic-batch mutations
+   * then need `unconstrainedCommands: true` on their definition.
    */
   requireMutationPlan?: boolean
   /** Alerting hook for best-effort post-commit failures; see OperationEnvironment. */
@@ -174,7 +176,7 @@ export function createOperationContext<TPersistence extends PersistenceProvider>
     ...(args.outboxSinkFactory !== undefined ? { outboxSinkFactory: args.outboxSinkFactory } : {}),
     ...(args.onCommittedEffectFailure !== undefined ? { onCommittedEffectFailure: args.onCommittedEffectFailure } : {}),
     ...(args.maskingKey !== undefined ? { maskingKey: args.maskingKey } : {}),
-    ...(args.requireMutationPlan !== undefined ? { requireMutationPlan: args.requireMutationPlan } : {}),
+    requireMutationPlan: args.requireMutationPlan !== false,
     ...(args.commitMarkers !== undefined ? { commitMarkers: args.commitMarkers } : {}),
   }
 }
@@ -266,6 +268,8 @@ function createRunContext<TPersistence extends PersistenceProvider>(
 ): InternalOperationRunContext<TPersistence> {
   const context: InternalOperationRunContext<TPersistence> = {
     ...environment,
+    // Concrete boolean for every run: unset is strict, and nested runs inherit this value.
+    requireMutationPlan: environment.requireMutationPlan !== false,
     operationId,
     ...(correlationId !== undefined ? { correlationId } : {}),
     effects: collector,

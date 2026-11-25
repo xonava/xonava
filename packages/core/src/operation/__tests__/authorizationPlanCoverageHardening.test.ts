@@ -46,12 +46,12 @@ function operation() {
 
 describe("authorization enforcement defensive convergence", () => {
   it("fails closed for malformed, denied, mismatched, and context-free authorization decisions", async () => {
-    await expect(authorizeOperation({ operation: operation(), definition: { key: "open", kind: "read" }, input: {} })).resolves.toBeUndefined()
-    await expect(authorizeOperation({ operation: operation(), definition: { key: "invalid", kind: "read", authorization: {} as never }, input: {} })).rejects.toThrow(ConfigurationError)
-    await expect(authorizeOperation({ operation: operation(), definition: { key: "denied", kind: "read", authorization: { authorize: async () => ({ allowed: false, reason: "blocked" }) } }, input: {} })).rejects.toThrow(ForbiddenError)
-    await expect(authorizeOperation({ operation: operation(), definition: { key: "kind", kind: "mutation", authorization: { authorize: async () => ({ allowed: true, plan: plan() }) } }, input: {} })).rejects.toThrow(/kind does not match/)
+    await expect(authorizeOperation({ operation: operation(), definition: { key: "open", kind: "read" }, input: {}, requireMutationPlan: false })).resolves.toBeUndefined()
+    await expect(authorizeOperation({ operation: operation(), definition: { key: "invalid", kind: "read", authorization: {} as never }, input: {}, requireMutationPlan: false })).rejects.toThrow(ConfigurationError)
+    await expect(authorizeOperation({ operation: operation(), definition: { key: "denied", kind: "read", authorization: { authorize: async () => ({ allowed: false, reason: "blocked" }) } }, input: {}, requireMutationPlan: false })).rejects.toThrow(ForbiddenError)
+    await expect(authorizeOperation({ operation: operation(), definition: { key: "kind", kind: "mutation", authorization: { authorize: async () => ({ allowed: true, plan: plan() }) } }, input: {}, requireMutationPlan: false })).rejects.toThrow(/kind does not match/)
     const noRequest = { ...createOperationContext({ persistence: { dialect: "test", capabilities, repository: () => { throw new Error("unused") } }, runtimeCapabilities: { deferredExecution: false, cache: false } }), operationId: "operation-2", signal: new AbortController().signal } as unknown as AuthorizationOperationContext
-    await expect(authorizeOperation({ operation: noRequest, definition: { key: "context", kind: "read", authorization: { authorize: async () => ({ allowed: true, plan: plan() }) } }, input: {} })).rejects.toThrow(/verified request context/)
+    await expect(authorizeOperation({ operation: noRequest, definition: { key: "context", kind: "read", authorization: { authorize: async () => ({ allowed: true, plan: plan() }) } }, input: {}, requireMutationPlan: false })).rejects.toThrow(/verified request context/)
   })
 
   it("rejects mutation plans for opaque atomic batches while permitting absent and read plans", () => {
