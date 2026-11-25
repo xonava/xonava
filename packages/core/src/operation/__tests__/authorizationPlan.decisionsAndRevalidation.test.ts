@@ -49,7 +49,7 @@ function operationWith(request: never = makeRequest()): AuthorizationOperationCo
 }
 
 function definition(decision: unknown, extra: Record<string, unknown> = {}): never {
-  return { key: "op", kind: "read", authorization: { authorize: async () => decision }, ...extra } as never
+  return { key: "op", kind: "read", exposure: "protected", authorization: { authorize: async () => decision }, ...extra } as never
 }
 
 function run(decision: unknown, extra: Record<string, unknown> = {}, operation = operationWith()) {
@@ -58,9 +58,9 @@ function run(decision: unknown, extra: Record<string, unknown> = {}, operation =
 
 describe("authorization decision validation", () => {
   it("rejects authorizers that are null or lack an authorize function", async () => {
-    await expect(authorizeOperation({ operation: operationWith(), definition: { key: "op", kind: "read", authorization: null } as never, input: {}, requireMutationPlan: false }))
+    await expect(authorizeOperation({ operation: operationWith(), definition: { key: "op", kind: "read", exposure: "protected", authorization: null } as never, input: {}, requireMutationPlan: false }))
       .rejects.toThrow("Operation op authorization is invalid.")
-    await expect(authorizeOperation({ operation: operationWith(), definition: { key: "op", kind: "read", authorization: { authorize: 1 } } as never, input: {}, requireMutationPlan: false }))
+    await expect(authorizeOperation({ operation: operationWith(), definition: { key: "op", kind: "read", exposure: "protected", authorization: { authorize: 1 } } as never, input: {}, requireMutationPlan: false }))
       .rejects.toThrow("Operation op authorization is invalid.")
   })
 

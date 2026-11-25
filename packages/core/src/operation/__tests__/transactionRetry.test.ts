@@ -124,7 +124,7 @@ describe("whole-operation retry", () => {
     const { root } = fakeProvider()
     let calls = 0
     const definition: StandardReadOperationDefinition<unknown, number> = {
-      key: "retry-read", kind: "read", atomicity: atomicity(),
+      key: "retry-read", kind: "read", exposure: "public", atomicity: atomicity(),
       execute: async () => { calls++; if (calls < 2) throw new RetryablePersistenceError("ser", undefined, "serialization_failure"); return calls },
     }
     await expect(runOperation({ operation: environment(root), definition, input: {} })).resolves.toBe(2)
@@ -470,7 +470,7 @@ describe("transaction retry configuration", () => {
   })
 
   it("requires required atomicity on a read, and rejects the removed execution mode, atomic batches and atomic-batch atomicity", async () => {
-    const readDefinition = { key: "read-preferred", kind: "read", atomicity: { kind: "standard", mode: "preferred", retry: retry() }, execute: async () => 1 } as never
+    const readDefinition = { key: "read-preferred", kind: "read", exposure: "public", atomicity: { kind: "standard", mode: "preferred", retry: retry() }, execute: async () => 1 } as never
     await expect(run(readDefinition)).rejects.toThrow(/requires required atomicity/)
     await expect(run(define(retry(), { execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 1, maxDelay: 0 } }))).rejects.toThrow(/retryable-transaction.*removed in 0\.5\.0.*atomicity: \{ kind: "standard", mode: "required", retry/)
     await expect(run(define(retry(), { atomicBatch: { prepare: async () => ({ commands: [], result: "ok" }) } }))).rejects.toThrow(/atomic-batch fallback/)

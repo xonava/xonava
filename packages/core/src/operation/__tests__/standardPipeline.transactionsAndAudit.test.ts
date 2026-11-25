@@ -119,7 +119,7 @@ function mutation(extra: Record<string, unknown> = {}): never {
 }
 
 function read(extra: Record<string, unknown> = {}): never {
-  return { key: "m", kind: "read", execute: async () => ({ value: 1 }), ...extra } as never
+  return { key: "m", kind: "read", exposure: "public", execute: async () => ({ value: 1 }), ...extra } as never
 }
 
 describe("transaction support and capabilities", () => {

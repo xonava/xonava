@@ -24,6 +24,7 @@ export type {
   OperationAuditConfig,
   OperationDefinition,
   OperationKind,
+  ReadOperationExposure,
   PreparedAtomicBatch,
   StandardAtomicity,
   StandardAtomicityMode,

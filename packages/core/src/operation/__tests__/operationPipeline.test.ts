@@ -203,7 +203,7 @@ function normalizeFixtureDefinition(definition: FixtureDefinition): OperationDef
   const isMutation = atomicity?.kind === "atomic-batch" || atomicity?.mode === "required" ||
     "afterCommit" in definition || "outbox" in definition || "audit" in definition
   if (!isMutation) {
-    return { ...definition, kind: "read" } as unknown as OperationDefinition<unknown, unknown, unknown>
+    return { ...definition, kind: "read", exposure: "public" } as unknown as OperationDefinition<unknown, unknown, unknown>
   }
   return {
     ...definition,
@@ -244,7 +244,7 @@ describe("operationPipeline", () => {
 
     await expect(frameworkRunOperation({
       operation,
-      definition: { key: "orders.delete", kind: "read", execute: async () => "must-not-run" },
+      definition: { key: "orders.delete", kind: "read", exposure: "public", execute: async () => "must-not-run" },
       input: {},
     })).rejects.toThrow(/bound to operation/)
   })

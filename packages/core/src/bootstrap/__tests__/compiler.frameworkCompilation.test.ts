@@ -9,7 +9,8 @@ import { COMPILED_DURABLE_FORMAT_REGISTRY_V1, type CompiledDurableFormat, type C
 import type { GuaranteeId } from "../../spec/guarantees"
 import { compileFramework, type CompileFrameworkOptions } from "../compiler"
 import type { GuaranteeCertificationV1 } from "../compiledPlan"
-import type { DatasourceDefinition, DelegationRuleDefinition, FrameworkDefinition, RouteDefinition, ScopeResolverDefinition } from "../definition"
+import { operationRegistration } from "../definition"
+import type { DatasourceDefinition, DelegationRuleDefinition, FrameworkDefinition, OperationRegistration, RouteDefinition, ScopeResolverDefinition } from "../definition"
 import { FrameworkDefinitionRegistry } from "../definitionRegistry"
 
 const BASE: CompileFrameworkOptions = { frameworkVersion: "2.0.0", sourceRevision: "rev", compiledAt: "2026-09-10T00:00:00.000Z" }
@@ -36,7 +37,7 @@ function resolver(key: string): ScopeResolver {
 }
 
 const policy = (key: string): FrameworkDefinition => ({ kind: "policy", key, definitionVersion: 1 })
-const operation = (key: string, extra: Partial<FrameworkDefinition> = {}): FrameworkDefinition => ({ kind: "operation", key, definitionVersion: 1, ...extra })
+const operation = (key: string, extra: Partial<OperationRegistration> = {}): OperationRegistration => ({ kind: "operation", key, definitionVersion: 1, operationKind: "read", readExposure: "protected", ...extra })
 type Loose<T> = { [K in keyof T]?: T[K] | undefined }
 function route(key: string, extra: Loose<RouteDefinition> = {}): RouteDefinition {
   return { kind: "route", key, definitionVersion: 3, method: "GET", path: `/${key}`, operationKey: "op", exposure: "authenticated", scopeResolution: { kind: "fixed", scope: TENANT }, authorizationPlanKey: "p", ...extra } as RouteDefinition
@@ -263,6 +264,42 @@ describe("scope resolver bindings", () => {
   })
 })
 
+describe("route and operation exposure", () => {
+  const SR: ScopeResolverDefinition = { kind: "scopeResolver", key: "sr", definitionVersion: 1, allowedTargetKinds: ["tenant"] }
+  const publicRoute = (extra: Loose<RouteDefinition> = {}) => route("r", { exposure: "public", scopeResolution: { kind: "resolver", resolverKey: "sr", allowedTargetKinds: ["tenant"] }, ...extra })
+  const compileWith = (op: OperationRegistration, r: RouteDefinition) => compileFramework(reg(policy("p"), SR, op, r), { ...BASE, scopeResolvers: [resolver("sr")] })
+
+  it("refuses to bind an internal read to any route", () => {
+    for (const r of [route("r"), publicRoute()]) {
+      expect(() => compileWith(operation("op", { readExposure: "internal" }), r)).toThrow('route r bound to operation op: operation op declares exposure "internal" and cannot be bound to a route')
+    }
+  })
+  it("refuses to bind a protected read or a mutation to a public route", () => {
+    expect(() => compileWith(operation("op", { readExposure: "protected" }), publicRoute())).toThrow('public route r may bind only a read with exposure "public", but operation op declares "protected"')
+    expect(() => compileWith(operation("op", { operationKind: "mutation" }), publicRoute())).toThrow("a public route cannot bind a mutation operation")
+    expect(() => compileWith(operation("op", { readExposure: "public" }), publicRoute({ mutation: { allowed: true, idempotencyRequirement: "required" } }))).toThrow("public route r cannot allow mutations")
+  })
+  it("binds a public read to a public route and protected or public reads to an authenticated route", () => {
+    expect(compileWith(operation("op", { readExposure: "public" }), publicRoute()).routes.get("r")?.exposure).toBe("public")
+    expect(compileWith(operation("op", { readExposure: "protected" }), route("r")).routes.get("r")?.exposure).toBe("authenticated")
+    expect(compileWith(operation("op", { readExposure: "public" }), route("r")).routes.get("r")?.exposure).toBe("authenticated")
+    expect(compileWith(operation("op", { operationKind: "mutation" }), route("r", { mutation: { allowed: true, idempotencyRequirement: "required" } })).routes.get("r")?.mutation.allowed).toBe(true)
+  })
+  it("fails closed for an operation that declares no kind or no read exposure", () => {
+    const bare = { kind: "operation", key: "op", definitionVersion: 1 } as OperationRegistration
+    expect(() => compileWith(bare, route("r"))).toThrow("the operation does not declare its operationKind")
+    expect(() => compileWith({ ...operation("op"), readExposure: undefined } as never, route("r"))).toThrow("does not declare a valid readExposure")
+    expect(() => compileWith(operation("op", { readExposure: "open" as never }), route("r"))).toThrow("does not declare a valid readExposure")
+  })
+  it("derives the registration from an operation definition", () => {
+    expect(operationRegistration({ key: "k", kind: "read", exposure: "internal" }, { definitionVersion: 2 })).toStrictEqual({ definitionVersion: 2, kind: "operation", key: "k", operationKind: "read", readExposure: "internal" })
+    expect(operationRegistration({ key: "m", kind: "mutation" }, { definitionVersion: 1 })).toStrictEqual({ definitionVersion: 1, kind: "operation", key: "m", operationKind: "mutation" })
+    // An undeclared read exposure is never invented, and a mutation never carries one.
+    expect(operationRegistration({ key: "u", kind: "read" }, { definitionVersion: 1 })).toStrictEqual({ definitionVersion: 1, kind: "operation", key: "u", operationKind: "read" })
+    expect(operationRegistration({ key: "x", kind: "mutation", exposure: "public" }, { definitionVersion: 1 })).toStrictEqual({ definitionVersion: 1, kind: "operation", key: "x", operationKind: "mutation" })
+  })
+})
+
 describe("route compilation", () => {
   const compileRoute = (r: RouteDefinition, extra: FrameworkDefinition[] = []) => compileFramework(reg(...routeDeps(), ...extra, r), BASE).routes.get(r.key)!
 
@@ -279,14 +316,14 @@ describe("route compilation", () => {
     const sr: ScopeResolverDefinition = { kind: "scopeResolver", key: "sr", definitionVersion: 1, allowedTargetKinds: ["tenant", "platform"] }
     const publicRoute = route("r", {
       exposure: "public", scopeResolution: { kind: "resolver", resolverKey: "sr", allowedTargetKinds: ["tenant"] },
-      inputPolicy: { maxBytes: 5 }, outputPolicy: { redact: true }, mutation: { allowed: true, idempotencyRequirement: "required" },
+      inputPolicy: { maxBytes: 5 }, outputPolicy: { redact: true }, mutation: { allowed: false },
     })
-    const plan = compileFramework(reg(...routeDeps(), sr, publicRoute), { ...BASE, scopeResolvers: [resolver("sr")] })
+    const plan = compileFramework(reg(policy("p"), operation("op", { readExposure: "public" }), sr, publicRoute), { ...BASE, scopeResolvers: [resolver("sr")] })
     expect(plan.routes.get("r")).toEqual({
       key: "r", routeKey: "r", definitionVersion: 3, transport: "http", method: "GET", pathTemplate: "/r", exposure: "public", operationKey: "op",
       scopeResolution: { kind: "resolver", resolverKey: "sr", allowedTargetKinds: ["tenant"] },
       anonymousPrincipal: { allowed: true, principal: { kind: "anonymous", id: "anonymous", authentication: { kind: "anonymous" } } },
-      inputPolicy: { maxBytes: 5 }, outputPolicy: { redact: true }, mutation: { allowed: true, idempotencyRequirement: "required" }, authorizationPlanKey: "p",
+      inputPolicy: { maxBytes: 5 }, outputPolicy: { redact: true }, mutation: { allowed: false }, authorizationPlanKey: "p",
     })
   })
 

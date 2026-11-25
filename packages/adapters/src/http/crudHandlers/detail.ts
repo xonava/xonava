@@ -96,6 +96,8 @@ export function createDetailHandler<
       const definition: OperationDefinition<{ id: string }, SelectableRow> = {
         key: `${options.moduleKey}.detail`,
         kind: "read",
+        // The handler authorizes (enforceReadAccess) before this runs, and it is invoked only by the handler: never bound to a route.
+        exposure: "internal",
         atomicity: { kind: "standard", mode: "none" },
         execute: async ({ operation, input }) => {
           const repo = internalRepositoryForDescriptor(operation.persistence, entity)

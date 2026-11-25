@@ -3,6 +3,7 @@ import { ConfigurationError } from "../../domain/errors"
 import { createOperation, type OperationRunner } from "../../operation/createOperation"
 import { createVerifiedScopeResolution } from "../../security/scopeResolver"
 import { canonicalSha256Hex } from "../../serialization/canonicalJson"
+import { operationRegistration } from "../definition"
 import { FrameworkDefinitionRegistry } from "../definitionRegistry"
 import { compileFramework } from "../compiler"
 import { FrameworkRuntimeRegistry } from "../runtimeRegistry"
@@ -64,7 +65,7 @@ function runner(key: string, shape: Shape): OperationRunner<any, any> {
   } as never)
 }
 function read(key: string, atomicity?: "preferred"): OperationRunner<any, any> {
-  return createOperation<any, any>({ key, kind: "read", ...(atomicity ? { atomicity: { kind: "standard", mode: atomicity } } : {}), dataAccess: { kind: "declared", datasourceKey: "primary", resources: [{ kind: "entity", key: "orders", access: "read" }] }, execute: async () => ({}) } as never)
+  return createOperation<any, any>({ key, kind: "read", exposure: "public", ...(atomicity ? { atomicity: { kind: "standard", mode: atomicity } } : {}), dataAccess: { kind: "declared", datasourceKey: "primary", resources: [{ kind: "entity", key: "orders", access: "read" }] }, execute: async () => ({}) } as never)
 }
 
 interface RouteSpec { operation: string; suffix?: string; scope?: "tenant" | "application" | "fixedTenant"; idempotency?: "required" | "optional" | "forbidden" | "none" }
@@ -76,7 +77,7 @@ function fixture(runners: OperationRunner<any, any>[], options: { routes?: Route
   registry.register({ kind: "policy", key: "p", definitionVersion: 1, config: {} })
   registry.register({ kind: "scopeResolver", key: "host-tenant", definitionVersion: 1, allowedTargetKinds: ["tenant"] })
   for (const ds of options.datasources ?? [{ key: "primary", adapter: PG.packageName, adapterBuildId: PG.adapterBuildId }]) registry.register({ kind: "datasource", key: ds.key, definitionVersion: 1, adapter: ds.adapter, ...(ds.adapterBuildId ? { adapterBuildId: ds.adapterBuildId } : {}), capabilities: [] } as never)
-  for (const r of runners) registry.register({ kind: "operation", key: r.key, definitionVersion: 1 })
+  for (const r of runners) registry.register(operationRegistration(r.definition, { definitionVersion: 1 }))
   for (const route of routes) {
     const tenant = route.scope === "tenant"
     registry.register({
@@ -274,7 +275,7 @@ describe("assertCertifiedOperations", () => {
   })
 
   it("requires nothing of an operation that declares no data access", () => {
-    const f = fixture([createOperation<any, any>({ key: "pure", kind: "read", execute: async () => ({}) } as never)])
+    const f = fixture([createOperation<any, any>({ key: "pure", kind: "read", exposure: "public", execute: async () => ({}) } as never)])
     expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [] })).not.toThrow()
   })
 })

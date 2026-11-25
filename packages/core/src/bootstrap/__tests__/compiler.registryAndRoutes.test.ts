@@ -9,7 +9,7 @@ const options = { frameworkVersion: "2", sourceRevision: "x", compiledAt: "2026-
 function routes(...entries: Array<{ key: string; method: string; path: string }>): FrameworkDefinitionRegistry {
   const registry = new FrameworkDefinitionRegistry()
   registry.register({ kind: "policy", key: "p", definitionVersion: 1, config: {} })
-  registry.register({ kind: "operation", key: "op", definitionVersion: 1, policyKey: "p" })
+  registry.register({ kind: "operation", key: "op", definitionVersion: 1, operationKind: "read", readExposure: "protected", policyKey: "p" })
   for (const entry of entries) registry.register({ kind: "route", definitionVersion: 1, operationKey: "op", exposure: "internal", scopeResolution: { kind: "fixed", scope: { kind: "application", applicationKey: "app" } }, ...entry } as never)
   return registry
 }

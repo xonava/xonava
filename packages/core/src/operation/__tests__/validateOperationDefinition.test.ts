@@ -8,7 +8,7 @@ describe("validateOperationDefinition", () => {
   it("rejects unknown audit guarantees", () => {
     expect(() => validateOperationDefinition({
       key: "invalid-audit",
-      kind: "read",
+      kind: "read", exposure: "public",
       audit: {
         action: "read",
         resourceType: "record",
@@ -39,14 +39,14 @@ describe("validateOperationDefinition", () => {
   it("rejects invalid and duplicate runtime capabilities", () => {
     expect(() => validateOperationDefinition({
       key: "invalid-capability",
-      kind: "read",
+      kind: "read", exposure: "public",
       requiredRuntimeCapabilities: ["unknown" as never],
       execute,
     })).toThrow(ValidationError)
 
     expect(() => validateOperationDefinition({
       key: "duplicate-capability",
-      kind: "read",
+      kind: "read", exposure: "public",
       requiredRuntimeCapabilities: ["cache", "cache"],
       execute,
     })).toThrow("Duplicate runtime capability")
@@ -55,7 +55,7 @@ describe("validateOperationDefinition", () => {
   it("rejects unknown atomicity properties", () => {
     expect(() => validateOperationDefinition({
       key: "unknown-atomicity-property",
-      kind: "read",
+      kind: "read", exposure: "public",
       atomicity: { kind: "standard", mode: "required", extra: true } as never,
       execute,
     })).toThrow("Unknown property")
@@ -64,21 +64,21 @@ describe("validateOperationDefinition", () => {
   it("validates bounded transaction retry configuration", () => {
     expect(() => validateOperationDefinition({
       key: "invalid-retry",
-      kind: "read",
+      kind: "read", exposure: "public",
       atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 11, on: ["deadlock"] } },
       execute,
     })).toThrow("maxAttempts")
 
     expect(() => validateOperationDefinition({
       key: "invalid-retry-delay",
-      kind: "read",
+      kind: "read", exposure: "public",
       atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["deadlock"], backoff: { initialMs: 100, maxMs: 50 } } },
       execute,
     })).toThrow(/maxDelayMs/)
 
     expect(() => validateOperationDefinition({
       key: "retry-without-transaction",
-      kind: "read",
+      kind: "read", exposure: "public",
       atomicity: { kind: "standard", mode: "none", retry: { maxAttempts: 2, on: ["deadlock"] } },
       execute,
     })).toThrow("requires required atomicity")
@@ -87,7 +87,7 @@ describe("validateOperationDefinition", () => {
   it("refuses the removed retryable-transaction execution mode with a ConfigurationError naming atomicity.retry", () => {
     const definition = {
       key: "removed-mode",
-      kind: "read",
+      kind: "read", exposure: "public",
       atomicity: { kind: "standard", mode: "required" },
       execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 2, maxDelay: 0 },
       execute,
@@ -99,7 +99,7 @@ describe("validateOperationDefinition", () => {
   it("accepts valid audit and runtime capability configuration", () => {
     expect(validateOperationDefinition({
       key: "valid-definition",
-      kind: "read",
+      kind: "read", exposure: "public",
       requiredRuntimeCapabilities: ["cache"],
       audit: {
         action: "read",
@@ -129,7 +129,7 @@ describe("validateOperationDefinition", () => {
 
     expect(() => validateOperationDefinition({
       key: "sensitive-read",
-      kind: "read",
+      kind: "read", exposure: "public",
       securitySensitive: true,
       execute,
     })).toThrow(ConfigurationError)
@@ -160,8 +160,8 @@ describe("validateOperationDefinition", () => {
     })
 
     it("rejects it on a standard read and on an atomic-batch read", () => {
-      expect(() => validateOperationDefinition({ key: "read", kind: "read", execute, unconstrainedCommands: true } as never)).toThrow(ConfigurationError)
-      expect(() => validateOperationDefinition(batch({ kind: "read", unconstrainedCommands: true }))).toThrow(/only allowed on atomic-batch mutation operations/)
+      expect(() => validateOperationDefinition({ key: "read", kind: "read", exposure: "public", execute, unconstrainedCommands: true } as never)).toThrow(ConfigurationError)
+      expect(() => validateOperationDefinition(batch({ kind: "read", exposure: "public", unconstrainedCommands: true }))).toThrow(/only allowed on atomic-batch mutation operations/)
     })
 
     it("rejects anything but the boolean true, including an explicit undefined", () => {

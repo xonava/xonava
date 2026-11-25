@@ -6,6 +6,7 @@ import { defineOperationDataAccess } from "./operationResources"
 import { resolveTransactionRetry } from "./transactionRetry"
 
 const AUDIT_GUARANTEES = new Set(["atomic", "durable", "best-effort"])
+const READ_EXPOSURES = ["internal", "protected", "public"] as const
 const RUNTIME_CAPABILITIES = new Set<RuntimeCapability>(["deferredExecution", "objectStore", "cache"])
 
 export function validateOperationDefinition<TInput, TResult, TCommand>(
@@ -35,6 +36,7 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
       throw new ConfigurationError(`Mutation operation ${definition.key} requires required atomicity.`)
     }
   }
+  validateReadExposure(definition)
   if (definition.securitySensitive && (definition.kind !== "mutation" || !definition.authorization || !hasRequiredAtomicity(definition.atomicity))) {
     throw new ConfigurationError(`Security-sensitive operation ${definition.key} requires mutation authorization and required atomicity.`)
   }
@@ -128,6 +130,24 @@ function assertExecutionModeNotRemoved(definition: { readonly key: string }): vo
   const execution = (definition as { execution?: unknown }).execution
   if (typeof execution !== "object" || execution === null || (execution as { kind?: unknown }).kind !== "retryable-transaction") return
   throw new ConfigurationError(`Operation ${definition.key} uses execution { kind: "retryable-transaction" }, which was removed in 0.5.0. Declare atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } } instead.`)
+}
+
+/**
+ * 0.5.0: a read declares how far it may be reached, so a missing authorizer can no longer silently mean "public".
+ * A mutation never declares an exposure (it always requires authorization).
+ */
+function validateReadExposure(definition: { readonly key: string; readonly kind: "read" | "mutation"; readonly authorization?: { readonly authorize?: unknown } }): void {
+  const exposure = (definition as { exposure?: unknown }).exposure
+  if (definition.kind === "mutation") {
+    if ("exposure" in definition) throw new ConfigurationError(`Mutation operation ${definition.key} must not declare exposure: a mutation always requires authorization.`)
+    return
+  }
+  if (typeof exposure !== "string" || !(READ_EXPOSURES as readonly string[]).includes(exposure)) {
+    throw new ConfigurationError(`Read operation ${definition.key} must declare exposure as one of ${READ_EXPOSURES.map(value => JSON.stringify(value)).join(", ")}.`)
+  }
+  if (exposure === "protected" && (!definition.authorization || typeof definition.authorization.authorize !== "function")) {
+    throw new ConfigurationError(`Read operation ${definition.key} declares exposure "protected" and requires authorization.`)
+  }
 }
 
 function validateExecution(execution: unknown, operationKey: string, mode: string): void {

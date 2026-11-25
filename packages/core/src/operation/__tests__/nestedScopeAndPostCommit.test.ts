@@ -139,8 +139,8 @@ describe("joined siblings after the parent fails", () => {
 
   it("bounds the wait for a sibling that ignores cancellation by the run deadline", async () => {
     const { root, log } = recordingProvider()
-    const hung = read<null, string>({ key: "hung", kind: "read", execute: () => new Promise<string>(() => undefined) })
-    const failing = read<null, string>({ key: "failing", kind: "read", execute: async () => { await Promise.resolve(); throw new Error("sibling failed") } })
+    const hung = read<null, string>({ key: "hung", kind: "read", exposure: "public", execute: () => new Promise<string>(() => undefined) })
+    const failing = read<null, string>({ key: "failing", kind: "read", exposure: "public", execute: async () => { await Promise.resolve(); throw new Error("sibling failed") } })
     const startedAt = Date.now()
     await expect(runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities: deferred, executionBudget: { maxNestingDepth: 4, maxDurationMs: 50 } }),
@@ -262,7 +262,7 @@ describe("reusable operation environments", () => {
     const environment = createOperationContext({ persistence: root, runtimeCapabilities: deferred, clock: { now: () => new Date(now) }, executionBudget: { maxNestingDepth: 4, maxDurationMs: 1_000 } })
     expect(environment.deadline).toBeUndefined()
     now += 5_000
-    await expect(runOperation({ operation: environment, definition: read({ key: "later", kind: "read", execute: () => "ok" }), input: null })).resolves.toBe("ok")
+    await expect(runOperation({ operation: environment, definition: read({ key: "later", kind: "read", exposure: "public", execute: () => "ok" }), input: null })).resolves.toBe("ok")
   })
 })
 
@@ -314,7 +314,7 @@ describe("run context disposal without AbortSignal.any", () => {
     const baseline = () => [environmentSignal.listeners, requestSignal.listeners]
 
     // A run that fails a pre-start check.
-    await expect(runOperation({ operation: environment, definition: read({ key: "needs-store", kind: "read", requiredRuntimeCapabilities: ["objectStore"], execute: () => "never" }), input: null })).rejects.toThrow()
+    await expect(runOperation({ operation: environment, definition: read({ key: "needs-store", kind: "read", exposure: "public", requiredRuntimeCapabilities: ["objectStore"], execute: () => "never" }), input: null })).rejects.toThrow()
     expect(baseline()).toEqual([0, 0])
 
     // A whole-operation retry run (outer and attempt contexts).

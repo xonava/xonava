@@ -5,7 +5,7 @@ import { COMPILED_DURABLE_FORMAT_REGISTRY_V1, validateRegistry, type CompiledDur
 import { canonicalSha256Hex } from "../serialization/canonicalJson.js"
 import type { GuaranteeId } from "../spec/guarantees.js"
 import { CERTIFIED_OPERATIONS_CHECK_KEY, isVerifiedCertificateSet, type VerifiedCertificateSet } from "./certifiedCapabilities.js"
-import type { DatasourceDefinition, DelegationRuleDefinition, FrameworkDefinition, FrameworkDefinitionKind, FrameworkReference, RouteDefinition, ScopeResolverDefinition } from "./definition.js"
+import type { DatasourceDefinition, DelegationRuleDefinition, FrameworkDefinition, FrameworkDefinitionKind, FrameworkReference, OperationRegistration, RouteDefinition, ScopeResolverDefinition } from "./definition.js"
 import type { CompiledConsumerPlan, CompiledDatasourceBinding, CompiledDefinitionPlan, CompiledDelegationRule, CompiledEntityPlan, CompiledEventPlan, CompiledFrameworkPlan, CompiledJobPlan, CompiledOperationPlan, CompiledPolicyPlan, CompiledPortBindingRequirement, CompiledReadinessRequirement, CompiledReadModelPlan, CompiledRoutePlan, CompiledSchedulePlan, CompiledScopeResolverBinding, CompiledWorkerBinding, CompiledWorkflowPlan, GuaranteeCertificationV1 } from "./compiledPlan.js"
 import { definitionId, resolveDependencyOrder } from "./dependencyGraph.js"
 import { type FrameworkDefinitionRegistry } from "./definitionRegistry.js"
@@ -104,6 +104,28 @@ function routeShape(route: RouteDefinition): string {
   }).join("")
 }
 
+/**
+ * Route and operation meet here. An `internal` read is callable only from server code, so no route may bind it; a public
+ * (unauthenticated) route may bind only a read that declares `exposure: "public"`, never a `protected` read or a mutation;
+ * an authenticated route may bind a `protected` or `public` read. A public route that allows mutations is refused too.
+ * An operation that does not declare its kind cannot be proven safe, so it is refused (fail closed).
+ */
+function assertRouteMayBindOperation(route: RouteDefinition, operation: OperationRegistration): void {
+  const where = `route ${route.key} bound to operation ${route.operationKey}`
+  if (operation.operationKind !== "read" && operation.operationKind !== "mutation") fail(`${where}: the operation does not declare its operationKind (use operationRegistration), so the route cannot be checked`)
+  if (route.exposure === "public" && route.mutation?.allowed === true) fail(`public route ${route.key} cannot allow mutations`)
+  if (operation.operationKind === "mutation") {
+    if (route.exposure === "public") fail(`${where}: a public route cannot bind a mutation operation`)
+    return
+  }
+  if (operation.readExposure === "internal") fail(`${where}: operation ${route.operationKey} declares exposure "internal" and cannot be bound to a route`)
+  if (operation.readExposure === "protected" || operation.readExposure === "public") {
+    if (route.exposure === "public" && operation.readExposure !== "public") fail(`${where}: public route ${route.key} may bind only a read with exposure "public", but operation ${route.operationKey} declares "${operation.readExposure}"`)
+    return
+  }
+  fail(`${where}: the read operation does not declare a valid readExposure`)
+}
+
 export function compileFramework(registry: FrameworkDefinitionRegistry, options: CompileFrameworkOptions): CompiledFrameworkPlan {
   nonEmpty(options.frameworkVersion, "frameworkVersion"); nonEmpty(options.sourceRevision, "sourceRevision")
   registry.transition("OPEN", "NORMALIZING")
@@ -167,6 +189,7 @@ function compileOpenedRegistry(registry: FrameworkDefinitionRegistry, options: C
     if (!scopeResolution) fail(`route ${raw.key} has no scope resolution plan`)
     if (scopeResolution.kind === "resolver") { const binding = resolverMap.get(scopeResolution.resolverKey); if (!binding) fail(`route ${raw.key} references missing scope resolver ${scopeResolution.resolverKey}`); unique(scopeResolution.allowedTargetKinds, "route target kind"); if (scopeResolution.allowedTargetKinds.length === 0) fail(`route ${raw.key} has no allowed target kinds`); if (scopeResolution.allowedTargetKinds.some(k => !binding.allowedTargetKinds.includes(k))) fail(`route ${raw.key} widens resolver target kinds`) }
     else { encodeExecutionScopeId(scopeResolution.scope); if (raw.exposure === "public") fail(`public route ${raw.key} must use resolver scope resolution`) }
+    assertRouteMayBindOperation(raw, operation as OperationRegistration)
     const isPublic = raw.exposure === "public"
     routeEntries.push([raw.key, deepFreeze({ key: raw.key, routeKey: raw.key, definitionVersion: raw.definitionVersion, transport: "http", method, pathTemplate: raw.path, exposure: raw.exposure, operationKey: raw.operationKey, scopeResolution, anonymousPrincipal: isPublic ? { allowed: true, principal: { kind: "anonymous", id: "anonymous", authentication: { kind: "anonymous" } } } : { allowed: false }, inputPolicy: raw.inputPolicy ?? {}, outputPolicy: raw.outputPolicy ?? {}, mutation: raw.mutation ?? { allowed: false }, authorizationPlanKey: policyKey })])
   }

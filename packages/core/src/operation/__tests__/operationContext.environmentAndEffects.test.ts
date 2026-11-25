@@ -98,7 +98,7 @@ describe("operation environment", () => {
     const seen = await runOperation({
       operation: environment({ request: request() }),
       definition: {
-        key: "ctx-ids", kind: "read", execute: async ({ operation }: { operation: { operationId: string; correlationId?: string } }) => ({ operationId: operation.operationId, correlationId: operation.correlationId }),
+        key: "ctx-ids", kind: "read", exposure: "public", execute: async ({ operation }: { operation: { operationId: string; correlationId?: string } }) => ({ operationId: operation.operationId, correlationId: operation.correlationId }),
       } as never,
       input: {},
     })
@@ -107,7 +107,7 @@ describe("operation environment", () => {
     const withoutRequest = await runOperation({
       operation: environment(),
       definition: {
-        key: "ctx-bare", kind: "read", execute: async ({ operation }: { operation: object }) => Object.keys(operation).sort(),
+        key: "ctx-bare", kind: "read", exposure: "public", execute: async ({ operation }: { operation: object }) => Object.keys(operation).sort(),
       } as never,
       input: {},
     })

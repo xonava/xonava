@@ -12,7 +12,7 @@ const authorization = { authorize: async () => ({ allowed: true }) }
 const resolveResourceId = () => "id"
 
 function read(extra: Record<string, unknown> = {}): never {
-  return { key: "op", kind: "read", execute, ...extra } as never
+  return { key: "op", kind: "read", exposure: "public", execute, ...extra } as never
 }
 
 function mutation(extra: Record<string, unknown> = {}): never {
@@ -39,9 +39,9 @@ describe("operation definition shape", () => {
   it("rejects non-objects, blank keys and unknown kinds", () => {
     expect(() => validateOperationDefinition(null as never)).toThrow(new ValidationError("Operation definition must be an object."))
     expect(() => validateOperationDefinition("op" as never)).toThrow("Operation definition must be an object.")
-    expect(() => validateOperationDefinition({ key: "", kind: "read", execute } as never)).toThrow("Operation definition key must be non-empty.")
-    expect(() => validateOperationDefinition({ key: "   ", kind: "read", execute } as never)).toThrow("Operation definition key must be non-empty.")
-    expect(() => validateOperationDefinition({ key: 5, kind: "read", execute } as never)).toThrow("Operation definition key must be non-empty.")
+    expect(() => validateOperationDefinition({ key: "", kind: "read", exposure: "public", execute } as never)).toThrow("Operation definition key must be non-empty.")
+    expect(() => validateOperationDefinition({ key: "   ", kind: "read", exposure: "public", execute } as never)).toThrow("Operation definition key must be non-empty.")
+    expect(() => validateOperationDefinition({ key: 5, kind: "read", exposure: "public", execute } as never)).toThrow("Operation definition key must be non-empty.")
     expect(() => validateOperationDefinition({ key: "op", kind: "write", execute } as never)).toThrow("Invalid operation kind for operation op.")
     expect(() => validateOperationDefinition({ key: "op", execute } as never)).toThrow("Invalid operation kind for operation op.")
   })
@@ -86,7 +86,7 @@ describe("operation definition shape", () => {
 
   it("accepts a valid definition and returns a frozen snapshot", () => {
     const result = validateOperationDefinition(read())
-    expect(result).toMatchObject({ key: "op", kind: "read" })
+    expect(result).toMatchObject({ key: "op", kind: "read", exposure: "public" })
     expect(Object.isFrozen(result)).toBe(true)
   })
 
@@ -128,7 +128,7 @@ describe("standard atomicity", () => {
   })
 
   it("requires every before, after and afterCommit hook to be a function", () => {
-    const base = { key: "op", kind: "read", execute: async () => 1 }
+    const base = { key: "op", kind: "read", exposure: "public", execute: async () => 1 }
     for (const name of ["before", "after", "afterCommit"]) {
       expect(() => validateOperationDefinition({ ...base, [name]: "not a function" } as never)).toThrow(`Operation ${name} hook must be a function.`)
       expect(() => validateOperationDefinition({ ...base, [name]: [() => undefined, null] } as never)).toThrow(`Operation ${name} hook must be a function.`)
@@ -138,8 +138,8 @@ describe("standard atomicity", () => {
   })
 
   it("requires execute to be a function", () => {
-    expect(() => validateOperationDefinition({ key: "op", kind: "read" } as never)).toThrow("Operation execute must be a function.")
-    expect(() => validateOperationDefinition({ key: "op", kind: "read", atomicity: { kind: "standard", mode: "none" } } as never)).toThrow(
+    expect(() => validateOperationDefinition({ key: "op", kind: "read", exposure: "public" } as never)).toThrow("Operation execute must be a function.")
+    expect(() => validateOperationDefinition({ key: "op", kind: "read", exposure: "public", atomicity: { kind: "standard", mode: "none" } } as never)).toThrow(
       "Operation execute must be a function.",
     )
   })
@@ -226,7 +226,7 @@ describe("atomic-batch atomicity", () => {
     expect(() => validateOperationDefinition(batch({ atomicity: { kind: "atomic-batch", extra: 1 } }))).toThrow(
       'Unknown property "extra" in atomic-batch atomicity for operation m.',
     )
-    expect(() => validateOperationDefinition(batch({ kind: "read" }))).toThrow("Atomic-batch operation m must be a mutation.")
+    expect(() => validateOperationDefinition(batch({ kind: "read", exposure: "public" }))).toThrow("Atomic-batch operation m must be a mutation.")
     // Mutation kind is checked for authorization before the atomic-batch branch.
     expect(() => validateOperationDefinition(batch({ authorization: undefined }))).toThrow(
       new ConfigurationError("Mutation operation m requires authorization."),
