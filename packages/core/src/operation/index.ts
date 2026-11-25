@@ -9,7 +9,6 @@ export {
   type RepresentationContext,
   type OperationEnvironment,
   type PostCommitContext,
-  type RetryableOperationContext,
 } from "./operationContext"
 export type {
   AtomicBatchAtomicity,
@@ -31,10 +30,8 @@ export type {
   StandardOperationDefinition,
   StandardReadOperationDefinition,
   StandardMutationOperationDefinition,
-  RetryableMutationOperationDefinition,
   OperationExecution,
   TransactionExecution,
-  RetryableTransactionExecution,
 } from "./operationDefinition"
 export type { TransactionRetryConfig, TransactionRetryBackoff, RetryableTransactionClassification } from "./transactionRetry"
 export { createOperation, type OperationRunner } from "./createOperation"

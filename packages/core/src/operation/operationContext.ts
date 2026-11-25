@@ -86,18 +86,6 @@ export interface MutationOperationContext {
   captureExecutionAuthority(args: CaptureExecutionAuthorityArgs): DurableExecutionAuthorityV1
 }
 
-/** Transaction context for retryable operations. It intentionally has no effect APIs. */
-export interface RetryableOperationContext {
-  readonly operationId: string
-  readonly correlationId?: string
-  readonly request?: RequestContext
-  readonly persistence: PersistenceProvider
-  readonly services: OperationServices
-  readonly signal: AbortSignal
-  readonly deadline: ExecutionDeadline
-  readonly enforceAbac?: AbacWriteEnforcer
-}
-
 export interface RepresentationContext {
   readonly operationId: string
   readonly correlationId?: string
@@ -410,19 +398,6 @@ export function captureOperationExecutionAuthority(operation: Pick<InternalOpera
     ...(args.revalidation !== undefined ? { revalidation: args.revalidation } : {}),
     ...(args.scope !== undefined ? { scope: args.scope } : {}),
     now: operation.services.clock.now(),
-  })
-}
-
-export function createRetryableOperationContext(operation: InternalOperationRunContext): RetryableOperationContext {
-  return Object.freeze({
-    operationId: operation.operationId,
-    ...(operation.correlationId !== undefined ? { correlationId: operation.correlationId } : {}),
-    ...(operation.request !== undefined ? { request: operation.request } : {}),
-    persistence: operation.persistence,
-    services: operation.services,
-    signal: operation.signal,
-    deadline: operation.deadline,
-    ...(operation.enforceAbac !== undefined ? { enforceAbac: operation.enforceAbac } : {}),
   })
 }
 

@@ -1,5 +1,4 @@
 import { expect, it } from "vitest"
-import { LEGACY_AUTHORITY } from "./executionAuthority.js"
 import { createJobRegistry, dispatchDueJobs, type JobDefinition } from "@xonava/core/execution"
 import { createRng, forAllAsync, type Rng } from "../../../core/src/__tests__/differential/harness.js"
 import {
@@ -9,6 +8,7 @@ import {
   RefStore, executionScopeOf, generateOps, requesterOf, shrinkOps, describeOps,
   type FailStatus, type Op, type ViewReq,
 } from "./jobStoreDifferentialModel.js"
+import { authorityFor } from "./executionAuthority.js"
 
 /**
  * Concurrency properties against a real store. Unlike the sequential differential these never assert exact equality
@@ -443,12 +443,13 @@ async function runDispatchCase(driver: JobStoreDifferentialDriver, input: Dispat
         payload: { script: spec.script, index, maxAttempts: spec.maxAttempts, ...(spec.partition ? { partition: spec.partition } : {}) },
         ...(spec.partition ? { partitionKey: spec.partition } : {}),
       },
+      authority: authorityFor(executionScopeOf("system")),
     })
     ids.push(job.id)
   }
   const rounds = 12
   for (let round = 0; round < rounds; round++) {
-    await Promise.all(Array.from({ length: input.dispatchers }, (_, index) => dispatchDueJobs({ legacyAuthority: LEGACY_AUTHORITY, store, registry, workerId: `dispatcher-${index}`, leaseDurationMs: 60_000, claimLimit: 2, requester: SYS })))
+    await Promise.all(Array.from({ length: input.dispatchers }, (_, index) => dispatchDueJobs({ store, registry, workerId: `dispatcher-${index}`, leaseDurationMs: 60_000, claimLimit: 2, requester: SYS })))
     const rows = await driver.dump()
     if (rows.every((row) => ["succeeded", "failed", "dead_letter", "cancelled"].includes(row.status))) break
   }

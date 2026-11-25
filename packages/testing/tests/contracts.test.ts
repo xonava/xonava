@@ -138,12 +138,12 @@ function createTenantProvider(provider: PersistenceProvider, tenantId: string): 
   return createTenantScopedPersistenceProvider(provider, tenantId)
 }
 
-function createMemoryJobStore(): JobStore {
+function createMemoryJobStore(): Omit<JobStore, "start" | "capabilities"> {
   const jobs = new Map<string, StoredJob>()
   let nextId = 0
   let nextToken = 0
   const requesterTenant = (requester: { scope: string; tenantId?: string }) => requester.scope === "tenant" ? requester.tenantId ?? null : null
-  const store: JobStore = {
+  const store: Omit<JobStore, "start" | "capabilities"> = {
     enqueue: async ({ requester, job }: Parameters<JobStore["enqueue"]>[0]) => {
       const id = `job-${++nextId}`
       const stored: StoredJob = {
@@ -363,7 +363,6 @@ const concurrencyRecord: OutboxRecord = { kind: "internal",
   id: "outbox-contract-1", type: "row.created", version: 1, tenantId: "tenant-a", scope: { kind: "tenant", tenantId: "tenant-a" }, scopeId: "fscope:v1:eyJraW5kIjoidGVuYW50IiwidGVuYW50SWQiOiJ0ZW5hbnQtYSJ9" as never, aggregateType: "row", aggregateId: "row-1", payload: { value: "created" }, idempotencyKey: "row-1-created", occurredAt: new Date("2026-01-01T00:00:00.000Z"),
 }
 
-runJobStoreConcurrencyContractTests("local memory job store", { createStore: createMemoryJobStore })
 runJobStoreConcurrencyContractTests("local memory reserve/start job store", { createStore: createReservingMemoryJobStore })
 runJobStoreReserveStartContractTests("local memory reserve/start job store", { createStore: createReservingMemoryJobStore })
 runScheduleConcurrencyContractTests("local memory schedule store", { createStore: createMemoryScheduleStore })

@@ -36,7 +36,7 @@ export interface OperationInvariantSection {
       readonly on: readonly string[]
       readonly backoff: { readonly initialMs: number | null; readonly maxMs: number | null; readonly multiplier: number | null; readonly jitter: string | null } | null
     } | null
-    readonly execution: "none" | "transaction" | "retryable-transaction"
+    readonly execution: "none" | "transaction"
     readonly atomicBatchFallback: boolean
   }
   readonly occ: { readonly declaredAtOperation: false; readonly enforcedBy: "per-write-call" }

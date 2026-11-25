@@ -69,9 +69,9 @@ export interface WorkflowStore {
   start(input: StartWorkflowInput): Promise<WorkflowInstance>
   get(instanceId: string): Promise<WorkflowInstance | null>
   /**
-   * `requireAuthority`: claim only instances that carry a stored execution authority. The dispatcher sets it unless
-   * `legacyAuthority` is configured, so instances started before authority existed stay untouched (pending, waiting) until the
-   * operator opts in or restarts them, instead of being claimed and failed.
+   * `requireAuthority`: claim only instances that carry a stored execution authority. The dispatcher always sets it, so
+   * instances started before authority existed stay untouched (pending, waiting) until the operator backfills their authority
+   * or restarts them, instead of being claimed and failed.
    */
   claimDue(args: { workerId: string; limit: number; leaseDurationMs: number; now?: Date; requireAuthority?: boolean }): Promise<readonly WorkflowClaim[]>
   /** Optional: how many non-terminal instances have no stored execution authority (what `requireAuthority` leaves unclaimed). */

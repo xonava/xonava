@@ -8,6 +8,7 @@ import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
 import { MAX_TIMER_DELAY_MS } from "../types"
 import type { JobDefinition, JobStore, StoredJob } from "../types"
 import { withTestAuthority } from "./authorityFixtures"
+import { asReserved, reserveStartFixture } from "./jobStoreStartFixture"
 
 const TOO_LONG = MAX_TIMER_DELAY_MS + 1
 
@@ -23,8 +24,8 @@ function makeJob(): StoredJob {
 function makeJobStore(job: StoredJob): JobStore {
   return {
     enqueue: vi.fn(), getById: vi.fn(), getByCorrelationId: vi.fn(), getLatestPriorScheduleExecution: vi.fn(), getByIdempotencyKey: vi.fn(),
-    claimDue: vi.fn(async () => [job]), renewLease: vi.fn(async () => true), markSucceeded: vi.fn(async () => ({ applied: true as const })),
-    markRetrying: vi.fn(async () => ({ applied: true as const })), markFailed: vi.fn(async () => ({ applied: true as const })), cancel: vi.fn(), findPending: vi.fn(),
+    claimDue: vi.fn(async () => [asReserved(job)]), renewLease: vi.fn(async () => true), markSucceeded: vi.fn(async () => ({ applied: true as const })),
+    markRetrying: vi.fn(async () => ({ applied: true as const })), markFailed: vi.fn(async () => ({ applied: true as const })), cancel: vi.fn(), findPending: vi.fn(), ...reserveStartFixture(),
   }
 }
 

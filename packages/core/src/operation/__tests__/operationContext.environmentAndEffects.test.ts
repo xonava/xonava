@@ -8,7 +8,6 @@ import {
   createPostCommitOperationContext,
   createReadOperationContext,
   createRepresentationContext,
-  createRetryableOperationContext,
 } from "../operationContext"
 import { runOperation } from "../operationPipeline"
 import { DEFAULT_EXECUTION_BUDGET } from "../executionBudget"
@@ -253,11 +252,9 @@ describe("context projections", () => {
     const withEnforcer = createOperationRunContext(environment({ enforceAbac: enforcer }))
     expect(createAuthorizationOperationContext(withEnforcer).enforceAbac).toBe(enforcer)
     expect(createMutationOperationContext(withEnforcer).enforceAbac).toBe(enforcer)
-    expect(createRetryableOperationContext(withEnforcer).enforceAbac).toBe(enforcer)
     const plain = createOperationRunContext(environment())
     expect("enforceAbac" in createAuthorizationOperationContext(plain)).toBe(false)
     expect("enforceAbac" in createMutationOperationContext(plain)).toBe(false)
-    expect("enforceAbac" in createRetryableOperationContext(plain)).toBe(false)
   })
 
   it("keeps nested invocation unavailable unless a factory supplies it", async () => {
@@ -272,16 +269,12 @@ describe("context projections", () => {
     expect(invoke).toHaveBeenCalledTimes(1)
   })
 
-  it("binds mutation effects to the run and omits effect APIs from retryable contexts", () => {
+  it("binds mutation effects to the run", () => {
     const run = createOperationRunContext(environment())
     const mutation = createMutationOperationContext(run)
     mutation.addDurableEffect({ name: "bound", outbox: outbox({ type: "bound", version: 1 }) } as never)
     expect(run.outboxRecords).toHaveLength(1)
     expect(typeof mutation.addBestEffortEffect).toBe("function")
-    const retryable = createRetryableOperationContext(run)
-    expect("addDurableEffect" in retryable).toBe(false)
-    expect("addBestEffortEffect" in retryable).toBe(false)
-    expect(Object.isFrozen(retryable)).toBe(true)
   })
 
   it("exposes representation metadata only when the request carries it", () => {

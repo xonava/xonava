@@ -502,16 +502,7 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Deprecations
 
-- **`execution: { kind: "retryable-transaction" }`.** It overlaps with whole-operation retry. Declare
-  `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } }` instead (see
-  [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); the execution mode is removed
-  in 0.5.0.
-- **A `JobStore` without `start`.** A store that counts the attempt at claim time is a compatibility fallback and is
-  deprecated (see [reservation and start](spec/execution.md#reservation-and-start-normative)). `JobStore.start` and
-  `JobStore.capabilities` become required in 0.5.0.
-- **`legacyAuthority` on the job and workflow dispatchers.** It claims and runs records that have no stored execution authority
-  as a named system identity during migration. It is removed in 0.5.0; from then on a record without authority is never run.
-  See [Jobs and schedules](#jobs-and-schedules).
+None at present.
 
 ## Entities, queries, and idempotency
 
@@ -533,8 +524,7 @@ These differences are intentional. The differential suites accept exactly these 
   earlier job in the same batch, or whose worker dies before `start`, loses its lease without spending an attempt, and
   is claimable again with its attempts unchanged. The lease of a reservation is still bounded: the dispatcher renews it
   right before `start`, so a job that waits longer than one lease duration is reported as `lease_lost` and re-claimed
-  rather than run late. A custom `JobStore` without `start` keeps counting the attempt at claim time, and its jobs can
-  still lose a lease before they start.
+  rather than run late. Every `JobStore` implements `start`: the dispatcher refuses a store without it, and a claimed job that is not a reservation (`reserved: true`) is never run: it is reported as a `store_contract_violation` error and its lease is left to lapse.
 - **Terminal job history.** Every terminal transition writes one execution-history row, including the dead-lettering of
   an exhausted expired lease inside `claimDue`. The row is atomic with the state change only for a store configured
   with `executionHistory: "required"` (the MySQL default; `store.capabilities.atomicTerminalHistory` is `true`). With
@@ -547,22 +537,20 @@ These differences are intentional. The differential suites accept exactly these 
   with U+0000 still read back, so their jobs resume; only new writes are refused.
 - **Unknown job definitions** are held for at most `unknownDefinitionMaxDeferralMs` (24 hours by default)
   from their first deferral, then dead-lettered.
-- **Rows written before 0.4.3 have no execution authority, and wait until you opt in or re-enqueue them.** Jobs, workflow
+- **Rows written before 0.4.3 have no execution authority, and are never run until you backfill them or re-enqueue them.** Jobs, workflow
   instances and schedules carry a `DurableExecutionAuthority` (see
   [durable execution authority](spec/execution.md#durable-execution-authority-normative)). Rows that predate the `authority`
-  column have `NULL`. A dispatcher without `legacyAuthority` does not claim them: the job and workflow `claimDue` filter on a
-  non-null authority, so your existing queue and in-flight workflows stay pending, untouched, rather than being dead-lettered
-  or failed. The dispatcher logs a warning with the number of waiting rows. To see them yourself:
+  column have `NULL`. The dispatchers never claim them: the job and workflow `claimDue` filter on a non-null authority, so your
+  existing queue and in-flight workflows stay pending, untouched, rather than being dead-lettered or failed. There is no opt-in
+  (the 0.4 `legacyAuthority` option was removed in 0.5.0). The dispatcher logs a warning with the number of waiting rows on every
+  dispatch. To see them yourself:
   `SELECT count(*) FROM jobs WHERE authority IS NULL AND status IN ('pending','retrying')` (and the same on the workflows table
-  for non-terminal statuses), or call `countWithoutAuthority()` on the stores. Drain them by backfilling the column from a
-  trusted source, re-enqueuing the work from a trusted operation, or opting in to the deprecated `legacyAuthority` (next
-  bullet). A job store whose column map has no `authority` column cannot claim without the opt-in (a `ConfigurationError`
-  names the migration).
-- **`legacyAuthority` (deprecated, removed in 0.5.0).** `dispatchDueJobs({ legacyAuthority: { mode: "system-identity",
-  identityId: "migration-bot" } })` and the same option on `dispatchWorkflows` claim the authority-less rows and run them as that
-  named system principal, in the row's own scope, with a warning per job. It never applies to a row that has authority, and a
-  corrupt authority column is `AUTHORITY_INVALID` (terminal), not legacy. Use it only while draining pre-migration rows. A row
-  that somehow reaches a worker without authority and without the opt-in still fails closed with `AUTHORITY_MISSING`.
+  for non-terminal statuses), or call `countWithoutAuthority()` on the stores. **Before upgrading to 0.5.0, drain them** by
+  backfilling the column from a trusted source (the text `encodeDurableExecutionAuthority` produces, issued for the row's own
+  scope and version) or by re-enqueuing the work from a trusted operation. A job store whose column map has no `authority`
+  column cannot claim at all (a `ConfigurationError` names the migration). A row that somehow reaches a worker without authority
+  fails closed with `AUTHORITY_MISSING` (dead-lettered or failed, and reported in the dispatch result), and a corrupt authority
+  column is `AUTHORITY_INVALID` (terminal), not missing.
 - **Idempotent re-enqueue keeps the first authority.** An enqueue that returns an existing job for the same idempotency key
   returns that job with its original authority; the authority is not part of the job fingerprint.
 - **Schedules have no framework create path.** The host writes the `authority` column; use `encodeScheduleAuthority` for the

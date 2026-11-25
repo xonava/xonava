@@ -64,6 +64,8 @@ describe("MySQL job store differential", () => {
     }
     await applyMySqlJobScopeKeyMigration(pool)
     await applyMySqlByteExactIdentifiersMigration(pool, ["jobs", "job_executions"])
+    // The dispatcher only claims jobs that carry execution authority, so the table needs the 0010 column (jobs only: no schedules or workflows here).
+    await pool.query("ALTER TABLE jobs ADD COLUMN authority MEDIUMTEXT NULL")
   })
   afterAll(async () => {
     printCoverage("mysql")

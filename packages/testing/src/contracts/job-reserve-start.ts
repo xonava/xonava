@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import type { JobStore, StoredJob } from "@xonava/core/execution"
 
 export interface JobStoreReserveStartContractOptions {
-  /** A store that implements `start`: `claimDue` only reserves and `start` counts the attempt. */
+  /** A store following the port: `claimDue` only reserves and `start` counts the attempt. */
   createStore: () => JobStore
   requester?: Parameters<JobStore["claimDue"]>[0]["requester"]
   /** The `now` handed to `claimDue`. The store must judge lease expiry against it (a caller-clocked store such as an in-memory one). */
@@ -20,9 +20,8 @@ export function runJobStoreReserveStartContractTests(label: string, options: Job
   const executionScope = requester.scope === "tenant" ? { kind: "tenant" as const, tenantId: requester.tenantId } : requester.scope === "platform" ? { kind: "platform" as const, platformKey: "default" } : { kind: "system" as const, systemKey: "framework" }
   const at = (offsetMs = 0): Date => new Date((options.now ?? new Date("2026-08-10T12:00:00.000Z")).getTime() + offsetMs)
 
-  async function seed(maxAttempts = 3): Promise<{ store: JobStore; start: NonNullable<JobStore["start"]>; id: string }> {
+  async function seed(maxAttempts = 3): Promise<{ store: JobStore; start: JobStore["start"]; id: string }> {
     const store = options.createStore()
-    if (typeof store.start !== "function") throw new Error("A reserve/start job store must implement start")
     const job = await store.enqueue({ requester, job: { executionScope, jobType: "contract.reserve", jobVersion: 1, payload: {}, runAt: at(), maxAttempts } })
     return { store, start: store.start.bind(store), id: job.id }
   }

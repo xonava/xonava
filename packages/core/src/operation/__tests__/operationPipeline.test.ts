@@ -2161,7 +2161,7 @@ describe("transaction boundary", () => {
     // P1-07: Retry is safe only when no transactional side effects were registered.
     // Use a pure retryable serialization failure without side effects.
      const execute = vi.fn(async (_args: { operation: ReadOperationContext }) => {
-      if (execute.mock.calls.length === 1) throw new RetryablePersistenceError("serialization failure")
+      if (execute.mock.calls.length === 1) throw new RetryablePersistenceError("serialization failure", undefined, "serialization_failure")
       return { ok: true }
     })
     const afterCommit = vi.fn()
@@ -2176,7 +2176,7 @@ describe("transaction boundary", () => {
       operation: ctx,
       definition: {
         key: "retry-transaction",
-         atomicity: { kind: "standard", mode: "required", transactionOptions: options }, execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 2, maxDelay: 0 },
+         atomicity: { kind: "standard", mode: "required", transactionOptions: options, retry: { maxAttempts: 2, on: ["serialization_failure"], backoff: { initialMs: 1, maxMs: 1, jitter: "none" } } },
         execute: async (args) => {
           operationIds.push(args.operation.operationId)
           return execute(args)
@@ -2191,53 +2191,6 @@ describe("transaction boundary", () => {
     expect(operationIds).toEqual(["operation-1", "operation-1"])
     expect(afterCommit).toHaveBeenCalledOnce()
     expect(seenOptions).toEqual([options, options])
-  })
-
-  it("does not retry when the failed attempt registered durable work (P1-07)", async () => {
-    const provider = createTxProvider()
-    let transactionCalls = 0
-    provider.runInTransaction = async (fn) => {
-      transactionCalls += 1
-      return fn(provider)
-    }
-    const execute = vi.fn(async ({ operation }: { operation: InternalOperationRunContext }) => {
-      expect(Reflect.get(operation, "addDurableEffect")).toBeUndefined()
-      throw new RetryablePersistenceError("serialization failure")
-    })
-    await expect(runOperation({
-       operation: createOperationContext({ persistence: provider, runtimeCapabilities: defaultRuntimeCaps, outboxSinkFactory: { create: () => ({ append: async () => {} }) } }),
-       definition: {
-         key: "no-retry-with-side-effects",
-         atomicity: { kind: "standard", mode: "required" }, execution: { kind: "retryable-transaction", maxAttempts: 3, delay: 0, backoff: 2, maxDelay: 0 },
-        execute: async (args) => execute(args),
-      },
-      input: {},
-    })).rejects.toThrow(RetryablePersistenceError)
-    expect(transactionCalls).toBe(3)
-    expect(execute).toHaveBeenCalledTimes(3)
-  })
-
-  it("does not retry when the failed attempt registered outbox records (P1-07)", async () => {
-    const provider = createTxProvider()
-    let transactionCalls = 0
-    provider.runInTransaction = async (fn) => {
-      transactionCalls += 1
-      return fn(provider)
-    }
-    const execute = vi.fn(async ({ operation }: { operation: InternalOperationRunContext }) => {
-       expect(Reflect.get(operation, "addDurableEffect")).toBeUndefined()
-       throw new RetryablePersistenceError("serialization failure")
-    })
-    await expect(runOperation({
-      operation: createOperationContext({ persistence: provider, runtimeCapabilities: defaultRuntimeCaps }),
-      definition: {
-        key: "no-retry-with-outbox",
-         atomicity: { kind: "standard", mode: "required" }, execution: { kind: "retryable-transaction", maxAttempts: 3, delay: 0, backoff: 2, maxDelay: 0 },
-        execute: async (args) => execute(args),
-      },
-      input: {},
-    })).rejects.toThrow(RetryablePersistenceError)
-    expect(transactionCalls).toBe(3)
   })
 
   it("retries rolled-back attempts even with idempotency commit markers; the marker commits once (P1-07 revised)", async () => {
@@ -2257,8 +2210,8 @@ describe("transaction boundary", () => {
       }),
       definition: {
         key: "retry-with-marker",
-         atomicity: { kind: "standard", mode: "required" }, execution: { kind: "retryable-transaction", maxAttempts: 3, delay: 0, backoff: 2, maxDelay: 0 },
-        execute: async () => { calls++; if (calls < 3) throw new RetryablePersistenceError("serialization failure"); return { ok: true } },
+         atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 3, on: ["serialization_failure"], backoff: { initialMs: 1, maxMs: 1, jitter: "none" } } },
+        execute: async () => { calls++; if (calls < 3) throw new RetryablePersistenceError("serialization failure", undefined, "serialization_failure"); return { ok: true } },
       },
       input: {},
     })).resolves.toEqual({ ok: true })
@@ -2278,7 +2231,7 @@ describe("transaction boundary", () => {
       operation: createOperationContext({ persistence: provider, runtimeCapabilities: defaultRuntimeCaps }),
       definition: {
         key: "no-retry-business-failure",
-         atomicity: { kind: "standard", mode: "required" }, execution: { kind: "retryable-transaction", maxAttempts: 3, delay: 0, backoff: 2, maxDelay: 0 },
+         atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 3, on: ["serialization_failure"], backoff: { initialMs: 1, maxMs: 1, jitter: "none" } } },
         execute: async () => { throw new Error("not retryable") },
       },
       input: {},
@@ -2293,14 +2246,14 @@ describe("transaction boundary", () => {
     provider.runInTransaction = async (fn) => {
       transactionCalls += 1
       await fn(provider)
-      throw new RetryablePersistenceError("commit outcome is unknown")
+      throw new RetryablePersistenceError("commit outcome is unknown", undefined, "serialization_failure")
     }
 
     await expect(runOperation({
       operation: createOperationContext({ persistence: provider, runtimeCapabilities: defaultRuntimeCaps }),
       definition: {
         key: "no-retry-after-callback",
-         atomicity: { kind: "standard", mode: "required" }, execution: { kind: "retryable-transaction", maxAttempts: 3, delay: 0, backoff: 2, maxDelay: 0 },
+         atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 3, on: ["serialization_failure"], backoff: { initialMs: 1, maxMs: 1, jitter: "none" } } },
         execute: async () => ({ ok: true }),
       },
       input: {},

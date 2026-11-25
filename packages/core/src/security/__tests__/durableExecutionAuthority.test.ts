@@ -25,6 +25,7 @@ import {
 import { replayInboxRecord } from "../../events/durability/delivery"
 import type { InboxRecord } from "../../events/durability/inbox"
 import { createUnrestrictedMutationPlan } from "../authorizedExecutionPlan"
+import { asReserved, reserveStartFixture } from "../../execution/__tests__/jobStoreStartFixture"
 import { createMutationOperationContext, createOperationContext, createOperationRunContext } from "../../operation/operationContext"
 import { freezeRequestContext, encodeExecutionScopeId, type RequestContext } from "../../domain"
 
@@ -203,7 +204,7 @@ describe("enqueue gate: authority is never taken from caller data", () => {
 })
 
 describe("run authority derives only from stored authority", () => {
-  const run = (over: Partial<Parameters<typeof resolveRunAuthority>[0]> = {}) => resolveRunAuthority({ stored: testAuthority(TENANT_A, { actorId: "alice", definitionVersionRule: "exact" }), recordScope: TENANT_A, recordDefinitionVersion: 1, runDefinitionVersion: 1, now: () => NOW, ...over })
+  const run = (over: Partial<Parameters<typeof resolveRunAuthority>[0]> = {}) => resolveRunAuthority({ stored: testAuthority(TENANT_A, { actorId: "alice", definitionVersionRule: "exact" }), recordScope: TENANT_A, recordDefinitionVersion: 1, runDefinitionVersion: 1, ...over })
 
   it("uses the stored identity and scope", () => {
     const context = run()
@@ -216,17 +217,11 @@ describe("run authority derives only from stored authority", () => {
     expect(() => run({ stored: null })).toThrow(DurableExecutionAuthorityError)
     expect(() => run({ stored: undefined })).toThrow(/AUTHORITY_MISSING/)
   })
-  it("runs a legacy row as the named system identity only when opted in", () => {
-    const context = run({ stored: null, legacy: { mode: "system-identity", identityId: "migration-bot" } })
-    expect(context.source).toBe("legacy-system")
-    expect(context.identity.actor).toMatchObject({ id: "migration-bot", kind: "system" })
-    expect(context.scope).toEqual(TENANT_A)
-    expect(context.authority).toBeUndefined()
-    expect(() => run({ stored: null, legacy: { mode: "system-identity", identityId: " " } })).toThrow(/name a system identity/)
-    expect(() => run({ stored: null, legacy: { mode: "other" as never, identityId: "x" } })).toThrow(/name a system identity/)
-  })
-  it("never lets a stored authority fall back to the legacy identity", () => {
-    expect(run({ legacy: { mode: "system-identity", identityId: "migration-bot" } }).identity.actor.id).toBe("user-1".replace("user-1", "alice"))
+  it("has no legacy opt-in: a record without authority is refused whatever the arguments say", () => {
+    const error = (() => { try { run({ stored: null, legacy: { mode: "system-identity", identityId: "migration-bot" } } as never) } catch (e) { return e as DurableExecutionAuthorityError } return undefined })()
+    expect(error).toBeInstanceOf(DurableExecutionAuthorityError)
+    expect(error).toMatchObject({ code: "AUTHORITY_MISSING", kind: "permanent" })
+    expect(error!.message).toMatch(/never run/)
   })
   it("rejects tenant A authority in tenant B scope", () => {
     expect(() => run({ recordScope: TENANT_B })).toThrow(/AUTHORITY_SCOPE_MISMATCH/)
@@ -251,15 +246,16 @@ describe("job dispatcher authority", () => {
   function run(job: StoredJob, config: Record<string, unknown> = {}) {
     const markFailed = vi.fn(async (..._args: unknown[]) => ({ applied: true as const }))
     const execute = vi.fn(async (..._args: unknown[]) => ({ success: true as const }))
+    const claimDue = vi.fn(async (..._args: unknown[]) => [asReserved(job)])
     const store = {
-      enqueue: vi.fn(), getById: vi.fn(), getByCorrelationId: vi.fn(), getLatestPriorScheduleExecution: vi.fn(), getByIdempotencyKey: vi.fn(), cancel: vi.fn(), findPending: vi.fn(),
-      claimDue: vi.fn(async () => [job]), renewLease: vi.fn(async () => true), markSucceeded: vi.fn(async () => ({ applied: true as const })), markRetrying: vi.fn(async () => ({ applied: true as const })), markFailed,
+      enqueue: vi.fn(), getById: vi.fn(), getByCorrelationId: vi.fn(), getLatestPriorScheduleExecution: vi.fn(), getByIdempotencyKey: vi.fn(), cancel: vi.fn(), findPending: vi.fn(), ...reserveStartFixture(),
+      claimDue, renewLease: vi.fn(async () => true), markSucceeded: vi.fn(async () => ({ applied: true as const })), markRetrying: vi.fn(async () => ({ applied: true as const })), markFailed,
     }
     const reg = createJobRegistry()
     reg.register(definition({ type: "job", version: 1, scope: "tenant", execute }))
     const warn: unknown[] = []
     const telemetry = { emit: (event: unknown) => { warn.push(event) } }
-    return dispatchDueJobs({ store: store as never, registry: reg, workerId: "w1", leaseDurationMs: 900, claimLimit: 5, requester: { scope: "system" }, telemetry, ...config } as never).then((result) => ({ result, markFailed, execute, warn }))
+    return dispatchDueJobs({ store: store as never, registry: reg, workerId: "w1", leaseDurationMs: 900, claimLimit: 5, requester: { scope: "system" }, telemetry, ...config } as never).then((result) => ({ result, markFailed, execute, warn, claimDue }))
   }
 
   it("builds the run context from the stored authority", async () => {
@@ -278,19 +274,18 @@ describe("job dispatcher authority", () => {
     expect(markFailed.mock.calls[0]![0]).toMatchObject({ status: "dead_letter", error: expect.stringContaining("AUTHORITY_MISSING") })
   })
 
-  it("runs a legacy job as the named system identity and logs it", async () => {
-    const { result, execute, warn } = await run(tenantJob({ authority: null }), { legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })
-    expect(result.succeeded).toBe(1)
-    const context = execute.mock.calls[0]![0] as { authority: { source: string; identity: { actor: { id: string; kind: string } }; scope: unknown } }
-    expect(context.authority.source).toBe("legacy-system")
-    expect(context.authority.identity.actor).toMatchObject({ id: "migration-bot", kind: "system" })
-    expect(context.authority.scope).toEqual(TENANT_A)
-    expect(JSON.stringify(warn)).toContain("legacyAuthority")
+  it("has no legacyAuthority option: an authority-less job is dead-lettered and reported even when the option is passed", async () => {
+    const { result, markFailed, execute } = await run(tenantJob({ authority: null }), { legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })
+    expect(execute).not.toHaveBeenCalled()
+    expect(result.succeeded).toBe(0)
+    expect(result.deadLettered).toBe(1)
+    expect(result.errors).toEqual([expect.objectContaining({ jobId: "job-1", action: "dead_letter", error: expect.stringContaining("AUTHORITY_MISSING") })])
+    expect(markFailed.mock.calls[0]![0]).toMatchObject({ status: "dead_letter", error: expect.stringContaining("AUTHORITY_MISSING") })
   })
 
-  it("does not let the legacy opt-in override stored authority", async () => {
-    const { execute } = await run(tenantJob({ authority: testAuthority(TENANT_A, { actorId: "alice" }) }), { legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })
-    expect((execute.mock.calls[0]![0] as { authority: { source: string } }).authority.source).toBe("stored")
+  it("always asks the store to claim only jobs that carry authority", async () => {
+    const { claimDue } = await run(tenantJob({ authority: testAuthority(TENANT_A) }))
+    expect(claimDue).toHaveBeenCalledWith(expect.objectContaining({ requireAuthority: true }))
   })
 
   it("fails closed when tenant A authority sits on a tenant B job", async () => {
@@ -392,10 +387,12 @@ describe("workflow dispatcher authority", () => {
     expect(result.failed).toBe(1)
     expect((commits[0]!.failure as { code: string }).code).toBe("AUTHORITY_MISSING")
   })
-  it("runs a legacy instance only with the opt-in", async () => {
-    const { result, seen } = await run(instance(), { legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })
-    expect(result.advanced).toBe(1)
-    expect((seen[0] as { authority: { source: string } }).authority.source).toBe("legacy-system")
+  it("has no legacyAuthority option: an authority-less instance fails closed even when the option is passed", async () => {
+    const { result, seen, commits } = await run(instance(), { legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })
+    expect(seen).toHaveLength(0)
+    expect(result.advanced).toBe(0)
+    expect(result.failed).toBe(1)
+    expect((commits[0]!.failure as { code: string }).code).toBe("AUTHORITY_MISSING")
   })
   it("rejects another tenant's authority and a denied revalidation", async () => {
     const wrong = await run(instance({ authority: testAuthority(TENANT_B) }))
@@ -470,35 +467,52 @@ describe("inbox replay authority", () => {
   })
 })
 
-describe("upgrade safety: authority-less rows are not claimed", () => {
+describe("upgrade safety: authority-less rows are never claimed", () => {
   const LEGACY = { mode: "system-identity", identityId: "bot" } as const
   function jobRun(config: Record<string, unknown>, waiting?: number) {
     const claimDue = vi.fn(async (..._args: unknown[]) => [] as never[])
     const countWithoutAuthority = vi.fn(async (..._args: unknown[]) => waiting ?? 0)
     const events: Array<{ name?: string; severity?: string; attributes?: Record<string, unknown>; message?: string }> = []
-    const store = { claimDue, ...(waiting === undefined ? {} : { countWithoutAuthority }) }
+    const store = { claimDue, ...reserveStartFixture(), ...(waiting === undefined ? {} : { countWithoutAuthority }) }
     return dispatchDueJobs({ store: store as never, registry: createJobRegistry(), workerId: "w", leaseDurationMs: 900, claimLimit: 5, requester: { scope: "system" }, telemetry: { emit: (event: never) => { events.push(event) } }, ...config } as never).then(() => ({ claimDue, countWithoutAuthority, events }))
   }
-  it("asks the store for authority-bearing jobs only, unless legacyAuthority is set", async () => {
+  it("always asks the store for authority-bearing jobs only; a legacyAuthority option changes nothing", async () => {
     expect((await jobRun({})).claimDue.mock.calls[0]![0]).toMatchObject({ requireAuthority: true })
-    expect("requireAuthority" in ((await jobRun({ legacyAuthority: LEGACY })).claimDue.mock.calls[0]![0] as object)).toBe(false)
+    expect((await jobRun({ legacyAuthority: LEGACY })).claimDue.mock.calls[0]![0]).toMatchObject({ requireAuthority: true })
   })
   it("warns with the count of waiting authority-less jobs, and only when it matters", async () => {
     const warned = await jobRun({}, 3)
     expect(JSON.stringify(warned.events)).toContain("Jobs without execution authority are waiting")
-    expect(JSON.stringify(warned.events)).toContain("3")
+    expect(JSON.stringify(warned.events)).toContain('"waiting":3')
     expect(JSON.stringify((await jobRun({}, 0)).events)).not.toContain("without execution authority")
     const opted = await jobRun({ legacyAuthority: LEGACY }, 5)
-    expect(opted.countWithoutAuthority).not.toHaveBeenCalled()
+    expect(JSON.stringify(opted.events)).toContain("Jobs without execution authority are waiting")
     const failing = await jobRun({}, 1)
     expect(failing.countWithoutAuthority).toHaveBeenCalledOnce()
   })
   it("reports a failed count instead of reading it as nothing waiting", async () => {
     const events: Array<Record<string, unknown>> = []
-    const store = { claimDue: vi.fn(async () => []), countWithoutAuthority: vi.fn(async () => { throw new Error("store is down") }) }
+    const store = { claimDue: vi.fn(async () => []), ...reserveStartFixture(), countWithoutAuthority: vi.fn(async () => { throw new Error("store is down") }) }
     await expect(dispatchDueJobs({ store: store as never, registry: createJobRegistry(), workerId: "w", leaseDurationMs: 900, claimLimit: 5, requester: { scope: "system" }, telemetry: { emit: (event: never) => { events.push(event) } } } as never)).resolves.toMatchObject({ claimed: 0 })
     expect(JSON.stringify(events)).toContain("Could not count jobs waiting without execution authority")
     expect(JSON.stringify(events)).toContain("store is down")
+  })
+  it("workflow dispatcher reports the waiting authority-less instances exactly, and only when there are some", async () => {
+    const dispatchWith = async (countWithoutAuthority: (() => Promise<number>) | undefined, telemetry: boolean) => {
+      const events: Array<{ name: string; severity: string; attributes: Record<string, unknown> }> = []
+      const store = { claimDue: vi.fn(async () => [] as never[]), ...(countWithoutAuthority ? { countWithoutAuthority } : {}) }
+      await dispatchWorkflows({ store: store as never, registry: {} as never, workerId: "w", claimLimit: 1, leaseDurationMs: 1000, ...(telemetry ? { telemetry: { emit: (event: never) => { events.push(event) } } } : {}) } as never)
+      return events
+    }
+    const waiting = await dispatchWith(async () => 3, true)
+    expect(waiting).toEqual([expect.objectContaining({ name: "workflow.dispatch.instances_without_authority", severity: "warn", attributes: expect.objectContaining({ component: "workflow", waiting: 3 }) })])
+    expect(await dispatchWith(async () => 0, true)).toEqual([])
+    await expect(dispatchWith(async () => 3, false)).resolves.toEqual([])
+    const failed = await dispatchWith(async () => { throw new TypeError("count down") }, true)
+    expect(failed).toEqual([expect.objectContaining({ name: "workflow.dispatch.authority_count_failed", severity: "warn", attributes: expect.objectContaining({ component: "workflow", errorName: "TypeError" }) })])
+    const unnamed = await dispatchWith(async () => { throw "boom" }, true)
+    expect(unnamed).toEqual([expect.objectContaining({ name: "workflow.dispatch.authority_count_failed", attributes: expect.objectContaining({ errorName: "unknown" }) })])
+    await expect(dispatchWith(async () => { throw new Error("count down") }, false)).resolves.toEqual([])
   })
   it("workflow dispatcher claims with requireAuthority and warns", async () => {
     const run = async (options: Record<string, unknown>, waiting: number) => {
@@ -511,7 +525,7 @@ describe("upgrade safety: authority-less rows are not claimed", () => {
     expect(strict.claimDue.mock.calls[0]![0]).toMatchObject({ requireAuthority: true })
     expect(JSON.stringify(strict.events)).toContain("workflow.dispatch.instances_without_authority")
     const opted = await run({ legacyAuthority: LEGACY }, 2)
-    expect("requireAuthority" in (opted.claimDue.mock.calls[0]![0] as object)).toBe(false)
-    expect(opted.events).toEqual([])
+    expect(opted.claimDue.mock.calls[0]![0]).toMatchObject({ requireAuthority: true })
+    expect(JSON.stringify(opted.events)).toContain("workflow.dispatch.instances_without_authority")
   })
 })

@@ -11,7 +11,6 @@ import {
   type ExecutionIdentity,
   type ExecutionScope,
   type ExecutionScopeId,
-  type Principal,
   type RequestContext,
 } from "../domain"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
@@ -437,26 +436,15 @@ export class DurableExecutionAuthorityError extends Error {
   }
 }
 
-/**
- * Explicit, deprecated opt-in to run records that have no stored authority (rows written before 0.4.3) under a NAMED system
- * identity. Removed in 0.5.0: re-enqueue the work from a trusted operation, or backfill the authority column.
- * @deprecated Migration aid only; removed in 0.5.0.
- */
-export interface LegacyExecutionAuthorityOptIn {
-  readonly mode: "system-identity"
-  /** The id of the system principal such rows run as. It is recorded on the run context and in telemetry. */
-  readonly identityId: string
-}
-
 /** The authority a worker runs one record under. */
 export interface ExecutionAuthorityContext {
-  /** `stored`: the record's own authority. `legacy-system`: the deprecated opt-in for records without one. */
-  readonly source: "stored" | "legacy-system"
+  /** Always `stored`: the run context is derived from the record's own authority and from nothing else. */
+  readonly source: "stored"
   readonly identity: ExecutionIdentity
   readonly scope: ExecutionScope
   readonly scopeId: ExecutionScopeId
-  /** The stored authority; absent for `legacy-system`. */
-  readonly authority?: DurableExecutionAuthorityV1
+  /** The stored authority the context was derived from. */
+  readonly authority: DurableExecutionAuthorityV1
 }
 
 export interface ResolveRunAuthorityArgs {
@@ -471,14 +459,11 @@ export interface ResolveRunAuthorityArgs {
   readonly recordDefinitionVersion?: number
   /** The version of the definition that will run (after any upcast). */
   readonly runDefinitionVersion: number
-  readonly legacy?: LegacyExecutionAuthorityOptIn
-  /** Read only when the legacy opt-in builds an identity, so a stored authority costs no clock read. */
-  readonly now: () => Date
 }
 
 /**
  * Derives the run context from stored authority only. Fails closed (`DurableExecutionAuthorityError`) when the record has no
- * authority (unless the legacy opt-in is set), when the authority is not a decoded one, when its scope differs from the
+ * authority, when the authority is not a decoded one, when its scope differs from the
  * record's, or when the definition version rule is not met. It never reads an ambient identity.
  */
 export function resolveRunAuthority(args: ResolveRunAuthorityArgs): ExecutionAuthorityContext {
@@ -486,18 +471,7 @@ export function resolveRunAuthority(args: ResolveRunAuthorityArgs): ExecutionAut
   const recordScopeId = encodeExecutionScopeId(recordScope)
   const stored = args.stored
   if (stored === null || stored === undefined) {
-    if (args.legacy === undefined) {
-      throw new DurableExecutionAuthorityError("AUTHORITY_MISSING", "the record has no stored execution authority (written before 0.4.3 or enqueued without one); re-enqueue it from a trusted operation or opt in to legacyAuthority during migration")
-    }
-    if (args.legacy.mode !== "system-identity" || typeof args.legacy.identityId !== "string" || args.legacy.identityId.trim().length === 0) {
-      throw new ConfigurationError("legacyAuthority must name a system identity")
-    }
-    const principal: Principal = {
-      id: args.legacy.identityId,
-      kind: "system",
-      authentication: { kind: "authenticated", method: "legacy-row-migration", authenticatedAt: args.now().toISOString() },
-    }
-    return Object.freeze({ source: "legacy-system" as const, identity: Object.freeze({ actor: principal, subject: principal }), scope: recordScope, scopeId: recordScopeId })
+    throw new DurableExecutionAuthorityError("AUTHORITY_MISSING", "the record has no stored execution authority (written before 0.4.3 or enqueued without one); it is never run: backfill its authority column or re-enqueue it from a trusted operation")
   }
   // A stored authority is read from the record's own column, so it is validated structurally (a store or a snapshot may have
   // copied it, which would lose a decode-time brand) rather than trusted by identity.
@@ -543,7 +517,7 @@ export interface ExecutionAuthorityRevalidator {
 
 /** Whether running under this context calls the revalidator at all (a stored authority with `revalidate-on-run`). */
 export function requiresExecutionAuthorityRevalidation(context: ExecutionAuthorityContext): boolean {
-  return context.source === "stored" && context.authority !== undefined && context.authority.revalidation.kind !== "none"
+  return context.authority.revalidation.kind !== "none"
 }
 
 /**
@@ -554,7 +528,7 @@ export function requiresExecutionAuthorityRevalidation(context: ExecutionAuthori
  */
 export async function revalidateStoredExecutionAuthority(context: ExecutionAuthorityContext, work: ExecutionAuthorityWork, revalidator: ExecutionAuthorityRevalidator | undefined, signal?: AbortSignal): Promise<void> {
   const authority = context.authority
-  if (!requiresExecutionAuthorityRevalidation(context) || !authority || authority.revalidation.kind === "none") return
+  if (authority.revalidation.kind === "none") return
   if (!revalidator) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATOR_MISSING", `the authority requires ${authority.revalidation.method} revalidation but no authorityRevalidator is configured`)
   let allowed: boolean
   try {

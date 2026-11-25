@@ -138,10 +138,10 @@ describe("deferral of a job no definition can run", () => {
   it("retries a failed release once, stamping the second call from a fresh clock reading", async () => {
     const clock = fakeClock({ step: 1000 })
     const run = await runOnce({ noTelemetry: true, ...unknown, config: { clock }, prepare: (mocks) => mocks.release.mockRejectedValueOnce(new Error("release boom")).mockResolvedValueOnce({ applied: true }) })
-    // claimDue reads the clock first, so the deferral decision is the second reading.
-    const decision = new Date(NOW.getTime() + 1000)
+    // claimDue reads the clock first and start the second, so the deferral decision is the third reading.
+    const decision = new Date(NOW.getTime() + 2000)
     const reason = `Unknown job definition: job@1${SINCE_MARKER(decision.toISOString())}`
-    expect(run.mocks.release.mock.calls.map(([args]) => args.nextAttemptAt)).toEqual([new Date(decision.getTime() + 900), new Date(NOW.getTime() + 2000 + 900)])
+    expect(run.mocks.release.mock.calls.map(([args]) => args.nextAttemptAt)).toEqual([new Date(decision.getTime() + 900), new Date(NOW.getTime() + 3000 + 900)])
     expect(run.mocks.release.mock.calls.map(([args]) => args.reason)).toEqual([reason, reason])
     expect(run.result).toMatchObject({ retried: 1 })
   })
@@ -158,8 +158,8 @@ describe("deferral of a job no definition can run", () => {
   it("falls back to consuming an attempt when the release keeps failing, stamped from a fresh reading", async () => {
     const clock = fakeClock({ step: 1000 })
     const run = await runOnce({ noTelemetry: true, ...unknown, config: { clock }, prepare: (mocks) => mocks.release.mockRejectedValue(new Error("release boom")) })
-    const reason = `Unknown job definition: job@1${SINCE_MARKER(new Date(NOW.getTime() + 1000).toISOString())}`
-    expect(run.mocks.markRetrying.mock.calls).toStrictEqual([[{ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", nextAttemptAt: new Date(NOW.getTime() + 3000 + 900), error: reason, attempt: 1 }]])
+    const reason = `Unknown job definition: job@1${SINCE_MARKER(new Date(NOW.getTime() + 2000).toISOString())}`
+    expect(run.mocks.markRetrying.mock.calls).toStrictEqual([[{ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", nextAttemptAt: new Date(NOW.getTime() + 4000 + 900), error: reason, attempt: 1 }]])
     expect(run.result).toMatchObject({ retried: 1 })
     expect(run.rec.find("Job deferred: unknown definition")).toEqual([])
   })
@@ -167,7 +167,7 @@ describe("deferral of a job no definition can run", () => {
   it("uses markRetrying directly when the store cannot release, stamped from the decision reading", async () => {
     const clock = fakeClock({ step: 1000 })
     const run = await runOnce({ noTelemetry: true, ...unknown, withRelease: false, config: { clock } })
-    const decision = new Date(NOW.getTime() + 1000)
+    const decision = new Date(NOW.getTime() + 2000)
     const reason = `Unknown job definition: job@1${SINCE_MARKER(decision.toISOString())}`
     expect(run.mocks.markRetrying.mock.calls).toStrictEqual([[{ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", nextAttemptAt: new Date(decision.getTime() + 900), error: reason, attempt: 1 }]])
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: reason, action: "retry" }])
@@ -249,8 +249,8 @@ describe("a claimed job whose execution setup fails", () => {
   it("stamps the release from a fresh clock reading", async () => {
     const clock = fakeClock({ step: 5000 })
     const run = await runOnce({ noTelemetry: true, config: { ...failingIds(), clock } })
-    // Reads: claimDue, execution start, then the hand-back reading.
-    expect(run.mocks.release.mock.calls[0]?.[0].nextAttemptAt).toEqual(new Date(NOW.getTime() + 10_000 + 900))
+    // Reads: claimDue, start, execution start, then the hand-back reading.
+    expect(run.mocks.release.mock.calls[0]?.[0].nextAttemptAt).toEqual(new Date(NOW.getTime() + 15_000 + 900))
   })
 
   it("falls back to the system clock when the dispatcher clock returns an invalid date or throws", async () => {

@@ -53,7 +53,7 @@ export interface WorkflowInstance {
   readonly failure?: WorkflowFailure | null
   /**
    * The authority captured when the instance was started: the only source of the identity its steps run as. Null or absent for
-   * an instance started before 0.4.3 or without one: it fails closed (see `WorkflowDispatchOptions.legacyAuthority`).
+   * an instance started before 0.4.3 or without one: it fails closed and is never run.
    */
   readonly authority?: DurableExecutionAuthorityV1 | null | undefined
   readonly leaseOwner: string | null
@@ -82,7 +82,7 @@ export type WorkflowStepResult =
 export interface WorkflowStepContext {
   readonly instanceId: string
   readonly executionScope: ExecutionScope
-  /** The authority this step runs under, derived only from the instance's stored authority (or the deprecated legacy opt-in). */
+  /** The authority this step runs under, derived only from the instance's stored authority. */
   readonly authority: ExecutionAuthorityContext
   readonly attempt: number
   readonly variables: Readonly<Record<string, unknown>>

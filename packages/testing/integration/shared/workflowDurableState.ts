@@ -1,6 +1,6 @@
 import { expect } from "vitest"
 import { applyWorkflowStep, createWorkflowRegistry, defineWorkflow, dispatchWorkflows, type WorkflowStepContext, type WorkflowStepResult, type WorkflowStore } from "@xonava/core/workflow"
-import { LEGACY_AUTHORITY } from "./executionAuthority.js"
+import { authorityFor } from "./executionAuthority.js"
 
 const scope = { kind: "tenant", tenantId: "t1" } as const
 const decode = (value: unknown) => value as Record<string, unknown>
@@ -9,7 +9,7 @@ const noRetry = { maxAttempts: 1, initialDelayMs: 10, backoffMultiplier: 2, maxD
 
 async function drain(store: WorkflowStore, registry: ReturnType<typeof createWorkflowRegistry>, id: string, workerId: string): Promise<void> {
   for (let index = 0; index < 5; index++) {
-    await dispatchWorkflows({ legacyAuthority: LEGACY_AUTHORITY, store, registry, workerId, claimLimit: 100, leaseDurationMs: 30_000 })
+    await dispatchWorkflows({ store, registry, workerId, claimLimit: 100, leaseDurationMs: 30_000 })
     const current = await store.get(id)
     if (current?.status !== "pending") return
   }
@@ -29,7 +29,7 @@ export async function assertWorkflowDurableState(store: WorkflowStore, prefix: s
     approve: { ...step("approve", async (context) => context.signal ? { kind: "complete", variables: { approved: true } } : { kind: "wait", signal: "go" }), retry: noRetry },
   } }))
   const waitId = `${prefix}-wait-1`
-  await store.start({ id: waitId, workflowType: waitType, workflowVersion: 1, executionScope: scope, initialStep: "approve", variables: {} })
+  await store.start({ id: waitId, workflowType: waitType, workflowVersion: 1, executionScope: scope, initialStep: "approve", variables: {}, authority: authorityFor(scope) })
   await drain(store, registry, waitId, `${prefix}-w`)
   expect(await store.get(waitId)).toMatchObject({ status: "waiting", waitingSignal: "go", stepAttempt: 0 })
   expect(await store.deliverSignal({ id: `${prefix}-sig-1`, instanceId: waitId, name: "go", payload: {} })).toMatchObject({ delivered: true })
@@ -38,7 +38,7 @@ export async function assertWorkflowDurableState(store: WorkflowStore, prefix: s
 
   // The store's signal wake resets an attempt count persisted by older code.
   const legacyId = `${prefix}-wait-legacy`
-  await store.start({ id: legacyId, workflowType: waitType, workflowVersion: 1, executionScope: scope, initialStep: "approve", variables: {} })
+  await store.start({ id: legacyId, workflowType: waitType, workflowVersion: 1, executionScope: scope, initialStep: "approve", variables: {}, authority: authorityFor(scope) })
   const [claim] = (await store.claimDue({ workerId: `${prefix}-legacy`, limit: 100, leaseDurationMs: 30_000 })).filter((entry) => entry.instance.id === legacyId)
   expect(claim).toBeDefined()
   const fence = { instanceId: legacyId, workerId: claim!.workerId, claimToken: claim!.claimToken, revision: claim!.instance.revision }
@@ -58,8 +58,8 @@ export async function assertWorkflowDurableState(store: WorkflowStore, prefix: s
     b: step("b", async (context) => { seen.push(context.variables.amountCents); return { kind: "complete" } }),
   } }))
   const upcastId = `${prefix}-upcast-1`
-  await store.start({ id: upcastId, workflowType: upcastType, workflowVersion: 1, executionScope: scope, initialStep: "a", variables: { amount: 5 } })
-  await dispatchWorkflows({ legacyAuthority: LEGACY_AUTHORITY, store, registry: upcasting, workerId: `${prefix}-u`, claimLimit: 100, leaseDurationMs: 30_000 })
+  await store.start({ id: upcastId, workflowType: upcastType, workflowVersion: 1, executionScope: scope, initialStep: "a", variables: { amount: 5 }, authority: authorityFor(scope) })
+  await dispatchWorkflows({ store, registry: upcasting, workerId: `${prefix}-u`, claimLimit: 100, leaseDurationMs: 30_000 })
   const advanced = await store.get(upcastId)
   expect(advanced).toMatchObject({ workflowVersion: 2, currentStep: "b", variables: { amountCents: 600 } })
   expect(advanced!.variables).not.toHaveProperty("amount")

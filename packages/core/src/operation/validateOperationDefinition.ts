@@ -18,6 +18,7 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
     throw new ValidationError("Operation definition key must be non-empty.")
   }
 
+  assertExecutionModeNotRemoved(definition)
   const kind = (definition as unknown as { kind?: unknown }).kind
   if (kind !== "read" && kind !== "mutation") {
     throw new ValidationError(`Invalid operation kind for operation ${definition.key}.`)
@@ -84,7 +85,6 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
     if (atomicity.retry !== undefined) {
       resolveTransactionRetry(atomicity.retry, definition.key)
       if (atomicity.mode !== "required") throw new ConfigurationError(`Transaction retry requires required atomicity for operation ${definition.key}.`)
-      if (definition.execution?.kind === "retryable-transaction") throw new ConfigurationError(`Transaction retry cannot be combined with retryable-transaction execution for operation ${definition.key}.`)
       if ("atomicBatch" in definition && definition.atomicBatch !== undefined) throw new ConfigurationError(`Transaction retry cannot be combined with an atomic-batch fallback for operation ${definition.key}: atomic batches have no interactive transaction to replay.`)
     }
     validateExecution(definition.execution, definition.key, atomicity.mode)
@@ -118,6 +118,16 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
   return cloneAndFreezeDefinition(definition)
 }
 
+/**
+ * `execution: { kind: "retryable-transaction" }` was removed in 0.5.0. A definition that still declares it is refused (a runtime
+ * check for JavaScript callers; the type is gone for TypeScript ones) with the replacement named, before any other validation.
+ */
+function assertExecutionModeNotRemoved(definition: { readonly key: string }): void {
+  const execution = (definition as { execution?: unknown }).execution
+  if (typeof execution !== "object" || execution === null || (execution as { kind?: unknown }).kind !== "retryable-transaction") return
+  throw new ConfigurationError(`Operation ${definition.key} uses execution { kind: "retryable-transaction" }, which was removed in 0.5.0. Declare atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } } instead.`)
+}
+
 function validateExecution(execution: unknown, operationKey: string, mode: string): void {
   if (execution === undefined) return
   if (typeof execution !== "object" || execution === null) throw new ValidationError(`Invalid execution configuration for operation ${operationKey}.`)
@@ -127,14 +137,9 @@ function validateExecution(execution: unknown, operationKey: string, mode: strin
     if (mode === "none") throw new ConfigurationError(`Transaction execution requires transactional atomicity for operation ${operationKey}.`)
     return
   }
-  if (candidate.kind !== "retryable-transaction") throw new ValidationError(`Invalid execution kind for operation ${operationKey}.`)
-  assertExactKeys(candidate, ["kind", "maxAttempts", "delay", "backoff", "maxDelay"], `execution for operation ${operationKey}`)
-  if (mode !== "required") throw new ConfigurationError(`Retryable transaction execution requires required atomicity for operation ${operationKey}.`)
-  if (!Number.isInteger(candidate.maxAttempts) || (candidate.maxAttempts as number) < 1 || (candidate.maxAttempts as number) > 5) throw new ValidationError(`Execution maxAttempts must be an integer from 1 through 5 for operation ${operationKey}.`)
-  if (!Number.isFinite(candidate.delay) || (candidate.delay as number) < 0) throw new ValidationError(`Execution delay must be finite and non-negative for operation ${operationKey}.`)
-  if (!Number.isFinite(candidate.backoff) || (candidate.backoff as number) < 1) throw new ValidationError(`Execution backoff must be finite and at least 1 for operation ${operationKey}.`)
-  if (!Number.isFinite(candidate.maxDelay) || (candidate.maxDelay as number) < (candidate.delay as number)) throw new ValidationError(`Execution maxDelay must be finite, non-negative, and at least delay for operation ${operationKey}.`)
+  throw new ValidationError(`Invalid execution kind for operation ${operationKey}.`)
 }
+
 function validateAuditAndOutbox<TInput, TResult, TCommand>(
   definition: OperationDefinition<TInput, TResult, TCommand>,
   atomicity: "none" | "preferred" | "required" | "atomic-batch",

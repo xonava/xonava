@@ -65,23 +65,35 @@ describe("validateOperationDefinition", () => {
     expect(() => validateOperationDefinition({
       key: "invalid-retry",
       kind: "read",
-       atomicity: { kind: "standard", mode: "required" }, execution: { kind: "retryable-transaction", maxAttempts: 6, delay: 0, backoff: 2, maxDelay: 100 },
+      atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 11, on: ["deadlock"] } },
       execute,
     })).toThrow("maxAttempts")
 
     expect(() => validateOperationDefinition({
       key: "invalid-retry-delay",
       kind: "read",
-       atomicity: { kind: "standard", mode: "required" }, execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 100, backoff: 2, maxDelay: 50 },
+      atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["deadlock"], backoff: { initialMs: 100, maxMs: 50 } } },
       execute,
-    })).toThrow("maxDelay")
+    })).toThrow(/maxDelayMs/)
 
     expect(() => validateOperationDefinition({
       key: "retry-without-transaction",
       kind: "read",
-       atomicity: { kind: "standard", mode: "none" }, execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 2, maxDelay: 0 },
+      atomicity: { kind: "standard", mode: "none", retry: { maxAttempts: 2, on: ["deadlock"] } },
       execute,
     })).toThrow("requires required atomicity")
+  })
+
+  it("refuses the removed retryable-transaction execution mode with a ConfigurationError naming atomicity.retry", () => {
+    const definition = {
+      key: "removed-mode",
+      kind: "read",
+      atomicity: { kind: "standard", mode: "required" },
+      execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 2, maxDelay: 0 },
+      execute,
+    } as never
+    expect(() => validateOperationDefinition(definition)).toThrow(ConfigurationError)
+    expect(() => validateOperationDefinition(definition)).toThrow(/removed in 0\.5\.0.*atomicity: \{ kind: "standard", mode: "required", retry: \{ maxAttempts, on \} \}/)
   })
 
   it("accepts valid audit and runtime capability configuration", () => {
