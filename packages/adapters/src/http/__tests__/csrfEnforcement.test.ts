@@ -12,6 +12,7 @@ import { CRUD } from "../crud"
 import type { SerializedResponse } from "../idempotency"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../../server"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
+import { allowUnrestricted } from "./allowUnrestricted"
 
 // TM8: cross-site request forgery on cookie-authenticated write routes. The
 // check is `deps.assertValidCsrf(request)`, run by every write handler built
@@ -133,7 +134,7 @@ function customWrite(p: Probes, options: { scope?: CrudScopeConfig; normalizatio
       key: `${MODULE}.update`,
       kind: "mutation",
       atomicity: { kind: "standard", mode: "required" },
-      authorization: { authorize: async () => ({ allowed: true }) },
+      authorization: allowUnrestricted,
       audit: { action: "person.custom", resourceType: "person", resolveResourceId: () => "r1" },
       execute,
     } as never,

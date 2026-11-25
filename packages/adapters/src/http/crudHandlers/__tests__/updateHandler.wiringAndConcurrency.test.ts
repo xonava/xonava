@@ -608,11 +608,11 @@ describe("update authorization and commit hooks", () => {
     const enforce = vi.fn()
     const h = await ready()
     const operation = { ...h.operation, enforceAbac: { enforce } }
-    expect(await h.capture.definition.authorization.authorize({ operation, input: input() } as never)).toEqual({ allowed: true })
+    expect(await h.capture.definition.authorization.authorize({ operation, input: input() } as never)).toMatchObject({ allowed: true })
     expect(enforce).toHaveBeenCalledTimes(2)
     expect(enforce.mock.calls[0]).toEqual(["update", row(), ["name"]])
     expect(enforce.mock.calls[1]).toEqual(["update", row({ name: "after" }), ["name"]])
-    expect(await h.capture.definition.authorization.authorize({ operation: h.operation, input: input() } as never)).toEqual({ allowed: true })
+    expect(await h.capture.definition.authorization.authorize({ operation: h.operation, input: input() } as never)).toMatchObject({ allowed: true })
   })
 
   const recordDependentBundle = () => bindAbacSecurityDigest({
@@ -650,25 +650,25 @@ describe("update authorization and commit hooks", () => {
     await expect(missingVersion.capture.definition.authorization.authorize({ operation: { ...missingVersion.operation, enforceAbac: { enforce } }, input: input({ expectedVersion: undefined }) } as never)).rejects.toEqual(new ConfigurationError(message))
 
     const satisfied = await ready(dependent)
-    await expect(satisfied.capture.definition.authorization.authorize({ operation: { ...satisfied.operation, enforceAbac: { enforce } }, input: input() } as never)).resolves.toEqual({ allowed: true })
+    await expect(satisfied.capture.definition.authorization.authorize({ operation: { ...satisfied.operation, enforceAbac: { enforce } }, input: input() } as never)).resolves.toMatchObject({ allowed: true })
 
     const configured = await ready({ ...dependent, entity: plainEntity(), optimisticConcurrency: { versionField: "version" } })
-    await expect(configured.capture.definition.authorization.authorize({ operation: { ...configured.operation, enforceAbac: { enforce } }, input: input() } as never)).resolves.toEqual({ allowed: true })
+    await expect(configured.capture.definition.authorization.authorize({ operation: { ...configured.operation, enforceAbac: { enforce } }, input: input() } as never)).resolves.toMatchObject({ allowed: true })
     await expect(configured.capture.definition.authorization.authorize({ operation: { ...configured.operation, enforceAbac: { enforce } }, input: input({ expectedVersion: undefined }) } as never)).rejects.toEqual(new ConfigurationError(message))
   })
 
   it("does not demand concurrency without record-dependent rules, for anonymous callers or without a bundle", async () => {
     const enforce = vi.fn()
     const plainRules = await ready({ entity: plainEntity() })
-    await expect(plainRules.capture.definition.authorization.authorize({ operation: { ...plainRules.operation, enforceAbac: { enforce } }, input: input({ expectedVersion: undefined }) } as never)).resolves.toEqual({ allowed: true })
+    await expect(plainRules.capture.definition.authorization.authorize({ operation: { ...plainRules.operation, enforceAbac: { enforce } }, input: input({ expectedVersion: undefined }) } as never)).resolves.toMatchObject({ allowed: true })
 
     const bundle = await recordDependentBundle()
     const base0 = baseOptions()
     const dependent = await ready({ adapterDeps: { ...base0.adapterDeps, resolveAbacBundle: async () => bundle }, entity: plainEntity() })
-    await expect(dependent.capture.definition.authorization.authorize({ operation: { ...mutationOperation(asAnonymous(dependent.context), dependent.persistence), enforceAbac: { enforce } }, input: input({ expectedVersion: undefined }) } as never)).resolves.toEqual({ allowed: true })
+    await expect(dependent.capture.definition.authorization.authorize({ operation: { ...mutationOperation(asAnonymous(dependent.context), dependent.persistence), enforceAbac: { enforce } }, input: input({ expectedVersion: undefined }) } as never)).resolves.toMatchObject({ allowed: true })
 
     const noBundle = await ready({ adapterDeps: { ...base0.adapterDeps, resolveAbacBundle: async () => null }, entity: plainEntity() })
-    await expect(noBundle.capture.definition.authorization.authorize({ operation: { ...noBundle.operation, enforceAbac: { enforce } }, input: input({ expectedVersion: undefined }) } as never)).resolves.toEqual({ allowed: true })
+    await expect(noBundle.capture.definition.authorization.authorize({ operation: { ...noBundle.operation, enforceAbac: { enforce } }, input: input({ expectedVersion: undefined }) } as never)).resolves.toMatchObject({ allowed: true })
   })
 
   it("asks the bundle resolver for this module with the request context", async () => {

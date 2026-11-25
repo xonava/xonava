@@ -465,10 +465,15 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Authorization
 
-- **Strict mutation-plan mode and atomic-batch.** `requireMutationPlan` does not support atomic-batch
-  mutations yet: they cannot carry a mutation plan (their commands are opaque), so the pipeline refuses
-  them with a `ConfigurationError` before authorizing. Keep the option off for environments that run
-  atomic-batch mutations.
+- **Strict mutation authority and atomic-batch.** Strict mutation authority is the default from 0.5.0
+  (`requireMutationPlan: false` on `createOperationContext` is the opt-out). Atomic-batch commands are
+  opaque, so no mutation plan can constrain them and any plan is rejected for an atomic batch. Under strict
+  mode an atomic-batch mutation therefore runs only if its definition declares `unconstrainedCommands: true`
+  and its authorizer allows it without a plan; without the flag it is refused with a `ConfigurationError`
+  before authorizing. The flag is a reviewable acknowledgement, not a constraint: those commands are
+  authorized by the operation's decision alone until adapter-bound command plans exist. The built-in CRUD
+  handlers declare it only for their atomic-batch (D1) fallback and use an unrestricted plan on providers
+  with interactive transactions.
 - **Read allowlists in the lowest tier.** A lowest-tier allow with a read map narrows the readable
   fields even when a higher tier decides the row, because read maps are allowlists.
 - **Soft deletes.** If an ABAC policy condition references a soft-delete field, plan-constrained soft

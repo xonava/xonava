@@ -8,6 +8,7 @@ import { normalizeCrudRequest } from "../crudHandlers/shared"
 import type { SerializedResponse } from "../idempotency"
 import type { FrameworkAdapterDeps } from "../../server"
 import { allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
+import { allowUnrestricted } from "./allowUnrestricted"
 
 const MODULE = "test.invoices"
 
@@ -209,7 +210,7 @@ describe("readCommittedRecord from a business-action write handler", () => {
         key: `${MODULE}.approve`,
         kind: "mutation",
         atomicity: { kind: "standard", mode: "required" },
-        authorization: { authorize: async () => ({ allowed: true }) },
+        authorization: allowUnrestricted,
         execute,
         after: async ({ operation, result }: { operation: { request?: RequestContext }; result: { id: string; version: number } }) => {
           const committedRecord = await readCommittedRecord(readArgs(operation.request!, { committedVersion: result.version }))

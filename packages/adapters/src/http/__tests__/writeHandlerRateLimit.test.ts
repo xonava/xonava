@@ -3,6 +3,7 @@ import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
 import type { FrameworkAdapterDeps } from "../../server"
 import { allowAllAbacBundle, canonicalRequestNormalization } from "./canonicalRequest"
 import type { PersistenceProvider } from "@xonava/core/persistence"
+import { allowUnrestricted } from "./allowUnrestricted"
 
 const rateLimit = { config: { max: 1, timeWindow: "1 minute" }, consistency: "best-effort" as const }
 
@@ -51,7 +52,7 @@ describe("HTTP write handler rate-limit configuration", () => {
         key: "test.module.create",
         kind: "mutation",
         atomicity: { kind: "standard", mode: "required" },
-        authorization: { authorize: async () => ({ allowed: true }) },
+        authorization: allowUnrestricted,
         audit: {
           action: "test.created",
           resourceType: "test",
@@ -82,7 +83,7 @@ describe("HTTP write handler rate-limit configuration", () => {
       rateLimit,
       skipCapabilityCheck: true,
       createPersistence: vi.fn(() => createPersistence()),
-      definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute } as never,
+      definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute } as never,
       resolveInput: vi.fn(async () => ({})),
     })
 

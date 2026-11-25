@@ -3,6 +3,7 @@ import { encodeExecutionScopeId } from "@xonava/core/domain"
 import type { OutboxSinkFactory } from "@xonava/core/events"
 import { createOperationContext, runOperation, type StandardMutationOperationDefinition, type TransactionRetryConfig } from "@xonava/core/operation"
 import type { PersistenceProvider, UnversionedEntityDescriptor } from "@xonava/core/persistence"
+import { allowUnrestricted } from "./allowUnrestricted.js"
 
 export interface RetryRow { id: string; amount: number }
 
@@ -19,11 +20,11 @@ export interface WholeOperationRetryHarness {
 }
 
 const scope = { kind: "platform", platformKey: "retry" } as const
-const allow = { authorize: async () => ({ allowed: true }) }
+const allow = allowUnrestricted("id", "amount")
 const actor = { id: "retry-user", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2026-09-10T00:00:00.000Z" } }
 
-export const environmentFor = (harness: WholeOperationRetryHarness, prefix: string) => ({
-  ...createOperationContext({ persistence: harness.persistence, runtimeCapabilities: { deferredExecution: false, cache: false }, outboxSinkFactory: harness.outboxSinkFactory }),
+export const environmentFor = (harness: WholeOperationRetryHarness, prefix: string, options: { requireMutationPlan?: boolean } = {}) => ({
+  ...createOperationContext({ persistence: harness.persistence, runtimeCapabilities: { deferredExecution: false, cache: false }, outboxSinkFactory: harness.outboxSinkFactory, ...options }),
   request: { requestId: `${prefix}-request`, correlationId: `${prefix}-correlation`, identity: { actor, subject: actor }, scope, scopeId: encodeExecutionScopeId(scope) } as never,
 })
 

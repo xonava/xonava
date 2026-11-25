@@ -295,6 +295,7 @@ describe("authorization decision and plan enforcement", () => {
         key: "predicate-batch",
         kind: "mutation",
         atomicity: { kind: "atomic-batch" },
+        unconstrainedCommands: true,
         authorization: { authorize: async () => ({ allowed: true, plan: plan({ operationKind: "mutation", mandatoryResourcePredicate: Predicate.eq("tenantId", "tenant-1") }) }) },
         prepare,
       },

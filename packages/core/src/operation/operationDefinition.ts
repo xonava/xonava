@@ -95,6 +95,13 @@ export interface StandardMutationOperationDefinition<TInput, TResult> extends Om
   execute: (args: { operation: MutationOperationContext; input: TInput }) => MaybePromise<TResult>
   /** Optional adapter-native fallback when interactive transactions are unavailable. */
   atomicBatch?: {
+    /**
+     * The same acknowledgement as `AtomicBatchOperationDefinition.unconstrainedCommands`, for the fallback path:
+     * under strict mutation authority (the default) the fallback runs only when this is `true`, and then only
+     * when the authorizer allows without a plan (it must not return one when the provider has no interactive
+     * transactions). Must be the boolean `true`.
+     */
+    unconstrainedCommands?: true
     prepare: (args: {
       operation: AtomicBatchPreparationContext<unknown>
       input: TInput
@@ -136,6 +143,13 @@ export interface AtomicBatchOperationDefinition<TInput, TResult, TCommand = unkn
   kind: "mutation"
   authorization: OperationAuthorizationPort<TInput>
   atomicity: AtomicBatchAtomicity
+  /**
+   * Explicit acknowledgement that this batch's commands are opaque adapter values that no authorization plan
+   * can constrain. Under strict mutation authority (the default, `requireMutationPlan !== false`) an
+   * atomic-batch mutation runs only when this is `true` AND its authorizer allows it without a plan; any
+   * mutation plan is still rejected. Not needed with `requireMutationPlan: false`. Must be the boolean `true`.
+   */
+  unconstrainedCommands?: true
   afterCommit?: AfterCommitHook<TInput, TResult> | AfterCommitHook<TInput, TResult>[]
   prepare: (args: { operation: AtomicBatchPreparationContext<TCommand>; input: TInput }) => MaybePromise<PreparedAtomicBatch<TCommand, TResult>>
 }

@@ -12,7 +12,7 @@ import { hasObjectStoreCapability, requireCapability, requireRuntimeCapability }
 import { COMPILED_DURABLE_FORMAT_REGISTRY_V1 } from "../../serialization/formatRegistry"
 import { createAuthorizedExecutionPlan, isAuthorizedExecutionPlan } from "../../security/authorizedExecutionPlan"
 import { createPlanConstrainedPersistenceProvider } from "../../operation/authorizationPlanEnforcement"
-import { createOperationContext } from "../../operation/operationContext"
+import { createOperationContext as createStrictOperationContext } from "../../operation/operationContext"
 import { runOperation } from "../../operation/operationPipeline"
 import { validateOperationDefinition } from "../../operation/validateOperationDefinition"
 import { assertExecutionActive, createExecutionDeadline } from "../../operation/deadline"
@@ -21,6 +21,10 @@ import { decodeCursor, encodeCursor } from "../../query/cursorCodec"
 import { checkRateLimit, enforceRateLimit } from "../../rate-limit/rateLimit"
 import { ConfigurationError, Predicate, RetryablePersistenceError } from "../../domain"
 import type { InteractiveTransactionProvider, PersistenceProvider } from "../../persistence/provider"
+
+// These tests exercise pipeline mechanics, not mutation authority: their authorizers allow without a plan, so
+// they opt out of the strict default (strict authority is covered by mutationAuthorityPlan.test.ts).
+const createOperationContext: typeof createStrictOperationContext = (args) => createStrictOperationContext({ requireMutationPlan: false, ...args })
 
 const caps = { deferredExecution: false, cache: false }
 const principal = { id: "u", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2026-09-17T00:00:00Z" } } as const
