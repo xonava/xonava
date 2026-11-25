@@ -115,7 +115,7 @@ describe("nested operations join the parent transaction", () => {
     // The parent cancels the still-running child and waits for it before its
     // transaction ends, so the child must observe its signal to settle.
     let aborted = false
-    const slow = read<null, string>({ key: "slow", kind: "read", execute: ({ operation }) => new Promise<string>((resolve) => { operation.signal.addEventListener("abort", () => { aborted = true; resolve("late") }, { once: true }) }) })
+    const slow = read<null, string>({ key: "slow", kind: "read", exposure: "public", execute: ({ operation }) => new Promise<string>((resolve) => { operation.signal.addEventListener("abort", () => { aborted = true; resolve("late") }, { once: true }) }) })
     await expect(runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities }),
       definition: mutation({
@@ -130,7 +130,7 @@ describe("nested operations join the parent transaction", () => {
   it("enforces the nesting-depth budget through execute contexts", async () => {
     const { root } = recordingProvider()
     const recursive: StandardReadOperationDefinition<null, string> = read<null, string>({
-      key: "recursive", kind: "read",
+      key: "recursive", kind: "read", exposure: "public",
       execute: ({ operation }) => operation.invoke(recursive, null),
     })
     await expect(runOperation({
@@ -144,7 +144,7 @@ describe("nested operations join the parent transaction", () => {
     const { root, log } = recordingProvider()
     await expect(runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities }),
-      definition: read({ key: "reader", kind: "read", execute: ({ operation }) => operation.invoke(child(log), "a") }),
+      definition: read({ key: "reader", kind: "read", exposure: "public", execute: ({ operation }) => operation.invoke(child(log), "a") }),
       input: null,
     })).rejects.toThrow("Read operation cannot invoke mutation")
   })
@@ -161,7 +161,7 @@ describe("nested operations join the parent transaction", () => {
 
   it("reports a child's post-commit failures on the parent outcome", async () => {
     const { root } = recordingProvider()
-    const failing: OperationDefinition<null, string> = { key: "failing-hook", kind: "read", execute: () => "x", afterCommit: async () => { throw new Error("hook boom") } }
+    const failing: OperationDefinition<null, string> = { key: "failing-hook", kind: "read", exposure: "public", execute: () => "x", afterCommit: async () => { throw new Error("hook boom") } }
     const outcome = await runOperationDetailed({
       operation: createOperationContext({ persistence: root, runtimeCapabilities }),
       definition: mutation({ key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: ({ operation }) => operation.invoke(failing, null) }),

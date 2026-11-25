@@ -50,7 +50,7 @@ function placeOrderPlan(packageName: string, packageVersion: string, adapterBuil
   registry.register({ kind: "policy", key: "p", definitionVersion: 1, config: {} })
   registry.register({ kind: "scopeResolver", key: "host-tenant", definitionVersion: 1, allowedTargetKinds: ["tenant"] })
   registry.register({ kind: "datasource", key: "primary", definitionVersion: 1, adapter: packageName, adapterBuildId, capabilities: ["transactions"] } as never)
-  registry.register({ kind: "operation", key: "placeOrder", definitionVersion: 1 })
+  registry.register({ kind: "operation", key: "placeOrder", definitionVersion: 1, operationKind: "mutation" })
   registry.register({
     kind: "route", key: "placeOrder-route", definitionVersion: 1, method: "post", path: "/orders", operationKey: "placeOrder", exposure: "authenticated",
     scopeResolution: { kind: "resolver", resolverKey: "host-tenant", allowedTargetKinds: ["tenant"] },

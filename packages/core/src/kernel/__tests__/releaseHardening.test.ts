@@ -79,7 +79,7 @@ describe("release hardening regression chains", () => {
   })
   it("rejects inherited authorization decision plans before execution", async () => {
     const execute = vi.fn()
-    await expect(runOperation({ operation: createOperationContext({ persistence: provider(), runtimeCapabilities: caps }), input: {}, definition: { key: "read", kind: "read", authorization: { authorize: async () => Object.assign(Object.create({ plan: authorityPlan() }), { allowed: true }) }, execute } })).rejects.toThrow(ConfigurationError)
+    await expect(runOperation({ operation: createOperationContext({ persistence: provider(), runtimeCapabilities: caps }), input: {}, definition: { key: "read", kind: "read", exposure: "protected", authorization: { authorize: async () => Object.assign(Object.create({ plan: authorityPlan() }), { allowed: true }) }, execute } })).rejects.toThrow(ConfigurationError)
     expect(execute).not.toHaveBeenCalled()
   })
   it.each(["yes", 1, {}, []])("rejects truthy non-boolean capabilities %j", value => {
@@ -109,7 +109,7 @@ describe("release hardening regression chains", () => {
   })
   it("retains a frozen original error without attaching internal retry state", async () => {
     const error = Object.freeze(new Error("original"))
-    await expect(runOperation({ operation: createOperationContext({ persistence: provider(), runtimeCapabilities: caps }), definition: { key: "read", kind: "read", execute: () => { throw error } }, input: {} })).rejects.toBe(error)
+    await expect(runOperation({ operation: createOperationContext({ persistence: provider(), runtimeCapabilities: caps }), definition: { key: "read", kind: "read", exposure: "public", execute: () => { throw error } }, input: {} })).rejects.toBe(error)
   })
   it("does not trust caller-controlled retry flags", async () => {
     const error = Object.assign(new RetryablePersistenceError("retry", undefined, "deadlock"), { __hadSideEffects: true })
@@ -120,7 +120,7 @@ describe("release hardening regression chains", () => {
   it("rejects missing interactive transaction execution before callbacks", async () => {
     const raw: PersistenceProvider = { ...provider(), capabilities: { ...provider().capabilities, interactiveTransactions: false } }
     const execute = vi.fn()
-    await expect(runOperation({ operation: createOperationContext({ persistence: raw, runtimeCapabilities: caps }), definition: { key: "read", kind: "read", atomicity: { kind: "standard", mode: "preferred" }, execution: { kind: "transaction" }, execute }, input: {} })).rejects.toThrow("interactive transaction")
+    await expect(runOperation({ operation: createOperationContext({ persistence: raw, runtimeCapabilities: caps }), definition: { key: "read", kind: "read", exposure: "public", atomicity: { kind: "standard", mode: "preferred" }, execution: { kind: "transaction" }, execute }, input: {} })).rejects.toThrow("interactive transaction")
     expect(execute).not.toHaveBeenCalled()
   })
   it("rejects transaction options on atomic fallback", () => {

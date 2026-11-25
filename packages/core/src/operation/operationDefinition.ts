@@ -14,6 +14,17 @@ export type StandardAtomicityMode = "none" | "preferred" | "required"
 export type OperationKind = "read" | "mutation"
 
 /**
+ * How far a read operation may be reached. Every read declares one (0.5.0); a mutation never does, because a mutation
+ * always requires authorization.
+ *
+ * - `"protected"`: the normal case. An authorizer is required, and the operation may be bound to an authenticated route.
+ * - `"public"`: the read is deliberately open. An authorizer is optional (when present it still runs, for example to
+ *   produce masking plans); without one the read runs unauthorized. Only a `public` read may be bound to a public route.
+ * - `"internal"`: server code and nested operations only. It may never be bound to an HTTP route. An authorizer is optional.
+ */
+export type ReadOperationExposure = "internal" | "protected" | "public"
+
+/**
  * Runs the operation in an interactive transaction without retrying it. To replay the whole attempt on a classified
  * pre-commit failure, declare `atomicity.retry` (`TransactionRetryConfig`) instead.
  */
@@ -83,12 +94,16 @@ export interface BaseOperationDefinition<TInput, TResult, TBeforeOperation = Pre
 
 export interface StandardReadOperationDefinition<TInput, TResult> extends BaseOperationDefinition<TInput, TResult, PreparationOperationContext> {
   kind: "read"
+  /** Required: the declared reach of this read. See `ReadOperationExposure`. */
+  exposure: ReadOperationExposure
   atomicity?: StandardAtomicity
   execute: (args: { operation: ReadExecutionContext; input: TInput }) => MaybePromise<TResult>
 }
 
 export interface StandardMutationOperationDefinition<TInput, TResult> extends Omit<BaseOperationDefinition<TInput, TResult, PreparationOperationContext>, "execution"> {
   kind: "mutation"
+  /** Mutations never declare an exposure: they always require authorization. */
+  exposure?: never
   atomicity: StandardAtomicity & { mode: "required" }
   execution?: TransactionExecution
   authorization: OperationAuthorizationPort<TInput>
@@ -141,6 +156,8 @@ export interface AtomicBatchPreparationContext<TCommand = unknown> {
 export interface AtomicBatchOperationDefinition<TInput, TResult, TCommand = unknown>
   extends Omit<BaseOperationDefinition<TInput, TResult, PreparationOperationContext>, "afterCommit" | "kind" | "authorization"> {
   kind: "mutation"
+  /** Mutations never declare an exposure: they always require authorization. */
+  exposure?: never
   authorization: OperationAuthorizationPort<TInput>
   atomicity: AtomicBatchAtomicity
   /**

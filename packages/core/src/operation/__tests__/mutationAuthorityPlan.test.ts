@@ -140,7 +140,7 @@ describe("mandatory mutation authority", () => {
     await expect(run()).rejects.toThrow("nope")
     const result = await runOperation({
       operation: createOperationContext({ persistence: standardProvider().provider, runtimeCapabilities, request: request("strict-read"), requireMutationPlan: true }),
-      definition: { key: "strict-read", kind: "read", authorization: { authorize: async () => ({ allowed: true }) }, execute: async () => "ok" },
+      definition: { key: "strict-read", kind: "read", exposure: "protected", authorization: { authorize: async () => ({ allowed: true }) }, execute: async () => "ok" },
       input: {},
     })
     expect(result).toBe("ok")

@@ -46,6 +46,26 @@ Once an operation's business transaction (or atomic batch) has committed, best-e
 
 When an atomic-batch `after` (representation) hook fails after the batch committed, there is no correct result to return: the pipeline throws `OperationCommittedEffectError` with `committed: true`, `operationId`, and the committed result. Callers and transports MUST treat it as committed and MUST NOT retry the mutation.
 
+## Read exposure (normative)
+
+Every read operation (`kind: "read"`) MUST declare `exposure: "internal" | "protected" | "public"` (`ReadOperationExposure`, `@xonava/core/operation`) from 0.5.0, so that a missing authorizer can no longer silently mean "public". Validation fails with a `ConfigurationError` that names the operation and the allowed values when `exposure` is missing or is any other value.
+
+- `protected` is the normal case: an authorizer is required, and validation fails with a `ConfigurationError` without one.
+- `public` is deliberately open. An authorizer is optional; when present it still runs (for example to produce masking plans), and without one the read runs unauthorized, as reads without an authorizer did before.
+- `internal` operations are callable only from server code and nested operations (`operation.invoke`). They MUST NOT be bound to an HTTP route, and an authorizer is optional.
+
+A mutation MUST NOT declare `exposure` (a `ConfigurationError` otherwise): a mutation always requires authorization.
+
+Compilation checks routes against the operation they bind. `compileFramework` reads the operation's registry entry, which `operationRegistration(definition, { definitionVersion })` (`@xonava/core/bootstrap`) derives from the operation definition (`operationKind` and, for a read, `readExposure`), and fails with a `ConfigurationError` that names the route and the operation when:
+
+- a route binds an `internal` read (any route exposure);
+- a public (unauthenticated) route binds a `protected` read or any mutation, or declares `mutation.allowed: true`;
+- the operation's registry entry does not declare its `operationKind` (or a read does not declare a valid `readExposure`): a route to an operation that cannot be checked is refused.
+
+An authenticated route may bind a `protected` or a `public` read, and a mutation. Route exposure (`RouteExposure`, `"authenticated" | "public"`) is a transport policy and is unrelated to `ReadOperationExposure`.
+
+The CRUD list and detail handlers in `@xonava/adapters` run their reads as `internal` operations: the handler authorizes the request (module admission and ABAC) before it runs the read, and no route binds the operation.
+
 ## Removed: `retryable-transaction` execution (normative)
 
 `execution: { kind: "retryable-transaction" }` was removed in 0.5.0; whole-operation retry below replaces it. A definition that still declares it fails validation with a `ConfigurationError` that names the replacement, before any other check (a runtime check for JavaScript callers; the type is gone for TypeScript ones). Declare `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } }` instead. The two differ in what a retry reacts to: the removed mode retried any `RetryablePersistenceError`, whereas `retry` reads only the failure's `classification` and retries the classes listed in `on`, so an unclassified retryable error is no longer replayed.

@@ -42,8 +42,8 @@ describe("bootstrap compiler", () => {
     registry.register({ kind: "policy", key: "orders.write", definitionVersion: 2, config: { action: "write" } })
     registry.register({ kind: "scopeResolver", key: "host-tenant", definitionVersion: 1, allowedTargetKinds: ["tenant"] })
     registry.register({ kind: "entity", key: "orders", definitionVersion: 1, datasourceKey: "primary", policyKey: "orders.write", requiredCapabilities: ["transactions"], requiredPorts: [{ key: "clock", capability: "clock" }], readiness: [{ key: "database", description: "database migrated" }] })
-    registry.register({ kind: "operation", key: "create-order", definitionVersion: 1, references: [{ kind: "entity", key: "orders" }], policyKey: "orders.write" })
-    registry.register({ kind: "route", key: "create-order", definitionVersion: 1, method: "post", path: "/orders", operationKey: "create-order", exposure: "public", scopeResolution: { kind: "resolver", resolverKey: "host-tenant", allowedTargetKinds: ["tenant"] }, authorizationPlanKey: "orders.write", mutation: { allowed: true, idempotencyRequirement: "required" } })
+    registry.register({ kind: "operation", key: "create-order", definitionVersion: 1, operationKind: "read", readExposure: "public", references: [{ kind: "entity", key: "orders" }], policyKey: "orders.write" })
+    registry.register({ kind: "route", key: "create-order", definitionVersion: 1, method: "post", path: "/orders", operationKey: "create-order", exposure: "public", scopeResolution: { kind: "resolver", resolverKey: "host-tenant", allowedTargetKinds: ["tenant"] }, authorizationPlanKey: "orders.write", mutation: { allowed: false } })
     registry.register({ kind: "consumer", key: "order-consumer", definitionVersion: 1, eventKeys: [] })
     const resolver = { key: "host-tenant", resolve: async () => createVerifiedScopeResolution("host-tenant", { kind: "tenant", tenantId: "one" }) }
     const plan = compileFramework(registry, { frameworkVersion: "2.0.0", sourceRevision: "abc", compiledAt: "2026-09-10T00:00:00.000Z", availableCapabilities: ["transactions"], scopeResolvers: [resolver] })
