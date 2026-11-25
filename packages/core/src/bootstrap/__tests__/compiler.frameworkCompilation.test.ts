@@ -292,8 +292,11 @@ describe("route and operation exposure", () => {
     expect(() => compileWith(operation("op", { readExposure: "open" as never }), route("r"))).toThrow("does not declare a valid readExposure")
   })
   it("derives the registration from an operation definition", () => {
-    expect(operationRegistration({ key: "k", kind: "read", exposure: "internal" }, { definitionVersion: 2 })).toEqual({ kind: "operation", key: "k", definitionVersion: 2, operationKind: "read", readExposure: "internal" })
-    expect(operationRegistration({ key: "m", kind: "mutation" }, { definitionVersion: 1 })).toEqual({ kind: "operation", key: "m", definitionVersion: 1, operationKind: "mutation" })
+    expect(operationRegistration({ key: "k", kind: "read", exposure: "internal" }, { definitionVersion: 2 })).toStrictEqual({ definitionVersion: 2, kind: "operation", key: "k", operationKind: "read", readExposure: "internal" })
+    expect(operationRegistration({ key: "m", kind: "mutation" }, { definitionVersion: 1 })).toStrictEqual({ definitionVersion: 1, kind: "operation", key: "m", operationKind: "mutation" })
+    // An undeclared read exposure is never invented, and a mutation never carries one.
+    expect(operationRegistration({ key: "u", kind: "read" }, { definitionVersion: 1 })).toStrictEqual({ definitionVersion: 1, kind: "operation", key: "u", operationKind: "read" })
+    expect(operationRegistration({ key: "x", kind: "mutation", exposure: "public" }, { definitionVersion: 1 })).toStrictEqual({ definitionVersion: 1, kind: "operation", key: "x", operationKind: "mutation" })
   })
 })
 
