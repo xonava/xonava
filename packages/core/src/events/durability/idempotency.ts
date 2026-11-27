@@ -1,3 +1,4 @@
+import type { IoContext } from "../../operation/deadline"
 import { encodeExecutionScopeId, type ExecutionScope } from "../../domain/executionScope"
 import { ConfigurationError } from "../../domain/errors"
 
@@ -123,11 +124,11 @@ export interface ClaimedPendingInvalidation extends PendingInvalidation {
  * Scanning/claiming belongs exclusively to IdempotencyFinalizationPort.
  */
 export interface IdempotencyPort<TResult = unknown> {
-  acquire(request: IdempotencyRequest): Promise<IdempotencyAcquireResult<TResult>>
+  acquire(request: IdempotencyRequest, io?: IoContext): Promise<IdempotencyAcquireResult<TResult>>
   /** Extends the reservation only when the caller still owns it. */
-  renew(lease: IdempotencyLease): Promise<void>
+  renew(lease: IdempotencyLease, io?: IoContext): Promise<void>
   /** Records the final replayable result after commit. */
-  complete(completion: IdempotencyCompletion<TResult>): Promise<void>
+  complete(completion: IdempotencyCompletion<TResult>, io?: IoContext): Promise<void>
   /**
    * Releases a reservation whose mutation failed before committing, so a
    * retry can run immediately instead of waiting for the lease to lapse.
@@ -136,7 +137,7 @@ export interface IdempotencyPort<TResult = unknown> {
    * (including an unknown commit outcome that did commit) is left untouched.
    * Optional: without it, the reservation simply expires with its lease.
    */
-  abandon?(lease: IdempotencyLease): Promise<void>
+  abandon?(lease: IdempotencyLease, io?: IoContext): Promise<void>
 }
 
 /**
@@ -152,7 +153,7 @@ export interface IdempotencyFinalizationPort<TResult = unknown> {
     claimOwner: string
     leaseMs: number
     claimToken?: string
-  }): Promise<ClaimedPendingInvalidation[]>
+  }, io?: IoContext): Promise<ClaimedPendingInvalidation[]>
   /** Acknowledges a claimed invalidation obligation (lease-guarded). */
   ackClaimedInvalidation(request: {
     scope: string
@@ -160,9 +161,9 @@ export interface IdempotencyFinalizationPort<TResult = unknown> {
     fingerprint: string
     token: string
     claimToken: string
-  }): Promise<void>
+  }, io?: IoContext): Promise<void>
   /** Completes a claimed invalidation obligation with a replayable result (lease-guarded). */
-  completeClaimedInvalidation(completion: IdempotencyCompletion<TResult> & { claimToken: string }): Promise<void>
+  completeClaimedInvalidation(completion: IdempotencyCompletion<TResult> & { claimToken: string }, io?: IoContext): Promise<void>
 }
 
 /** The longest reservation lease a store accepts; an abandoned reservation is only prunable after it. */
@@ -191,7 +192,7 @@ export interface IdempotencyPruneResult {
 
 /** A store that can delete expired reservations. Run it on a schedule; calls are safe to repeat and to overlap. */
 export interface IdempotencyRetentionPort {
-  prune(request: IdempotencyPruneRequest): Promise<IdempotencyPruneResult>
+  prune(request: IdempotencyPruneRequest, io?: IoContext): Promise<IdempotencyPruneResult>
 }
 
 export interface ValidatedIdempotencyPrune {
@@ -228,6 +229,7 @@ export interface TransactionalIdempotencyPort<TResult = unknown> extends Idempot
   markCommittedInTransaction(
     completion: IdempotencyCommitItem,
     persistence: import("../../persistence/provider").PersistenceProvider,
+    io?: IoContext,
   ): Promise<void>
 }
 

@@ -221,7 +221,7 @@ describe("authorization decision and plan enforcement", () => {
     })
     expect(listed).not.toHaveProperty("rowCount")
     expect(counted).toBe(2)
-    expect(countUpTo).toHaveBeenCalledWith(Predicate.eq("tenantId", "tenant-1"), 3)
+    expect(countUpTo).toHaveBeenCalledWith(Predicate.eq("tenantId", "tenant-1"), 3, expect.objectContaining({ signal: expect.any(AbortSignal), deadline: expect.anything() }))
   })
 
   it("binds mandatory and mutable-fact predicates to conditional mutations", async () => {

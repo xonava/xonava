@@ -1,15 +1,16 @@
+import { assertIoActive, ioArgs, type IoContext } from "../operation/deadline"
 import { ConfigurationError, RuntimeCapabilityError, RateLimitError, UnavailableError, ValidationError } from "../domain/errors"
 
 export interface RateLimitStore {
   readonly capabilities?: RateLimitStoreCapabilities
-  increment(key: string, windowMs: number): Promise<{ count: number; resetAt: number }>
-  consume?(request: RateLimitConsumeRequest): Promise<{ count: number; resetAt: number }>
+  increment(key: string, windowMs: number, io?: IoContext): Promise<{ count: number; resetAt: number }>
+  consume?(request: RateLimitConsumeRequest, io?: IoContext): Promise<{ count: number; resetAt: number }>
 }
 
 /** A store whose bucket increment is a single atomic backend operation. */
 export interface AtomicRateLimitStore extends RateLimitStore {
-  incrementAtomically(key: string, windowMs: number): Promise<{ count: number; resetAt: number }>
-  consumeAtomically?(request: RateLimitConsumeRequest): Promise<{ count: number; resetAt: number }>
+  incrementAtomically(key: string, windowMs: number, io?: IoContext): Promise<{ count: number; resetAt: number }>
+  consumeAtomically?(request: RateLimitConsumeRequest, io?: IoContext): Promise<{ count: number; resetAt: number }>
 }
 
 export type RateLimitAlgorithm = "fixed-window" | "sliding-window" | "token-bucket"
@@ -85,6 +86,8 @@ export async function checkRateLimit(args: {
   nowMs?: () => number
   algorithm?: RateLimitAlgorithm
   cost?: number
+  /** The caller's signal and deadline. A cancelled or expired call fails before the store is touched, whatever the failure mode. */
+  io?: IoContext
 }): Promise<RateLimitCheckResult> {
   // The key is derived from request material (actor, IP, custom key), so a
   // blank key is reported as a client input problem.
@@ -104,6 +107,8 @@ export async function checkRateLimit(args: {
   // requesting both is a configuration error rather than a silent downgrade.
   if (failureMode === "fail-open" && consistency === "atomic") throw new ConfigurationError("Rate-limit fail-open requires best-effort consistency; atomic limits always fail closed.")
   const nowMs = args.nowMs ?? Date.now
+  // A cancelled caller must not be waved through: this is not a store fault, so fail-open does not apply to it.
+  assertIoActive(args.io, { now: () => new Date(nowMs()) })
 
   try {
     const atomicStore = isAtomicRateLimitStore(args.store) ? args.store : undefined
@@ -117,8 +122,8 @@ export async function checkRateLimit(args: {
     if ((algorithm !== "fixed-window" || cost !== 1) && (consistency === "atomic" ? !atomicStore!.consumeAtomically : !args.store.consume)) throw new RuntimeCapabilityError("rateLimitConsume")
     const request = { key: args.key, windowMs: args.windowMs, algorithm, cost }
     const bucket = consistency === "atomic"
-      ? atomicStore!.consumeAtomically ? await atomicStore!.consumeAtomically(request) : await atomicStore!.incrementAtomically(args.key, args.windowMs)
-      : args.store.consume ? await args.store.consume(request) : await args.store.increment(args.key, args.windowMs)
+      ? atomicStore!.consumeAtomically ? await atomicStore!.consumeAtomically(request, ...ioArgs(args.io)) : await atomicStore!.incrementAtomically(args.key, args.windowMs, ...ioArgs(args.io))
+      : args.store.consume ? await args.store.consume(request, ...ioArgs(args.io)) : await args.store.increment(args.key, args.windowMs, ...ioArgs(args.io))
     if (!Number.isFinite(bucket.count) || bucket.count < 0 || !Number.isFinite(bucket.resetAt)) {
       // A malformed bucket is a store fault, so failure-mode handling applies.
       throw new UnavailableError("Rate-limit store returned an invalid bucket.")

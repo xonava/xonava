@@ -1,3 +1,4 @@
+import { ioArgs, type IoContext } from "./deadline"
 import { registerTenantScopedProvider } from "../persistence/tenantScopeBrand"
 import { ConfigurationError, ConflictError, ForbiddenError, PersistenceError, evaluatePredicate, executionScopesEqual } from "../domain"
 import { evaluatePredicateTruth } from "../domain/evaluatePredicate"
@@ -294,31 +295,31 @@ function constrainRepository<T, TId>(repository: ReturnType<PersistenceProvider[
   // Dynamic-fact equalities guard the pre-image only (compare-and-set); the
   // post-image must satisfy the mandatory resource predicate.
   const mandatory = plan.mandatoryResourcePredicate ?? undefined
-  const findOneWhere = async (filter: PredicateNode): Promise<T | null> => {
-    const row = await (repository as { findOneWhere(filter: PredicateNode): Promise<T | null> }).findOneWhere(addRequiredPredicate(filter, required)!)
+  const findOneWhere = async (filter: PredicateNode, io?: IoContext): Promise<T | null> => {
+    const row = await (repository as { findOneWhere(filter: PredicateNode, io?: IoContext): Promise<T | null> }).findOneWhere(addRequiredPredicate(filter, required)!, ...ioArgs(io))
     // The required predicate was pushed down, so a returned row that fails it is a DB/oracle disagreement, not "not found".
     if (row !== null && required !== undefined && !permittedRecord(row, required)) throw new PersistenceError(RECHECK_DISAGREEMENT)
     return row
   }
   const read = {
-    findById: async (id: TId): Promise<T | null> => {
-      const row = await (repository as { findById(id: TId): Promise<T | null> }).findById(id)
+    findById: async (id: TId, io?: IoContext): Promise<T | null> => {
+      const row = await (repository as { findById(id: TId, io?: IoContext): Promise<T | null> }).findById(id, ...ioArgs(io))
       return permittedRecord(row, required) ? row : null
     },
     ...(typeof (repository as { findOneWhere?: unknown }).findOneWhere === "function" ? { findOneWhere } : {}),
     // countUpTo returns a number, so nothing can be rechecked: it is pushed down only, and relies on the
     // `predicate.pushdownEquivalence` guarantee (certifiedCapabilities.ts) that the database agrees with the oracle.
     ...(typeof (repository as { countUpTo?: unknown }).countUpTo === "function"
-      ? { countUpTo: (filter: PredicateNode | undefined, limit: number) => (repository as { countUpTo(filter: PredicateNode | undefined, limit: number): Promise<number> }).countUpTo(addRequiredPredicate(filter, required), limit) }
+      ? { countUpTo: (filter: PredicateNode | undefined, limit: number, io?: IoContext) => (repository as { countUpTo(filter: PredicateNode | undefined, limit: number, io?: IoContext): Promise<number> }).countUpTo(addRequiredPredicate(filter, required), limit, ...ioArgs(io)) }
       : {}),
-    findMany: async (options?: QueryOptions) => {
+    findMany: async (options?: QueryOptions, io?: IoContext) => {
       const filter = addRequiredPredicate(options?.filter, required)
       const constrainedOptions: QueryOptions | undefined = filter === undefined
         ? options
         : { ...(options ?? {}), filter }
       // Widen the projection with every predicate field, recheck every returned row, then strip what the caller did not ask for.
       const widened = widenProjection(constrainedOptions, requiredFields ?? [])
-      const result = await (repository as { findMany(options?: QueryOptions): Promise<{ rows: T[]; rowCount?: number; page: number; pageSize: number; pageInfo?: unknown }> }).findMany(widened.options)
+      const result = await (repository as { findMany(options?: QueryOptions, io?: IoContext): Promise<{ rows: T[]; rowCount?: number; page: number; pageSize: number; pageInfo?: unknown }> }).findMany(widened.options, ...ioArgs(io))
       if (required !== undefined && requiredFields !== undefined) {
         // Every row is rechecked and none is dropped: the recheck either passes or throws, so rowCount and pageInfo stay exact.
         // Cursor predicates are pagination, not authorization; only the required predicate is rechecked.
@@ -330,65 +331,65 @@ function constrainRepository<T, TId>(repository: ReturnType<PersistenceProvider[
   if (plan.operationKind === "read") return Object.freeze(read)
 
   const mutation = repository as {
-    insert(data: Partial<T>): Promise<T>
-    bulkInsert?: (data: Partial<T>[]) => Promise<T[]>
-    update(id: TId, data: Partial<T>, options?: unknown): Promise<T>
-    updateOneWhere?: (filter: PredicateNode, data: Partial<T>, options?: unknown) => Promise<{ updatedCount: number }>
-    updateOneWhereReturning?: (filter: PredicateNode, data: Partial<T>, options?: unknown) => Promise<T | null>
-    updateManyWhere?: (filter: PredicateNode, data: Partial<T>, options?: unknown) => Promise<number>
-    delete(id: TId, options?: unknown): Promise<void>
-    deleteWhere?: (filter: PredicateNode, options?: unknown) => Promise<{ deletedCount: number }>
+    insert(data: Partial<T>, io?: IoContext): Promise<T>
+    bulkInsert?: (data: Partial<T>[], io?: IoContext) => Promise<T[]>
+    update(id: TId, data: Partial<T>, options?: unknown, io?: IoContext): Promise<T>
+    updateOneWhere?: (filter: PredicateNode, data: Partial<T>, options?: unknown, io?: IoContext) => Promise<{ updatedCount: number }>
+    updateOneWhereReturning?: (filter: PredicateNode, data: Partial<T>, options?: unknown, io?: IoContext) => Promise<T | null>
+    updateManyWhere?: (filter: PredicateNode, data: Partial<T>, options?: unknown, io?: IoContext) => Promise<number>
+    delete(id: TId, options?: unknown, io?: IoContext): Promise<void>
+    deleteWhere?: (filter: PredicateNode, options?: unknown, io?: IoContext) => Promise<{ deletedCount: number }>
   }
   return Object.freeze({
     ...read,
-    insert: async (data: Partial<T>) => {
+    insert: async (data: Partial<T>, io?: IoContext) => {
       assertWritableFields(data, plan)
       if (!permittedRecord(data, required)) throw new ForbiddenError("Authorization plan resource predicate does not permit this insert.")
-      const row = await mutation.insert(data)
+      const row = await mutation.insert(data, ...ioArgs(io))
       if (!permittedRecord(row, required)) throw new ConflictError("Inserted record no longer satisfies the authorization predicate.")
       return row
     },
     ...(mutation.bulkInsert ? {
-      bulkInsert: async (data: Partial<T>[]) => {
+      bulkInsert: async (data: Partial<T>[], io?: IoContext) => {
         data.forEach((entry) => { assertWritableFields(entry, plan); if (!permittedRecord(entry, required)) throw new ForbiddenError("Authorization plan resource predicate does not permit this insert.") })
-        const rows = await mutation.bulkInsert!(data)
+        const rows = await mutation.bulkInsert!(data, ...ioArgs(io))
         if (rows.some((row) => !permittedRecord(row, required))) throw new ConflictError("Inserted record no longer satisfies the authorization predicate.")
         return rows
       },
     } : {}),
-    update: async (id: TId, data: Partial<T>, options?: unknown) => {
+    update: async (id: TId, data: Partial<T>, options?: unknown, io?: IoContext) => {
       assertWritableFields(data, plan)
       assertDirectMutationIsSafe(required)
-      return mutation.update(id, data, options)
+      return mutation.update(id, data, options, ...ioArgs(io))
     },
     ...(mutation.updateOneWhere ? {
-      updateOneWhere: async (filter: PredicateNode, data: Partial<T>, options?: unknown) => {
+      updateOneWhere: async (filter: PredicateNode, data: Partial<T>, options?: unknown, io?: IoContext) => {
         assertWritableFields(data, plan)
         const written = writtenData(data)
-        return mutation.updateOneWhere!(addRequiredPredicate(addRequiredPredicate(filter, required), postImageFilter(written, mandatory))!, written, options)
+        return mutation.updateOneWhere!(addRequiredPredicate(addRequiredPredicate(filter, required), postImageFilter(written, mandatory))!, written, options, ...ioArgs(io))
       },
     } : {}),
     ...(mutation.updateOneWhereReturning ? {
-      updateOneWhereReturning: async (filter: PredicateNode, data: Partial<T>, options?: unknown) => {
+      updateOneWhereReturning: async (filter: PredicateNode, data: Partial<T>, options?: unknown, io?: IoContext) => {
         assertWritableFields(data, plan)
         const written = writtenData(data)
-        const row = await mutation.updateOneWhereReturning!(addRequiredPredicate(addRequiredPredicate(filter, required), postImageFilter(written, mandatory))!, written, options)
+        const row = await mutation.updateOneWhereReturning!(addRequiredPredicate(addRequiredPredicate(filter, required), postImageFilter(written, mandatory))!, written, options, ...ioArgs(io))
         return permittedRecord(row, mandatory) ? row : null
       },
     } : {}),
     ...(mutation.updateManyWhere ? {
-      updateManyWhere: async (filter: PredicateNode, data: Partial<T>, options?: unknown) => {
+      updateManyWhere: async (filter: PredicateNode, data: Partial<T>, options?: unknown, io?: IoContext) => {
         assertWritableFields(data, plan)
         const written = writtenData(data)
-        return mutation.updateManyWhere!(addRequiredPredicate(addRequiredPredicate(filter, required), postImageFilter(written, mandatory))!, written, options)
+        return mutation.updateManyWhere!(addRequiredPredicate(addRequiredPredicate(filter, required), postImageFilter(written, mandatory))!, written, options, ...ioArgs(io))
       },
     } : {}),
-    delete: (id: TId, options?: unknown) => {
+    delete: (id: TId, options?: unknown, io?: IoContext) => {
       assertDirectMutationIsSafe(required)
-      return mutation.delete(id, options)
+      return mutation.delete(id, options, ...ioArgs(io))
     },
     ...(mutation.deleteWhere ? {
-      deleteWhere: (filter: PredicateNode, options?: unknown) => mutation.deleteWhere!(addRequiredPredicate(filter, required)!, options),
+      deleteWhere: (filter: PredicateNode, options?: unknown, io?: IoContext) => mutation.deleteWhere!(addRequiredPredicate(filter, required)!, options, ...ioArgs(io)),
     } : {}),
   })
 }

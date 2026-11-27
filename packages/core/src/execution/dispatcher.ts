@@ -1,3 +1,5 @@
+import { guardStop } from "../operation/ioGuard"
+import { JOB_STORE_IO } from "../operation/ioPorts"
 import { JobDefinitionUnavailableError, type JobRegistry } from "./jobRegistry"
 import { shouldRetry, computeNextAttemptAt, validateRetryPolicy } from "./retryPolicy"
 import type {
@@ -88,6 +90,12 @@ export interface DispatcherConfig {
    * requires revalidation with no revalidator configured is dead-lettered (AUTHORITY_REVALIDATOR_MISSING), never run.
    */
   authorityRevalidator?: ExecutionAuthorityRevalidator
+  /**
+   * The dispatcher's stop signal. Once aborted, a tick claims nothing, and a claimed job that has not started yet is left
+   * to its lease: every store call that precedes the handler (claim, count, re-fence, start) fails before its I/O. A job
+   * whose handler is already running still records its outcome, so completed work is never lost to a shutdown.
+   */
+  signal?: AbortSignal
 }
 
 export interface JobTimeoutPolicy {
@@ -242,7 +250,9 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   const log = createTelemetryLogger(config.telemetry, "execution.dispatch", () => clock.now())
   // Jobs that have no stored authority are never claimed: they wait, untouched, instead of being dead-lettered, and are
   // counted and reported below. (A job that reaches the worker without authority anyway still fails closed with AUTHORITY_MISSING.)
-  const jobs = await config.store.claimDue({
+  if (config.signal?.aborted) return result
+  const gated = stopGatedStore(config, clock)
+  const jobs = await gated.claimDue({
     requireAuthority: true,
     limit: config.claimLimit,
     workerId: config.workerId,
@@ -251,9 +261,9 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
     now: clock.now(),
   })
   result.claimed = jobs.length
-  if (typeof config.store.countWithoutAuthority === "function") {
+  if (typeof gated.countWithoutAuthority === "function") {
     // A failed count is reported, not read as "nothing is waiting".
-    const waiting = await config.store.countWithoutAuthority({ requester: config.requester }).catch((error: unknown) => {
+    const waiting = await gated.countWithoutAuthority({ requester: config.requester }).catch((error: unknown) => {
       log.warn("Could not count jobs waiting without execution authority", { workerId: config.workerId, error: errorMessage(error) })
       return 0
     })
@@ -308,6 +318,11 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   return result
 }
 
+/** The store as the stop signal sees it: every call made through it fails before its I/O once the dispatcher is told to stop. */
+function stopGatedStore(config: { readonly store: JobStore; readonly signal?: AbortSignal }, clock: DispatcherClock): JobStore {
+  return guardStop(config.store, JOB_STORE_IO, config.signal, clock)
+}
+
 /**
  * The next-attempt time of a job handed back without consuming an attempt (release, or the markRetrying fallback of an
  * unknown-definition deferral): the dispatcher clock reading taken now, plus one lease duration. Call it immediately
@@ -348,6 +363,8 @@ async function releaseAfterSetupFailure(args: DispatcherConfig & { job: StoredJo
 
 async function executeJob(args: DispatcherConfig & { job: StoredJob; log: DispatcherLogger; clock: DispatcherClock }): Promise<JobOutcome> {
   const { store, registry, workerId, leaseDurationMs, log, clock } = args
+  // Calls before the handler runs honour the stop signal; the handler's own outcome transitions use `store` and always land.
+  const gated = stopGatedStore(args, clock)
   let job = args.job
   // Attempts are counted only by `start`, so a claim that is not a reservation could run with no attempt counted, and retry
   // without bound. The store broke its contract and its state cannot be trusted: nothing is run, marked or released; the lease
@@ -367,7 +384,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
   // immediately before execution instead of trusting the lease it received in
   // the batch. This validates the opaque claimToken atomically.
   try {
-    const renewed = await renewWithDeadline(store.renewLease({
+    const renewed = await renewWithDeadline(gated.renewLease({
       jobId: job.id,
       workerId,
       claimToken,
@@ -388,7 +405,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
   const startNow = clock.now()
   let started: Awaited<ReturnType<JobStore["start"]>>
   try {
-    started = await store.start({ jobId: job.id, workerId, claimToken, now: startNow })
+    started = await gated.start({ jobId: job.id, workerId, claimToken, now: startNow })
   } catch (error) {
     log.warn?.("Job start threw", { jobId: job.id, workerId, error: errorMessage(error) })
     return { kind: "lease_lost", error: errorMessage(error) }

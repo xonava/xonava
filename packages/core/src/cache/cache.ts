@@ -1,3 +1,4 @@
+import type { IoContext } from "../operation/deadline"
 import { CanonicalJsonError } from "../serialization/canonicalJson"
 import { sha256Hex } from "../serialization/sha256"
 import { ConfigurationError, ValidationError } from "../domain"
@@ -213,18 +214,18 @@ export class CacheOverloadError extends Error {
 export interface CacheAdapter {
   /** Backend consistency guarantees used by correctness-critical callers. */
   readonly capabilities?: CacheCapabilities
-  get<T>(key: string): Promise<T | undefined>
-  set<T>(key: string, data: T, ttlMs?: number): Promise<void>
-  delete(key: string): Promise<boolean>
-  has(key: string): Promise<boolean>
-  clear(): Promise<void>
-  addToTag(tag: string, key: string): Promise<void>
-  getTagKeys(tag: string): Promise<string[]>
-  deleteTag(tag: string): Promise<void>
+  get<T>(key: string, io?: IoContext): Promise<T | undefined>
+  set<T>(key: string, data: T, ttlMs?: number, io?: IoContext): Promise<void>
+  delete(key: string, io?: IoContext): Promise<boolean>
+  has(key: string, io?: IoContext): Promise<boolean>
+  clear(io?: IoContext): Promise<void>
+  addToTag(tag: string, key: string, io?: IoContext): Promise<void>
+  getTagKeys(tag: string, io?: IoContext): Promise<string[]>
+  deleteTag(tag: string, io?: IoContext): Promise<void>
   /** Best-effort epoch primitives used to fence in-flight resolver writes. */
-  getTagGeneration?(tag: string): Promise<string | undefined>
+  getTagGeneration?(tag: string, io?: IoContext): Promise<string | undefined>
   /** Atomically advances and returns a tag generation when the backend supports it. */
-  advanceTagGeneration?(tag: string): Promise<string>
+  advanceTagGeneration?(tag: string, io?: IoContext): Promise<string>
 }
 
 /**

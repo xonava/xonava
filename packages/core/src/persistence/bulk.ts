@@ -1,3 +1,4 @@
+import type { IoContext } from "../operation/deadline"
 import type { PredicateNode } from "../domain/predicate"
 import type { EntityVersion } from "../serialization/version"
 import { ValidationError } from "../domain/errors"
@@ -33,8 +34,8 @@ export interface BulkMutationResult<T, TId = string> {
 
 /** Optional capability; adapters must not expose it without conformance evidence. */
 export interface VersionedBulkPersistence<T, TId = string> {
-  updateVersionedBatch(items: readonly VersionedBulkUpdate<T, TId>[], mode: BulkMutationMode): Promise<BulkMutationResult<T, TId>>
-  deleteVersionedBatch(items: readonly VersionedBulkDelete<TId>[], mode: BulkMutationMode): Promise<BulkMutationResult<never, TId>>
+  updateVersionedBatch(items: readonly VersionedBulkUpdate<T, TId>[], mode: BulkMutationMode, io?: IoContext): Promise<BulkMutationResult<T, TId>>
+  deleteVersionedBatch(items: readonly VersionedBulkDelete<TId>[], mode: BulkMutationMode, io?: IoContext): Promise<BulkMutationResult<never, TId>>
 }
 
 export interface BulkMutationLimits { readonly maxItems: number }

@@ -1,3 +1,4 @@
+import type { IoContext } from "../operation/deadline"
 import { ConfigurationError } from "../domain/errors"
 import type { JobStatus } from "./types"
 
@@ -29,7 +30,7 @@ export interface JobPruneResult {
 
 /** A job store that can delete old terminal jobs. Calls are safe to repeat and to overlap with dispatch. */
 export interface JobRetentionPort {
-  prune(request: JobPruneRequest): Promise<JobPruneResult>
+  prune(request: JobPruneRequest, io?: IoContext): Promise<JobPruneResult>
 }
 
 /** Deletes progress rows whose job is gone or terminal; progress only matters while a job can still run. */
@@ -39,7 +40,7 @@ export interface JobProgressPruneRequest {
 }
 
 export interface JobProgressRetentionPort {
-  prune(request?: JobProgressPruneRequest): Promise<JobPruneResult>
+  prune(request?: JobProgressPruneRequest, io?: IoContext): Promise<JobPruneResult>
 }
 
 function validateLimit(limit: number | undefined): number {

@@ -74,7 +74,7 @@ describe("transaction deadline propagation", () => {
     const environment = createOperationContext({ persistence: tx, runtimeCapabilities, clock: { now: () => now }, deadline: createExecutionDeadline(new Date(now.getTime() + 5_000)) })
     await runOperation({ operation: environment, definition: { key: "deadline-a", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required", transactionOptions: { isolationLevel: "serializable" } }, execute: async () => 1 }, input: {} })
     await runOperation({ operation: environment, definition: { key: "deadline-b", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required", transactionOptions: { timeoutMs: 250 } }, execute: async () => 1 }, input: {} })
-    expect(seen).toEqual([{ isolationLevel: "serializable", timeoutMs: 5_000 }, { timeoutMs: 250 }])
+    expect(seen).toEqual([{ isolationLevel: "serializable", timeoutMs: 5_000, io: expect.anything() }, { timeoutMs: 250, io: expect.anything() }])
   })
 
   it("leaves options untouched for providers without the capability and validates timeoutMs", async () => {
@@ -82,7 +82,8 @@ describe("transaction deadline propagation", () => {
     const tx = provider()
     tx.runInTransaction = async (work, options) => { seen.push(options); return work(tx) }
     await runOperation({ operation: createOperationContext({ persistence: tx, runtimeCapabilities }), definition: { key: "plain", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => 1 }, input: {} })
-    expect(seen).toEqual([undefined])
+    // Without the timeout capability only the run's `io` is added; nothing else is touched.
+    expect(seen).toEqual([{ io: expect.objectContaining({ signal: expect.any(AbortSignal), deadline: expect.anything() }) }])
     await expect(runOperation({ operation: createOperationContext({ persistence: tx, runtimeCapabilities }), definition: { key: "bad", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required", transactionOptions: { timeoutMs: 0 } }, execute: async () => 1 }, input: {} })).rejects.toThrow("timeoutMs")
   })
 })

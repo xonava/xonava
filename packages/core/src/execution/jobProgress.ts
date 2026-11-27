@@ -1,10 +1,11 @@
+import type { IoContext } from "../operation/deadline"
 import { ConfigurationError, StaleClaimError } from "../domain"
 import { canonicalJsonString } from "../serialization/canonicalJson"
 
 export const MAX_JOB_CHECKPOINT_BYTES = 64 * 1024
 export interface JobProgress { readonly jobId: string; readonly attempt: number; readonly sequence: number; readonly percent?: number; readonly checkpoint?: Record<string, unknown>; readonly updatedAt: string }
 export interface JobProgressFence { readonly jobId: string; readonly workerId: string; readonly claimToken: string; readonly attempt: number }
-export interface JobProgressPort { read(jobId: string): Promise<JobProgress | null>; write(fence: JobProgressFence, expectedSequence: number, progress: { percent?: number; checkpoint?: Record<string, unknown> }): Promise<JobProgress> }
+export interface JobProgressPort { read(jobId: string, io?: IoContext): Promise<JobProgress | null>; write(fence: JobProgressFence, expectedSequence: number, progress: { percent?: number; checkpoint?: Record<string, unknown> }, io?: IoContext): Promise<JobProgress> }
 
 export function validateJobProgress(progress: { percent?: number; checkpoint?: Record<string, unknown> }): void {
   if (progress.percent !== undefined && (!Number.isFinite(progress.percent) || progress.percent < 0 || progress.percent > 100)) throw new ConfigurationError("Job progress percent must be between 0 and 100")
