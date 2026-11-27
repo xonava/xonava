@@ -476,4 +476,49 @@ describe("semantic atomic batch: markers, outbox and results", () => {
       expect(t.authorize).not.toHaveBeenCalled()
     })
   })
+
+  describe("maxBatchItems", () => {
+    const limited = (maxBatchItems: number) => {
+      const base = createSemanticTestProvider(seedRows())
+      return { ...base, capabilities: { ...base.capabilities, maxBatchItems } } as ReturnType<typeof createSemanticTestProvider>
+    }
+    const run = (provider: ReturnType<typeof createSemanticTestProvider>, extra: Record<string, unknown> = {}) => setup({
+      decision: { allowed: true, plan: unrestricted() }, provider, extra,
+      commands: () => [deleteCommand({ entity, id: "1" }), updateCommand({ entity, id: "2", values: { title: "x" } })],
+    })
+    const audit = { audit: { action: "tasks.write", resourceType: "tasks", resolveResourceId: () => "1" } }
+
+    it("runs at exactly the limit and is refused one over, without calling the provider", async () => {
+      const ok = run(limited(2))
+      await expect(ok.run()).resolves.toEqual({ ok: true })
+      const over = run(limited(1))
+      const spy = vi.spyOn(over.provider, "executeSemanticAtomicBatch")
+      const error = await over.run().catch((e: unknown) => e) as ConfigurationError
+      expect(error).toBeInstanceOf(ConfigurationError)
+      expect(error.message).toBe("Atomic batch exceeds maxBatchItems: 2 > 1")
+      expect(error.details).toEqual({ limit: "maxBatchItems", actual: 2, maximum: 1 })
+      expect(spy).not.toHaveBeenCalled()
+    })
+
+    it("counts the audit command in the final total", async () => {
+      await expect(run(limited(3), audit).run()).resolves.toEqual({ ok: true })
+      const over = run(limited(2), audit)
+      await expect(over.run()).rejects.toThrow("3 > 2")
+      expect(over.provider.received).toEqual([])
+    })
+
+    it("counts commit markers in the final total", async () => {
+      const markers = [{ name: "tag", batchItem: () => ({ kind: "cache-generation", tag: "t" }) }]
+      const exec = (max: number) => {
+        const provider = limited(max)
+        return runOperation({
+          operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("semantic"), commitMarkers: markers as never }),
+          definition: { key: "semantic", kind: "mutation", atomicity: { kind: "atomic-batch" }, commands: "semantic", authorization: { authorize: async () => ({ allowed: true, plan: unrestricted() }) }, prepare: async () => ({ commands: [deleteCommand({ entity, id: "1" })], result: 1 }) } as never,
+          input: {},
+        })
+      }
+      await expect(exec(2)).resolves.toBe(1)
+      await expect(exec(1)).rejects.toThrow("2 > 1")
+    })
+  })
 })

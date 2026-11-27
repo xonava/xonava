@@ -160,6 +160,11 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
     let commandResults: unknown[]
     let itemResults: unknown
     if (semantic) {
+      // Final count: prepared commands, audit, outbox and commit markers. Checked before the provider is called.
+      const maximum = provider.capabilities.maxBatchItems
+      if (maximum !== undefined && semanticCommands.length > maximum) {
+        throw new ConfigurationError(`Atomic batch exceeds maxBatchItems: ${semanticCommands.length} > ${maximum}`, { limit: "maxBatchItems", actual: semanticCommands.length, maximum })
+      }
       itemResults = await (provider as SemanticAtomicBatchProvider).executeSemanticAtomicBatch(Object.freeze(semanticCommands))
     } else {
       const plan: AtomicBatchPlan<TCommand> = { items }
