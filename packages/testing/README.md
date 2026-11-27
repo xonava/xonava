@@ -55,6 +55,7 @@ runPersistenceProviderContractTests("my provider", {
 | `@xonava/testing/repositories` | Repository contract suite |
 | `@xonava/testing/predicates` | Predicate contract suite |
 | `@xonava/testing/abac` | ABAC invariant suite and `expectAbacDecision` for policy tests |
+| `@xonava/testing/openapi` | `assertOpenApiMatchesHandlers`: holds an OpenAPI document from `generateOpenApiDocument` to the behaviour of the real CRUD handlers |
 | `@xonava/testing/contracts/persistence-provider` | Persistence provider contract suite |
 | `@xonava/testing/contracts/atomic-batch` | Atomic batch contract suite |
 | `@xonava/testing/contracts/cache-adapter` | Cache adapter contract suite |

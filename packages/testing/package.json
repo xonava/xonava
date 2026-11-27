@@ -52,6 +52,10 @@
       "types": "./dist/abac-contracts.d.ts",
       "default": "./dist/abac-contracts.js"
     },
+    "./openapi": {
+      "types": "./dist/openapi/index.d.ts",
+      "default": "./dist/openapi/index.js"
+    },
     "./contracts/persistence-provider": {
       "types": "./dist/contracts/persistence-provider.d.ts",
       "default": "./dist/contracts/persistence-provider.js"
