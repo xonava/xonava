@@ -26,6 +26,7 @@ export type {
   OperationKind,
   ReadOperationExposure,
   PreparedAtomicBatch,
+  SemanticAtomicBatchOperationDefinition,
   StandardAtomicity,
   StandardAtomicityMode,
   StandardOperationDefinition,
