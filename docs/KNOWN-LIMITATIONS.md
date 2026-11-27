@@ -511,6 +511,12 @@ These differences are intentional. The differential suites accept exactly these 
   authorized by the operation's decision alone until adapter-bound command plans exist. The built-in CRUD
   handlers declare it only for their atomic-batch (D1) fallback and use an unrestricted plan on providers
   with interactive transactions.
+- **Anonymous reads through `CRUD()`.** The built-in list and detail handlers refuse an anonymous caller with
+  403: they require an ABAC bundle, which is resolved only for a caller with a session, and a request that carries a
+  session on a route compiled `public` is a `ConfigurationError`. A compiled route binding with `exposure: "public"`
+  therefore answers only errors today. `generateOpenApiDocument` still documents such a route as public (no security
+  requirement, a 200 response), because that is what the binding declares, and the OpenAPI behaviour check reports the
+  difference. Serve a public read through a hand-written endpoint until the CRUD handlers admit an anonymous read.
 - **Read allowlists in the lowest tier.** A lowest-tier allow with a read map narrows the readable
   fields even when a higher tier decides the row, because read maps are allowlists.
 - **Soft deletes.** If an ABAC policy condition references a soft-delete field, plan-constrained soft
