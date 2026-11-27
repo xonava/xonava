@@ -154,6 +154,8 @@ export async function enforceRateLimit(args: {
   consistency?: RateLimitConsistency
   failureMode?: RateLimitFailureMode
   nowMs?: () => number
+  /** See `checkRateLimit`: a cancelled or expired caller fails before the store is touched. */
+  io?: IoContext
 }): Promise<RateLimitCheckResult> {
   if (!Number.isSafeInteger(args.config.max) || args.config.max <= 0) throw new ConfigurationError("Rate-limit max must be a positive safe integer.")
   for (const key of ["consistency", "failureMode"] as const) {
@@ -171,6 +173,7 @@ export async function enforceRateLimit(args: {
     ...((args.consistency ?? args.config.consistency) !== undefined ? { consistency: (args.consistency ?? args.config.consistency)! } : {}),
     ...((args.failureMode ?? args.config.failureMode) !== undefined ? { failureMode: (args.failureMode ?? args.config.failureMode)! } : {}),
     ...(args.nowMs !== undefined ? { nowMs: args.nowMs } : {}),
+    ...(args.io !== undefined ? { io: args.io } : {}),
   })
 
   if (!result.allowed) {

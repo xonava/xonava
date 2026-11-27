@@ -64,6 +64,10 @@
       "types": "./dist/contracts/cache-adapter.d.ts",
       "default": "./dist/contracts/cache-adapter.js"
     },
+    "./contracts/io-deadline": {
+      "types": "./dist/contracts/io-deadline.d.ts",
+      "default": "./dist/contracts/io-deadline.js"
+    },
     "./contracts/object-store": {
       "types": "./dist/contracts/object-store/index.d.ts",
       "default": "./dist/contracts/object-store/index.js"
