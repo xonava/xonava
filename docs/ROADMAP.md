@@ -133,9 +133,9 @@ Merged into `dev`, awaiting release.
 
 ## 0.6.0 — Execution contract
 
-Four themes change the same ports and the same execution path, so they are done together and the port interfaces
-change once. The OpenTelemetry bridge and the OpenAPI and typed client theme sit beside them and ship in the same
-release.
+Four themes (atomic batch with authorization, composition, OpenTelemetry, and OpenAPI with a typed client) change
+the same ports and the same execution path, so they are done together and the port interfaces change once.
+Composition takes two rows below: deadlines and cancellation, then idempotency policy and fencing.
 
 | Theme | Today | 0.6.0 |
 |---|---|---|
