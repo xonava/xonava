@@ -34,6 +34,27 @@ The order of an operation's boundaries, including idempotency, commit and post-c
 
 The request's `signal` and `deadline` bound the operation together with the environment's: the run aborts when either signal aborts and expires at the earlier deadline.
 
+## Deadlines and cancellation on every port (normative)
+
+Every I/O port method accepts an `IoContext` (an optional cancellation `signal` and an optional `deadline`), and an expired deadline or an aborted signal MUST fail the call before its I/O starts. The failure is the one the pipeline already uses: `CancelledError` (or the framework error the signal was aborted with, such as a `TimeoutError`) for an abort, `TimeoutError` for an expired deadline. One function, `assertIoActive(io, clock)`, applies both checks and is the same implementation behind `assertExecutionActive`; an absent `io` is unbounded.
+
+Where the `io` goes is fixed per port style and never mixed within one port:
+
+- **Positional.** An optional trailing parameter after every existing parameter, optional ones included: `findById(id, io?)`, `update(id, data, options?, io?)`, `claim(key, owner, leaseMs, maxAttempts?, io?)`, `runInTransaction(work, options)` carries it as `options.io`. Every port whose methods take keys, records or scalars uses this: persistence repositories, the cache adapter, the rate-limit store, the idempotency ports (including finalization and retention), the outbox sink and store, the event publisher (`publish(envelope, signal?, io?)`), the inbox, the audit sink and retention port, the lease port, the job progress and retention ports, the workflow store and its signal retention port, the sequence store and the temporal history store.
+- **Args field.** An optional `io` field of the single arguments object. Used only where every method takes one `XxxArgs` object: the job store and the schedule store (`claimDue({ ..., io })`).
+
+Core MUST NOT rely on an adapter honouring `io`. The guard `guardIo(port, IO_PORT_SPECS.<port>, { clock, io })` returns the port with every declared method wrapped: it merges the bound and per-call `io` (both signals apply, the earlier deadline wins), runs `assertIoActive`, rejects without calling the adapter on failure, and otherwise passes the merged `io` at the declared slot (nothing is added when there is no `io`). A method added to a port without a declared slot fails to compile. The guard applies where core holds an adapter:
+
+- an operation's persistence view: user code (before hooks, `execute`, nested operations) receives the provider through `guardPersistenceIo`, so every repository call and `runInTransaction` of a run fails once the run's signal aborts or its deadline passes, and carries the run's `io`; the raw transaction provider is kept for infrastructure because adapters resolve their database session from that exact object;
+- the run's transaction: `runInTransaction` always receives the run's `io` in `TransactionOptions.io`, beside the `timeoutMs` derived from the remaining deadline;
+- the audit and outbox sinks the pipeline writes;
+- the job, schedule and workflow dispatchers, the outbox and inbox delivery runners and the retention runner, through their stop signal (`signal`), and the HTTP write handler's rate limiting and idempotency acquisition, through the request's signal and deadline;
+- rate limiting (`io` on `checkRateLimit`/`enforceRateLimit`; a cancelled caller is never waved through by `fail-open`), sequence allocation (`request.io`) and temporal reconstruction (`options.io`).
+
+A stop signal gates taking new work, not recording finished work. A dispatcher or runner whose stop signal has fired claims nothing and makes no store call for a claimed job that has not started its handler (the reservation is left to its lease, which costs no attempt); a handler that is already running still records its outcome, and a claimed workflow instance is handed back (its attempt returned) rather than abandoned. An idempotency reservation is gated only when it is taken; completing, renewing and abandoning one already held are never refused. The atomic-batch execution methods take no `io` yet.
+
+Adapters MAY forward `io.signal` to their driver. Whether a driver can cancel in flight, and what each shipped adapter does, is listed in [known limitations](../KNOWN-LIMITATIONS.md#deadlines-and-in-flight-cancellation); an adapter that cannot cancel in flight MUST still fail before the I/O, which core's guard already guarantees for every call that reaches it through an operation, dispatcher or runner. Conformance: `runIoDeadlineContractTests` (`@xonava/testing/contracts/io-deadline`) runs against the PostgreSQL, MySQL and D1 job, schedule and workflow stores.
+
 ## Errors and conformance
 
 Invalid definitions/input are validation; denial authorization; missing service capability/configuration; deadline/cancellation execution failure; closed/disposed/drained effects stable lifecycle errors. Conformance covers ordering, hook trust boundaries, nested attenuation/budgets, cancellation/deadline, atomic and post-commit effects, committed-effect failure, and telemetry redaction.

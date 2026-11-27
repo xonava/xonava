@@ -500,6 +500,26 @@ These differences are intentional. The differential suites accept exactly these 
 - **Deadlines.** Database-enforced deadlines are available only where the adapter reports the
   `transactionTimeouts` capability.
 
+### Deadlines and in-flight cancellation
+
+Every I/O port accepts an `io` (`signal`, `deadline`) and an expired deadline or aborted signal fails before the
+I/O starts, for every call core makes (the guard does not depend on the adapter). What happens to a call that is
+already running differs by driver, and no adapter promises full in-flight cancellation in 0.6:
+
+| Adapter | Before the I/O | Deadline in flight | `io.signal` in flight |
+|---|---|---|---|
+| PostgreSQL (`pg`, Drizzle) | Yes, including `runInTransaction` | Yes, inside a transaction: `SET LOCAL statement_timeout` from `timeoutMs` or the remaining `io.deadline` | No. node-postgres cannot cancel a running statement through Drizzle; an abort is honoured at the transaction's next repository call |
+| MySQL (`mysql2`, Drizzle) | Yes, including `runInTransaction` | Yes, inside a transaction on a pooled client: session `max_execution_time` and lock wait limits plus the `KILL QUERY` watchdog (`io.deadline` joins `timeoutMs`). A single-connection client checks `io` before the transaction only | Yes, inside a transaction on a pooled client: the same `KILL QUERY` fires when `io.signal` aborts, the transaction rolls back and the caller sees the cancellation. Outside a transaction, no |
+| D1 | Yes | No. The D1 binding takes no signal or timeout, and a submitted batch runs to completion | No |
+| KV cache adapter, R2 object store | Yes | No. The Workers bindings take no signal | No |
+| In-memory cache, rate-limit store and object store | Yes | Not applicable: the work is synchronous | Not applicable |
+
+A deadline is therefore checked before the I/O and not during it wherever the table says No. In every case a
+transaction that has outlived its deadline or signal is never committed by core, and a multi-call operation stops at
+its next call. `COMMIT` is not interrupted. `CacheService` does not take an `io` yet (its single-flight resolvers are
+shared between callers); the `CacheAdapter` port does. `SecretProvider`, `HealthPort` and `ObjectStore` keep their own
+existing `signal` and numeric `deadline` options. The atomic-batch execution methods take no `io` yet.
+
 ## Authorization
 
 - **Strict mutation authority and atomic-batch.** Strict mutation authority is the default from 0.5.0
