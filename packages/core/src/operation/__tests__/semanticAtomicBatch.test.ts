@@ -11,6 +11,7 @@ import { createOperationContext } from "../operationContext"
 import { runOperation } from "../operationPipeline"
 import { validateOperationDefinition } from "../validateOperationDefinition"
 import type { AuthorizationDecision } from "../operationDefinition"
+import { registerTenantScopedProvider } from "../../persistence/tenantScopeBrand"
 import { createSemanticTestProvider } from "./semanticBatchTestProvider"
 
 const runtimeCapabilities: RuntimeCapabilities = { deferredExecution: false, cache: false }
@@ -363,5 +364,116 @@ describe("semantic atomic batch: atomicity and adversarial commands", () => {
     })
     await t.run()
     expect(lastReceived(t.provider)[0]!.kind).toBe("audit")
+  })
+})
+
+describe("semantic atomic batch: markers, outbox and results", () => {
+  const withMarkers = (markers: unknown[], provider = createSemanticTestProvider(seedRows())) => ({
+    provider,
+    run: (extra: Record<string, unknown> = {}) => runOperation({
+      operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("semantic"), commitMarkers: markers as never }),
+      definition: {
+        key: "semantic", kind: "mutation", atomicity: { kind: "atomic-batch" }, commands: "semantic",
+        authorization: { authorize: async () => ({ allowed: true, plan: unrestricted() }) },
+        prepare: async () => ({ commands: [deleteCommand({ entity, id: "1" })], result: { ok: true }, verify: (a: { commandResults: readonly unknown[] }) => { verified.push([...a.commandResults]) } }),
+        ...extra,
+      } as never,
+      input: {},
+    }),
+  })
+  const verified: unknown[][] = []
+
+  it("turns idempotency and cache-generation commit markers into commands after the prepared ones, in order", async () => {
+    verified.length = 0
+    const fence = vi.fn(async () => undefined)
+    const commit = { scope: "s", key: "k", fingerprint: "f", token: "t" }
+    const t = withMarkers([
+      { name: "idem", fence, batchItem: () => ({ kind: "idempotency", commit }) },
+      { name: "tag", batchItem: async () => ({ kind: "cache-generation", tag: "tasks" }) },
+      { name: "fence-only", fence },
+    ])
+    await t.run()
+    expect(fence).toHaveBeenCalledTimes(2)
+    expect(lastReceived(t.provider).map((command) => command.kind)).toEqual(["delete", "idempotencyCommit", "cacheGeneration"])
+    expect(lastReceived(t.provider)[1]).toMatchObject({ commit })
+    expect(lastReceived(t.provider)[2]).toMatchObject({ tag: "tasks" })
+    // verify sees only what prepare produced, not the appended commands.
+    expect(verified).toEqual([[{ affectedRows: 1 }]])
+  })
+
+  it("refuses an opaque marker item for a semantic batch before the provider runs", async () => {
+    const t = withMarkers([{ name: "x", batchItem: () => ({ kind: "command", command: "raw" }) }])
+    await expect(t.run()).rejects.toThrow("Semantic atomic-batch operation semantic cannot carry an opaque command commit marker.")
+    expect(t.provider.received).toEqual([])
+    const audit = withMarkers([{ name: "y", batchItem: () => ({ kind: "audit", record: {} }) }])
+    await expect(audit.run()).rejects.toThrow(/opaque audit commit marker/)
+  })
+
+  it("adds the operation's outbox records as outbox commands with generated ids and times", async () => {
+    const provider = createSemanticTestProvider(seedRows())
+    await runOperation({
+      operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("semantic") }),
+      definition: {
+        key: "semantic", kind: "mutation", atomicity: { kind: "atomic-batch" }, commands: "semantic",
+        authorization: { authorize: async () => ({ allowed: true, plan: unrestricted() }) },
+        prepare: async ({ operation }: { operation: { addOutboxRecord(record: unknown): void } }) => {
+          operation.addOutboxRecord({ kind: "internal", type: "task.deleted", version: 1, scope, scopeId: encodeExecutionScopeId(scope), aggregateType: "task", aggregateId: "1", payload: {}, idempotencyKey: "k1" })
+          return { commands: [deleteCommand({ entity, id: "1" })], result: 1 }
+        },
+      } as never,
+      input: {},
+    })
+    const commands = lastReceived(provider)
+    expect(commands.map((command) => command.kind)).toEqual(["delete", "outbox"])
+    const record = (commands[1] as { record: { id: string; occurredAt: unknown; type: string } }).record
+    expect(record.type).toBe("task.deleted")
+    expect(record.id).toEqual(expect.any(String))
+    expect(record.id.length).toBeGreaterThan(0)
+    expect(record.occurredAt).toBeInstanceOf(Date)
+  })
+
+  it("reports malformed provider results as committed, naming what was wrong", async () => {
+    const cases: [unknown, RegExp][] = [
+      [[], /Expected 1 results for 1 atomic batch commands\./],
+      ["nope", /Expected 1 results for 1 atomic batch commands\./],
+      [[{ kind: "insert", result: 1 }], /index 0 does not match the submitted delete command\./],
+      [[null], /index 0 does not match the submitted delete command\./],
+      [[{ kind: "delete" }], /index 0 does not match the submitted delete command\./],
+      [[{ kind: "delete", result: 1 }, { kind: "delete", result: 1 }], /Expected 1 results/],
+    ]
+    for (const [results, pattern] of cases) {
+      const provider = { ...createSemanticTestProvider(seedRows()), executeSemanticAtomicBatch: async () => results } as never
+      const t = setup({ decision: { allowed: true, plan: unrestricted() }, commands: () => [deleteCommand({ entity, id: "1" })], provider })
+      const error = await t.run().catch((e: unknown) => e) as { committed: boolean; message: string; cause: Error; failures: unknown[] }
+      expect(error.committed).toBe(true)
+      expect(error.message).toBe("Operation semantic committed, but the persistence provider returned incomplete or malformed batch results.")
+      expect(error.cause.message).toMatch(pattern)
+      expect(error.failures).toEqual([error.cause])
+    }
+  })
+
+  it("accepts a provider result that carries an own result property of any value", async () => {
+    const provider = { ...createSemanticTestProvider(seedRows()), executeSemanticAtomicBatch: async () => [{ kind: "delete", result: undefined }] } as never
+    const t = setup({ decision: { allowed: true, plan: unrestricted() }, commands: () => [deleteCommand({ entity, id: "1" })], provider })
+    await expect(t.run()).resolves.toEqual({ ok: true })
+  })
+
+  describe("tenant-scoped semantic providers", () => {
+    const scoped = (tenantId: string) => {
+      const provider = { ...createSemanticTestProvider(seedRows()), tenantId, scope: { kind: "tenant", tenantId } } as never
+      registerTenantScopedProvider(provider)
+      return provider as ReturnType<typeof createSemanticTestProvider>
+    }
+
+    it("runs when the provider's tenant is the operation's tenant", async () => {
+      const t = setup({ decision: { allowed: true, plan: unrestricted() }, commands: () => [deleteCommand({ entity, id: "1" })], provider: scoped("tenant-1") })
+      await expect(t.run()).resolves.toEqual({ ok: true })
+    })
+
+    it("is a ConfigurationError for another tenant, before authorization", async () => {
+      const t = setup({ decision: { allowed: true, plan: unrestricted() }, commands: () => [], provider: scoped("tenant-2") })
+      await expect(t.run()).rejects.toThrow("Operation semantic tenant does not match the persistence provider.")
+      expect(t.authorize).not.toHaveBeenCalled()
+    })
   })
 })
