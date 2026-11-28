@@ -163,5 +163,5 @@ export function inMemoryCrudProvider(): PersistenceProvider & { rows: Map<string
     runInTransaction: async (work: (provider: PersistenceProvider) => Promise<unknown>) => work(persistence as never),
     rows,
   }
-  return persistence as unknown as PersistenceProvider & { rows: Map<string, Record<string, unknown>> }
+  return persistence as never
 }
