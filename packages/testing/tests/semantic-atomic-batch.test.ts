@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { ValidationError } from "@xonava/core/domain"
 import { insertCommand, updateCommand, type AtomicBatchCommand } from "@xonava/core/persistence"
-import { SEMANTIC_BATCH_CONTRACT_ENTITY, createInMemorySemanticBatchProvider, runSemanticAtomicBatchContractTests } from "../src/index"
+import { SEMANTIC_BATCH_CONTRACT_ENTITY, SEMANTIC_BATCH_TYPED_ENTITY, createInMemorySemanticBatchProvider, runSemanticAtomicBatchContractTests, runSemanticAtomicBatchTypedTests } from "../src/index"
 
 const entity = SEMANTIC_BATCH_CONTRACT_ENTITY
 
@@ -39,4 +39,17 @@ describe("in-memory semantic batch provider", () => {
   it("has no repository", () => {
     expect(() => createInMemorySemanticBatchProvider().repository({} as never)).toThrow(/no repository/)
   })
+})
+
+const typed = SEMANTIC_BATCH_TYPED_ENTITY
+runSemanticAtomicBatchTypedTests("in-memory reference provider", {
+  createHarness: () => {
+    const provider = createInMemorySemanticBatchProvider()
+    return {
+      provider,
+      seed: async (rows) => { provider.seed(typed.name, rows) },
+      readRows: async () => provider.rows(typed.name).sort((a, b) => String(a.id).localeCompare(String(b.id))),
+      readAuditIds: async () => provider.committed().audit.map((record) => (record as { id: string }).id),
+    }
+  },
 })

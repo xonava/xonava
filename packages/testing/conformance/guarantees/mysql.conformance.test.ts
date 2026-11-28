@@ -47,11 +47,11 @@ const pool = mysql.createPool({ uri: databaseUrl(), connectionLimit: 24, support
 const db = drizzle(pool) as unknown as MySqlDatabaseLike
 const registry = new DrizzleMySqlEntityRegistry().register(guaranteeRecordEntity, records, { id: records.id, tenantId: records.tenantId, name: records.name, status: records.status, version: records.version })
 registry.register(pushdown, pushdownRows, { id: pushdownRows.id, t: pushdownRows.t, tn: pushdownRows.tn, i: pushdownRows.i, bi: pushdownRows.bi, dec: pushdownRows.dec, decw: pushdownRows.decw, dbl: pushdownRows.dbl, b: pushdownRows.b, ts: pushdownRows.ts, ts2: pushdownRows.ts2 })
-const provider = createDrizzleMySqlPersistenceProvider({ db, registry })
 const store = createDrizzleMySqlIdempotencyStore<unknown>(db, xonavaIdempotency)
 const auditFactory = createDrizzleMySqlAuditSinkFactory(xonavaAudit)
 const outboxFactory = createDrizzleMySqlOutboxSinkFactory(xonavaOutbox, mapNestedOutboxRecord)
 const tags = createMySqlTagGenerationStore(pool, "cache_generations")
+const provider = createDrizzleMySqlPersistenceProvider({ db, registry, auditTable: xonavaAudit, outboxTable: xonavaOutbox, mapOutboxRecord: mapNestedOutboxRecord, idempotencyTable: xonavaIdempotency, tagGenerationStore: tags })
 void xonavaCacheGenerations
 
 const rows = async <T>(sql: string) => (await pool.query<RowDataPacket[]>(sql))[0] as unknown as T[]
