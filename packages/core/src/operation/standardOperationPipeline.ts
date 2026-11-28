@@ -47,7 +47,7 @@ export async function runStandardOperation<TInput, TResult>(args: {
       ...args.definition,
       atomicity: { kind: "atomic-batch" as const },
       prepare: args.definition.atomicBatch.prepare,
-      ...(args.definition.atomicBatch.unconstrainedCommands === true ? { unconstrainedCommands: true as const } : {}),
+      ...(args.definition.atomicBatch.commands === "semantic" ? { commands: "semantic" as const } : {}),
     }
     return runAtomicBatchOperation({
       operation: args.operation,

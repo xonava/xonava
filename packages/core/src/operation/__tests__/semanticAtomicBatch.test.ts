@@ -182,7 +182,7 @@ describe("semantic atomic batch: plan enforcement", () => {
     expect(conditionOf(lastReceived(lenient.provider)[0])).toBeUndefined()
   })
 
-  it("never needs unconstrainedCommands, and denial still denies", async () => {
+  it("denial still denies", async () => {
     const t = setup({ decision: { allowed: false, reason: "nope" }, commands: () => [] })
     await expect(t.run()).rejects.toThrow("nope")
     expect(t.prepare).not.toHaveBeenCalled()
@@ -192,15 +192,15 @@ describe("semantic atomic batch: plan enforcement", () => {
 describe("semantic atomic batch: configuration", () => {
   const base = { key: "semantic", kind: "mutation", atomicity: { kind: "atomic-batch" }, authorization: { authorize: async () => ({ allowed: true }) }, prepare: async () => ({ commands: [], result: 1 }) }
 
-  it("semantic plus unconstrainedCommands is a ConfigurationError at definition time", () => {
+  it("semantic plus unconstrainedCommands is refused at definition time, naming the removal", () => {
     expect(() => validateOperationDefinition({ ...base, commands: "semantic", unconstrainedCommands: true } as never)).toThrow(ConfigurationError)
-    expect(() => validateOperationDefinition({ ...base, commands: "semantic", unconstrainedCommands: true } as never)).toThrow(/unconstrainedCommands/)
+    expect(() => validateOperationDefinition({ ...base, commands: "semantic", unconstrainedCommands: true } as never)).toThrow(/removed in 0\.6\.0/)
     expect(() => validateOperationDefinition({ ...base, commands: "semantic", unconstrainedCommands: undefined } as never)).toThrow(ConfigurationError)
   })
 
-  it("semantic plus unconstrainedCommands is refused at run time as well, before authorize", async () => {
+  it("a definition that still declares unconstrainedCommands is refused at run time as well, before authorize", async () => {
     const t = setup({ decision: { allowed: true, plan: unrestricted() }, commands: () => [], extra: { unconstrainedCommands: true } })
-    await expect(t.run()).rejects.toThrow(/unconstrainedCommands/)
+    await expect(t.run()).rejects.toThrow(/removed in 0\.6\.0/)
     expect(t.authorize).not.toHaveBeenCalled()
   })
 
@@ -237,17 +237,26 @@ describe("semantic atomic batch: configuration", () => {
     await expect(t.run()).resolves.toEqual({ ok: true })
   })
 
-  it("an opaque batch is unchanged: it still needs unconstrainedCommands and refuses plans", async () => {
+  it("an opaque batch is refused under strict authority, naming commands: semantic, and unchanged with requireMutationPlan: false", async () => {
     const executeAtomicBatch = vi.fn(async (batch: { items: readonly { kind: string }[] }): Promise<AtomicBatchResult> => batch.items.map((item) => ({ kind: item.kind, result: 1 }) as never))
     const provider: AtomicBatchProvider<string> = { dialect: "t", capabilities: { interactiveTransactions: false, atomicBatch: true, returningInsert: false, readSessions: false, jsonQueries: false, exactDecimal: false, persistentConnection: false }, repository: () => { throw new Error("unused") }, executeAtomicBatch: executeAtomicBatch as never }
-    const run = (decision: AuthorizationDecision, flag?: true) => runOperation({
-      operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("opaque") }),
-      definition: { key: "opaque", kind: "mutation", atomicity: { kind: "atomic-batch" }, authorization: { authorize: async () => decision }, prepare: async () => ({ commands: ["w"], result: 1 }), ...(flag ? { unconstrainedCommands: flag } : {}) } as never,
+    const authorize = vi.fn(async (): Promise<AuthorizationDecision> => ({ allowed: true }))
+    const prepare = vi.fn(async () => ({ commands: ["w"], result: 1 }))
+    const run = (strict?: boolean) => runOperation({
+      operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("opaque"), ...(strict !== undefined ? { requireMutationPlan: strict } : {}) }),
+      definition: { key: "opaque", kind: "mutation", atomicity: { kind: "atomic-batch" }, authorization: { authorize }, prepare } as never,
       input: {},
     })
-    await expect(run({ allowed: true })).rejects.toThrow(/unconstrainedCommands/)
-    await expect(run({ allowed: true, plan: unrestricted() }, true)).rejects.toThrow(/adapter-bound command plan/)
-    await expect(run({ allowed: true }, true)).resolves.toBe(1)
+    for (const strict of [undefined, true]) {
+      const error = await run(strict).catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(ConfigurationError)
+      expect((error as Error).message).toContain('commands: "semantic"')
+      expect((error as Error).message).toContain("opaque")
+    }
+    expect(authorize).not.toHaveBeenCalled()
+    expect(prepare).not.toHaveBeenCalled()
+    expect(executeAtomicBatch).not.toHaveBeenCalled()
+    await expect(run(false)).resolves.toBe(1)
     expect(executeAtomicBatch).toHaveBeenCalledTimes(1)
   })
 })

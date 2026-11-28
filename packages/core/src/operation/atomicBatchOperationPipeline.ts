@@ -77,12 +77,11 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
     if (args.definition.kind === "mutation" && (!args.definition.authorization || typeof args.definition.authorization.authorize !== "function")) {
       throw new ConfigurationError(`Atomic-batch mutation ${args.definition.key} requires authorization.`)
     }
-    // Strict mode (the default): atomic-batch commands are opaque, so no authorization plan can constrain them.
-    // The definition must say so explicitly; this is checked before the authorizer runs.
-    if (!semantic && operation.requireMutationPlan && args.definition.unconstrainedCommands !== true) {
-      throw new ConfigurationError(`Atomic-batch mutation ${args.definition.key} cannot run under strict mutation authority (requireMutationPlan, the default) without declaring unconstrainedCommands: true. Its commands are opaque adapter values that no authorization plan can constrain; set unconstrainedCommands: true to acknowledge this, or create the operation context with requireMutationPlan: false.`)
+    // Strict mode (the default): opaque atomic-batch commands cannot be constrained by an authorization plan, so they
+    // are refused before the authorizer runs. Semantic commands are the replacement.
+    if (!semantic && operation.requireMutationPlan) {
+      throw new ConfigurationError(`Atomic-batch mutation ${args.definition.key} cannot run under strict mutation authority (requireMutationPlan, the default) with opaque commands: no authorization plan can constrain them. Declare commands: "semantic" and build the commands with insertCommand, updateCommand and deleteCommand, or create the operation context with requireMutationPlan: false to keep the opaque style.`)
     }
-    // The strict check for atomic batches is the unconstrainedCommands gate above; a plan is refused just below.
     // A semantic batch is constrained by its plan, so strict authority is enforced here: an allowed mutation must carry a plan.
     const authorizationPlan = await authorizeOperation({ operation: createAuthorizationOperationContext(operation), definition: args.definition, input: args.input, requireMutationPlan: semantic && operation.requireMutationPlan })
     if (!semantic) assertAtomicBatchPlanSupported(authorizationPlan, args.definition.key)
