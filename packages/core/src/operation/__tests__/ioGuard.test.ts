@@ -280,3 +280,45 @@ describe("guardStop", () => {
     expect(claim).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("guard edge cases", () => {
+  it("returns the first of two equal deadlines and keeps a lone signal or deadline on the merged context", () => {
+    const a = createExecutionDeadline(new Date(NOW.getTime() + 5))
+    const b = createExecutionDeadline(new Date(NOW.getTime() + 5))
+    expect(mergeIoContext({ deadline: a }, { deadline: b })?.deadline).toBe(a)
+    const controller = new AbortController()
+    expect(mergeIoContext({ signal: controller.signal }, { deadline: a })).toEqual({ signal: controller.signal, deadline: a })
+    expect(mergeIoContext({ deadline: a }, { signal: controller.signal })).toEqual({ signal: controller.signal, deadline: a })
+    expect(Object.keys(mergeIoContext({ deadline: a }, { deadline: b })!)).toEqual(["deadline"])
+    expect(Object.keys(mergeIoContext({ signal: controller.signal }, { signal: controller.signal })!)).toEqual(["signal"])
+  })
+
+  it("does not read or write an io on a null arguments value, and pads a missing positional parameter with undefined", async () => {
+    const read = vi.fn(async (..._args: unknown[]) => "ok")
+    const guarded = guardIo({ read }, { read: { field: 0 } }, { clock, io: { deadline: live } })
+    await guarded.read(null)
+    expect(read).toHaveBeenCalledWith(null)
+    const positional = guardIo({ read }, { read: 3 }, { clock, io: { deadline: live } })
+    await positional.read("a")
+    expect(read).toHaveBeenLastCalledWith("a", undefined, undefined, { deadline: live })
+    await positional.read("a", "b", "c", "d-extra")
+    expect(read.mock.calls.at(-1)).toEqual(["a", "b", "c", { deadline: live }])
+    const nullArgs = guardIo({ read }, { read: { field: 0 } }, { clock })
+    await expect(nullArgs.read(null)).resolves.toBe("ok")
+  })
+
+  it("keeps the enumerable flag of a property through the view", () => {
+    const target = Object.defineProperty({}, "hidden", { value: 1, enumerable: false, configurable: true })
+    const guarded = guardIo(Object.assign(target, { read: async () => 1, shown: 2 }), { read: 0 }, { clock })
+    expect(Object.getOwnPropertyDescriptor(guarded, "hidden")?.enumerable).toBe(false)
+    expect(Object.getOwnPropertyDescriptor(guarded, "shown")?.enumerable).toBe(true)
+    const accessor = Object.defineProperty({ read: async () => 1 }, "lazy", { get: () => 7, enumerable: true, configurable: true })
+    expect(Object.getOwnPropertyDescriptor(guardIo(accessor, { read: 0 }, { clock }), "lazy")?.enumerable).toBe(true)
+  })
+
+  it("names the invalid deadline and clock, and rejects a deadline that is not a valid Date", () => {
+    expect(() => createExecutionDeadline("2030-01-01" as never)).toThrow("Execution deadline must be a valid Date")
+    expect(() => createExecutionDeadline(new Date(Number.NaN))).toThrow("Execution deadline must be a valid Date")
+    expect(() => assertIoActive({ deadline: live }, { now: () => new Date(Number.NaN) })).toThrow("Execution clock and deadline must be valid dates")
+  })
+})
