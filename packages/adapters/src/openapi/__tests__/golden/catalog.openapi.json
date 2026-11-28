@@ -282,6 +282,49 @@
           }
         }
       },
+      "Unauthorized": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "UNAUTHORIZED"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The caller has no session.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "ValidationFailed": {
         "content": {
           "application/json": {
@@ -509,6 +552,13 @@
         ],
         "type": "object"
       }
+    },
+    "securitySchemes": {
+      "session": {
+        "in": "cookie",
+        "name": "sid",
+        "type": "apiKey"
+      }
     }
   },
   "paths": {
@@ -701,6 +751,9 @@
           "400": {
             "$ref": "#/components/responses/ValidationFailed"
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
@@ -717,6 +770,11 @@
             "$ref": "#/components/responses/GatewayTimeout"
           }
         },
+        "security": [
+          {
+            "session": []
+          }
+        ],
         "summary": "List product",
         "tags": [
           "product"
@@ -769,6 +827,9 @@
           "400": {
             "$ref": "#/components/responses/ValidationFailed"
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
@@ -788,6 +849,11 @@
             "$ref": "#/components/responses/GatewayTimeout"
           }
         },
+        "security": [
+          {
+            "session": []
+          }
+        ],
         "summary": "Get product",
         "tags": [
           "product"

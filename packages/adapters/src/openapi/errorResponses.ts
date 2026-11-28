@@ -43,8 +43,6 @@ export interface ErrorShape {
 
 export interface ErrorContext {
   readonly action: CrudAction
-  /** The route requires a session (an anonymous caller is refused with 401). */
-  readonly authenticated: boolean
   /** `Idempotency-Key` is required, so a request without it is refused with 400 `REQUIRED_HEADER_MISSING`. */
   readonly idempotencyRequired: boolean
   /** The entity has a version field, so an update or a delete needs `If-Match`. */
@@ -65,7 +63,7 @@ export function errorShapes(context: ErrorContext): readonly ErrorShape[] {
     ? ["BAD_REQUEST", "INVALID_JSON", "VALIDATION_ERROR", ...(context.idempotencyRequired ? ["REQUIRED_HEADER_MISSING"] : [])]
     : ["VALIDATION_ERROR"]
   shapes.push({ name: !write ? "ValidationFailed" : context.idempotencyRequired ? "InvalidRequestKeyRequired" : "InvalidRequest", status: 400, description: "The request is invalid.", codes: badRequestCodes })
-  if (context.authenticated) shapes.push({ name: "Unauthorized", status: 401, description: "The caller has no session.", codes: ["UNAUTHORIZED"] })
+  shapes.push({ name: "Unauthorized", status: 401, description: "The caller has no session.", codes: ["UNAUTHORIZED"] })
   shapes.push({ name: "Forbidden", status: 403, description: "The caller may not do this.", codes: ["CAPABILITY_REQUIRED", "FORBIDDEN"] })
   if (action !== "list" && action !== "create") shapes.push({ name: "NotFound", status: 404, description: "The record does not exist in the caller's scope.", codes: ["NOT_FOUND"] })
   if (write) {

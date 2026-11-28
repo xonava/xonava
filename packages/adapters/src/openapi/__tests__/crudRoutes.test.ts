@@ -4,21 +4,19 @@ import { resolveCrudRoutes } from "../crudRoutes"
 import { binding, bindings, resource } from "./openapiFixtures"
 
 describe("resolving CRUD routes from compiled bindings", () => {
-  it("resolves each enabled route to its method, path and exposure", () => {
+  it("resolves each enabled route to its method and path", () => {
     const routes = resolveCrudRoutes(resource())
-    expect(routes.map((route) => `${route.action} ${route.method} ${route.path} ${route.exposure} ${route.routeKey}`)).toEqual([
-      "list GET /orders authenticated route.list",
-      "detail GET /orders/{id} authenticated route.detail",
-      "create POST /orders authenticated route.create",
-      "update PATCH /orders/{id} authenticated route.update",
-      "delete DELETE /orders/{id} authenticated route.delete",
+    expect(routes.map((route) => `${route.action} ${route.method} ${route.path} ${route.routeKey}`)).toEqual([
+      "list GET /orders route.list",
+      "detail GET /orders/{id} route.detail",
+      "create POST /orders route.create",
+      "update PATCH /orders/{id} route.update",
+      "delete DELETE /orders/{id} route.delete",
     ])
   })
 
-  it("accepts a lower-case method and a public read", () => {
-    const routes = resolveCrudRoutes(resource({ routeBindings: bindings("/orders", undefined, { list: { method: "get", exposure: "public" }, detail: { exposure: "public" } }), input: {} }))
-    expect(routes[0]).toMatchObject({ method: "GET", exposure: "public" })
-    expect(routes[1]).toMatchObject({ exposure: "public" })
+  it("accepts a lower-case method", () => {
+    expect(resolveCrudRoutes(resource({ routeBindings: bindings("/orders", undefined, { list: { method: "get" } }) }))[0]).toMatchObject({ method: "GET" })
   })
 
   it("requires a binding for an enabled route and refuses one for a disabled route", () => {
@@ -32,9 +30,9 @@ describe("resolving CRUD routes from compiled bindings", () => {
     expect(() => resolveCrudRoutes(only("create", { method: "PUT" }))).toThrow('route "create": route binding "route.create" uses PUT, but the handler answers POST.')
     expect(() => resolveCrudRoutes(only("list", { transport: "grpc" as never }))).toThrow('route binding "route.list" is not an HTTP route.')
     expect(() => resolveCrudRoutes(only("list", { exposure: "internal" as never }))).toThrow('route binding "route.list" has an unknown exposure.')
-    expect(() => resolveCrudRoutes(only("create", { exposure: "public" }))).toThrow('route binding "route.create" is public, but the create handler refuses an anonymous caller.')
-    expect(() => resolveCrudRoutes(only("update", { exposure: "public" }))).toThrow("the update handler refuses an anonymous caller")
-    expect(() => resolveCrudRoutes(only("delete", { exposure: "public" }))).toThrow("the delete handler refuses an anonymous caller")
+    for (const action of ["list", "detail", "create", "update", "delete"] as const) {
+      expect(() => resolveCrudRoutes(only(action, { exposure: "public" }))).toThrow(new ConfigurationError(`Module "shop.orders" route "${action}": route binding "route.${action}" is public; CRUD routes require an authenticated route because list and detail need the caller's ABAC policy set, and anonymous reads are not supported.`))
+    }
     expect(() => resolveCrudRoutes(only("detail", { operationKey: "other.detail" }))).toThrow('is bound to operation "other.detail", but the handler runs "shop.orders.detail".')
   })
 

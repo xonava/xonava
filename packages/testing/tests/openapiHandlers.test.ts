@@ -1,16 +1,13 @@
 import { describe, expect, it } from "vitest"
 import { generateOpenApiDocument, type OpenApiDocument } from "../../adapters/src/openapi/index.js"
 import { assertOpenApiMatchesHandlers, OpenApiMismatchError, type OpenApiHarnessOptions } from "../src/openapi/index.js"
-import { buildCrudOpenApiApp, inMemoryCrudProvider, TENANT } from "../integration/shared/crudOpenApi.js"
+import { buildCrudOpenApiApp, inMemoryCrudProvider } from "../integration/shared/crudOpenApi.js"
 
 const SECURITY = { session: { type: "apiKey", in: "header", name: "x-test-session" } } as const
 
-function setup(options: { publicCatalog?: boolean } = {}) {
+function setup() {
   const provider = inMemoryCrudProvider()
-  const app = buildCrudOpenApiApp({
-    provider: () => provider,
-    ...(options.publicCatalog ? { publicCatalog: { seed: async () => { const row = { id: crypto.randomUUID(), tenantId: TENANT, title: "listed" }; provider.rows.set(row.id, row); return row } } } : {}),
-  })
+  const app = buildCrudOpenApiApp({ provider: () => provider })
   const document = generateOpenApiDocument(app.compiled, { title: "Widgets", version: "1", securitySchemes: SECURITY })
   const run = (changed: unknown = document, over: Partial<OpenApiHarnessOptions> = {}) =>
     assertOpenApiMatchesHandlers(app.compiled, changed, { fetch: app.fetch, authenticatedHeaders: app.authenticatedHeaders, fixtures: app.fixtures, ...over })
@@ -149,14 +146,5 @@ describe("a document generated from CRUD() against the real handlers", () => {
     const problems = await problemsOf(assertOpenApiMatchesHandlers(broken, setup().document, { fetch: app.fetch, authenticatedHeaders: app.authenticatedHeaders, fixtures: app.fixtures }))
     expect(problems).toContain("openapi.widgets.list: the route is enabled but has no binding")
     expect(run).toBeDefined()
-  })
-
-  it("holds a public route to a real anonymous read, and shows that CRUD() refuses one today", async () => {
-    const { run } = setup({ publicCatalog: true })
-    const problems = await problemsOf(run())
-    // Known limitation (docs/KNOWN-LIMITATIONS.md): the list and detail handlers need an ABAC bundle, which an anonymous caller never has.
-    // When they admit an anonymous read, this test starts failing: replace it with a plain match.
-    expect(problems.every((problem) => problem.startsWith("openapi.catalog"))).toBe(true)
-    expect(problems).toContain("openapi.catalog.list without a session (a public route): expected 200, received 403 {\"error\":\"Forbidden\",\"code\":\"FORBIDDEN\"}")
   })
 })

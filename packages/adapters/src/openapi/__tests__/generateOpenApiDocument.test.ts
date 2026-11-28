@@ -399,20 +399,19 @@ describe("status codes", () => {
 })
 
 describe("security", () => {
-  it("secures authenticated routes and leaves public routes open", () => {
-    const publicRead = gen({ routeBindings: bindings("/orders", ["list", "detail"], { list: { exposure: "public" }, detail: { exposure: "public" } }), input: { routes: { create: false, update: false, delete: false } } }, { title: "t", version: "1" })
-    expect(publicRead.paths["/orders"]!.get).not.toHaveProperty("security")
-    expect(publicRead.paths["/orders/{id}"]!.get).not.toHaveProperty("security")
-    expect(publicRead.components).not.toHaveProperty("securitySchemes")
-    expect(statuses(publicRead, "/orders", "get")).not.toContain("401")
-    expect(statuses(publicRead, "/orders/{id}", "get")).not.toContain("401")
-    const mixed = gen({ routeBindings: bindings("/orders", ["list", "detail", "create", "update", "delete"], { list: { exposure: "public" } }) })
-    expect(mixed.paths["/orders"]!.get).not.toHaveProperty("security")
-    expect(mixed.paths["/orders"]!.post).toHaveProperty("security", [{ session: [] }])
-    expect(mixed.paths["/orders/{id}"]!.get).toHaveProperty("security", [{ session: [] }])
-    expect(statuses(mixed, "/orders", "get")).not.toContain("401")
-    expect(statuses(mixed, "/orders", "post")).toContain("401")
-    expect(mixed.components.securitySchemes).toEqual({ session: { type: "apiKey", in: "cookie", name: "sid" } })
+  it("secures every route and lists 401 for each", () => {
+    const document = gen()
+    for (const [path, method] of [["/orders", "get"], ["/orders/{id}", "get"], ["/orders", "post"], ["/orders/{id}", "patch"], ["/orders/{id}", "delete"]] as const) {
+      expect(operation(document, path, method)).toHaveProperty("security", [{ session: [] }])
+      expect(statuses(document, path, method)).toContain("401")
+    }
+    expect(document.components.securitySchemes).toEqual({ session: { type: "apiKey", in: "cookie", name: "sid" } })
+  })
+
+  it("refuses a public route, which CRUD handlers cannot serve", () => {
+    for (const action of ["list", "detail", "create", "update", "delete"] as const) {
+      expect(() => gen({ routeBindings: bindings("/orders", undefined, { [action]: { exposure: "public" } }) })).toThrow("CRUD routes require an authenticated route because list and detail need the caller's ABAC policy set")
+    }
   })
 
   it("requires a declared scheme for any authenticated route", () => {
@@ -421,9 +420,11 @@ describe("security", () => {
     expect(() => gen({}, { ...OPTIONS, securitySchemes: { bad: {} as never } })).toThrow('Security scheme "bad" must be an object with a "type"')
   })
 
-  it("keeps declared schemes even when no route needs them", () => {
-    const publicOnly = gen({ routeBindings: bindings("/orders", ["list"], { list: { exposure: "public" } }), input: { routes: { detail: false, create: false, update: false, delete: false } } })
-    expect(publicOnly.components.securitySchemes).toEqual({ session: { type: "apiKey", in: "cookie", name: "sid" } })
+  it("keeps declared schemes even when no route is documented, and then needs none", () => {
+    const none = generateOpenApiDocument({ resources: [] }, { ...OPTIONS })
+    expect(none.components.securitySchemes).toEqual({ session: { type: "apiKey", in: "cookie", name: "sid" } })
+    const disabled = gen({ input: { routes: { list: false, detail: false, create: false, update: false, delete: false } }, routeBindings: {} }, { title: "t", version: "1" })
+    expect(disabled.paths).toEqual({})
   })
 
   it("takes any one of several schemes by default, or the requirements it is given", () => {

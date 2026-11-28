@@ -14,20 +14,16 @@ import type { OpenApiHarnessFixture } from "../../src/openapi/index.js"
 
 /**
  * A representative CRUD application for the OpenAPI behaviour check: an authenticated, tenant-scoped, versioned "widget" resource
- * with every route and a required Idempotency-Key, behind the real Fetch router. `CRUD_OPEN_API_PUBLIC_CATALOG` adds a public,
- * read-only "listing" resource.
+ * with every route and a required Idempotency-Key, behind the real Fetch router.
  */
 export type WidgetRow = { id: string; tenantId: string; name: string; status: string; quantity: number; active: boolean; note: string | null; version: number }
-export type ListingRow = { id: string; tenantId: string; title: string }
 
 const widgetFields = {
   id: { type: "uuid" }, tenantId: { type: "string" }, name: { type: "string" }, status: { type: "enum", enumValues: ["open", "closed"] },
   quantity: { type: "integer" }, active: { type: "boolean" }, note: { type: "string", nullable: true }, version: { type: "number" },
 } as const
-const listingFields = { id: { type: "uuid" }, tenantId: { type: "string" }, title: { type: "string" } } as const
 
 export const widgetDescriptor: EntityDescriptor<WidgetRow> = { name: "widget", primaryKey: "id", tenantField: "tenantId", versionField: "version", fields: widgetFields }
-export const listingDescriptor: EntityDescriptor<ListingRow> = { name: "listing", primaryKey: "id", tenantField: "tenantId", fields: listingFields }
 
 export const SESSION_HEADER = "x-test-session"
 export const TENANT = "tenant-1"
@@ -70,12 +66,10 @@ function normalization(routeBindings: FrameworkRequestNormalization["routeBindin
 }
 
 export interface CrudOpenApiDriver {
-  /** The persistence provider: its registry maps the "widget" (and, with the catalog, "listing") descriptors to tables. */
+  /** The persistence provider: its registry maps the "widget" descriptors to tables. */
   provider(): PersistenceProvider
   /** Defaults to a transactional port that accepts every key (no replay), for providers without a real store. */
   idempotencyPort?(): IdempotencyPort<unknown>
-  /** Adds the public, read-only "listing" resource. */
-  publicCatalog?: { seed(): Promise<Record<string, unknown>> }
 }
 
 const acceptingPort: TransactionalIdempotencyPort<unknown> = {
@@ -107,20 +101,6 @@ export function buildCrudOpenApiApp(driver: CrudOpenApiDriver) {
   const mounts: Record<string, typeof widgetHandlers> = { "/widgets": widgetHandlers }
   const fixtures: Record<string, OpenApiHarnessFixture> = {
     "openapi.widgets": { create: { name: "first", status: "open", quantity: 3, active: true }, update: { name: "renamed", quantity: 4 } },
-  }
-
-  if (driver.publicCatalog) {
-    const listingBindings = Object.freeze({ list: binding("openapi.catalog", "catalog", "list", "/catalog", "public"), detail: binding("openapi.catalog", "catalog", "detail", "/catalog", "public") })
-    const listing = defineEntity<ListingRow>({
-      moduleKey: "openapi.catalog", entity: listingDescriptor, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false, audit: false,
-      routes: { create: false, update: false, delete: false },
-      filterableColumns: ["title"], sortableColumns: ["title"], searchableColumns: ["title"],
-    })
-    const listingScope = { scope: "public" } as const
-    mounts["/catalog"] = CRUD(listing, { ...base, requestNormalization: normalization(listingBindings, "openapi.catalog"), scope: listingScope } as never) as never
-    resources.push({ definition: listing, routeBindings: listingBindings, scope: listingScope })
-    const { seed } = driver.publicCatalog
-    fixtures["openapi.catalog"] = { create: undefined, update: undefined, existing: seed }
   }
 
   const compiled: OpenApiCompiledInput = { resources }

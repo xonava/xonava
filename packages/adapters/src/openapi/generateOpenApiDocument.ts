@@ -197,11 +197,11 @@ function planOperation(resource: OpenApiCrudResource, route: ResolvedCrudRoute):
   return {
     resource,
     route,
-    shapes: errorShapes({ action: route.action, authenticated: route.exposure === "authenticated", idempotencyRequired: idempotencyRequired(resource), versioned: versionFieldOf(resource) !== undefined, rateLimited: resource.definition.rateLimit[route.action] !== undefined }),
+    shapes: errorShapes({ action: route.action, idempotencyRequired: idempotencyRequired(resource), versioned: versionFieldOf(resource) !== undefined, rateLimited: resource.definition.rateLimit[route.action] !== undefined }),
   }
 }
 
-function buildOperation(planned: PlannedOperation, security: readonly OpenApiJson[] | undefined, seenOperations: Set<string>): OpenApiJsonObject {
+function buildOperation(planned: PlannedOperation, security: readonly OpenApiJson[], seenOperations: Set<string>): OpenApiJsonObject {
   const { resource, route } = planned
   const { definition } = resource
   const name = definition.entity.name
@@ -209,7 +209,6 @@ function buildOperation(planned: PlannedOperation, security: readonly OpenApiJso
   const operationId = `${definition.moduleKey}.${action}`
   if (seenOperations.has(operationId)) fail(`Operation id "${operationId}" is used by two modules.`)
   seenOperations.add(operationId)
-  const authenticated = route.exposure === "authenticated"
   const versionField = versionFieldOf(resource)
   const idempotency = idempotencyRequired(resource)
   const parameters: OpenApiJson[] = []
@@ -245,7 +244,7 @@ function buildOperation(planned: PlannedOperation, security: readonly OpenApiJso
     parameters,
     ...(action === "create" || action === "update" ? { requestBody: { required: true, content: jsonContent(ref(`${name}${action === "create" ? "Create" : "Update"}Input`)) } } : {}),
     responses,
-    ...(authenticated && security !== undefined ? { security } : {}),
+    security,
     "x-xonava-route": route.routeKey,
   }
 }
@@ -287,7 +286,7 @@ export function generateOpenApiDocument(compiled: OpenApiCompiledInput, options:
     if (!isCompiledEntityDefinition(resource.definition)) fail("OpenAPI generation requires entity definitions created by defineEntity().")
     return resolveCrudRoutes(resource)
   })
-  const anyAuthenticated = routesByResource.some((routes) => routes.some((route) => route.exposure === "authenticated"))
+  const anyAuthenticated = routesByResource.some((routes) => routes.length > 0)
   const { schemes, requirement } = resolveSecurity(options, anyAuthenticated)
 
   const schemas: Record<string, OpenApiJsonObject> = {
@@ -331,7 +330,7 @@ export function generateOpenApiDocument(compiled: OpenApiCompiledInput, options:
       const item = paths[route.path] ?? (paths[route.path] = {})
       const method = route.method.toLowerCase()
       if (Object.hasOwn(item, method)) fail(`Two routes answer ${route.method} ${route.path}.`)
-      item[method] = buildOperation(operation, requirement, seenOperations)
+      item[method] = buildOperation(operation, requirement!, seenOperations)
     }
   })
 

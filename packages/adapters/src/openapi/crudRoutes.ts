@@ -16,7 +16,6 @@ export interface ResolvedCrudRoute {
   readonly method: string
   /** The path template with `{id}` for the record id. */
   readonly path: string
-  readonly exposure: "authenticated" | "public"
 }
 
 function validateCollectionPath(where: string, path: string): void {
@@ -38,7 +37,7 @@ function validateCollectionPath(where: string, path: string): void {
 export function resolveCrudRoutes(resource: OpenApiCrudResource): readonly ResolvedCrudRoute[] {
   const { definition, routeBindings } = resource
   const module = definition.moduleKey
-  const resolved: Array<{ action: CrudAction; routeKey: string; method: string; path: string; exposure: "authenticated" | "public" }> = []
+  const resolved: Array<{ action: CrudAction; routeKey: string; method: string; path: string }> = []
   for (const action of CRUD_ACTIONS) {
     const binding = Object.hasOwn(routeBindings, action) ? routeBindings[action] : undefined
     const where = `Module "${module}" route "${action}"`
@@ -59,8 +58,8 @@ export function resolveCrudRoutes(resource: OpenApiCrudResource): readonly Resol
     if (binding.exposure !== "authenticated" && binding.exposure !== "public") {
       throw new ConfigurationError(`${where}: route binding "${binding.routeKey}" has an unknown exposure.`)
     }
-    if (binding.exposure === "public" && action !== "list" && action !== "detail") {
-      throw new ConfigurationError(`${where}: route binding "${binding.routeKey}" is public, but the ${action} handler refuses an anonymous caller.`)
+    if (binding.exposure === "public") {
+      throw new ConfigurationError(`${where}: route binding "${binding.routeKey}" is public; CRUD routes require an authenticated route because list and detail need the caller's ABAC policy set, and anonymous reads are not supported.`)
     }
     const template = binding.pathTemplate
     const item = ITEM_ACTIONS.has(action)
@@ -69,7 +68,7 @@ export function resolveCrudRoutes(resource: OpenApiCrudResource): readonly Resol
     }
     const collection = item ? template.slice(0, -ID_SEGMENT.length) : template
     validateCollectionPath(where, collection)
-    resolved.push({ action, routeKey: binding.routeKey, method, path: collection, exposure: binding.exposure })
+    resolved.push({ action, routeKey: binding.routeKey, method, path: collection })
   }
   const collectionPaths = new Set(resolved.map((route) => route.path))
   if (collectionPaths.size > 1) {

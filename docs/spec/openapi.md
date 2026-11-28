@@ -11,7 +11,7 @@ The generator is a pure function of the compiled entity definitions, their compi
 - The document MUST be plain JSON with `openapi` set to a 3.1 version, an `info` object with a title and a version, a `paths` object and `components`.
 - The same input MUST give byte-identical JSON. Object keys are in code-unit order (the root puts `openapi` and `info` first), paths are sorted, parameters are sorted path, then query, then header, then by name, and every list the generator builds from a set (required fields, error codes) is sorted. The order in which fields, resources or allowlists are declared MUST NOT change the output. Enumeration values keep their declared order.
 - Each documented route is one operation. Its identifier is `<moduleKey>.<action>`, its tag is the entity name and its `x-xonava-route` is the key of the compiled route binding.
-- A route the entity disables, a route without a compiled binding, an operation with `internal` exposure and anything that is not one of the five CRUD routes MUST NOT appear. A binding for a disabled route, a missing binding for an enabled route, a method other than the handler's (`GET`, `GET`, `POST`, `PATCH`, `DELETE`), an operation key other than `<moduleKey>.<action>`, a record path that does not end in `/:id`, a path with any other parameter, and collection and record paths that do not share one collection path are `ConfigurationError`s: the handlers would not serve them as described.
+- A route the entity disables, a route without a compiled binding, an operation with `internal` exposure and anything that is not one of the five CRUD routes MUST NOT appear. A binding for a disabled route, a missing binding for an enabled route, a public route binding, a method other than the handler's (`GET`, `GET`, `POST`, `PATCH`, `DELETE`), an operation key other than `<moduleKey>.<action>`, a record path that does not end in `/:id`, a path with any other parameter, and collection and record paths that do not share one collection path are `ConfigurationError`s: the handlers would not serve them as described.
 - `HEAD` is not documented. A transport binding MAY answer `HEAD` for a `GET` route; that is not part of the handler's contract.
 
 ## Parameters
@@ -60,7 +60,7 @@ Every response carries `x-request-id` and `x-correlation-id`. Every error body i
 | Status | Codes | Routes |
 |---|---|---|
 | 400 | `VALIDATION_ERROR`; for writes also `BAD_REQUEST`, `INVALID_JSON` and, when `Idempotency-Key` is required, `REQUIRED_HEADER_MISSING` | all |
-| 401 | `UNAUTHORIZED` | authenticated routes |
+| 401 | `UNAUTHORIZED` | all |
 | 403 | `FORBIDDEN`, `CAPABILITY_REQUIRED` | all |
 | 404 | `NOT_FOUND` | detail, update, delete |
 | 409 | `CONFLICT`; for update and delete also `OPTIMISTIC_CONCURRENCY_FAILED` | writes |
@@ -76,7 +76,7 @@ Errors raised by an application's hooks are reported with the codes of the frame
 
 ## Security
 
-A route whose binding is authenticated MUST carry a security requirement, and a route whose binding is public MUST NOT. Because a session is resolved by application code, the document cannot know how a caller authenticates: the options MUST declare at least one security scheme whenever an authenticated route is documented, and a requirement MUST name only declared schemes. Without options, the requirement is any one of the declared schemes. A write whose scope requires CSRF validation says so in its description; the header or token is the application's. A binding that is public for a write route is a `ConfigurationError`: the write handlers refuse an anonymous caller.
+Every documented route is authenticated and MUST carry a security requirement. Because a session is resolved by application code, the document cannot know how a caller authenticates: the options MUST declare at least one security scheme whenever a route is documented, and a requirement MUST name only declared schemes. Without options, the requirement is any one of the declared schemes. A write whose scope requires CSRF validation says so in its description; the header or token is the application's. A binding to a public route is a `ConfigurationError`, for a read as for a write: CRUD routes require an authenticated route because list and detail need the caller's ABAC policy set, and anonymous reads are not supported. The CRUD handlers refuse such a binding when they are built.
 
 ## Conformance
 
@@ -86,6 +86,6 @@ A route whose binding is authenticated MUST carry a security requirement, and a 
 2. the routes the compiled bindings serve are exactly the documented operations, and a method the document does not describe on a documented path is not served;
 3. every response is documented for its operation: its status, its body validated against the schema of that status, its content type and its required headers;
 4. omitting a required header or query parameter gives the status and code the document names, and omitting one documented as optional still succeeds;
-5. a secured route answers 401 to a caller without a session, and a route without a requirement answers that caller with its documented success.
+5. a route answers 401 to a caller without a session.
 
 A difference is a mismatch report that lists every problem, not the first. Passing the check against one real persistence adapter for each CRUD route is the evidence that a document describes that adapter's handlers.
