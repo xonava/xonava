@@ -5,11 +5,12 @@ import type { InternalOperationRunContext } from "./operationRunContext"
 import type { AtomicBatchOperationDefinition, AtomicBatchPreparationContext } from "./operationDefinition"
 import { classifyAuditValue, defaultAuditSanitizer } from "../events/durability/audit"
 import { requireRuntimeCapability } from "../bootstrap/runtimeCapabilities"
-import type { AtomicBatchItem, AtomicBatchItemResult, AtomicBatchPlan, TenantScopedAtomicBatchPlan, TenantScopedAtomicBatchProvider } from "../persistence/provider"
-import { supportsAtomicBatch, supportsTenantScopedAtomicBatch } from "../persistence/provider"
+import type { AtomicBatchItem, AtomicBatchItemResult, AtomicBatchPlan, AtomicBatchProvider, TenantScopedAtomicBatchPlan, TenantScopedAtomicBatchProvider } from "../persistence/provider"
+import { isTenantScopedPersistenceProvider, supportsAtomicBatch, supportsTenantScopedAtomicBatch } from "../persistence/provider"
+import { auditCommand, cacheGenerationCommand, idempotencyCommitCommand, normalizeAtomicBatchCommand, outboxCommand, supportsSemanticAtomicBatch, type AtomicBatchCommand, type AtomicBatchCommandResult, type SemanticAtomicBatchProvider } from "../persistence/atomicBatchCommands"
 import { AuditActorMissingError, ConfigurationError } from "../domain"
 import { assertExecutionActive } from "./deadline"
-import { applyAuthorizationPlanToResult, assertAtomicBatchPlanSupported, authorizeOperation } from "./authorizationPlanEnforcement"
+import { applyAuthorizationPlanToResult, assertAtomicBatchPlanSupported, authorizeOperation, constrainSemanticCommands } from "./authorizationPlanEnforcement"
 import { reportCommittedEffectFailure } from "./committedEffectFailure"
 
 export interface CommittedEffectErrorContext {
@@ -49,9 +50,17 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
   if (args.nested !== true) assertRequestBoundToOperation(args.operation, args.definition.key)
   const provider = args.operation.persistence
   for (const capability of args.definition.requiredRuntimeCapabilities ?? []) requireRuntimeCapability(args.operation.runtimeCapabilities, capability)
-  if (!supportsAtomicBatch(provider)) throw new ConfigurationError(`Operation ${args.definition.key} requires atomic-batch persistence support.`)
-  const tenantScoped = supportsTenantScopedAtomicBatch(provider)
-  if (provider.capabilities.atomicBatchScope === "tenant-scoped" && !tenantScoped) {
+  const semantic = args.definition.commands === "semantic"
+  // A semantic batch is handed to the provider's semantic port, so the provider need not (and may not) offer the opaque one.
+  if (semantic) {
+    if (!supportsSemanticAtomicBatch(provider)) throw new ConfigurationError(`Operation ${args.definition.key} declares commands: "semantic" and requires a persistence provider with the semanticAtomicBatch capability.`)
+    if (isTenantScopedPersistenceProvider(provider) && operationTenantId(args.operation) !== provider.tenantId) {
+      throw new ConfigurationError(`Operation ${args.definition.key} tenant does not match the persistence provider.`)
+    }
+  }
+  if (!semantic && !supportsAtomicBatch(provider)) throw new ConfigurationError(`Operation ${args.definition.key} requires atomic-batch persistence support.`)
+  const tenantScoped = !semantic && supportsTenantScopedAtomicBatch(provider)
+  if (!semantic && provider.capabilities.atomicBatchScope === "tenant-scoped" && !tenantScoped) {
     throw new ConfigurationError(`Operation ${args.definition.key} requires a complete tenant-scoped persistence capability.`)
   }
   if (tenantScoped) {
@@ -70,12 +79,13 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
     }
     // Strict mode (the default): atomic-batch commands are opaque, so no authorization plan can constrain them.
     // The definition must say so explicitly; this is checked before the authorizer runs.
-    if (operation.requireMutationPlan && args.definition.unconstrainedCommands !== true) {
+    if (!semantic && operation.requireMutationPlan && args.definition.unconstrainedCommands !== true) {
       throw new ConfigurationError(`Atomic-batch mutation ${args.definition.key} cannot run under strict mutation authority (requireMutationPlan, the default) without declaring unconstrainedCommands: true. Its commands are opaque adapter values that no authorization plan can constrain; set unconstrainedCommands: true to acknowledge this, or create the operation context with requireMutationPlan: false.`)
     }
     // The strict check for atomic batches is the unconstrainedCommands gate above; a plan is refused just below.
-    const authorizationPlan = await authorizeOperation({ operation: createAuthorizationOperationContext(operation), definition: args.definition, input: args.input, requireMutationPlan: false })
-    assertAtomicBatchPlanSupported(authorizationPlan, args.definition.key)
+    // A semantic batch is constrained by its plan, so strict authority is enforced here: an allowed mutation must carry a plan.
+    const authorizationPlan = await authorizeOperation({ operation: createAuthorizationOperationContext(operation), definition: args.definition, input: args.input, requireMutationPlan: semantic && operation.requireMutationPlan })
+    if (!semantic) assertAtomicBatchPlanSupported(authorizationPlan, args.definition.key)
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     const input = await runBeforeHooks({ operation: createPreparationOperationContext(operation), input: args.input, ...(args.definition.before !== undefined ? { hooks: args.definition.before } : {}) })
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
@@ -98,7 +108,12 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     assertPreparedBatch(args.definition.key, prepared)
     commands.push(...prepared.commands)
-    const items: AtomicBatchItem<TCommand>[] = commands.map((command) => ({ kind: "command", command }))
+    // Semantic commands are re-validated here (a hand-built or mutated value never reaches the provider) and then
+    // constrained by the plan before anything else joins the batch.
+    const semanticCommands: AtomicBatchCommand[] = semantic
+      ? [...constrainSemanticCommands(commands.map((command) => normalizeAtomicBatchCommand(command)), authorizationPlan)]
+      : []
+    const items: AtomicBatchItem<TCommand>[] = semantic ? [] : commands.map((command) => ({ kind: "command", command }))
     // The atomic audit must be derivable from deterministic pre-commit command
     // state. A post-state row cannot exist until after the batch commits.
     if (args.definition.audit) {
@@ -119,13 +134,13 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
             ? sanitize(audit.extractNewValue({ input, result: prepared.result }) ?? {}) as Record<string, unknown>
             : null,
         }
-        items.push({ kind: "audit", record })
+        if (semantic) semanticCommands.push(auditCommand(record))
+        else items.push({ kind: "audit", record })
       }
     }
-    items.push(...operation.outboxRecords.map((record): AtomicBatchItem<TCommand> => ({
-      kind: "outbox",
-      record: { ...record, id: record.id || operation.services.idGenerator(), occurredAt: record.occurredAt ?? operation.services.clock.now() },
-    })))
+    const outboxRecords = operation.outboxRecords.map((record) => ({ ...record, id: record.id || operation.services.idGenerator(), occurredAt: record.occurredAt ?? operation.services.clock.now() }))
+    if (semantic) semanticCommands.push(...outboxRecords.map((record) => outboxCommand(record)))
+    else items.push(...outboxRecords.map((record): AtomicBatchItem<TCommand> => ({ kind: "outbox", record })))
     // Close the pre-commit effect collector before the irreversible commit. Any
     // transactional/outbox registration after this point is a hard error rather
     // than silently discarded work.
@@ -136,18 +151,33 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
     for (const marker of operation.commitMarkers) {
       await marker.fence?.(operation.persistence)
       const batchItem = await marker.batchItem?.(prepared.result)
-      if (batchItem) items.push(batchItem as AtomicBatchItem<TCommand>)
+      if (batchItem) {
+        if (semantic) semanticCommands.push(markerCommand(args.definition.key, batchItem))
+        else items.push(batchItem as AtomicBatchItem<TCommand>)
+      }
     }
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
-    const plan: AtomicBatchPlan<TCommand> = { items }
-    const itemResults = tenantScoped
-      ? await (provider as TenantScopedAtomicBatchProvider<TCommand>).executeAtomicBatch({
-        ...plan,
-      } satisfies TenantScopedAtomicBatchPlan<TCommand>)
-      : await provider.executeAtomicBatch(plan)
     let commandResults: unknown[]
+    let itemResults: unknown
+    if (semantic) {
+      // Final count: prepared commands, audit, outbox and commit markers. Checked before the provider is called.
+      const maximum = provider.capabilities.maxBatchItems
+      if (maximum !== undefined && semanticCommands.length > maximum) {
+        throw new ConfigurationError(`Atomic batch exceeds maxBatchItems: ${semanticCommands.length} > ${maximum}`, { limit: "maxBatchItems", actual: semanticCommands.length, maximum })
+      }
+      itemResults = await (provider as SemanticAtomicBatchProvider).executeSemanticAtomicBatch(Object.freeze(semanticCommands))
+    } else {
+      const plan: AtomicBatchPlan<TCommand> = { items }
+      itemResults = tenantScoped
+        ? await (provider as TenantScopedAtomicBatchProvider<TCommand>).executeAtomicBatch({
+          ...plan,
+        } satisfies TenantScopedAtomicBatchPlan<TCommand>)
+        : await (provider as AtomicBatchProvider<TCommand>).executeAtomicBatch(plan)
+    }
     try {
-      commandResults = validateBatchResults(args.definition.key, items, itemResults)
+      commandResults = semantic
+        ? validateSemanticBatchResults(semanticCommands, itemResults, commands.length)
+        : validateBatchResults(args.definition.key, items, itemResults)
     } catch (error) {
       throw new OperationCommittedEffectError(`Operation ${args.definition.key} committed, but the persistence provider returned incomplete or malformed batch results.`, error, [error], { operationId: operation.operationId, ...(operation.correlationId !== undefined ? { correlationId: operation.correlationId } : {}) })
     }
@@ -242,6 +272,26 @@ function validateBatchResults(
     if (item.kind === "command") commandResults.push(result.result)
   }
   return commandResults
+}
+
+/** Marker items (idempotency receipt, cache generation) become semantic commands; an opaque adapter item cannot. */
+function markerCommand(key: string, item: AtomicBatchItem<unknown>): AtomicBatchCommand {
+  if (item.kind === "idempotency") return idempotencyCommitCommand(item.commit)
+  if (item.kind === "cache-generation") return cacheGenerationCommand(item.tag)
+  throw new ConfigurationError(`Semantic atomic-batch operation ${key} cannot carry an opaque ${item.kind} commit marker.`)
+}
+
+function validateSemanticBatchResults(commands: readonly AtomicBatchCommand[], results: unknown, preparedCount: number): unknown[] {
+  if (!Array.isArray(results) || results.length !== commands.length) {
+    throw new Error(`Expected ${commands.length} results for ${commands.length} atomic batch commands.`)
+  }
+  for (const [index, command] of commands.entries()) {
+    const result: unknown = results[index]
+    if (typeof result !== "object" || result === null || (result as AtomicBatchCommandResult).kind !== command.kind || !Object.prototype.hasOwnProperty.call(result, "result")) {
+      throw new Error(`Atomic batch result at index ${index} does not match the submitted ${command.kind} command.`)
+    }
+  }
+  return results.slice(0, preparedCount).map((result: AtomicBatchCommandResult) => result.result)
 }
 
 function isAtomicBatchItemResult(value: unknown): value is AtomicBatchItemResult {

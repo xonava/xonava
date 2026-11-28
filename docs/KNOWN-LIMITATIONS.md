@@ -517,6 +517,16 @@ These differences are intentional. The differential suites accept exactly these 
   therefore answers only errors today. `generateOpenApiDocument` still documents such a route as public (no security
   requirement, a 200 response), because that is what the binding declares, and the OpenAPI behaviour check reports the
   difference. Serve a public read through a hand-written endpoint until the CRUD handlers admit an anonymous read.
+- **Semantic atomic-batch commands have no database adapter yet.** An atomic-batch definition can declare
+  `commands: "semantic"` (0.6): core validates its commands and constrains them with the authorization plan
+  (writable fields, the required row predicate added to every update and delete condition), so a restricted or
+  unrestricted plan is accepted. It runs only on a provider that reports `capabilities.semanticAtomicBatch`. In
+  this release only the in-memory reference provider in `@xonava/testing` does; the PostgreSQL, MySQL and D1
+  adapters do not translate the commands yet, and the built-in CRUD handlers still use opaque commands with
+  `unconstrainedCommands: true` on D1. A semantic definition on those adapters fails with a `ConfigurationError`.
+  An update's `values` cannot set the primary key or the version column, `undefined` values are refused, and
+  command `values` and conditions are copied once when the batch is prepared (a `Date` or byte array inside them
+  is copied, not frozen). Opaque atomic-batch commands remain until a later release.
 - **Read allowlists in the lowest tier.** A lowest-tier allow with a read map narrows the readable
   fields even when a higher tier decides the row, because read maps are allowlists.
 - **Soft deletes.** If an ABAC policy condition references a soft-delete field, plan-constrained soft

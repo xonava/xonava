@@ -4,6 +4,8 @@ export interface PersistenceCapabilities {
   atomicBatchScope?: "unscoped" | "tenant-scoped"
   atomicBatchIdempotency?: boolean
   atomicBatchCacheGeneration?: boolean
+  /** The provider implements `executeSemanticAtomicBatch` (see `SemanticAtomicBatchProvider`). */
+  semanticAtomicBatch?: boolean
   returningInsert: boolean
   readSessions: boolean
   jsonQueries: boolean
