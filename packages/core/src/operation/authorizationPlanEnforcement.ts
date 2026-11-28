@@ -6,6 +6,7 @@ import { Predicate, type PredicateNode } from "../domain/predicate"
 import type { AuthorizationFactRevalidator } from "../security/authorizationFacts"
 import { supportsInteractiveTransactions, isTenantScopedPersistenceProvider, type EntityDescriptor, type PersistenceProvider, type TransactionOptions } from "../persistence/provider"
 import { stripWidenedFields, widenProjection } from "../persistence/projectionWidening"
+import { withAtomicBatchCondition, type AtomicBatchCommand } from "../persistence/atomicBatchCommands"
 import type { QueryOptions } from "../query"
 import { canonicalJsonBytes, hmacSha256Hex } from "../serialization"
 import { isAuthorizedExecutionPlan, isUnrestrictedMutationPlan, type AuthorizationObligation, type AuthorizedExecutionPlan, type DynamicFactEvidence } from "../security"
@@ -138,6 +139,44 @@ function assertObligationBeforeExecution<TInput>(
 export function assertAtomicBatchPlanSupported(plan: AuthorizedExecutionPlan | undefined, operationKey: string): void {
   if (!plan || plan.operationKind !== "mutation") return
   throw new ConfigurationError(`Atomic-batch operation ${operationKey} cannot execute a mutation authorization plan without an adapter-bound command plan.`)
+}
+
+/**
+ * Constrains an already validated semantic command list with a mutation plan. It reuses the standard path's
+ * helpers (`assertWritableFields`, `permittedRecord`, `addRequiredPredicate`, `postImageFilter`) and the core
+ * predicate evaluator, so a semantic batch and a plan-constrained repository accept and refuse the same writes.
+ *
+ * - insert: only `writableFields`, and the values must satisfy the required resource predicate.
+ * - update: only `writableFields`; the condition becomes `own AND required AND post-image(mandatory)`, so the
+ *   database applies the row constraint atomically with the write. The caller's condition cannot remove it.
+ * - delete: the condition becomes `own AND required`.
+ * - audit, outbox, idempotencyCommit and cacheGeneration are not row writes and pass through.
+ *
+ * With no plan (only possible under `requireMutationPlan: false`) the list is returned unchanged.
+ */
+export function constrainSemanticCommands(commands: readonly AtomicBatchCommand[], plan: AuthorizedExecutionPlan | undefined): readonly AtomicBatchCommand[] {
+  if (plan === undefined) return commands
+  const required = requiredResourcePredicate(plan)
+  const mandatory = plan.mandatoryResourcePredicate ?? undefined
+  return Object.freeze(commands.map((command): AtomicBatchCommand => {
+    switch (command.kind) {
+      case "insert":
+        assertWritableFields(command.values, plan)
+        if (!permittedRecord(command.values, required)) throw new ForbiddenError("Authorization plan resource predicate does not permit this insert.")
+        return command
+      case "update": {
+        assertWritableFields(command.values, plan)
+        const condition = addRequiredPredicate(addRequiredPredicate(command.condition, required), postImageFilter(command.values, mandatory))
+        return condition === undefined ? command : withAtomicBatchCondition(command, condition)
+      }
+      case "delete": {
+        const condition = addRequiredPredicate(command.condition, required)
+        return condition === undefined ? command : withAtomicBatchCondition(command, condition)
+      }
+      default:
+        return command
+    }
+  }))
 }
 
 /** Restricts every repository reached through an authorized standard operation. */

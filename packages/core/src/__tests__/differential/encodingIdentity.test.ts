@@ -45,6 +45,15 @@ function collisionTracker<T>(identity: (value: T) => string) {
 const scopeIdentity = (scope: ExecutionScope): string => JSON.stringify([scope.kind, scopeKey(scope)])
 
 const tenantScopeId = (tenantId: string): string => encodeExecutionScopeId({ kind: "tenant", tenantId })
+// A tenant id whose canonical scope exceeds the scope-id byte limit has no scope id at all, so it can own no scope.
+const encodableTenantScopeId = (tenantId: string): string | undefined => {
+  try {
+    return tenantScopeId(tenantId)
+  } catch (error) {
+    if (error instanceof CanonicalJsonError) return undefined
+    throw error
+  }
+}
 
 /** A pair of scopes chosen to stress injectivity: equal keys across kinds, normalization twins, prefix extensions. */
 function scopePair(rng: Rng): [ExecutionScope, ExecutionScope] {
@@ -186,7 +195,9 @@ describe("tenant idempotency scope and cache tag (persistence/scoped.ts)", () =>
     }, ({ tenant, extra }) => {
       expect(() => assertTenantIdempotencyScope(`tenant:${tenant.length}:${tenant}`, tenant)).toThrow(TenantScopeViolationError)
       expect(() => assertTenantIdempotencyScope(`tenant:${tenant.length}:${tenant}:create`, tenant)).toThrow(TenantScopeViolationError)
-      expect(() => assertTenantIdempotencyScope(`${tenantScopeId(tenant)}${extra}`, tenant)).toThrow(TenantScopeViolationError)
+      const id = encodableTenantScopeId(tenant)
+      // An unencodable tenant owns nothing: any value naming it is refused, including a lookalike of its would-be id.
+      expect(() => assertTenantIdempotencyScope(`${id ?? `${EXECUTION_SCOPE_ID_PREFIX}${tenant}`}${extra}`, tenant)).toThrow(TenantScopeViolationError)
     }, { runs: 50 })
   })
 })
@@ -216,7 +227,7 @@ describe("idempotency namespace (events/durability/idempotency.ts)", () => {
       const namespace = createIdempotencyNamespace(scope, operation, RETENTION).value
       if (scope.kind === "tenant" && scope.tenantId === tenant) expect(() => assertTenantIdempotencyScope(namespace, tenant)).not.toThrow()
       else expect(() => assertTenantIdempotencyScope(namespace, tenant)).toThrow(TenantScopeViolationError)
-      expect(namespace).not.toBe(tenantScopeId(tenant))
+      expect(namespace).not.toBe(encodableTenantScopeId(tenant))
     }, { runs: 300 })
   })
 })
