@@ -91,6 +91,31 @@ describe("the I/O port inventory", () => {
     expect(methods.length).toBeGreaterThanOrEqual(90)
   })
 
+  it("pins every slot to the port's signature: io is the parameter after the last declared one", () => {
+    expect(IO_PORT_SPECS).toEqual({
+      repository: { findById: 1, findOneWhere: 1, countUpTo: 2, findMany: 1, insert: 1, bulkInsert: 1, update: 3, updateOneWhere: 3, updateOneWhereReturning: 3, updateManyWhere: 3, delete: 2, deleteWhere: 2, findByIdForUpdate: 1, updateVersionedBatch: 2, deleteVersionedBatch: 2 },
+      cache: { get: 1, set: 3, delete: 1, has: 1, clear: 0, addToTag: 2, getTagKeys: 1, deleteTag: 1, getTagGeneration: 1, advanceTagGeneration: 1 },
+      rateLimitStore: { increment: 2, consume: 1, incrementAtomically: 2, consumeAtomically: 1 },
+      idempotency: { acquire: 1, renew: 1, complete: 1, abandon: 1, claimPendingInvalidations: 1, ackClaimedInvalidation: 1, completeClaimedInvalidation: 1, prune: 1, markCommittedInTransaction: 2 },
+      outboxSink: { append: 1 },
+      auditSink: { write: 1 },
+      auditRetention: { prune: 1 },
+      outboxStore: { append: 1, get: 1, claim: 4, markPublished: 2, recordFailure: 5 },
+      eventPublisher: { publish: 2 },
+      deliveryRetention: { prune: 1 },
+      inbox: { observe: 1, get: 1, claim: 4, renew: 3, acknowledge: 3, scheduleRetry: 5, deadLetter: 3, replay: 2 },
+      lease: { acquire: 3, renew: 2, release: 1, assertCurrent: 1 },
+      jobStore: Object.fromEntries(["enqueue", "getById", "getByCorrelationId", "getLatestPriorScheduleExecution", "getByIdempotencyKey", "claimDue", "start", "renewLease", "markSucceeded", "markRetrying", "markFailed", "release", "cancel", "findPending", "countWithoutAuthority"].map((method) => [method, { field: 0 }])),
+      jobRetention: { prune: 1 },
+      jobProgress: { read: 1, write: 3 },
+      scheduleStore: { claimDueSchedules: { field: 0 }, advanceSchedule: { field: 0 }, releaseSchedule: { field: 0 }, renewScheduleLease: { field: 0 }, clearScheduleQuarantine: 1 },
+      workflowStore: { start: 1, get: 1, claimDue: 1, countWithoutAuthority: 0, assertLease: 1, renewLease: 2, commit: 2, deliverSignal: 2, cancel: 2, getSignal: 2, getSignalById: 2 },
+      workflowSignalRetention: { prune: 1 },
+      sequenceStore: { next: 3 },
+      temporalHistory: { append: 1, saveSnapshot: 1, latestSnapshot: 2, revisions: 2 },
+    })
+  })
+
   it("uses the args-field convention only for the job and schedule stores, and the positional one everywhere else", () => {
     const fieldPorts = new Set(methods.filter(({ slot }) => typeof slot !== "number").map(({ port }) => port))
     expect([...fieldPorts].sort()).toEqual(["jobStore", "scheduleStore"])
