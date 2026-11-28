@@ -1,3 +1,4 @@
+import { ioArgs, type IoContext } from "../operation/deadline"
 import { ConfigurationError, ValidationError } from "../domain"
 import type { JobDefinition, JobExecution, JobResult } from "./types"
 
@@ -26,7 +27,8 @@ export interface RetentionPrune {
   readonly limit: number
   /** Throws when the prune's window or limit is invalid. Called once when the runner is created so a bad window never reaches a run. */
   readonly validate?: () => void
-  run(limit: number): Promise<RetentionBatchResult>
+  /** `io` carries the runner's stop signal; a store honours it, and the runner itself stops between batches. */
+  run(limit: number, io?: IoContext): Promise<RetentionBatchResult>
 }
 
 export type RetentionStopReason = "drained" | "batches" | "time" | "aborted" | "error"
@@ -166,7 +168,7 @@ export function createRetentionRunner(options: RetentionRunnerOptions): Retentio
       if (batches > 0 && now() - startedAt >= maxDurationMs) return report("time")
       let result: RetentionBatchResult
       try {
-        result = await prune.run(prune.limit)
+        result = await prune.run(prune.limit, ...ioArgs(signal === undefined ? undefined : { signal }))
         if (result === null || typeof result !== "object" || !Number.isSafeInteger(result.deleted) || result.deleted < 0 || result.deleted > prune.limit) {
           throw new Error(`prune ${prune.name} reported an invalid deleted count`)
         }

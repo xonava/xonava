@@ -158,42 +158,42 @@ describe("detail lookup", () => {
   it("reads by key under the structural scope and the caller's read scope", async () => {
     const { handler, repo } = setup({ options: { ...platform, entityScope: { kind: "platform", scopeFilter: S } }, readFilter: R })
     expect((await get(handler)).status).toBe(200)
-    expect(repo.findOneWhere?.mock.calls[0]).toEqual([Predicate.and(Predicate.eq("id", "w1"), Predicate.and(S, R))])
+    expect(repo.findOneWhere?.mock.calls[0]).toEqual([Predicate.and(Predicate.eq("id", "w1"), Predicate.and(S, R)), expect.anything()])
     expect(repo.findById).not.toHaveBeenCalled()
   })
 
   it("uses whichever scope exists, and a plain key lookup when neither does", async () => {
     const readOnly = setup({ options: platform, readFilter: R })
     await get(readOnly.handler)
-    expect(readOnly.repo.findOneWhere?.mock.calls[0]).toEqual([Predicate.and(Predicate.eq("id", "w1"), R)])
+    expect(readOnly.repo.findOneWhere?.mock.calls[0]).toEqual([Predicate.and(Predicate.eq("id", "w1"), R), expect.anything()])
 
     const structuralOnly = setup({ options: { ...platform, entityScope: { kind: "platform", scopeFilter: S } } })
     await get(structuralOnly.handler)
-    expect(structuralOnly.repo.findOneWhere?.mock.calls[0]).toEqual([Predicate.and(Predicate.eq("id", "w1"), S)])
+    expect(structuralOnly.repo.findOneWhere?.mock.calls[0]).toEqual([Predicate.and(Predicate.eq("id", "w1"), S), expect.anything()])
 
     const neither = setup({ options: platform })
     await get(neither.handler)
-    expect(neither.repo.findById?.mock.calls[0]).toEqual(["w1"])
+    expect(neither.repo.findById?.mock.calls[0]).toEqual(["w1", expect.anything()])
     expect(neither.repo.findOneWhere).not.toHaveBeenCalled()
   })
 
   it("keys the lookup by the declared primary key, defaulting to id", async () => {
     const keyed = setup({ options: { ...platform, entity: unscopedEntity({ primaryKey: "name" }) }, readFilter: R })
     await get(keyed.handler)
-    expect(keyed.repo.findOneWhere?.mock.calls[0]).toEqual([Predicate.and(Predicate.eq("name", "w1"), R)])
+    expect(keyed.repo.findOneWhere?.mock.calls[0]).toEqual([Predicate.and(Predicate.eq("name", "w1"), R), expect.anything()])
     const keyless = setup({ options: { ...platform, entity: { ...keylessEntity(), tenantField: undefined } }, readFilter: R })
     await get(keyless.handler)
-    expect(keyless.repo.findOneWhere?.mock.calls[0]).toEqual([Predicate.and(Predicate.eq("id", "w1"), R)])
+    expect(keyless.repo.findOneWhere?.mock.calls[0]).toEqual([Predicate.and(Predicate.eq("id", "w1"), R), expect.anything()])
   })
 
   it("falls back to a filtered page read when the repository has no keyed lookup", async () => {
     const findMany = vi.fn(async () => ({ rows: [row()], rowCount: 1, page: 1, pageSize: 1 }))
     const keyed = setup({ options: { ...platform, entity: unscopedEntity({ primaryKey: "name" }) }, readFilter: R, repo: { findOneWhere: undefined, findMany } })
     expect((await get(keyed.handler)).status).toBe(200)
-    expect(findMany).toHaveBeenCalledWith({ filter: Predicate.and(Predicate.eq("name", "w1"), R) })
+    expect(findMany).toHaveBeenCalledWith({ filter: Predicate.and(Predicate.eq("name", "w1"), R) }, expect.anything())
     const keyless = setup({ options: { ...platform, entity: { ...keylessEntity(), tenantField: undefined } }, readFilter: R, repo: { findOneWhere: undefined, findMany } })
     await get(keyless.handler)
-    expect(findMany).toHaveBeenLastCalledWith({ filter: Predicate.and(Predicate.eq("id", "w1"), R) })
+    expect(findMany).toHaveBeenLastCalledWith({ filter: Predicate.and(Predicate.eq("id", "w1"), R) }, expect.anything())
     const none = setup({ options: platform, readFilter: R, repo: { findOneWhere: undefined, findMany: vi.fn(async () => ({ rows: [], rowCount: 0, page: 1, pageSize: 1 })) } })
     expect((await get(none.handler)).status).toBe(404)
   })

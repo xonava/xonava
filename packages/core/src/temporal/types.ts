@@ -1,3 +1,4 @@
+import type { IoContext } from "../operation/deadline"
 import type { ExecutionScopeId } from "../domain"
 import type { PersistenceProvider } from "../persistence"
 import type { EntityVersion } from "../serialization"
@@ -23,10 +24,10 @@ export interface TemporalSnapshot<TState extends Readonly<Record<string, unknown
 export interface TemporalRevisionPage<TState extends Readonly<Record<string, unknown>>> { readonly items: readonly TemporalRevision<TState>[]; readonly hasMore: boolean }
 export interface TemporalHistoryStore<TState extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>> {
   /** Atomically allocates the next resource revision and appends it. */
-  append(revision: NewTemporalRevision<TState>): Promise<TemporalRevision<TState>>
-  saveSnapshot(snapshot: TemporalSnapshot<TState>): Promise<void>
-  latestSnapshot(resource: TemporalResource, asOf: Date): Promise<TemporalSnapshot<TState> | null>
-  revisions(resource: TemporalResource, options: { afterRevision: number; asOf: Date; limit: number }): Promise<TemporalRevisionPage<TState>>
+  append(revision: NewTemporalRevision<TState>, io?: IoContext): Promise<TemporalRevision<TState>>
+  saveSnapshot(snapshot: TemporalSnapshot<TState>, io?: IoContext): Promise<void>
+  latestSnapshot(resource: TemporalResource, asOf: Date, io?: IoContext): Promise<TemporalSnapshot<TState> | null>
+  revisions(resource: TemporalResource, options: { afterRevision: number; asOf: Date; limit: number }, io?: IoContext): Promise<TemporalRevisionPage<TState>>
 }
 export interface TemporalHistoryStoreFactory { create<TState extends Readonly<Record<string, unknown>>>(persistence: PersistenceProvider): TemporalHistoryStore<TState> }
 export interface TemporalReconstruction<TState extends Readonly<Record<string, unknown>>> { readonly resource: TemporalResource; readonly asOf: Date; readonly revision: number | null; readonly state: TState | null; readonly deleted: boolean; readonly replayedRevisions: number }

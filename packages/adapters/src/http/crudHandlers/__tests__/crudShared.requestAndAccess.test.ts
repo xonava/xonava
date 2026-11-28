@@ -665,6 +665,7 @@ describe("read access and rate limits", () => {
       config: { max: 5, timeWindow: "1 minute" },
       consistency: "atomic",
       policy: { failureMode: "fail-open" },
+      io: { signal: expect.any(AbortSignal) },
     })
   })
 

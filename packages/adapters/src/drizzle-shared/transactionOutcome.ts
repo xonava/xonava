@@ -1,4 +1,5 @@
 import { FrameworkCoreError, TimeoutError, TransactionRolledBackError } from "@xonava/core/domain"
+import { assertIoActive, type IoContext } from "@xonava/core/operation"
 import { classifyPersistenceFailure, normalizeDrizzleError, type DrizzleDialect } from "./errors"
 
 function machineCode(error: unknown): string | number | undefined {
@@ -62,4 +63,25 @@ export function statementTimeoutMs(timeoutMs: number | undefined): number | unde
   if (timeoutMs === undefined) return undefined
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1) return 1
   return Math.min(Math.floor(timeoutMs), MAX_STATEMENT_TIMEOUT_MS)
+}
+
+const wallClock = Object.freeze({ now: (): Date => new Date() })
+
+/**
+ * Fails with the framework's CancelledError or TimeoutError before a transaction opens when its `io` is already aborted or past
+ * its deadline. Core's guard does the same for every call that reaches a provider through an operation; this keeps the adapter
+ * honest when it is called directly.
+ */
+export function assertTransactionIoActive(io: IoContext | undefined): void {
+  assertIoActive(io, wallClock)
+}
+
+/**
+ * The timeout the database must enforce for a transaction: the smaller of `TransactionOptions.timeoutMs` and what is left of
+ * `io.deadline`, never below 1 ms. Callers pass `io` only when the provider enforces transaction timeouts in the database.
+ */
+export function effectiveTransactionTimeoutMs(timeoutMs: number | undefined, io: IoContext | undefined): number | undefined {
+  if (io?.deadline === undefined) return timeoutMs
+  const remaining = Math.max(1, Math.floor(io.deadline.expiresAt.getTime() - wallClock.now().getTime()))
+  return timeoutMs === undefined ? remaining : Math.min(timeoutMs, remaining)
 }

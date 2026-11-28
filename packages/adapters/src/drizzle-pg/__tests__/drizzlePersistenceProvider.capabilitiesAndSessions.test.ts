@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { integer, pgTable, text } from "drizzle-orm/pg-core"
-import { ConfigurationError, RetryablePersistenceError, TimeoutError, TransactionRolledBackError } from "@xonava/core/domain"
+import { CancelledError, ConfigurationError, RetryablePersistenceError, TimeoutError, TransactionRolledBackError } from "@xonava/core/domain"
+import { createExecutionDeadline } from "@xonava/core/operation"
 import type { InteractiveTransactionProvider } from "@xonava/core/persistence"
 import { createDrizzlePersistenceProvider, DrizzleEntityRegistry, getDrizzleSession } from "../drizzlePersistenceProvider"
 import { renderSql } from "../../__tests__/support/scriptedDb"
@@ -154,6 +155,28 @@ describe("provider transactions", () => {
     const without = fakeDb()
     await provider(without.db).runInTransaction(async () => "ok")
     expect(without.executed).toEqual([])
+  })
+
+  it("opens no transaction when io is already aborted or past its deadline", async () => {
+    const f = fakeDb()
+    const controller = new AbortController()
+    controller.abort()
+    await expect(provider(f.db).runInTransaction(async () => "never", { io: { signal: controller.signal } })).rejects.toBeInstanceOf(CancelledError)
+    await expect(provider(f.db).runInTransaction(async () => "never", { io: { deadline: createExecutionDeadline(new Date(Date.now() - 1)) } })).rejects.toBeInstanceOf(TimeoutError)
+    expect(f.configs).toEqual([])
+    expect(f.executed).toEqual([])
+  })
+
+  it("enforces io.deadline in the database as the statement timeout, bounded by an explicit timeoutMs", async () => {
+    const fromIo = fakeDb()
+    await provider(fromIo.db).runInTransaction(async () => "ok", { io: { deadline: createExecutionDeadline(new Date(Date.now() + 30_000)) } })
+    expect(renderSql("pg", fromIo.executed[0])?.sql).toMatch(/^SET LOCAL statement_timeout = (29\d{3}|30000)$/)
+    const bounded = fakeDb()
+    await provider(bounded.db).runInTransaction(async () => "ok", { timeoutMs: 2_000, io: { deadline: createExecutionDeadline(new Date(Date.now() + 30_000)) } })
+    expect(renderSql("pg", bounded.executed[0])?.sql).toBe("SET LOCAL statement_timeout = 2000")
+    const signalOnly = fakeDb()
+    await provider(signalOnly.db).runInTransaction(async () => "ok", { io: { signal: new AbortController().signal } })
+    expect(signalOnly.executed).toEqual([])
   })
 
   it("classifies failures inside the callback as ordinary persistence errors, never as a commit rollback", async () => {

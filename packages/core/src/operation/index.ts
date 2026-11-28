@@ -42,7 +42,10 @@ export { runOperation, runOperationDetailed } from "./operationPipeline"
 export { createOperationInvoker, type OperationInvoker } from "./operationInvoker"
 export type { OperationOutcome, OperationWarning } from "./operationPipeline"
 export { OperationCommittedEffectError } from "./atomicBatchOperationPipeline"
-export { assertExecutionActive, createExecutionDeadline, type Clock, type ExecutionDeadline } from "./deadline"
+export { assertExecutionActive, assertIoActive, createExecutionDeadline, type Clock, type ExecutionDeadline, type IoContext } from "./deadline"
+export { guardIo, mergeIoContext, type IoGuardBinding, type IoSlot, type IoSpec } from "./ioGuard"
+export { IO_PORT_SPECS } from "./ioPorts"
+export { guardPersistenceIo } from "./persistenceIoGuard"
 export { DEFAULT_EXECUTION_BUDGET, validateExecutionBudget, type ExecutionBudget } from "./executionBudget"
 export {
   defineOperationDataAccess,

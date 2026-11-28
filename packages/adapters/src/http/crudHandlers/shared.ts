@@ -1,3 +1,4 @@
+import { requestIo } from "../requestIo"
 import { enforceRateLimit, type RateLimitConfig, type RateLimitPolicy, type RateLimitStore } from "@xonava/core/rate-limit"
 import type { EntityVersion } from "@xonava/core/serialization"
 import { internalRepositoryForDescriptor } from "../../repository/dynamicRepository"
@@ -581,7 +582,7 @@ export function createShared<
     const store: RateLimitStore = normalized.consistency === "atomic"
       ? await options.getRateLimitStore!()
       : new CacheBackedRateLimitStore(await options.getCacheAdapter())
-    await enforceRateLimit({ store, key, ...normalized })
+    await enforceRateLimit({ store, key, ...normalized, io: requestIo(context) })
   }
   const enforceReadAccess = async (
     _request: Request,

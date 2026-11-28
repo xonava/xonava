@@ -16,6 +16,10 @@ Create MUST enforce scope-derived fields and reject caller attempts to override 
 
 Construction MUST validate required provider features before handling traffic. Optional operations MUST be absent or return capability failure; they MUST NOT silently use weaker behavior. Resources acquired for transactions/streams MUST be released on success, error, cancellation, and timeout.
 
+## Deadlines and cancellation
+
+Every repository method takes an optional trailing `io` (`{ signal, deadline }`) and `TransactionOptions.io` carries the same for `runInTransaction`. An expired deadline or aborted signal MUST fail the call before the I/O starts; core guarantees that for every call made through an operation, whatever the adapter does with `io`. An adapter MAY forward `io.signal`; one that cannot cancel in flight checks the deadline before the I/O only. See [operations](../operations.md#deadlines-and-cancellation-on-every-port-normative).
+
 ## Conformance
 
 Test creation, authorized/forbidden reads, projection, scope injection, conditional mutation, stale versions, lifecycle transitions, affected-row normalization, and resource cleanup against a real provider.

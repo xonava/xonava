@@ -1,3 +1,4 @@
+import type { IoContext } from "../operation/deadline"
 import type {
   ScheduleClaim,
   ClaimDueSchedulesArgs,
@@ -19,6 +20,7 @@ export type RenewScheduleLeaseArgs = {
   claimToken: ScheduleClaimToken
   now: Date
   extendByMs: number
+  io?: IoContext
 }
 
 export type FencedAdvanceScheduleArgs = AdvanceScheduleArgs & {
@@ -54,7 +56,7 @@ export interface ScheduleQuarantineAdmin {
    * Clears the quarantine of one schedule so it can be claimed again. Returns false when the schedule does not exist or is not
    * quarantined. Repair the row first: a row that still cannot be decoded is quarantined again by the next claim that reaches it.
    */
-  clearScheduleQuarantine(scheduleId: string): Promise<boolean>
+  clearScheduleQuarantine(scheduleId: string, io?: IoContext): Promise<boolean>
 }
 
 /** Validates that a fenced claim token is present and durable (P1-08). */
