@@ -167,9 +167,25 @@ export interface AtomicBatchOperationDefinition<TInput, TResult, TCommand = unkn
    * mutation plan is still rejected. Not needed with `requireMutationPlan: false`. Must be the boolean `true`.
    */
   unconstrainedCommands?: true
+  /**
+   * `"semantic"`: `prepare()` returns `AtomicBatchCommand` values (build them with `insertCommand`, `updateCommand`,
+   * `deleteCommand` and the other constructors from `@xonava/core/persistence`). Core validates them and constrains
+   * them with the authorization plan (writable fields, required row predicate added to every update and delete
+   * condition) before the provider's `executeSemanticAtomicBatch` sees them, so a restricted or unrestricted
+   * mutation plan is accepted and `unconstrainedCommands` is neither needed nor allowed. Requires a provider with
+   * `capabilities.semanticAtomicBatch`. Omit it for the opaque, adapter-bound command style.
+   */
+  commands?: "semantic"
   afterCommit?: AfterCommitHook<TInput, TResult> | AfterCommitHook<TInput, TResult>[]
   prepare: (args: { operation: AtomicBatchPreparationContext<TCommand>; input: TInput }) => MaybePromise<PreparedAtomicBatch<TCommand, TResult>>
 }
+
+/** An atomic-batch mutation whose commands are the closed semantic union that an authorization plan can constrain. */
+export type SemanticAtomicBatchOperationDefinition<TInput, TResult> =
+  Omit<AtomicBatchOperationDefinition<TInput, TResult, import("../persistence/atomicBatchCommands").AtomicBatchCommand>, "commands" | "unconstrainedCommands"> & {
+    commands: "semantic"
+    unconstrainedCommands?: never
+  }
 
 export type OperationDefinition<TInput, TResult, TCommand = unknown> =
   | StandardOperationDefinition<TInput, TResult>

@@ -21,6 +21,7 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
 
   assertExecutionModeNotRemoved(definition)
   assertUnconstrainedCommandsFlag(definition)
+  assertCommandsStyle(definition)
   const kind = (definition as unknown as { kind?: unknown }).kind
   if (kind !== "read" && kind !== "mutation") {
     throw new ValidationError(`Invalid operation kind for operation ${definition.key}.`)
@@ -260,5 +261,22 @@ function assertUnconstrainedCommandsFlag(definition: { readonly key: string; rea
   const atomicity = definition.atomicity as { kind?: unknown } | undefined
   if (definition.kind !== "mutation" || atomicity?.kind !== "atomic-batch") {
     throw new ConfigurationError(`unconstrainedCommands is only allowed on atomic-batch mutation operations (operation ${definition.key}).`)
+  }
+}
+
+/**
+ * `commands: "semantic"` selects the closed command union that an authorization plan can constrain. It is accepted
+ * only on atomic-batch mutations and never together with `unconstrainedCommands`, which acknowledges the opposite.
+ */
+function assertCommandsStyle(definition: { readonly key: string; readonly kind?: unknown; readonly atomicity?: unknown }): void {
+  if (!("commands" in definition)) return
+  const value = (definition as { commands?: unknown }).commands
+  if (value !== "semantic") throw new ConfigurationError(`commands must be "semantic" for operation ${definition.key}.`)
+  const atomicity = definition.atomicity as { kind?: unknown } | undefined
+  if (definition.kind !== "mutation" || atomicity?.kind !== "atomic-batch") {
+    throw new ConfigurationError(`commands: "semantic" is only allowed on atomic-batch mutation operations (operation ${definition.key}).`)
+  }
+  if ("unconstrainedCommands" in definition) {
+    throw new ConfigurationError(`Operation ${definition.key} declares commands: "semantic" and unconstrainedCommands: semantic commands are constrained by the authorization plan, so the acknowledgement does not apply. Remove unconstrainedCommands.`)
   }
 }
