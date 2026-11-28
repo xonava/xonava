@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { MySqlDialect, int, mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import { sql, type SQL } from "drizzle-orm"
-import { ConfigurationError, TimeoutError } from "@xonava/core/domain"
+import { CancelledError, ConfigurationError, TimeoutError } from "@xonava/core/domain"
+import { createExecutionDeadline } from "@xonava/core/operation"
 import type { VersionedEntityDescriptor } from "@xonava/core/persistence"
 import { DrizzleMySqlEntityRegistry, createDrizzleMySqlPersistenceProvider, getDrizzleMySqlSession } from "../drizzlePersistenceProvider"
 import type { MySqlDatabaseLike } from "../drizzleRepository"
@@ -127,6 +128,68 @@ async function blockingStatement(scoped: unknown): Promise<void> {
   const session = getDrizzleMySqlSession(scoped as never) as unknown as { execute(query: SQL): Promise<unknown> }
   await session.execute(sql.raw("BLOCK"))
 }
+
+describe("MySQL transaction io (unit)", () => {
+  const aborted = (): AbortSignal => { const controller = new AbortController(); controller.abort(); return controller.signal }
+
+  it("opens no transaction when io is already aborted or past its deadline", async () => {
+    const fake = fakeDatabase()
+    const provider = createDrizzleMySqlPersistenceProvider({ db: fake.db, registry: registry() })
+    await expect(provider.runInTransaction(async () => 1, { io: { signal: aborted() } })).rejects.toBeInstanceOf(CancelledError)
+    await expect(provider.runInTransaction(async () => 1, { io: { deadline: createExecutionDeadline(new Date(Date.now() - 1)) } })).rejects.toBeInstanceOf(TimeoutError)
+    expect(fake.statements).toEqual([])
+  })
+
+  it("turns io.deadline into the database timeout when no timeoutMs is given, and keeps the smaller of the two", async () => {
+    const fake = fakeDatabase()
+    const provider = createDrizzleMySqlPersistenceProvider({ db: fake.db, registry: registry() })
+    await provider.runInTransaction(async () => undefined, { io: { deadline: createExecutionDeadline(new Date(Date.now() + 40_000)) } })
+    expect(fake.statements[2]).toMatch(/^SET SESSION max_execution_time = (39\d{3}|40000), innodb_lock_wait_timeout = 40$/)
+    const small = fakeDatabase()
+    await createDrizzleMySqlPersistenceProvider({ db: small.db, registry: registry() }).runInTransaction(async () => undefined, { timeoutMs: 5_000, io: { deadline: createExecutionDeadline(new Date(Date.now() + 40_000)) } })
+    expect(small.statements[2]).toMatch(/^SET SESSION max_execution_time = (4\d{3}|5000), innodb_lock_wait_timeout = 5$/)
+  })
+
+  it("does not derive a database timeout from io.deadline on a client that cannot enforce one", async () => {
+    const fake = fakeDatabase({ pool: false })
+    await createDrizzleMySqlPersistenceProvider({ db: fake.db, registry: registry() }).runInTransaction(async () => undefined, { io: { deadline: createExecutionDeadline(new Date(Date.now() + 40_000)) } })
+    expect(fake.statements).toEqual(["begin", "commit"])
+  })
+
+  it("interrupts the statement in flight with KILL QUERY when io.signal aborts, rolls back and reports the cancellation", async () => {
+    const fake = fakeDatabase()
+    const controller = new AbortController()
+    const provider = createDrizzleMySqlPersistenceProvider({ db: fake.db, registry: registry() })
+    const run = provider.runInTransaction(async (scoped) => { await blockingStatement(scoped); return "never" }, { timeoutMs: 60_000, io: { signal: controller.signal } }).then(() => null, (error: unknown) => error)
+    await vi.waitFor(() => expect(fake.statements).toContain("BLOCK"))
+    controller.abort()
+    const failure = await run
+    expect(failure).toBeInstanceOf(CancelledError)
+    expect(fake.kills).toEqual(["KILL QUERY 42"])
+    expect(fake.statements).toContain("rollback")
+    expect(fake.statements).not.toContain("commit")
+  })
+
+  it("never commits a transaction whose signal aborted while its last statement was between statements", async () => {
+    const fake = fakeDatabase()
+    const controller = new AbortController()
+    const provider = createDrizzleMySqlPersistenceProvider({ db: fake.db, registry: registry() })
+    await expect(provider.runInTransaction(async () => { controller.abort(); await new Promise((resolve) => setTimeout(resolve, 20)); return "late" }, { timeoutMs: 60_000, io: { signal: controller.signal } })).rejects.toBeInstanceOf(CancelledError)
+    expect(fake.statements).toContain("rollback")
+    expect(fake.statements).not.toContain("commit")
+  })
+
+  it("stops listening to the signal once the transaction has finished", async () => {
+    const fake = fakeDatabase()
+    const controller = new AbortController()
+    const remove = vi.spyOn(controller.signal, "removeEventListener")
+    await createDrizzleMySqlPersistenceProvider({ db: fake.db, registry: registry() }).runInTransaction(async () => "ok", { timeoutMs: 60_000, io: { signal: controller.signal } })
+    expect(remove).toHaveBeenCalledWith("abort", expect.any(Function))
+    controller.abort()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(fake.kills).toEqual([])
+  })
+})
 
 describe("MySQL constraintMap validation (unit)", () => {
   it("accepts own non-empty string entries and freezes a copy", () => {

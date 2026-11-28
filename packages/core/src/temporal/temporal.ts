@@ -1,3 +1,7 @@
+import { guardIo } from "../operation/ioGuard"
+import { TEMPORAL_HISTORY_IO } from "../operation/ioPorts"
+import type { IoContext } from "../operation/deadline"
+import { systemClock, type Clock } from "../kernel/clock"
 import { ConfigurationError } from "../domain"
 import { assertEntityVersion } from "../serialization"
 import { snapshotData } from "../kernel/snapshotData"
@@ -28,16 +32,17 @@ export function validateTemporalSnapshot<TState extends Readonly<Record<string, 
   return snapshotData(value, { label: "Temporal snapshot" })
 }
 
-export async function reconstructAsOf<TState extends Readonly<Record<string, unknown>>>(store: TemporalHistoryStore<TState>, target: TemporalResource, asOf: Date, options: { maxRevisions?: number; pageSize?: number } = {}): Promise<TemporalReconstruction<TState>> {
+export async function reconstructAsOf<TState extends Readonly<Record<string, unknown>>>(store: TemporalHistoryStore<TState>, target: TemporalResource, asOf: Date, options: { maxRevisions?: number; pageSize?: number; io?: IoContext; clock?: Clock } = {}): Promise<TemporalReconstruction<TState>> {
+  const guarded = guardIo(store, TEMPORAL_HISTORY_IO as never, { clock: options.clock ?? systemClock, ...(options.io !== undefined ? { io: options.io } : {}) })
   resource(target); if (!validDate(asOf)) throw new ConfigurationError("Temporal as-of timestamp is invalid")
   const max = options.maxRevisions ?? 10_000, pageSize = options.pageSize ?? Math.min(250, max)
   if (!Number.isSafeInteger(max) || max < 1 || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > max) throw new ConfigurationError("Temporal replay limits are invalid")
-  const base = await store.latestSnapshot(target, asOf)
+  const base = await guarded.latestSnapshot(target, asOf)
   let currentRevision = 0, currentState: TState | null = null, replayed = 0, cursor = 0
   if (base) { const checked = validateTemporalSnapshot<TState>(base); if (checked.scopeId !== target.scopeId || checked.entityType !== target.entityType || checked.entityId !== target.entityId) throw new ConfigurationError("Temporal store returned a snapshot outside the request"); if (checked.occurredAt > asOf) throw new ConfigurationError("Temporal store returned a future snapshot"); currentRevision = checked.revision; cursor = checked.revision; currentState = checked.state }
   while (true) {
     const limit = Math.min(pageSize, max - replayed)
-    const page = await store.revisions(target, { afterRevision: cursor, asOf, limit })
+    const page = await guarded.revisions(target, { afterRevision: cursor, asOf, limit })
     if (!page || !Array.isArray(page.items) || typeof page.hasMore !== "boolean" || (page.hasMore && page.items.length === 0) || page.items.length > limit) throw new ConfigurationError("Temporal store returned an invalid revision page")
     for (const raw of page.items) {
       const item = validateTemporalRevision<TState>(raw)

@@ -1,3 +1,4 @@
+import type { IoContext } from "../../operation/deadline"
 import { ConfigurationError } from "../../domain/errors"
 import { MAX_DELIVERY_RETRY_DELAY_MS } from "./delivery"
 
@@ -38,12 +39,12 @@ export interface InboxPruneRequest {
 
 /** An outbox store that can delete published delivery records. Calls are safe to repeat and to overlap. */
 export interface OutboxRetentionPort {
-  prune(request: OutboxPruneRequest): Promise<DeliveryPruneResult>
+  prune(request: OutboxPruneRequest, io?: IoContext): Promise<DeliveryPruneResult>
 }
 
 /** An inbox store that can delete processed records. Calls are safe to repeat and to overlap. */
 export interface InboxRetentionPort {
-  prune(request: InboxPruneRequest): Promise<DeliveryPruneResult>
+  prune(request: InboxPruneRequest, io?: IoContext): Promise<DeliveryPruneResult>
 }
 
 export interface ValidatedDeliveryPrune {
@@ -93,7 +94,7 @@ export interface OutboxTablePruneResult {
 
 /** A store that can delete delivered rows of the transactional outbox table. Calls are safe to repeat and to overlap. */
 export interface OutboxTableRetentionPort {
-  prune(request: OutboxTablePruneRequest): Promise<OutboxTablePruneResult>
+  prune(request: OutboxTablePruneRequest, io?: IoContext): Promise<OutboxTablePruneResult>
 }
 
 export function validateOutboxTablePrune(request: OutboxTablePruneRequest): { readonly olderThanMs: number; readonly limit: number } {

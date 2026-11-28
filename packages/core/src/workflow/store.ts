@@ -1,3 +1,4 @@
+import type { IoContext } from "../operation/deadline"
 import type { ExecutionScope } from "../domain/executionScope"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal } from "../workflow/types"
 import { WorkflowDefinitionError } from "./workflowErrors"
@@ -66,26 +67,26 @@ export function resolveWorkflowSignalDedupe(value: unknown): WorkflowSignalDedup
  *   Both record the consumed receipt id in `resumeSignalId`.
  */
 export interface WorkflowStore {
-  start(input: StartWorkflowInput): Promise<WorkflowInstance>
-  get(instanceId: string): Promise<WorkflowInstance | null>
+  start(input: StartWorkflowInput, io?: IoContext): Promise<WorkflowInstance>
+  get(instanceId: string, io?: IoContext): Promise<WorkflowInstance | null>
   /**
    * `requireAuthority`: claim only instances that carry a stored execution authority. The dispatcher always sets it, so
    * instances started before authority existed stay untouched (pending, waiting) until the operator backfills their authority
    * or restarts them, instead of being claimed and failed.
    */
-  claimDue(args: { workerId: string; limit: number; leaseDurationMs: number; now?: Date; requireAuthority?: boolean }): Promise<readonly WorkflowClaim[]>
+  claimDue(args: { workerId: string; limit: number; leaseDurationMs: number; now?: Date; requireAuthority?: boolean }, io?: IoContext): Promise<readonly WorkflowClaim[]>
   /** Optional: how many non-terminal instances have no stored execution authority (what `requireAuthority` leaves unclaimed). */
-  countWithoutAuthority?(): Promise<number>
+  countWithoutAuthority?(io?: IoContext): Promise<number>
   /** Proves that the claim is still current immediately before external activity execution. */
-  assertLease(fence: WorkflowFence): Promise<boolean>
+  assertLease(fence: WorkflowFence, io?: IoContext): Promise<boolean>
   /** Monotonically extends a current, unexpired claim. Returns false for a stale fence. */
-  renewLease(fence: WorkflowFence, extendByMs: number): Promise<boolean>
+  renewLease(fence: WorkflowFence, extendByMs: number, io?: IoContext): Promise<boolean>
   /**
    * Fenced transition. Besides persisting `next`, a store that buffers signals MUST, in the same atomic step, resume
    * a signal wait immediately when a pending receipt of the awaited name exists (see the interface comment).
    * Stores must persist `next.resumeSignalId` (null when absent).
    */
-  commit(fence: WorkflowFence, next: WorkflowInstance): Promise<boolean>
+  commit(fence: WorkflowFence, next: WorkflowInstance, io?: IoContext): Promise<boolean>
   /**
    * Records a signal receipt. Idempotent by signal id within the instance (`{ delivered: false, duplicate: true }`; the same id on
    * another instance, or in another tenant, is a different receipt unless `dedupe: "global"` is requested); an unknown or
@@ -93,17 +94,17 @@ export interface WorkflowStore {
    * stored (pending) and, when the instance is waiting for that name, the oldest pending receipt of that name is
    * consumed and the instance made pending (`deliverWorkflowSignal`).
    */
-  deliverSignal(signal: WorkflowSignalDelivery, now?: Date): Promise<{ delivered: boolean; duplicate: boolean }>
-  cancel(instanceId: string, now?: Date): Promise<boolean>
+  deliverSignal(signal: WorkflowSignalDelivery, now?: Date, io?: IoContext): Promise<{ delivered: boolean; duplicate: boolean }>
+  cancel(instanceId: string, now?: Date, io?: IoContext): Promise<boolean>
   /**
    * Optional: the most recently delivered receipt with this name, whether pending or consumed. It is NOT
    * necessarily the receipt that resumed the step (a later signal of the same name may already be buffered), so the
    * dispatcher uses it only when the instance has no `resumeSignalId` or the store lacks `getSignalById`.
    */
-  getSignal?(instanceId: string, name: string): Promise<WorkflowSignal | null>
+  getSignal?(instanceId: string, name: string, io?: IoContext): Promise<WorkflowSignal | null>
   /**
    * Optional: the receipt with this id for this instance (pending or consumed), or null. The dispatcher hands the
    * receipt named by `instance.resumeSignalId` to the resumed step as `context.signal`.
    */
-  getSignalById?(instanceId: string, signalId: string): Promise<WorkflowSignal | null>
+  getSignalById?(instanceId: string, signalId: string, io?: IoContext): Promise<WorkflowSignal | null>
 }

@@ -1,3 +1,4 @@
+import { ioArgs } from "../operation/deadline"
 import {
   validateAuditPrune, validateIdempotencyPrune, validateInboxPrune, validateOutboxPrune, validateOutboxTablePrune,
   type AuditRetentionPort, type IdempotencyRetentionPolicy, type IdempotencyRetentionPort, type InboxRetentionPort,
@@ -16,27 +17,27 @@ export interface RetentionPruneOptions { readonly limit?: number; readonly name?
 
 export function jobRetentionPrune(store: JobRetentionPort, options: RetentionPruneOptions & { readonly completedTtlMs: number }): RetentionPrune {
   const { limit } = validateJobPrune({ completedTtlMs: options.completedTtlMs, ...(options.limit === undefined ? {} : { limit: options.limit }) })
-  return { name: options.name ?? "jobs", limit, run: (batch) => store.prune({ completedTtlMs: options.completedTtlMs, limit: batch }) }
+  return { name: options.name ?? "jobs", limit, run: (batch, io) => store.prune({ completedTtlMs: options.completedTtlMs, limit: batch }, ...ioArgs(io)) }
 }
 
 export function jobProgressRetentionPrune(store: JobProgressRetentionPort, options: RetentionPruneOptions = {}): RetentionPrune {
   const { limit } = validateJobProgressPrune(options.limit === undefined ? {} : { limit: options.limit })
-  return { name: options.name ?? "job-progress", limit, run: (batch) => store.prune({ limit: batch }) }
+  return { name: options.name ?? "job-progress", limit, run: (batch, io) => store.prune({ limit: batch }, ...ioArgs(io)) }
 }
 
 export function idempotencyRetentionPrune(store: IdempotencyRetentionPort, options: RetentionPruneOptions & { readonly retention: IdempotencyRetentionPolicy }): RetentionPrune {
   const { limit } = validateIdempotencyPrune({ retention: options.retention, ...(options.limit === undefined ? {} : { limit: options.limit }) })
-  return { name: options.name ?? "idempotency", limit, run: (batch) => store.prune({ retention: options.retention, limit: batch }) }
+  return { name: options.name ?? "idempotency", limit, run: (batch, io) => store.prune({ retention: options.retention, limit: batch }, ...ioArgs(io)) }
 }
 
 export function outboxRetentionPrune(store: OutboxRetentionPort, options: RetentionPruneOptions & { readonly publishedTtlMs: number }): RetentionPrune {
   const { limit } = validateOutboxPrune({ publishedTtlMs: options.publishedTtlMs, ...(options.limit === undefined ? {} : { limit: options.limit }) })
-  return { name: options.name ?? "outbox", limit, run: (batch) => store.prune({ publishedTtlMs: options.publishedTtlMs, limit: batch }) }
+  return { name: options.name ?? "outbox", limit, run: (batch, io) => store.prune({ publishedTtlMs: options.publishedTtlMs, limit: batch }, ...ioArgs(io)) }
 }
 
 export function inboxRetentionPrune(store: InboxRetentionPort, options: RetentionPruneOptions & { readonly processedTtlMs: number }): RetentionPrune {
   const { limit } = validateInboxPrune({ processedTtlMs: options.processedTtlMs, ...(options.limit === undefined ? {} : { limit: options.limit }) })
-  return { name: options.name ?? "inbox", limit, run: (batch) => store.prune({ processedTtlMs: options.processedTtlMs, limit: batch }) }
+  return { name: options.name ?? "inbox", limit, run: (batch, io) => store.prune({ processedTtlMs: options.processedTtlMs, limit: batch }, ...ioArgs(io)) }
 }
 
 /**
@@ -45,12 +46,12 @@ export function inboxRetentionPrune(store: InboxRetentionPort, options: Retentio
  */
 export function outboxTableRetentionPrune(store: OutboxTableRetentionPort, options: RetentionPruneOptions & { readonly olderThanMs: number }): RetentionPrune {
   const { limit } = validateOutboxTablePrune({ olderThanMs: options.olderThanMs, ...(options.limit === undefined ? {} : { limit: options.limit }) })
-  return { name: options.name ?? "outbox-table", limit, run: (batch) => store.prune({ olderThanMs: options.olderThanMs, limit: batch }) }
+  return { name: options.name ?? "outbox-table", limit, run: (batch, io) => store.prune({ olderThanMs: options.olderThanMs, limit: batch }, ...ioArgs(io)) }
 }
 
 export function auditRetentionPrune(store: AuditRetentionPort, options: RetentionPruneOptions & { readonly olderThanMs: number }): RetentionPrune {
   const { limit } = validateAuditPrune({ olderThanMs: options.olderThanMs, ...(options.limit === undefined ? {} : { limit: options.limit }) })
-  return { name: options.name ?? "audit", limit, run: (batch) => store.prune({ olderThanMs: options.olderThanMs, limit: batch }) }
+  return { name: options.name ?? "audit", limit, run: (batch, io) => store.prune({ olderThanMs: options.olderThanMs, limit: batch }, ...ioArgs(io)) }
 }
 
 /**
@@ -59,5 +60,5 @@ export function auditRetentionPrune(store: AuditRetentionPort, options: Retentio
  */
 export function workflowSignalRetentionPrune(store: WorkflowSignalRetentionPort, options: RetentionPruneOptions & { readonly olderThanMs: number }): RetentionPrune {
   const { limit } = validateWorkflowSignalPrune({ olderThanMs: options.olderThanMs, ...(options.limit === undefined ? {} : { limit: options.limit }) })
-  return { name: options.name ?? "workflow-signals", limit, run: (batch) => store.prune({ olderThanMs: options.olderThanMs, limit: batch }) }
+  return { name: options.name ?? "workflow-signals", limit, run: (batch, io) => store.prune({ olderThanMs: options.olderThanMs, limit: batch }, ...ioArgs(io)) }
 }

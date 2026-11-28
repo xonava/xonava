@@ -137,7 +137,7 @@ describe("tenant scoping with interactive transactions", () => {
     expect(response.status).toBe(200)
 
     // The tenant-scoped wrapper calls findOneWhere (not findById) with a tenant-scoped filter
-    expect(repo.findOneWhere).toHaveBeenCalledWith(tenantScopedFilter("tenant-a"))
+    expect(repo.findOneWhere).toHaveBeenCalledWith(tenantScopedFilter("tenant-a"), expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it("does not apply tenant scoping for platform sessions", async () => {
@@ -158,7 +158,7 @@ describe("tenant scoping with interactive transactions", () => {
 
     // Without tenant scoping, the scoped repo's findById calls the underlying findById
     // with the raw filter (no tenant scope injected)
-    expect(repo.findById).toHaveBeenCalledWith("row-1")
+    expect(repo.findById).toHaveBeenCalledWith("row-1", expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it("rejects an adapter row returned outside the tenant boundary", async () => {
@@ -182,7 +182,7 @@ describe("tenant scoping with interactive transactions", () => {
     expect(response.status).toBe(500)
 
     // The tenant scoping wrapper adds tenant filter to prevent cross-tenant access
-    expect(repo.findOneWhere).toHaveBeenCalledWith(tenantScopedFilter("tenant-a"))
+    expect(repo.findOneWhere).toHaveBeenCalledWith(tenantScopedFilter("tenant-a"), expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it("re-wraps transaction-local persistence for tenant sessions with interactive transactions", async () => {
@@ -241,6 +241,6 @@ describe("tenant scoping with interactive transactions", () => {
 
     // The tenant scoping should be applied to the transaction-local persistence too
     // Because createTenantScopedPersistenceProvider wraps runInTransaction to re-wrap the callback arg
-    expect(tenantRepo.findOneWhere).toHaveBeenCalledWith(tenantScopedFilter("tenant-c"))
+    expect(tenantRepo.findOneWhere).toHaveBeenCalledWith(tenantScopedFilter("tenant-c"), expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 })

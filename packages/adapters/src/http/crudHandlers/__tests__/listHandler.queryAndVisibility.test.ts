@@ -246,7 +246,7 @@ describe("offset limits", () => {
     expect((await get(over.handler)).status).toBe(400)
     expect(lastError()).toEqual(new ValidationError("query result count exceeds the configured maximum of 2"))
     // maxCount + 1 rows is the most the probe may read, and the page query never ran.
-    expect(countUpTo).toHaveBeenCalledWith(undefined, 3)
+    expect(countUpTo).toHaveBeenCalledWith(undefined, 3, expect.anything())
     expect(order).toEqual(["probe"])
     expect(over.repo.findMany).not.toHaveBeenCalled()
   })
@@ -267,7 +267,7 @@ describe("offset limits", () => {
     const countUpTo = vi.fn(async () => 1)
     const scoped = setup({ options: { queryLimits: { maxCount: 5 } }, readFilter: R, countUpTo })
     await get(scoped.handler, q({ page: "4" }))
-    expect(countUpTo).toHaveBeenCalledWith(R, 6)
+    expect(countUpTo).toHaveBeenCalledWith(R, 6, expect.anything())
     expect(scoped.find()[0]?.filter).toEqual(R)
   })
 

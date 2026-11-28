@@ -1,4 +1,4 @@
-import {classifyTransactionFailure,transactionTimeoutError} from "../drizzle-shared/transactionOutcome"
+import {assertTransactionIoActive,classifyTransactionFailure,effectiveTransactionTimeoutMs,transactionTimeoutError} from "../drizzle-shared/transactionOutcome"
 import {hasMySqlErrorCode,normalizeDrizzleError} from "../drizzle-shared/errors"
 import {sql} from "drizzle-orm"
 import type {AnyMySqlTable} from "drizzle-orm/mysql-core"
@@ -67,6 +67,8 @@ class MySqlTransactionDeadline{
   private timer:ReturnType<typeof setTimeout>|undefined
   private killInFlight:Promise<void>|undefined
   fired=false
+  /** The signal that cancelled this transaction, once it aborted while the watchdog was armed. */
+  cancelledBy:AbortSignal|undefined
   shortenedLockWait=false
   constructor(private readonly tx:MySqlDatabaseLike,private readonly killPool:MySqlKillPool|undefined,private readonly deadlineAt:number){}
   private async execute(statement:string):Promise<unknown>{return await this.tx.execute(sql.raw(statement))}
@@ -88,6 +90,12 @@ class MySqlTransactionDeadline{
     await this.execute(`SET SESSION max_execution_time = ${maxExecutionTime}, innodb_lock_wait_timeout = ${lockWaitTimeout}`)
     if(this.finished)return
     this.timer=setTimeout(()=>this.fire(),Math.max(0,this.deadlineAt-Date.now()))
+  }
+  /** A caller's signal aborted: interrupt the statement in flight the way the deadline does, and never commit. */
+  cancel(signal:AbortSignal):void{
+    if(this.finished||this.cancelledBy!==undefined)return
+    this.cancelledBy=signal
+    this.sendKill()
   }
   private fire():void{
     this.timer=undefined
@@ -156,7 +164,11 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
     function repository<T,TId=string>(entity:EntityDescriptor<T>):VersionedRepository<T,TId>|UnversionedRepository<T,TId>{const mapping=args.registry.get(entity.name,entity.namespace);if(!mapping)throw new ConfigurationError(`Entity ${entity.name} is not registered in the MySQL registry`);return createDrizzleMySqlRepository({db,table:mapping.table,entity:entity as never,columnMap:mapping.columnMap,...(capabilities.maxPageSize!==undefined?{maxPageSize:capabilities.maxPageSize}:{}),...(constraintMap!==undefined?{constraintMap}:{})}) as VersionedRepository<T,TId>|UnversionedRepository<T,TId>}
     const provider:InteractiveTransactionProvider={dialect:"mysql",capabilities:(nested?capabilities:rootCapabilities) as PersistenceCapabilities&{interactiveTransactions:true},repository,async runInTransaction<TResult>(work:(scoped:InteractiveTransactionProvider)=>Promise<TResult>,options?:TransactionOptions):Promise<TResult>{
       if(nested)throw new ConfigurationError("Nested MySQL transactions are not supported")
-      const timeoutMs=validateMySqlTransactionTimeout(options?.timeoutMs)
+      // An aborted or expired io never opens a transaction. In flight, io.deadline joins the timeout and io.signal triggers the
+      // same KILL QUERY watchdog the deadline does; both need the watchdog, so a provider without a kill pool checks io only here.
+      const io=options?.io
+      assertTransactionIoActive(io)
+      const timeoutMs=effectiveTransactionTimeoutMs(validateMySqlTransactionTimeout(options?.timeoutMs),killPool!==undefined?io:undefined)
       const deadlineAt=timeoutMs===undefined?undefined:Date.now()+timeoutMs
       const config={...(options?.isolationLevel?{isolationLevel:options.isolationLevel}:{}),...(options?.accessMode?{accessMode:options.accessMode}:{})}
       let callbackCompleted=false
@@ -167,13 +179,21 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
           if(deadlineAt===undefined){const result=await work(build(scopedDb,true));callbackCompleted=true;return result}
           const guard=deadline=new MySqlTransactionDeadline(scopedDb,killPool,deadlineAt)
           let result:TResult
+          const signal=io?.signal
+          const onAbort=():void=>guard.cancel(signal!)
+          signal?.addEventListener("abort",onAbort,{once:true})
           try{
             await guard.arm()
+            // Aborted while the session limits were being set: the watchdog had no connection to kill yet.
+            if(signal?.aborted)guard.cancel(signal)
+            if(guard.cancelledBy)assertTransactionIoActive({signal:guard.cancelledBy})
             result=await work(build(scopedDb,true))
             guard.disarm()
-            // A transaction whose deadline passed is never committed, even if its last statement escaped the KILL.
+            // A transaction whose deadline passed or whose caller cancelled is never committed, even if its last statement escaped the KILL.
+            if(guard.cancelledBy)assertTransactionIoActive({signal:guard.cancelledBy})
             if(guard.fired)throw transactionTimeoutError("mysql",undefined,true)
-          }catch(error){await guard.release(true);throw error}
+          }catch(error){signal?.removeEventListener("abort",onAbort);await guard.release(true);throw error}
+          signal?.removeEventListener("abort",onAbort)
           await guard.release(false)
           callbackCompleted=true
           return result
@@ -181,6 +201,8 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
       }catch(error){
         // Every path below failed before COMMIT was sent, so the transaction was rolled back.
         if(!callbackCompleted&&deadline!==undefined){
+          // The statement the cancellation interrupted fails with a driver error; the caller sees the cancellation.
+          if(deadline.cancelledBy)assertTransactionIoActive({signal:deadline.cancelledBy})
           if(deadline.fired)throw transactionTimeoutError("mysql",TIMEOUT_CODES.find(code=>hasMySqlErrorCode(error,code)),true)
           if(hasMySqlErrorCode(error,"ER_QUERY_TIMEOUT"))throw transactionTimeoutError("mysql","ER_QUERY_TIMEOUT",true)
           if(deadline.shortenedLockWait&&hasMySqlErrorCode(error,"ER_LOCK_WAIT_TIMEOUT"))throw transactionTimeoutError("mysql","ER_LOCK_WAIT_TIMEOUT",true)

@@ -14,6 +14,9 @@ import { applyAuthorizationPlanToResult, authorizeOperation, createPlanConstrain
 import { emitTelemetry, explicitlySafeTelemetryAttributes } from "../telemetry/telemetry"
 import { reportCommittedEffectFailure } from "./committedEffectFailure"
 import { isRetryableTransactionFailure, resolveTransactionRetry, transactionRetryDelayMs, waitForRetry, type ResolvedTransactionRetry } from "./transactionRetry"
+import { guardIo, ioBindingOf, mergeIoContext } from "./ioGuard"
+import { AUDIT_SINK_IO, OUTBOX_SINK_IO } from "./ioPorts"
+import { guardPersistenceIo } from "./persistenceIoGuard"
 import { guardPersistence, trackNestedInvocations, type NestedInvocationTracker, type NestedInvokeFactory } from "./nestedOperationScope"
 
 /** Creates the `invoke` exposed to one execution of an operation's `execute`. */
@@ -67,7 +70,11 @@ export async function runStandardOperation<TInput, TResult>(args: {
     // A joined child's user code sees the parent's transaction only while the
     // parent's execute is running; afterwards every call fails closed.
     const joinedScope = args.joinedScope
-    const userOperation = joinedScope ? operation.withPersistence(guardPersistence(operation.persistence, joinedScope)) : operation
+    const joinedOperation = joinedScope ? operation.withPersistence(guardPersistence(operation.persistence, joinedScope)) : operation
+    // User code reaches the database only through this view, whose every repository call fails before its I/O once the run is
+    // cancelled or past its deadline and carries the run's `io`. Infrastructure keeps the raw transaction provider below:
+    // adapters resolve their session from that exact object.
+    const userOperation = joinedOperation.withPersistence(guardPersistenceIo(joinedOperation.persistence, ioBindingOf(operation)))
     const plan = await authorizeOperation({ operation: createAuthorizationOperationContext(userOperation), definition: args.definition, input: args.input, requireMutationPlan: operation.requireMutationPlan })
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     // Only lifecycle callbacks receive the plan-constrained persistence view.
@@ -255,7 +262,7 @@ function buildAudit<TInput, TResult>(args: { operation: InternalOperationRunCont
 async function writeAudit(operation: InternalOperationRunContext, record: AuditRecord) {
   const factory = operation.auditSinkFactory
   if (!factory) throw new AuditSinkMissingError("Transactional audit sink factory missing.")
-  await factory.create(operation.persistence).write(record)
+  await guardIo(factory.create(operation.persistence), AUDIT_SINK_IO, ioBindingOf(operation)).write(record)
 }
 
 async function persistOutbox(operation: InternalOperationRunContext) {
@@ -263,7 +270,7 @@ async function persistOutbox(operation: InternalOperationRunContext) {
   if (!records.length) return
   const factory = operation.outboxSinkFactory
   if (!factory) throw new OutboxSinkMissingError("Outbox sink factory missing.")
-  const sink = factory.create(operation.persistence)
+  const sink = guardIo(factory.create(operation.persistence), OUTBOX_SINK_IO, ioBindingOf(operation))
   for (const record of records) {
     await sink.append({
       ...record,
@@ -353,12 +360,14 @@ async function runTransactionWithRetry<TInput, TResult>(args: {
  * Bounds the database transaction by the operation's remaining deadline when
  * the provider can enforce it, so a hung statement cannot outlive the request.
  */
-function transactionOptionsFor(provider: InteractiveTransactionProvider, operation: InternalOperationRunContext, options: import("../persistence/provider").TransactionOptions | undefined): import("../persistence/provider").TransactionOptions | undefined {
-  if (provider.capabilities.transactionTimeouts !== true) return options
+function transactionOptionsFor(provider: InteractiveTransactionProvider, operation: InternalOperationRunContext, options: import("../persistence/provider").TransactionOptions | undefined): import("../persistence/provider").TransactionOptions {
+  // The run's signal and deadline always travel with the transaction, so an adapter that can cancel in flight can.
+  const withIo = { ...options, io: mergeIoContext(options?.io, { signal: operation.signal, deadline: operation.deadline }) }
+  if (provider.capabilities.transactionTimeouts !== true) return withIo
   const remaining = Math.floor(operation.deadline.expiresAt.getTime() - operation.services.clock.now().getTime())
   const deadlineMs = Math.max(1, Number.isFinite(remaining) ? remaining : 1)
   const timeoutMs = options?.timeoutMs !== undefined ? Math.min(options.timeoutMs, deadlineMs) : deadlineMs
-  return { ...options, timeoutMs }
+  return { ...withIo, timeoutMs }
 }
 
 function asArray<T>(value: T | T[] | undefined): T[] {

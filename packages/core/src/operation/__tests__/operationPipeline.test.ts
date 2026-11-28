@@ -738,7 +738,9 @@ describe("operationPipeline", () => {
         key: "root-provider-after-commit",
         atomicity: { kind: "standard", mode: "required" },
         execute: async ({ operation }) => {
-          expect(operation.persistence).toBe(scopedProvider)
+          // User code sees the pre-I/O guarded view of the transaction-scoped provider, never the raw adapter object.
+          expect(operation.persistence.dialect).toBe(scopedProvider?.dialect)
+          expect(operation.persistence).not.toBe(scopedProvider)
           return { ok: true }
         },
         afterCommit,
@@ -1034,7 +1036,7 @@ describe("shared side-effect state", () => {
     expect(result.operationId).toBe(ids[0])
     expect(append).toHaveBeenCalledWith(expect.objectContaining({
       idempotencyKey: `audit:${result.operationId}:entity.updated`,
-    }))
+    }), expect.objectContaining({ signal: expect.any(AbortSignal), deadline: expect.anything() }))
   })
 
   it("does not expose persistence escape hatches to effects", async () => {
@@ -1878,7 +1880,7 @@ describe("audit modes", () => {
       resourceType: "entity",
       resourceId: "ent-1",
       actor: expect.objectContaining({ id: "user-1", kind: "human" }),
-    }))
+    }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it("fails the operation when a required transaction-bound audit sink fails", async () => {
@@ -1977,7 +1979,7 @@ describe("audit modes", () => {
     })
 
     expect(append).toHaveBeenCalledTimes(1)
-    expect(append).toHaveBeenCalledWith(expect.objectContaining({ type: "framework.audit.write" }))
+    expect(append).toHaveBeenCalledWith(expect.objectContaining({ type: "framework.audit.write" }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it("rejects durable mutation audit fallback without required atomicity", async () => {
@@ -2123,7 +2125,7 @@ describe("audit modes", () => {
     expect(write).toHaveBeenCalledWith(expect.objectContaining({
       oldValue: { status: "draft" },
       newValue: { status: "active" },
-    }))
+    }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it("defaults to best-effort audit when no guarantee is specified", async () => {
@@ -2194,7 +2196,7 @@ describe("transaction boundary", () => {
     expect(execute).toHaveBeenCalledTimes(2)
     expect(operationIds).toEqual(["operation-1", "operation-1"])
     expect(afterCommit).toHaveBeenCalledOnce()
-    expect(seenOptions).toEqual([options, options])
+    expect(seenOptions).toEqual([{ ...options, io: expect.objectContaining({ signal: expect.any(AbortSignal) }) }, { ...options, io: expect.objectContaining({ signal: expect.any(AbortSignal) }) }])
   })
 
   it("retries rolled-back attempts even with idempotency commit markers; the marker commits once (P1-07 revised)", async () => {
@@ -2611,7 +2613,7 @@ describe("operation pipeline branch outcomes", () => {
       input: {},
     })
 
-    expect(recorded.getOptions()).toEqual({ isolationLevel: "serializable", accessMode: "read write" })
+    expect(recorded.getOptions()).toEqual({ isolationLevel: "serializable", accessMode: "read write", io: expect.objectContaining({ signal: expect.any(AbortSignal), deadline: expect.anything() }) })
   })
 
   it("allows explicitly optional audit without an actor or sink", async () => {

@@ -1,3 +1,4 @@
+import type { IoContext } from "../../operation/deadline"
 import type { PersistenceProvider } from "../../persistence/provider"
 import type { EventEnvelope } from "../eventEnvelope"
 import { ConfigurationError, assertDurableAuthorityProvenance, encodeExecutionScopeId, type DurableAuthorityProvenanceV1, type ExecutionScope, type ExecutionScopeId } from "../../domain"
@@ -143,7 +144,7 @@ export function normalizeOutboxRecord(record: ClassifiedNewOutboxRecord, default
 }
 
 export interface OutboxSink {
-  append(record: OutboxRecord): Promise<void>
+  append(record: OutboxRecord, io?: IoContext): Promise<void>
 }
 
 export interface OutboxSinkFactory {
