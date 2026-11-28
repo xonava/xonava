@@ -9,9 +9,9 @@ carries only fixes and backward-compatible additions, so every item that can be 
 behind an opt-in. The next minor release then contains only the changes that break, mostly turning those opt-ins
 into the default.
 
-**Pace.** There is no date for `1.0` and no hurry toward it. A release ships when its theme is finished and proven,
-not on a schedule. One theme at a time, each with its tests, mutation scores and database runs green, and a pause
-after each minor release to let the defaults settle before the next one starts. `0.x` minors can keep coming for
+**Pace.** There is no date for `1.0` and no hurry toward it. A release ships when every theme in it is finished and proven,
+not on a schedule. Each theme lands through its own branches into `dev`, each with its tests, mutation scores and
+database runs green, and a pause after each minor release to let the defaults settle before the next one starts. `0.x` minors can keep coming for
 as long as the core still has gaps; `1.0` is a decision taken once the list below is empty, not a target.
 
 ## Direction: core is the specification
@@ -114,9 +114,11 @@ and `public` must be declared rather than implied by a missing authorizer. The o
 encoding is removed; only `fscope:v1:` remains, with `migrateLegacyIdempotencyScopes` for stored keys and a startup check that refuses readiness until it has run. Per-instance signal ids are already
 the default since 0.4.3, so 0.5.0 changes nothing for them.
 
+Merged into `dev`, awaiting release.
+
 ## Rules for every release
 
-- **One theme per release**, on its own branch, merged through `dev` into `main`.
+- **One theme per branch.** A release may combine several themes; each theme lands through its own branches into `dev`, and the release ships only when every theme in it is finished and proven.
 - **No parallel paths.** A new entry point reuses the existing validation, authorization and concurrency code. It
   never re-implements them.
 - **Fail closed.** A new capability that cannot prove its guarantee refuses to run; it never degrades silently.
@@ -129,22 +131,28 @@ the default since 0.4.3, so 0.5.0 changes nothing for them.
 - **Release evidence.** A changeset, the API manifest and [export reference](reference/package-exports.md) updated,
   [known limitations](KNOWN-LIMITATIONS.md) updated, and a green release check on PostgreSQL, MySQL and D1.
 
-## After 0.5
+## 0.6.0 — Execution contract
+
+Four themes (atomic batch with authorization, composition, OpenTelemetry, and OpenAPI with a typed client) change
+the same ports and the same execution path, so they are done together and the port interfaces change once.
+Composition takes two rows below: deadlines and cancellation, then idempotency policy and fencing.
+
+| Theme | Today | 0.6.0 |
+|---|---|---|
+| **Atomic batch with authorization** | Atomic-batch commands are opaque; under strict mutation authority they run only with `unconstrainedCommands: true` and refuse every plan, so D1 CRUD writes are not checked against a plan's writable fields. | A semantic batch command set (insert, conditional update, conditional delete, audit, outbox, idempotency commit, cache generation) that core checks against the mutation plan's row predicates and writable fields and adapters translate; `unconstrainedCommands` is removed; conformance evidence proves each adapter's translation. |
+| **Deadlines and cancellation on every port** | Deadlines and `AbortSignal` reach the operation pipeline but not every I/O port. | Every I/O port (persistence, cache, idempotency, outbox, job, workflow, inbox, schedule, lease) accepts a deadline and `AbortSignal`; an expired deadline fails before the I/O starts. |
+| **Idempotency policy and one fencing abstraction** | Idempotency is transport-level (HTTP header); jobs, workflows, inbox, schedules and leases each fence their own way. | Operations declare `idempotency` as `required`, `derived` or `forbidden`; one fencing token type and check is shared by jobs, workflows, inbox, schedules and leases. |
+| **OpenTelemetry bridge** | Logs only. | An optional bridge emitting operation, transaction, authorization, outbox, job and workflow spans with low-cardinality attributes; W3C trace context is carried through outbox messages; there is no hard OpenTelemetry dependency in core. |
+| **OpenAPI and typed client** | None. | OpenAPI generated from `CRUD()` and checked against handler behaviour by tests; a typed Fetch client that sends versions and idempotency keys according to the operation's policy. |
+
+## After 0.6
 
 Ordered by value once the hardening is done:
 
-- **Composition.** A deadline and `AbortSignal` accepted by every I/O port; operation-level idempotency policy
-  (`required` with a transport key, `derived`, or `forbidden`); one fencing abstraction shared by jobs, workflows,
-  inbox, schedules and leases; read consistency classes (`strong`, `transaction`, `bounded-stale`, `eventual`);
-  retry-safe versus commit-only effect typing.
-- **Atomic batch with authorization.** A semantic batch command set (insert, conditional update and delete, audit,
-  outbox, idempotency commit, cache generation) that adapters translate, so atomic-batch operations can run under a
-  mutation plan instead of being refused.
-- **API surface.** OpenAPI generated from `CRUD()` and checked against handler behaviour; a typed Fetch client that
-  sends versions and idempotency keys; relations with authorized includes.
-- **Interoperability.** An OpenTelemetry bridge (operation, transaction, authorization, outbox, job and workflow
-  spans with low-cardinality attributes; W3C trace context carried through outbox messages); OpenFeature alignment
-  for feature flags.
+- **Composition.** Read consistency classes (`strong`, `transaction`, `bounded-stale`, `eventual`); retry-safe versus
+  commit-only effect typing.
+- **API surface.** Relations with authorized includes.
+- **Interoperability.** OpenFeature alignment for feature flags.
 - **Durability.** Opt-in savepoints, persistence codecs, child workflows, workflow definition pinning on top of the
   existing state upcasters, and an operations CLI for jobs, workflows and the outbox.
 - **Differentiators.** Authorized live queries fed by the outbox, PostgreSQL row-level security generated from ABAC
