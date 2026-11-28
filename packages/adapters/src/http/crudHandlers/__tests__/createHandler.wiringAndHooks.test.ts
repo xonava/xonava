@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ConfigurationError, ForbiddenError, Predicate, bindAbacSecurityDigest, evaluatePredicate, type PredicateNode } from "@xonava/core/domain"
+import { insertCommand } from "@xonava/core/persistence"
 import { createCreateHandler } from "../create"
 import {
   MODULE_KEY,
@@ -195,15 +196,20 @@ describe("create atomic batch", () => {
   it("prepares one insert command with the scoped values and the predicted result", async () => {
     const { capture, operation } = await ready()
     const prepared = await capture.definition.atomicBatch.prepare({ operation, input: input({ name: "n" }) } as never)
-    expect(prepared.commands).toEqual([{ kind: "insert", entity: "widget", values: { name: "n", id: "w1", tenantId: "tenant-1", version: 1 } }])
+    expect(capture.definition.atomicBatch.commands).toBe("semantic")
+    expect("unconstrainedCommands" in capture.definition.atomicBatch).toBe(false)
+    expect(prepared.commands).toEqual([insertCommand({
+      entity: { name: "widget", primaryKey: "id", versionField: "version", tenantField: "tenantId", fields: ["id", "tenantId", "version", "name", "deletedAt"] },
+      values: { name: "n", id: "w1", tenantId: "tenant-1", version: 1 },
+    })])
     expect(prepared.result).toEqual({ record: { name: "n", id: "w1", tenantId: "tenant-1", version: 1 } })
-    expect("namespace" in (prepared.commands[0] as object)).toBe(false)
+    expect("namespace" in (prepared.commands[0] as { entity: object }).entity).toBe(false)
   })
 
   it("carries the entity namespace and refuses protected fields", async () => {
     const { capture, operation } = await ready({ entity: widgetEntity({ namespace: "crm" }) })
     const prepared = await capture.definition.atomicBatch.prepare({ operation, input: input() } as never)
-    expect(prepared.commands[0]).toMatchObject({ namespace: "crm" })
+    expect(prepared.commands[0]).toMatchObject({ entity: { namespace: "crm" } })
     await expect(capture.definition.atomicBatch.prepare({ operation, input: input({ id: "x" }) } as never)).rejects.toBeInstanceOf(ForbiddenError)
   })
 })

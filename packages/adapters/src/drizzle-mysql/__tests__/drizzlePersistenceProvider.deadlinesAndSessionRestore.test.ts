@@ -119,6 +119,7 @@ describe("MySQL provider capabilities", () => {
     expect(p.capabilities).toEqual({
       interactiveTransactions: true,
       atomicBatch: false,
+      semanticAtomicBatch: true,
       returningInsert: false,
       readSessions: false,
       jsonQueries: true,

@@ -34,26 +34,21 @@ function memoryPersistence(atomicBatch = false) {
     },
     deleteWhere: async (f: PredicateNode) => { const m = select(f); for (const r of m) rows.delete(r.id); return { deletedCount: m.length } },
   }
-  type Command = { kind: string; values?: Record<string, unknown>; filter?: PredicateNode }
-  const encoder = (tenantId: string) => ({ tenantId, encode: (c: Command) => c })
+  type Command = { kind: string; id?: string; values?: Record<string, unknown>; condition?: PredicateNode }
   const persistence: Record<string, unknown> = atomicBatch
     ? {
         dialect: "test-d1",
-        capabilities: { interactiveTransactions: false, atomicBatch: true, atomicBatchScope: "tenant-scoped", maxPageSize: 100, maxBindParams: 100, maxStatementBytes: 100_000 },
+        capabilities: { interactiveTransactions: false, atomicBatch: false, semanticAtomicBatch: true, maxPageSize: 100, maxBindParams: 100, maxStatementBytes: 100_000 },
         tenantId: "tenant-1",
-        commandEncoder: encoder("tenant-1"),
-        createTenantScopedCommandEncoder: encoder,
         repository: () => repository,
-        executeAtomicBatch: async (plan: { items: readonly { kind: string; command?: Command }[] }) => plan.items.map((item) => {
-          const cmd = item.command
-          if (item.kind !== "command" || !cmd) return { kind: item.kind, result: { ok: true } }
-          if (cmd.kind === "insert") { rows.set(String(cmd.values!.id), cmd.values as Row); return { kind: "command", result: { meta: { changes: 1 } } } }
-          const targets = select(cmd.filter)
-          for (const t of targets) {
-            if (cmd.kind === "delete") rows.delete(t.id)
-            else rows.set(t.id, { ...t, ...cmd.values, version: t.version + 1 })
-          }
-          return { kind: "command", result: { meta: { changes: targets.length } } }
+        executeSemanticAtomicBatch: async (commands: readonly Command[]) => commands.map((cmd) => {
+          if (cmd.kind === "insert") { rows.set(String(cmd.values!.id), cmd.values as Row); return { kind: "insert", result: { affectedRows: 1 } } }
+          if (cmd.kind !== "update" && cmd.kind !== "delete") return { kind: cmd.kind, result: { applied: true } }
+          const target = rows.get(String(cmd.id))
+          if (!target || (cmd.condition && !evaluatePredicate(target, cmd.condition))) throw new Error("simulated miss")
+          if (cmd.kind === "delete") rows.delete(target.id)
+          else rows.set(target.id, { ...target, ...cmd.values, version: target.version + 1 })
+          return { kind: cmd.kind, result: { affectedRows: 1 } }
         }),
       }
     : {

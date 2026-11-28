@@ -363,7 +363,7 @@ describe("d1 provider construction, adapter resolution and capabilities", () => 
     const { provider } = build({ args: { tagGenerationTable: tagGenerations } })
     expect(provider.dialect).toBe("cloudflare-d1")
     expect(provider.capabilities).toEqual({
-      interactiveTransactions: false, atomicBatch: true, atomicBatchScope: "unscoped", atomicBatchIdempotency: true, atomicBatchCacheGeneration: true,
+      interactiveTransactions: false, atomicBatch: true, atomicBatchScope: "unscoped", atomicBatchIdempotency: true, atomicBatchCacheGeneration: true, semanticAtomicBatch: true,
       returningInsert: false, readSessions: false, jsonQueries: false, exactDecimal: false, persistentConnection: false, conditionalAbacUpdate: false,
       maxPageSize: 100, maxBindParams: 100, maxStatementBytes: 100_000, maxBatchItems: 100,
       execution: {

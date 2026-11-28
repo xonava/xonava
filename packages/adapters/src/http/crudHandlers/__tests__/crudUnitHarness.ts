@@ -175,7 +175,7 @@ export interface WriteCapture {
     execute: Callback
     after?: Callback
     afterCommit?: Callback
-    atomicBatch: { prepare: Callback<{ commands: unknown[]; result: unknown; verify: (arg: never) => void }> }
+    atomicBatch: { commands?: "semantic"; prepare: Callback<{ commands: unknown[]; result: unknown; verify: (arg: never) => void }> }
     authorization: { authorize: Callback<{ allowed: boolean }> }
     audit?: Record<string, unknown> & {
       resolveResourceId: (arg: never) => string

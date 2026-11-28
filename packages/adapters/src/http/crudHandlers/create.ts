@@ -8,6 +8,7 @@ import {
   projectResponseRecord,
   type RequestContext,
 } from "@xonava/core/domain"
+import { insertCommand } from "@xonava/core/persistence"
 import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
 import { frameworkJson } from "../handleFrameworkCoreError"
 import { loadCommittedRecord, readCommittedRecord } from "../committedRecord"
@@ -17,6 +18,8 @@ import {
   assertProtectedCreateFields,
   buildScopedCreateRecord,
   allowCrudMutation,
+  definedValues,
+  semanticEntityRef,
   resolveOperationRequestContext,
   toAuditObject,
   toCrudContext,
@@ -100,19 +103,14 @@ export function createCreateHandler<
        return { record, committedRead, hookPersistence: operation.persistence }
      },
     atomicBatch: {
-      // Adapter-bound commands that no plan can constrain; ABAC is enforced by the authorizer and prepare.
-      unconstrainedCommands: true,
+      // Semantic commands: the unrestricted plan from `allowCrudMutation` constrains them to the entity's fields.
+      commands: "semantic",
       prepare: async ({ operation, input }) => {
         const session = resolveOperationRequestContext(operation)
         await enforceTransformedCreate(operation, input, session)
         const values = buildScopedCreateRecord(entity, input, toAuditObject(input.body as object), session, options.entityScope)
         return {
-        commands: [{
-          kind: "insert",
-          entity: entity.name,
-          ...(entity.namespace ? { namespace: entity.namespace } : {}),
-          values: { ...values },
-        }],
+        commands: [insertCommand({ entity: semanticEntityRef(entity), values: definedValues(values) })],
         result: {
           record: { ...values } as unknown as TRow,
         },

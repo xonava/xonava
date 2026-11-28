@@ -1,5 +1,5 @@
 import type { AnyPgTable, PgTransactionConfig } from "drizzle-orm/pg-core"
-import type { InteractiveTransactionProvider, TransactionOptions, PersistenceProvider } from "@xonava/core/persistence"
+import type { InteractiveTransactionProvider, TransactionOptions, PersistenceProvider, SemanticAtomicBatchProvider, AtomicBatchCommand } from "@xonava/core/persistence"
 import type { PersistenceCapabilities } from "@xonava/core/persistence"
 import type { EntityDescriptor, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
 import type { DrizzleSessionLike } from "./drizzleRepository"
@@ -10,6 +10,8 @@ import { ConfigurationError } from "@xonava/core/domain"
 import { sql } from "drizzle-orm"
 import { classifyTransactionFailure, statementTimeoutMs } from "../drizzle-shared/transactionOutcome"
 import { createPgSession, type PgDatabaseLike } from "./pgSession"
+import { applySemanticCommands, validateSemanticCommands } from "../drizzle-shared/semanticBatch"
+import { createPgSemanticDialect, type PgSemanticBatchTables } from "./pgSemanticBatch"
 
 const sessionByProvider = new WeakMap<PersistenceProvider, DrizzleSessionLike>()
 
@@ -22,6 +24,8 @@ export function getDrizzleSession(provider: PersistenceProvider): DrizzleSession
 export interface EntityMapping {
   table: AnyPgTable
   columnMap: DrizzleColumnMap
+  /** The registered descriptor. Semantic atomic batches check each command's entity reference against it. */
+  entity?: EntityDescriptor<Record<string, unknown>>
 }
 
 export class DrizzleEntityRegistry {
@@ -41,7 +45,7 @@ export class DrizzleEntityRegistry {
     }
     this.cachePrefixes.assertAvailable(cachePrefix)
     this.cachePrefixes.claim(cachePrefix)
-    this.mappings.set(key, { table, columnMap })
+    this.mappings.set(key, { table, columnMap, entity: entity as unknown as EntityDescriptor<Record<string, unknown>> })
     return this
   }
 
@@ -85,7 +89,7 @@ interface PgEntityRegistry {
   get(entityName: string, namespace?: string): EntityMapping | undefined
 }
 
-interface PgProviderArgs {
+interface PgProviderArgs extends PgSemanticBatchTables {
   db: PgDatabaseLike
   registry: PgEntityRegistry
   constraintMap?: Record<string, string>
@@ -101,7 +105,7 @@ function validatePgConfiguredLimit(name: "maxPageSize", value: number | undefine
 
 export function createDrizzlePersistenceProvider(args: PgProviderArgs): InteractiveTransactionProvider {
   const maxPageSize = validatePgConfiguredLimit("maxPageSize", args.limits?.maxPageSize)
-  const capabilities: PersistenceCapabilities = {
+  const baseCapabilities: PersistenceCapabilities = {
     interactiveTransactions: true,
     atomicBatch: false,
     returningInsert: true,
@@ -125,6 +129,11 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
     }),
   }
 
+  // The semantic batch opens its own transaction, so only the provider outside one offers it; inside runInTransaction the
+  // work already has a transaction and writes through repositories.
+  const capabilities: PersistenceCapabilities = baseCapabilities
+  const rootCapabilities: PersistenceCapabilities = { ...baseCapabilities, semanticAtomicBatch: true }
+
   function createScopedProvider(txDb: PgDatabaseLike, inTransaction: boolean): InteractiveTransactionProvider {
     const session = createPgSession(txDb)
     function repository<T, TId = string>(entity: VersionedEntityDescriptor<T>): VersionedRepository<T, TId>
@@ -143,7 +152,7 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
     }
     const provider: InteractiveTransactionProvider = {
       dialect: "postgresql",
-      capabilities: capabilities as PersistenceCapabilities & { interactiveTransactions: true },
+      capabilities: (inTransaction ? capabilities : rootCapabilities) as PersistenceCapabilities & { interactiveTransactions: true },
       repository,
 
       async runInTransaction<TResult>(
@@ -170,6 +179,19 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
           throw classifyTransactionFailure(error, "postgresql", callbackCompleted)
         }
       },
+    }
+    if (!inTransaction) {
+      const semantic = provider as InteractiveTransactionProvider & { executeSemanticAtomicBatch?: SemanticAtomicBatchProvider["executeSemanticAtomicBatch"] }
+      semantic.executeSemanticAtomicBatch = async (items: readonly AtomicBatchCommand[]) => {
+        const commands = validateSemanticCommands(items)
+        return provider.runInTransaction((scoped) => applySemanticCommands(commands, createPgSemanticDialect({
+          resolve: (name, namespace) => args.registry.get(name, namespace),
+          ...(args.constraintMap !== undefined ? { constraintMap: args.constraintMap } : {}),
+          tables: args,
+          session: getDrizzleSession(scoped),
+          persistence: scoped,
+        }), "postgresql"))
+      }
     }
     sessionByProvider.set(provider, session)
     return provider

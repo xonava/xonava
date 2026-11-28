@@ -132,7 +132,7 @@ function compileOrderBy(
  * in `constraintMap`, the resulting ConflictError carries the mapped field in
  * its details; the constraint name and provider message are never exposed.
  */
-function rethrowConstraintError(error: unknown, constraintMap: Record<string, string>): never {
+export function rethrowConstraintError(error: unknown, constraintMap: Record<string, string>): never {
   const normalized = normalizeDrizzleError(error, "postgresql")
   if (normalized instanceof ConflictError && !(error instanceof ConflictError)) {
     const constraint = violatedConstraintName(error)

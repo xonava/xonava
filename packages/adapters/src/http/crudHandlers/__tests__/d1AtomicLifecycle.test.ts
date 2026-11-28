@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
-import type { EntityDescriptor, PersistenceProvider, TenantScopedAtomicBatchProvider } from "@xonava/core/persistence"
-import { Predicate, type PredicateNode } from "@xonava/core/domain"
+import type { AtomicBatchCommand, AtomicBatchCommandResult, EntityDescriptor, PersistenceProvider, SemanticAtomicBatchProvider } from "@xonava/core/persistence"
+import { ConflictError, Predicate, type PredicateNode } from "@xonava/core/domain"
 import { z } from "zod"
 import { createCreateHandler } from "../create"
 import { createDeleteHandler } from "../delete"
@@ -58,11 +58,6 @@ function matches(row: Record<string, unknown>, node: PredicateNode | undefined):
   }
 }
 
-type D1Command =
-  | { kind: "insert"; entity: string; values: Record<string, unknown> }
-  | { kind: "update"; entity: string; filter: PredicateNode; values: Record<string, unknown> }
-  | { kind: "delete"; entity: string; filter: PredicateNode }
-
 function makeD1Provider(
   store: Map<string, TestRow>,
   failNextBatch: { value: boolean } = { value: false }
@@ -71,8 +66,8 @@ function makeD1Provider(
     dialect: "test-d1",
     capabilities: {
       interactiveTransactions: false,
-      atomicBatch: true,
-      atomicBatchScope: "tenant-scoped",
+      atomicBatch: false,
+      semanticAtomicBatch: true,
       returningInsert: false,
       readSessions: false,
       jsonQueries: false,
@@ -83,14 +78,6 @@ function makeD1Provider(
       maxStatementBytes: 100_000,
     },
     tenantId: "tenant-1",
-    commandEncoder: {
-      tenantId: "tenant-1",
-      encode: (c: D1Command) => c,
-    },
-    createTenantScopedCommandEncoder: (tenantId: string) => ({
-      tenantId,
-      encode: (c: D1Command) => c,
-    }),
     repository: () => ({
       findMany: async ({ filter }: { filter?: PredicateNode }) => {
         const rows = [...store.values()].filter((r) =>
@@ -125,47 +112,31 @@ function makeD1Provider(
         return { deletedCount: targets.length }
       },
     }),
-    executeAtomicBatch: async (plan: { items: readonly { kind: string; command?: D1Command }[] }) => {
+    executeSemanticAtomicBatch: async (commands: readonly AtomicBatchCommand[]): Promise<readonly AtomicBatchCommandResult[]> => {
       if (failNextBatch.value) throw new Error("simulated atomic batch failure")
-      const results: { kind: string; result: unknown }[] = []
-      for (const item of plan.items) {
-        if (item.kind === "command") {
-          const cmd = item.command!
-          if (cmd.kind === "insert") {
-            store.set(cmd.values.id as string, {
-              ...(cmd.values as unknown as TestRow),
-              name: `committed:${String(cmd.values.name)}`,
-              tenantId: "tenant-1",
-            })
-            results.push({ kind: "command", result: { meta: { changes: 1 } } })
-          } else if (cmd.kind === "update") {
-            const targets = [...store.values()].filter((r) =>
-              matches(r as unknown as Record<string, unknown>, cmd.filter)
-            )
-            for (const t of targets) store.set(t.id, {
-              ...t,
-              ...(cmd.values as Partial<TestRow>),
-              version: t.version + 1,
-            })
-            results.push({ kind: "command", result: { meta: { changes: targets.length } } })
-          } else if (cmd.kind === "delete") {
-            const targets = [...store.values()].filter((r) =>
-              matches(r as unknown as Record<string, unknown>, cmd.filter)
-            )
-            for (const t of targets) store.delete(t.id)
-            results.push({ kind: "command", result: { meta: { changes: targets.length } } })
-          } else {
-            results.push({ kind: "command", result: { ok: true } })
-          }
-        } else if (item.kind === "audit") {
-          results.push({ kind: "audit", result: { ok: true } })
+      const results: AtomicBatchCommandResult[] = []
+      for (const cmd of commands) {
+        if (cmd.kind === "insert") {
+          store.set(cmd.values.id as string, {
+            ...(cmd.values as unknown as TestRow),
+            name: `committed:${String(cmd.values.name)}`,
+            tenantId: "tenant-1",
+          })
+          results.push({ kind: "insert", result: { affectedRows: 1 } })
+        } else if (cmd.kind === "update" || cmd.kind === "delete") {
+          const target = store.get(String(cmd.id))
+          const condition = cmd.condition
+          if (!target || !matches(target as unknown as Record<string, unknown>, condition)) throw new ConflictError("simulated miss")
+          if (cmd.kind === "delete") store.delete(target.id)
+          else store.set(target.id, { ...target, ...(cmd.values as Partial<TestRow>), version: target.version + 1 })
+          results.push({ kind: cmd.kind, result: { affectedRows: 1 } })
         } else {
-          results.push({ kind: "outbox", result: { ok: true } })
+          results.push({ kind: cmd.kind, result: { applied: true } })
         }
       }
       return results
     },
-  } as unknown as TenantScopedAtomicBatchProvider<D1Command>
+  } as unknown as SemanticAtomicBatchProvider & { tenantId: string }
   return provider
 }
 
