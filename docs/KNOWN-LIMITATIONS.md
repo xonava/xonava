@@ -520,6 +520,14 @@ its next call. `COMMIT` is not interrupted. `CacheService` does not take an `io`
 shared between callers); the `CacheAdapter` port does. `SecretProvider`, `HealthPort` and `ObjectStore` keep their own
 existing `signal` and numeric `deadline` options. The atomic-batch execution methods take no `io` yet.
 
+### Tracing
+
+- **Context stops at the outbox.** The W3C context travels with outbox records and envelopes (`traceContext`). Jobs, workflows, schedules and HTTP requests do not carry one in 0.6: a job or workflow span starts a new trace (or continues the active OpenTelemetry context) rather than the enqueuing operation's.
+- **Atomic-batch operations** (D1 and the batch fallback) have an operation span and the operation span's context on their durable outbox records, but no transaction, authorize or per-record append span.
+- **The transactional outbox table is yours.** Persist `record.traceContext` through your `mapRecord` (a nullable text or JSON column) and restore it when you rebuild the record; without it the relay's envelope starts a new trace. The delivery record stores need no change.
+- **Handlers are not run inside the span.** The bridge does not make a framework span the active OpenTelemetry context, so spans created by a handler's own instrumentation (for example a database client) are siblings, not children, unless you pass the context yourself.
+- **No metrics, no span links.** A consumer span is a child of the producer's append span; fan-out and batching links are not modelled.
+
 ## Authorization
 
 - **Strict mutation authority and atomic-batch.** Strict mutation authority is the default from 0.5.0
