@@ -21,7 +21,7 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
   }
 
   assertExecutionModeNotRemoved(definition)
-  assertUnconstrainedCommandsFlag(definition)
+  assertUnconstrainedCommandsRemoved(definition)
   assertCommandsStyle(definition)
   const kind = (definition as unknown as { kind?: unknown }).kind
   if (kind !== "read" && kind !== "mutation") {
@@ -50,7 +50,8 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
   if ("atomicBatch" in definition && definition.atomicBatch !== undefined) {
     if (definition.kind !== "mutation" || definition.atomicity?.kind !== "standard" || definition.execution !== undefined) throw new ConfigurationError("Atomic-batch fallback cannot replace an explicit execution mode.")
     if (!definition.atomicBatch || typeof definition.atomicBatch.prepare !== "function") throw new ValidationError("Atomic-batch fallback requires prepare.")
-    if ("unconstrainedCommands" in definition.atomicBatch && (definition.atomicBatch as { unconstrainedCommands?: unknown }).unconstrainedCommands !== true) throw new ConfigurationError(`unconstrainedCommands must be the boolean true for the atomic-batch fallback of operation ${definition.key}.`)
+    if ("unconstrainedCommands" in definition.atomicBatch) throw removedUnconstrainedCommands(definition.key)
+    if ("commands" in definition.atomicBatch && (definition.atomicBatch as { commands?: unknown }).commands !== "semantic") throw new ConfigurationError(`commands must be "semantic" for the atomic-batch fallback of operation ${definition.key}.`)
     if (definition.atomicity.transactionOptions !== undefined) throw new ConfigurationError("Atomic-batch fallback cannot enforce interactive transaction options.")
     if (definition.audit?.auditGuarantee === "durable") throw new ConfigurationError("Atomic-batch fallback cannot enforce durable standard audit delivery.")
   }
@@ -252,23 +253,18 @@ function nonEmpty(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0
 }
 
-/**
- * `unconstrainedCommands` is the atomic-batch mutation acknowledgement for strict mutation authority. It must be
- * the boolean `true`, and it means nothing anywhere else, so it is refused rather than silently ignored.
- */
-function assertUnconstrainedCommandsFlag(definition: { readonly key: string; readonly kind?: unknown; readonly atomicity?: unknown }): void {
-  if (!("unconstrainedCommands" in definition)) return
-  const value = (definition as { unconstrainedCommands?: unknown }).unconstrainedCommands
-  if (value !== true) throw new ConfigurationError(`unconstrainedCommands must be the boolean true for operation ${definition.key}.`)
-  const atomicity = definition.atomicity as { kind?: unknown } | undefined
-  if (definition.kind !== "mutation" || atomicity?.kind !== "atomic-batch") {
-    throw new ConfigurationError(`unconstrainedCommands is only allowed on atomic-batch mutation operations (operation ${definition.key}).`)
-  }
+/** `unconstrainedCommands` (0.5.0) acknowledged opaque commands under strict authority. It is gone; semantic commands replace it. */
+function removedUnconstrainedCommands(key: string): ConfigurationError {
+  return new ConfigurationError(`Operation ${key} declares unconstrainedCommands, which was removed in 0.6.0. Remove it and declare commands: "semantic" so an authorization plan constrains the commands (build them with insertCommand, updateCommand and deleteCommand), or create the operation context with requireMutationPlan: false to keep an opaque batch.`)
+}
+
+function assertUnconstrainedCommandsRemoved(definition: { readonly key: string }): void {
+  if ("unconstrainedCommands" in definition) throw removedUnconstrainedCommands(definition.key)
 }
 
 /**
  * `commands: "semantic"` selects the closed command union that an authorization plan can constrain. It is accepted
- * only on atomic-batch mutations and never together with `unconstrainedCommands`, which acknowledges the opposite.
+ * only on atomic-batch mutations.
  */
 function assertCommandsStyle(definition: { readonly key: string; readonly kind?: unknown; readonly atomicity?: unknown }): void {
   if (!("commands" in definition)) return
@@ -277,8 +273,5 @@ function assertCommandsStyle(definition: { readonly key: string; readonly kind?:
   const atomicity = definition.atomicity as { kind?: unknown } | undefined
   if (definition.kind !== "mutation" || atomicity?.kind !== "atomic-batch") {
     throw new ConfigurationError(`commands: "semantic" is only allowed on atomic-batch mutation operations (operation ${definition.key}).`)
-  }
-  if ("unconstrainedCommands" in definition) {
-    throw new ConfigurationError(`Operation ${definition.key} declares commands: "semantic" and unconstrainedCommands: semantic commands are constrained by the authorization plan, so the acknowledgement does not apply. Remove unconstrainedCommands.`)
   }
 }

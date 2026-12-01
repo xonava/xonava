@@ -124,7 +124,7 @@ export interface CreateOperationContextArgs {
    * plan fails closed with a ForbiddenError. Use `createUnrestrictedMutationPlan`
    * for deliberately unconstrained mutations. On by default since 0.5.0: only an
    * explicit `false` opts out (the lenient legacy behaviour). Atomic-batch mutations
-   * then need `unconstrainedCommands: true` on their definition.
+   * then need `commands: "semantic"` on their definition; opaque commands are refused.
    */
   requireMutationPlan?: boolean
   /** Alerting hook for best-effort post-commit failures; see OperationEnvironment. */

@@ -132,12 +132,12 @@ export interface StandardMutationOperationDefinition<TInput, TResult> extends Om
   /** Optional adapter-native fallback when interactive transactions are unavailable. */
   atomicBatch?: {
     /**
-     * The same acknowledgement as `AtomicBatchOperationDefinition.unconstrainedCommands`, for the fallback path:
-     * under strict mutation authority (the default) the fallback runs only when this is `true`, and then only
-     * when the authorizer allows without a plan (it must not return one when the provider has no interactive
-     * transactions). Must be the boolean `true`.
+     * `"semantic"`: the fallback's `prepare()` returns `AtomicBatchCommand` values, exactly as for
+     * `AtomicBatchOperationDefinition.commands`. The authorization plan constrains them, so the fallback runs
+     * under strict mutation authority on any provider with `capabilities.semanticAtomicBatch`. Without it the
+     * fallback is opaque and strict mode refuses it.
      */
-    unconstrainedCommands?: true
+    commands?: "semantic"
     prepare: (args: {
       operation: AtomicBatchPreparationContext<unknown>
       input: TInput
@@ -184,19 +184,13 @@ export interface AtomicBatchOperationDefinition<TInput, TResult, TCommand = unkn
   authorization: OperationAuthorizationPort<TInput>
   atomicity: AtomicBatchAtomicity
   /**
-   * Explicit acknowledgement that this batch's commands are opaque adapter values that no authorization plan
-   * can constrain. Under strict mutation authority (the default, `requireMutationPlan !== false`) an
-   * atomic-batch mutation runs only when this is `true` AND its authorizer allows it without a plan; any
-   * mutation plan is still rejected. Not needed with `requireMutationPlan: false`. Must be the boolean `true`.
-   */
-  unconstrainedCommands?: true
-  /**
    * `"semantic"`: `prepare()` returns `AtomicBatchCommand` values (build them with `insertCommand`, `updateCommand`,
    * `deleteCommand` and the other constructors from `@xonava/core/persistence`). Core validates them and constrains
    * them with the authorization plan (writable fields, required row predicate added to every update and delete
    * condition) before the provider's `executeSemanticAtomicBatch` sees them, so a restricted or unrestricted
-   * mutation plan is accepted and `unconstrainedCommands` is neither needed nor allowed. Requires a provider with
-   * `capabilities.semanticAtomicBatch`. Omit it for the opaque, adapter-bound command style.
+   * mutation plan is accepted. Requires a provider with
+   * `capabilities.semanticAtomicBatch`. Omit it for the opaque, adapter-bound command style, which strict
+   * mutation authority (the default) refuses; it runs only with `requireMutationPlan: false`.
    */
   commands?: "semantic"
   afterCommit?: AfterCommitHook<TInput, TResult> | AfterCommitHook<TInput, TResult>[]
@@ -205,9 +199,8 @@ export interface AtomicBatchOperationDefinition<TInput, TResult, TCommand = unkn
 
 /** An atomic-batch mutation whose commands are the closed semantic union that an authorization plan can constrain. */
 export type SemanticAtomicBatchOperationDefinition<TInput, TResult> =
-  Omit<AtomicBatchOperationDefinition<TInput, TResult, import("../persistence/atomicBatchCommands").AtomicBatchCommand>, "commands" | "unconstrainedCommands"> & {
+  Omit<AtomicBatchOperationDefinition<TInput, TResult, import("../persistence/atomicBatchCommands").AtomicBatchCommand>, "commands"> & {
     commands: "semantic"
-    unconstrainedCommands?: never
   }
 
 export type OperationDefinition<TInput, TResult, TCommand = unknown> =

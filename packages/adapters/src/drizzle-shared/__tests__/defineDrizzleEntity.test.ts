@@ -285,7 +285,7 @@ describe("defineDrizzleEntity: result and registration", () => {
   it("registers into the PostgreSQL registry under the entity name and namespace", () => {
     const registry = new PgRegistry()
     const derived = definePg(table, { ...options, registry, entity: { name: "project" } })
-    expect(registry.get("project")).toStrictEqual({ table, columnMap: derived.columnMap })
+    expect(registry.get("project")).toEqual({ table, columnMap: derived.columnMap, entity: expect.objectContaining({ name: "project" }) })
     const namespaced = new PgRegistry()
     definePg(table, { ...options, registry: namespaced, entity: { name: "project", namespace: "archive" } })
     expect(namespaced.get("project")).toBeUndefined()

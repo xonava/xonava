@@ -294,13 +294,12 @@ describe("authorization decision and plan enforcement", () => {
     }
     const prepare = vi.fn(async () => ({ commands: ["write"], result: { status: "changed" } }))
     await expect(runOperation({
-      operation: createOperationContext({ persistence: atomic, runtimeCapabilities, request: request("predicate-batch") }),
+      operation: createOperationContext({ persistence: atomic, runtimeCapabilities, request: request("predicate-batch"), requireMutationPlan: false }),
       definition: {
         key: "predicate-batch",
         kind: "mutation",
         idempotency: { mode: "forbidden" },
         atomicity: { kind: "atomic-batch" },
-        unconstrainedCommands: true,
         authorization: { authorize: async () => ({ allowed: true, plan: plan({ operationKind: "mutation", mandatoryResourcePredicate: Predicate.eq("tenantId", "tenant-1") }) }) },
         prepare,
       },

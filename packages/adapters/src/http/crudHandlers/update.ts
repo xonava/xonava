@@ -8,10 +8,12 @@ import {
   markAbacPreImage,
   NotFoundError,
   PreconditionRequiredError,
+  ValidationError,
   Predicate,
   projectResponseRecord,
   type PredicateNode,
 } from "@xonava/core/domain"
+import { updateCommand } from "@xonava/core/persistence"
 import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
 import { frameworkJson } from "../handleFrameworkCoreError"
 import { loadCommittedRecord, readCommittedRecord } from "../committedRecord"
@@ -24,6 +26,8 @@ import {
   buildStructuralScope,
   loadExistingRecord,
   allowCrudMutation,
+  definedValues,
+  semanticEntityRef,
   resolveOperationRequestContext,
   toAuditObject,
   toCrudContext,
@@ -96,6 +100,10 @@ export function createUpdateHandler<
         }
       : null
   }
+  /** A request that changes nothing must not consume a version (or fail in the database): refused before any batch or transaction. */
+  const assertChangesSomething = (patch: unknown): void => {
+    if (Object.keys(definedValues((patch ?? {}) as object)).length === 0) throw new ValidationError("update must change at least one field")
+  }
   const definition: OperationDefinition<UpdateOperationInput<TRow, B>, MutationResult<TRow>> = {
     key: `${options.moduleKey}.update`,
     kind: "mutation",
@@ -127,6 +135,7 @@ export function createUpdateHandler<
         options.entityScope
       )
       const actionScope = await resolveActionScopeForContext(options, session, "update")
+      assertChangesSomething(input.patch)
       const patch = input.patch as Partial<TRow>
       let filter: PredicateNode = Predicate.eq(
         entity.primaryKey ?? "id",
@@ -196,14 +205,15 @@ export function createUpdateHandler<
       )
     },
     atomicBatch: {
-      // Adapter-bound commands that no plan can constrain; ABAC is enforced by the authorizer and prepare.
-      unconstrainedCommands: true,
+      // Semantic commands: the unrestricted plan from `allowCrudMutation` constrains them to the entity's fields.
+      commands: "semantic",
       prepare: async ({ operation, input }) => {
         const session = resolveOperationRequestContext(operation)
         // transformInput runs after the authorization stage; the FINAL patch
         // must pass the same protected-field and ABAC update checks that the
         // interactive execute path applies before the batch is prepared.
         assertProtectedUpdateFields(entity, input.patch as object, options.update?.protectedFields)
+        assertChangesSomething(input.patch)
         // Pre-image and post-image must both permit the patch (see
         // enforceUpdateImages).
         for (const record of [
@@ -222,9 +232,10 @@ export function createUpdateHandler<
         const structural = buildStructuralScope(entity, session, options.entityScope)
         const actionScope = await resolveActionScopeForContext(options, session, "update")
         let patch = input.patch as Partial<TRow>
-        let filter: PredicateNode = Predicate.eq(entity.primaryKey ?? "id", input.id)
-        if (structural) filter = Predicate.and(filter, structural)
-        if (actionScope) filter = Predicate.and(filter, actionScope)
+        // The row is selected by id; everything else is the condition the database re-checks with the write.
+        let condition: PredicateNode | undefined
+        if (structural) condition = structural
+        if (actionScope) condition = condition ? Predicate.and(condition, actionScope) : actionScope
         const config = concurrency()
         if (config) {
           const existingVersion = input.existing[config.versionField]
@@ -239,13 +250,26 @@ export function createUpdateHandler<
             throw new ConflictError("This record was modified by another user. Please reload and try again.")
           }
           patch = input.patch as Partial<TRow>
-          filter = Predicate.and(filter, Predicate.eq(config.versionField, incoming))
+          const versionMatch = Predicate.eq(config.versionField, incoming)
+          condition = condition ? Predicate.and(condition, versionMatch) : versionMatch
         }
         const committedVersion = config && typeof input.expectedVersion === "number"
           ? input.expectedVersion + 1
           : undefined
+        let expectedVersion: EntityVersion | undefined
+        if (config && entity.versionField === config.versionField) {
+          assertEntityVersion(input.expectedVersion)
+          expectedVersion = input.expectedVersion
+        }
         return {
-          commands: [{ kind: "update", entity: entity.name, ...(entity.namespace ? { namespace: entity.namespace } : {}), filter, values: patch, expectedAffectedRows: 1, ...(config ? { expectedVersion: input.expectedVersion } : {}) }],
+          commands: [updateCommand({
+            entity: semanticEntityRef(entity),
+            id: input.id,
+            values: definedValues(patch),
+            ...(condition !== undefined ? { condition } : {}),
+            // The adapter increments the entity's own version column, and only when the entity declares one.
+            ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+          })],
           // MUTATION INTENT, NOT DB-real post-state: the audit layer reads this
           // deterministic command-state projection of what the batch is about to
           // write. It intentionally never issues a post-commit read inside audit —
@@ -450,6 +474,7 @@ export function createUpdateHandler<
          throw headerValue === null || headerValue.trim() === "" ? new PreconditionRequiredError("If-Match") : new ConflictError("Version is required for this update")
        const patch = rawPatch as B
        assertProtectedUpdateFields(entity, patch as object, options.update?.protectedFields)
+       assertChangesSomething(patch)
        return {
         id: (validated.validatedParams as { id: string }).id,
         patch,

@@ -39,8 +39,8 @@ const adapters = ["pg", "mysql", "d1"]
 const excludedDirectories = new Set(["node_modules", "dist", "coverage", "artifacts", ".release-check", ".git"])
 const sourceRoots = ["packages/core", "packages/adapters", "packages/testing", "scripts/verification"]
 const sourceFiles = ["package.json", "package-lock.json", "docs/governance/public-api-manifest.json"]
-// Temporal and sequence properties are conformance checks, not core guarantee ids, so they live under `checks` in the evidence.
-const requiredChecks = ["temporal.atomicAppend", "temporal.monotonicRevision", "sequence.atomicGapless"]
+// Temporal, sequence and semantic-batch properties are conformance checks, not core guarantee ids, so they live under `checks` in the evidence.
+const requiredChecks = ["temporal.atomicAppend", "temporal.monotonicRevision", "sequence.atomicGapless", "batch.semanticAtomic"]
 const crashRepetitions = 20
 const crashFailpoints = 6
 const shardDatabase = process.env.RELEASE_CHECK_DATABASE?.trim() || undefined

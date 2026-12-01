@@ -3,19 +3,21 @@ import {hasMySqlErrorCode,normalizeDrizzleError} from "../drizzle-shared/errors"
 import {sql} from "drizzle-orm"
 import type {AnyMySqlTable} from "drizzle-orm/mysql-core"
 import {ConfigurationError,PersistenceError} from "@xonava/core/domain"
-import type { EntityDescriptor, InteractiveTransactionProvider, PersistenceProvider, TransactionOptions, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
+import type { AtomicBatchCommand, EntityDescriptor, InteractiveTransactionProvider, PersistenceProvider, SemanticAtomicBatchProvider, TransactionOptions, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
 import type { PersistenceCapabilities } from "@xonava/core/persistence"
 import {createDrizzleMySqlRepository,type MySqlDatabaseLike} from "./drizzleRepository"
 import type {DrizzleColumnMap} from "../drizzle-shared/predicateCompiler"
 import {CachePrefixLedger,resolveRegistration,type RegistrableEntity} from "../drizzle-shared/entityRegistration"
 import {validateMySqlConstraintMap,validateMySqlTransactionTimeout} from "./mysqlUtils"
+import {applySemanticCommands,validateSemanticCommands} from "../drizzle-shared/semanticBatch"
+import {createMySqlSemanticDialect,type MySqlSemanticBatchTables} from "./mysqlSemanticBatch"
 
 const sessionByProvider=new WeakMap<PersistenceProvider,MySqlDatabaseLike>()
 export function getDrizzleMySqlSession(provider:PersistenceProvider):MySqlDatabaseLike{const session=sessionByProvider.get(provider);if(!session)throw new ConfigurationError("No Drizzle MySQL session found for this persistence provider");return session}
 
-export interface MySqlEntityMapping{readonly table:AnyMySqlTable;readonly columnMap:DrizzleColumnMap}
+export interface MySqlEntityMapping{readonly table:AnyMySqlTable;readonly columnMap:DrizzleColumnMap;/** The registered descriptor. Semantic atomic batches check each command's entity reference against it. */readonly entity?:EntityDescriptor<Record<string,unknown>>}
 /** Accepts a persistence descriptor or a compiled `defineEntity()` definition; a compiled entity's resolved cache key prefix must be unique across the registry. */
-export class DrizzleMySqlEntityRegistry{private readonly mappings=new Map<string,MySqlEntityMapping>();private readonly cachePrefixes=new CachePrefixLedger();register<T>(input:RegistrableEntity<T>,table:AnyMySqlTable,columnMap:DrizzleColumnMap,namespace?:string):this{const {descriptor:entity,cachePrefix}=resolveRegistration(input);const key=namespace?`${namespace}:${entity?.name}`:String(entity?.name);validateMySqlEntityRegistration(entity,columnMap,key);if(this.mappings.has(key))throw new ConfigurationError(`Invalid or duplicate MySQL entity registration: ${key}`);this.cachePrefixes.assertAvailable(cachePrefix);this.cachePrefixes.claim(cachePrefix);this.mappings.set(key,{table,columnMap});return this}get(name:string,namespace?:string){return this.mappings.get(namespace?`${namespace}:${name}`:name)}}
+export class DrizzleMySqlEntityRegistry{private readonly mappings=new Map<string,MySqlEntityMapping>();private readonly cachePrefixes=new CachePrefixLedger();register<T>(input:RegistrableEntity<T>,table:AnyMySqlTable,columnMap:DrizzleColumnMap,namespace?:string):this{const {descriptor:entity,cachePrefix}=resolveRegistration(input);const key=namespace?`${namespace}:${entity?.name}`:String(entity?.name);validateMySqlEntityRegistration(entity,columnMap,key);if(this.mappings.has(key))throw new ConfigurationError(`Invalid or duplicate MySQL entity registration: ${key}`);this.cachePrefixes.assertAvailable(cachePrefix);this.cachePrefixes.claim(cachePrefix);this.mappings.set(key,{table,columnMap,entity:entity as unknown as EntityDescriptor<Record<string,unknown>>});return this}get(name:string,namespace?:string){return this.mappings.get(namespace?`${namespace}:${name}`:name)}}
 /** Mirrors the PostgreSQL registry: primary key and version field must be declared, mapped fields. */
 function validateMySqlEntityRegistration<T>(entity:EntityDescriptor<T>,columnMap:DrizzleColumnMap,key:string):void{
   if(!entity||typeof entity.name!=="string"||!entity.name.trim())throw new ConfigurationError(`MySQL registry registration "${key}" requires a non-empty entity name`)
@@ -137,7 +139,7 @@ class MySqlTransactionDeadline{
   }
 }
 
-export interface DrizzleMySqlPersistenceProviderArgs{
+export interface DrizzleMySqlPersistenceProviderArgs extends MySqlSemanticBatchTables{
   readonly db:MySqlDatabaseLike
   readonly registry:DrizzleMySqlEntityRegistry
   readonly maxPageSize?:number
@@ -152,12 +154,15 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
   // conditionalAbacUpdate: updateOneWhere ANDs the compiled predicate into the single UPDATE statement.
   // transactionTimeouts: session max_execution_time/innodb_lock_wait_timeout plus a KILL QUERY watchdog,
   // which needs a pool to send KILL from a separate connection.
-  const capabilities:PersistenceCapabilities={interactiveTransactions:true,atomicBatch:false,returningInsert:false,readSessions:false,jsonQueries:true,exactDecimal:false,persistentConnection:true,conditionalAbacUpdate:true,transactionTimeouts:killPool!==undefined,maxPageSize:maxPageSize??100,execution:Object.freeze({"transaction.interactive":{status:"proven"},"transaction.atomicBatch":{status:"unsupported"},"locking.pessimistic":{status:"unsupported"},"bulk.versioned.atomic":{status:"unsupported"},"bulk.versioned.partial":{status:"unsupported"},"read.streaming":{status:"unsupported"},"read.boundedPagedScan":{status:"proven"}})}
+  const baseCapabilities:PersistenceCapabilities={interactiveTransactions:true,atomicBatch:false,returningInsert:false,readSessions:false,jsonQueries:true,exactDecimal:false,persistentConnection:true,conditionalAbacUpdate:true,transactionTimeouts:killPool!==undefined,maxPageSize:maxPageSize??100,execution:Object.freeze({"transaction.interactive":{status:"proven"},"transaction.atomicBatch":{status:"unsupported"},"locking.pessimistic":{status:"unsupported"},"bulk.versioned.atomic":{status:"unsupported"},"bulk.versioned.partial":{status:"unsupported"},"read.streaming":{status:"unsupported"},"read.boundedPagedScan":{status:"proven"}})}
+  // The semantic batch opens its own transaction, so only the provider outside one offers it.
+  const capabilities:PersistenceCapabilities=baseCapabilities
+  const rootCapabilities:PersistenceCapabilities={...baseCapabilities,semanticAtomicBatch:true}
   const build=(db:MySqlDatabaseLike,nested:boolean):InteractiveTransactionProvider=>{
     function repository<T,TId=string>(entity:VersionedEntityDescriptor<T>):VersionedRepository<T,TId>
     function repository<T,TId=string>(entity:UnversionedEntityDescriptor<T>):UnversionedRepository<T,TId>
     function repository<T,TId=string>(entity:EntityDescriptor<T>):VersionedRepository<T,TId>|UnversionedRepository<T,TId>{const mapping=args.registry.get(entity.name,entity.namespace);if(!mapping)throw new ConfigurationError(`Entity ${entity.name} is not registered in the MySQL registry`);return createDrizzleMySqlRepository({db,table:mapping.table,entity:entity as never,columnMap:mapping.columnMap,...(capabilities.maxPageSize!==undefined?{maxPageSize:capabilities.maxPageSize}:{}),...(constraintMap!==undefined?{constraintMap}:{})}) as VersionedRepository<T,TId>|UnversionedRepository<T,TId>}
-    const provider:InteractiveTransactionProvider={dialect:"mysql",capabilities:capabilities as PersistenceCapabilities&{interactiveTransactions:true},repository,async runInTransaction<TResult>(work:(scoped:InteractiveTransactionProvider)=>Promise<TResult>,options?:TransactionOptions):Promise<TResult>{
+    const provider:InteractiveTransactionProvider={dialect:"mysql",capabilities:(nested?capabilities:rootCapabilities) as PersistenceCapabilities&{interactiveTransactions:true},repository,async runInTransaction<TResult>(work:(scoped:InteractiveTransactionProvider)=>Promise<TResult>,options?:TransactionOptions):Promise<TResult>{
       if(nested)throw new ConfigurationError("Nested MySQL transactions are not supported")
       // An aborted or expired io never opens a transaction. In flight, io.deadline joins the timeout and io.signal triggers the
       // same KILL QUERY watchdog the deadline does; both need the watchdog, so a provider without a kill pool checks io only here.
@@ -204,5 +209,5 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
         }
         throw classifyTransactionFailure(error,"mysql",callbackCompleted)
       }
-    }};sessionByProvider.set(provider,db);return provider};return build(args.db,false)
+    }};if(!nested){(provider as InteractiveTransactionProvider&{executeSemanticAtomicBatch?:SemanticAtomicBatchProvider["executeSemanticAtomicBatch"]}).executeSemanticAtomicBatch=async(items:readonly AtomicBatchCommand[])=>{const commands=validateSemanticCommands(items);return provider.runInTransaction(scoped=>applySemanticCommands(commands,createMySqlSemanticDialect({resolve:(name,namespace)=>args.registry.get(name,namespace),...(constraintMap!==undefined?{constraintMap}:{}),tables:args,session:getDrizzleMySqlSession(scoped),persistence:scoped}),"mysql"))}};sessionByProvider.set(provider,db);return provider};return build(args.db,false)
 }

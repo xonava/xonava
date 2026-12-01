@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError, OptimisticConcurrencyError, Predicate, PreconditionRequiredError } from "@xonava/core/domain"
+import { deleteCommand } from "@xonava/core/persistence"
 import { createDeleteHandler } from "../delete"
 import {
   ALLOW_ALL_SCOPE,
@@ -328,50 +329,55 @@ describe("delete atomic batch", () => {
   const prepare = (h: Awaited<ReturnType<typeof ready>>, over: Record<string, unknown> = {}, context = h.context) =>
     h.capture.definition.atomicBatch.prepare({ operation: mutationOperation(context, h.persistence), input: input(over) } as never)
 
-  it("prepares a fenced delete command and the predicted result", async () => {
+  const widgetRef = { name: "widget", primaryKey: "id", versionField: "version", tenantField: "tenantId", fields: ["id", "tenantId", "version", "name", "deletedAt"] }
+
+  it("declares semantic commands and prepares a fenced delete command and the predicted result", async () => {
     const h = await ready()
+    expect(h.capture.definition.atomicBatch.commands).toBe("semantic")
+    expect("unconstrainedCommands" in h.capture.definition.atomicBatch).toBe(false)
     const prepared = await prepare(h)
-    expect(prepared.commands).toEqual([{
-      kind: "delete",
-      entity: "widget",
-      filter: Predicate.and(Predicate.and(base, tenant, ALLOW_ALL_SCOPE), Predicate.eq("version", 3)),
-      expectedAffectedRows: 1,
+    expect(prepared.commands).toEqual([deleteCommand({
+      entity: widgetRef, id: "w1",
+      condition: Predicate.and(Predicate.and(tenant, ALLOW_ALL_SCOPE), Predicate.eq("version", 3)),
       expectedVersion: 3,
-    }])
+    })])
     expect(prepared.result).toEqual({ success: true })
   })
 
-  it("composes the filter from whichever scopes apply", async () => {
+  it("composes the condition from whichever scopes apply", async () => {
     const platform = await ready({ entity: unscopedEntity(), entityScope: undefined, scope: { scope: "platform" } }, {}, "platform")
-    expect((await prepare(platform, { expectedVersion: undefined })).commands[0]).toEqual({ kind: "delete", entity: "widget", filter: Predicate.and(base, ALLOW_ALL_SCOPE), expectedAffectedRows: 1 })
+    const platformCommand = (await prepare(platform, { expectedVersion: undefined })).commands[0] as { condition: unknown; expectedVersion?: unknown }
+    expect(platformCommand.condition).toEqual(ALLOW_ALL_SCOPE)
+    expect("expectedVersion" in platformCommand).toBe(false)
     const tenantOnly = await ready()
-    expect((await prepare(tenantOnly, {}, asAnonymous(tenantOnly.context))).commands[0]).toMatchObject({ filter: Predicate.and(Predicate.and(base, tenant), Predicate.eq("version", 3)) })
+    expect((await prepare(tenantOnly, {}, asAnonymous(tenantOnly.context))).commands[0]).toMatchObject({ condition: Predicate.and(tenant, Predicate.eq("version", 3)) })
     const bare = await ready({ entity: unscopedEntity(), entityScope: undefined, scope: { scope: "platform" } }, {}, "platform")
-    expect((await prepare(bare, { expectedVersion: undefined }, asAnonymous(bare.context))).commands[0]).toEqual({ kind: "delete", entity: "widget", filter: base, expectedAffectedRows: 1 })
+    const bareCommand = (await prepare(bare, { expectedVersion: undefined }, asAnonymous(bare.context))).commands[0] as Record<string, unknown>
+    expect("condition" in bareCommand).toBe(false)
   })
 
   it("keys the command by id without a declared primary key, and carries the namespace", async () => {
     const h = await ready({ entity: keylessEntity({ namespace: "crm" }) })
-    const command = (await prepare(h)).commands[0] as { filter: unknown; namespace: string }
-    expect(command.namespace).toBe("crm")
-    expect(command.filter).toEqual(Predicate.and(Predicate.and(base, tenant, ALLOW_ALL_SCOPE), Predicate.eq("version", 3)))
+    const command = (await prepare(h)).commands[0] as { id: unknown; entity: { namespace: string; primaryKey: string } }
+    expect(command.entity.namespace).toBe("crm")
+    expect(command.entity.primaryKey).toBe("id")
+    expect(command.id).toBe("w1")
   })
 
   it("prepares a soft-delete update for occ-soft entities", async () => {
     const h = await ready({ entity: widgetEntity({ deleteStrategy: "occ-soft", deletedAtField: "deletedAt", namespace: "crm" }) })
-    const command = (await prepare(h)).commands[0] as { kind: string; entity: string; namespace: string; values: { deletedAt: string }; expectedAffectedRows: number; expectedVersion: number }
+    const command = (await prepare(h)).commands[0] as { kind: string; entity: { name: string; namespace: string }; values: { deletedAt: string }; expectedVersion: number }
     expect(command.kind).toBe("update")
-    expect(command.entity).toBe("widget")
-    expect(command.namespace).toBe("crm")
+    expect(command.entity.name).toBe("widget")
+    expect(command.entity.namespace).toBe("crm")
     expect(Object.keys(command.values)).toEqual(["deletedAt"])
     expect(new Date(command.values.deletedAt).toISOString()).toBe(command.values.deletedAt)
-    expect(command.expectedAffectedRows).toBe(1)
     expect(command.expectedVersion).toBe(3)
     const plain = await ready({ entity: plainEntity({ deleteStrategy: "occ-soft", deletedAtField: "deletedAt" }) })
     const unversioned = (await prepare(plain, { expectedVersion: undefined })).commands[0] as Record<string, unknown>
     expect(unversioned.kind).toBe("update")
     expect("expectedVersion" in unversioned).toBe(false)
-    expect("namespace" in unversioned).toBe(false)
+    expect("namespace" in (unversioned.entity as object)).toBe(false)
   })
 
   it("requires and validates the expected version for a versioned entity", async () => {
@@ -380,7 +386,10 @@ describe("delete atomic batch", () => {
     await expect(prepare(h, { expectedVersion: -4 })).rejects.toThrow()
     const configured = await ready({ entity: plainEntity(), optimisticConcurrency: { versionField: "version" } })
     await expect(prepare(configured, { expectedVersion: undefined })).rejects.toEqual(new PreconditionRequiredError("If-Match"))
-    expect((await prepare(configured)).commands[0]).toMatchObject({ expectedVersion: 3 })
+    // The entity declares no version column, so the adapter has none to fence or increment: the version is a plain condition.
+    const configuredCommand = (await prepare(configured)).commands[0] as Record<string, unknown>
+    expect("expectedVersion" in configuredCommand).toBe(false)
+    expect(configuredCommand.condition).toEqual(Predicate.and(Predicate.and(tenant, ALLOW_ALL_SCOPE), Predicate.eq("version", 3)))
   })
 
   describe("verification", () => {

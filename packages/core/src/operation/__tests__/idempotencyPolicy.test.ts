@@ -8,7 +8,7 @@ const execute = async () => ({})
 const mutation = (extra: Record<string, unknown> = {}): never =>
   ({ key: "m", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute, ...extra }) as never
 const batch = (extra: Record<string, unknown> = {}): never =>
-  ({ key: "b", kind: "mutation", authorization: allow, atomicity: { kind: "atomic-batch" }, unconstrainedCommands: true, prepare: async () => ({ commands: [], result: {} }), ...extra }) as never
+  ({ key: "b", kind: "mutation", authorization: allow, atomicity: { kind: "atomic-batch" }, prepare: async () => ({ commands: [], result: {} }), ...extra }) as never
 const allowedModes = 'one of "required", "derived", "forbidden"'
 
 describe("mutation idempotency policy validation", () => {

@@ -8,7 +8,7 @@ import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization,
 import { KEY_HEADER, grantingIdempotencyPort } from "../../__tests__/testIdempotency"
 
 type Row = { id: string; tenantId: string; name: string; version: number }
-type Command = { kind: string; values?: Record<string, unknown>; filter?: PredicateNode }
+type SemanticCommand = { kind: string; id?: string; values?: Record<string, unknown>; condition?: PredicateNode }
 
 const descriptor = { name: "pcrPersistenceItem", primaryKey: "id", tenantField: "tenantId", versionField: "version", fields: { id: { type: "string" }, tenantId: { type: "string" }, name: { type: "string" }, version: { type: "number" } } } as const
 
@@ -63,21 +63,19 @@ function atomicBatchProvider(seed: Row[] = []) {
     findOneWhere: async (filter: PredicateNode) => select(filter)[0] ?? null,
     findMany: async ({ filter }: { filter?: PredicateNode }) => ({ rows: select(filter), rowCount: select(filter).length, page: 1, pageSize: 20 }),
   }
-  const encoder = (tenantId: string) => ({ tenantId, encode: (command: Command) => command })
   const root = {
     dialect: "test-d1",
-    capabilities: { interactiveTransactions: false, atomicBatch: true, atomicBatchScope: "tenant-scoped", maxPageSize: 100, maxBindParams: 100, maxStatementBytes: 100_000 },
+    capabilities: { interactiveTransactions: false, atomicBatch: false, semanticAtomicBatch: true, maxPageSize: 100, maxBindParams: 100, maxStatementBytes: 100_000 },
     tenantId: "tenant-1",
-    commandEncoder: encoder("tenant-1"),
-    createTenantScopedCommandEncoder: encoder,
     repository: () => { state.freshRepositoryCalls++; return repository },
-    executeAtomicBatch: async (plan: { items: readonly { kind: string; command?: Command }[] }) => plan.items.map((item) => {
-      const command = item.command
-      if (item.kind !== "command" || !command) return { kind: item.kind, result: { ok: true } }
-      if (command.kind === "insert") { rows.set(String(command.values!.id), command.values as Row); return { kind: "command", result: { meta: { changes: 1 } } } }
-      const targets = select(command.filter)
-      for (const target of targets) rows.set(target.id, { ...target, ...command.values, version: target.version + 1 })
-      return { kind: "command", result: { meta: { changes: targets.length } } }
+    executeSemanticAtomicBatch: async (commands: readonly SemanticCommand[]) => commands.map((command) => {
+      if (command.kind === "insert") { rows.set(String(command.values!.id), command.values as Row); return { kind: "insert", result: { affectedRows: 1 } } }
+      if (command.kind !== "update" && command.kind !== "delete") return { kind: command.kind, result: { applied: true } }
+      const target = rows.get(String(command.id))
+      if (!target || (command.condition && !evaluatePredicate(target, command.condition))) throw new Error("simulated miss")
+      if (command.kind === "delete") rows.delete(target.id)
+      else rows.set(target.id, { ...target, ...command.values, version: target.version + 1 })
+      return { kind: command.kind, result: { affectedRows: 1 } }
     }),
   } as unknown as PersistenceProvider
   return { root, rows, state }

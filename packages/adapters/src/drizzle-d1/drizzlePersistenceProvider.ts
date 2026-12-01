@@ -4,7 +4,7 @@ import type { RunnableQuery } from "drizzle-orm/runnable-query"
 import type { DrizzleD1Database } from "drizzle-orm/d1"
 import { assertEntityVersionCanIncrement, type EntityVersion } from "@xonava/core/serialization"
 import type { PersistenceCapabilities } from "@xonava/core/persistence"
-import type { AtomicBatchPlan, AtomicBatchProvider, AtomicBatchResult, EntityDescriptor, PersistenceProvider, TenantScopedAtomicBatchCommandEncoder, TenantScopedWriteCommand, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
+import type { AtomicBatchCommand, AtomicBatchCommandResult, AtomicBatchPlan, AtomicBatchProvider, AtomicBatchResult, EntityDescriptor, PersistenceProvider, TenantScopedAtomicBatchCommandEncoder, TenantScopedWriteCommand, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
 import type { AuditRecord, OutboxRecord } from "@xonava/core/events"
 import type { DrizzleD1Adapter } from "./d1Session"
 import type { DrizzleSessionLike } from "./drizzleRepository"
@@ -24,6 +24,8 @@ import { d1CurrentEpochMilliseconds, getAffectedRows } from "./d1Utils"
 import { assertOutboxFingerprintMatches, assertOutboxProtectedFields, fingerprintOutboxRecord, outboxProvenanceColumn } from "../drizzle-shared/outbox"
 import { validateD1AtomicOutboxColumns } from "./d1OutboxSchema"
 import { serializeInvalidations } from "../drizzle-shared/idempotency"
+import { validateSemanticCommands } from "../drizzle-shared/semanticBatch"
+import { toD1SemanticItems, toD1SemanticResults } from "./d1SemanticBatch"
 
 const sessionByProvider = new WeakMap<PersistenceProvider, DrizzleSessionLike>()
 
@@ -401,7 +403,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
   const capabilities: PersistenceCapabilities = {
     interactiveTransactions: false,
     atomicBatch: adapter !== null,
-    ...(adapter ? { atomicBatchScope: "unscoped" as const } : {}),
+    ...(adapter ? { atomicBatchScope: "unscoped" as const, semanticAtomicBatch: true as const } : {}),
       ...(args.idempotencyTable && args.idempotencyAssertionTable && idempotencyAssertionCapability === D1_IDEMPOTENCY_ASSERTION_CAPABILITY
        ? { atomicBatchIdempotency: true as const }
        : {}),
@@ -448,6 +450,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
   interface D1RuntimeProvider extends PersistenceProvider {
     createTenantScopedCommandEncoder?: (tenantId: string) => TenantScopedAtomicBatchCommandEncoder<DrizzleD1Command>
     executeAtomicBatch?: (plan: AtomicBatchPlan<DrizzleD1Command>) => Promise<AtomicBatchResult>
+    executeSemanticAtomicBatch?: (items: readonly AtomicBatchCommand[]) => Promise<readonly AtomicBatchCommandResult[]>
   }
   const provider: D1RuntimeProvider = {
     dialect: "cloudflare-d1",
@@ -740,6 +743,20 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
         }
       }
       return perItemResults
+    }
+    /**
+     * Semantic commands run through the same batch executor as the opaque ones, so audit, outbox, idempotency receipts,
+     * cache generations, the limits and the error mapping are the code the opaque path already proves. Each update or
+     * delete is followed by the mutation-assertion guard (expected affected rows = 1): D1's `batch()` cannot stop on an
+     * affected-row count, so the guard insert fails its CHECK constraint on a miss and D1 rolls the whole batch back,
+     * which surfaces as ConflictError.
+     */
+    provider.executeSemanticAtomicBatch = async (items: readonly AtomicBatchCommand[]): Promise<readonly AtomicBatchCommandResult[]> => {
+      const commands = validateSemanticCommands(items)
+      const plan: AtomicBatchPlan<DrizzleD1Command> = {
+        items: toD1SemanticItems(commands, adapter, (entity) => args.registry.get(entity.name, entity.namespace), args.mutationAssertionTable !== undefined),
+      }
+      return toD1SemanticResults(commands, await provider.executeAtomicBatch!(plan))
     }
   }
 

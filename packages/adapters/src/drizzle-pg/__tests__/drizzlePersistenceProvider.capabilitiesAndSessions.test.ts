@@ -47,6 +47,7 @@ describe("provider capabilities", () => {
     expect(p.capabilities).toEqual({
       interactiveTransactions: true,
       atomicBatch: false,
+      semanticAtomicBatch: true,
       returningInsert: true,
       readSessions: false,
       jsonQueries: true,
@@ -114,8 +115,8 @@ describe("entity registry validation", () => {
     const registry = new DrizzleEntityRegistry().register(entity, table, columnMap).register(entity, table, columnMap, "ns")
     expect(() => registry.register(entity, table, columnMap)).toThrow(new ConfigurationError('Entity "test" is already registered in the Drizzle entity registry.'))
     expect(() => registry.register(entity, table, columnMap, "ns")).toThrow('Entity "ns:test" is already registered')
-    expect(registry.get("test")).toEqual({ table, columnMap })
-    expect(registry.get("test", "ns")).toEqual({ table, columnMap })
+    expect(registry.get("test")).toEqual({ table, columnMap, entity })
+    expect(registry.get("test", "ns")).toEqual({ table, columnMap, entity })
     expect(registry.get("test", "missing")).toBeUndefined()
   })
 })

@@ -29,6 +29,18 @@ import type {
   ListResult,
 } from "./provider"
 import { assertVersionedWriteHasExpectedVersion } from "./provider"
+import {
+  auditCommand,
+  insertCommand,
+  isAtomicBatchWriteCommand,
+  normalizeAtomicBatchCommand,
+  outboxCommand,
+  supportsSemanticAtomicBatch,
+  withAtomicBatchCondition,
+  type AtomicBatchCommand,
+  type AtomicBatchCommandResult,
+  type SemanticAtomicBatchProvider,
+} from "./atomicBatchCommands"
 import { stripWidenedFields, widenProjection } from "./projectionWidening"
 import type { AuditRecord } from "../events/durability/audit"
 import type { OutboxRecord } from "../events/durability/outbox"
@@ -301,6 +313,49 @@ export function createTenantScopedIdempotencyPort<TResult, TPort extends Idempot
   return scoped as TenantScopedIdempotencyPort<TResult, TPort>
 }
 
+/**
+ * Attenuates one semantic command to a tenant, with the same rules the opaque batch applies. It throws
+ * `TenantScopeViolationError` before anything is executed; it never rewrites a command into another tenant's.
+ * - A row-writing command must name an entity with a `tenantField` (a global entity is refused).
+ * - insert: the tenant field is injected, or verified when supplied.
+ * - update and delete: the tenant predicate is ANDed into the condition, so the database applies it with the write;
+ *   an update may not set the tenant field.
+ * - audit and outbox records are bound to the tenant; cache tags and idempotency scopes must be tenant-owned.
+ */
+function scopeSemanticCommandToTenant(command: AtomicBatchCommand, tenantId: string): AtomicBatchCommand {
+  if (isAtomicBatchWriteCommand(command)) {
+    const tenantField = command.entity.tenantField
+    if (tenantField === undefined) {
+      throw new TenantScopeViolationError(
+        `Global entity "${command.entity.name}" cannot be written through tenant-scoped persistence. ` +
+        "Use an explicit platform-scoped provider and authorize the required global capability.",
+      )
+    }
+    if (command.kind === "insert") {
+      const supplied = command.values[tenantField]
+      if (supplied !== undefined && supplied !== tenantId) {
+        throw new TenantScopeViolationError(`Tenant-scoped insert for "${command.entity.name}" targets another tenant.`)
+      }
+      return insertCommand({ entity: command.entity, values: { ...command.values, [tenantField]: tenantId } })
+    }
+    if (command.kind === "update" && Object.prototype.hasOwnProperty.call(command.values, tenantField)) {
+      throw new TenantScopeViolationError(`Cannot mutate tenant field "${tenantField}" on entity "${command.entity.name}" through update operations.`)
+    }
+    const own = Predicate.eq(tenantField, tenantId)
+    return withAtomicBatchCondition(command, command.condition === undefined ? own : Predicate.and(command.condition, own))
+  }
+  switch (command.kind) {
+    case "audit": return auditCommand(normalizeTenantRecord<AuditRecord>(command.record, tenantId, "audit record"))
+    case "outbox": return outboxCommand(normalizeTenantOutboxRecord(command.record, tenantId))
+    case "cacheGeneration":
+      assertTenantCacheTag(command.tag, tenantId)
+      return command
+    case "idempotencyCommit":
+      assertTenantIdempotencyScope(command.commit.scope, tenantId)
+      return command
+  }
+}
+
 export function createTenantScopedPersistenceProvider<TTenantId extends string>(
   base: PersistenceProvider,
   tenantId: TTenantId,
@@ -535,6 +590,16 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
         }),
       }
       return atomicBase.executeAtomicBatch!(encodedPlan)
+    }
+  }
+
+  if (supportsSemanticAtomicBatch(base)) {
+    const semanticBase: SemanticAtomicBatchProvider = base
+    const semanticScoped: typeof scoped & { executeSemanticAtomicBatch?: SemanticAtomicBatchProvider["executeSemanticAtomicBatch"] } = scoped
+    semanticScoped.executeSemanticAtomicBatch = async (items: readonly AtomicBatchCommand[]): Promise<readonly AtomicBatchCommandResult[]> => {
+      // Every command is validated and attenuated before the first one reaches the adapter.
+      const attenuated = items.map((item) => scopeSemanticCommandToTenant(normalizeAtomicBatchCommand(item), tenantId))
+      return semanticBase.executeSemanticAtomicBatch(Object.freeze(attenuated))
     }
   }
 

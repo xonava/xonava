@@ -8,7 +8,10 @@ import {
   PreconditionRequiredError,
   Predicate,
   projectResponseRecord,
+  type PredicateNode,
 } from "@xonava/core/domain"
+import { deleteCommand, updateCommand } from "@xonava/core/persistence"
+import type { EntityVersion } from "@xonava/core/serialization"
 import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
 import { frameworkJson } from "../handleFrameworkCoreError"
 import type { CrudShared, DeleteOperationInput, SelectableRow } from "./types"
@@ -20,6 +23,7 @@ import {
   buildStructuralScope,
   loadExistingRecord,
   allowCrudMutation,
+  semanticEntityRef,
   resolveOperationRequestContext,
   toAuditObject,
   toCrudContext,
@@ -104,26 +108,30 @@ export function createDeleteHandler<
       return { success: true as const }
     },
     atomicBatch: {
-      // Adapter-bound commands that no plan can constrain; ABAC is enforced by the authorizer and prepare.
-      unconstrainedCommands: true,
+      // Semantic commands: the unrestricted plan from `allowCrudMutation` constrains them to the entity's fields.
+      commands: "semantic",
       prepare: async ({ operation, input }) => {
         const session = resolveOperationRequestContext(operation)
         const structural = buildStructuralScope(entity, session, options.entityScope)
         const actionScope = await resolveActionScopeForContext(options, session, "delete")
-        const base = Predicate.eq(entity.primaryKey ?? "id", input.id)
-        let filter = structural && actionScope
-          ? Predicate.and(base, structural, actionScope)
-          : structural ? Predicate.and(base, structural) : actionScope ? Predicate.and(base, actionScope) : base
+        // The row is selected by id; everything else is the condition the database re-checks with the write.
+        let condition: PredicateNode | undefined = structural
+        if (actionScope) condition = condition ? Predicate.and(condition, actionScope) : actionScope
         const versionField = options.optimisticConcurrency?.versionField ?? entity.versionField
+        let expectedVersion: EntityVersion | undefined
         if (versionField) {
           if (input.expectedVersion === undefined) throw new PreconditionRequiredError("If-Match")
           assertEntityVersion(input.expectedVersion)
-           filter = Predicate.and(filter, Predicate.eq(versionField, input.expectedVersion))
+          const versionMatch = Predicate.eq(versionField, input.expectedVersion)
+          condition = condition ? Predicate.and(condition, versionMatch) : versionMatch
+          // The adapter fences on the entity's own version column, and only when the entity declares one.
+          if (entity.versionField === versionField) expectedVersion = input.expectedVersion
         }
+        const ref = semanticEntityRef(entity)
         return {
           commands: [entity.deleteStrategy === "occ-soft"
-            ? { kind: "update" as const, entity: entity.name, ...(entity.namespace ? { namespace: entity.namespace } : {}), filter, values: { [entity.deletedAtField!]: new Date().toISOString() }, expectedAffectedRows: 1, ...(versionField ? { expectedVersion: input.expectedVersion } : {}) }
-            : { kind: "delete" as const, entity: entity.name, ...(entity.namespace ? { namespace: entity.namespace } : {}), filter, expectedAffectedRows: 1, ...(versionField ? { expectedVersion: input.expectedVersion } : {}) }],
+            ? updateCommand({ entity: ref, id: input.id, values: { [entity.deletedAtField!]: new Date().toISOString() }, ...(condition !== undefined ? { condition } : {}), ...(expectedVersion !== undefined ? { expectedVersion } : {}) })
+            : deleteCommand({ entity: ref, id: input.id, ...(condition !== undefined ? { condition } : {}), ...(expectedVersion !== undefined ? { expectedVersion } : {}) })],
           // MUTATION INTENT, NOT DB-real post-state: the result is the
           // deterministic command-state projection of what the batch is about to
           // delete. No post-commit read is attempted inside audit; the projection

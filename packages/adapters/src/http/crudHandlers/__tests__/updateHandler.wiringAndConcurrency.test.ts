@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   ConfigurationError,
+  ValidationError,
   ConflictError,
   ForbiddenError,
   NotFoundError,
@@ -9,6 +10,7 @@ import {
   bindAbacSecurityDigest,
   type PredicateNode,
 } from "@xonava/core/domain"
+import { updateCommand } from "@xonava/core/persistence"
 import { createUpdateHandler, parseIfMatchVersion } from "../update"
 import {
   ALLOW_ALL_SCOPE,
@@ -429,36 +431,40 @@ describe("update atomic batch", () => {
   const prepare = (h: Ready, over: Record<string, unknown> = {}, context = h.context, operationExtra: Record<string, unknown> = {}) =>
     h.capture.definition.atomicBatch.prepare({ operation: { ...mutationOperation(context, h.persistence), ...operationExtra }, input: input(over) } as never)
 
-  it("prepares a fenced update command and the predicted result", async () => {
+  const widgetRef = { name: "widget", primaryKey: "id", versionField: "version", tenantField: "tenantId", fields: ["id", "tenantId", "version", "name", "deletedAt"] }
+
+  it("declares semantic commands and prepares a fenced update command and the predicted result", async () => {
     const h = await ready()
+    expect(h.capture.definition.atomicBatch.commands).toBe("semantic")
+    expect("unconstrainedCommands" in h.capture.definition.atomicBatch).toBe(false)
     const prepared = await prepare(h)
-    expect(prepared.commands).toEqual([{
-      kind: "update",
-      entity: "widget",
-      filter: Predicate.and(Predicate.and(Predicate.and(base, tenant), ALLOW_ALL_SCOPE), Predicate.eq("version", 3)),
-      values: { name: "after" },
-      expectedAffectedRows: 1,
+    expect(prepared.commands).toEqual([updateCommand({
+      entity: widgetRef, id: "w1", values: { name: "after" },
+      condition: Predicate.and(Predicate.and(tenant, ALLOW_ALL_SCOPE), Predicate.eq("version", 3)),
       expectedVersion: 3,
-    }])
+    })])
     expect(prepared.result).toEqual({ record: { ...row(), name: "after", version: 4 } })
   })
 
-  it("composes the filter from whichever scopes apply", async () => {
+  it("composes the condition from whichever scopes apply", async () => {
     const platformH = await ready(platform, {}, "platform")
-    expect((await prepare(platformH, { expectedVersion: undefined })).commands[0]).toMatchObject({ filter: Predicate.and(base, ALLOW_ALL_SCOPE) })
+    expect((await prepare(platformH, { expectedVersion: undefined })).commands[0]).toMatchObject({ condition: ALLOW_ALL_SCOPE })
     const tenantOnly = await ready()
-    expect((await prepare(tenantOnly, {}, asAnonymous(tenantOnly.context))).commands[0]).toMatchObject({ filter: Predicate.and(Predicate.and(base, tenant), Predicate.eq("version", 3)) })
+    expect((await prepare(tenantOnly, {}, asAnonymous(tenantOnly.context))).commands[0]).toMatchObject({ condition: Predicate.and(tenant, Predicate.eq("version", 3)) })
     const bare = await ready(platform, {}, "platform")
-    expect((await prepare(bare, { expectedVersion: undefined }, asAnonymous(bare.context))).commands[0]).toMatchObject({ filter: base })
+    const bareCommand = (await prepare(bare, { expectedVersion: undefined }, asAnonymous(bare.context))).commands[0] as Record<string, unknown>
+    expect("condition" in bareCommand).toBe(false)
   })
 
   it("keys the command by id without a declared primary key, and carries the namespace", async () => {
     const h = await ready({ entity: keylessEntity({ namespace: "crm" }) })
-    const command = (await prepare(h)).commands[0] as { filter: unknown; namespace: string }
-    expect(command.namespace).toBe("crm")
-    expect(command.filter).toEqual(Predicate.and(Predicate.and(Predicate.and(base, tenant), ALLOW_ALL_SCOPE), Predicate.eq("version", 3)))
+    const command = (await prepare(h)).commands[0] as { id: unknown; entity: { namespace: string; primaryKey: string }; condition: unknown }
+    expect(command.entity.namespace).toBe("crm")
+    expect(command.entity.primaryKey).toBe("id")
+    expect(command.id).toBe("w1")
+    expect(command.condition).toEqual(Predicate.and(Predicate.and(tenant, ALLOW_ALL_SCOPE), Predicate.eq("version", 3)))
     const plain = await ready()
-    expect("namespace" in ((await prepare(plain)).commands[0] as object)).toBe(false)
+    expect("namespace" in ((await prepare(plain)).commands[0] as { entity: object }).entity).toBe(false)
   })
 
   it("checks protected fields and enforces both images before preparing", async () => {
@@ -486,7 +492,7 @@ describe("update atomic batch", () => {
     const prepared = await prepare(h, { expectedVersion: undefined, existing: { id: "w1", tenantId: "tenant-1", name: "n" } })
     const command = prepared.commands[0] as Record<string, unknown>
     expect("expectedVersion" in command).toBe(false)
-    expect(command.filter).toEqual(Predicate.and(Predicate.and(base, tenant), ALLOW_ALL_SCOPE))
+    expect(command.condition).toEqual(Predicate.and(tenant, ALLOW_ALL_SCOPE))
     expect(prepared.result).toEqual({ record: { id: "w1", tenantId: "tenant-1", name: "after" } })
     const ignoresStray = await prepare(h, { expectedVersion: 5, existing: { id: "w1", tenantId: "tenant-1", name: "n" } })
     expect(ignoresStray.result).toEqual({ record: { id: "w1", tenantId: "tenant-1", name: "after" } })
@@ -764,5 +770,17 @@ describe("update recovery", () => {
     const scoped = await ready({ ...platform, entityScope: { kind: "platform", scopeFilter: S } }, { findMany: vi.fn(async () => rowsOf(row({ name: "visible" }))) }, "platform")
     await scoped.capture.recoverCommittedResponse({ resource: { entity: MODULE_KEY, id: "w1" }, context: scoped.context } as never)
     expect(JSON.stringify(scoped.repo.findMany.mock.calls[0]?.[0].filter)).toContain("visible")
+  })
+})
+
+describe("update with nothing to change", () => {
+  it("is refused with a ValidationError before any write, on resolveInput, execute and the batch path alike", async () => {
+    const h = await ready()
+    const refuse = (patch: unknown) => expect(h.capture.resolveInput({ request: new Request("https://example.test/widgets/w1", { method: "PATCH", headers: { "if-match": "3" } }), validated: { validatedParams: { id: "w1" }, validatedBody: patch }, existing: row() } as never)).rejects.toEqual(new ValidationError("update must change at least one field"))
+    await refuse({})
+    await refuse({ name: undefined })
+    await expect(h.capture.definition.execute({ operation: mutationOperation(h.context, h.persistence), input: input({ patch: {} }) } as never)).rejects.toBeInstanceOf(ValidationError)
+    await expect(h.capture.definition.atomicBatch.prepare({ operation: mutationOperation(h.context, h.persistence), input: input({ patch: { name: undefined } }) } as never)).rejects.toBeInstanceOf(ValidationError)
+    expect(h.repo.updateOneWhereReturning).not.toHaveBeenCalled()
   })
 })

@@ -161,3 +161,12 @@ export function mysqlConstraintField(error:unknown,constraintMap:Readonly<Record
   for(const candidate of candidates)if(Object.prototype.hasOwnProperty.call(constraintMap,candidate)){const field=constraintMap[candidate];if(typeof field==="string"&&field.length>0)return field}
   return undefined
 }
+/**
+ * Normalizes a MySQL write failure. A duplicate-key violation on a unique index listed in `constraintMap` becomes a
+ * ConflictError carrying the mapped field; the index name, value and message are never exposed.
+ */
+export function rethrowMySqlWriteError(error:unknown,constraintMap:Readonly<Record<string,string>>|undefined):never{
+  const normalized=normalizeDrizzleError(error,"mysql")
+  if(constraintMap&&normalized instanceof ConflictError&&!(error instanceof ConflictError)){const field=mysqlConstraintField(error,constraintMap);if(field!==undefined)throw new ConflictError(normalized.message,{...(normalized.details as Record<string,unknown>),field})}
+  throw normalized
+}

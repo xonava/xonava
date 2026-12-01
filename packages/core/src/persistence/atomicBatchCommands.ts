@@ -16,6 +16,11 @@ export interface AtomicBatchEntityRef {
   readonly namespace?: string
   readonly primaryKey: string
   readonly versionField?: string
+  /**
+   * The field that holds the owning tenant. A tenant-scoped provider requires it (an entity without one is global and is
+   * refused), injects or verifies it on insert, and ANDs it into every update and delete condition.
+   */
+  readonly tenantField?: string
   /** Every writable column of the entity. A command that names any other field is invalid. */
   readonly fields: readonly string[]
 }
@@ -116,6 +121,7 @@ type EntityInput = {
   readonly namespace?: string
   readonly primaryKey?: string
   readonly versionField?: string
+  readonly tenantField?: string
   readonly fields: Readonly<Record<string, unknown>> | readonly string[]
 }
 
@@ -174,6 +180,8 @@ export function normalizeAtomicBatchEntity(value: unknown): AtomicBatchEntityRef
   const primaryKey = primaryKeyValue === undefined ? "id" : nonEmptyString(primaryKeyValue, "entity.primaryKey")
   const versionValue = own(entity, "versionField")
   const versionField = versionValue === undefined ? undefined : nonEmptyString(versionValue, "entity.versionField")
+  const tenantValue = own(entity, "tenantField")
+  const tenantField = tenantValue === undefined ? undefined : nonEmptyString(tenantValue, "entity.tenantField")
   const rawFields = own(entity, "fields")
   let fields: string[]
   if (Array.isArray(rawFields)) fields = rawFields.map((field) => nonEmptyString(field, "entity.fields entry"))
@@ -183,11 +191,13 @@ export function normalizeAtomicBatchEntity(value: unknown): AtomicBatchEntityRef
   if (new Set(fields).size !== fields.length) invalid("entity.fields must not repeat a field")
   if (!fields.includes(primaryKey)) invalid("entity.primaryKey must be one of entity.fields")
   if (versionField !== undefined && !fields.includes(versionField)) invalid("entity.versionField must be one of entity.fields")
+  if (tenantField !== undefined && !fields.includes(tenantField)) invalid("entity.tenantField must be one of entity.fields")
   return Object.freeze({
     name,
     ...(namespace !== undefined ? { namespace } : {}),
     primaryKey,
     ...(versionField !== undefined ? { versionField } : {}),
+    ...(tenantField !== undefined ? { tenantField } : {}),
     fields: Object.freeze(fields),
   })
 }

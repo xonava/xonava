@@ -68,15 +68,14 @@ export async function assertOperationEnqueuesWithItsOwnAuthority(harness: Operat
   }
   const batch: AtomicBatchOperationDefinition<Record<string, never>, string, { kind: "noop" }> = {
     key, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: { authorize: async () => ({ allowed: true }) }, atomicity: { kind: "atomic-batch" },
-    // Opaque adapter commands: no authorization plan can constrain them, so strict mutation authority needs the acknowledgement.
-    unconstrainedCommands: true,
+    // Opaque adapter commands: no authorization plan can constrain them, so the run below opts out of strict mutation authority.
     prepare: async ({ operation }) => {
       const result = await enqueueWork(operation)
       return { commands: [{ kind: "noop" }], result }
     },
   }
   const definition = (harness.shape === "standard" ? standard : batch) as never
-  const environment = { ...createOperationContext({ persistence: harness.persistence, runtimeCapabilities: { deferredExecution: false, cache: false } }), request: requestOf(tenantId, "alice", key) }
+  const environment = { ...createOperationContext({ persistence: harness.persistence, runtimeCapabilities: { deferredExecution: false, cache: false }, ...(harness.shape === "standard" ? {} : { requireMutationPlan: false }) }), request: requestOf(tenantId, "alice", key) }
   const operationId = (await runOperation({ operation: environment as never, definition, input: {} })) as string
   expect(captured).toEqual([operationId])
 
