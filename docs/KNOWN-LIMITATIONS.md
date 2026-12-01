@@ -667,5 +667,5 @@ None at present.
 
 ## Idempotency policy
 
-- **A derived key needs the resolved input first.** An operation with `idempotency: { mode: "derived" }` has its existing record and input resolved before the reservation is taken, because the key is a function of the input. A retry of a committed derived DELETE or UPDATE whose row is gone therefore fails at that step instead of replaying the stored response; use `required` for operations whose input cannot be rebuilt after commit.
+- **A derived operation cannot read the existing record to build its input.** The derived key is computed before the reservation, so a write handler configured with `resolveExistingRecord` is refused with a `ConfigurationError` when `idempotency` is `derived`; declare `required` for updates and deletes that need the current row.
 - **A transport-optional key no longer exists.** A mutation is `required`, `derived` or `forbidden`. A client that sent the key only sometimes must now always send it (`required`), or never (`derived`, `forbidden`; a supplied header is refused with 400).

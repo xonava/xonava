@@ -233,6 +233,13 @@ export function createFrameworkWriteHandler<
     throw new ConfigurationError(`Write handler for "${args.moduleKey}" requires a mutation operation definition`)
   }
   const idempotentOperation = idempotencyPolicy.mode !== "forbidden"
+  // A derived key is computed from the operation input BEFORE the reservation, so the input must not depend on a read of
+  // the existing record: a retry of a committed delete or update (whose row is gone or changed) could then never replay.
+  if (idempotencyPolicy.mode === "derived" && args.resolveExistingRecord) {
+    throw new ConfigurationError(
+      `Write handler for "${args.moduleKey}" cannot use idempotency mode "derived" with resolveExistingRecord: the key is derived before the record is read, and a retry whose record is gone could not replay. Compute the input without the existing record, or declare idempotency mode "required".`,
+    )
+  }
   const validation = args.validation ? resolveFrameworkValidation(args.validation) : undefined
   const routeKey = args.routeKey ?? args.action
   if (!Object.hasOwn(args.requestNormalization.routeBindings, routeKey)) {
@@ -404,8 +411,8 @@ export function createFrameworkWriteHandler<
         }
         let idempotencyKey: string | undefined = suppliedKey
         if (idempotencyPolicy.mode === "derived") {
-          // A derived key is a function of the resolved input, so the input is resolved first. No reservation exists yet,
-          // so a failure here has nothing to release.
+          // A derived key is a function of the resolved input, so the input is resolved first (never from an existing record,
+          // which a derived handler cannot configure). No reservation exists yet, so a failure here has nothing to release.
           await resolveRequestInput()
           idempotencyKey = deriveIdempotencyKey(idempotencyPolicy.key, input as TInput)
         }

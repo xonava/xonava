@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { ConfigurationError, ValidationError } from "@xonava/core/domain"
+import { ConfigurationError, NotFoundError, ValidationError } from "@xonava/core/domain"
 import { MAX_IDEMPOTENCY_KEY_LENGTH } from "../idempotency"
 import { bodyOf, idempotentConfig, makeWrite, passthroughSchema, scriptedPort } from "./writeHandlerHarness"
 
@@ -101,6 +101,23 @@ describe("idempotency policy: derived", () => {
     expect(port.snapshots[0]!.key).toBe(port.snapshots[1]!.key)
     expect(port.snapshots[0]!.fingerprint).not.toBe(port.snapshots[1]!.fingerprint)
     expect(execute).toHaveBeenCalledOnce()
+  })
+  it("replays a committed derived delete instead of failing when the row is gone", async () => {
+    const rows = new Set(["o-1"])
+    const port = storingPort()
+    const execute = async () => { if (!rows.delete("o-1")) throw new NotFoundError("gone"); return { message: "Deleted" } }
+    const { send } = makeWrite(inputConfig(), { ...options, port, execute })
+    const first = await send(post)
+    expect(first.status).toBe(200)
+    expect(rows.has("o-1")).toBe(false)
+    const retry = await send(post)
+    expect(retry.status).toBe(200)
+    expect(await bodyOf(retry)).toEqual({ message: "Deleted" })
+  })
+  it("refuses derived with resolveExistingRecord at build time, suggesting required", () => {
+    expect(() => makeWrite(inputConfig({ resolveExistingRecord: async () => ({}) }), options)).toThrow(ConfigurationError)
+    expect(() => makeWrite(inputConfig({ resolveExistingRecord: async () => ({}) }), options)).toThrow(/declare idempotency mode "required"/)
+    expect(() => makeWrite(inputConfig({ resolveExistingRecord: async () => ({}) }), { definition: { idempotency: { mode: "required" } } })).not.toThrow()
   })
   it("abandons nothing and runs nothing when resolving the input fails before the key exists", async () => {
     const { send, execute, port } = makeWrite(inputConfig({ resolveInput: async () => { throw new Error("boom") } }), options)
