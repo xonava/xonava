@@ -85,25 +85,24 @@ export const SPAN_ATTRIBUTES = Object.freeze({
 
 const ALLOWED_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set(Object.values(SPAN_ATTRIBUTES))
 export const MAX_SPAN_ATTRIBUTE_LENGTH = 128
-const OUTCOMES: ReadonlySet<string> = new Set(["ok", "error"])
-const TRACEPARENT = /^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/
-const TRACESTATE_MEMBER = /^[a-z][a-z0-9_\-*/]{0,255}(?:@[a-z0-9][a-z0-9_\-*/]{0,13})?=[\x20-\x2b\x2d-\x3c\x3e-\x7e]{0,255}[\x21-\x2b\x2d-\x3c\x3e-\x7e]$|^[a-z0-9][a-z0-9_\-*/]{0,240}@[a-z][a-z0-9_\-*/]{0,13}=[\x20-\x2b\x2d-\x3c\x3e-\x7e]{0,255}[\x21-\x2b\x2d-\x3c\x3e-\x7e]$/
+const traceparentPattern = (): RegExp => /^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/
+const tracestateMemberPattern = (): RegExp => /^[a-z0-9][a-z0-9_\-*/]{0,255}(?:@[a-z][a-z0-9_\-*/]{0,13})?=[\x20-\x2b\x2d-\x3c\x3e-\x7e]{0,255}[\x21-\x2b\x2d-\x3c\x3e-\x7e]$/
 const MAX_TRACESTATE_LENGTH = 512
 const MAX_TRACESTATE_MEMBERS = 32
 
 /** Whether `value` is a W3C `traceparent` (version 00, lower-case hex, non-zero trace and parent ids). */
 export function isValidTraceparent(value: unknown): value is string {
-  return typeof value === "string" && value.length === 55 && TRACEPARENT.test(value)
+  return typeof value === "string" && traceparentPattern().test(value)
 }
 
 /** The canonical `tracestate` (members trimmed, empty members dropped) or `undefined` when it is not a valid W3C list. */
 function canonicalTracestate(value: unknown): string | undefined {
-  if (typeof value !== "string" || value.length === 0 || value.length > MAX_TRACESTATE_LENGTH) return undefined
+  if (typeof value !== "string" || value.length > MAX_TRACESTATE_LENGTH) return undefined
   const members = value.split(",").map((member) => member.trim()).filter((member) => member.length > 0)
   if (members.length === 0 || members.length > MAX_TRACESTATE_MEMBERS) return undefined
   const keys = new Set<string>()
   for (const member of members) {
-    if (!TRACESTATE_MEMBER.test(member)) return undefined
+    if (!tracestateMemberPattern().test(member)) return undefined
     const key = member.slice(0, member.indexOf("="))
     if (keys.has(key)) return undefined
     keys.add(key)
@@ -117,7 +116,6 @@ function canonicalTracestate(value: unknown): string | undefined {
  */
 export function parseTraceContext(carrier: unknown): TraceContext | undefined {
   try {
-    if (typeof carrier !== "object" || carrier === null) return undefined
     const own = (key: string): unknown => {
       const descriptor = Object.getOwnPropertyDescriptor(carrier, key)
       return descriptor && "value" in descriptor ? descriptor.value : undefined
@@ -126,6 +124,7 @@ export function parseTraceContext(carrier: unknown): TraceContext | undefined {
     if (!isValidTraceparent(traceparent)) return undefined
     const tracestate = canonicalTracestate(own("tracestate"))
     return tracestate !== undefined ? Object.freeze({ traceparent, tracestate }) : Object.freeze({ traceparent })
+  // Stryker disable next-line BlockStatement: a hostile carrier throws inside the try; the empty block returns undefined as well.
   } catch {
     return undefined
   }
@@ -136,6 +135,7 @@ export function describeSpanFailure(error: unknown): SpanFailure {
   const rawCode = error instanceof FrameworkCoreError ? error.code : undefined
   const code = typeof rawCode === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(rawCode) ? rawCode : "UNKNOWN"
   let name: unknown
+  // Stryker disable next-line BlockStatement: an unreadable constructor leaves `name` undefined either way.
   try { name = error instanceof Error ? error.constructor.name : undefined } catch { name = undefined }
   const className = typeof name === "string" && /^[A-Za-z_$][\w$]{0,63}$/.test(name) ? name : "Error"
   return { code, className }
@@ -144,8 +144,8 @@ export function describeSpanFailure(error: unknown): SpanFailure {
 function sanitizeAttribute(key: string, value: unknown): SpanAttributeValue | undefined {
   if (!ALLOWED_ATTRIBUTE_KEYS.has(key)) return undefined
   if (typeof value === "string") {
-    const bounded = value.length > MAX_SPAN_ATTRIBUTE_LENGTH ? value.slice(0, MAX_SPAN_ATTRIBUTE_LENGTH) : value
-    if (key === SPAN_ATTRIBUTES.outcome && !OUTCOMES.has(bounded)) return undefined
+    const bounded = value.slice(0, MAX_SPAN_ATTRIBUTE_LENGTH)
+    if (key === SPAN_ATTRIBUTES.outcome && bounded !== "ok" && bounded !== "error") return undefined
     return bounded
   }
   if (key === SPAN_ATTRIBUTES.outcome) return undefined
@@ -167,10 +167,10 @@ function sanitizeAttributes(attributes: Readonly<Record<string, unknown>> | unde
 const NOOP_SPAN: SpanHandle = Object.freeze({ setAttribute() {}, recordError() {}, end() {} })
 
 /** A tracing port that records nothing. The default when none is configured. */
+const NOOP_TRACING: TracingPort = Object.freeze({ startSpan: () => NOOP_SPAN, inject() {}, extract: () => undefined })
 export function createNoopTracing(): TracingPort {
-  return Object.freeze({ startSpan: () => NOOP_SPAN, inject() {}, extract: () => undefined })
+  return NOOP_TRACING
 }
-const NOOP_TRACING: TracingPort = createNoopTracing()
 
 const rawHandles = new WeakMap<object, SpanHandle>()
 const guardedPorts = new WeakMap<object, TracingPort>()
@@ -197,7 +197,7 @@ function guardHandle(raw: SpanHandle): SpanHandle {
     end(status: SpanStatus): void {
       if (ended) return
       ended = true
-      try { raw.end(status === "ok" ? "ok" : "error") } catch { /* tracing is observational */ }
+      try { raw.end(status) } catch { /* tracing is observational */ }
     },
   })
   rawHandles.set(guarded, raw)
@@ -221,7 +221,7 @@ export function guardTracing(port: TracingPort | undefined): TracingPort {
       try {
         const parent = unwrapParent(options.parent)
         const raw = port.startSpan(name, { kind: options.kind, attributes: sanitizeAttributes(options.attributes), ...(parent !== undefined ? { parent } : {}) })
-        return raw && typeof raw === "object" ? guardHandle(raw) : NOOP_SPAN
+        return guardHandle(raw)
       } catch {
         return NOOP_SPAN
       }
@@ -230,10 +230,9 @@ export function guardTracing(port: TracingPort | undefined): TracingPort {
       try {
         const scratch: TraceContextCarrier = {}
         port.inject(scratch, span === undefined ? undefined : rawHandles.get(span))
-        const context = parseTraceContext(scratch)
-        if (!context) return
-        carrier.traceparent = context.traceparent
-        if (context.tracestate !== undefined) carrier.tracestate = context.tracestate
+        // Only a valid context is copied; `Object.assign` ignores `undefined`.
+        Object.assign(carrier, parseTraceContext(scratch))
+      // Stryker disable next-line BlockStatement: tracing is observational; a failed inject leaves the carrier untouched either way.
       } catch { /* tracing is observational */ }
     },
     extract(carrier: Readonly<TraceContextCarrier>): TraceContext | undefined {
@@ -241,6 +240,7 @@ export function guardTracing(port: TracingPort | undefined): TracingPort {
         const context = parseTraceContext(carrier)
         if (!context) return undefined
         return parseTraceContext(port.extract(context))
+      // Stryker disable next-line BlockStatement: a throwing port yields undefined; the empty block does as well.
       } catch {
         return undefined
       }
