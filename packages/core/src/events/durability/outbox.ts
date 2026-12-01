@@ -3,6 +3,7 @@ import type { PersistenceProvider } from "../../persistence/provider"
 import type { EventEnvelope } from "../eventEnvelope"
 import { ConfigurationError, assertDurableAuthorityProvenance, encodeExecutionScopeId, type DurableAuthorityProvenanceV1, type ExecutionScope, type ExecutionScopeId } from "../../domain"
 import { createEventEnvelope } from "../eventEnvelope"
+import { parseTraceContext, type TraceContext } from "../../telemetry/tracing"
 
 interface OutboxRecordFields {
   id?: string
@@ -19,6 +20,11 @@ interface OutboxRecordFields {
   correlationId?: string
   causationId?: string
   producer?: EventEnvelope["producer"]
+  /**
+   * W3C trace context of the span that appended this record (`traceparent`, optional `tracestate`). Set by the framework inside a
+   * traced operation; observational only: it is not part of the idempotency fingerprint and a malformed value is ignored.
+   */
+  traceContext?: TraceContext
 }
 
 /**
@@ -103,6 +109,7 @@ export function createOutboxRecordFromEnvelope(envelope: EventEnvelope, idempote
     correlationId: envelope.correlationId,
     ...(envelope.causationId === undefined ? {} : { causationId: envelope.causationId }),
     producer: envelope.producer,
+    ...(envelope.traceContext !== undefined ? { traceContext: envelope.traceContext } : {}),
     provenance: envelope.provenance,
     aggregateType: aggregate.type,
     aggregateId: aggregate.id,
@@ -123,10 +130,12 @@ export function createEnvelopeFromOutboxRecord(record: OutboxRecord): EventEnvel
   if (!record.producer) throw new ConfigurationError("Outbox record has no producer identity")
   const correlationId = record.correlationId ?? record.provenance.correlationId
   if (typeof correlationId !== "string" || !correlationId) throw new ConfigurationError("Outbox record has no correlation id")
+  const traceContext = parseTraceContext(record.traceContext)
   return createEventEnvelope({
     messageId: record.id, eventType: record.type, payloadVersion: record.version, occurredAt: record.occurredAt.toISOString(),
     scope: record.scope, correlationId, ...(record.causationId !== undefined ? { causationId: record.causationId } : {}),
     producer: record.producer, provenance: record.provenance, payload: record.payload,
+    ...(traceContext !== undefined ? { traceContext } : {}),
   })
 }
 

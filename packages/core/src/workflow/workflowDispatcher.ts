@@ -8,6 +8,7 @@ import { WorkflowDefinitionError, WorkflowLeaseLostError, WorkflowStateError, Wo
 import type { WorkflowRegistry } from "./workflowRegistry"
 import type { WorkflowDefinition, WorkflowInstance, WorkflowSignal, WorkflowStepDefinition, WorkflowStepResult } from "./types"
 import { TimeoutError } from "../domain/errors"
+import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanFailed, endSpanOk, startSpan, type TracingPort } from "../telemetry/tracing"
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
 import { DurableExecutionAuthorityError, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator } from "../security/durableExecutionAuthority"
 import { assertTimerDelayWithinLimit } from "../execution/types"
@@ -55,6 +56,8 @@ export interface WorkflowDispatchOptions {
   random?: () => number
   /** Receives a warning when instances without stored authority are waiting. */
   telemetry?: TelemetryPort
+  /** Optional tracing: a `xonava.workflow.claim` span per tick and a `xonava.workflow.step` span per claimed instance. */
+  tracing?: TracingPort
   /**
    * Rechecks an instance's stored authority before each step (and compensation) runs when the authority's policy is
    * `revalidate-on-run`. An instance that requires revalidation with none configured fails closed (AUTHORITY_REVALIDATOR_MISSING).
@@ -440,7 +443,15 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
   // The stop signal gates new work: claiming and counting fail before their I/O once it fires. A claim that is already held is
   // still handed back below (a deliberate, documented post-abort call), so no attempt is lost to a shutdown.
   const gated = guardStop(args.store, WORKFLOW_STORE_IO, args.signal, clock)
-  const claims = await gated.claimDue({ workerId: args.workerId, limit: args.claimLimit, leaseDurationMs: args.leaseDurationMs, now: validNow(now), requireAuthority: true })
+  const claimSpan = startSpan(args.tracing, SPAN_NAMES.workflowClaim, { kind: "internal" })
+  let claims: Awaited<ReturnType<WorkflowStore["claimDue"]>>
+  try {
+    claims = await gated.claimDue({ workerId: args.workerId, limit: args.claimLimit, leaseDurationMs: args.leaseDurationMs, now: validNow(now), requireAuthority: true })
+  } catch (error) {
+    endSpanError(claimSpan, error)
+    throw error
+  }
+  endSpanOk(claimSpan)
   if (typeof gated.countWithoutAuthority === "function") {
     // A failed count is reported, not read as "nothing is waiting".
     const waiting = await gated.countWithoutAuthority().catch((error: unknown) => {
@@ -460,11 +471,15 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
       const instance = claim.instance
       const fence = { instanceId: instance.id, workerId: claim.workerId, claimToken: claim.claimToken, revision: instance.revision }
       let outcome: ClaimOutcome
+      const stepSpan = startSpan(args.tracing, SPAN_NAMES.workflowStep, { kind: "internal", attributes: { [SPAN_ATTRIBUTES.workflowType]: String(instance.workflowType), [SPAN_ATTRIBUTES.workflowVersion]: instance.workflowVersion } })
       try { outcome = await runClaim(args, instance, fence, clock, now) } catch (error) {
+        endSpanError(stepSpan, error)
         // Counted as failed, and reported: a bare count hides what went wrong.
         outcome = "failed"
         if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.claim_failed", severity: "error", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", errorName: error instanceof Error ? error.name : "unknown" }) })
       }
+      if (outcome === "advanced" || outcome === "compensated") endSpanOk(stepSpan)
+      else endSpanFailed(stepSpan, { code: `WORKFLOW_${outcome.toUpperCase().replace("-", "_")}`, className: "WorkflowOutcome" })
       if (outcome === "advanced") result.advanced++
       else if (outcome === "compensated") result.compensated++
       else if (outcome === "retried") result.retried++
