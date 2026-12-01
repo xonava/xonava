@@ -29,13 +29,14 @@
       "./http",
       "./mysql-certificate",
       "./next",
+      "./openapi",
       "./pg-certificate",
       "./server",
       "./storage"
     ],
     "@xonava/testing": [
       ".", "./abac", "./contracts/atomic-batch", "./contracts/cache-adapter",
-      "./contracts/io-deadline", "./contracts/object-store", "./contracts/persistence-provider", "./contracts/shared-conformance", "./predicates",
+      "./contracts/io-deadline", "./contracts/object-store", "./contracts/persistence-provider", "./contracts/shared-conformance", "./openapi", "./predicates",
       "./repositories"
     ]
   }

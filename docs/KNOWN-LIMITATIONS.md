@@ -531,6 +531,10 @@ existing `signal` and numeric `deadline` options. The atomic-batch execution met
   authorized by the operation's decision alone until adapter-bound command plans exist. The built-in CRUD
   handlers declare it only for their atomic-batch (D1) fallback and use an unrestricted plan on providers
   with interactive transactions.
+- **CRUD routes are authenticated-only; anonymous reads are not supported.** The built-in list and detail handlers
+  authorize with the caller's ABAC policy set, which only a caller with a session has. Binding any CRUD route to a
+  route compiled `public` is a `ConfigurationError` when `CRUD()` builds its handlers, and `generateOpenApiDocument`
+  refuses such a binding too. Serve a public read through a hand-written endpoint.
 - **Semantic atomic-batch commands have no database adapter yet.** An atomic-batch definition can declare
   `commands: "semantic"` (0.6): core validates its commands and constrains them with the authorization plan
   (writable fields, the required row predicate added to every update and delete condition), so a restricted or
