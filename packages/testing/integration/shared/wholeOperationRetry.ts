@@ -50,7 +50,7 @@ export async function assertDeadlockRetried(harness: WholeOperationRetryHarness,
   const barrier = createBarrier(2)
   const attempts: Record<string, number> = { first: 0, second: 0 }
   const operation = (name: "first" | "second", lock: string, then: string, amount: number): StandardMutationOperationDefinition<Record<string, never>, number> => ({
-    key: `${prefix}-${name}`, kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required", retry },
+    key: `${prefix}-${name}`, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required", retry },
     execute: async ({ operation: context }) => {
       attempts[name] = attempts[name]! + 1
       const repository = context.persistence.repository(harness.entity)
@@ -82,7 +82,7 @@ export async function assertDeadlockRetried(harness: WholeOperationRetryHarness,
 export async function assertDeadlockSurfacesWithoutRetry(harness: WholeOperationRetryHarness, prefix: string): Promise<void> {
   const barrier = createBarrier(2)
   const operation = (name: string, lock: string, then: string, amount: number): StandardMutationOperationDefinition<Record<string, never>, number> => ({
-    key: `${prefix}-${name}`, kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+    key: `${prefix}-${name}`, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
     execute: async ({ operation: context }) => {
       const repository = context.persistence.repository(harness.entity)
       await repository.update(lock, { amount })

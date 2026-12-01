@@ -87,6 +87,18 @@ An authenticated route may bind a `protected` or a `public` read, and a mutation
 
 The CRUD list and detail handlers in `@xonava/adapters` run their reads as `internal` operations: the handler authorizes the request (module admission and ABAC) before it runs the read, and no route binds the operation.
 
+## Idempotency policy (normative)
+
+Every mutation operation (`kind: "mutation"`, standard or atomic-batch) MUST declare `idempotency` from 0.6.0 (`OperationIdempotencyPolicy`, `@xonava/core/operation`). It states how a transport obtains the idempotency key of the mutation, so a missing declaration can no longer silently mean "optional". The value is one of:
+
+- `{ mode: "required" }`: the transport MUST be supplied a client key. The HTTP profile reads it from the `Idempotency-Key` header and refuses a write without one with `REQUIRED_HEADER_MISSING` (400).
+- `{ mode: "derived", key: (input) => string }`: the key is `key(input)`, a deterministic function of the validated operation input (the input the operation runs with). A transport MUST refuse a client-supplied key rather than ignore it: the HTTP profile answers 400 `IDEMPOTENCY_KEY_NOT_ALLOWED`. The derived key is used exactly as a client key would be: the same scope, request fingerprint and store path, so two requests that derive the same key and differ in content conflict. `key` MUST return a non-empty string without leading or trailing whitespace that is at most 255 characters; anything else is a `ValidationError` raised before any idempotency I/O. The input is therefore resolved before the reservation is taken, so a derived operation does not replay when its input can no longer be resolved.
+- `{ mode: "forbidden" }`: the operation is not idempotent by key. A transport MUST refuse a supplied key (HTTP: 400 `IDEMPOTENCY_KEY_NOT_ALLOWED`) and MUST NOT acquire a receipt.
+
+A read MUST NOT declare `idempotency` (a `ConfigurationError`, even when the value is `undefined`). A mutation whose `idempotency` is missing, is not an object, has an unknown `mode`, or declares `derived` without a `key` function is a `ConfigurationError` that names the operation and the allowed modes. An unknown property of the policy is a `ValidationError`.
+
+The policy governs how a transport obtains the key. An operation invoked outside a transport (a nested operation through `operation.invoke`, or a job handler) is not subject to it and takes no key. The transport-level switch `scope.idempotency` of the CRUD and write-handler configuration was removed in 0.6.0: a configuration that still sets it is a `ConfigurationError` that names `idempotency` on the operation definition as its replacement. The built-in CRUD create, update and delete operations declare `{ mode: "required" }`.
+
 ## Semantic atomic-batch commands (normative)
 
 An atomic-batch mutation MAY declare `commands: "semantic"`. Its `prepare()` (and `addCommand`) then produce values of a closed, versioned command set instead of opaque adapter values. Opaque batches (no `commands`) keep their behaviour, including `unconstrainedCommands`, and are scheduled for removal.

@@ -4,6 +4,7 @@
 // appears here verbatim. integration/shared/platformScope.ts runs the same entity and
 // handlers against PostgreSQL, MySQL and D1.
 import { z } from "zod"
+import { inMemoryIdempotencyPort } from "./inMemoryIdempotencyPort"
 import { CRUD, type CrudRuntime } from "@xonava/adapters/http"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "@xonava/adapters/server"
 import type { CompiledRouteBinding } from "@xonava/core/bootstrap"
@@ -102,6 +103,8 @@ export const policyProvider: AbacPolicyProvider = {
 
 export const adapterDeps: FrameworkAdapterDeps = {
   assertValidCsrf: () => undefined,
+  // CRUD writes require an Idempotency-Key and a transaction-integrated idempotency port. Use your database's store in production.
+  createIdempotencyPort: inMemoryIdempotencyPort,
   async resolveAbacBundle({ moduleKey, context }) {
     if (context.scope.kind !== "platform") return null
     return createAbacBundle({
@@ -205,7 +208,7 @@ export function createAnnouncementHandlers(
   return CRUD(announcements, {
     adapterDeps,
     requestNormalization: staffRequestNormalization(verifyLogin),
-    scope: { scope: "platform", idempotency: { required: false } },
+    scope: { scope: "platform" },
     createPersistence: runtime.createPersistence,
     getCacheAdapter: runtime.getCacheAdapter,
   })

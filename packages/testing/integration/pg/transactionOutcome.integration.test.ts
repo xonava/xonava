@@ -92,7 +92,7 @@ describe("PostgreSQL transaction outcome classification", () => {
       const run = (id: string) => runOperation({
         operation: createOperationContext({ persistence: provider, runtimeCapabilities: { deferredExecution: true } as never, requireMutationPlan: false }),
         definition: {
-          key: `skew-${id}`, kind: "mutation", authorization: { authorize: async () => ({ allowed: true }) },
+          key: `skew-${id}`, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: { authorize: async () => ({ allowed: true }) },
           atomicity: { kind: "standard", mode: "required", transactionOptions: { isolationLevel: "serializable" }, retry: { maxAttempts: 3, on: ["serialization_failure"], backoff: { initialMs: 1, maxMs: 10 } } },
           execute: async ({ operation }: { operation: { persistence: PersistenceProvider } }) => {
             const attempt = ++attempts

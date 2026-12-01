@@ -57,7 +57,7 @@ export function nestedOperations(harness: NestedDurableEffectsHarness, prefix: s
     request: { requestId: `${prefix}-request`, correlationId: `${prefix}-correlation`, identity: { actor, subject: actor }, scope, scopeId: encodeExecutionScopeId(scope) } as never,
   })
   const child: StandardMutationOperationDefinition<string, string> = {
-    key: "nested-child", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+    key: "nested-child", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
     audit: { action: "nested.child.create", resourceType: "nestedItem", auditGuarantee: "atomic", resolveResourceId: ({ input }) => input },
     execute: async ({ operation, input }) => {
       await operation.persistence.repository(nestedItemEntity).insert({ id: input, name: "child" })
@@ -66,7 +66,7 @@ export function nestedOperations(harness: NestedDurableEffectsHarness, prefix: s
     },
   }
   const parent = (id: string, fail: boolean): StandardMutationOperationDefinition<Record<string, never>, string> => ({
-    key: "nested-parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+    key: "nested-parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
     execute: async ({ operation }) => {
       const result = await operation.invoke(child, id)
       // A framework error: drizzle adapters report any other error escaping

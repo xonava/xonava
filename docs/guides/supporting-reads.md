@@ -390,6 +390,7 @@ export function createAssignWarehouse(deps: FrameworkAdapterDeps) {
   return createOperation<{ orderId: string; warehouseId: string }, { id: string; warehouseId: string }>({
     key: `${ORDERS}.assignWarehouse`,
     kind: "mutation",
+    idempotency: { mode: "forbidden" },
     atomicity: { kind: "standard", mode: "required" },
     authorization: tenantSession,
     async execute({ operation, input }: { operation: MutationOperationContext; input: { orderId: string; warehouseId: string } }) {
@@ -430,7 +431,7 @@ export function createAssignWarehouseHandler(args: {
   return createFrameworkWriteHandler({
     adapterDeps: args.adapterDeps,
     requestNormalization: args.requestNormalization,
-    scope: { scope: "tenant", idempotency: { required: false } },
+    scope: { scope: "tenant" },
     moduleKey: ORDERS,
     action: "assignWarehouse",
     skipCapabilityCheck: true,
@@ -449,7 +450,7 @@ export function createAssignWarehouseHandler(args: {
 }
 ```
 
-For real write routes keep idempotency required: supply `createIdempotencyPort` in the adapter dependencies, a `resolveResourceIdentity` and a `recoverCommittedResponse` (see [`readCommittedRecord`](../typescript/http-adapters.md)). The sample sets `idempotency: { required: false }` to stay short.
+The sample's operation declares `idempotency: { mode: "forbidden" }` to stay short. For real write routes declare `{ mode: "required" }` (or `derived`) on the operation and supply `createIdempotencyPort` in the adapter dependencies, a `resolveResourceIdentity` and a `recoverCommittedResponse` (see [`readCommittedRecord`](../typescript/http-adapters.md)).
 
 ## What each point guarantees
 

@@ -2,6 +2,7 @@
 // documentationExamples.test.ts compiles and runs this module and checks that
 // every ```ts block in the guide appears here verbatim.
 import { z } from "zod"
+import { inMemoryIdempotencyPort } from "./inMemoryIdempotencyPort"
 import { CRUD, type CrudRuntime } from "@xonava/adapters/http"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "@xonava/adapters/server"
 import type { CompiledRouteBinding, CompiledScopeResolverBinding } from "@xonava/core/bootstrap"
@@ -127,6 +128,8 @@ export const policyProvider: AbacPolicyProvider = {
 // --8<-- adapter-deps
 export const adapterDeps: FrameworkAdapterDeps = {
   assertValidCsrf: () => undefined,
+  // CRUD writes require an Idempotency-Key and a transaction-integrated idempotency port. Use your database's store in production.
+  createIdempotencyPort: inMemoryIdempotencyPort,
   async resolveAbacBundle({ moduleKey, context }) {
     if (context.scope.kind !== "tenant") return null
     const bundle = await createAbacBundle({
@@ -248,7 +251,7 @@ export function createOrderHandlers(
   return CRUD(orders, {
     adapterDeps,
     requestNormalization: ordersRequestNormalization(verifyLogin),
-    scope: { scope: "tenant", idempotency: { required: false } },
+    scope: { scope: "tenant" },
     createPersistence: runtime.createPersistence,
     getCacheAdapter: runtime.getCacheAdapter,
   })

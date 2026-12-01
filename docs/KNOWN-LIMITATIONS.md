@@ -664,3 +664,8 @@ None at present.
 ## Tooling
 
 - **npm 10 crash on the Vitest peer.** npm 10.9 can crash with `Cannot read properties of null (reading 'edgesOut')` while it resolves the `vitest` 4 peer of `@xonava/testing`. `--legacy-peer-deps` avoids the crash, but it also skips the peer, so install `vitest` explicitly.
+
+## Idempotency policy
+
+- **A derived key needs the resolved input first.** An operation with `idempotency: { mode: "derived" }` has its existing record and input resolved before the reservation is taken, because the key is a function of the input. A retry of a committed derived DELETE or UPDATE whose row is gone therefore fails at that step instead of replaying the stored response; use `required` for operations whose input cannot be rebuilt after commit.
+- **A transport-optional key no longer exists.** A mutation is `required`, `derived` or `forbidden`. A client that sent the key only sometimes must now always send it (`required`), or never (`derived`, `forbidden`; a supplied header is refused with 400).
