@@ -8,6 +8,7 @@ import type { ExecutionScope } from "../domain/executionScope"
 import type { ListResult, QueryOptions } from "../query/queryPlan"
 import type { ScalarDescriptor } from "../entity/scalars/index"
 import type { DataClassification } from "../domain/dataClassification"
+import { ioArgs, type IoContext } from "../operation/deadline"
 import { type TENANT_SCOPED_PROVIDER_BRAND, isCoreTenantScopedProvider } from "./tenantScopeBrand"
 export type { ListResult, QueryOptions, SortSpec } from "../query/queryPlan"
 
@@ -57,37 +58,42 @@ export interface DeleteOptions {
   optimisticConcurrency?: { expectedVersion: EntityVersion }
 }
 
+/**
+ * Every repository method takes an optional trailing `io`: an expired `io.deadline` or an aborted `io.signal` fails the call
+ * before any I/O starts (core enforces that through `guardIo`, whatever the adapter does with `io`). An adapter may forward
+ * `io.signal` to its driver; one that cannot cancel in flight documents that the deadline is checked before the I/O only.
+ */
 export interface ReadRepository<T, TId = string> {
-  findById(id: TId): Promise<T | null>
-  findOneWhere?(filter: PredicateNode): Promise<T | null>
+  findById(id: TId, io?: IoContext): Promise<T | null>
+  findOneWhere?(filter: PredicateNode, io?: IoContext): Promise<T | null>
   /**
    * Bounded count: `min(matching rows, limit)`, run as `SELECT 1 ... LIMIT limit` so it never scans more than
    * `limit` rows. Callers check "more than N rows?" by passing `N + 1`. Optional; tenant scope is applied as for `findMany`.
    */
-  countUpTo?(filter: PredicateNode | undefined, limit: number): Promise<number>
-  findMany(options?: QueryOptions): Promise<ListResult<T>>
+  countUpTo?(filter: PredicateNode | undefined, limit: number, io?: IoContext): Promise<number>
+  findMany(options?: QueryOptions, io?: IoContext): Promise<ListResult<T>>
 }
 
 export interface InsertRepository<T> {
-  insert(data: Partial<T>): Promise<T>
-  bulkInsert?(data: Partial<T>[]): Promise<T[]>
+  insert(data: Partial<T>, io?: IoContext): Promise<T>
+  bulkInsert?(data: Partial<T>[], io?: IoContext): Promise<T[]>
 }
 
 export interface VersionedMutationRepository<T, TId = string> {
-  update(id: TId, data: Partial<T>, options: UpdateWhereOptions & { optimisticConcurrency: { expectedVersion: EntityVersion } }): Promise<T>
-  updateOneWhere?(filter: PredicateNode, data: Partial<T>, options: UpdateWhereOptions & { optimisticConcurrency: { expectedVersion: EntityVersion } }): Promise<{ updatedCount: number }>
-  updateOneWhereReturning?(filter: PredicateNode, data: Partial<T>, options: UpdateWhereOptions & { optimisticConcurrency: { expectedVersion: EntityVersion } }): Promise<T | null>
-  delete(id: TId, options: DeleteOptions & { optimisticConcurrency: { expectedVersion: EntityVersion } }): Promise<void>
-  deleteWhere?(filter: PredicateNode, options: DeleteOptions & { optimisticConcurrency: { expectedVersion: EntityVersion } }): Promise<{ deletedCount: number }>
+  update(id: TId, data: Partial<T>, options: UpdateWhereOptions & { optimisticConcurrency: { expectedVersion: EntityVersion } }, io?: IoContext): Promise<T>
+  updateOneWhere?(filter: PredicateNode, data: Partial<T>, options: UpdateWhereOptions & { optimisticConcurrency: { expectedVersion: EntityVersion } }, io?: IoContext): Promise<{ updatedCount: number }>
+  updateOneWhereReturning?(filter: PredicateNode, data: Partial<T>, options: UpdateWhereOptions & { optimisticConcurrency: { expectedVersion: EntityVersion } }, io?: IoContext): Promise<T | null>
+  delete(id: TId, options: DeleteOptions & { optimisticConcurrency: { expectedVersion: EntityVersion } }, io?: IoContext): Promise<void>
+  deleteWhere?(filter: PredicateNode, options: DeleteOptions & { optimisticConcurrency: { expectedVersion: EntityVersion } }, io?: IoContext): Promise<{ deletedCount: number }>
 }
 
 export interface UnversionedMutationRepository<T, TId = string> {
-  update(id: TId, data: Partial<T>, options?: UpdateWhereOptions): Promise<T>
-  updateOneWhere?(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions): Promise<{ updatedCount: number }>
-  updateOneWhereReturning?(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions): Promise<T | null>
-  updateManyWhere?(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions): Promise<number>
-  delete(id: TId, options?: DeleteOptions): Promise<void>
-  deleteWhere?(filter: PredicateNode, options?: DeleteOptions): Promise<{ deletedCount: number }>
+  update(id: TId, data: Partial<T>, options?: UpdateWhereOptions, io?: IoContext): Promise<T>
+  updateOneWhere?(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions, io?: IoContext): Promise<{ updatedCount: number }>
+  updateOneWhereReturning?(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions, io?: IoContext): Promise<T | null>
+  updateManyWhere?(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions, io?: IoContext): Promise<number>
+  delete(id: TId, options?: DeleteOptions, io?: IoContext): Promise<void>
+  deleteWhere?(filter: PredicateNode, options?: DeleteOptions, io?: IoContext): Promise<{ deletedCount: number }>
 }
 
 /**
@@ -105,12 +111,12 @@ export interface UnversionedRepository<T, TId = string> extends ReadRepository<T
 
 /** Explicit secure-CRUD capability: adapters accepted here prove an atomic conditional returning write. */
 export interface ConditionalReturningRepository<T> {
-  updateOneWhereReturning(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions): Promise<T | null>
+  updateOneWhereReturning(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions, io?: IoContext): Promise<T | null>
 }
 
 /** Optional transaction-scoped pessimistic locking capability. Never emulated. */
 export interface PessimisticLockingRepository<T, TId = string> {
-  findByIdForUpdate(id: TId): Promise<T | null>
+  findByIdForUpdate(id: TId, io?: IoContext): Promise<T | null>
 }
 
 /** Common capability surface shared by already-authorized providers. */
@@ -162,10 +168,10 @@ export function assertMatchingPersistenceScope(
 
 /** The read-only surface exposed to read lifecycle hooks. */
 export interface ReadOnlyRepository<T, TId = string> {
-  findById(id: TId): Promise<T | null>
-  findOneWhere?(filter: PredicateNode): Promise<T | null>
-  countUpTo?(filter: PredicateNode | undefined, limit: number): Promise<number>
-  findMany(options?: QueryOptions): Promise<ListResult<T>>
+  findById(id: TId, io?: IoContext): Promise<T | null>
+  findOneWhere?(filter: PredicateNode, io?: IoContext): Promise<T | null>
+  countUpTo?(filter: PredicateNode | undefined, limit: number, io?: IoContext): Promise<number>
+  findMany(options?: QueryOptions, io?: IoContext): Promise<ListResult<T>>
 }
 
 /** A persistence capability that structurally cannot mutate durable state. */
@@ -195,10 +201,10 @@ export function createReadOnlyPersistenceProvider(provider: PersistenceProvider)
       ? provider.repository<T, TId>(entity as VersionedEntityDescriptor<T>)
       : provider.repository<T, TId>(entity as UnversionedEntityDescriptor<T>)
     return Object.freeze({
-      findById: (id: TId) => repository.findById(id),
-      ...(repository.findOneWhere ? { findOneWhere: (filter: PredicateNode) => repository.findOneWhere!(filter) } : {}),
-      ...(repository.countUpTo ? { countUpTo: (filter: PredicateNode | undefined, limit: number) => repository.countUpTo!(filter, limit) } : {}),
-      findMany: (options?: QueryOptions) => repository.findMany(options),
+      findById: (id: TId, io?: IoContext) => repository.findById(id, ...ioArgs(io)),
+      ...(repository.findOneWhere ? { findOneWhere: (filter: PredicateNode, io?: IoContext) => repository.findOneWhere!(filter, ...ioArgs(io)) } : {}),
+      ...(repository.countUpTo ? { countUpTo: (filter: PredicateNode | undefined, limit: number, io?: IoContext) => repository.countUpTo!(filter, limit, ...ioArgs(io)) } : {}),
+      findMany: (options?: QueryOptions, io?: IoContext) => repository.findMany(options, ...ioArgs(io)),
     })
   }
 
@@ -231,6 +237,11 @@ export interface TransactionOptions {
    * exceeded. The operation pipeline sets it from the remaining deadline.
    */
   timeoutMs?: number
+  /**
+   * The signal and deadline of the caller. Core fails `runInTransaction` before the transaction opens when `io` is already
+   * aborted or expired. Adapters may forward `io.signal`; the in-transaction repository calls receive the same `io`.
+   */
+  io?: IoContext
 }
 
 export interface InteractiveTransactionProvider extends PersistenceProvider {

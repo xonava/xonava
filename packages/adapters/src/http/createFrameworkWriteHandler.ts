@@ -1,5 +1,5 @@
 import type { ValidationSchema, ValidationSchemaInput } from "@xonava/core/kernel"
-import { createOperationContext } from "@xonava/core/operation"
+import { createOperationContext, guardIo, IO_PORT_SPECS } from "@xonava/core/operation"
 import { CanonicalJsonError } from "@xonava/core/serialization"
 import { enforceRateLimit, type RateLimitConfig, type RateLimitStore } from "@xonava/core/rate-limit"
 import { isAtomicBatchIdempotencyPort, isDurableIdempotencyPort, isTransactionalIdempotencyPort, type IdempotencyCommitItem, type IdempotencyResourceIdentity } from "@xonava/core/events"
@@ -7,6 +7,7 @@ import type { AbacWriteEnforcer } from "@xonava/core/security"
 import { emitTelemetry, explicitlySafeTelemetryAttributes } from "@xonava/core/telemetry"
 import { toValidationSchemas, ConfigurationError, ConflictError, ForbiddenError, RequiredHeaderMissingError, UnauthorizedError, ValidationError, assertVerifiedAbacBundle, createAbacAuthorizer, type RequestContext } from "@xonava/core/domain"
 import { redactPhiDeep } from "./redact"
+import { requestIo, systemIoClock } from "./requestIo"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
 import { assertFrameworkAdapterDeps } from "../server"
 import type { OperationDefinition } from "@xonava/core/operation"
@@ -25,6 +26,7 @@ import { IdempotencyPayloadTooLargeError, boundRateLimitKeyMaterial, buildIdempo
 import { authorizeFrameworkModule, normalizeCrudRequest, tenantIdFromContext } from "./crudHandlers/shared"
 
 const frameworkErrorHandler = createFrameworkErrorHandler()
+const IDEMPOTENCY_IO = IO_PORT_SPECS.idempotency
 
 type InternalCommitMarker = {
   name: string
@@ -328,6 +330,7 @@ export function createFrameworkWriteHandler<
            config: args.rateLimit.config,
              consistency,
             ...(args.rateLimit.failureMode !== undefined ? { failureMode: args.rateLimit.failureMode } : {}),
+            io: requestIo(requestContext),
          })
       }
 
@@ -442,7 +445,9 @@ export function createFrameworkWriteHandler<
               `Idempotency for "${args.moduleKey}" requires a transaction- or atomic-batch-integrated idempotency port`,
             )
           }
-          const acquired = await port.acquire(idempotencyRequest)
+          // Taking a reservation is new work: a cancelled or expired request must not take one. Completing, renewing and abandoning
+          // a reservation already held are never gated, so a request cancelled after its commit still records its outcome.
+          const acquired = await guardIo(port, IDEMPOTENCY_IO, { clock: systemIoClock, io: requestIo(requestContext) }).acquire(idempotencyRequest)
           if (acquired.outcome === "replay") {
             return responseWithMetadata(deserializeResponse(acquired.result), requestMetadata)
           }

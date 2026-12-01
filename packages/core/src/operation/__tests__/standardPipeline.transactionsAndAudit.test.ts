@@ -161,38 +161,39 @@ describe("transaction support and capabilities", () => {
   it("opens read-only transactions for reads and forwards mutation transaction options", async () => {
     const { provider, calls } = recordingProvider()
     await runOperation({ operation: environment({ persistence: provider }), definition: read({ atomicity: { kind: "standard", mode: "required" } }), input: {} })
-    expect(calls[0]).toEqual({ accessMode: "read only" })
+    expect(calls[0]).toEqual({ accessMode: "read only", io: expect.anything() })
     await runOperation({
       operation: environment({ persistence: provider }),
       definition: mutation({ atomicity: { kind: "standard", mode: "required", transactionOptions: { isolationLevel: "serializable" } } }),
       input: {},
     })
-    expect(calls[1]).toEqual({ isolationLevel: "serializable" })
+    expect(calls[1]).toEqual({ isolationLevel: "serializable", io: expect.anything() })
   })
 
   it("bounds transactions by the remaining deadline only when the provider can enforce it", async () => {
     const deadline = createExecutionDeadline(new Date(fixedNow.getTime() + 5_000))
     const timed = recordingProvider({ transactionTimeouts: true })
     await runOperation({ operation: environment({ persistence: timed.provider, deadline }), definition: mutation(), input: {} })
-    expect(timed.calls[0]).toEqual({ timeoutMs: 5_000 })
+    expect(timed.calls[0]).toEqual({ timeoutMs: 5_000, io: expect.anything() })
 
     await runOperation({
       operation: environment({ persistence: timed.provider, deadline }),
       definition: mutation({ atomicity: { kind: "standard", mode: "required", transactionOptions: { timeoutMs: 2_000 } } }),
       input: {},
     })
-    expect(timed.calls[1]).toEqual({ timeoutMs: 2_000 })
+    expect(timed.calls[1]).toEqual({ timeoutMs: 2_000, io: expect.anything() })
 
     await runOperation({
       operation: environment({ persistence: timed.provider, deadline }),
       definition: mutation({ atomicity: { kind: "standard", mode: "required", transactionOptions: { timeoutMs: 9_000 } } }),
       input: {},
     })
-    expect(timed.calls[2]).toEqual({ timeoutMs: 5_000 })
+    expect(timed.calls[2]).toEqual({ timeoutMs: 5_000, io: expect.anything() })
 
     const untimed = recordingProvider()
     await runOperation({ operation: environment({ persistence: untimed.provider, deadline }), definition: mutation(), input: {} })
-    expect(untimed.calls[0]).toBeUndefined()
+    // Without the timeout capability the transaction still carries the run's `io`, and nothing else.
+    expect(untimed.calls[0]).toEqual({ io: expect.anything() })
   })
 })
 
@@ -321,7 +322,7 @@ describe("audit record construction", () => {
       tenantId: "tenant-1",
       oldValue: { previous: "old" },
       newValue: { current: true },
-    })
+    }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it("records null values, a null tenant for application scope, and empty objects for missing extracts", async () => {
@@ -383,7 +384,7 @@ describe("audit record construction", () => {
       aggregateType: "record",
       aggregateId: "res-9",
       idempotencyKey: expect.stringMatching(/^audit:.+:records\.outbox$/),
-    }))
+    }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it("writes best-effort audit records after commit to the audit sink", async () => {

@@ -1,3 +1,5 @@
+import { guardStop } from "../operation/ioGuard"
+import { WORKFLOW_STORE_IO } from "../operation/ioPorts"
 import { systemClock, type TimerClock } from "../kernel/clock"
 import type { WorkflowFence, WorkflowStore } from "../workflow/store"
 import { applyWorkflowStep, completeCompensation, createWorkflowFailure, failCompensation, failWorkflowStep, isStalledWorkflowAttempt, markWorkflowAttemptStalled, releaseWorkflowClaim, scheduleWorkflowRetry } from "./workflowStateMachine"
@@ -362,11 +364,11 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
       const resumeId = instance.resumeSignalId
       if (typeof resumeId === "string" && typeof args.store.getSignalById === "function") {
         // The step receives exactly the receipt that resumed it, never a later receipt of the same name.
-        const delivered = await bounded(args.store.getSignalById(instance.id, resumeId))
+        const delivered = await bounded(args.store.getSignalById(instance.id, resumeId, { signal: controller.signal }))
         if (isValidSignal(delivered, instance.id, waitingSignal, resumeId)) signal = delivered
       } else if (typeof args.store.getSignal === "function") {
         // Stores without per-receipt lookup (or instances resumed before resumeSignalId existed): latest receipt by name.
-        const delivered = await bounded(args.store.getSignal(instance.id, waitingSignal))
+        const delivered = await bounded(args.store.getSignal(instance.id, waitingSignal, { signal: controller.signal }))
         if (isValidSignal(delivered, instance.id, waitingSignal)) signal = delivered
       }
     }
@@ -435,10 +437,13 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
   const result: WorkflowDispatchResult = { claimed: 0, advanced: 0, compensated: 0, retried: 0, deferred: 0, stalled: 0, leaseLost: 0, failed: 0 }
   if (args.signal?.aborted) return result
   // Instances without a stored authority are never claimed: they wait, untouched, instead of failing, and are counted and reported.
-  const claims = await args.store.claimDue({ workerId: args.workerId, limit: args.claimLimit, leaseDurationMs: args.leaseDurationMs, now: validNow(now), requireAuthority: true })
-  if (typeof args.store.countWithoutAuthority === "function") {
+  // The stop signal gates new work: claiming and counting fail before their I/O once it fires. A claim that is already held is
+  // still handed back below (a deliberate, documented post-abort call), so no attempt is lost to a shutdown.
+  const gated = guardStop(args.store, WORKFLOW_STORE_IO, args.signal, clock)
+  const claims = await gated.claimDue({ workerId: args.workerId, limit: args.claimLimit, leaseDurationMs: args.leaseDurationMs, now: validNow(now), requireAuthority: true })
+  if (typeof gated.countWithoutAuthority === "function") {
     // A failed count is reported, not read as "nothing is waiting".
-    const waiting = await args.store.countWithoutAuthority().catch((error: unknown) => {
+    const waiting = await gated.countWithoutAuthority().catch((error: unknown) => {
       if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.authority_count_failed", severity: "warn", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", errorName: error instanceof Error ? error.name : "unknown" }) })
       return 0
     })

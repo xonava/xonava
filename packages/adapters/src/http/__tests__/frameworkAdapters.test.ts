@@ -131,7 +131,7 @@ describe.each(['fastify', 'hono', 'express', 'fetch', 'next'])('%s HTTP adapter'
     const res = await send('POST', '/api/people/1', '{"name":"Ada"}', { 'content-type': 'application/json', 'idempotency-key': 'key-1' })
     expect(res.status, res.text).toBe(201)
     expect(JSON.parse(res.text)).toEqual({ id: 'existing' })
-    expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ key: 'key-1' }))
+    expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ key: 'key-1' }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(execute).not.toHaveBeenCalled()
     expect(res.headers.get('x-request-id')).toBeTruthy()
   })

@@ -1,3 +1,4 @@
+import type { IoContext } from "../../operation/deadline"
 import type { DurableAuthorityProvenanceV1, ExecutionScopeId } from "../../domain"
 import type { DurableExecutionAuthorityV1 } from "../../security/durableExecutionAuthority"
 import type { ReplayGrant } from "./replayGrant"
@@ -54,17 +55,17 @@ export interface InboxReplayRequest {
   readonly validateReplayEligibility: () => void
 }
 export interface InboxPort {
-  observe(record: InboxRecord): Promise<InboxRecord>
-  get(key: InboxKey): Promise<InboxRecord | null>
+  observe(record: InboxRecord, io?: IoContext): Promise<InboxRecord>
+  get(key: InboxKey, io?: IoContext): Promise<InboxRecord | null>
   /**
    * Runs claimInboxRecord atomically. Stores MUST forward `maxAttempts`; the
    * claim then dead-letters (and returns) a record whose attempts are
    * exhausted instead of claiming it.
    */
-  claim(key: InboxKey, owner: string, leaseMs: number, maxAttempts?: number): Promise<InboxRecord | null>
-  renew(key: InboxKey, token: string, leaseMs: number): Promise<InboxRecord>
-  acknowledge<T>(key: InboxKey, token: string, localMutation: (transaction?: unknown) => Promise<T>): Promise<{ record: InboxRecord; result: T }>
-  scheduleRetry(key: InboxKey, token: string, failureCode: string, delayMs: number, maxAttempts: number): Promise<InboxRecord>
-  deadLetter(key: InboxKey, token: string, failureCode: string): Promise<InboxRecord>
-  replay(key: InboxKey, request: InboxReplayRequest): Promise<InboxRecord>
+  claim(key: InboxKey, owner: string, leaseMs: number, maxAttempts?: number, io?: IoContext): Promise<InboxRecord | null>
+  renew(key: InboxKey, token: string, leaseMs: number, io?: IoContext): Promise<InboxRecord>
+  acknowledge<T>(key: InboxKey, token: string, localMutation: (transaction?: unknown) => Promise<T>, io?: IoContext): Promise<{ record: InboxRecord; result: T }>
+  scheduleRetry(key: InboxKey, token: string, failureCode: string, delayMs: number, maxAttempts: number, io?: IoContext): Promise<InboxRecord>
+  deadLetter(key: InboxKey, token: string, failureCode: string, io?: IoContext): Promise<InboxRecord>
+  replay(key: InboxKey, request: InboxReplayRequest, io?: IoContext): Promise<InboxRecord>
 }

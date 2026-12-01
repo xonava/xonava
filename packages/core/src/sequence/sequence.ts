@@ -1,3 +1,5 @@
+import { guardIo } from "../operation/ioGuard"
+import { SEQUENCE_STORE_IO } from "../operation/ioPorts"
 import { ConfigurationError } from "../domain"
 import type { SequenceAllocation, SequenceAllocationRequest, SequenceDefinition, SequenceResetPeriod, SequenceStore } from "./types"
 
@@ -68,7 +70,7 @@ export async function allocateSequence(store: SequenceStore, request: SequenceAl
   if (!request || typeof request.scopeId !== "string" || !request.scopeId || request.scopeId.length > 1024 || /[\0\r\n]/.test(request.scopeId)) throw new ConfigurationError("Sequence scope is invalid")
   const definition = validateSequenceDefinition(request.definition)
   const period = sequencePeriod(definition.reset, request.at ?? now(), definition.timeZone)
-  const value = await store.next(request.scopeId, definition.name, period)
+  const value = await guardIo(store, SEQUENCE_STORE_IO, { clock: { now }, ...(request.io !== undefined ? { io: request.io } : {}) }).next(request.scopeId, definition.name, period)
   if (!Number.isSafeInteger(value) || value < 1) throw new ConfigurationError("Sequence store returned an invalid value")
   const periodToken = definition.periodFormat === "none" ? "" : `${definition.periodFormat === "compact" ? period.replaceAll("-", "") : period}${definition.periodSeparator}`
   const formatted = `${definition.prefix ?? ""}${periodToken}${String(value).padStart(definition.padding, "0")}`

@@ -1,3 +1,5 @@
+import { guardIo } from "../operation/ioGuard"
+import { JOB_STORE_IO, SCHEDULE_STORE_IO } from "../operation/ioPorts"
 import type { TimerClock } from "../kernel/clock"
 import type { JobStore, NewJob, CronTimezoneAdapter, JobRequester, JobStatus, PriorScheduleExecutionStatus, ScheduleQuarantine } from "./types"
 import { assertTimerDelayWithinLimit, MAX_SCHEDULE_FAILURE_COUNT, scheduleCorrelationId } from "./types"
@@ -124,11 +126,22 @@ export async function materializeDueSchedules(args: {
   calendarExclusionProvider?: { isExcluded(key: string, instant: Date): Promise<boolean> }
   /** See ScheduleFailureBackoff; defaults to DEFAULT_SCHEDULE_FAILURE_BACKOFF. */
   failureBackoff?: ScheduleFailureBackoff
+  /**
+   * The dispatcher's stop signal. Once aborted, nothing is claimed and every schedule-store and job-store call fails before
+   * its I/O: a claimed schedule keeps its lease until it lapses, is claimed again, and its idempotency-keyed job is not
+   * duplicated. A schedule that fails because of the stop is not charged a failure.
+   */
+  signal?: AbortSignal
 }): Promise<MaterializeResult> {
   if (typeof args.workerId !== "string" || args.workerId.trim().length === 0) throw new ConfigurationError("Schedule workerId must be a non-empty string.")
   const limit = args.limit ?? 20
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_SCHEDULE_CLAIM_LIMIT) throw new ConfigurationError(`Schedule claim limit must be an integer between 1 and ${MAX_SCHEDULE_CLAIM_LIMIT}.`)
   const result: MaterializeResult = { schedulesProcessed: 0, jobsEnqueued: 0, errors: [] }
+  if (args.signal?.aborted) return result
+  if (args.signal !== undefined) {
+    const guard = { clock: args.renewalClock ?? systemScheduleRenewalClock, io: { signal: args.signal } }
+    args = { ...args, scheduleStore: guardIo(args.scheduleStore, SCHEDULE_STORE_IO, guard), jobStore: guardIo(args.jobStore, JOB_STORE_IO, guard) }
+  }
   const now = args.now ?? new Date()
   if (!(now instanceof Date) || Number.isNaN(now.getTime())) throw new ConfigurationError("Schedule materialization time must be a valid Date.")
   const log = createTelemetryLogger(args.telemetry, "execution.schedule", () => new Date())
@@ -398,7 +411,7 @@ export async function materializeDueSchedules(args: {
       // P2-04 observability: release lease on failure - don't advance past
       // failed occurrence, but back off so a persistently failing schedule
       // (it sorts first by nextRunAt) cannot starve healthy schedules.
-      if (!isLeaseLost && failureCountValid) {
+      if (!isLeaseLost && failureCountValid && args.signal?.aborted !== true) {
         // This failure is the next one in a row; the store increments the persisted counter in the same fenced write.
         const consecutiveFailures = Math.min(claim.consecutiveFailures + 1, MAX_SCHEDULE_FAILURE_COUNT)
         // Clamped to the Date range: a very large maxDelayMs must not make retryAt an Invalid Date, whose toISOString()

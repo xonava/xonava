@@ -1,4 +1,5 @@
 import type { Clock } from "../kernel/clock"
+import type { IoContext } from "../operation/deadline"
 import { ConfigurationError, TenantScopeViolationError } from "../domain/errors"
 import { executionScopesEqual, validateExecutionScope, type ExecutionScope } from "../domain/executionScope"
 import { assertIssuedDurableExecutionAuthority, encodeDurableExecutionAuthority, type DurableExecutionAuthorityV1, type ExecutionAuthorityContext } from "../security/durableExecutionAuthority"
@@ -171,7 +172,15 @@ export class InvalidJobPayloadError extends PermanentJobError {
   }
 }
 
-export interface ClaimDueJobsArgs {
+/**
+ * Every argument object of an args-style port (the job store, the schedule store) carries an optional `io`: an expired
+ * `io.deadline` or aborted `io.signal` fails the call before any I/O starts, and a store may forward `io.signal` to its driver.
+ */
+export interface IoArgs {
+  readonly io?: IoContext
+}
+
+export interface ClaimDueJobsArgs extends IoArgs {
   /**
    * Claim only jobs that carry a stored execution authority. The dispatcher always sets it, so
    * jobs written before authority existed stay pending, untouched, until the operator backfills their authority or re-enqueues
@@ -185,7 +194,7 @@ export interface ClaimDueJobsArgs {
   now?: Date
 }
 
-export interface RenewLeaseArgs {
+export interface RenewLeaseArgs extends IoArgs {
   jobId: string
   workerId: string
   claimToken: string
@@ -201,7 +210,7 @@ export class CorruptJobMetadataError extends PermanentJobError {
 }
 
 /** Begins the attempt of a reserved job: counts it and records the start, fenced on the reservation's token. */
-export interface StartJobArgs {
+export interface StartJobArgs extends IoArgs {
   jobId: string
   workerId: string
   claimToken: string
@@ -229,7 +238,7 @@ export interface JobStoreCapabilities {
   readonly atomicTerminalHistory: boolean
 }
 
-export interface CompleteJobArgs {
+export interface CompleteJobArgs extends IoArgs {
   jobId: string
   workerId: string
   claimToken: string
@@ -360,7 +369,7 @@ export interface CronTimezoneAdapter {
 }
 
 
-export interface RetryJobArgs {
+export interface RetryJobArgs extends IoArgs {
   jobId: string
   workerId: string
   claimToken: string
@@ -370,7 +379,7 @@ export interface RetryJobArgs {
 }
 
 /** Hands a claimed job back without consuming an attempt (e.g. this worker lacks its definition). */
-export interface ReleaseJobArgs {
+export interface ReleaseJobArgs extends IoArgs {
   jobId: string
   workerId: string
   claimToken: string
@@ -380,7 +389,7 @@ export interface ReleaseJobArgs {
   reason: string
 }
 
-export interface FailJobArgs {
+export interface FailJobArgs extends IoArgs {
   jobId: string
   workerId: string
   claimToken: string
@@ -432,17 +441,17 @@ export function assertJobScopeMatches(executionScope: ExecutionScope, definition
   }
 }
 
-export interface GetJobByIdArgs {
+export interface GetJobByIdArgs extends IoArgs {
   id: string
   requester: JobRequester
 }
 
-export interface GetByCorrelationIdArgs {
+export interface GetByCorrelationIdArgs extends IoArgs {
   correlationId: string
   requester: JobRequester
 }
 
-export interface GetLatestPriorScheduleExecutionArgs {
+export interface GetLatestPriorScheduleExecutionArgs extends IoArgs {
   scheduleId: string
   beforeOccurrence: Date
   requester: JobRequester
@@ -453,18 +462,18 @@ export function scheduleCorrelationId(scheduleId: string): string {
   return `sched:${scheduleId}`
 }
 
-export interface GetByIdempotencyKeyArgs {
+export interface GetByIdempotencyKeyArgs extends IoArgs {
   key: string
   requester: JobRequester
 }
 
-export interface CancelJobArgs {
+export interface CancelJobArgs extends IoArgs {
   jobId: string
   requester: JobRequester
   reason?: string
 }
 
-export interface FindPendingArgs {
+export interface FindPendingArgs extends IoArgs {
   requester: JobRequester
   jobType?: string
   limit?: number
@@ -479,7 +488,7 @@ export function encodeScheduleAuthority(authority: DurableExecutionAuthorityV1 |
   return encodeEnqueueAuthority(authority, schedule)
 }
 
-export interface EnqueueJobArgs {
+export interface EnqueueJobArgs extends IoArgs {
   requester: JobRequester
   job: NewJob
   /**
@@ -557,7 +566,7 @@ export interface JobStore {
    * Optional: how many claimable-in-principle jobs (pending or retrying) have no stored execution authority. The dispatcher
    * warns with this count on every dispatch; operators can read it to see what is waiting.
    */
-  countWithoutAuthority?(args: { requester: JobRequester }): Promise<number>
+  countWithoutAuthority?(args: { requester: JobRequester } & IoArgs): Promise<number>
 }
 
 export class JobIdempotencyConflictError extends Error {
@@ -738,7 +747,7 @@ export interface ScheduleQuarantine {
   readonly reason: ScheduleQuarantineReason
 }
 
-export interface ClaimDueSchedulesArgs {
+export interface ClaimDueSchedulesArgs extends IoArgs {
   workerId: string
   limit: number
   now?: Date
@@ -751,7 +760,7 @@ export interface ClaimDueSchedulesArgs {
   onQuarantined?: (quarantine: ScheduleQuarantine) => void
 }
 
-export interface AdvanceScheduleArgs {
+export interface AdvanceScheduleArgs extends IoArgs {
   scheduleId: string
   workerId: string
   nextRunAt: Date | null
@@ -791,7 +800,7 @@ export function scheduleOccurrencesConsumed(args: Pick<AdvanceScheduleArgs, "las
   return args.lastStatus === "fired" ? 1 : 0
 }
 
-export interface ReleaseScheduleArgs {
+export interface ReleaseScheduleArgs extends IoArgs {
   scheduleId: string
   workerId: string
 }

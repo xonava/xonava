@@ -1,3 +1,4 @@
+import type { IoContext } from "../operation/deadline"
 import { ConfigurationError } from "../domain/errors"
 import type { WorkflowStatus } from "./types"
 
@@ -45,7 +46,7 @@ export interface WorkflowSignalPruneResult {
 
 /** A workflow store that can delete settled signal receipts. Calls are safe to repeat and to overlap with delivery and dispatch. */
 export interface WorkflowSignalRetentionPort {
-  prune(request: WorkflowSignalPruneRequest): Promise<WorkflowSignalPruneResult>
+  prune(request: WorkflowSignalPruneRequest, io?: IoContext): Promise<WorkflowSignalPruneResult>
 }
 
 export function validateWorkflowSignalPrune(request: WorkflowSignalPruneRequest): { readonly olderThanMs: number; readonly limit: number } {
