@@ -144,8 +144,8 @@ created by the shipped migrations and mapped with the adapter's own `@xonava/ada
 definitions; the suites create none of them by hand. The suites also run the temporal history and sequence stores of each adapter on those same shipped tables and record three
 `checks` (not guarantee ids): `temporal.atomicAppend` (racing creates commit exactly one revision; appends the lifecycle or the
 clock refuse leave no revision and do not move the head), `temporal.monotonicRevision` (concurrent appends are numbered without
-gaps or repeats) and `sequence.atomicGapless` (concurrent allocations are unique and gapless per scope, name and period). The
-release check requires all three in every adapter's evidence. The suites no longer emit the delivery, job, schedule and workflow
+gaps or repeats) `sequence.atomicGapless` (concurrent allocations are unique and gapless per scope, name and period) and `batch.semanticAtomic` (a semantic atomic batch of every command kind commits as one unit, a conditional write that matches no row rolls every participant back wherever it sits, a lost idempotency reservation fails the unit, and a tenant-scoped provider cannot write another tenant's data). The
+release check requires all four in every adapter's evidence. The suites no longer emit the delivery, job, schedule and workflow
 `checks` or MySQL's `lease.fenced`, which only exercised hand-written SQL; those stores have their own differential suites against
 the same engines, but they are not certification evidence.
 
