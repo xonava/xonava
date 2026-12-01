@@ -1,0 +1,57 @@
+import { describe, expect, it } from "vitest"
+import { defineWorkflow } from "../workflowDefinition"
+import { dispatchWorkflows, type WorkflowDispatcherClock } from "../workflowDispatcher"
+import { createWorkflowRegistry } from "../workflowRegistry"
+import type { WorkflowClaim, WorkflowInstance, WorkflowStepResult } from "../types"
+import type { WorkflowStore } from "../store"
+import { ValidationError } from "../../domain/errors"
+import { SPAN_ATTRIBUTES, SPAN_NAMES, type TracingPort } from "../../telemetry/tracing"
+import { createRecordingTracing } from "../../telemetry/__tests__/recordingTracing"
+import { testAuthority } from "../../execution/__tests__/authorityFixtures"
+
+const clock: WorkflowDispatcherClock = { now: () => new Date("2026-10-01T00:00:00.000Z"), setTimeout: (callback, ms) => setTimeout(callback, ms), clearTimeout: (handle) => clearTimeout(handle as never) } as never
+
+function instance(): WorkflowInstance {
+  const at = clock.now()
+  return { id: "wf-SECRET-1", workflowType: "order", workflowVersion: 2, executionScope: { kind: "tenant", tenantId: "tenant-SECRET" }, status: "pending", currentStep: "reserve", variables: { note: "variables-SECRET" }, stepAttempt: 1, compensationStack: [], waitingSignal: null, wakeAt: null, outcome: null, revision: 1, leaseOwner: "worker", claimToken: "token", leaseExpiresAt: new Date(at.getTime() + 600), createdAt: at, updatedAt: at, failure: null, authority: testAuthority({ kind: "tenant", tenantId: "tenant-SECRET" }) } as WorkflowInstance
+}
+
+function run(execute: () => Promise<WorkflowStepResult>, tracing: TracingPort, failClaim = false) {
+  const claim: WorkflowClaim = { instance: instance(), workerId: "worker", claimToken: "token" }
+  const store = {
+    claimDue: async () => { if (failClaim) throw new TypeError("db down"); return [claim] },
+    renewLease: async () => true, assertLease: async () => true, commit: async () => true,
+  } as unknown as WorkflowStore
+  const registry = createWorkflowRegistry()
+  registry.register(defineWorkflow({ type: "order", version: 2, initialStep: "reserve", steps: { reserve: { name: "reserve", datasource: "primary", execute, retry: { maxAttempts: 1, initialDelayMs: 1, backoffMultiplier: 1, maxDelayMs: 1, jitter: "none" } } }, decodeVariables: (value) => value as Record<string, unknown> }))
+  return dispatchWorkflows({ store, registry, workerId: "worker", claimLimit: 5, leaseDurationMs: 600, stepTimeoutMs: 50, clock, tracing })
+}
+
+describe("workflow dispatcher spans", () => {
+  it("traces the claim and a step with the workflow type and version only", async () => {
+    const tracing = createRecordingTracing()
+    await expect(run(async () => ({ kind: "complete" }), tracing)).resolves.toMatchObject({ claimed: 1, advanced: 1 })
+    expect(tracing.spans.map((span) => [span.name, span.status])).toEqual([[SPAN_NAMES.workflowClaim, "ok"], [SPAN_NAMES.workflowStep, "ok"]])
+    expect(tracing.byName(SPAN_NAMES.workflowStep)[0]!.attributes).toEqual({ [SPAN_ATTRIBUTES.workflowType]: "order", [SPAN_ATTRIBUTES.workflowVersion]: 2, [SPAN_ATTRIBUTES.outcome]: "ok" })
+    const serialized = JSON.stringify(tracing.spans)
+    for (const secret of ["wf-SECRET-1", "tenant-SECRET", "variables-SECRET", "token"]) expect(serialized).not.toContain(secret)
+  })
+
+  it("records a failed step with an outcome code and not the step's message", async () => {
+    const tracing = createRecordingTracing()
+    await expect(run(async () => { throw new ValidationError("input-SECRET") }, tracing)).resolves.toMatchObject({ failed: 1 })
+    expect(tracing.byName(SPAN_NAMES.workflowStep)[0]).toMatchObject({ status: "error", attributes: { [SPAN_ATTRIBUTES.outcome]: "error", [SPAN_ATTRIBUTES.errorCode]: "WORKFLOW_FAILED", [SPAN_ATTRIBUTES.errorClass]: "WorkflowOutcome" } })
+    expect(JSON.stringify(tracing.spans)).not.toContain("input-SECRET")
+  })
+
+  it("ends the claim span as an error when the store cannot claim", async () => {
+    const tracing = createRecordingTracing()
+    await expect(run(async () => ({ kind: "complete" }), tracing, true)).rejects.toThrow("db down")
+    expect(tracing.byName(SPAN_NAMES.workflowClaim)[0]).toMatchObject({ status: "error", attributes: { [SPAN_ATTRIBUTES.errorClass]: "TypeError" } })
+  })
+
+  it("is unaffected by a tracer that throws", async () => {
+    const throwing: TracingPort = { startSpan: () => { throw new Error("down") }, inject: () => { throw new Error("down") }, extract: () => { throw new Error("down") } }
+    await expect(run(async () => ({ kind: "complete" }), throwing)).resolves.toMatchObject({ claimed: 1, advanced: 1 })
+  })
+})

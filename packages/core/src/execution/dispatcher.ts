@@ -20,6 +20,7 @@ import { assertJobScopeMatches, assertTimerDelayWithinLimit } from "./types"
 import { createExecutionContext } from "./executionContext"
 import { ConfigurationError } from "../domain"
 import { DurableExecutionAuthorityError, requiresExecutionAuthorityRevalidation, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator, type ExecutionAuthorityWork } from "../security/durableExecutionAuthority"
+import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanFailed, endSpanOk, startSpan, type TracingPort } from "../telemetry/tracing"
 import { createTelemetryLogger, type TelemetryLogger, type TelemetryPort } from "../telemetry/telemetry"
 
 export const MAX_STORED_JOB_PAYLOAD_BYTES = 1024 * 1024
@@ -81,6 +82,8 @@ export interface DispatcherConfig {
   requester: JobRequester
   clock?: DispatcherClock
   telemetry?: TelemetryPort
+  /** Optional tracing: a `xonava.job.claim` span per tick and a `xonava.job.run` span per claimed job. */
+  tracing?: TracingPort
   timeoutPolicy?: JobTimeoutPolicy
   idGenerator?: () => string
   /** See DEFAULT_UNKNOWN_DEFINITION_MAX_DEFERRAL_MS. */
@@ -252,14 +255,22 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   // counted and reported below. (A job that reaches the worker without authority anyway still fails closed with AUTHORITY_MISSING.)
   if (config.signal?.aborted) return result
   const gated = stopGatedStore(config, clock)
-  const jobs = await gated.claimDue({
-    requireAuthority: true,
-    limit: config.claimLimit,
-    workerId: config.workerId,
-    leaseDurationMs: config.leaseDurationMs,
-    requester: config.requester,
-    now: clock.now(),
-  })
+  const claimSpan = startSpan(config.tracing, SPAN_NAMES.jobClaim, { kind: "internal" })
+  let jobs: Awaited<ReturnType<JobStore["claimDue"]>>
+  try {
+    jobs = await gated.claimDue({
+      requireAuthority: true,
+      limit: config.claimLimit,
+      workerId: config.workerId,
+      leaseDurationMs: config.leaseDurationMs,
+      requester: config.requester,
+      now: clock.now(),
+    })
+  } catch (error) {
+    endSpanError(claimSpan, error)
+    throw error
+  }
+  endSpanOk(claimSpan)
   result.claimed = jobs.length
   if (typeof gated.countWithoutAuthority === "function") {
     // A failed count is reported, not read as "nothing is waiting".
@@ -275,10 +286,14 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   for (const job of jobs) {
     // One job's failure outside executeJob's own error paths (a throwing idGenerator or clock, a context that cannot be
     // built) must stay with that job: rejecting here would strand the other claimed jobs until their leases lapse.
+    const runSpan = startSpan(config.tracing, SPAN_NAMES.jobRun, { kind: "internal", attributes: { [SPAN_ATTRIBUTES.jobType]: String(job.jobType), [SPAN_ATTRIBUTES.jobVersion]: job.jobVersion } })
     const outcome = await executeJob({ ...config, job, log, clock }).catch(async (error: unknown): Promise<JobOutcome> => {
+      endSpanError(runSpan, error)
       log.error("Job execution setup failed", { jobId: job.id, jobType: job.jobType, error: errorMessage(error) })
       return releaseAfterSetupFailure({ ...config, job, log, clock }, `Job execution failed before the handler ran: ${errorMessage(error)}`)
     })
+    if (outcome.kind === "succeeded") endSpanOk(runSpan)
+    else endSpanFailed(runSpan, { code: `JOB_${outcome.kind.toUpperCase()}`, className: "JobOutcome" })
     if (outcome.kind === "succeeded") result.succeeded++
     else if (outcome.kind === "failed") result.failed++
     else if (outcome.kind === "retried") result.retried++

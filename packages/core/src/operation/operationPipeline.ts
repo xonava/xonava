@@ -6,6 +6,7 @@ import type { AtomicBatchOperationDefinition, OperationDefinition } from "./oper
 import type { InternalOperationRunContext } from "./operationRunContext"
 import { validateOperationDefinition } from "./validateOperationDefinition"
 import { emitTelemetry, explicitlySafeTelemetryAttributes } from "../telemetry/telemetry"
+import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanOk, startSpan } from "../telemetry/tracing"
 import { ConfigurationError, FrameworkCoreError } from "../domain/errors"
 import { assertExecutionActive } from "./deadline"
 
@@ -103,7 +104,18 @@ async function executeValidatedOperation<TInput, TResult, TCommand>(args: {
 }): Promise<{ result: TResult; operation: InternalOperationRunContext; committed: boolean }> {
   const committed = true
   const parent = args.nested?.parent
+  // One span per run; a nested run is a child of its parent's span. Tracing is observational: startSpan never throws.
+  const span = startSpan(args.operation.services.tracing, SPAN_NAMES.operation, {
+    kind: "internal",
+    ...(parent?.traceSpan !== undefined ? { parent: parent.traceSpan } : {}),
+    attributes: {
+      [SPAN_ATTRIBUTES.operationKey]: String(args.definition.key),
+      [SPAN_ATTRIBUTES.operationKind]: args.definition.kind ?? "read",
+      ...(typeof args.operation.persistence.dialect === "string" ? { [SPAN_ATTRIBUTES.dialect]: args.operation.persistence.dialect } : {}),
+    },
+  })
   const operation = createOperationRunContext(args.operation, {
+    traceSpan: span,
     ...(parent?.correlationId !== undefined ? { correlationId: parent.correlationId } : {}),
     // Post-commit failures of a child are failures of the whole operation.
     ...(parent !== undefined ? { effectFailures: parent.effectFailures } : {}),
@@ -119,9 +131,13 @@ async function executeValidatedOperation<TInput, TResult, TCommand>(args: {
       : await runStandardOperation({ operation, definition: args.definition, input: args.input, createNestedInvoke, ...(notRouteBound ? { nested: true } : {}), ...(joinedParent && args.nested ? { joinedParent, joinedScope: args.nested.scope.assertOpen } : {}), ...(args.onBusinessResult ? { onBusinessResult: args.onBusinessResult } : {}) })
     joinedPendingParent = joinedParent !== undefined
     emitCompleted(operation, args.definition, startedAt, operation.effectFailures.length > 0 ? "committed_with_effect_failures" : "success")
+    endSpanOk(span)
     return { result, operation, committed }
   } catch (error) {
     emitCompleted(operation, args.definition, startedAt, error instanceof OperationCommittedEffectError ? "committed_with_effect_failures" : "error", error)
+    // A committed operation whose post-commit effects failed committed: its span is not an error.
+    if (error instanceof OperationCommittedEffectError) endSpanOk(span)
+    else endSpanError(span, error)
     throw error
   } finally {
     // Every run is disposed on every path. A joined child's post-commit work
