@@ -35,18 +35,18 @@ function createPort(acquire: SerializedResponseIdempotencyPort["acquire"]): impo
   return { acquire, renew: vi.fn(async () => undefined), markCommittedInTransaction: vi.fn(async () => undefined), complete: vi.fn(async () => undefined) }
 }
 
-function createHandler(deps: FrameworkAdapterDeps, execute: ReturnType<typeof vi.fn>, idempotency?: { required?: boolean }, toResponse?: (result: unknown) => Response, scope: "platform" | "tenant" = "platform") {
+function createHandler(deps: FrameworkAdapterDeps, execute: ReturnType<typeof vi.fn>, idempotency: { mode: "required" | "forbidden" } = { mode: "required" }, toResponse?: (result: unknown) => Response, scope: "platform" | "tenant" = "platform") {
   return createFrameworkWriteHandler({
     adapterDeps: deps,
     requestNormalization: normalizationByDeps.get(deps) ?? canonicalRequestNormalization(undefined, "test.module"),
-    scope: { scope, ...(idempotency ? { idempotency } : {}) },
+    scope: { scope },
     moduleKey: "test.module",
     action: "create",
     skipCapabilityCheck: true,
     runtimeCapabilities: { deferredExecution: true, cache: true },
     createPersistence: () => persistence,
     resolveResourceIdentity: () => ({ entity: "test.module", id: "resource-1" }),
-    definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute } as never,
+    definition: { key: "test.module.create", kind: "mutation", idempotency, atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute } as never,
     resolveInput: vi.fn(async () => ({})),
     recoverCommittedResponse: vi.fn(async () => ({ id: "recovered" })),
     ...(toResponse ? { toResponse } : {}),
@@ -81,7 +81,7 @@ describe("framework write handler idempotency", () => {
   it("uses the exact tenant scope id for delimiter-sharing tenant IDs", async () => {
     const acquire = vi.fn<SerializedResponseIdempotencyPort["acquire"]>(async () => ({ outcome: "acquired", token: "token" }))
     const port = createPort(acquire)
-    const handler = createHandler(createDeps(port, "a:b"), vi.fn(async () => ({ id: "created" })), { required: true }, undefined, "tenant")
+    const handler = createHandler(createDeps(port, "a:b"), vi.fn(async () => ({ id: "created" })), { mode: "required" }, undefined, "tenant")
 
     await handler(new Request("https://example.test", {
       method: "POST", body: "{}", headers: { "content-type": "application/json", "Idempotency-Key": "key-1" },
@@ -90,11 +90,11 @@ describe("framework write handler idempotency", () => {
     expect(acquire.mock.calls[0]?.[0].scope).toBe(`${encodeExecutionScopeId({ kind: "tenant", tenantId: "a:b" })}:test.module:create:principal:${encodeExecutionScopeId({ kind: "tenant", tenantId: "a:b" })}:human:actor-1:human:actor-1`)
   })
 
-  it("leaves requests without a key unchanged when idempotency is optional", async () => {
+  it("runs a forbidden operation without a key and without touching the idempotency port", async () => {
     const execute = vi.fn(async () => ({ id: "created" }))
     const acquire = vi.fn<SerializedResponseIdempotencyPort["acquire"]>()
     const port = createPort(acquire)
-     const response = await createHandler(createDeps(port), execute)(new Request("https://example.test", { method: "POST", body: "{}", headers: { "content-type": "application/json" } }))
+     const response = await createHandler(createDeps(port), execute, { mode: "forbidden" })(new Request("https://example.test", { method: "POST", body: "{}", headers: { "content-type": "application/json" } }))
 
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ id: "created" })
@@ -105,7 +105,7 @@ describe("framework write handler idempotency", () => {
     const execute = vi.fn(async () => ({ id: "created" }))
     const conflictAcquire: SerializedResponseIdempotencyPort["acquire"] = async () => ({ outcome: "conflict" })
     const port = createPort(conflictAcquire)
-     const required = await createHandler(createDeps(port), execute, { required: true })(new Request("https://example.test", { method: "POST", body: "{}", headers: { "content-type": "application/json" } }))
+     const required = await createHandler(createDeps(port), execute, { mode: "required" })(new Request("https://example.test", { method: "POST", body: "{}", headers: { "content-type": "application/json" } }))
     expect(required.status).toBe(400)
     expect(await required.json()).toEqual({ error: "A required request header is missing", code: "REQUIRED_HEADER_MISSING", details: { header: "Idempotency-Key" } })
 
@@ -145,7 +145,7 @@ describe("framework write handler idempotency", () => {
       runtimeCapabilities: { deferredExecution: true, cache: true },
       createPersistence: () => persistence,
       resolveResourceIdentity: () => ({ entity: "test.module", id: "row-1", version: 1 }),
-      definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute: async () => ({ id: "created" }) } as never,
+      definition: { key: "test.module.create", kind: "mutation", idempotency: { mode: "required" }, atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute: async () => ({ id: "created" }) } as never,
       validation: {
         params: { parse: (value: unknown) => value, parseAsync: async (value: unknown) => value },
         body: { parse: (value: unknown) => value, parseAsync: async (value: unknown) => value },

@@ -77,6 +77,9 @@ export function makeWrite(
   } = {},
 ) {
   const port = options.port ?? scriptedPort()
+  // A handler that configures a resource identity or recovery is an idempotent one (`required`); the rest take no key.
+  const idempotentConfigured = over.resolveResourceIdentity !== undefined || over.recoverCommittedResponse !== undefined
+  const policy = (options.definition?.idempotency ?? { mode: idempotentConfigured ? "required" : "forbidden" }) as { mode: string }
   const persistence = options.persistence ?? testPersistence()
   const execute = vi.fn(options.execute ?? (async () => ({ id: "created" })))
   const resolveInput = vi.fn(async (_args: unknown) => ({}))
@@ -100,6 +103,7 @@ export function makeWrite(
     definition: {
       key: `${MODULE}.create`,
       kind: "mutation",
+      idempotency: policy,
       atomicity: { kind: "standard", mode: "required" },
       authorization: allowUnrestricted,
       execute,
@@ -111,7 +115,7 @@ export function makeWrite(
   const handler = createFrameworkWriteHandler(args)
   const send = (init: { key?: string | null; body?: string; headers?: Record<string, string>; url?: string; params?: Record<string, unknown> } = {}) => {
     const headers: Record<string, string> = { ...init.headers }
-    if (init.key !== null) headers["Idempotency-Key"] = init.key ?? "key-1"
+    if (init.key !== null && (init.key !== undefined || policy.mode === "required")) headers["Idempotency-Key"] = init.key ?? "key-1"
     if (init.body !== undefined) headers["content-type"] = "application/json"
     return handler(
       new Request(init.url ?? "https://example.test/things", {
@@ -127,7 +131,7 @@ export function makeWrite(
 
 /** An idempotent handler config: required idempotency needs a resource identity and a recovery function. */
 export const idempotentConfig = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({
-  scope: { scope: "platform", idempotency: { required: true } },
+  scope: { scope: "platform" },
   resolveResourceIdentity: () => ({ entity: "thing", id: "thing-1" }),
   recoverCommittedResponse: async () => ({ id: "recovered" }),
   ...extra,

@@ -200,7 +200,7 @@ describe("readCommittedRecord from a business-action write handler", () => {
     const handler = createFrameworkWriteHandler({
       adapterDeps: deps,
       requestNormalization: { ...base, routeBindings: Object.freeze({ ...base.routeBindings, approve }) },
-      scope: { scope: "tenant", idempotency: { required: true } },
+      scope: { scope: "tenant" },
       moduleKey: MODULE,
       action: "approve",
       skipCapabilityCheck: true,
@@ -209,6 +209,7 @@ describe("readCommittedRecord from a business-action write handler", () => {
       definition: {
         key: `${MODULE}.approve`,
         kind: "mutation",
+        idempotency: { mode: "required" },
         atomicity: { kind: "standard", mode: "required" },
         authorization: allowUnrestricted,
         execute,

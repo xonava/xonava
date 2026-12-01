@@ -45,14 +45,14 @@ function setup(log: string[], options: { failExecute?: boolean } = {}) {
   const handler = createFrameworkWriteHandler({
     adapterDeps: deps,
     requestNormalization: canonicalRequestNormalization(undefined, "test.module"),
-    scope: { scope: "platform", idempotency: { required: true } },
+    scope: { scope: "platform" },
     moduleKey: "test.module",
     action: "create",
     skipCapabilityCheck: true,
     runtimeCapabilities: { deferredExecution: true, cache: true },
     createPersistence: () => persistence,
     definition: {
-      key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" },
+      key: "test.module.create", kind: "mutation", idempotency: { mode: "required" }, atomicity: { kind: "standard", mode: "required" },
       authorization: { authorize: async (args: Parameters<typeof allowUnrestricted.authorize>[0]) => { log.push("pre-image.authorize"); return allowUnrestricted.authorize(args) } },
       execute: async ({ operation }: { operation: { addBestEffortEffect(name: string, run: () => Promise<void>): void } }) => {
         log.push("mutation")

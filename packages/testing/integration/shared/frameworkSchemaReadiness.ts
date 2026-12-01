@@ -110,7 +110,7 @@ export function defineFrameworkSchemaReadinessScenarios(driver: FrameworkSchemaR
     const handlers = CRUD(orders, {
       adapterDeps,
       requestNormalization: ordersRequestNormalization(async () => ({ userId: "alice", tenantId: "t1", sessionId: "s1" })),
-      scope: { scope: "tenant", idempotency: { required: false } },
+      scope: { scope: "tenant" },
       createPersistence: (context) => { queried.push("persistence"); return store.createPersistence(context) },
       getCacheAdapter: async () => ({}) as never,
       schemaGuard: guard,
@@ -125,7 +125,7 @@ export function defineFrameworkSchemaReadinessScenarios(driver: FrameworkSchemaR
     const handlers = CRUD(orders, {
       adapterDeps,
       requestNormalization: ordersRequestNormalization(async () => ({ userId: "alice", tenantId: "t1", sessionId: "s1" })),
-      scope: { scope: "tenant", idempotency: { required: false } },
+      scope: { scope: "tenant" },
       createPersistence: inMemoryOrders([]).createPersistence,
       getCacheAdapter: async () => ({}) as never,
       schemaGuard: driver.migratedGuard("primary"),

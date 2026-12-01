@@ -42,6 +42,7 @@ export function createDeleteHandler<
   > = {
     key: `${options.moduleKey}.delete`,
     kind: "mutation",
+    idempotency: { mode: "required" },
     atomicity: { kind: "standard", mode: "required" },
     ...(options.crud?.delete?.beforeDelete
       ? {

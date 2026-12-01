@@ -136,7 +136,7 @@ export function compileInvariantManifest(input: CompileInvariantManifestInput): 
     entries.push({
       id: `route:${route.routeKey}`,
       operationKey: route.operationKey,
-      entryPoint: routeEntryPoint(route),
+      entryPoint: routeEntryPoint(route, runner),
       operation: operationSection(runner, planOperations.get(route.operationKey)!),
     })
   }
@@ -158,7 +158,7 @@ export function compileInvariantManifest(input: CompileInvariantManifestInput): 
   }, true)
 }
 
-function routeEntryPoint(route: CompiledRoutePlan): InvariantEntryPoint {
+function routeEntryPoint(route: CompiledRoutePlan, runner: AnyOperationRunner): InvariantEntryPoint {
   const scope = route.scopeResolution
   return {
     boundByRoute: true,
@@ -170,8 +170,9 @@ function routeEntryPoint(route: CompiledRoutePlan): InvariantEntryPoint {
     scope: scope.kind === "fixed"
       ? { kind: "fixed", scopeKind: scope.scope.kind }
       : { kind: "resolver", resolverKey: scope.resolverKey, allowedTargetKinds: sortedCopy(scope.allowedTargetKinds) },
-    idempotency: route.mutation.allowed
-      ? { applicable: true, requirement: route.mutation.idempotencyRequirement }
+    // The requirement is the bound operation's own idempotency policy mode, never a restatement on the route.
+    idempotency: route.mutation.allowed && runner.definition.kind === "mutation"
+      ? { applicable: true, requirement: runner.definition.idempotency.mode }
       : { applicable: false },
   }
 }

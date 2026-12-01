@@ -54,7 +54,7 @@ interface Node { readonly name: string; readonly fail?: boolean; readonly catche
 /** Builds a chain of nested operations; each writes its own row, then invokes its child. */
 function chain(node: Node, afterCommit: string[]): OperationDefinition<Record<string, never>, string> {
   return mutation<Record<string, never>, string>({
-    key: node.name, kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+    key: node.name, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
     execute: async ({ operation }) => {
       write(operation.persistence, node.name)
       if (node.child) {
@@ -99,7 +99,7 @@ describe("nested atomicity contract: abort-parent", () => {
   it("does not let the parent commit its own earlier or later writes after a caught child failure", async () => {
     const provider = recordingProvider()
     const parent = mutation<Record<string, never>, string>({
-      key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+      key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
       execute: async ({ operation }) => {
         write(operation.persistence, "parent:before")
         await operation.invoke(chain({ name: "child", fail: true }, []), {}).catch(() => undefined)
@@ -161,7 +161,7 @@ describe("nested atomicity contract: abort-parent", () => {
   it("aborts the root when a successful child is followed by a failing sibling", async () => {
     const provider = recordingProvider()
     const parent = mutation<Record<string, never>, string>({
-      key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+      key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
       execute: async ({ operation }) => {
         await operation.invoke(chain({ name: "first" }, []), {})
         await operation.invoke(chain({ name: "second", fail: true }, []), {}).catch(() => undefined)

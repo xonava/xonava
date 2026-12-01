@@ -91,6 +91,7 @@ function batch(extra: Record<string, unknown> = {}): never {
   return {
     key: "ab",
     kind: "mutation",
+    idempotency: { mode: "forbidden" },
     authorization: allow,
     atomicity: { kind: "atomic-batch" },
     prepare: () => ({ commands: ["c1"], result: { ok: true } }),

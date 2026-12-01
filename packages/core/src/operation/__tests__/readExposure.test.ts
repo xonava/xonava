@@ -35,10 +35,10 @@ describe("read operation exposure validation", () => {
     }
   })
   it("refuses a mutation that declares an exposure, standard or atomic-batch", () => {
-    const mutation = { key: "m", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute }
+    const mutation = { key: "m", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute }
     expect(() => validateOperationDefinition({ ...mutation, exposure: "protected" } as never)).toThrow("Mutation operation m must not declare exposure")
     expect(() => validateOperationDefinition({ ...mutation, exposure: undefined } as never)).toThrow(ConfigurationError)
-    const batch = { key: "b", kind: "mutation", authorization: allow, atomicity: { kind: "atomic-batch" }, unconstrainedCommands: true, prepare: async () => ({ commands: [], result: {} }) }
+    const batch = { key: "b", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "atomic-batch" }, unconstrainedCommands: true, prepare: async () => ({ commands: [], result: {} }) }
     expect(() => validateOperationDefinition({ ...batch, exposure: "public" } as never)).toThrow("Mutation operation b must not declare exposure")
     expect(validateOperationDefinition(batch as never).key).toBe("b")
     expect(validateOperationDefinition(mutation as never).key).toBe("m")

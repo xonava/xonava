@@ -18,6 +18,7 @@ import { createWorkflowRegistry, defineWorkflow, dispatchWorkflows, type Workflo
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../../adapters/src/http/__tests__/canonicalRequest.js"
 import { announcements, createAnnouncementHandlers, type Announcement } from "../../tests/standaloneGuideExample.js"
 import { authorityFor, scheduleAuthorityFor } from "./executionAuthority.js"
+import { inMemoryIdempotencyPort } from "../../tests/inMemoryIdempotencyPort"
 
 /**
  * Platform scope end to end on a real database. A platform entity
@@ -108,7 +109,7 @@ export async function assertPlatformEntityPersistence(provider: PersistenceProvi
 // ---------------------------------------------------------------------------
 
 const json = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => new Request(`https://app.test${path}`, {
-  method, ...(body === undefined ? {} : { body: JSON.stringify(body) }), headers: { "content-type": "application/json", ...headers },
+  method, ...(body === undefined ? {} : { body: JSON.stringify(body) }), headers: { ...(method === "GET" ? {} : { "idempotency-key": "integration-key" }), "content-type": "application/json", ...headers },
 })
 const params = (rowId: string) => ({ params: Promise.resolve({ id: rowId }) })
 const listIds = async (response: Response) => {
@@ -203,13 +204,13 @@ export async function assertPlatformHttp(provider: PersistenceProvider, probe: P
   const admitTenantCredentials = vi.fn(platformRoutes.resolveAdmissionEvidence)
   const createTenantPersistence = vi.fn(() => provider)
   const tenantCredentials = CRUD(unfilteredAnnouncements, {
-    adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: inMemoryIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: {
       ...platformRoutes,
       resolveTrustedSession: async () => trustedSession({ kind: "tenant", tenantId: "tenant-a" }),
       resolveAdmissionEvidence: admitTenantCredentials,
     },
-    scope: { scope: "platform", idempotency: { required: false } },
+    scope: { scope: "platform" },
     createPersistence: createTenantPersistence,
     getCacheAdapter: runtime.getCacheAdapter,
   })
@@ -238,9 +239,9 @@ export async function assertPlatformHttp(provider: PersistenceProvider, probe: P
   await repository.insert(euRow)
   await repository.insert(usRow)
   const filtered = CRUD(euAnnouncements, {
-    adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: inMemoryIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "platform", platformKey: "default" }), "app.announcements"),
-    scope: { scope: "platform", idempotency: { required: false } },
+    scope: { scope: "platform" },
     createPersistence: runtime.createPersistence,
     getCacheAdapter: runtime.getCacheAdapter,
   })
@@ -255,9 +256,9 @@ export async function assertPlatformHttp(provider: PersistenceProvider, probe: P
 
   // Current rule (assertEntityScopeContext): a platform entity is reachable from a platform or system route.
   const fromSystem = CRUD(unfilteredAnnouncements, {
-    adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: inMemoryIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "system", systemKey: "framework" }), "app.announcements"),
-    scope: { scope: "system", idempotency: { required: false } },
+    scope: { scope: "system" },
     createPersistence: runtime.createPersistence,
     getCacheAdapter: runtime.getCacheAdapter,
   })

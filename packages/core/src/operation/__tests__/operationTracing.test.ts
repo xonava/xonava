@@ -67,7 +67,7 @@ function environment(overrides: Record<string, unknown> = {}) {
 
 function mutation(extra: Record<string, unknown> = {}): never {
   return {
-    key: "orders.place", kind: "mutation", authorization: allow,
+    key: "orders.place", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow,
     atomicity: { kind: "standard", mode: "required" },
     execute: async ({ operation }: { operation: { addDurableEffect: (entry: { name: string; outbox: unknown }) => void } }) => { operation.addDurableEffect({ name: "publish", outbox: durableRecord() }); return { ok: true } },
     ...extra,
@@ -170,7 +170,7 @@ describe("operation spans", () => {
   it("makes a nested operation a child of its parent's operation span", async () => {
     const tracing = createRecordingTracing()
     const { env } = environment({ tracing })
-    const child = { key: "orders.audit", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => "child" }
+    const child = { key: "orders.audit", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => "child" }
     await runOperation({ operation: env, definition: mutation({ execute: async ({ operation }: { operation: { invoke: (definition: unknown, input: unknown) => Promise<unknown> } }) => operation.invoke(child, {}) }), input: {} })
     const operations = tracing.byName(SPAN_NAMES.operation)
     expect(operations).toHaveLength(2)
@@ -265,7 +265,7 @@ describe("atomic-batch operations", () => {
     await runOperation({
       operation: env,
       definition: {
-        key: "orders.place", kind: "mutation", authorization: allow, atomicity: { kind: "atomic-batch" },
+        key: "orders.place", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "atomic-batch" },
         prepare: ({ operation }: { operation: { addOutboxRecord: (record: unknown) => void } }) => { operation.addOutboxRecord(durableRecord()); operation.addOutboxRecord(internal); return { commands: ["c"], result: { ok: true } } },
       } as never,
       input: {},
@@ -284,7 +284,7 @@ describe("atomic-batch operations", () => {
       executeAtomicBatch: async (plan: { items: Array<{ kind: string; record?: OutboxRecord }> }) => { plans.push(plan); return plan.items.map((item) => ({ kind: item.kind, result: item })) },
     }
     const { env } = environment({ persistence: batchProvider })
-    await runOperation({ operation: env, definition: { key: "orders.place", kind: "mutation", authorization: allow, atomicity: { kind: "atomic-batch" }, prepare: ({ operation }: { operation: { addOutboxRecord: (record: unknown) => void } }) => { operation.addOutboxRecord(durableRecord()); return { commands: [], result: {} } } } as never, input: {} })
+    await runOperation({ operation: env, definition: { key: "orders.place", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "atomic-batch" }, prepare: ({ operation }: { operation: { addOutboxRecord: (record: unknown) => void } }) => { operation.addOutboxRecord(durableRecord()); return { commands: [], result: {} } } } as never, input: {} })
     expect("traceContext" in plans[0]!.items.find((item) => item.kind === "outbox")!.record!).toBe(false)
   })
 })

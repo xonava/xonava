@@ -225,7 +225,7 @@ describe("MYSQL transaction timeouts (TransactionOptions.timeoutMs)", () => {
       const started = Date.now()
       const failure = await failureOf(runOperation({
         operation: createOperationContext({ persistence: provider, runtimeCapabilities: {} as never, requireMutationPlan: false, deadline: createExecutionDeadline(new Date(Date.now() + 700)) }),
-        definition: { key: "rename-record", kind: "mutation", authorization: { authorize: async () => ({ allowed: true }) }, atomicity: { kind: "standard", mode: "required" }, execute: async ({ operation }: { operation: { persistence: PersistenceProvider } }) => operation.persistence.repository(entity).update("r1", { name: "renamed" }, { optimisticConcurrency: { expectedVersion: 1 } }) } as never,
+        definition: { key: "rename-record", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: { authorize: async () => ({ allowed: true }) }, atomicity: { kind: "standard", mode: "required" }, execute: async ({ operation }: { operation: { persistence: PersistenceProvider } }) => operation.persistence.repository(entity).update("r1", { name: "renamed" }, { optimisticConcurrency: { expectedVersion: 1 } }) } as never,
         input: {},
       }))
       expect(failure).toBeInstanceOf(TimeoutError)

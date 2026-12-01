@@ -157,7 +157,7 @@ describe("operations through the persistence guard", () => {
     })
   }
   const read = (execute: (repo: UnversionedRepository<Row>) => Promise<unknown>) => ({
-    key: "rows.write", kind: "mutation" as const, authorization: allow, atomicity: { kind: "standard" as const, mode: "required" as const },
+    key: "rows.write", kind: "mutation" as const, idempotency: { mode: "forbidden" as const }, authorization: allow, atomicity: { kind: "standard" as const, mode: "required" as const },
     execute: async ({ operation }: { operation: { persistence: PersistenceProvider } }) => execute(operation.persistence.repository(entity) as unknown as UnversionedRepository<Row>),
   })
 

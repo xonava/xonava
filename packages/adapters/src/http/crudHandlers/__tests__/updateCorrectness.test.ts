@@ -7,6 +7,7 @@ import { createUpdateHandler } from "../update"
 import { sameMutationVersion } from "../shared"
 import type { CrudShared } from "../types"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
+import { KEY_HEADER, grantingIdempotencyPort } from "../../__tests__/testIdempotency"
 
 type TestRow = {
   id: string
@@ -72,7 +73,7 @@ function makeOptions(
   } as unknown as PersistenceProvider
   const options = {
     adapterDeps: {
-      assertValidCsrf: () => undefined,
+      assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort,
       resolveAbacBundle: async ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey),
       resolveModuleAuthorizationFacts: allowAllModuleFacts,
     },
@@ -129,7 +130,7 @@ describe("CRUD update correctness", () => {
       new Request(`https://example.test/items/${id}`, {
         method: "PATCH",
         body: JSON.stringify({ name: "after" }),
-        headers: { "content-type": "application/json", "if-match": "1" },
+        headers: { ...KEY_HEADER, "content-type": "application/json", "if-match": "1" },
       }),
       { params: Promise.resolve({ id }) },
     )
@@ -163,7 +164,7 @@ describe("CRUD update correctness", () => {
       new Request(`https://example.test/items/${id}`, {
         method: "PATCH",
         body: JSON.stringify({ name: "committed" }),
-        headers: { "content-type": "application/json", "if-match": "1" },
+        headers: { ...KEY_HEADER, "content-type": "application/json", "if-match": "1" },
       }),
       { params: Promise.resolve({ id }) },
     )
@@ -193,7 +194,7 @@ describe("CRUD update correctness", () => {
       new Request(`https://example.test/items/${id}`, {
         method: "PATCH",
         body: JSON.stringify({ name: "after" }),
-        headers: { "content-type": "application/json", "if-match": '"1"' },
+        headers: { ...KEY_HEADER, "content-type": "application/json", "if-match": '"1"' },
       }),
       { params: Promise.resolve({ id }) },
     )
@@ -223,7 +224,7 @@ describe("CRUD update correctness", () => {
       new Request(`https://example.test/items/${id}`, {
         method: "PATCH",
         body: JSON.stringify({ name: "after" }),
-        headers: { "content-type": "application/json", "if-match": 'W/"1"' },
+        headers: { ...KEY_HEADER, "content-type": "application/json", "if-match": 'W/"1"' },
       }),
       { params: Promise.resolve({ id }) },
     )
@@ -251,7 +252,7 @@ describe("CRUD update correctness", () => {
       new Request(`https://example.test/items/${id}`, {
         method: "PATCH",
         body: JSON.stringify({ name: "after", version: 1 }),
-        headers: { "content-type": "application/json" },
+        headers: { ...KEY_HEADER, "content-type": "application/json" },
       }),
       { params: Promise.resolve({ id }) },
     )
@@ -272,7 +273,7 @@ describe("CRUD update correctness", () => {
     const { shared } = makeOptions(repository)
     const handler = createDeleteHandler(shared)
 
-    const response = await handler(new Request(`https://example.test/items/${id}`, { method: "DELETE" }), { params: Promise.resolve({ id }) })
+    const response = await handler(new Request(`https://example.test/items/${id}`, { method: "DELETE", headers: KEY_HEADER }), { params: Promise.resolve({ id }) })
 
     expect(response.status).toBe(428)
     expect(await response.json()).toEqual({ error: "A precondition header is required", code: "PRECONDITION_REQUIRED", details: { header: "If-Match" } })
@@ -295,7 +296,7 @@ describe("CRUD update correctness", () => {
     const response = await handler(
       new Request(`https://example.test/items/${id}`, {
         method: "DELETE",
-        headers: { "if-match": '"1"' },
+        headers: { ...KEY_HEADER, "if-match": '"1"' },
       }),
       { params: Promise.resolve({ id }) },
     )
@@ -323,7 +324,7 @@ describe("CRUD update correctness", () => {
     const response = await handler(
       new Request(`https://example.test/items/${id}`, {
         method: "DELETE",
-        headers: { "if-match": 'W/"1"' },
+        headers: { ...KEY_HEADER, "if-match": 'W/"1"' },
       }),
       { params: Promise.resolve({ id }) },
     )

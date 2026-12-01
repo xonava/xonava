@@ -12,7 +12,7 @@ describe("golden documents", () => {
     await expect(text(document)).toMatchFileSnapshot("./golden/orders.openapi.json")
   })
 
-  it("a read-only module, with optional idempotency and no version field", async () => {
+  it("a read-only module with no version field", async () => {
     const definition = resource({
       path: "/catalog",
       input: {
@@ -23,14 +23,14 @@ describe("golden documents", () => {
         rateLimit: { list: { max: 5, timeWindow: 1000, consistency: "atomic" }, detail: { max: 5, timeWindow: 1000, consistency: "best-effort" } },
       },
     })
-    const document = generateOpenApiDocument(compiled({ ...definition, routeBindings: bindings("/catalog", ["list", "detail"], undefined, "shop.catalog"), scope: { scope: "tenant", idempotency: { required: false } } }), { ...OPTIONS, title: "Catalog", version: "0.1.0" })
+    const document = generateOpenApiDocument(compiled({ ...definition, routeBindings: bindings("/catalog", ["list", "detail"], undefined, "shop.catalog"), scope: { scope: "tenant" } }), { ...OPTIONS, title: "Catalog", version: "0.1.0" })
     await expect(text(document)).toMatchFileSnapshot("./golden/catalog.openapi.json")
   })
 
-  it("two write modules: optional idempotency, a custom id schema, rate-limited writes and a full-text search", async () => {
+  it("two write modules: a custom id schema, rate-limited writes and a full-text search", async () => {
     const invoices = resource({
       path: "/invoices",
-      scope: { scope: "tenant", idempotency: { required: false }, csrfRequired: false },
+      scope: { scope: "tenant", csrfRequired: false },
       input: {
         moduleKey: "shop.invoices",
         entity: { name: "invoice", primaryKey: "id", tenantField: "tenantId", fields: FIELDS as never, immutableFields: ["kind"] },

@@ -7,6 +7,7 @@ import { createDeleteHandler } from "../delete"
 import { createUpdateHandler } from "../update"
 import type { CrudShared } from "../types"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
+import { KEY_HEADER, grantingIdempotencyPort } from "../../__tests__/testIdempotency"
 
 type TestRow = { id: string; tenantId: string; name: string; version: number }
 type TestShared = CrudShared<TestRow, TestRow, Partial<TestRow>, TestRow, TestRow>
@@ -175,13 +176,13 @@ function makeOptions(store: Map<string, TestRow>, action: "create" | "update" | 
   const persistence = makeD1Provider(store, failNextBatch)
   const options = {
     adapterDeps: {
-      assertValidCsrf: () => undefined,
+      assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort,
       resolveAbacBundle: async ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey),
       resolveModuleAuthorizationFacts: allowAllModuleFacts,
       resolveClientIp: () => null,
     },
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "tenant-1" }), "test.d1-atomic"),
-    scope: { scope: "tenant" as const, idempotency: { required: false } },
+    scope: { scope: "tenant" as const },
     moduleKey: "test.d1-atomic",
     entity,
     policy: { skipCapabilityCheck: true },
@@ -231,7 +232,7 @@ describe("D1 atomic CRUD lifecycle", () => {
     const response = await handler(
       new Request("https://example.test/items", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { ...KEY_HEADER, "content-type": "application/json" },
         body: JSON.stringify({ name: "created-name" }),
       })
     )
@@ -258,7 +259,7 @@ describe("D1 atomic CRUD lifecycle", () => {
     const response = await handler(
       new Request(`https://example.test/items/${UPDATE_ID}`, {
         method: "PATCH",
-        headers: { "content-type": "application/json", "if-match": "1" },
+        headers: { ...KEY_HEADER, "content-type": "application/json", "if-match": "1" },
         body: JSON.stringify({ name: "after-name" }),
       }),
       { params: Promise.resolve({ id: UPDATE_ID }) }
@@ -289,7 +290,7 @@ describe("D1 atomic CRUD lifecycle", () => {
     const response = await handler(
       new Request(`https://example.test/items/${DELETE_ID}`, {
         method: "DELETE",
-        headers: { "if-match": version },
+        headers: { ...KEY_HEADER, "if-match": version },
       }),
       { params: Promise.resolve({ id: DELETE_ID }) },
     )
@@ -308,7 +309,7 @@ describe("D1 atomic CRUD lifecycle", () => {
     const response = await handler(
       new Request(`https://example.test/items/${DELETE_ID}`, {
         method: "DELETE",
-        headers: { "if-match": String(Number.MAX_SAFE_INTEGER) },
+        headers: { ...KEY_HEADER, "if-match": String(Number.MAX_SAFE_INTEGER) },
       }),
       { params: Promise.resolve({ id: DELETE_ID }) },
     )
@@ -326,7 +327,7 @@ describe("D1 atomic CRUD lifecycle", () => {
     const response = await handler(
       new Request("https://example.test/items", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { ...KEY_HEADER, "content-type": "application/json" },
         body: JSON.stringify({ name: "never-committed" }),
       })
     )

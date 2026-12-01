@@ -151,7 +151,7 @@ export interface GuaranteeDerivationContext {
  * | audit enabled with `auditGuarantee: "atomic"`                              | `audit.atomic`                                  | operation |
  * | audit enabled with `auditGuarantee: "durable"`                             | `audit.durableEventual`                         | operation |
  * | `outbox.required`                                                          | `outbox.atomic`                                 | operation |
- * | route idempotency applicable and `required`                                | `idempotency.atomicCommitReceipt`               | operation |
+ * | route idempotency applicable, `required` or `derived`                             | `idempotency.atomicCommitReceipt`               | operation |
  * | tenant-scoped route, or an operation no route binds, and a `write` resource | `persistence.conditionalAuthorizedMutation`     | the resource's (`source ?? operation`) |
  * | tenant-scoped route, an operation no route binds, or any route with an authorization policy key, and a `read` or `write` resource | `predicate.pushdownEquivalence` | the resource's (`source ?? operation`) |
  * | `write` resource of kind `entity` whose descriptor has a `versionField`    | `persistence.conditionalVersionedMutation`      | the resource's (`source ?? operation`) |
@@ -171,7 +171,7 @@ export const GUARANTEE_DERIVATION_RULES: readonly { readonly id: string; readonl
   { id: "audit.atomic", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => entry.operation.audit.enabled && entry.operation.audit.auditGuarantee === "atomic" ? [{ anyOf: ["audit.atomic"] }] : [] },
   { id: "audit.durableEventual", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => entry.operation.audit.enabled && entry.operation.audit.auditGuarantee === "durable" ? [{ anyOf: ["audit.durableEventual"] }] : [] },
   { id: "outbox.atomic", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => entry.operation.effects.outboxRequired ? [{ anyOf: ["outbox.atomic"] }] : [] },
-  { id: "idempotency.atomicCommitReceipt", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => entry.entryPoint.boundByRoute && entry.entryPoint.idempotency.applicable && entry.entryPoint.idempotency.requirement === "required" ? [{ anyOf: ["idempotency.atomicCommitReceipt"] }] : [] },
+  { id: "idempotency.atomicCommitReceipt", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => entry.entryPoint.boundByRoute && entry.entryPoint.idempotency.applicable && entry.entryPoint.idempotency.requirement !== "forbidden" ? [{ anyOf: ["idempotency.atomicCommitReceipt"] }] : [] },
   { id: "persistence.conditionalAuthorizedMutation", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => {
     // An operation no route binds (a job, workflow or consumer calls it) has no scope known at compile time: fail closed.
     const entryPoint = entry.entryPoint

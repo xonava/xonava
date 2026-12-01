@@ -176,18 +176,6 @@ describe("idempotency and version headers", () => {
     expect(parameters(document, "/orders/{id}", "get").some((entry) => entry.name === "Idempotency-Key")).toBe(false)
   })
 
-  it("makes it optional when the scope does not require it, including a scope that names idempotency without `required`", () => {
-    for (const idempotency of [{ required: false }, {}]) {
-      const optional = gen({ scope: { scope: "tenant", idempotency } })
-      const header = parameter(optional, "/orders", "post", "Idempotency-Key")
-      expect(header.required).toBe(false)
-      expect(header).not.toHaveProperty("x-xonava-missing-response")
-      expect(statuses(optional, "/orders", "post")).toEqual(["201", "400", "401", "403", "409", "413", "415", "500", "503", "504"])
-      expect((optional.components.responses!.InvalidRequest as { content: { "application/json": { schema: { allOf: Array<{ properties?: { code: { enum: string[] } } }> } } } }).content["application/json"].schema.allOf[1]!.properties!.code.enum).toEqual(["BAD_REQUEST", "INVALID_JSON", "VALIDATION_ERROR"])
-    }
-    const required = gen({ scope: { scope: "tenant", idempotency: { required: true } } })
-    expect(parameter(required, "/orders", "post", "Idempotency-Key").required).toBe(true)
-  })
 
   it("requires If-Match on update and delete of a versioned entity, with a strong entity tag pattern", () => {
     for (const method of ["patch", "delete"] as const) {

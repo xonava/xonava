@@ -93,7 +93,7 @@ const entity = defineEntity<Row, { name: string }, { name: string }>({
   validation: { createBody: z.object({ name: z.string() }), updateBody: z.object({ name: z.string() }), idParams: z.object({ id: z.string() }) },
 })
 
-function crudFor(p: Probes, scope: CrudScopeConfig = { scope: "tenant", idempotency: { required: true } }) {
+function crudFor(p: Probes, scope: CrudScopeConfig = { scope: "tenant" }) {
   return CRUD(entity, {
     adapterDeps: p.deps,
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "tenant-1" }), MODULE),
@@ -122,7 +122,7 @@ function customWrite(p: Probes, options: { scope?: CrudScopeConfig; normalizatio
   const handler = createFrameworkWriteHandler({
     adapterDeps: p.deps,
     requestNormalization: options.normalization ?? canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "tenant-1" }), MODULE),
-    scope: options.scope ?? { scope: "tenant", idempotency: { required: true } },
+    scope: options.scope ?? { scope: "tenant" },
     moduleKey: MODULE,
     action: "update",
     skipCapabilityCheck: true,
@@ -133,6 +133,7 @@ function customWrite(p: Probes, options: { scope?: CrudScopeConfig; normalizatio
     definition: {
       key: `${MODULE}.update`,
       kind: "mutation",
+      idempotency: { mode: "required" },
       atomicity: { kind: "standard", mode: "required" },
       authorization: allowUnrestricted,
       audit: { action: "person.custom", resourceType: "person", resolveResourceId: () => "r1" },
@@ -228,8 +229,8 @@ describe("TM8 CSRF enforcement on write routes", () => {
 
     it("is not called for a public scope", async () => {
       const p = probes()
-      const crud = crudFor(p, { scope: "public", idempotency: { required: true } })
-      const { handler } = customWrite(p, { scope: { scope: "public", idempotency: { required: true } } })
+      const crud = crudFor(p, { scope: "public" })
+      const { handler } = customWrite(p, { scope: { scope: "public" } })
       rejectCsrf(p)
       await crud.create(post())
       await crud.update(patch(), params)
@@ -242,7 +243,7 @@ describe("TM8 CSRF enforcement on write routes", () => {
     it("is skipped by csrfRequired: false on a non-public scope", async () => {
       const p = probes()
       rejectCsrf(p)
-      const scope: CrudScopeConfig = { scope: "tenant", csrfRequired: false, idempotency: { required: true } }
+      const scope: CrudScopeConfig = { scope: "tenant", csrfRequired: false }
       const crud = crudFor(p, scope)
       const { handler } = customWrite(p, { scope })
       await crud.create(post())
@@ -256,7 +257,7 @@ describe("TM8 CSRF enforcement on write routes", () => {
     it("is required on a public scope when csrfRequired: true", async () => {
       const p = probes()
       rejectCsrf(p)
-      const { handler, execute } = customWrite(p, { scope: { scope: "public", csrfRequired: true, idempotency: { required: true } } })
+      const { handler, execute } = customWrite(p, { scope: { scope: "public", csrfRequired: true } })
       await expectCsrfRefusal(await handler(customRequest()))
       expect(p.assertValidCsrf).toHaveBeenCalledOnce()
       expect(execute).not.toHaveBeenCalled()

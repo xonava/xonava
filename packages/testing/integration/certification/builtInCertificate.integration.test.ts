@@ -55,15 +55,15 @@ function placeOrderPlan(packageName: string, packageVersion: string, adapterBuil
     kind: "route", key: "placeOrder-route", definitionVersion: 1, method: "post", path: "/orders", operationKey: "placeOrder", exposure: "authenticated",
     scopeResolution: { kind: "resolver", resolverKey: "host-tenant", allowedTargetKinds: ["tenant"] },
     authorizationPlanKey: "p",
-    mutation: { allowed: true, idempotencyRequirement: "required" },
+    mutation: { allowed: true },
   } as never)
   const resolver = { key: "host-tenant", resolve: async () => createVerifiedScopeResolution("host-tenant", { kind: "tenant", tenantId: "t" }) }
   const plan = compileFramework(registry, { frameworkVersion: packageVersion, sourceRevision: "application-revision", scopeResolvers: [resolver], compiledAt: "2026-11-19T00:00:00.000Z" })
   const authorization = { authorize: async () => ({ allowed: true }) }
   const dataAccess = { kind: "declared", datasourceKey: "primary", resources: [{ kind: "entity", key: "orders", access: "write" }] }
   const placeOrder = profile!.key === "d1"
-    ? createOperation<unknown, unknown>({ key: "placeOrder", kind: "mutation", authorization, atomicity: { kind: "atomic-batch" }, prepare: () => ({ commands: [], result: {} }), dataAccess } as never)
-    : createOperation<unknown, unknown>({ key: "placeOrder", kind: "mutation", authorization, atomicity: { kind: "standard", mode: "required" }, dataAccess, execute: async () => ({}) } as never)
+    ? createOperation<unknown, unknown>({ key: "placeOrder", kind: "mutation", idempotency: { mode: "forbidden" }, authorization, atomicity: { kind: "atomic-batch" }, prepare: () => ({ commands: [], result: {} }), dataAccess } as never)
+    : createOperation<unknown, unknown>({ key: "placeOrder", kind: "mutation", idempotency: { mode: "forbidden" }, authorization, atomicity: { kind: "standard", mode: "required" }, dataAccess, execute: async () => ({}) } as never)
   return { plan, operations: [placeOrder], entities: [{ name: "orders", versionField: "version" }] }
 }
 

@@ -220,7 +220,7 @@ function routeBinding(routeKey: "assignWarehouse" | "warehouseOptions"): Compile
     anonymousPrincipal: { allowed: false },
     inputPolicy: {},
     outputPolicy: {},
-    mutation: write ? { allowed: true, idempotencyRequirement: "optional" } : { allowed: false },
+    mutation: write ? { allowed: true } : { allowed: false },
     authorizationPlanKey: ORDERS,
   }
 }
@@ -365,6 +365,7 @@ export function createAssignWarehouse(deps: FrameworkAdapterDeps) {
   return createOperation<{ orderId: string; warehouseId: string }, { id: string; warehouseId: string }>({
     key: `${ORDERS}.assignWarehouse`,
     kind: "mutation",
+    idempotency: { mode: "forbidden" },
     atomicity: { kind: "standard", mode: "required" },
     authorization: tenantSession,
     async execute({ operation, input }: { operation: MutationOperationContext; input: { orderId: string; warehouseId: string } }) {
@@ -405,7 +406,7 @@ export function createAssignWarehouseHandler(args: {
   return createFrameworkWriteHandler({
     adapterDeps: args.adapterDeps,
     requestNormalization: args.requestNormalization,
-    scope: { scope: "tenant", idempotency: { required: false } },
+    scope: { scope: "tenant" },
     moduleKey: ORDERS,
     action: "assignWarehouse",
     skipCapabilityCheck: true,

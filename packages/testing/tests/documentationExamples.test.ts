@@ -95,9 +95,9 @@ describe("canonical documentation examples", () => {
       return { store, handlers }
     }
     const patch = (id: string, body: unknown) => new Request(`https://shop.test/orders/${id}`, {
-      method: "PATCH", body: JSON.stringify(body), headers: { "content-type": "application/json", "if-match": "1" },
+      method: "PATCH", body: JSON.stringify(body), headers: { "content-type": "application/json", "if-match": "1", "idempotency-key": "patch-1" },
     })
-    const del = (id: string) => new Request(`https://shop.test/orders/${id}`, { method: "DELETE", headers: { "if-match": "1" } })
+    const del = (id: string) => new Request(`https://shop.test/orders/${id}`, { method: "DELETE", headers: { "if-match": "1", "idempotency-key": "delete-1" } })
     const params = (id: string) => ({ params: Promise.resolve({ id }) })
 
     it("lists only the caller's orders in the caller's tenant and projects internal fields away", async () => {
@@ -147,7 +147,7 @@ describe("canonical documentation examples", () => {
       const build = (deps: typeof adapterDeps) => CRUD(orders, {
         adapterDeps: deps,
         requestNormalization: ordersRequestNormalization(async () => ({ userId: "alice", tenantId: "t1", sessionId: "s1" })),
-        scope: { scope: "tenant", idempotency: { required: false } },
+        scope: { scope: "tenant" },
         createPersistence: store.createPersistence,
         getCacheAdapter: async () => ({}) as never,
       })
@@ -184,7 +184,7 @@ describe("canonical documentation examples", () => {
     const SECOND = "00000000-0000-4000-8000-0000000000a2"
     const row = (id: string, priority: number): Announcement => ({ id, title: `announcement ${priority}`, region: "eu", priority, version: 1 })
     const json = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => new Request(`https://app.test${path}`, {
-      method, ...(body === undefined ? {} : { body: JSON.stringify(body) }), headers: { "content-type": "application/json", ...headers },
+      method, ...(body === undefined ? {} : { body: JSON.stringify(body) }), headers: { "content-type": "application/json", ...(method === "GET" ? {} : { "idempotency-key": `${method}-${path}` }), ...headers },
     })
 
     function setup(login: StaffLogin | null = { userId: "staff-1", sessionId: "s1" }) {
@@ -218,7 +218,7 @@ describe("canonical documentation examples", () => {
       const build = (deps: typeof standaloneDeps) => CRUD(announcements, {
         adapterDeps: deps,
         requestNormalization: staffRequestNormalization(async () => ({ userId: "staff-1", sessionId: "s1" })),
-        scope: { scope: "platform", idempotency: { required: false } },
+        scope: { scope: "platform" },
         createPersistence: store.createPersistence,
         getCacheAdapter: async () => ({}) as never,
       })

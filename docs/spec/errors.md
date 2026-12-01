@@ -8,7 +8,7 @@ Errors MUST remain transport-independent. HTTP, GraphQL, CLI, queue, or other ad
 
 ## Normative identities
 
-The following identities are canonical: `UNAUTHORIZED`, `FORBIDDEN`, `CONFLICT`, `RETRYABLE_PERSISTENCE_ERROR`, `NOT_FOUND`, `CAPABILITY_REQUIRED`, `RUNTIME_CAPABILITY_REQUIRED`, `VALIDATION_ERROR`, `BAD_REQUEST`, `AUDIT_SINK_MISSING`, `AUDIT_ACTOR_MISSING`, `OUTBOX_SINK_MISSING`, `RATE_LIMIT_EXCEEDED`, `CONFIGURATION_ERROR`, `INVALID_POLICY_CONFIGURATION`, `OPTIMISTIC_CONCURRENCY_FAILED`, `OPERATION_CONTEXT_INACTIVE`, `EFFECT_REGISTRATION_CLOSED`, `EFFECT_COLLECTOR_DISPOSED`, `EFFECTS_ALREADY_DRAINED`, `STALE_CLAIM`, `PERSISTENCE_ERROR`, `TIMEOUT`, `CANCELLED`, `UNAVAILABLE`, `REQUIRED_HEADER_MISSING`, and `PRECONDITION_REQUIRED`.
+The following identities are canonical: `UNAUTHORIZED`, `FORBIDDEN`, `CONFLICT`, `RETRYABLE_PERSISTENCE_ERROR`, `NOT_FOUND`, `CAPABILITY_REQUIRED`, `RUNTIME_CAPABILITY_REQUIRED`, `VALIDATION_ERROR`, `BAD_REQUEST`, `AUDIT_SINK_MISSING`, `AUDIT_ACTOR_MISSING`, `OUTBOX_SINK_MISSING`, `RATE_LIMIT_EXCEEDED`, `CONFIGURATION_ERROR`, `INVALID_POLICY_CONFIGURATION`, `OPTIMISTIC_CONCURRENCY_FAILED`, `OPERATION_CONTEXT_INACTIVE`, `EFFECT_REGISTRATION_CLOSED`, `EFFECT_COLLECTOR_DISPOSED`, `EFFECTS_ALREADY_DRAINED`, `STALE_CLAIM`, `PERSISTENCE_ERROR`, `TIMEOUT`, `CANCELLED`, `UNAVAILABLE`, `REQUIRED_HEADER_MISSING`, `PRECONDITION_REQUIRED`, and `IDEMPOTENCY_KEY_NOT_ALLOWED`.
 
 Categories are `authentication`, `authorization`, `validation`, `conflict`, `not-found`, `rate-limit`, `configuration`, `dependency`, and `internal`. Retryable persistence, rate-limit, `TIMEOUT`, and `UNAVAILABLE` failures are retryable; other identities are non-retryable unless a future specification version changes the catalog. Public/safe codes and messages MUST follow the registered profile and MUST NOT include provider/internal text. Rate-limit safe metadata MAY include non-negative retry duration. `TIMEOUT` means a deadline elapsed and the outcome of the timed-out work may be unknown; callers MUST NOT assume it had no effect. `CANCELLED` means the caller or shutdown stopped the work. Implementations MAY chain an internal cause (for example ES2022 `Error.cause`); a cause is internal detail and MUST NOT cross an untrusted boundary.
 
@@ -31,10 +31,13 @@ The normative safe public-code mapping is:
 | `TIMEOUT` | `TIMEOUT` |
 | `CANCELLED` | `CANCELLED` |
 | `REQUIRED_HEADER_MISSING` | `REQUIRED_HEADER_MISSING` |
+| `IDEMPOTENCY_KEY_NOT_ALLOWED` | `IDEMPOTENCY_KEY_NOT_ALLOWED` |
 | `PRECONDITION_REQUIRED` | `PRECONDITION_REQUIRED` |
 | `PERSISTENCE_ERROR`, all runtime/configuration/audit/outbox-context failures, and all operation/effect lifecycle failures | `INTERNAL_SERVER_ERROR` |
 
 `REQUIRED_HEADER_MISSING` (safe message "A required request header is missing") reports a missing required request header, for example `Idempotency-Key`. `PRECONDITION_REQUIRED` (safe message "A precondition header is required") reports a missing precondition header, for example `If-Match` on an update or delete of a versioned entity. Both carry safe metadata `{ header: "<Header-Name>" }`, category `validation`, and are non-retryable. The HTTP profile maps them to 400 and 428, and exposes the header name as `details.header`.
+
+`IDEMPOTENCY_KEY_NOT_ALLOWED` (safe message "An Idempotency-Key is not accepted for this operation") reports a client-supplied idempotency key on an operation whose idempotency policy does not take one: `derived` (the framework derives the key) or `forbidden`. It carries safe metadata `{ header: "Idempotency-Key", mode: "derived" | "forbidden" }`, category `validation`, and is non-retryable. The HTTP profile maps it to 400 and exposes the header name as `details.header`.
 
 ## Application-authored public business errors
 
