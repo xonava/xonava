@@ -15,7 +15,7 @@ export interface OpenApiCrudResource {
   readonly definition: CompiledEntityDefinition<any, any, any, any, any, any, any>
   /** A binding for every route the entity enables, and none for a route it disables. */
   readonly routeBindings: CrudRouteBindings
-  /** The `scope` given to `CRUD()`; `idempotency.required` defaults to `true`, exactly as `CRUD()` defaults it. */
+  /** The `scope` given to `CRUD()`. CRUD writes always require `Idempotency-Key`: their operations declare `idempotency: { mode: "required" }`. */
   readonly scope: CrudScopeConfig
   /** The `update` runtime setting given to `CRUD()`: fields a generic update refuses. */
   readonly update?: { readonly protectedFields?: readonly string[] }

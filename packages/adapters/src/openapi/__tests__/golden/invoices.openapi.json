@@ -222,7 +222,7 @@
           }
         }
       },
-      "InvalidRequest": {
+      "InvalidRequestKeyRequired": {
         "content": {
           "application/json": {
             "schema": {
@@ -236,6 +236,7 @@
                       "enum": [
                         "BAD_REQUEST",
                         "INVALID_JSON",
+                        "REQUIRED_HEADER_MISSING",
                         "VALIDATION_ERROR"
                       ]
                     }
@@ -1231,11 +1232,15 @@
             "description": "Makes the write replay-safe: the same key with the same request returns the first result.",
             "in": "header",
             "name": "Idempotency-Key",
-            "required": false,
+            "required": true,
             "schema": {
               "maxLength": 255,
               "minLength": 1,
               "type": "string"
+            },
+            "x-xonava-missing-response": {
+              "code": "REQUIRED_HEADER_MISSING",
+              "status": 400
             }
           }
         ],
@@ -1284,7 +1289,7 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/InvalidRequest"
+            "$ref": "#/components/responses/InvalidRequestKeyRequired"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -1344,11 +1349,15 @@
             "description": "Makes the write replay-safe: the same key with the same request returns the first result.",
             "in": "header",
             "name": "Idempotency-Key",
-            "required": false,
+            "required": true,
             "schema": {
               "maxLength": 255,
               "minLength": 1,
               "type": "string"
+            },
+            "x-xonava-missing-response": {
+              "code": "REQUIRED_HEADER_MISSING",
+              "status": 400
             }
           },
           {
@@ -1394,7 +1403,7 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/InvalidRequest"
+            "$ref": "#/components/responses/InvalidRequestKeyRequired"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -1532,11 +1541,15 @@
             "description": "Makes the write replay-safe: the same key with the same request returns the first result.",
             "in": "header",
             "name": "Idempotency-Key",
-            "required": false,
+            "required": true,
             "schema": {
               "maxLength": 255,
               "minLength": 1,
               "type": "string"
+            },
+            "x-xonava-missing-response": {
+              "code": "REQUIRED_HEADER_MISSING",
+              "status": 400
             }
           },
           {
@@ -1599,7 +1612,7 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/InvalidRequest"
+            "$ref": "#/components/responses/InvalidRequestKeyRequired"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
