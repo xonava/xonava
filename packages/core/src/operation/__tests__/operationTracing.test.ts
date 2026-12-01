@@ -17,13 +17,13 @@ const allow = { authorize: async () => ({ allowed: true }) }
 const fixedNow = new Date("2026-09-10T00:00:00.000Z")
 
 // Distinctive request data: none of it may ever appear in a span.
-const SECRET_TENANT = "tenant-SECRET-7f3a"
-const SECRET_ACTOR = "actor-SECRET-91bc"
-const SECRET_INPUT = "input-SECRET-55de"
-const SECRET_IDEM = "idem-SECRET-0a1b"
-const SECRET_AGGREGATE = "aggregate-SECRET-c4d2"
-const SECRET_MESSAGE = "message-SECRET-e8f9"
-const SECRETS = [SECRET_TENANT, SECRET_ACTOR, SECRET_INPUT, SECRET_IDEM, SECRET_AGGREGATE, SECRET_MESSAGE, "request-SECRET", "correlation-SECRET"]
+const MARKER_TENANT = "tenant-MARKER-7f3a"
+const MARKER_ACTOR = "actor-MARKER-91bc"
+const MARKER_INPUT = "input-MARKER-55de"
+const MARKER_IDEM = "idem-MARKER-0a1b"
+const MARKER_AGGREGATE = "aggregate-MARKER-c4d2"
+const MARKER_MESSAGE = "message-MARKER-e8f9"
+const MARKERS = [MARKER_TENANT, MARKER_ACTOR, MARKER_INPUT, MARKER_IDEM, MARKER_AGGREGATE, MARKER_MESSAGE, "request-MARKER", "correlation-MARKER"]
 
 function provider(failTransaction?: Error): InteractiveTransactionProvider {
   const self: InteractiveTransactionProvider = {
@@ -36,19 +36,19 @@ function provider(failTransaction?: Error): InteractiveTransactionProvider {
 }
 
 function requestContext(): RequestContext {
-  const actor: Principal = { id: SECRET_ACTOR, kind: "human", authentication: { kind: "authenticated", method: "test", authenticatedAt: "2026-09-10T00:00:00.000Z" } }
-  const scope = { kind: "tenant", tenantId: SECRET_TENANT } as const
+  const actor: Principal = { id: MARKER_ACTOR, kind: "human", authentication: { kind: "authenticated", method: "test", authenticatedAt: "2026-09-10T00:00:00.000Z" } }
+  const scope = { kind: "tenant", tenantId: MARKER_TENANT } as const
   const scopeId = encodeExecutionScopeId(scope)
-  const authority = { identity: { actor, subject: actor }, correlationId: "correlation-SECRET", grant: { grantId: "g", source: { kind: "route", routeKey: "r" }, target: { scope, scopeId }, purpose: "p", reason: "r", issuedAt: "2026-09-10T00:00:00.000Z", policy: { policyKey: "p", policyVersion: 1, policyDigest: "d", evaluatedAt: "2026-09-10T00:00:00.000Z", authorizationModel: "snapshot" }, delegationChain: [], impersonation: { kind: "none" } } }
-  return { requestId: "request-SECRET", correlationId: "correlation-SECRET", identity: { actor, subject: actor }, scope, scopeId, authority, route: { routeKey: "r", definitionVersion: 1, operationKey: "orders.place" }, signal: new AbortController().signal } as never
+  const authority = { identity: { actor, subject: actor }, correlationId: "correlation-MARKER", grant: { grantId: "g", source: { kind: "route", routeKey: "r" }, target: { scope, scopeId }, purpose: "p", reason: "r", issuedAt: "2026-09-10T00:00:00.000Z", policy: { policyKey: "p", policyVersion: 1, policyDigest: "d", evaluatedAt: "2026-09-10T00:00:00.000Z", authorizationModel: "snapshot" }, delegationChain: [], impersonation: { kind: "none" } } }
+  return { requestId: "request-MARKER", correlationId: "correlation-MARKER", identity: { actor, subject: actor }, scope, scopeId, authority, route: { routeKey: "r", definitionVersion: 1, operationKey: "orders.place" }, signal: new AbortController().signal } as never
 }
 
 function durableRecord(): ReturnType<typeof createDurableOutboxRecord> {
-  const scope = { kind: "tenant", tenantId: SECRET_TENANT } as const
+  const scope = { kind: "tenant", tenantId: MARKER_TENANT } as const
   const scopeId = encodeExecutionScopeId(scope)
   const request = requestContext()
-  const provenance = { format: "framework.authority-provenance", formatVersion: 1, actor: request.identity.actor, subject: request.identity.subject, source: { kind: "route", routeKey: "r" }, target: { scope, scopeId }, grantId: "g", purpose: "p", reason: "r", delegationChain: [], policy: { policyKey: "p", policyVersion: 1, policyDigest: "d", evaluatedAt: "2026-09-10T00:00:00.000Z", authorizationModel: "snapshot" }, issuedAt: "2026-09-10T00:00:00.000Z", correlationId: "correlation-SECRET" } as unknown as DurableAuthorityProvenanceV1
-  return createDurableOutboxRecord({ type: "order.placed", version: 1, scope, scopeId, aggregateType: "order", aggregateId: SECRET_AGGREGATE, payload: { note: SECRET_MESSAGE }, idempotencyKey: SECRET_IDEM, producer: { service: "orders" }, correlationId: "correlation-SECRET", provenance })
+  const provenance = { format: "framework.authority-provenance", formatVersion: 1, actor: request.identity.actor, subject: request.identity.subject, source: { kind: "route", routeKey: "r" }, target: { scope, scopeId }, grantId: "g", purpose: "p", reason: "r", delegationChain: [], policy: { policyKey: "p", policyVersion: 1, policyDigest: "d", evaluatedAt: "2026-09-10T00:00:00.000Z", authorizationModel: "snapshot" }, issuedAt: "2026-09-10T00:00:00.000Z", correlationId: "correlation-MARKER" } as unknown as DurableAuthorityProvenanceV1
+  return createDurableOutboxRecord({ type: "order.placed", version: 1, scope, scopeId, aggregateType: "order", aggregateId: MARKER_AGGREGATE, payload: { note: MARKER_MESSAGE }, idempotencyKey: MARKER_IDEM, producer: { service: "orders" }, correlationId: "correlation-MARKER", provenance })
 }
 
 function environment(overrides: Record<string, unknown> = {}) {
@@ -78,7 +78,7 @@ describe("operation spans", () => {
   it("builds operation > transaction > (authorize, outbox append) for a mutation with an outbox append", async () => {
     const tracing = createRecordingTracing()
     const { env, appended } = environment({ tracing })
-    await expect(runOperation({ operation: env, definition: mutation(), input: { secret: SECRET_INPUT } })).resolves.toEqual({ ok: true })
+    await expect(runOperation({ operation: env, definition: mutation(), input: { secret: MARKER_INPUT } })).resolves.toEqual({ ok: true })
     const [operation, transaction, authorize, append] = tracing.spans
     expect(tracing.spans.map((span) => span.name)).toEqual([SPAN_NAMES.operation, SPAN_NAMES.transaction, SPAN_NAMES.authorize, SPAN_NAMES.outboxAppend])
     expect(operation!.parentSpanId).toBeUndefined()
@@ -125,23 +125,23 @@ describe("operation spans", () => {
   it("records a failed operation as an error with the framework code and class only", async () => {
     const tracing = createRecordingTracing()
     const { env } = environment({ tracing })
-    const failure = new ValidationError(`bad input ${SECRET_INPUT}`)
+    const failure = new ValidationError(`bad input ${MARKER_INPUT}`)
     await expect(runOperation({ operation: env, definition: mutation({ execute: async () => { throw failure } }), input: {} })).rejects.toBe(failure)
     const operation = tracing.byName(SPAN_NAMES.operation)[0]!
     const transaction = tracing.byName(SPAN_NAMES.transaction)[0]!
     for (const span of [operation, transaction]) {
       expect(span).toMatchObject({ status: "error", attributes: { [SPAN_ATTRIBUTES.outcome]: "error", [SPAN_ATTRIBUTES.errorCode]: "VALIDATION_ERROR", [SPAN_ATTRIBUTES.errorClass]: "ValidationError" }, errors: [{ code: "VALIDATION_ERROR", className: "ValidationError" }] })
     }
-    expect(JSON.stringify(tracing.spans)).not.toContain(SECRET_INPUT)
+    expect(JSON.stringify(tracing.spans)).not.toContain(MARKER_INPUT)
   })
 
   it("records a denied authorization on the authorize span as a completed evaluation and the operation as forbidden", async () => {
     const tracing = createRecordingTracing()
     const { env } = environment({ tracing })
-    await expect(runOperation({ operation: env, definition: mutation({ authorization: { authorize: async () => ({ allowed: false, reason: SECRET_ACTOR }) } }), input: {} })).rejects.toBeInstanceOf(ForbiddenError)
+    await expect(runOperation({ operation: env, definition: mutation({ authorization: { authorize: async () => ({ allowed: false, reason: MARKER_ACTOR }) } }), input: {} })).rejects.toBeInstanceOf(ForbiddenError)
     expect(tracing.byName(SPAN_NAMES.authorize)[0]).toMatchObject({ status: "ok" })
     expect(tracing.byName(SPAN_NAMES.operation)[0]).toMatchObject({ status: "error", attributes: { [SPAN_ATTRIBUTES.errorCode]: "FORBIDDEN" } })
-    expect(JSON.stringify(tracing.spans)).not.toContain(SECRET_ACTOR)
+    expect(JSON.stringify(tracing.spans)).not.toContain(MARKER_ACTOR)
   })
 
   it("records an authorizer that throws as an error on the authorize span", async () => {
@@ -192,10 +192,10 @@ describe("attribute allowlist on real runs", () => {
   it("never puts ids, tenants, actors, inputs, idempotency keys or messages in any span name, attribute or error", async () => {
     const tracing = createRecordingTracing()
     const { env } = environment({ tracing })
-    await runOperation({ operation: env, definition: mutation(), input: { secret: SECRET_INPUT } })
-    await expect(runOperation({ operation: env, definition: mutation({ execute: async () => { throw new ValidationError(`${SECRET_INPUT} ${SECRET_TENANT}`) } }), input: { secret: SECRET_INPUT } })).rejects.toThrow()
+    await runOperation({ operation: env, definition: mutation(), input: { secret: MARKER_INPUT } })
+    await expect(runOperation({ operation: env, definition: mutation({ execute: async () => { throw new ValidationError(`${MARKER_INPUT} ${MARKER_TENANT}`) } }), input: { secret: MARKER_INPUT } })).rejects.toThrow()
     const serialized = JSON.stringify(tracing.spans)
-    for (const secret of SECRETS) expect(serialized).not.toContain(secret)
+    for (const secret of MARKERS) expect(serialized).not.toContain(secret)
     const allowed = new Set<string>(Object.values(SPAN_ATTRIBUTES))
     for (const span of tracing.spans) {
       expect(Object.values(SPAN_NAMES)).toContain(span.name)
