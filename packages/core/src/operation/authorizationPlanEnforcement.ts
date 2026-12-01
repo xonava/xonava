@@ -13,6 +13,7 @@ import { isAuthorizedExecutionPlan, isUnrestrictedMutationPlan, type Authorizati
 import type { AuthorizationOperationContext } from "./operationContext"
 import type { AuthorizationDecision, OperationAuthorizationPort, OperationKind } from "./operationDefinition"
 import type { InternalOperationRunContext } from "./operationRunContext"
+import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanOk, startSpan, type SpanHandle } from "../telemetry/tracing"
 
 type AuthorizedDefinition<TInput> = {
   readonly key: string
@@ -32,13 +33,28 @@ export async function authorizeOperation<TInput>(args: {
   readonly input: TInput
   /** Strict mode (default; only an explicit `false` opts out): an allowed mutation must carry a plan (restricted or explicitly unrestricted). */
   readonly requireMutationPlan: boolean
+  /** The span the `xonava.authorize` span is a child of; without one no span is started. */
+  readonly traceParent?: SpanHandle
 }): Promise<AuthorizedExecutionPlan | undefined> {
   const authorizer = args.definition.authorization
   if (authorizer === undefined) return undefined
   if (!authorizer || typeof authorizer.authorize !== "function") {
     throw new ConfigurationError(`Operation ${args.definition.key} authorization is invalid.`)
   }
-  const decision = await authorizer.authorize({ operation: args.operation, input: args.input })
+  const span = args.traceParent === undefined ? undefined : startSpan(args.operation.services.tracing, SPAN_NAMES.authorize, {
+    kind: "internal",
+    parent: args.traceParent,
+    attributes: { [SPAN_ATTRIBUTES.operationKey]: String(args.definition.key), [SPAN_ATTRIBUTES.operationKind]: args.definition.kind ?? "read" },
+  })
+  let decision: unknown
+  try {
+    decision = await authorizer.authorize({ operation: args.operation, input: args.input })
+  } catch (error) {
+    if (span) endSpanError(span, error)
+    throw error
+  }
+  // The authorize span covers the authorizer call; a denial is a successful evaluation, whose outcome is the thrown ForbiddenError of the operation.
+  if (span) endSpanOk(span)
   const validated = validateAuthorizationDecision(decision, args.definition.key)
   if (validated.allowed !== true) {
     throw new ForbiddenError(validated.reason ?? `Operation is not allowed: ${args.definition.key}. Operation ${args.definition.key} is not allowed.`)

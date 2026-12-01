@@ -13,7 +13,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/entity` | Entity definitions, compilation, scope/lifecycle/scalars |
 | `@xonava/core/cache` | Cache service/adapter and generation semantics |
 | `@xonava/core/rate-limit` | Rate-limit stores, decisions, enforcement |
-| `@xonava/core/telemetry` | Neutral telemetry port/events/safe attributes |
+| `@xonava/core/telemetry` | Neutral telemetry port/events/safe attributes; `TracingPort`, span names/attributes, W3C trace-context validation |
 | `@xonava/core/temporal` | Temporal revisions, snapshots, stores, and point-in-time reconstruction |
 | `@xonava/core/quota` | Quota contracts |
 | `@xonava/core/resilience` | Retry/circuit-breaker/bulkhead policy |
@@ -54,6 +54,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/adapters/drizzle-d1` | Cloudflare D1 reference implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createD1LegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration) |
 | `@xonava/adapters/cache` | Reference cache adapters |
 | `@xonava/adapters/storage` | Reference object storage |
+| `@xonava/adapters/opentelemetry` | `createOpenTelemetryTracing(tracer, propagator?)`: the core `TracingPort` over `@opentelemetry/api` (optional peer dependency, loaded only by this subpath); `createW3CTraceContextPropagator` |
 
 ## Testing
 

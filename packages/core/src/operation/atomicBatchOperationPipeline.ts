@@ -12,6 +12,7 @@ import { AuditActorMissingError, ConfigurationError } from "../domain"
 import { assertExecutionActive } from "./deadline"
 import { applyAuthorizationPlanToResult, assertAtomicBatchPlanSupported, authorizeOperation, constrainSemanticCommands } from "./authorizationPlanEnforcement"
 import { reportCommittedEffectFailure } from "./committedEffectFailure"
+import { injectTraceContext } from "../telemetry/tracing"
 
 export interface CommittedEffectErrorContext {
   operationId?: string
@@ -138,7 +139,9 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
         else items.push({ kind: "audit", record })
       }
     }
-    const outboxRecords = operation.outboxRecords.map((record) => ({ ...record, id: record.id || operation.services.idGenerator(), occurredAt: record.occurredAt ?? operation.services.clock.now() }))
+    // A batch commits its outbox records in one provider call, so there is no per-record append span: durable records carry the operation span's context.
+    const batchTraceContext = operation.outboxRecords.some((record) => record.kind !== "internal" && record.traceContext === undefined) ? injectTraceContext(operation.services.tracing, operation.traceSpan) : undefined
+    const outboxRecords = operation.outboxRecords.map((record) => ({ ...record, id: record.id || operation.services.idGenerator(), occurredAt: record.occurredAt ?? operation.services.clock.now(), ...(batchTraceContext !== undefined && record.kind !== "internal" && record.traceContext === undefined ? { traceContext: batchTraceContext } : {}) }))
     if (semantic) semanticCommands.push(...outboxRecords.map((record) => outboxCommand(record)))
     else items.push(...outboxRecords.map((record): AtomicBatchItem<TCommand> => ({ kind: "outbox", record })))
     // Close the pre-commit effect collector before the irreversible commit. Any

@@ -2,6 +2,7 @@ import type { DurableAuthorityProvenanceV1, ExecutionScope, ExecutionScopeId } f
 import { assertDurableAuthorityProvenance, encodeExecutionScopeId, validateExecutionScope } from "../domain"
 import { ConfigurationError } from "../domain/errors"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
+import { parseTraceContext, type TraceContext } from "../telemetry/tracing"
 
 export interface EventProducerIdentity {
   readonly service: string
@@ -21,6 +22,8 @@ export interface EventEnvelope<TPayload = Record<string, unknown>> {
   readonly causationId?: string
   readonly producer: EventProducerIdentity
   readonly provenance: DurableAuthorityProvenanceV1
+  /** W3C trace context of the producing span. Observational and optional: consumers start their span as its child, and a malformed value is ignored. */
+  readonly traceContext?: TraceContext
   readonly payload: TPayload
 }
 
@@ -58,8 +61,13 @@ export function createEventEnvelope<TPayload>(input: Omit<EventEnvelope<TPayload
   if (input.provenance.causationId !== input.causationId) {
     throw new ConfigurationError("event provenance causationId does not match envelope causationId")
   }
+  // Never throws on a bad trace context: it is dropped, so tracing can never fail an event.
+  const traceContext = parseTraceContext(input.traceContext)
+  const { traceContext: _ignored, ...rest } = input
+  void _ignored
   return Object.freeze({
-    ...cloneAndFreezeDefinition({ ...input, payload: input.payload, provenance: input.provenance }, true),
+    ...cloneAndFreezeDefinition({ ...rest, payload: input.payload, provenance: input.provenance }, true),
+    ...(traceContext !== undefined ? { traceContext } : {}),
     format: "framework.event", formatVersion: 1, scope: Object.freeze({ ...scope }), scopeId,
     producer: Object.freeze({ ...input.producer }),
   })
