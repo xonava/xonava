@@ -77,9 +77,7 @@ describe("a missing login answers 401, not 500", () => {
     expect(response.status).toBe(500)
   })
 
-  it("a public route without a compiled anonymous principal stays a configuration error", async () => {
-    const fixture = httpCrudFixture({ requestNormalization: noLogin((route) => ({ ...route, exposure: "public" })) })
-    const response = await fixture.handlers.list(new Request("https://example.test/items"))
-    expect(response.status).toBe(500)
+  it("a CRUD route bound to a public route is refused when the handlers are built", () => {
+    expect(() => httpCrudFixture({ requestNormalization: noLogin((route) => ({ ...route, exposure: "public" })) })).toThrow(/CRUD routes require an authenticated route because list and detail need the caller's ABAC policy set/)
   })
 })

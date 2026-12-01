@@ -61,6 +61,10 @@
       "types": "./dist/hono/index.d.ts",
       "default": "./dist/hono/index.js"
     },
+    "./openapi": {
+      "types": "./dist/openapi/index.d.ts",
+      "default": "./dist/openapi/index.js"
+    },
     "./fetch": {
       "types": "./dist/fetch/index.d.ts",
       "default": "./dist/fetch/index.js"

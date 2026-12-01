@@ -261,6 +261,27 @@ Checks run in this order for every write handler, and the first failure wins:
 
 An empty body is zero bytes. Whitespace alone is non-empty. Path and query parameters are validated before the body, so a parameter failure is answered first. A refused body never reaches the CSRF, session or authorization stages.
 
+## OpenAPI
+
+`generateOpenApiDocument` in `@xonava/adapters/openapi` describes the routes `CRUD()` serves as an OpenAPI 3.1 document (plain JSON, deterministic). It takes the compiled entity definition of each module, the route bindings the module's request normalization holds and the `scope` and `update` settings given to `CRUD()`, plus the document options. The specification is [OpenAPI description of CRUD routes](../spec/openapi.md).
+
+```ts
+import { generateOpenApiDocument } from "@xonava/adapters/openapi"
+
+const document = generateOpenApiDocument(
+  { resources: [{ definition: orders, routeBindings: normalization.routeBindings, scope: { scope: "tenant" } }] },
+  {
+    title: "Shop API",
+    version: "1.0.0",
+    // The session is resolved by your code, so say how a caller authenticates.
+    securitySchemes: { session: { type: "apiKey", in: "cookie", name: "sid" } },
+  },
+)
+await writeFile("openapi.json", `${JSON.stringify(document, null, 2)}\n`)
+```
+
+A route the entity disables is not documented, and a binding that does not match its handler (the wrong method, an operation key other than `<moduleKey>.<action>`, a record path that does not end in `/:id`) or a field type that has no JSON Schema is a `ConfigurationError`. Request bodies are built from the entity fields, not from your validation schemas: hold the document to your handlers with `assertOpenApiMatchesHandlers` from `@xonava/testing/openapi` (see [testing](testing.md#holding-an-openapi-document-to-the-handlers)).
+
 ## Verification
 
 Run the transport and real-framework tests with:

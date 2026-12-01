@@ -49,14 +49,24 @@ export function tenantIdFromContext(context: RequestContext): string | undefined
   return context.scope.kind === "tenant" ? context.scope.tenantId : undefined
 }
 
-/** Fails at handler construction when an enabled CRUD handler has no route binding. */
+/**
+ * Fails at handler construction when an enabled CRUD route has no route binding (list and detail, which read their binding up front),
+ * or when its binding is public: the CRUD handlers authorize with the caller's ABAC policy set, which an anonymous caller has none of.
+ */
 export function assertCrudRouteBinding(
   normalization: FrameworkRequestNormalization,
-  routeKey: "list" | "detail",
+  routeKey: "list" | "detail" | "create" | "update" | "delete",
   moduleKey: string,
+  options: { readonly required?: boolean } = { required: true },
 ): void {
-  if (!Object.hasOwn(normalization.routeBindings, routeKey))
-    throw new ConfigurationError(`CRUD handler for "${moduleKey}" has no route binding "${routeKey}"`)
+  const present = Object.hasOwn(normalization.routeBindings, routeKey)
+  if (!present) {
+    if (options.required !== false) throw new ConfigurationError(`CRUD handler for "${moduleKey}" has no route binding "${routeKey}"`)
+    return
+  }
+  if (normalization.routeBindings[routeKey]?.exposure === "public") {
+    throw new ConfigurationError(`CRUD route "${routeKey}" of "${moduleKey}" is bound to a public route; CRUD routes require an authenticated route because list and detail need the caller's ABAC policy set, and anonymous reads are not supported`)
+  }
 }
 
 export async function normalizeCrudRequest(args: {
