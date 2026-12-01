@@ -7,6 +7,7 @@ import type { EventEnvelope } from "../eventEnvelope"
 import type { ConsumerDefinition } from "../consumerDefinition"
 import type { InboxKey, InboxPort, InboxRecord } from "./inbox"
 import type { EventPublisher, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxStore } from "./outboxStore"
+import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanFailed, endSpanOk, endSpanError, guardTracing, startSpan, type TracingPort, type SpanHandle } from "../../telemetry/tracing"
 import { MAX_DELIVERY_RETRY_DELAY_MS, normalizeDeliveryFailureCode } from "./delivery"
 
 /**
@@ -84,9 +85,32 @@ export interface DeliverOutboxMessageArgs {
   readonly publishTimeoutMs?: number
   readonly signal?: AbortSignal
   readonly random?: () => number
+  /** Optional tracing: a consumer span, child of the span that appended the record (its envelope's `traceContext`). */
+  readonly tracing?: TracingPort
 }
 
 export async function deliverOutboxMessage(args: DeliverOutboxMessageArgs): Promise<{ readonly outcome: DeliveryOutcome; readonly record: OutboxDeliveryRecord | null }> {
+  // The span starts once the claim yields the envelope (its trace context is the parent) and ends with the delivery outcome.
+  let span: SpanHandle | undefined
+  try {
+    const result = await deliverOutboxMessageTraced(args, (envelope) => {
+      const tracing = guardTracing(args.tracing)
+      const parent = tracing.extract(envelope.traceContext ?? {})
+      span = tracing.startSpan(SPAN_NAMES.outboxDeliver, { kind: "consumer", ...(parent !== undefined ? { parent } : {}), attributes: { [SPAN_ATTRIBUTES.outboxEventType]: String(envelope.eventType) } })
+      return span
+    })
+    if (span) {
+      if (result.outcome === "published") endSpanOk(span)
+      else endSpanFailed(span, { code: `DELIVERY_${result.outcome.toUpperCase()}`, className: "DeliveryOutcome" })
+    }
+    return result
+  } catch (error) {
+    if (span) endSpanError(span, error)
+    throw error
+  }
+}
+
+async function deliverOutboxMessageTraced(args: DeliverOutboxMessageArgs, startDeliverSpan: (envelope: EventEnvelope) => SpanHandle): Promise<{ readonly outcome: DeliveryOutcome; readonly record: OutboxDeliveryRecord | null }> {
   const timeoutMs = boundedLeaseWork(args.leaseMs, args.publishTimeoutMs)
   const policy = args.retry ?? DEFAULT_BACKOFF_POLICY
   if (args.signal?.aborted) return { outcome: "cancelled", record: null }
@@ -96,9 +120,13 @@ export async function deliverOutboxMessage(args: DeliverOutboxMessageArgs): Prom
   if (claimed?.state === "dead_lettered") return { outcome: "dead_lettered", record: claimed }
   if (!claimed || !claimed.claim) return { outcome: "not_claimable", record: claimed }
   const token = claimed.claim.token
+  const deliverSpan = startDeliverSpan(claimed.envelope)
+  const publishSpan = startSpan(args.tracing, SPAN_NAMES.outboxPublish, { kind: "producer", parent: deliverSpan, attributes: { [SPAN_ATTRIBUTES.outboxEventType]: String(claimed.envelope.eventType) } })
   try {
     await withDeadline(args.signal, timeoutMs, (signal) => args.publisher.publish(claimed.envelope, signal))
+    endSpanOk(publishSpan)
   } catch (error) {
+    endSpanError(publishSpan, error)
     // Shutdown: leave the claim to lapse; the next claim counts the attempt.
     if (args.signal?.aborted) return { outcome: "cancelled", record: claimed }
     const permanent = isPermanent(error)
@@ -149,6 +177,8 @@ export interface ConsumeInboxMessageArgs<T> {
   readonly now?: () => Date
   readonly signal?: AbortSignal
   readonly random?: () => number
+  /** Optional tracing: a consumer span, child of the span that produced the envelope (its `traceContext`). */
+  readonly tracing?: TracingPort
 }
 
 function consumerDelay(consumer: ConsumerDefinition, attempt: number, random?: () => number): number {
@@ -167,6 +197,21 @@ function consumerDelay(consumer: ConsumerDefinition, attempt: number, random?: (
 }
 
 export async function consumeInboxMessage<T>(args: ConsumeInboxMessageArgs<T>): Promise<{ readonly outcome: DeliveryOutcome; readonly record: InboxRecord | null; readonly result?: T }> {
+  const tracing = guardTracing(args.tracing)
+  const parent = tracing.extract(args.envelope.traceContext ?? {})
+  const span = tracing.startSpan(SPAN_NAMES.inboxConsume, { kind: "consumer", ...(parent !== undefined ? { parent } : {}), attributes: { [SPAN_ATTRIBUTES.outboxEventType]: String(args.envelope.eventType) } })
+  try {
+    const result = await consumeInboxMessageUntraced(args)
+    if (result.outcome === "processed" || result.outcome === "already_processed") endSpanOk(span)
+    else endSpanFailed(span, { code: `DELIVERY_${result.outcome.toUpperCase()}`, className: "DeliveryOutcome" })
+    return result
+  } catch (error) {
+    endSpanError(span, error)
+    throw error
+  }
+}
+
+async function consumeInboxMessageUntraced<T>(args: ConsumeInboxMessageArgs<T>): Promise<{ readonly outcome: DeliveryOutcome; readonly record: InboxRecord | null; readonly result?: T }> {
   const { envelope, consumer } = args
   if (envelope.eventType !== consumer.eventType) throw new ConfigurationError(`Consumer ${consumer.key} does not handle ${envelope.eventType}`)
   const timeoutMs = boundedLeaseWork(args.leaseMs, args.handleTimeoutMs)

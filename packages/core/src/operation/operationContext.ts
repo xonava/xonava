@@ -135,6 +135,8 @@ export interface CreateOperationContextArgs {
   clock?: Clock
   idGenerator?: () => string
   telemetry?: TelemetryPort
+  /** Optional distributed tracing (see TracingPort); no spans without it. */
+  tracing?: import("../telemetry/tracing").TracingPort
   signal?: AbortSignal
   deadline?: ExecutionDeadline
   executionBudget?: ExecutionBudget
@@ -150,11 +152,13 @@ export function createOperationContext<TPersistence extends PersistenceProvider>
       clock: providedServices.clock,
       idGenerator: providedServices.idGenerator,
       telemetry: providedServices.telemetry,
+      ...(providedServices.tracing !== undefined ? { tracing: providedServices.tracing } : {}),
     })
     : createOperationServices({
     ...(args.clock !== undefined ? { clock: args.clock } : {}),
     ...(args.idGenerator !== undefined ? { idGenerator: args.idGenerator } : {}),
     ...(args.telemetry !== undefined ? { telemetry: args.telemetry } : {}),
+    ...(args.tracing !== undefined ? { tracing: args.tracing } : {}),
   })
   const executionBudget = validateExecutionBudget(args.executionBudget ?? DEFAULT_EXECUTION_BUDGET)
   return {
@@ -183,7 +187,7 @@ export function createOperationContext<TPersistence extends PersistenceProvider>
 
 export function createOperationRunContext<TPersistence extends PersistenceProvider>(
   environment: OperationEnvironment<TPersistence>,
-  options?: { operationId?: string; correlationId?: string; effectFailures?: Array<{ phase: string; effectName: string; error: unknown }> },
+  options?: { operationId?: string; correlationId?: string; effectFailures?: Array<{ phase: string; effectName: string; error: unknown }>; traceSpan?: import("../telemetry/tracing").SpanHandle },
 ): InternalOperationRunContext<TPersistence> {
   const internalEnvironment = environment as OperationEnvironment & { readonly commitMarkers?: readonly CommitMarkerEntry[] }
   const correlationId = options?.correlationId ?? environment.request?.correlationId ?? environment.request?.requestId
@@ -205,7 +209,7 @@ export function createOperationRunContext<TPersistence extends PersistenceProvid
   }
 
   return createRunContext(
-    { ...environment, signal, deadline, executionBudget, nestingDepth: environment.nestingDepth ?? 0 },
+    { ...environment, signal, deadline, executionBudget, nestingDepth: environment.nestingDepth ?? 0, ...(options?.traceSpan !== undefined ? { traceSpan: options.traceSpan } : {}) },
     collector,
     operationId,
     correlationId,
