@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   ConfigurationError,
+  ValidationError,
   ConflictError,
   ForbiddenError,
   NotFoundError,
@@ -769,5 +770,17 @@ describe("update recovery", () => {
     const scoped = await ready({ ...platform, entityScope: { kind: "platform", scopeFilter: S } }, { findMany: vi.fn(async () => rowsOf(row({ name: "visible" }))) }, "platform")
     await scoped.capture.recoverCommittedResponse({ resource: { entity: MODULE_KEY, id: "w1" }, context: scoped.context } as never)
     expect(JSON.stringify(scoped.repo.findMany.mock.calls[0]?.[0].filter)).toContain("visible")
+  })
+})
+
+describe("update with nothing to change", () => {
+  it("is refused with a ValidationError before any write, on resolveInput, execute and the batch path alike", async () => {
+    const h = await ready()
+    const refuse = (patch: unknown) => expect(h.capture.resolveInput({ request: new Request("https://example.test/widgets/w1", { method: "PATCH", headers: { "if-match": "3" } }), validated: { validatedParams: { id: "w1" }, validatedBody: patch }, existing: row() } as never)).rejects.toEqual(new ValidationError("update must change at least one field"))
+    await refuse({})
+    await refuse({ name: undefined })
+    await expect(h.capture.definition.execute({ operation: mutationOperation(h.context, h.persistence), input: input({ patch: {} }) } as never)).rejects.toBeInstanceOf(ValidationError)
+    await expect(h.capture.definition.atomicBatch.prepare({ operation: mutationOperation(h.context, h.persistence), input: input({ patch: { name: undefined } }) } as never)).rejects.toBeInstanceOf(ValidationError)
+    expect(h.repo.updateOneWhereReturning).not.toHaveBeenCalled()
   })
 })

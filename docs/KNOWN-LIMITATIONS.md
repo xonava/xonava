@@ -531,7 +531,7 @@ existing `signal` and numeric `deadline` options. The atomic-batch execution met
 - **Semantic atomic batches.** `commands: "semantic"` (0.6) is translated by the PostgreSQL, MySQL and D1
   adapters, and the built-in CRUD handlers' atomic-batch fallback (D1) uses it with the unrestricted plan, so
   D1 CRUD now enforces writable fields like every other provider. An update's `values` cannot set the primary
-  key or the version column, `undefined` values are refused, an update with no values is invalid (even on a
+  key or the version column, `undefined` values are refused, a CRUD update with no values is refused with 400 (a semantic update with no values is invalid, even on a
   versioned entity), and command `values` and conditions are copied once when the batch is prepared (a
   `Date` or byte array inside them is copied, not frozen). D1 caveats: every update or delete adds a guard
   statement, so a batch holds about half as many of them as `maxBatchItems` (100) suggests and is refused

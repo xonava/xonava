@@ -44,7 +44,7 @@ const projectHookSawRow = async ({ result, context }: { result: NamedRow; contex
   return { ...result, hookSaw: reread ? `saw:${reread.name}` : "missing" }
 }
 
-function handlersFor(driver: CrudCommittedReadDriver, kind: "tenant" | "platform", withHook = false) {
+function handlersFor(driver: CrudCommittedReadDriver, kind: "tenant" | "platform", withHook = false, validation: typeof bodies = bodies) {
   const session = kind === "tenant" ? trustedSession({ kind: "tenant", tenantId: "tenant-1" }) : trustedSession({ kind: "platform", platformKey: "test" })
   const moduleKey = `ccr.${kind}`
   const runtime = {
@@ -58,13 +58,13 @@ function handlersFor(driver: CrudCommittedReadDriver, kind: "tenant" | "platform
     ? CRUD(defineEntity<TenantRow, { name: string }, { name: string }>({
         moduleKey,
         entity: crudCommittedReadTenantDescriptor,
-        entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false, audit: false, validation: bodies,
+        entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false, audit: false, validation,
         ...(withHook ? { entity: { ...crudCommittedReadTenantDescriptor, fields: { ...tenantFields, hookSaw: { type: "string" } } } as never, crud: { create: { projectCommittedResult: (args: never) => projectHookSawRow(args, crudCommittedReadTenantDescriptor) }, update: { projectCommittedResult: (args: never) => projectHookSawRow(args, crudCommittedReadTenantDescriptor) } } as never } : {}),
       }), runtime as never)
     : CRUD(defineEntity<PlatformRow, { name: string }, { name: string }>({
         moduleKey,
         entity: crudCommittedReadPlatformDescriptor,
-        entityScope: { kind: "platform", acknowledged: true }, policy: { skipCapabilityCheck: true }, cache: false, audit: false, validation: bodies,
+        entityScope: { kind: "platform", acknowledged: true }, policy: { skipCapabilityCheck: true }, cache: false, audit: false, validation,
         ...(withHook ? { entity: { ...crudCommittedReadPlatformDescriptor, fields: { ...platformFields, hookSaw: { type: "string" } } } as never, crud: { create: { projectCommittedResult: (args: never) => projectHookSawRow(args, crudCommittedReadPlatformDescriptor) }, update: { projectCommittedResult: (args: never) => projectHookSawRow(args, crudCommittedReadPlatformDescriptor) } } as never } : {}),
       }), runtime as never)
 }
@@ -98,6 +98,21 @@ export function defineCrudCommittedReadSuite(label: string, driver: CrudCommitte
         expect(response.status).toBe(200)
         expect(body).not.toHaveProperty("reason")
         expect(body).toMatchObject({ id: created.id, name: "after", version: 2 })
+      })
+
+      it(`update with nothing to change is refused with 400 before any write (${kind}-scoped)`, async () => {
+        const handlers = handlersFor(driver, kind, false, { ...bodies, updateBody: z.object({ name: z.string().optional() }) as never })
+        const seed = kind === "tenant" ? { id: `empty-${kind}-${crypto.randomUUID()}`, tenantId: "tenant-1", name: "before", version: 1 } : { id: `empty-${kind}-${crypto.randomUUID()}`, name: "before", version: 1 }
+        const descriptor = (kind === "tenant" ? crudCommittedReadTenantDescriptor : crudCommittedReadPlatformDescriptor) as VersionedEntityDescriptor<Record<string, unknown>>
+        await driver.provider().repository(descriptor).insert(seed as never)
+        // `{}`, a body whose only field is undefined (dropped by JSON) and a body of fields the schema strips.
+        for (const body of [{}, { name: undefined }, { unknown: 1 }]) {
+          const response = await handlers.update(json("PATCH", body, { "if-match": '"1"' }), { params: Promise.resolve({ id: seed.id }) })
+          const payload = await response.json() as Record<string, unknown>
+          expect(response.status).toBe(400)
+          expect(payload).toMatchObject({ code: "VALIDATION_ERROR" })
+        }
+        expect(await driver.provider().repository(descriptor).findById(seed.id as never)).toMatchObject({ name: "before", version: 1 })
       })
 
       it(`create projectCommittedResult hook reads the just-created ${kind}-scoped row through its context persistence`, async () => {

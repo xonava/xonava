@@ -8,6 +8,7 @@ import {
   markAbacPreImage,
   NotFoundError,
   PreconditionRequiredError,
+  ValidationError,
   Predicate,
   projectResponseRecord,
   type PredicateNode,
@@ -99,6 +100,10 @@ export function createUpdateHandler<
         }
       : null
   }
+  /** A request that changes nothing must not consume a version (or fail in the database): refused before any batch or transaction. */
+  const assertChangesSomething = (patch: unknown): void => {
+    if (Object.keys(definedValues((patch ?? {}) as object)).length === 0) throw new ValidationError("update must change at least one field")
+  }
   const definition: OperationDefinition<UpdateOperationInput<TRow, B>, MutationResult<TRow>> = {
     key: `${options.moduleKey}.update`,
     kind: "mutation",
@@ -129,6 +134,7 @@ export function createUpdateHandler<
         options.entityScope
       )
       const actionScope = await resolveActionScopeForContext(options, session, "update")
+      assertChangesSomething(input.patch)
       const patch = input.patch as Partial<TRow>
       let filter: PredicateNode = Predicate.eq(
         entity.primaryKey ?? "id",
@@ -206,6 +212,7 @@ export function createUpdateHandler<
         // must pass the same protected-field and ABAC update checks that the
         // interactive execute path applies before the batch is prepared.
         assertProtectedUpdateFields(entity, input.patch as object, options.update?.protectedFields)
+        assertChangesSomething(input.patch)
         // Pre-image and post-image must both permit the patch (see
         // enforceUpdateImages).
         for (const record of [
@@ -466,6 +473,7 @@ export function createUpdateHandler<
          throw headerValue === null || headerValue.trim() === "" ? new PreconditionRequiredError("If-Match") : new ConflictError("Version is required for this update")
        const patch = rawPatch as B
        assertProtectedUpdateFields(entity, patch as object, options.update?.protectedFields)
+       assertChangesSomething(patch)
        return {
         id: (validated.validatedParams as { id: string }).id,
         patch,
