@@ -1,6 +1,20 @@
-import { describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { ConfigurationError, ValidationError } from "@xonava/core/domain"
 import { MAX_IDEMPOTENCY_KEY_LENGTH } from "../idempotency"
 import { bodyOf, idempotentConfig, makeWrite, passthroughSchema, scriptedPort } from "./writeHandlerHarness"
+
+const spy = vi.hoisted(() => ({ errors: [] as unknown[] }))
+vi.mock("../handleFrameworkCoreError", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../handleFrameworkCoreError")>()
+  return {
+    ...actual,
+    createFrameworkErrorHandler: (options?: Parameters<typeof actual.createFrameworkErrorHandler>[0]) => {
+      const inner = actual.createFrameworkErrorHandler(options)
+      return (error: unknown, metadata?: Parameters<typeof inner>[1]) => { spy.errors.push(error); return inner(error, metadata) }
+    },
+  }
+})
+beforeEach(() => { spy.errors.length = 0 })
 
 type Snapshot = { scope: string; key: string; fingerprint: string }
 const derivedFromBody = { mode: "derived", key: (input: { order: string }) => `order:${input.order}` }
@@ -65,7 +79,8 @@ describe("idempotency policy: derived", () => {
   })
   it("acquires under the derived key and replays the stored response for the same input", async () => {
     const port = storingPort()
-    const { send, execute } = makeWrite(inputConfig(), { ...options, port })
+    const resolveInput = vi.fn(async ({ validated }: { validated: { validatedBody?: unknown } }) => validated.validatedBody)
+    const { send, execute } = makeWrite(inputConfig({ resolveInput }), { ...options, port })
     const first = await send(post)
     expect(first.status).toBe(200)
     expect(await bodyOf(first)).toEqual({ id: "created" })
@@ -73,6 +88,7 @@ describe("idempotency policy: derived", () => {
     expect(second.status).toBe(200)
     expect(await bodyOf(second)).toEqual({ id: "created" })
     expect(execute).toHaveBeenCalledOnce()
+    expect(resolveInput).toHaveBeenCalledTimes(2)
     expect(port.snapshots.map(entry => entry.key)).toEqual(["order:o-1", "order:o-1"])
     expect(port.snapshots[0]!.fingerprint).toBe(port.snapshots[1]!.fingerprint)
   })
@@ -102,11 +118,12 @@ describe("idempotency policy: derived", () => {
     ["undefined", undefined],
     ["null", null],
     ["a key over the length limit", "k".repeat(MAX_IDEMPOTENCY_KEY_LENGTH + 1)],
-  ])("refuses %s as the derived key with a ValidationError before any I/O", async (_label, derived) => {
+  ])("refuses %s as the derived key with a ValidationError before any I/O", async (label, derived) => {
     const { send, execute, port } = makeWrite(inputConfig(), { definition: { idempotency: { mode: "derived", key: () => derived } } })
     const response = await send(post)
     expect(response.status).toBe(400)
     expect((await bodyOf(response) as { code: string }).code).toBe("VALIDATION_ERROR")
+    expect(spy.errors).toEqual([new ValidationError(label === "a key over the length limit" ? "Derived idempotency key is too long" : "Derived idempotency key must be a non-empty string without surrounding whitespace")])
     expect(port.acquire).not.toHaveBeenCalled()
     expect(execute).not.toHaveBeenCalled()
   })
@@ -132,6 +149,17 @@ describe("idempotency policy: derived", () => {
   })
 })
 
+describe("idempotency policy: required and forbidden resolve the input once, after the reservation", () => {
+  it("resolves the input once per request for each mode", async () => {
+    for (const idempotency of [{ mode: "required" }, { mode: "forbidden" }, derivedFromBody]) {
+      const resolveInput = vi.fn(async ({ validated }: { validated: { validatedBody?: unknown } }) => validated.validatedBody)
+      const { send } = makeWrite(inputConfig({ resolveInput }), { definition: { idempotency } })
+      expect((await send({ ...post, ...(idempotency.mode === "required" ? { key: "k" } : { key: null }) })).status).toBe(200)
+      expect(resolveInput).toHaveBeenCalledOnce()
+    }
+  })
+})
+
 describe("idempotency policy: forbidden", () => {
   const options = { definition: { idempotency: { mode: "forbidden" } } }
 
@@ -142,6 +170,10 @@ describe("idempotency policy: forbidden", () => {
     expect(await bodyOf(response)).toEqual({ error: "An Idempotency-Key is not accepted for this operation", code: "IDEMPOTENCY_KEY_NOT_ALLOWED", details: { header: "Idempotency-Key" } })
     expect(port.acquire).not.toHaveBeenCalled()
     expect(execute).not.toHaveBeenCalled()
+  })
+  it("refuses a handler built over a read definition", () => {
+    const read = { key: "r", kind: "read", exposure: "public", execute: vi.fn() }
+    expect(() => makeWrite({ definition: read })).toThrow(new ConfigurationError('Write handler for "test.module" requires a mutation operation definition'))
   })
   it("runs without a key and never touches the idempotency port", async () => {
     const { send, execute, port, deps } = makeWrite({}, options)
