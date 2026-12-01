@@ -9,7 +9,7 @@ import { SPAN_ATTRIBUTES, SPAN_NAMES, type TracingPort } from "../../telemetry/t
 import { createRecordingTracing } from "../../telemetry/__tests__/recordingTracing"
 import { testAuthority } from "../../execution/__tests__/authorityFixtures"
 
-const clock: WorkflowDispatcherClock = { now: () => new Date("2026-10-01T00:00:00.000Z"), setTimeout: (callback, ms) => setTimeout(callback, ms), clearTimeout: (handle) => clearTimeout(handle as never) } as never
+const clock = { now: () => new Date("2026-10-01T00:00:00.000Z"), setTimeout: (callback: () => void, ms: number) => setTimeout(callback, ms), clearTimeout: (handle: unknown) => clearTimeout(handle as never) } as unknown as WorkflowDispatcherClock
 
 function instance(): WorkflowInstance {
   const at = clock.now()

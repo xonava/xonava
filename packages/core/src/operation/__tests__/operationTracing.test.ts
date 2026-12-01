@@ -249,3 +249,42 @@ describe("without a tracer", () => {
     expect(parseTraceContext(appended[0]!.traceContext)).toBeUndefined()
   })
 })
+
+describe("atomic-batch operations", () => {
+  it("carry the operation span's context on durable outbox records, and none on internal ones", async () => {
+    const tracing = createRecordingTracing()
+    const plans: Array<{ items: Array<{ kind: string; record?: OutboxRecord }> }> = []
+    const batchProvider = {
+      dialect: "memory",
+      capabilities: { ...capabilities, interactiveTransactions: false, atomicBatch: true },
+      repository: () => { throw new Error("not used") },
+      executeAtomicBatch: async (plan: { items: Array<{ kind: string; record?: OutboxRecord }> }) => { plans.push(plan); return plan.items.map((item) => ({ kind: item.kind, result: item })) },
+    }
+    const { env } = environment({ tracing, persistence: batchProvider })
+    const internal = { kind: "internal", type: "framework.audit.write", version: 1, scope: requestContext().scope, scopeId: requestContext().scopeId, aggregateType: "a", aggregateId: "a", payload: {}, idempotencyKey: "i" }
+    await runOperation({
+      operation: env,
+      definition: {
+        key: "orders.place", kind: "mutation", authorization: allow, atomicity: { kind: "atomic-batch" },
+        prepare: ({ operation }: { operation: { addOutboxRecord: (record: unknown) => void } }) => { operation.addOutboxRecord(durableRecord()); operation.addOutboxRecord(internal); return { commands: ["c"], result: { ok: true } } },
+      } as never,
+      input: {},
+    })
+    const records = plans[0]!.items.filter((item) => item.kind === "outbox").map((item) => item.record!)
+    const operationSpan = tracing.byName(SPAN_NAMES.operation)[0]!
+    expect(records).toHaveLength(2)
+    expect(records[0]!.traceContext).toEqual({ traceparent: `00-${operationSpan.traceId}-${operationSpan.spanId}-01` })
+    expect(records[1]!.traceContext).toBeUndefined()
+  })
+
+  it("add nothing without a tracer", async () => {
+    const plans: Array<{ items: Array<{ kind: string; record?: OutboxRecord }> }> = []
+    const batchProvider = {
+      dialect: "memory", capabilities: { ...capabilities, interactiveTransactions: false, atomicBatch: true }, repository: () => { throw new Error("not used") },
+      executeAtomicBatch: async (plan: { items: Array<{ kind: string; record?: OutboxRecord }> }) => { plans.push(plan); return plan.items.map((item) => ({ kind: item.kind, result: item })) },
+    }
+    const { env } = environment({ persistence: batchProvider })
+    await runOperation({ operation: env, definition: { key: "orders.place", kind: "mutation", authorization: allow, atomicity: { kind: "atomic-batch" }, prepare: ({ operation }: { operation: { addOutboxRecord: (record: unknown) => void } }) => { operation.addOutboxRecord(durableRecord()); return { commands: [], result: {} } } } as never, input: {} })
+    expect("traceContext" in plans[0]!.items.find((item) => item.kind === "outbox")!.record!).toBe(false)
+  })
+})

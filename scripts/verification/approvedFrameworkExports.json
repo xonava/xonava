@@ -53,6 +53,7 @@
       "./http",
       "./mysql-certificate",
       "./next",
+      "./opentelemetry",
       "./pg-certificate",
       "./server",
       "./storage"
