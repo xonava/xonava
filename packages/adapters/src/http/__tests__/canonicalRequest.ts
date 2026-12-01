@@ -30,7 +30,7 @@ export function trustedSession(
 function route(action: "list" | "detail" | "create" | "update" | "delete", scope: ExecutionScope, operationPrefix: string): CompiledRouteBinding {
   const mutation = action === "list" || action === "detail"
     ? { allowed: false as const }
-    : { allowed: true as const, idempotencyRequirement: "optional" as const }
+    : { allowed: true as const }
   return Object.freeze({
     routeKey: `test.${action}`,
     definitionVersion: 1,

@@ -63,11 +63,11 @@ export async function assertOperationEnqueuesWithItsOwnAuthority(harness: Operat
   }
 
   const standard: StandardMutationOperationDefinition<Record<string, never>, string> = {
-    key, kind: "mutation", authorization, atomicity: { kind: "standard", mode: "required" },
+    key, kind: "mutation", idempotency: { mode: "forbidden" }, authorization, atomicity: { kind: "standard", mode: "required" },
     execute: async ({ operation }) => enqueueWork(operation),
   }
   const batch: AtomicBatchOperationDefinition<Record<string, never>, string, { kind: "noop" }> = {
-    key, kind: "mutation", authorization: { authorize: async () => ({ allowed: true }) }, atomicity: { kind: "atomic-batch" },
+    key, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: { authorize: async () => ({ allowed: true }) }, atomicity: { kind: "atomic-batch" },
     // Opaque adapter commands: no authorization plan can constrain them, so the run below opts out of strict mutation authority.
     prepare: async ({ operation }) => {
       const result = await enqueueWork(operation)

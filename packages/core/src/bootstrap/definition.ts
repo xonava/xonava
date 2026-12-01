@@ -44,7 +44,7 @@ export interface RouteDefinition extends FrameworkDefinition {
   readonly kind: "route"; readonly method: string; readonly path: string; readonly operationKey: string; readonly exposure: RouteExposure
   readonly scopeResolution?: CompiledScopeResolutionDefinition; readonly authorizationPlanKey?: string
   readonly inputPolicy?: Readonly<Record<string, unknown>>; readonly outputPolicy?: Readonly<Record<string, unknown>>
-  readonly mutation?: { readonly allowed: false } | { readonly allowed: true; readonly idempotencyRequirement: "required" | "optional" | "forbidden" }
+  readonly mutation?: { readonly allowed: false } | { readonly allowed: true }
 }
 export interface DatasourceDefinition extends FrameworkDefinition { readonly kind: "datasource"; readonly adapter: string; readonly adapterBuildId?: string; readonly capabilities: readonly string[]; readonly topology?: Readonly<Record<string, string | number | boolean>> }
 export interface DelegationRuleDefinition extends FrameworkDefinition { readonly kind: "delegationRule"; readonly fromKinds: readonly ExecutionScope["kind"][]; readonly toKinds: readonly ExecutionScope["kind"][]; readonly capabilities: readonly string[]; readonly maximumDepth?: number; readonly allowImpersonation?: boolean }

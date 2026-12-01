@@ -141,6 +141,18 @@ Entity `validation` schemas (`idParams`, `createBody`, `updateBody`, `listQuery`
 - Path parameters and query strings validate synchronously. A Standard Schema that validates them asynchronously is a configuration error and answers 500; bodies may validate asynchronously.
 - A Standard Schema with a version other than 1 is refused with a `ConfigurationError` when the entity or handler is defined.
 
+## Idempotency policy
+
+Whether a write takes an `Idempotency-Key` is the policy its operation declares, never a transport option. Every mutation definition declares `idempotency`:
+
+| Policy | Header | Behaviour |
+| --- | --- | --- |
+| `{ mode: "required" }` | required | A write without `Idempotency-Key` answers 400 `REQUIRED_HEADER_MISSING`. |
+| `{ mode: "derived", key: (input) => string }` | refused | The key is derived from the validated input and goes through the same scope, fingerprint and store path as a client key. A supplied header answers 400 `IDEMPOTENCY_KEY_NOT_ALLOWED`; a derived key that is empty, padded with whitespace or longer than 255 characters answers 400 `VALIDATION_ERROR` before any idempotency I/O. |
+| `{ mode: "forbidden" }` | refused | No receipt is acquired and the idempotency port is never touched. A supplied header answers 400 `IDEMPOTENCY_KEY_NOT_ALLOWED`. |
+
+The built-in create, update and delete operations declare `required`, so `CRUD()` always needs an `Idempotency-Key` and `createIdempotencyPort`. The old `scope.idempotency` option (`{ required }`, optional by default for custom write handlers) was removed in 0.6.0; setting it is a `ConfigurationError` that names `idempotency` on the operation. A `required` or `derived` write handler also needs `resolveResourceIdentity` and `recoverCommittedResponse`. A `derived` handler must not configure `resolveExistingRecord` (a `ConfigurationError`): its key is derived before any record read so a retry replays even when the row is gone; use `required` there. Nested operations and jobs are not subject to the policy; it only governs how a transport obtains the key.
+
 ## Business actions
 
 A write that is not a plain create, update or delete is a business action. Register a route binding for it, grant the action in the module catalog and the ABAC policies, and pass the name as `action`:
@@ -149,7 +161,7 @@ A write that is not a plain create, update or delete is a business action. Regis
 const approve = createFrameworkWriteHandler({
   adapterDeps,
   requestNormalization, // routeBindings includes an `approve` binding
-  scope: { scope: "tenant", idempotency: { required: true } },
+  scope: { scope: "tenant" },
   moduleKey: "billing.invoices",
   action: "approve", // routeKey defaults to the action
   customCapabilityKey: "billing.invoices.approve",
@@ -260,6 +272,27 @@ Checks run in this order for every write handler, and the first failure wins:
 6. Schema: a body that fails the declared contract gives 400 `VALIDATION_ERROR`.
 
 An empty body is zero bytes. Whitespace alone is non-empty. Path and query parameters are validated before the body, so a parameter failure is answered first. A refused body never reaches the CSRF, session or authorization stages.
+
+## OpenAPI
+
+`generateOpenApiDocument` in `@xonava/adapters/openapi` describes the routes `CRUD()` serves as an OpenAPI 3.1 document (plain JSON, deterministic). It takes the compiled entity definition of each module, the route bindings the module's request normalization holds and the `scope` and `update` settings given to `CRUD()`, plus the document options. The specification is [OpenAPI description of CRUD routes](../spec/openapi.md).
+
+```ts
+import { generateOpenApiDocument } from "@xonava/adapters/openapi"
+
+const document = generateOpenApiDocument(
+  { resources: [{ definition: orders, routeBindings: normalization.routeBindings, scope: { scope: "tenant" } }] },
+  {
+    title: "Shop API",
+    version: "1.0.0",
+    // The session is resolved by your code, so say how a caller authenticates.
+    securitySchemes: { session: { type: "apiKey", in: "cookie", name: "sid" } },
+  },
+)
+await writeFile("openapi.json", `${JSON.stringify(document, null, 2)}\n`)
+```
+
+A route the entity disables is not documented, and a binding that does not match its handler (the wrong method, an operation key other than `<moduleKey>.<action>`, a record path that does not end in `/:id`) or a field type that has no JSON Schema is a `ConfigurationError`. Request bodies are built from the entity fields, not from your validation schemas: hold the document to your handlers with `assertOpenApiMatchesHandlers` from `@xonava/testing/openapi` (see [testing](testing.md#holding-an-openapi-document-to-the-handlers)).
 
 ## Verification
 

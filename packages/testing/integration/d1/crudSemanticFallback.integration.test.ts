@@ -9,6 +9,7 @@ import { DrizzleEntityRegistry, createDrizzlePersistenceProvider } from "@xonava
 import { xonavaIdempotencyAssertions } from "@xonava/adapters/drizzle-d1/schema"
 import { CRUD } from "../../../adapters/src/http/crud.js"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../../adapters/src/http/__tests__/canonicalRequest.js"
+import { inMemoryIdempotencyPort } from "../../tests/inMemoryIdempotencyPort.js"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
 
 type Item = { id: string; tenantId: string; name: string; version: number }
@@ -33,9 +34,9 @@ beforeEach(async () => { await run("DELETE FROM csf_items") })
 function handlers(crud: Record<string, unknown> = {}) {
   const moduleKey = "csf.items"
   const runtime = {
-    adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: ({ moduleKey: key }: { moduleKey: string }) => allowAllAbacBundle(key) },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: inMemoryIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: ({ moduleKey: key }: { moduleKey: string }) => allowAllAbacBundle(key) },
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "tenant-1" }), moduleKey),
-    scope: { scope: "tenant", idempotency: { required: false } } as const,
+    scope: { scope: "tenant" } as const,
     // The tenant-scoped provider, as the HTTP layer hands it out.
     createPersistence: () => createTenantScopedPersistenceProvider(provider, "tenant-1"),
     getCacheAdapter: () => Promise.reject(new Error("cache is disabled")),
@@ -44,8 +45,9 @@ function handlers(crud: Record<string, unknown> = {}) {
     moduleKey, entity: descriptor, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false, audit: false, validation: bodies, ...(Object.keys(crud).length > 0 ? { crud } : {}),
   } as never), runtime as never)
 }
+let keys = 0
 const request = (method: string, body?: unknown, headers: Record<string, string> = {}) =>
-  new Request("https://example.test/items", { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }), headers: { "content-type": "application/json", ...headers } })
+  new Request("https://example.test/items", { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }), headers: { ...(method === "GET" ? {} : { "idempotency-key": `csf-${++keys}` }), "content-type": "application/json", ...headers } })
 const params = (id: string) => ({ params: Promise.resolve({ id }) })
 const seed = (id: string, tenantId = "tenant-1", version = 1) => run("INSERT INTO csf_items VALUES (?, ?, 'before', ?)", id, tenantId, version)
 

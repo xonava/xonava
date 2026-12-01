@@ -29,10 +29,7 @@ export interface CompiledRouteBinding {
   readonly outputPolicy: Readonly<Record<string, unknown>>
   readonly mutation:
     | { readonly allowed: false }
-    | {
-        readonly allowed: true
-        readonly idempotencyRequirement: "required" | "optional" | "forbidden"
-      }
+    | { readonly allowed: true }
   readonly authorizationPlanKey: string
 }
 

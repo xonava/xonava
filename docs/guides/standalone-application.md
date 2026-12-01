@@ -105,6 +105,8 @@ export const policyProvider: AbacPolicyProvider = {
 
 export const adapterDeps: FrameworkAdapterDeps = {
   assertValidCsrf: () => undefined,
+  // CRUD writes require an Idempotency-Key and a transaction-integrated idempotency port. Use your database's store in production.
+  createIdempotencyPort: inMemoryIdempotencyPort,
   async resolveAbacBundle({ moduleKey, context }) {
     if (context.scope.kind !== "platform") return null
     return createAbacBundle({
@@ -152,7 +154,7 @@ function routeBinding(action: "list" | "detail" | "create" | "update" | "delete"
     anonymousPrincipal: { allowed: false },
     inputPolicy: {},
     outputPolicy: {},
-    mutation: mutates ? { allowed: true, idempotencyRequirement: "optional" } : { allowed: false },
+    mutation: mutates ? { allowed: true } : { allowed: false },
     authorizationPlanKey: "app.announcements",
   }
 }
@@ -214,7 +216,7 @@ export function createAnnouncementHandlers(
   return CRUD(announcements, {
     adapterDeps,
     requestNormalization: staffRequestNormalization(verifyLogin),
-    scope: { scope: "platform", idempotency: { required: false } },
+    scope: { scope: "platform" },
     createPersistence: runtime.createPersistence,
     getCacheAdapter: runtime.getCacheAdapter,
   })

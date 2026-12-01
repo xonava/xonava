@@ -1,0 +1,91 @@
+# OpenAPI description of CRUD routes
+
+## Scope
+
+An application that serves entities through the built-in CRUD routes MUST be able to describe them as an OpenAPI 3.1 document that generation derives from the same compiled definitions the handlers run, and that a test holds to the handlers' behaviour. This page defines what that document states for the five CRUD routes (list, detail, create, update, delete). Hand-written endpoints, business actions, cursor pagination and the typed client are outside it.
+
+The generator is a pure function of the compiled entity definitions, their compiled route bindings and the runtime settings given to the CRUD handlers, plus the document options (title, version, servers, how a caller authenticates). It reads no request, no clock and no environment. It does not run a handler.
+
+## The document
+
+- The document MUST be plain JSON with `openapi` set to a 3.1 version, an `info` object with a title and a version, a `paths` object and `components`.
+- The same input MUST give byte-identical JSON. Object keys are in code-unit order (the root puts `openapi` and `info` first), paths are sorted, parameters are sorted path, then query, then header, then by name, and every list the generator builds from a set (required fields, error codes) is sorted. The order in which fields, resources or allowlists are declared MUST NOT change the output. Enumeration values keep their declared order.
+- Each documented route is one operation. Its identifier is `<moduleKey>.<action>`, its tag is the entity name and its `x-xonava-route` is the key of the compiled route binding.
+- A route the entity disables, a route without a compiled binding, an operation with `internal` exposure and anything that is not one of the five CRUD routes MUST NOT appear. A binding for a disabled route, a missing binding for an enabled route, a public route binding, a method other than the handler's (`GET`, `GET`, `POST`, `PATCH`, `DELETE`), an operation key other than `<moduleKey>.<action>`, a record path that does not end in `/:id`, a path with any other parameter, and collection and record paths that do not share one collection path are `ConfigurationError`s: the handlers would not serve them as described.
+- `HEAD` is not documented. A transport binding MAY answer `HEAD` for a `GET` route; that is not part of the handler's contract.
+
+## Parameters
+
+- The record routes have the path parameter `id`: a UUID unless the entity declares its own `idParams` schema, in which case it is a non-empty string.
+- List accepts `page` (integer, 1 to 1,000,000, default 1), `pageSize` (integer, 1 to 100, default 10), `sorting` (a JSON array of `{ id, desc? }` with at most three keys, naming only the entity's sortable fields), `filters` (a JSON object with `logic`, `conditions` and, when the entity has searchable fields and a substring or prefix search strategy, `search`, naming only its filterable fields), `fields` (comma-separated field names) and `consistency` (`eventual`, `session` or `strong`). The JSON parameters are strings of at most 65,536 bytes. `cursor`, `before` and `limit` are not documented: the CRUD routes paginate by offset and refuse them with 400. A parameter that the entity's own `listQuery` schema adds or removes is not reflected; the document states what the handler reads.
+- `Idempotency-Key` (a string of 1 to 255 characters) is documented on every write, and is required unless the CRUD runtime scope sets `idempotency` without `required: true`. It is required when the scope names no `idempotency`.
+- `If-Match` is documented on update and delete when the entity has a version field, and is required: a request without it is refused with 428. Its value is a strong entity tag holding the record's version, quoted or bare; any other value is refused with 409.
+- A parameter that is required carries `x-xonava-missing-response` with the status and error code the handler answers when it is absent.
+
+## Request bodies
+
+Create and update bodies are JSON objects built from the entity's fields, not from the entity's validation schemas, which are opaque. The writable fields are the declared fields except the primary key, the tenant field, the version fields, the immutable fields, the entity scope field, the soft-delete fields and, for update, the fields the runtime reserves (`update.protectedFields`). Create requires each writable field that is not nullable; update requires none. Bodies refuse additional properties. A body that the entity's validation schema accepts but that does not satisfy this schema, or the reverse, is a difference in what the application's schemas allow, not in the framework.
+
+## Field types
+
+| Field type | JSON Schema |
+|---|---|
+| `string` | `string` |
+| `uuid` | `string`, format `uuid` |
+| `number` | `number` |
+| `integer` | `integer`, with the `minimum` and `maximum` of an integer scalar |
+| `boolean` | `boolean` |
+| `decimal` | `string` holding a decimal number, as the SQL drivers return it |
+| `datetime` | `string`, format `date-time` |
+| `date` | `string` |
+| `enum` | `string` with the declared values |
+| `json` | any JSON value |
+
+A nullable field also accepts `null`. A field type that has no entry here, a custom scalar and an enum without values MUST be a `ConfigurationError` that names the entity and the field. The generator MUST NOT approximate a type.
+
+## Responses
+
+A record schema lists every declared field and requires none: a field the caller may not read is omitted or masked, and `fields` narrows a list. A masked value is a string whatever the field's type, so a document cannot promise more. A record has no other property.
+
+| Route | Success | Body |
+|---|---|---|
+| list | 200 | `rows`, `page`, `pageSize` and, for an offset page, `rowCount` |
+| detail | 200 | the record |
+| create | 201 | the record, or `{ success, reason: "CREATED_OUTSIDE_READ_SCOPE" }` when the caller may not read it back |
+| update | 200 | the record, or `{ success, reason: "UPDATED_OUTSIDE_READ_SCOPE" }` |
+| delete | 200 | `{ message: "Deleted" }` |
+
+Every response carries `x-request-id` and `x-correlation-id`. Every error body is the envelope `{ error, code, details? }`. The document MUST list only the error statuses the handler can answer with, each with the public codes it carries:
+
+| Status | Codes | Routes |
+|---|---|---|
+| 400 | `VALIDATION_ERROR`; for writes also `BAD_REQUEST`, `INVALID_JSON` and, when `Idempotency-Key` is required, `REQUIRED_HEADER_MISSING` | all |
+| 401 | `UNAUTHORIZED` | all |
+| 403 | `FORBIDDEN`, `CAPABILITY_REQUIRED` | all |
+| 404 | `NOT_FOUND` | detail, update, delete |
+| 409 | `CONFLICT`; for update and delete also `OPTIMISTIC_CONCURRENCY_FAILED` | writes |
+| 413 | `REQUEST_BODY_TOO_LARGE` | writes |
+| 415 | `UNSUPPORTED_MEDIA_TYPE`; `BODY_NOT_ACCEPTED` for delete | writes |
+| 428 | `PRECONDITION_REQUIRED` | update and delete with a version field |
+| 429 | `RATE_LIMIT_EXCEEDED`, with an optional `Retry-After` | routes the entity rate limits |
+| 500 | `INTERNAL_SERVER_ERROR` | all |
+| 503 | `SERVICE_UNAVAILABLE`, `CANCELLED`, with `Retry-After` | all |
+| 504 | `TIMEOUT` | all |
+
+Errors raised by an application's hooks are reported with the codes of the framework error they throw; a hook that throws an error with another status is outside the document.
+
+## Security
+
+Every documented route is authenticated and MUST carry a security requirement. Because a session is resolved by application code, the document cannot know how a caller authenticates: the options MUST declare at least one security scheme whenever a route is documented, and a requirement MUST name only declared schemes. Without options, the requirement is any one of the declared schemes. A write whose scope requires CSRF validation says so in its description; the header or token is the application's. A binding to a public route is a `ConfigurationError`, for a read as for a write: CRUD routes require an authenticated route because list and detail need the caller's ABAC policy set, and anonymous reads are not supported. The CRUD handlers refuse such a binding when they are built.
+
+## Conformance
+
+`assertOpenApiMatchesHandlers` (`@xonava/testing/openapi`) drives the real handlers through their HTTP router and MUST pass for a conforming implementation. It checks that:
+
+1. the document is structurally valid and every `$ref` resolves, and every schema uses only keywords the harness can validate;
+2. the routes the compiled bindings serve are exactly the documented operations, and a method the document does not describe on a documented path is not served;
+3. every response is documented for its operation: its status, its body validated against the schema of that status, its content type and its required headers;
+4. omitting a required header or query parameter gives the status and code the document names, and omitting one documented as optional still succeeds;
+5. a route answers 401 to a caller without a session.
+
+A difference is a mismatch report that lists every problem, not the first. Passing the check against one real persistence adapter for each CRUD route is the evidence that a document describes that adapter's handlers.

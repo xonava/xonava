@@ -37,7 +37,7 @@ describe("policy/catalog mismatch is never first discovered by a request", () =>
         }),
       },
       requestNormalization: ordersRequestNormalization(async () => ({ userId: "alice", tenantId: "t1", sessionId: "s1" })),
-      scope: { scope: "tenant", idempotency: { required: false } },
+      scope: { scope: "tenant" },
       createPersistence: store.createPersistence,
       getCacheAdapter: async () => ({}) as never,
     })

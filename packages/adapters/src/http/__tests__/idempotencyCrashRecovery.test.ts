@@ -37,13 +37,13 @@ function createHandler(deps: FrameworkAdapterDeps, execute: ReturnType<typeof vi
   return createFrameworkWriteHandler({
     adapterDeps: deps,
     requestNormalization: canonicalRequestNormalization(undefined, "test.module"),
-    scope: { scope: "platform", idempotency: { required: true } },
+    scope: { scope: "platform" },
     moduleKey: "test.module",
     action: "create",
     skipCapabilityCheck: true,
     runtimeCapabilities: { deferredExecution: true, cache: true },
     createPersistence: () => persistence,
-    definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute } as never,
+    definition: { key: "test.module.create", kind: "mutation", idempotency: { mode: "required" }, atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute } as never,
     resolveResourceIdentity: () => ({ entity: "test.module", id: "resource-1", ...(resourceVersion !== undefined ? { version: resourceVersion } : {}) }),
     ...(invalidations ? {
       invalidateTags: async () => invalidations,

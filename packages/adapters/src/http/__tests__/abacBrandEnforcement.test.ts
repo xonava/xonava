@@ -135,6 +135,7 @@ describe("ABAC enforcement requires the verified brand at the enforcement bounda
       definition: {
         key: "test.brand.create",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => ({ allowed: true }) },
         execute: async () => ({}),

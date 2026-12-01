@@ -23,6 +23,7 @@ describe("validateOperationDefinition", () => {
     expect(() => validateOperationDefinition({
       key: "required-best-effort-audit",
       kind: "mutation",
+      idempotency: { mode: "forbidden" },
       atomicity: { kind: "standard", mode: "required" },
       authorization: { authorize: async () => ({ allowed: true }) },
       execute,
@@ -115,6 +116,7 @@ describe("validateOperationDefinition", () => {
     expect(() => validateOperationDefinition({
       key: "mutation-without-authorization",
       kind: "mutation",
+      idempotency: { mode: "forbidden" },
       atomicity: { kind: "standard", mode: "required" },
       execute,
     } as never)).toThrow(ConfigurationError)
@@ -122,6 +124,7 @@ describe("validateOperationDefinition", () => {
     expect(() => validateOperationDefinition({
       key: "mutation-without-transaction",
       kind: "mutation",
+      idempotency: { mode: "forbidden" },
       authorization: { authorize: async () => ({ allowed: true }) },
       atomicity: { kind: "standard", mode: "preferred" },
       execute,
@@ -138,7 +141,7 @@ describe("validateOperationDefinition", () => {
   describe("unconstrainedCommands (removed in 0.6.0)", () => {
     const authorization = { authorize: async () => ({ allowed: true as const }) }
     const batch = (extra: Record<string, unknown> = {}) => ({
-      key: "batch", kind: "mutation", atomicity: { kind: "atomic-batch" }, authorization,
+      key: "batch", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, authorization,
       prepare: async () => ({ commands: [], result: {} }), ...extra,
     }) as never
 
@@ -155,16 +158,16 @@ describe("validateOperationDefinition", () => {
 
     it("refuses it on every other definition shape too", () => {
       expect(() => validateOperationDefinition({
-        key: "standard", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization, execute, unconstrainedCommands: true,
+        key: "standard", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization, execute, unconstrainedCommands: true,
       } as never)).toThrow(/was removed in 0\.6\.0/)
-      expect(() => validateOperationDefinition({ key: "bare", kind: "mutation", authorization, execute, unconstrainedCommands: true } as never)).toThrow(ConfigurationError)
+      expect(() => validateOperationDefinition({ key: "bare", kind: "mutation", idempotency: { mode: "forbidden" }, authorization, execute, unconstrainedCommands: true } as never)).toThrow(ConfigurationError)
       expect(() => validateOperationDefinition({ key: "read", kind: "read", exposure: "public", execute, unconstrainedCommands: true } as never)).toThrow(/was removed in 0\.6\.0/)
       expect(() => validateOperationDefinition(batch({ kind: "read", exposure: "public", unconstrainedCommands: true }))).toThrow(/was removed in 0\.6\.0/)
     })
 
     it("refuses it on the standard mutation's atomic-batch fallback", () => {
       const fallback = (extra: Record<string, unknown>) => ({
-        key: "fallback", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization, execute,
+        key: "fallback", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization, execute,
         atomicBatch: { prepare: async () => ({ commands: [], result: {} }), ...extra },
       }) as never
       for (const value of [true, false, undefined]) {

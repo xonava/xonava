@@ -7,6 +7,7 @@ import type { PostCommitContext } from "./operationContext"
 import type { OperationEffectCollector } from "./operationEffectCollector"
 import type { ExecutionBudget } from "./executionBudget"
 import type { ExecutionDeadline } from "./deadline"
+import type { SpanHandle } from "../telemetry/tracing"
 
 export interface OperationEnvironment<TPersistence extends PersistenceProvider = PersistenceProvider> {
   readonly persistence: TPersistence
@@ -35,6 +36,8 @@ export interface OperationEnvironment<TPersistence extends PersistenceProvider =
    * mutation without an authorization plan fails closed. Only an explicit `false` on the environment opts out.
    */
   readonly requireMutationPlan: boolean
+  /** Internal: this run's `xonava.operation` span (absent when untraced); parent of its transaction, authorization and outbox spans. */
+  readonly traceSpan?: SpanHandle
   readonly onCommittedEffectFailure?: import("./committedEffectFailure").CommittedEffectFailureHandler
 }
 

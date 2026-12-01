@@ -9,7 +9,7 @@ type Chain = StandardMutationOperationDefinition<Record<string, never>, string>
 function failingChain(prefix: string, catchAt: "none" | "l1" | "l2"): Chain {
   const definitions: Record<string, Chain> = {}
   const level = (name: string, childName: string | undefined): Chain => ({
-    key: `nested-${name}`, kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+    key: `nested-${name}`, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
     audit: { action: `nested.${name}.create`, resourceType: "nestedItem", auditGuarantee: "atomic", resolveResourceId: () => `${prefix}-${name}` },
     execute: async ({ operation }) => {
       const id = `${prefix}-${name}`

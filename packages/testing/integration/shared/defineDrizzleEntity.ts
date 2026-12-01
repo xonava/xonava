@@ -4,6 +4,7 @@ import type { CompiledEntityDefinition } from "@xonava/core/entity"
 import type { PersistenceProvider, VersionedEntityDescriptor } from "@xonava/core/persistence"
 import { CRUD } from "../../../adapters/src/http/crud.js"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../../adapters/src/http/__tests__/canonicalRequest.js"
+import { inMemoryIdempotencyPort } from "../../tests/inMemoryIdempotencyPort"
 
 /**
  * An entity declared once with `defineDrizzleEntity` (no hand-written descriptor, column map or validation)
@@ -32,14 +33,14 @@ export interface DefineDrizzleEntityDriver {
 }
 
 const json = (method: string, body?: unknown, headers: Record<string, string> = {}) =>
-  new Request("https://example.test/items", { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }), headers: { "content-type": "application/json", ...headers } })
+  new Request("https://example.test/items", { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }), headers: { ...(method === "GET" ? {} : { "idempotency-key": "integration-key" }), "content-type": "application/json", ...headers } })
 const params = (id: string) => ({ params: Promise.resolve({ id }) })
 
 export function defineDrizzleEntityCrudSuite(label: string, driver: DefineDrizzleEntityDriver): void {
   const handlers = (tenantId: string) => CRUD(driver.definition as never, {
-    adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey) },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: inMemoryIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId }), DDE_MODULE_KEY),
-    scope: { scope: "tenant", idempotency: { required: false } },
+    scope: { scope: "tenant" },
     createPersistence: () => driver.provider(),
     getCacheAdapter: () => Promise.reject(new Error("cache is disabled")),
   } as never)

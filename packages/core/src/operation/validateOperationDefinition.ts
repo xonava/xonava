@@ -3,6 +3,7 @@ import type { AtomicBatchOperationDefinition, OperationDefinition, StandardOpera
 import type { RuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 import { defineOperationDataAccess } from "./operationResources"
+import { resolveOperationIdempotencyPolicy } from "./idempotencyPolicy"
 import { resolveTransactionRetry } from "./transactionRetry"
 
 const AUDIT_GUARANTEES = new Set(["atomic", "durable", "best-effort"])
@@ -38,6 +39,7 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
     }
   }
   validateReadExposure(definition)
+  resolveOperationIdempotencyPolicy(definition)
   if (definition.securitySensitive && (definition.kind !== "mutation" || !definition.authorization || !hasRequiredAtomicity(definition.atomicity))) {
     throw new ConfigurationError(`Security-sensitive operation ${definition.key} requires mutation authorization and required atomicity.`)
   }

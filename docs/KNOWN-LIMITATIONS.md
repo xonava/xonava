@@ -520,6 +520,14 @@ its next call. `COMMIT` is not interrupted. `CacheService` does not take an `io`
 shared between callers); the `CacheAdapter` port does. `SecretProvider`, `HealthPort` and `ObjectStore` keep their own
 existing `signal` and numeric `deadline` options. The atomic-batch execution methods take no `io` yet.
 
+### Tracing
+
+- **Context stops at the outbox.** The W3C context travels with outbox records and envelopes (`traceContext`). Jobs, workflows, schedules and HTTP requests do not carry one in 0.6: a job or workflow span starts a new trace (or continues the active OpenTelemetry context) rather than the enqueuing operation's.
+- **Atomic-batch operations** (D1 and the batch fallback) have an operation span and the operation span's context on their durable outbox records, but no transaction, authorize or per-record append span.
+- **The transactional outbox table is yours.** Persist `record.traceContext` through your `mapRecord` (a nullable text or JSON column) and restore it when you rebuild the record; without it the relay's envelope starts a new trace. The delivery record stores need no change.
+- **Handlers are not run inside the span.** The bridge does not make a framework span the active OpenTelemetry context, so spans created by a handler's own instrumentation (for example a database client) are siblings, not children, unless you pass the context yourself.
+- **No metrics, no span links.** A consumer span is a child of the producer's append span; fan-out and batching links are not modelled.
+
 ## Authorization
 
 - **Strict mutation authority and atomic-batch.** Strict mutation authority is the default from 0.5.0
@@ -528,6 +536,10 @@ existing `signal` and numeric `deadline` options. The atomic-batch execution met
   under strict mode with a `ConfigurationError` that names `commands: "semantic"`; `unconstrainedCommands`
   was removed, and a definition that still declares it is refused. With `requireMutationPlan: false` an
   opaque batch still runs, and any plan is still rejected for it.
+- **CRUD routes are authenticated-only; anonymous reads are not supported.** The built-in list and detail handlers
+  authorize with the caller's ABAC policy set, which only a caller with a session has. Binding any CRUD route to a
+  route compiled `public` is a `ConfigurationError` when `CRUD()` builds its handlers, and `generateOpenApiDocument`
+  refuses such a binding too. Serve a public read through a hand-written endpoint.
 - **Semantic atomic batches.** `commands: "semantic"` (0.6) is translated by the PostgreSQL, MySQL and D1
   adapters, and the built-in CRUD handlers' atomic-batch fallback (D1) uses it with the unrestricted plan, so
   D1 CRUD now enforces writable fields like every other provider. An update's `values` cannot set the primary
@@ -664,3 +676,8 @@ None at present.
 ## Tooling
 
 - **npm 10 crash on the Vitest peer.** npm 10.9 can crash with `Cannot read properties of null (reading 'edgesOut')` while it resolves the `vitest` 4 peer of `@xonava/testing`. `--legacy-peer-deps` avoids the crash, but it also skips the peer, so install `vitest` explicitly.
+
+## Idempotency policy
+
+- **A derived operation cannot read the existing record to build its input.** The derived key is computed before the reservation, so a write handler configured with `resolveExistingRecord` is refused with a `ConfigurationError` when `idempotency` is `derived`; declare `required` for updates and deletes that need the current row.
+- **A transport-optional key no longer exists.** A mutation is `required`, `derived` or `forbidden`. A client that sent the key only sometimes must now always send it (`required`), or never (`derived`, `forbidden`; a supplied header is refused with 400).

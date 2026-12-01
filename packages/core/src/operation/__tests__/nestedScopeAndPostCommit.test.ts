@@ -57,7 +57,7 @@ const write = (persistence: unknown, value: string) => (persistence as { write(v
 
 function child(log: string[]): OperationDefinition<string, string> {
   return mutation<string, string>({
-    key: "child", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+    key: "child", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
     execute: ({ operation, input }) => { write(operation.persistence, `child:${input}`); return `child-${input}` },
     afterCommit: async () => { log.push("child afterCommit") },
   })
@@ -69,7 +69,7 @@ describe("joined child post-commit work without deferred execution", () => {
     const result = await runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities: noDeferred }),
       definition: mutation({
-        key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+        key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
         execute: ({ operation }) => operation.invoke(child(log), "a"),
         afterCommit: async () => { log.push("parent afterCommit") },
       }),
@@ -86,7 +86,7 @@ describe("joined siblings after the parent fails", () => {
     const { root, log, committed } = recordingProvider()
     const outcomes: string[] = []
     const slow = mutation<null, string>({
-      key: "slow", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+      key: "slow", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
       execute: async ({ operation }) => {
         const repository = operation.persistence.repository(entity)
         await new Promise((resolve) => { operation.signal.addEventListener("abort", resolve, { once: true }) })
@@ -98,13 +98,13 @@ describe("joined siblings after the parent fails", () => {
       },
     })
     const failing = mutation<null, string>({
-      key: "failing", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+      key: "failing", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
       execute: async () => { await Promise.resolve(); throw new Error("sibling failed") },
     })
     await expect(runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities: deferred }),
       definition: mutation({
-        key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+        key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
         execute: async ({ operation }) => Promise.all([operation.invoke(slow, null), operation.invoke(failing, null)]),
       }),
       input: {},
@@ -118,18 +118,18 @@ describe("joined siblings after the parent fails", () => {
     const { root, log, committed } = recordingProvider()
     const outcomes: string[] = []
     const grandchild = mutation<null, string>({
-      key: "grandchild", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+      key: "grandchild", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
       execute: async ({ operation }) => {
         await new Promise((resolve) => { operation.signal.addEventListener("abort", resolve, { once: true }) })
         try { write(operation.persistence, "grandchild") } catch (error) { outcomes.push((error as Error).name) }
         return "grandchild"
       },
     })
-    const middle = mutation<null, string>({ key: "middle", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: ({ operation }) => operation.invoke(grandchild, null) })
-    const failing = mutation<null, string>({ key: "failing", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => { await Promise.resolve(); throw new Error("sibling failed") } })
+    const middle = mutation<null, string>({ key: "middle", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: ({ operation }) => operation.invoke(grandchild, null) })
+    const failing = mutation<null, string>({ key: "failing", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => { await Promise.resolve(); throw new Error("sibling failed") } })
     await expect(runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities: deferred }),
-      definition: mutation({ key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async ({ operation }) => Promise.all([operation.invoke(middle, null), operation.invoke(failing, null)]) }),
+      definition: mutation({ key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async ({ operation }) => Promise.all([operation.invoke(middle, null), operation.invoke(failing, null)]) }),
       input: {},
     })).rejects.toThrow("sibling failed")
     expect(outcomes).toEqual([OperationContextInactiveError.name])
@@ -145,7 +145,7 @@ describe("joined siblings after the parent fails", () => {
     await expect(runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities: deferred, executionBudget: { maxNestingDepth: 4, maxDurationMs: 50 } }),
       definition: mutation({
-        key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+        key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
         execute: async ({ operation }) => Promise.all([operation.invoke(hung, null), operation.invoke(failing, null)]),
       }),
       input: {},
@@ -182,7 +182,7 @@ describe("joined child infrastructure sinks", () => {
       request,
     }
     const durableChild = mutation<string, string>({
-      key: "durable-child", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+      key: "durable-child", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
       audit: { action: "child.write", resourceType: "row", auditGuarantee: "atomic", resolveResourceId: () => "row-1" },
       execute: ({ operation, input }) => {
         write(operation.persistence, `child:${input}`)
@@ -192,7 +192,7 @@ describe("joined child infrastructure sinks", () => {
     })
     await expect(runOperation({
       operation: environment,
-      definition: mutation({ key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: ({ operation }) => operation.invoke(durableChild, "a") }),
+      definition: mutation({ key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: ({ operation }) => operation.invoke(durableChild, "a") }),
       input: {},
     })).resolves.toBe("child-a")
     expect(committed).toEqual(["child:a"])
@@ -210,7 +210,7 @@ describe("deferred effect budget across the commit boundary", () => {
     await expect(runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities: deferred }),
       definition: mutation({
-        key: "many-effects", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+        key: "many-effects", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
         execute: ({ operation }) => { for (let index = 0; index < count; index += 1) operation.addBestEffortEffect(`e${index}`, async () => { ran += 1 }); return "ok" },
       }),
       input: {},
@@ -229,7 +229,7 @@ describe("deferred effect budget across the commit boundary", () => {
     await expect(runOperation({
       operation: createOperationContext({ persistence: provider, runtimeCapabilities: deferred }),
       definition: {
-        key: "many-atomic-effects", kind: "mutation", authorization: allow, atomicity: { kind: "atomic-batch" },
+        key: "many-atomic-effects", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "atomic-batch" },
         prepare: ({ operation }) => {
           for (let index = 0; index < count; index += 1) operation.addBestEffortEffect(`e${index}`, async () => { ran += 1 })
           return { commands: ["insert"], result: "ok" }
@@ -246,7 +246,7 @@ describe("deferred effect budget across the commit boundary", () => {
     await expect(runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities: deferred }),
       definition: mutation({
-        key: "overflow", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+        key: "overflow", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
         execute: ({ operation }) => { for (let index = 0; index < max; index += 1) operation.addBestEffortEffect(`e${index}`, async () => undefined); return "ok" },
         afterCommit: async ({ operation }) => { operation.addBestEffortEffect("one-too-many", async () => undefined) },
       }),
@@ -275,7 +275,7 @@ describe("explicit composition through createOperationInvoker", () => {
     const environment = { ...createOperationContext({ persistence: root, runtimeCapabilities: deferred }), request }
     await expect(createOperationInvoker(environment).invoke(child(log), "composed")).resolves.toBe("child-composed")
     expect(committed).toEqual(["child:composed"])
-    const denied = mutation<string, string>({ key: "denied", kind: "mutation", authorization: { authorize: async () => ({ allowed: false }) }, atomicity: { kind: "standard", mode: "required" }, execute: () => "never" })
+    const denied = mutation<string, string>({ key: "denied", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: { authorize: async () => ({ allowed: false }) }, atomicity: { kind: "standard", mode: "required" }, execute: () => "never" })
     await expect(createOperationInvoker(environment).invoke(denied, "x")).rejects.toMatchObject({ code: "FORBIDDEN" })
     // Running another operation directly on the route-bound environment is still refused.
     await expect(runOperation({ operation: environment, definition: child(log), input: "direct" })).rejects.toThrow('bound to operation "parent"')
@@ -318,14 +318,14 @@ describe("run context disposal without AbortSignal.any", () => {
     expect(baseline()).toEqual([0, 0])
 
     // A whole-operation retry run (outer and attempt contexts).
-    await expect(runOperation({ operation: environment, definition: { key: "retryable", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["deadlock"] } }, execute: async () => "ok" }, input: {} })).resolves.toBe("ok")
+    await expect(runOperation({ operation: environment, definition: { key: "retryable", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["deadlock"] } }, execute: async () => "ok" }, input: {} })).resolves.toBe("ok")
     expect(baseline()).toEqual([0, 0])
 
     // A joined child whose parent rolls back.
     await expect(runOperation({
       operation: environment,
       definition: mutation({
-        key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+        key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
         execute: async ({ operation }) => { await operation.invoke(child(log), "a"); throw new Error("parent failed") },
       }),
       input: {},
@@ -335,7 +335,7 @@ describe("run context disposal without AbortSignal.any", () => {
     // A committed parent with a joined child.
     await expect(runOperation({
       operation: environment,
-      definition: mutation({ key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: ({ operation }) => operation.invoke(child(log), "b") }),
+      definition: mutation({ key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: ({ operation }) => operation.invoke(child(log), "b") }),
       input: {},
     })).resolves.toBe("child-b")
     expect(baseline()).toEqual([0, 0])

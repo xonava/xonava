@@ -5,6 +5,7 @@ import { evaluatePredicate, type PredicateNode } from "@xonava/core/domain"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { CRUD } from "../../crud"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
+import { KEY_HEADER, grantingIdempotencyPort } from "../../__tests__/testIdempotency"
 
 type Row = { id: string; tenantId: string; name: string; version: number }
 type SemanticCommand = { kind: string; id?: string; values?: Record<string, unknown>; condition?: PredicateNode }
@@ -103,9 +104,9 @@ function setup(provider: PersistenceProvider) {
     crud: { create: { projectCommittedResult, afterCommit }, update: { projectCommittedResult, afterCommit } },
   } as never)
   const handlers = CRUD(entity, {
-    adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey) },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(session, "pcr.persistence"),
-    scope: { scope: "tenant", idempotency: { required: false } },
+    scope: { scope: "tenant" },
     createPersistence: () => provider,
     getCacheAdapter: vi.fn(),
   } as never)
@@ -113,7 +114,7 @@ function setup(provider: PersistenceProvider) {
 }
 
 const request = (method: string, body: unknown, headers: Record<string, string> = {}) =>
-  new Request("https://example.test/items", { method, body: JSON.stringify(body), headers: { "content-type": "application/json", ...headers } })
+  new Request("https://example.test/items", { method, body: JSON.stringify(body), headers: { ...KEY_HEADER, "content-type": "application/json", ...headers } })
 
 describe("projectCommittedResult persistence", () => {
   it("create hook reads through the writing transaction on an interactive provider and cannot write", async () => {

@@ -25,6 +25,23 @@ export type OperationKind = "read" | "mutation"
 export type ReadOperationExposure = "internal" | "protected" | "public"
 
 /**
+ * How a transport obtains the idempotency key of a mutation. Every mutation declares one (0.6.0); a read never does.
+ *
+ * - `"required"`: the transport must supply a client key (HTTP: the `Idempotency-Key` header). A write without one is refused.
+ * - `"derived"`: the key is `key(input)`, a deterministic function of the validated operation input. A transport refuses a
+ *   client-supplied key, because the client does not control it. The derived key then follows the same scope, fingerprint and
+ *   store path as a client key. `key` must return a non-empty string within the key length limit (255).
+ * - `"forbidden"`: the operation is not idempotent by key. A transport refuses a supplied key and acquires no receipt.
+ *
+ * The policy governs how a TRANSPORT obtains the key. An operation invoked outside a transport (nested, or from a job) is not
+ * subject to it.
+ */
+export type OperationIdempotencyPolicy<TInput = unknown> =
+  | { readonly mode: "required" }
+  | { readonly mode: "derived"; readonly key: (input: TInput) => string }
+  | { readonly mode: "forbidden" }
+
+/**
  * Runs the operation in an interactive transaction without retrying it. To replay the whole attempt on a classified
  * pre-commit failure, declare `atomicity.retry` (`TransactionRetryConfig`) instead.
  */
@@ -96,6 +113,8 @@ export interface StandardReadOperationDefinition<TInput, TResult> extends BaseOp
   kind: "read"
   /** Required: the declared reach of this read. See `ReadOperationExposure`. */
   exposure: ReadOperationExposure
+  /** A read is not idempotent by key and never declares an idempotency policy. */
+  idempotency?: never
   atomicity?: StandardAtomicity
   execute: (args: { operation: ReadExecutionContext; input: TInput }) => MaybePromise<TResult>
 }
@@ -104,6 +123,8 @@ export interface StandardMutationOperationDefinition<TInput, TResult> extends Om
   kind: "mutation"
   /** Mutations never declare an exposure: they always require authorization. */
   exposure?: never
+  /** Required: how a transport obtains the idempotency key. See `OperationIdempotencyPolicy`. */
+  idempotency: OperationIdempotencyPolicy<TInput>
   atomicity: StandardAtomicity & { mode: "required" }
   execution?: TransactionExecution
   authorization: OperationAuthorizationPort<TInput>
@@ -158,6 +179,8 @@ export interface AtomicBatchOperationDefinition<TInput, TResult, TCommand = unkn
   kind: "mutation"
   /** Mutations never declare an exposure: they always require authorization. */
   exposure?: never
+  /** Required: how a transport obtains the idempotency key. See `OperationIdempotencyPolicy`. */
+  idempotency: OperationIdempotencyPolicy<TInput>
   authorization: OperationAuthorizationPort<TInput>
   atomicity: AtomicBatchAtomicity
   /**

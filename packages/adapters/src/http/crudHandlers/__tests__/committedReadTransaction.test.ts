@@ -5,6 +5,7 @@ import { evaluatePredicate, type PredicateNode } from "@xonava/core/domain"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { CRUD } from "../../crud"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
+import { KEY_HEADER, grantingIdempotencyPort } from "../../__tests__/testIdempotency"
 
 type Row = { id: string; tenantId?: string; name: string; version: number }
 type TenantRow = { id: string; tenantId: string; name: string; version: number }
@@ -56,9 +57,9 @@ function handlersFor(kind: "tenant" | "platform", provider: PersistenceProvider)
   const session = kind === "tenant" ? trustedSession({ kind: "tenant", tenantId: "tenant-1" }) : trustedSession({ kind: "platform", platformKey: "test" })
   const moduleKey = `isolated.${kind}`
   const runtime = {
-    adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey: key }: { moduleKey: string }) => allowAllAbacBundle(key) },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey: key }: { moduleKey: string }) => allowAllAbacBundle(key) },
     requestNormalization: canonicalRequestNormalization(session, moduleKey),
-    scope: { scope: kind, idempotency: { required: false } } as const,
+    scope: { scope: kind } as const,
     createPersistence: () => provider,
     getCacheAdapter: vi.fn(),
   }
@@ -76,7 +77,7 @@ function handlersFor(kind: "tenant" | "platform", provider: PersistenceProvider)
 }
 
 const request = (method: string, body: unknown, headers: Record<string, string> = {}) =>
-  new Request("https://example.test/items", { method, body: JSON.stringify(body), headers: { "content-type": "application/json", ...headers } })
+  new Request("https://example.test/items", { method, body: JSON.stringify(body), headers: { ...KEY_HEADER, "content-type": "application/json", ...headers } })
 
 describe("built-in CRUD reads the written row inside the writing transaction", () => {
   for (const kind of ["tenant", "platform"] as const) {

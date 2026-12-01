@@ -143,6 +143,8 @@ In production the provider reads policies from your policy store. It receives th
 ```ts
 export const adapterDeps: FrameworkAdapterDeps = {
   assertValidCsrf: () => undefined,
+  // CRUD writes require an Idempotency-Key and a transaction-integrated idempotency port. Use your database's store in production.
+  createIdempotencyPort: inMemoryIdempotencyPort,
   async resolveAbacBundle({ moduleKey, context }) {
     if (context.scope.kind !== "tenant") return null
     const bundle = await createAbacBundle({
@@ -206,7 +208,7 @@ function routeBinding(action: "list" | "detail" | "update" | "delete"): Compiled
     inputPolicy: {},
     outputPolicy: {},
     mutation: action === "update" || action === "delete"
-      ? { allowed: true, idempotencyRequirement: "optional" }
+      ? { allowed: true }
       : { allowed: false },
     authorizationPlanKey: "shop.orders",
   }
@@ -266,7 +268,7 @@ export function ordersRequestNormalization(
 
 `CRUD()` returns `list`, `detail`, `create`, `update` and `delete` handlers over standard `Request` and `Response` objects. Mount them with an adapter from `@xonava/adapters/express`, `/fastify` or `/hono`, or call them directly. `createPersistence` returns your database provider, for example one of the Drizzle adapters.
 
-The sample sets `idempotency: { required: false }` to stay short. For real write routes supply `createIdempotencyPort` in the adapter dependencies and keep idempotency required.
+The built-in create, update and delete operations declare `idempotency: { mode: "required" }`, so every write needs an `Idempotency-Key` header and a `createIdempotencyPort` in the adapter dependencies. The sample uses an in-memory port to stay short; supply your database's idempotency store in production.
 
 ```ts
 export function createOrderHandlers(
@@ -276,7 +278,7 @@ export function createOrderHandlers(
   return CRUD(orders, {
     adapterDeps,
     requestNormalization: ordersRequestNormalization(verifyLogin),
-    scope: { scope: "tenant", idempotency: { required: false } },
+    scope: { scope: "tenant" },
     createPersistence: runtime.createPersistence,
     getCacheAdapter: runtime.getCacheAdapter,
   })

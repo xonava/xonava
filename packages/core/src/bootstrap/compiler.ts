@@ -112,6 +112,8 @@ function routeShape(route: RouteDefinition): string {
  */
 function assertRouteMayBindOperation(route: RouteDefinition, operation: OperationRegistration): void {
   const where = `route ${route.key} bound to operation ${route.operationKey}`
+  // 0.6.0: the operation's own `idempotency` policy is the only source of truth; a route no longer restates it.
+  if (route.mutation !== undefined && "idempotencyRequirement" in route.mutation) fail(`${where}: route mutation.idempotencyRequirement was removed in 0.6.0; declare idempotency ({ mode: "required" | "derived" | "forbidden" }) on the bound operation instead`)
   if (operation.operationKind !== "read" && operation.operationKind !== "mutation") fail(`${where}: the operation does not declare its operationKind (use operationRegistration), so the route cannot be checked`)
   if (route.exposure === "public" && route.mutation?.allowed === true) fail(`public route ${route.key} cannot allow mutations`)
   if (operation.operationKind === "mutation") {
@@ -191,7 +193,7 @@ function compileOpenedRegistry(registry: FrameworkDefinitionRegistry, options: C
     else { encodeExecutionScopeId(scopeResolution.scope); if (raw.exposure === "public") fail(`public route ${raw.key} must use resolver scope resolution`) }
     assertRouteMayBindOperation(raw, operation as OperationRegistration)
     const isPublic = raw.exposure === "public"
-    routeEntries.push([raw.key, deepFreeze({ key: raw.key, routeKey: raw.key, definitionVersion: raw.definitionVersion, transport: "http", method, pathTemplate: raw.path, exposure: raw.exposure, operationKey: raw.operationKey, scopeResolution, anonymousPrincipal: isPublic ? { allowed: true, principal: { kind: "anonymous", id: "anonymous", authentication: { kind: "anonymous" } } } : { allowed: false }, inputPolicy: raw.inputPolicy ?? {}, outputPolicy: raw.outputPolicy ?? {}, mutation: raw.mutation ?? { allowed: false }, authorizationPlanKey: policyKey })])
+    routeEntries.push([raw.key, deepFreeze({ key: raw.key, routeKey: raw.key, definitionVersion: raw.definitionVersion, transport: "http", method, pathTemplate: raw.path, exposure: raw.exposure, operationKey: raw.operationKey, scopeResolution, anonymousPrincipal: isPublic ? { allowed: true, principal: { kind: "anonymous", id: "anonymous", authentication: { kind: "anonymous" } } } : { allowed: false }, inputPolicy: raw.inputPolicy ?? {}, outputPolicy: raw.outputPolicy ?? {}, mutation: raw.mutation?.allowed === true ? { allowed: true } : { allowed: false }, authorizationPlanKey: policyKey })])
   }
   for (const raw of definitions.filter(d => d.kind === "delegationRule") as DelegationRuleDefinition[]) { unique(raw.fromKinds, "delegation source kind"); unique(raw.toKinds, "delegation target kind"); unique(raw.capabilities, "delegation capability"); if ((raw.maximumDepth ?? 1) !== 1) fail(`delegation rule ${raw.key} must use maximum depth 1`); if (raw.allowImpersonation) fail(`delegation rule ${raw.key} cannot enable nested impersonation`) }
   const certificationEntries: [string, GuaranteeCertificationV1][] = []

@@ -47,7 +47,7 @@ const write = (persistence: unknown, value: string) => (persistence as { write(v
 
 function child(log: string[], options: { fail?: boolean } = {}): OperationDefinition<string, string> {
   return mutation<string, string>({
-    key: "child", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+    key: "child", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
     execute: ({ operation, input }) => {
       write(operation.persistence, `child:${input}`)
       if (options.fail) throw new Error("child failed")
@@ -63,7 +63,7 @@ describe("nested operations join the parent transaction", () => {
     const result = await runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities }),
       definition: mutation({
-        key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+        key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
         execute: async ({ operation }) => {
           write(operation.persistence, "parent")
           return operation.invoke(child(log), "a")
@@ -81,7 +81,7 @@ describe("nested operations join the parent transaction", () => {
     await expect(runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities }),
       definition: mutation({
-        key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+        key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
         execute: async ({ operation }) => {
           await operation.invoke(child(log), "a")
           throw new Error("parent failed")
@@ -98,7 +98,7 @@ describe("nested operations join the parent transaction", () => {
     await expect(runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities }),
       definition: mutation({
-        key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+        key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
         execute: async ({ operation }) => {
           await operation.invoke(child(log, { fail: true }), "a").catch(() => undefined)
           return "ignored"
@@ -119,7 +119,7 @@ describe("nested operations join the parent transaction", () => {
     await expect(runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities }),
       definition: mutation({
-        key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" },
+        key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" },
         execute: ({ operation }) => { void operation.invoke(slow, null).catch(() => undefined); return "early" },
       }),
       input: {},
@@ -151,10 +151,10 @@ describe("nested operations join the parent transaction", () => {
 
   it("rejects children that manage their own transaction or use atomic batches", async () => {
     const { root } = recordingProvider()
-    const ownTransaction: OperationDefinition<null, string> = { key: "own-transaction", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execution: { kind: "transaction" }, execute: () => "x" }
+    const ownTransaction: OperationDefinition<null, string> = { key: "own-transaction", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execution: { kind: "transaction" }, execute: () => "x" }
     await expect(runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities }),
-      definition: mutation({ key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: ({ operation }) => operation.invoke(ownTransaction, null) }),
+      definition: mutation({ key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: ({ operation }) => operation.invoke(ownTransaction, null) }),
       input: {},
     })).rejects.toThrow("cannot run inside another transaction")
   })
@@ -164,7 +164,7 @@ describe("nested operations join the parent transaction", () => {
     const failing: OperationDefinition<null, string> = { key: "failing-hook", kind: "read", exposure: "public", execute: () => "x", afterCommit: async () => { throw new Error("hook boom") } }
     const outcome = await runOperationDetailed({
       operation: createOperationContext({ persistence: root, runtimeCapabilities }),
-      definition: mutation({ key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: ({ operation }) => operation.invoke(failing, null) }),
+      definition: mutation({ key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: ({ operation }) => operation.invoke(failing, null) }),
       input: {},
     })
     expect(outcome.result).toBe("x")
@@ -183,7 +183,7 @@ describe("nested operations join the parent transaction", () => {
     const request = { requestId: "r1", correlationId: "c1", identity: { actor: human, subject: human }, route: { routeKey: "POST /parent", operationKey: "parent", definitionVersion: 1 }, signal: new AbortController().signal } as never
     await expect(runOperation({
       operation: { ...createOperationContext({ persistence: root, runtimeCapabilities }), request },
-      definition: mutation({ key: "parent", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: ({ operation }) => operation.invoke(child(log), "routed") }),
+      definition: mutation({ key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: ({ operation }) => operation.invoke(child(log), "routed") }),
       input: {},
     })).resolves.toBe("child-routed")
     expect(committed).toEqual(["child:routed"])

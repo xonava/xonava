@@ -79,7 +79,7 @@ function runStandard(kind: Kind, decision: () => AuthorizationDecision, strict?:
   const run = () => runOperation({
     operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request(key), ...(strict !== undefined ? { requireMutationPlan: strict } : {}) }),
     definition: {
-      key, kind: "mutation", atomicity: { kind: "standard", mode: "required" },
+      key, kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" },
       authorization: { authorize: async () => decision() },
       execute: execute as never,
     },
@@ -216,7 +216,7 @@ describe("mandatory mutation authority", () => {
       const result = await runOperation({
         operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("projected") }),
         definition: {
-          key: "projected", kind: "mutation", atomicity: { kind: "standard", mode: "required" },
+          key: "projected", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" },
           authorization: { authorize: async () => ({ allowed: true, plan: restrictedPlan() }) },
           execute: async () => ({ status: "a", secret: "s" }),
         },
@@ -238,7 +238,7 @@ describe("mandatory mutation authority", () => {
       const run = () => runOperation({
         operation: createOperationContext({ persistence: atomic, runtimeCapabilities, request: request("batch"), ...(options.strict !== undefined ? { requireMutationPlan: options.strict } : {}) }),
         definition: {
-          key: "batch", kind: "mutation", atomicity: { kind: "atomic-batch" }, authorization: { authorize }, prepare,
+          key: "batch", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, authorization: { authorize }, prepare,
         },
         input: {},
       })
@@ -290,7 +290,7 @@ describe("mandatory mutation authority", () => {
         repository: () => { throw new Error("unused") }, executeAtomicBatch,
       }
       const definition = (fallback: Record<string, unknown>) => ({
-        key: "fallback", kind: "mutation" as const, atomicity: { kind: "standard" as const, mode: "required" as const },
+        key: "fallback", kind: "mutation" as const, idempotency: { mode: "forbidden" as const }, atomicity: { kind: "standard" as const, mode: "required" as const },
         authorization: { authorize: async () => ({ allowed: true as const }) },
         execute: async () => "unused",
         atomicBatch: { prepare: async () => ({ commands: ["write"], result: "done" }), ...fallback },
@@ -312,11 +312,11 @@ describe("mandatory mutation authority", () => {
     const { provider } = standardProvider()
     for (const strict of [undefined, true]) {
       const child = vi.fn(async () => "child")
-      const childDef = { key: "child", kind: "mutation" as const, atomicity: { kind: "standard" as const, mode: "required" as const }, authorization: { authorize: async () => ({ allowed: true }) }, execute: child }
+      const childDef = { key: "child", kind: "mutation" as const, idempotency: { mode: "forbidden" as const }, atomicity: { kind: "standard" as const, mode: "required" as const }, authorization: { authorize: async () => ({ allowed: true }) }, execute: child }
       await expect(runOperation({
         operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("parent"), ...(strict !== undefined ? { requireMutationPlan: strict } : {}) }),
         definition: {
-          key: "parent", kind: "mutation", atomicity: { kind: "standard", mode: "required" },
+          key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" },
           authorization: { authorize: async () => ({ allowed: true, plan: unrestricted() }) },
           execute: async ({ operation }: { operation: { invoke(d: never, i: unknown): Promise<unknown> } }) => operation.invoke(childDef as never, {}),
         },
@@ -329,11 +329,11 @@ describe("mandatory mutation authority", () => {
   it("nested operations inherit an explicit opt-out", async () => {
     const { provider } = standardProvider()
     const child = vi.fn(async () => "child")
-    const childDef = { key: "child", kind: "mutation" as const, atomicity: { kind: "standard" as const, mode: "required" as const }, authorization: { authorize: async () => ({ allowed: true }) }, execute: child }
+    const childDef = { key: "child", kind: "mutation" as const, idempotency: { mode: "forbidden" as const }, atomicity: { kind: "standard" as const, mode: "required" as const }, authorization: { authorize: async () => ({ allowed: true }) }, execute: child }
     await expect(runOperation({
       operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("parent"), requireMutationPlan: false }),
       definition: {
-        key: "parent", kind: "mutation", atomicity: { kind: "standard", mode: "required" },
+        key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => ({ allowed: true, plan: unrestricted() }) },
         execute: async ({ operation }: { operation: { invoke(d: never, i: unknown): Promise<unknown> } }) => operation.invoke(childDef as never, {}),
       },

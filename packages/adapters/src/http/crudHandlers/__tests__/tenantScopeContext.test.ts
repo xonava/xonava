@@ -5,6 +5,7 @@ import { evaluatePredicate, type ExecutionScope, type PredicateNode } from "@xon
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { CRUD } from "../../crud"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
+import { KEY_HEADER, grantingIdempotencyPort } from "../../__tests__/testIdempotency"
 
 type Row = { id: string; tenantId: string; name: string; version: number }
 
@@ -41,9 +42,9 @@ function fixture(scope: ExecutionScope) {
     validation: { createBody: body, updateBody: body, idParams: z.object({ id: z.string() }) },
   })
   const handlers = CRUD(entity, {
-    adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(trustedSession(scope), "tenants.records"),
-    scope: { scope: scope.kind === "tenant" ? "tenant" : "platform", idempotency: { required: false } },
+    scope: { scope: scope.kind === "tenant" ? "tenant" : "platform" },
     createPersistence: () => persistence,
     getCacheAdapter: vi.fn(),
     runtimeCapabilities: { deferredExecution: true, cache: false },
@@ -105,9 +106,9 @@ function platformFixture(options: { facts?: ReturnType<typeof vi.fn>; bundle?: "
   const facts = options.facts ?? vi.fn(() => ({ enabledModuleKeys: [], enabledModuleActions: {}, enabledModuleCapabilities: {} }))
   const resolveAbacBundle = vi.fn(async ({ moduleKey }: { moduleKey: string }) => options.bundle === "none" ? null : allowAllAbacBundle(moduleKey))
   const handlers = CRUD(entity, {
-    adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: facts as never, resolveAbacBundle },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort, resolveModuleAuthorizationFacts: facts as never, resolveAbacBundle },
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "platform", platformKey: "ops" }), "platform.announcements"),
-    scope: { scope: "platform", idempotency: { required: false } },
+    scope: { scope: "platform" },
     createPersistence: () => persistence,
     getCacheAdapter: vi.fn(),
     runtimeCapabilities: { deferredExecution: true, cache: false },
@@ -140,7 +141,7 @@ describe("platform-scoped CRUD does not consult module entitlements (TM13b)", ()
   it("lets a write through while the entitlement facts enable nothing", async () => {
     const { handlers, repository } = platformFixture()
     const response = await handlers.create(new Request("https://example.test/announcements", {
-      method: "POST", body: JSON.stringify({ title: "new" }), headers: { "content-type": "application/json" },
+      method: "POST", body: JSON.stringify({ title: "new" }), headers: { ...KEY_HEADER, "content-type": "application/json" },
     }))
     expect(response.status, await response.clone().text()).toBe(201)
     expect(repository.insert).toHaveBeenCalledOnce()
@@ -153,7 +154,7 @@ describe("platform-scoped CRUD does not consult module entitlements (TM13b)", ()
     const detail = await handlers.detail(get("https://example.test/announcements/n1"), { id: "n1" })
     expect(detail.status).toBe(403)
     const create = await handlers.create(new Request("https://example.test/announcements", {
-      method: "POST", body: JSON.stringify({ title: "new" }), headers: { "content-type": "application/json" },
+      method: "POST", body: JSON.stringify({ title: "new" }), headers: { ...KEY_HEADER, "content-type": "application/json" },
     }))
     expect(create.status).toBe(403)
     expect(resolveAbacBundle).toHaveBeenCalled()

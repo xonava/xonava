@@ -6,6 +6,7 @@ import type { AuditRecord } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { CRUD } from "../../crud"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
+import { KEY_HEADER, grantingIdempotencyPort } from "../../__tests__/testIdempotency"
 
 type Row = { id: string; appId: string; name: string; badge?: string; version: number }
 
@@ -56,9 +57,9 @@ function fixture(options: { scope?: ExecutionScope; queryLimits?: Record<string,
   })
   const scope = options.scope ?? { kind: "application", applicationKey: "app-a" }
   const handlers = CRUD(entity, {
-    adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(trustedSession(scope), "apps.records"),
-    scope: { scope: "application", idempotency: { required: false } },
+    scope: { scope: "application" },
     createPersistence: () => persistence,
     getCacheAdapter: vi.fn(),
     runtimeCapabilities: { deferredExecution: true, cache: false },
@@ -70,7 +71,7 @@ function fixture(options: { scope?: ExecutionScope; queryLimits?: Record<string,
 const json = (method: string, url: string, body?: unknown, headers: Record<string, string> = {}) => new Request(url, {
   method,
   ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
+  headers: { ...(method === "GET" ? {} : KEY_HEADER), ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
 })
 
 describe("application-scoped CRUD isolation", () => {

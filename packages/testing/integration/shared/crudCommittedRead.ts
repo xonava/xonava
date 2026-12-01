@@ -4,6 +4,7 @@ import { defineEntity } from "@xonava/core/entity"
 import type { EntityDescriptor, PersistenceProvider, VersionedEntityDescriptor } from "@xonava/core/persistence"
 import { CRUD } from "../../../adapters/src/http/crud.js"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../../adapters/src/http/__tests__/canonicalRequest.js"
+import { inMemoryIdempotencyPort } from "../../tests/inMemoryIdempotencyPort"
 
 /**
  * Built-in CRUD create/update must answer with the committed row. The initial
@@ -48,9 +49,9 @@ function handlersFor(driver: CrudCommittedReadDriver, kind: "tenant" | "platform
   const session = kind === "tenant" ? trustedSession({ kind: "tenant", tenantId: "tenant-1" }) : trustedSession({ kind: "platform", platformKey: "test" })
   const moduleKey = `ccr.${kind}`
   const runtime = {
-    adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: ({ moduleKey: key }: { moduleKey: string }) => allowAllAbacBundle(key) },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: inMemoryIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: ({ moduleKey: key }: { moduleKey: string }) => allowAllAbacBundle(key) },
     requestNormalization: canonicalRequestNormalization(session, moduleKey),
-    scope: { scope: kind, idempotency: { required: false } } as const,
+    scope: { scope: kind } as const,
     createPersistence: () => driver.provider(),
     getCacheAdapter: () => Promise.reject(new Error("cache is disabled")),
   }
@@ -70,7 +71,7 @@ function handlersFor(driver: CrudCommittedReadDriver, kind: "tenant" | "platform
 }
 
 const json = (method: string, body: unknown, headers: Record<string, string> = {}) =>
-  new Request("https://example.test/items", { method, body: JSON.stringify(body), headers: { "content-type": "application/json", ...headers } })
+  new Request("https://example.test/items", { method, body: JSON.stringify(body), headers: { ...(method === "GET" ? {} : { "idempotency-key": "integration-key" }), "content-type": "application/json", ...headers } })
 
 export function defineCrudCommittedReadSuite(label: string, driver: CrudCommittedReadDriver): void {
   describe(`${label}: built-in CRUD reads the committed row inside the writing transaction`, () => {

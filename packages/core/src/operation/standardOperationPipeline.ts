@@ -17,6 +17,7 @@ import { isRetryableTransactionFailure, resolveTransactionRetry, transactionRetr
 import { guardIo, ioBindingOf, mergeIoContext } from "./ioGuard"
 import { AUDIT_SINK_IO, OUTBOX_SINK_IO } from "./ioPorts"
 import { guardPersistenceIo } from "./persistenceIoGuard"
+import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanOk, injectTraceContext, startSpan, type SpanHandle } from "../telemetry/tracing"
 import { guardPersistence, trackNestedInvocations, type NestedInvocationTracker, type NestedInvokeFactory } from "./nestedOperationScope"
 
 /** Creates the `invoke` exposed to one execution of an operation's `execute`. */
@@ -65,7 +66,7 @@ export async function runStandardOperation<TInput, TResult>(args: {
   }
 
   const auditMode = resolveAuditDelivery(args.definition, supportsTransactions, inTransaction)
-  const execute = async (operation: InternalOperationRunContext, nested: NestedInvocationTracker): Promise<{ input: TInput; result: TResult; operation: InternalOperationRunContext }> => {
+  const execute = async (operation: InternalOperationRunContext, nested: NestedInvocationTracker, span: SpanHandle | undefined): Promise<{ input: TInput; result: TResult; operation: InternalOperationRunContext }> => {
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     // A joined child's user code sees the parent's transaction only while the
     // parent's execute is running; afterwards every call fails closed.
@@ -75,7 +76,7 @@ export async function runStandardOperation<TInput, TResult>(args: {
     // cancelled or past its deadline and carries the run's `io`. Infrastructure keeps the raw transaction provider below:
     // adapters resolve their session from that exact object.
     const userOperation = joinedOperation.withPersistence(guardPersistenceIo(joinedOperation.persistence, ioBindingOf(operation)))
-    const plan = await authorizeOperation({ operation: createAuthorizationOperationContext(userOperation), definition: args.definition, input: args.input, requireMutationPlan: operation.requireMutationPlan })
+    const plan = await authorizeOperation({ operation: createAuthorizationOperationContext(userOperation), definition: args.definition, input: args.input, requireMutationPlan: operation.requireMutationPlan, ...(span !== undefined ? { traceParent: span } : {}) })
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     // Only lifecycle callbacks receive the plan-constrained persistence view.
     // Infrastructure sinks retain the concrete transaction provider below.
@@ -104,7 +105,7 @@ export async function runStandardOperation<TInput, TResult>(args: {
       throw new ConfigurationError(`Operation ${args.definition.key} registered durable effects without an active transaction.`)
     }
     if (audit) await writeAudit(operation, audit)
-    await persistOutbox(operation)
+    await persistOutbox(operation, span)
     // Durable commit obligations run inside the transaction, immediately before
     // it commits, so their marker is atomic with the business mutation.
     for (const marker of operation.commitMarkers) {
@@ -114,10 +115,11 @@ export async function runStandardOperation<TInput, TResult>(args: {
     return { input, result: applyAuthorizationPlanToResult(plan, finalResult, operation.maskingKey !== undefined ? { maskingKey: operation.maskingKey } : {}), operation }
   }
 
-  const run = async (operation: InternalOperationRunContext): Promise<{ input: TInput; result: TResult; operation: InternalOperationRunContext }> => {
+  // `span` is the parent of the spans inside the run: the transaction span, or the operation span when there is no transaction.
+  const run = async (operation: InternalOperationRunContext, span: SpanHandle | undefined = operation.traceSpan): Promise<{ input: TInput; result: TResult; operation: InternalOperationRunContext }> => {
     const nested = trackNestedInvocations(operation, args.createNestedInvoke, { joinTransaction: inTransaction, readOnly: args.definition.kind === "read" }, args.joinedScope)
     try {
-      return await execute(operation, nested)
+      return await execute(operation, nested, span)
     } catch (error) {
       // Joined siblings may still be using the transaction: cancel them and
       // let them settle before the provider rolls it back.
@@ -265,18 +267,34 @@ async function writeAudit(operation: InternalOperationRunContext, record: AuditR
   await guardIo(factory.create(operation.persistence), AUDIT_SINK_IO, ioBindingOf(operation)).write(record)
 }
 
-async function persistOutbox(operation: InternalOperationRunContext) {
+async function persistOutbox(operation: InternalOperationRunContext, parent: SpanHandle | undefined) {
   const records = operation.outboxRecords
   if (!records.length) return
   const factory = operation.outboxSinkFactory
   if (!factory) throw new OutboxSinkMissingError("Outbox sink factory missing.")
   const sink = guardIo(factory.create(operation.persistence), OUTBOX_SINK_IO, ioBindingOf(operation))
+  const tracing = operation.services.tracing
   for (const record of records) {
-    await sink.append({
-      ...record,
-      id: record.id || operation.services.idGenerator(),
-      occurredAt: record.occurredAt ?? operation.services.clock.now(),
+    // One producer span per appended record. A durable record carries the span's W3C context so the delivery runner and the
+    // consumer continue this trace; an internal record is never published and carries none. Only the event type is an attribute.
+    const span = startSpan(tracing, SPAN_NAMES.outboxAppend, {
+      kind: "producer",
+      ...(parent !== undefined ? { parent } : {}),
+      attributes: { [SPAN_ATTRIBUTES.outboxEventType]: String(record.type) },
     })
+    const traceContext = record.kind === "internal" || record.traceContext !== undefined ? undefined : injectTraceContext(tracing, span)
+    try {
+      await sink.append({
+        ...record,
+        id: record.id || operation.services.idGenerator(),
+        occurredAt: record.occurredAt ?? operation.services.clock.now(),
+        ...(traceContext !== undefined ? { traceContext } : {}),
+      })
+      endSpanOk(span)
+    } catch (error) {
+      endSpanError(span, error)
+      throw error
+    }
   }
 }
 
@@ -296,7 +314,7 @@ async function runTransactionWithRetry<TInput, TResult>(args: {
   operation: InternalOperationRunContext
   definition: StandardOperationDefinition<TInput, TResult>
   input: TInput
-  run: (operation: InternalOperationRunContext) => Promise<{ input: TInput; result: TResult; operation: InternalOperationRunContext }>
+  run: (operation: InternalOperationRunContext, span?: SpanHandle) => Promise<{ input: TInput; result: TResult; operation: InternalOperationRunContext }>
   /** Whole-operation retry (the operation's `atomicity.retry`). */
   retry?: ResolvedTransactionRetry
   transactionOptions?: import("../persistence/provider").TransactionOptions
@@ -331,11 +349,21 @@ async function runTransactionWithRetry<TInput, TResult>(args: {
           ...(args.operation.correlationId !== undefined ? { correlationId: args.operation.correlationId } : {}),
         })
       : args.operation
+    // One span per attempt, a child of the operation span.
+    const transactionSpan = startSpan(args.operation.services.tracing, SPAN_NAMES.transaction, {
+      kind: "internal",
+      ...(args.operation.traceSpan !== undefined ? { parent: args.operation.traceSpan } : {}),
+      attributes: {
+        [SPAN_ATTRIBUTES.operationKey]: String(args.definition.key),
+        [SPAN_ATTRIBUTES.operationKind]: args.definition.kind,
+        ...(typeof args.provider.dialect === "string" ? { [SPAN_ATTRIBUTES.dialect]: args.provider.dialect } : {}),
+      },
+    })
     try {
-      return await args.provider.runInTransaction(async (scoped) => {
+      const committed = await args.provider.runInTransaction(async (scoped) => {
         const operation = attemptContext.withPersistence(scoped)
         try {
-          return { operation, result: await args.run(operation) }
+          return { operation, result: await args.run(operation, transactionSpan) }
         } catch (error) {
           callbackFailed = true
           throw error
@@ -343,7 +371,10 @@ async function runTransactionWithRetry<TInput, TResult>(args: {
       }, transactionOptionsFor(args.provider, args.operation, args.definition.kind === "read"
         ? { ...args.transactionOptions, accessMode: "read only" }
         : args.transactionOptions))
+      endSpanOk(transactionSpan)
+      return committed
     } catch (error) {
+      endSpanError(transactionSpan, error)
       attemptContext.dispose()
       if (args.retry === undefined || attempt >= maxAttempts || !isRetryableTransactionFailure(args.retry, error, callbackFailed)) throw error
       const delayMs = transactionRetryDelayMs(args.retry, attempt, args.operation.services.clock, args.operation.deadline)

@@ -65,7 +65,7 @@ function setup(log: string[], failAt?: FailAt) {
     commitMarkers: [{ name: "idempotency-commit", commit: async () => { log.push("idempotency.receipt"); fail("marker") } }],
   } as never)
   const definition = {
-    key: "ordered", kind: "mutation", atomicity: { kind: "standard", mode: "required" },
+    key: "ordered", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" },
     authorization: { authorize: async () => { log.push("pre-image.authorize"); return { allowed: true, plan: plan() } } },
     before: [async ({ input }: { input: unknown }) => { log.push("before.hook"); return input }],
     execute: async ({ operation }: { operation: { addDurableEffect(effect: unknown): void; addBestEffortEffect(name: string, run: () => Promise<void>): void } }) => {
@@ -118,7 +118,7 @@ describe("operation boundary order", () => {
   it("denies before any mutation or hook runs", async () => {
     const log: string[] = []
     const { environment } = setup(log)
-    const denied = { key: "ordered", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => { log.push("pre-image.authorize"); return { allowed: false, reason: "no" } } }, execute: async () => { log.push("mutation") } } as never
+    const denied = { key: "ordered", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => { log.push("pre-image.authorize"); return { allowed: false, reason: "no" } } }, execute: async () => { log.push("mutation") } } as never
     await expect(runOperation({ operation: environment, definition: denied, input: {} })).rejects.toThrow()
     expect(log).toEqual(["transaction.begin", "pre-image.authorize", "transaction.rollback"])
   })

@@ -107,6 +107,7 @@ export function createUpdateHandler<
   const definition: OperationDefinition<UpdateOperationInput<TRow, B>, MutationResult<TRow>> = {
     key: `${options.moduleKey}.update`,
     kind: "mutation",
+    idempotency: { mode: "required" },
     atomicity: { kind: "standard", mode: "required" },
     ...(options.crud?.update?.transformInput
       ? {
