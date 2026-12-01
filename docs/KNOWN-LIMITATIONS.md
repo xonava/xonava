@@ -523,24 +523,24 @@ existing `signal` and numeric `deadline` options. The atomic-batch execution met
 ## Authorization
 
 - **Strict mutation authority and atomic-batch.** Strict mutation authority is the default from 0.5.0
-  (`requireMutationPlan: false` on `createOperationContext` is the opt-out). Atomic-batch commands are
-  opaque, so no mutation plan can constrain them and any plan is rejected for an atomic batch. Under strict
-  mode an atomic-batch mutation therefore runs only if its definition declares `unconstrainedCommands: true`
-  and its authorizer allows it without a plan; without the flag it is refused with a `ConfigurationError`
-  before authorizing. The flag is a reviewable acknowledgement, not a constraint: those commands are
-  authorized by the operation's decision alone until adapter-bound command plans exist. The built-in CRUD
-  handlers declare it only for their atomic-batch (D1) fallback and use an unrestricted plan on providers
-  with interactive transactions.
-- **Semantic atomic-batch commands have no database adapter yet.** An atomic-batch definition can declare
-  `commands: "semantic"` (0.6): core validates its commands and constrains them with the authorization plan
-  (writable fields, the required row predicate added to every update and delete condition), so a restricted or
-  unrestricted plan is accepted. It runs only on a provider that reports `capabilities.semanticAtomicBatch`. In
-  this release only the in-memory reference provider in `@xonava/testing` does; the PostgreSQL, MySQL and D1
-  adapters do not translate the commands yet, and the built-in CRUD handlers still use opaque commands with
-  `unconstrainedCommands: true` on D1. A semantic definition on those adapters fails with a `ConfigurationError`.
-  An update's `values` cannot set the primary key or the version column, `undefined` values are refused, and
-  command `values` and conditions are copied once when the batch is prepared (a `Date` or byte array inside them
-  is copied, not frozen). Opaque atomic-batch commands remain until a later release.
+  (`requireMutationPlan: false` on `createOperationContext` is the opt-out). Opaque atomic-batch commands
+  cannot be constrained by a mutation plan, so from 0.6.0 an opaque atomic-batch mutation is always refused
+  under strict mode with a `ConfigurationError` that names `commands: "semantic"`; `unconstrainedCommands`
+  was removed, and a definition that still declares it is refused. With `requireMutationPlan: false` an
+  opaque batch still runs, and any plan is still rejected for it.
+- **Semantic atomic batches.** `commands: "semantic"` (0.6) is translated by the PostgreSQL, MySQL and D1
+  adapters, and the built-in CRUD handlers' atomic-batch fallback (D1) uses it with the unrestricted plan, so
+  D1 CRUD now enforces writable fields like every other provider. An update's `values` cannot set the primary
+  key or the version column, `undefined` values are refused, an update with no values is invalid (even on a
+  versioned entity), and command `values` and conditions are copied once when the batch is prepared (a
+  `Date` or byte array inside them is copied, not frozen). D1 caveats: every update or delete adds a guard
+  statement, so a batch holds about half as many of them as `maxBatchItems` (100) suggests and is refused
+  by the limit check before it runs; the guard row (`__mutation__` in the assertion table) of a committed
+  update or delete stays behind and is not pruned by the framework; update and delete need
+  `mutationAssertionTable` (inserts do not); D1's JSON transport carries neither integers beyond 2^53 nor
+  byte arrays. MySQL counts a matched row, so an update that changes nothing is still a match. PostgreSQL
+  and MySQL offer the capability outside a transaction only, and their audit, outbox, idempotency and
+  cache-generation commands need the matching table or store in the provider arguments.
 - **Read allowlists in the lowest tier.** A lowest-tier allow with a read map narrows the readable
   fields even when a higher tier decides the row, because read maps are allowlists.
 - **Soft deletes.** If an ABAC policy condition references a soft-delete field, plan-constrained soft
