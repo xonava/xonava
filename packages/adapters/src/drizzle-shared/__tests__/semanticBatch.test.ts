@@ -123,9 +123,22 @@ describe("planSemanticWrite", () => {
   })
 })
 
+describe("planSemanticWrite: unmapped fields", () => {
+  const unmapped = { name: "rows", primaryKey: "id", fields: ["id", "derived", "toString"] }
+  it("refuses a written field the column map does not hold, including an inherited property name", () => {
+    for (const field of ["derived", "toString"]) {
+      expect(() => planSemanticWrite(insertCommand({ entity: unmapped, values: { id: "a", [field]: 1 } }), plainMapping, "postgres")).toThrow(`writes field "${field}", which is not mapped to a column`)
+      expect(() => planSemanticWrite(updateCommand({ entity: unmapped, id: "a", values: { [field]: 1 } }), plainMapping, "postgres")).toThrow(ConfigurationError)
+    }
+  })
+  it("a delete writes no field", () => {
+    expect(() => planSemanticWrite(deleteCommand({ entity: unmapped, id: "a" }), plainMapping, "postgres")).not.toThrow()
+  })
+})
+
 describe("checkedSemanticMapping", () => {
-  const check = (entity: Parameters<typeof insertCommand>[0]["entity"], over: Partial<SemanticEntityMapping<typeof table>["entity"]> = {}, columns = columnMap) =>
-    checkedSemanticMapping(insertCommand({ entity, values: { id: "a" } }).entity, { table, columnMap: columns, entity: { ...mapping.entity, ...over } })
+  const check = (entity: Parameters<typeof insertCommand>[0]["entity"], over: { primaryKey?: string; versionField?: string | undefined; tenantField?: string | undefined } = {}, columns = columnMap) =>
+    checkedSemanticMapping(insertCommand({ entity, values: { id: "a" } }).entity, { table, columnMap: columns, entity: { ...mapping.entity, ...over } as never })
 
   it("returns the mapping when the reference agrees", () => {
     expect(check(ref)).toEqual(expect.objectContaining({ table }))
@@ -148,10 +161,8 @@ describe("checkedSemanticMapping", () => {
     expect(checkedSemanticMapping(insertCommand({ entity: plainRef, values: { id: "a" } }).entity, plainMapping)).toBe(plainMapping)
   })
 
-  it("refuses a field the column map does not hold, including an inherited property name", () => {
-    expect(() => check(ref, {}, { id: table.id, tenantId: table.tenantId, version: table.version } as never)).toThrow(/field "status", which is not mapped/)
-    const inherited = insertCommand({ entity: { name: "rows", primaryKey: "id", fields: ["id", "toString"] }, values: { id: "a" } })
-    expect(() => checkedSemanticMapping(inherited.entity, plainMapping)).toThrow(/field "toString"/)
+  it("does not require every listed field to be a column", () => {
+    expect(check({ ...ref, fields: [...ref.fields, "derived"] }, {}, { id: table.id, tenantId: table.tenantId, status: table.status, version: table.version })).toBeDefined()
   })
 })
 

@@ -54,9 +54,6 @@ function assertRefMatchesMapping<TTable>(entity: AtomicBatchEntityRef, mapping: 
   if (entity.versionField !== registeredVersion) throw new ConfigurationError(`Atomic-batch command for "${label}" disagrees with the registered entity about its version field.`)
   const registeredTenant = mapping.entity.tenantField === undefined ? undefined : String(mapping.entity.tenantField)
   if (entity.tenantField !== registeredTenant) throw new ConfigurationError(`Atomic-batch command for "${label}" disagrees with the registered entity about its tenant field.`)
-  for (const field of entity.fields) {
-    if (!Object.prototype.hasOwnProperty.call(mapping.columnMap, field)) throw new ConfigurationError(`Atomic-batch command for "${label}" names field "${field}", which is not mapped to a column.`)
-  }
 }
 
 /** The registered mapping of a command's entity, checked against the command's reference. Throws when there is none. */
@@ -82,6 +79,12 @@ function columnOf(mapping: SemanticEntityMapping<unknown>, field: string): AnyCo
  */
 export function planSemanticWrite<TTable>(command: AtomicBatchWriteCommand, mapping: SemanticEntityMapping<TTable>, predicates: PredicateDialect): PlannedSemanticWrite<TTable> {
   const { entity } = command
+  // The reference may list fields that are not columns (derived output fields); only a field a command writes must be mapped.
+  if (command.kind !== "delete") {
+    for (const field of Object.keys(command.values)) {
+      if (!Object.prototype.hasOwnProperty.call(mapping.columnMap, field)) throw new ConfigurationError(`Atomic-batch command for "${describeRef(entity)}" writes field "${field}", which is not mapped to a column.`)
+    }
+  }
   const versionField = entity.versionField
   if (command.kind === "insert") {
     const values: Record<string, unknown> = { ...command.values }

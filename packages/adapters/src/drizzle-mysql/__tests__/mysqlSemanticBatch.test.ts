@@ -113,7 +113,7 @@ describe("MySQL semantic atomic batch", () => {
     })
 
     it("writes an outbox row with the framework-owned identity", async () => {
-      const stored = await fingerprintOutboxRecord((event as { record: never }).record)
+      const stored = await fingerprintOutboxRecord((event as unknown as { record: never }).record)
       const { provider, ops } = build((op) => (op.kind === "select" ? [{ eventFingerprint: stored }] : [{ affectedRows: 1 }, undefined]), tables)
       await provider.executeSemanticAtomicBatch([event])
       expect(ops[0]).toMatchObject({ kind: "insert", table: outbox, values: { id: "o1", idempotencyKey: "k", eventType: "t", idempotencyScope: encodeExecutionScopeId(scope) } })
