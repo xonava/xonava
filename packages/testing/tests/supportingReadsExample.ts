@@ -220,7 +220,7 @@ function routeBinding(routeKey: "assignWarehouse" | "warehouseOptions"): Compile
     anonymousPrincipal: { allowed: false },
     inputPolicy: {},
     outputPolicy: {},
-    mutation: write ? { allowed: true, idempotencyRequirement: "optional" } : { allowed: false },
+    mutation: write ? { allowed: true } : { allowed: false },
     authorizationPlanKey: ORDERS,
   }
 }

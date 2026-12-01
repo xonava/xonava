@@ -29,7 +29,7 @@ function operations(): OperationRunner<any, any>[] {
   const createOrder = createOperation<{ sku: string }, { id: string }>({
     key: "create-order",
     kind: "mutation",
-    idempotency: { mode: "forbidden" },
+    idempotency: { mode: "derived", key: input => `order:${input.sku}` },
     securitySensitive: true,
     authorization: allow,
     atomicity: {
@@ -65,7 +65,7 @@ function fixture(options: { readonly runners?: readonly OperationRunner<any, any
   registry.register({ kind: "operation", key: "list-orders", definitionVersion: 1, operationKind: "read", readExposure: "public" })
   registry.register({ kind: "operation", key: "create-order", definitionVersion: 1, operationKind: "mutation", policyKey: "orders.write", requiredCapabilities: ["transactions"] })
   registry.register({ kind: "operation", key: "archive-order", definitionVersion: 1, operationKind: "mutation" })
-  registry.register({ kind: "route", key: "create-order-route", definitionVersion: 1, method: "post", path: "/orders", operationKey: "create-order", exposure: "authenticated", scopeResolution: { kind: "resolver", resolverKey: "host-tenant", allowedTargetKinds: ["tenant"] }, authorizationPlanKey: "orders.write", mutation: { allowed: true, idempotencyRequirement: "required" } })
+  registry.register({ kind: "route", key: "create-order-route", definitionVersion: 1, method: "post", path: "/orders", operationKey: "create-order", exposure: "authenticated", scopeResolution: { kind: "resolver", resolverKey: "host-tenant", allowedTargetKinds: ["tenant"] }, authorizationPlanKey: "orders.write", mutation: { allowed: true } })
   registry.register({ kind: "route", key: "get-order-route", definitionVersion: 1, method: "get", path: "/orders/:id", operationKey: "get-order", exposure: "authenticated", scopeResolution: { kind: "fixed", scope: { kind: "application", applicationKey: "orders-app" } }, authorizationPlanKey: "orders.write", mutation: { allowed: false } })
   const resolver = { key: "host-tenant", resolve: async () => createVerifiedScopeResolution("host-tenant", { kind: "tenant", tenantId: "one" }) }
   const plan = compileFramework(registry, { frameworkVersion: "0.4.4", sourceRevision: options.sourceRevision ?? "test", availableCapabilities: ["transactions"], scopeResolvers: [resolver], compiledAt: "2026-11-19T00:00:00.000Z" })
@@ -87,6 +87,22 @@ describe("compileInvariantManifest", () => {
     ])
     expect(compiled().manifestVersion).toBe(INVARIANT_MANIFEST_VERSION)
     expect(compiled().framework).toEqual({ frameworkVersion: "0.4.4" })
+  })
+
+  it("reports the bound operation's idempotency policy mode as the route requirement, never a route setting", () => {
+    const requirementFor = (mode: "required" | "derived" | "forbidden") => {
+      const idempotency = mode === "derived" ? { mode, key: (input: { sku: string }) => input.sku } : { mode }
+      const replacement = createOperation<{ sku: string }, { id: string }>({
+        key: "create-order", kind: "mutation", idempotency, authorization: allow,
+        atomicity: { kind: "standard", mode: "required" }, execute: async () => ({ id: "o" }),
+      })
+      const { plan, runners } = fixture({ runners: [...operations().filter(runner => runner.key !== "create-order"), replacement] })
+      const entry = compileInvariantManifest({ plan, operations: runners }).entries.find(item => item.id === "route:create-order-route")!
+      return entry.entryPoint.boundByRoute ? entry.entryPoint.idempotency : undefined
+    }
+    expect(requirementFor("required")).toEqual({ applicable: true, requirement: "required" })
+    expect(requirementFor("derived")).toEqual({ applicable: true, requirement: "derived" })
+    expect(requirementFor("forbidden")).toEqual({ applicable: true, requirement: "forbidden" })
   })
 
   it("omits the source revision so the stored manifest does not drift on every commit", () => {
@@ -134,7 +150,7 @@ describe("compileInvariantManifest", () => {
       exposure: "authenticated",
       authorizationPolicyKey: "orders.write",
       scope: { kind: "resolver", resolverKey: "host-tenant", allowedTargetKinds: ["tenant"] },
-      idempotency: { applicable: true, requirement: "required" },
+      idempotency: { applicable: true, requirement: "derived" },
     })
     expect(entry.operation).toEqual({
       kind: "mutation",

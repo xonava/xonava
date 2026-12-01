@@ -42,7 +42,7 @@ function binding(moduleKey: string, prefix: string, action: keyof typeof methods
       : { kind: "fixed" as const, scope: { kind: "tenant", tenantId: TENANT } as ExecutionScope },
     anonymousPrincipal: exposure === "public" ? { allowed: true as const, principal: createAnonymousPrincipal() } : { allowed: false as const },
     inputPolicy: {}, outputPolicy: {},
-    mutation: action === "list" || action === "detail" ? { allowed: false as const } : { allowed: true as const, idempotencyRequirement: "required" as const },
+    mutation: action === "list" || action === "detail" ? { allowed: false as const } : { allowed: true as const },
     authorizationPlanKey: "policy",
   })
 }

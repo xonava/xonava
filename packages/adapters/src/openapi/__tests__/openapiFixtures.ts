@@ -29,7 +29,7 @@ export function binding(action: Action, path: string, overrides: Partial<Compile
     scopeResolution: { kind: "fixed", scope: { kind: "platform", platformKey: "test" } },
     anonymousPrincipal: exposure === "public" ? { allowed: true, principal: createAnonymousPrincipal() } : { allowed: false },
     inputPolicy: {}, outputPolicy: {},
-    mutation: action === "list" || action === "detail" ? { allowed: false } : { allowed: true, idempotencyRequirement: "optional" },
+    mutation: action === "list" || action === "detail" ? { allowed: false } : { allowed: true },
     authorizationPlanKey: "policy",
     ...overrides,
   }

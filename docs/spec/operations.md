@@ -99,6 +99,8 @@ A read MUST NOT declare `idempotency` (a `ConfigurationError`, even when the val
 
 The policy governs how a transport obtains the key. An operation invoked outside a transport (a nested operation through `operation.invoke`, or a job handler) is not subject to it and takes no key. The transport-level switch `scope.idempotency` of the CRUD and write-handler configuration was removed in 0.6.0: a configuration that still sets it is a `ConfigurationError` that names `idempotency` on the operation definition as its replacement. The built-in CRUD create, update and delete operations declare `{ mode: "required" }`.
 
+A route binding does not restate the policy: the route-level `mutation.idempotencyRequirement` was removed in 0.6.0, and a route definition that still declares it (any value, `"optional"` included) is a `ConfigurationError` from `compileFramework` that names `idempotency` on the bound operation as the replacement. The invariant manifest reports the bound operation's policy mode (`required`, `derived` or `forbidden`) as the route's idempotency requirement.
+
 ## Semantic atomic-batch commands (normative)
 
 An atomic-batch mutation MAY declare `commands: "semantic"`. Its `prepare()` (and `addCommand`) then produce values of a closed, versioned command set instead of opaque adapter values. Opaque batches (no `commands`) keep their behaviour, including `unconstrainedCommands`, and are scheduled for removal.

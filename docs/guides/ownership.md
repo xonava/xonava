@@ -208,7 +208,7 @@ function routeBinding(action: "list" | "detail" | "update" | "delete"): Compiled
     inputPolicy: {},
     outputPolicy: {},
     mutation: action === "update" || action === "delete"
-      ? { allowed: true, idempotencyRequirement: "optional" }
+      ? { allowed: true }
       : { allowed: false },
     authorizationPlanKey: "shop.orders",
   }

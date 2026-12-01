@@ -154,7 +154,7 @@ function routeBinding(action: "list" | "detail" | "create" | "update" | "delete"
     anonymousPrincipal: { allowed: false },
     inputPolicy: {},
     outputPolicy: {},
-    mutation: mutates ? { allowed: true, idempotencyRequirement: "optional" } : { allowed: false },
+    mutation: mutates ? { allowed: true } : { allowed: false },
     authorizationPlanKey: "app.announcements",
   }
 }

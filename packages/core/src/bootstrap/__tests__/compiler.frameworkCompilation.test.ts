@@ -277,13 +277,21 @@ describe("route and operation exposure", () => {
   it("refuses to bind a protected read or a mutation to a public route", () => {
     expect(() => compileWith(operation("op", { readExposure: "protected" }), publicRoute())).toThrow('public route r may bind only a read with exposure "public", but operation op declares "protected"')
     expect(() => compileWith(operation("op", { operationKind: "mutation" }), publicRoute())).toThrow("a public route cannot bind a mutation operation")
-    expect(() => compileWith(operation("op", { readExposure: "public" }), publicRoute({ mutation: { allowed: true, idempotencyRequirement: "required" } }))).toThrow("public route r cannot allow mutations")
+    expect(() => compileWith(operation("op", { readExposure: "public" }), publicRoute({ mutation: { allowed: true } }))).toThrow("public route r cannot allow mutations")
+  })
+  it("refuses a route that still declares mutation.idempotencyRequirement, naming the operation's idempotency", () => {
+    for (const requirement of ["required", "optional", "forbidden"]) {
+      const stale = route("r", { mutation: { allowed: true, idempotencyRequirement: requirement } as never })
+      expect(() => compileWith(operation("op", { operationKind: "mutation" }), stale)).toThrow(
+        'route r bound to operation op: route mutation.idempotencyRequirement was removed in 0.6.0; declare idempotency ({ mode: "required" | "derived" | "forbidden" }) on the bound operation instead',
+      )
+    }
   })
   it("binds a public read to a public route and protected or public reads to an authenticated route", () => {
     expect(compileWith(operation("op", { readExposure: "public" }), publicRoute()).routes.get("r")?.exposure).toBe("public")
     expect(compileWith(operation("op", { readExposure: "protected" }), route("r")).routes.get("r")?.exposure).toBe("authenticated")
     expect(compileWith(operation("op", { readExposure: "public" }), route("r")).routes.get("r")?.exposure).toBe("authenticated")
-    expect(compileWith(operation("op", { operationKind: "mutation" }), route("r", { mutation: { allowed: true, idempotencyRequirement: "required" } })).routes.get("r")?.mutation.allowed).toBe(true)
+    expect(compileWith(operation("op", { operationKind: "mutation" }), route("r", { mutation: { allowed: true } })).routes.get("r")?.mutation.allowed).toBe(true)
   })
   it("fails closed for an operation that declares no kind or no read exposure", () => {
     const bare = { kind: "operation", key: "op", definitionVersion: 1 } as OperationRegistration
