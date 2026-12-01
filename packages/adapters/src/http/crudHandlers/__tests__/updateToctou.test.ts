@@ -6,6 +6,7 @@ import { Predicate, bindAbacSecurityDigest, evaluatePredicate, type NormalizedAb
 import { createUpdateHandler } from "../update"
 import type { CrudShared } from "../types"
 import { allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
+import { KEY_HEADER, grantingIdempotencyPort } from "../../__tests__/testIdempotency"
 
 type TestRow = {
   id: string
@@ -84,7 +85,7 @@ describe("P1-09 TOCTOU: ABAC without optimistic concurrency version field", () =
     }
     const options = {
       adapterDeps: {
-        assertValidCsrf: () => undefined,
+        assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort,
         resolveAbacBundle: async () => undefined,
       },
       requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "tenant-1" })),
@@ -116,7 +117,7 @@ describe("P1-09 TOCTOU: ABAC without optimistic concurrency version field", () =
     }
     const options = {
       adapterDeps: {
-        assertValidCsrf: () => undefined,
+        assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort,
         resolveAbacBundle: async () => undefined,
       },
       requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "tenant-1" })),
@@ -149,7 +150,7 @@ describe("P1-09 TOCTOU: ABAC without optimistic concurrency version field", () =
     }
     const options = {
       adapterDeps: {
-        assertValidCsrf: () => undefined,
+        assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort,
         resolveAbacBundle: async () => undefined,
       },
       requestNormalization: canonicalRequestNormalization(),
@@ -180,7 +181,7 @@ describe("P1-09 TOCTOU: ABAC without optimistic concurrency version field", () =
     }
     const options = {
       adapterDeps: {
-        assertValidCsrf: () => undefined,
+        assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort,
         // No resolveAbacBundle — ABAC is not configured
       },
       requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "tenant-1" })),
@@ -282,7 +283,7 @@ async function fenceShared(
   } as unknown as PersistenceProvider
   const handlerOptions = {
     adapterDeps: {
-      assertValidCsrf: () => undefined,
+      assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort,
       resolveAbacBundle: async () => options.bundle,
       resolveModuleAuthorizationFacts: allowAllModuleFacts,
     },
@@ -344,7 +345,7 @@ async function sendUpdate(shared: FenceShared, body: Record<string, unknown>, if
   return handler(new Request(`https://example.test/items/${fenceId}`, {
     method: "PATCH",
     body: JSON.stringify(body),
-    headers: { "content-type": "application/json", ...(ifMatch === undefined ? {} : { "if-match": ifMatch }) },
+    headers: { ...KEY_HEADER, "content-type": "application/json", ...(ifMatch === undefined ? {} : { "if-match": ifMatch }) },
   }), { params: Promise.resolve({ id: fenceId }) })
 }
 

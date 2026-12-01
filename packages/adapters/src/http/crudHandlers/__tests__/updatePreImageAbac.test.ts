@@ -5,6 +5,7 @@ import { z } from "zod"
 import { createUpdateHandler } from "../update"
 import type { CrudShared } from "../types"
 import { allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
+import { KEY_HEADER, grantingIdempotencyPort } from "../../__tests__/testIdempotency"
 
 type TestRow = { id: string; tenantId: string; name: string; locked: boolean; price: number; version: number }
 type TestShared = CrudShared<TestRow, TestRow, Partial<TestRow>, TestRow, TestRow>
@@ -64,7 +65,7 @@ async function makeShared(repository: Record<string, unknown>): Promise<TestShar
   } as unknown as PersistenceProvider
   const options = {
     adapterDeps: {
-      assertValidCsrf: () => undefined,
+      assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort,
       resolveAbacBundle: async () => abacBundle,
       resolveModuleAuthorizationFacts: allowAllModuleFacts,
     },
@@ -116,7 +117,7 @@ async function patch(repository: Record<string, unknown>, body: Record<string, u
   return handler(new Request(`https://example.test/items/${id}`, {
     method: "PATCH",
     body: JSON.stringify(body),
-    headers: { "content-type": "application/json", "if-match": "1" },
+    headers: { ...KEY_HEADER, "content-type": "application/json", "if-match": "1" },
   }), { params: Promise.resolve({ id }) })
 }
 

@@ -53,14 +53,14 @@ describe("a missing login answers 401, not 500", () => {
     const handler = createFrameworkWriteHandler({
       adapterDeps: deps,
       requestNormalization: normalization,
-      scope: { scope: "platform", idempotency: { required: false } },
+      scope: { scope: "platform" },
       moduleKey: MODULE,
       action: "update",
       skipCapabilityCheck: true,
       runtimeCapabilities: { deferredExecution: true, cache: true },
       createPersistence: () => { throw new Error("persistence must not be reached") },
       auditSinkFactory: () => ({ write: audit }),
-      definition: { key: `${MODULE}.update`, kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute } as never,
+      definition: { key: `${MODULE}.update`, kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute } as never,
       validation: { body: { parse: (value: unknown) => value, parseAsync: async (value: unknown) => value } } as never,
       resolveInput: async () => ({}),
     })

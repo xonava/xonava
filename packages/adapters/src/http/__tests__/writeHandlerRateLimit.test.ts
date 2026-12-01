@@ -51,6 +51,7 @@ describe("HTTP write handler rate-limit configuration", () => {
       definition: {
         key: "test.module.create",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "standard", mode: "required" },
         authorization: allowUnrestricted,
         audit: {
@@ -83,7 +84,7 @@ describe("HTTP write handler rate-limit configuration", () => {
       rateLimit,
       skipCapabilityCheck: true,
       createPersistence: vi.fn(() => createPersistence()),
-      definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute } as never,
+      definition: { key: "test.module.create", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute } as never,
       resolveInput: vi.fn(async () => ({})),
     })
 

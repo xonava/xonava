@@ -119,9 +119,9 @@ describe.each(['fastify', 'hono', 'express', 'fetch', 'next'])('%s HTTP adapter'
       },
       requestNormalization: canonicalRequestNormalization(undefined, 'http.replay'),
       moduleKey: 'http.replay', action: 'create', skipCapabilityCheck: true,
-      scope: { scope: 'platform', idempotency: { required: true } },
+      scope: { scope: 'platform' },
       createPersistence: vi.fn(),
-      definition: { key: 'http.replay.create', kind: 'mutation', atomicity: { kind: 'standard', mode: 'required' }, authorization: { authorize: async () => ({ allowed: true }) }, execute },
+      definition: { key: 'http.replay.create', kind: 'mutation', idempotency: { mode: 'required' }, atomicity: { kind: 'standard', mode: 'required' }, authorization: { authorize: async () => ({ allowed: true }) }, execute },
       resolveInput: async () => ({}),
       resolveResourceIdentity: () => ({ entity: 'http.replay', id: 'existing' }),
       recoverCommittedResponse: async () => ({ id: 'existing' }),
@@ -140,7 +140,7 @@ describe.each(['fastify', 'hono', 'express', 'fetch', 'next'])('%s HTTP adapter'
     const { handlers, rows } = httpCrudFixture()
     rows.set('other-tenant', { id: 'other-tenant', tenantId: 'tenant-2', name: 'private', version: 1 })
     const send = await harness(kind, handlers.list, 1024, handlers)
-    const created = await send('POST', '/api/people', '{"name":"Ada"}', { 'content-type': 'application/json', 'x-correlation-id': 'crud-test' })
+    const created = await send('POST', '/api/people', '{"name":"Ada"}', { 'idempotency-key': 'k-create', 'content-type': 'application/json', 'x-correlation-id': 'crud-test' })
     expect(created.status, created.text).toBe(201)
     expect(created.headers.get('x-request-id')).toBeTruthy()
     expect(created.headers.get('x-correlation-id')).toBe('crud-test')
@@ -153,11 +153,11 @@ describe.each(['fastify', 'hono', 'express', 'fetch', 'next'])('%s HTTP adapter'
     expect(list.text).not.toContain('private')
     expect((await send('GET', '/api/people/other-tenant')).status).toBe(404)
     expect((await send('GET', '/api/people/' + row.id)).status).toBe(200)
-    const updated = await send('PATCH', '/api/people/' + row.id, '{"name":"Grace"}', { 'content-type': 'application/json', 'if-match': '1' })
+    const updated = await send('PATCH', '/api/people/' + row.id, '{"name":"Grace"}', { 'idempotency-key': 'k-upd1', 'content-type': 'application/json', 'if-match': '1' })
     expect(updated.status, updated.text).toBe(200)
     expect(JSON.parse(updated.text)).toMatchObject({ name: 'Grace', version: 2 })
-    expect((await send('PATCH', '/api/people/' + row.id, '{"name":"stale"}', { 'content-type': 'application/json', 'if-match': '1' })).status).toBe(409)
-    const deleted = await send('DELETE', '/api/people/' + row.id, undefined, { 'if-match': '2' })
+    expect((await send('PATCH', '/api/people/' + row.id, '{"name":"stale"}', { 'idempotency-key': 'k-upd2', 'content-type': 'application/json', 'if-match': '1' })).status).toBe(409)
+    const deleted = await send('DELETE', '/api/people/' + row.id, undefined, { 'idempotency-key': 'k-del', 'if-match': '2' })
     expect(deleted.status, deleted.text).toBe(200)
     expect((await send('GET', '/api/people/' + row.id)).status).toBe(404)
     expect(rows.has('other-tenant')).toBe(true)

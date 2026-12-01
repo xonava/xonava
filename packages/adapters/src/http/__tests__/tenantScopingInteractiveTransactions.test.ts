@@ -86,6 +86,7 @@ function createHandler(session: TrustedFrameworkSession, repo: InternalDynamicRe
     definition: {
       key: "test.module.create",
       kind: "mutation",
+      idempotency: { mode: "forbidden" },
       atomicity: { kind: "standard", mode: "required" },
       authorization: allowUnrestricted,
       execute: async ({ operation }: { operation: import("@xonava/core/operation").MutationOperationContext }) => {

@@ -55,6 +55,7 @@ export function createCreateHandler<
   const definition: OperationDefinition<CreateOperationInput<A>, MutationResult<TRow>> = {
     key: `${options.moduleKey}.create`,
     kind: "mutation",
+    idempotency: { mode: "required" },
     atomicity: { kind: "standard", mode: "required" },
     ...(options.crud?.create?.transformInput
       ? {

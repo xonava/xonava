@@ -56,11 +56,10 @@ describe("write handler construction: action names", () => {
 describe("write handler construction: dependent configuration", () => {
   const cache = () => Promise.reject(new Error("unused"))
 
-  it("rejects invalidateTags without required idempotency (idempotency absent, optional, or false)", () => {
-    const message = `"${MODULE}" configures correctness-critical invalidateTags without required idempotency; durable cache invalidation needs idempotency`
-    for (const scope of [{ scope: "platform" }, { scope: "platform", idempotency: {} }, { scope: "platform", idempotency: { required: false } }] as const) {
-      expect(() => makeWrite({ invalidateTags: () => [], getCacheAdapter: cache, scope: scope as never })).toThrow(new ConfigurationError(message))
-    }
+  it("rejects invalidateTags on an operation whose idempotency mode is forbidden", () => {
+    const message = `"${MODULE}" configures correctness-critical invalidateTags on an operation with idempotency mode "forbidden"; durable cache invalidation needs idempotency`
+    expect(() => makeWrite({ invalidateTags: () => [], getCacheAdapter: cache })).toThrow(new ConfigurationError(message))
+    expect(() => makeWrite({ invalidateTags: () => [], getCacheAdapter: cache }, { definition: { idempotency: { mode: "forbidden" } } })).toThrow(new ConfigurationError(message))
   })
 
   it("rejects invalidateTags without a cache adapter provider", () => {
@@ -78,15 +77,28 @@ describe("write handler construction: dependent configuration", () => {
     expect(() => makeWrite({}, { definition: { audit: { auditGuarantee: "best-effort", action: "x", resourceType: "y", resolveResourceId: () => "z" } } })).not.toThrow()
   })
 
-  it("requires a resource identity and recovery function for required idempotency, individually", () => {
+  it("requires a resource identity and recovery function for required and derived idempotency, individually", () => {
     const message = `Idempotent write handler "${MODULE}" requires a resource identity and recoverCommittedResponse`
-    const scope = { scope: "platform", idempotency: { required: true } } as const
-    expect(() => makeWrite({ scope })).toThrow(new ConfigurationError(message))
-    expect(() => makeWrite({ scope, resolveResourceIdentity: () => ({ entity: "t", id: "1" }) })).toThrow(new ConfigurationError(message))
-    expect(() => makeWrite({ scope, recoverCommittedResponse: async () => null })).toThrow(new ConfigurationError(message))
-    expect(() => makeWrite(idempotentConfig())).not.toThrow()
-    expect(() => makeWrite({ scope: { scope: "platform", idempotency: { required: false } } })).not.toThrow()
-    expect(() => makeWrite({ scope: { scope: "platform" } })).not.toThrow()
+    for (const idempotency of [{ mode: "required" }, { mode: "derived", key: () => "k" }]) {
+      const definition = { idempotency }
+      expect(() => makeWrite({}, { definition })).toThrow(new ConfigurationError(message))
+      expect(() => makeWrite({ resolveResourceIdentity: () => ({ entity: "t", id: "1" }) }, { definition })).toThrow(new ConfigurationError(message))
+      expect(() => makeWrite({ recoverCommittedResponse: async () => null }, { definition })).toThrow(new ConfigurationError(message))
+      expect(() => makeWrite(idempotentConfig(), { definition })).not.toThrow()
+    }
+    expect(() => makeWrite({}, { definition: { idempotency: { mode: "forbidden" } } })).not.toThrow()
+  })
+
+  it("refuses the removed scope.idempotency option, naming the operation declaration", () => {
+    for (const idempotency of [{ required: true }, { required: false }, {}, undefined]) {
+      expect(() => makeWrite({ scope: { scope: "platform", idempotency } })).toThrow(
+        new ConfigurationError('scope.idempotency was removed in 0.6.0. Declare idempotency on the operation definition instead: { mode: "required" }, { mode: "derived", key: (input) => string } or { mode: "forbidden" }.'),
+      )
+    }
+  })
+
+  it("refuses a read operation definition", () => {
+    expect(() => makeWrite({}, { definition: { kind: "read", exposure: "public", idempotency: undefined } })).toThrow(ConfigurationError)
   })
 
   it("exposes the factory as a function", () => {

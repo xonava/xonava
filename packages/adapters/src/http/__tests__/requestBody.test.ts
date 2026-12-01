@@ -246,7 +246,7 @@ describe("HTTP request boundary helpers", () => {
       validation: { body: z.object({ value: z.string() }), bodyMaxBytes: 4 },
       skipCapabilityCheck: true,
       createPersistence: () => persistence,
-      definition: { key: "test.module.create", execute } as never,
+      definition: { key: "test.module.create", kind: "mutation", idempotency: { mode: "forbidden" }, execute } as never,
       resolveInput: vi.fn(async () => ({})),
     })
 
@@ -277,7 +277,7 @@ describe("HTTP request boundary helpers", () => {
       validation: { bodyMaxBytes: 4 },
       skipCapabilityCheck: true,
       createPersistence: () => persistence,
-      definition: { key: "test.module.create", execute } as never,
+      definition: { key: "test.module.create", kind: "mutation", idempotency: { mode: "forbidden" }, execute } as never,
       resolveInput: vi.fn(async () => ({})),
     })
 
@@ -306,7 +306,7 @@ describe("HTTP request boundary helpers", () => {
       validation: { params: z.object({ id: z.string() }) },
       skipCapabilityCheck: true,
       createPersistence: () => persistence,
-      definition: { key: "test.module.delete", execute } as never,
+      definition: { key: "test.module.delete", kind: "mutation", idempotency: { mode: "forbidden" }, execute } as never,
       resolveInput: vi.fn(async () => ({})),
     })
 
@@ -337,7 +337,7 @@ describe("HTTP request boundary helpers", () => {
       validation: { body: z.object({ value: z.string() }) },
       skipCapabilityCheck: true,
       createPersistence: () => persistence,
-      definition: { key: "test.module.create", execute } as never,
+      definition: { key: "test.module.create", kind: "mutation", idempotency: { mode: "forbidden" }, execute } as never,
       resolveInput: vi.fn(async () => ({})),
     })
 

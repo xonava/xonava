@@ -115,7 +115,7 @@ function build(extra: Record<string, unknown>, opts: { bundle?: (moduleKey: stri
       createIdempotencyPort: () => port,
     } as any,
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "tenant-1" }), "http.people"),
-    scope: { scope: "tenant", idempotency: { required: false } },
+    scope: { scope: "tenant" },
     createPersistence: () => mem.persistence as any,
     getCacheAdapter: vi.fn(),
   })
@@ -248,7 +248,7 @@ describe("defect 3: ABAC create/update is re-enforced on the transformed record"
   for (const atomicBatch of [false, true]) {
     it(`rejects a create whose transformed body writes a forbidden field (atomicBatch=${atomicBatch})`, async () => {
       const { handlers, rows } = build({ crud, validation }, { bundle: writeNameOwnerBundle, atomicBatch })
-      const res = await handlers.create(new Request("https://x/people", { method: "POST", body: JSON.stringify({ name: "a", owner: "victim" }), headers: { "content-type": "application/json" } }))
+      const res = await handlers.create(new Request("https://x/people", { method: "POST", body: JSON.stringify({ name: "a", owner: "victim" }), headers: { "idempotency-key": "k-create", "content-type": "application/json" } }))
       expect(res.status).toBe(403)
       expect(rows.size).toBe(0)
     })
@@ -256,7 +256,7 @@ describe("defect 3: ABAC create/update is re-enforced on the transformed record"
     it(`rejects an update whose transformed patch writes a forbidden field (atomicBatch=${atomicBatch})`, async () => {
       const { handlers, rows } = build({ crud, validation }, { bundle: writeNameOwnerBundle, atomicBatch })
       rows.set("r1", { id: "r1", tenantId: "tenant-1", name: "a", ownerId: "me", version: 1 })
-      const res = await handlers.update(new Request("https://x/people/r1", { method: "PATCH", body: JSON.stringify({ name: "b", owner: "victim" }), headers: { "content-type": "application/json", "if-match": '"1"' } }), { params: Promise.resolve({ id: "r1" }) })
+      const res = await handlers.update(new Request("https://x/people/r1", { method: "PATCH", body: JSON.stringify({ name: "b", owner: "victim" }), headers: { "idempotency-key": "k-update", "content-type": "application/json", "if-match": '"1"' } }), { params: Promise.resolve({ id: "r1" }) })
       expect(res.status).toBe(403)
       expect(rows.get("r1")?.ownerId).toBe("me")
     })

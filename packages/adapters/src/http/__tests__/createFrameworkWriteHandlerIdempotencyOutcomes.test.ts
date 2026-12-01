@@ -81,7 +81,7 @@ describe("idempotency request identity", () => {
   })
 
   it("reserves tenant scope under the encoded tenant and wraps the port for that tenant", async () => {
-    const h = makeWrite(idempotentConfig({ scope: { scope: "tenant", idempotency: { required: true } } }), { normalization: tenantNormalization() })
+    const h = makeWrite(idempotentConfig({ scope: { scope: "tenant" } }), { normalization: tenantNormalization() })
     expect((await h.send({ key: "key-9" })).status).toBe(200)
     const tenantScopeId = encodeExecutionScopeId(TENANT_SCOPE)
     expect(acquireRequest(h).scope).toBe(`${tenantScopeId}:${MODULE}:create:principal:${tenantScopeId}:human:actor-1:human:actor-1`)
@@ -100,7 +100,7 @@ describe("idempotency request identity", () => {
     expect(Object.keys(arg)).toEqual(["context"])
     expect(arg.context.scopeId).toBe(PLATFORM_SCOPE_ID)
 
-    const tenant = makeWrite(idempotentConfig({ scope: { scope: "tenant", idempotency: { required: true } } }), { deps: { createIdempotencyPort: createIdempotencyPort as never }, normalization: tenantNormalization() })
+    const tenant = makeWrite(idempotentConfig({ scope: { scope: "tenant" } }), { deps: { createIdempotencyPort: createIdempotencyPort as never }, normalization: tenantNormalization() })
     await tenant.send({ key: "key-1" })
     expect(createIdempotencyPort).toHaveBeenCalledTimes(2)
     const tenantArg = (createIdempotencyPort.mock.calls[1] as unknown as [{ context: { scopeId: string } }])[0]

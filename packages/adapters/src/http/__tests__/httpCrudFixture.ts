@@ -6,6 +6,7 @@ import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { FrameworkRequestNormalization } from "../../server"
 import { CRUD } from "../crud"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
+import { KEY_HEADER, grantingIdempotencyPort } from "./testIdempotency"
 
 type Row = { id: string; tenantId: string; name: string; version: number }
 
@@ -47,9 +48,9 @@ export function httpCrudFixture(options: { deny?: boolean; disabled?: boolean; p
     ...(options.disabled ? { routes: { list: false, detail: false, create: false, update: false, delete: false } } : {}),
   })
   const handlers = CRUD(entity, {
-    adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => options.deny ? null : allowAllAbacBundle(moduleKey) },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => options.deny ? null : allowAllAbacBundle(moduleKey) },
     requestNormalization: options.requestNormalization ?? canonicalRequestNormalization(trustedSession({ kind: 'tenant', tenantId: 'tenant-1' }), 'http.people'),
-    scope: { scope: 'tenant', idempotency: { required: false } },
+    scope: { scope: 'tenant' },
     createPersistence: () => persistence,
     getCacheAdapter: vi.fn(),
     ...(options.protectedFields ? { update: { protectedFields: options.protectedFields } } : {}),

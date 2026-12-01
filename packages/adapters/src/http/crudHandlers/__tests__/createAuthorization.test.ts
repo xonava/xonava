@@ -57,7 +57,7 @@ describe("CRUD create authorization", () => {
       action: "create",
       customCapabilityKey: "manage",
       createPersistence: vi.fn(() => ({} as PersistenceProvider)),
-      definition: { key: "test.create", execute } as never,
+      definition: { key: "test.create", kind: "mutation", idempotency: { mode: "forbidden" }, execute } as never,
       resolveInput: vi.fn(async () => ({})),
     })
 
@@ -83,7 +83,7 @@ describe("CRUD create authorization", () => {
       action: "create",
       skipCapabilityCheck: true,
       createPersistence: vi.fn(() => ({} as PersistenceProvider)),
-      definition: { key: "test.create", execute } as never,
+      definition: { key: "test.create", kind: "mutation", idempotency: { mode: "forbidden" }, execute } as never,
       resolveInput: vi.fn(async () => ({})),
     })
 
@@ -111,7 +111,7 @@ describe("CRUD create authorization", () => {
       action: "create",
       skipCapabilityCheck: true,
       createPersistence: vi.fn(() => ({} as PersistenceProvider)),
-      definition: { key: "test.create", execute } as never,
+      definition: { key: "test.create", kind: "mutation", idempotency: { mode: "forbidden" }, execute } as never,
       resolveInput: vi.fn(async () => ({})),
     })
 
