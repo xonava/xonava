@@ -102,6 +102,7 @@ describe("authorization decision and plan enforcement", () => {
       definition: {
         key: "missing-decision",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => undefined as never },
         execute,
@@ -129,6 +130,7 @@ describe("authorization decision and plan enforcement", () => {
       definition: {
         key: "missing-batch-decision",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "atomic-batch" },
         authorization: { authorize: async () => undefined as never },
         prepare,
@@ -241,6 +243,7 @@ describe("authorization decision and plan enforcement", () => {
       definition: {
         key: "predicate-update",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => ({ allowed: true, plan: authorizationPlan }) },
         execute: async ({ operation }: { operation: import("../operationContext").MutationOperationContext }) => {
@@ -267,6 +270,7 @@ describe("authorization decision and plan enforcement", () => {
       definition: {
         key: "revalidate-membership",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => ({ allowed: true, plan: authorizationPlan }) },
         execute: async () => ({ status: "changed" }),
@@ -294,6 +298,7 @@ describe("authorization decision and plan enforcement", () => {
       definition: {
         key: "predicate-batch",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "atomic-batch" },
         unconstrainedCommands: true,
         authorization: { authorize: async () => ({ allowed: true, plan: plan({ operationKind: "mutation", mandatoryResourcePredicate: Predicate.eq("tenantId", "tenant-1") }) }) },

@@ -248,7 +248,7 @@ export function createOrderHandlers(
   return CRUD(orders, {
     adapterDeps,
     requestNormalization: ordersRequestNormalization(verifyLogin),
-    scope: { scope: "tenant", idempotency: { required: false } },
+    scope: { scope: "tenant" },
     createPersistence: runtime.createPersistence,
     getCacheAdapter: runtime.getCacheAdapter,
   })

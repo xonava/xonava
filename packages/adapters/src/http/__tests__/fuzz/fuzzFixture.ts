@@ -208,7 +208,7 @@ export function createFuzzFixture(): FuzzFixture {
       createIdempotencyPort: <T>() => idempotency as unknown as import("@xonava/core/events").IdempotencyPort<T>,
     },
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: OWN_TENANT }), MODULE_KEY),
-    scope: { scope: "tenant", idempotency: { required: false } },
+    scope: { scope: "tenant" },
     moduleKey: compiled.moduleKey,
     entity: compiled.entity,
     entityScope: compiled.entityScope,

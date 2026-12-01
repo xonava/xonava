@@ -39,7 +39,7 @@ export function defineDrizzleEntityCrudSuite(label: string, driver: DefineDrizzl
   const handlers = (tenantId: string) => CRUD(driver.definition as never, {
     adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId }), DDE_MODULE_KEY),
-    scope: { scope: "tenant", idempotency: { required: false } },
+    scope: { scope: "tenant" },
     createPersistence: () => driver.provider(),
     getCacheAdapter: () => Promise.reject(new Error("cache is disabled")),
   } as never)

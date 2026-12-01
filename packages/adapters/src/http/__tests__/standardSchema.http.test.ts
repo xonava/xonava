@@ -122,10 +122,10 @@ function writeHandler(validation: { params?: ValidationSchemaInput; query?: Vali
     adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(undefined, "http.custom"),
     moduleKey: "http.custom", action: "create", skipCapabilityCheck: true,
-    scope: { scope: "platform", idempotency: { required: false } },
+    scope: { scope: "platform" },
     createPersistence: vi.fn(),
     runtimeCapabilities: { deferredExecution: false, cache: false },
-    definition: { key: "http.custom.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute: vi.fn() },
+    definition: { key: "http.custom.create", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute: vi.fn() },
     resolveInput: async ({ validated }) => { seen.push(validated); throw new ConflictError("stop after validation") },
     validation,
   })

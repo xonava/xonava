@@ -115,7 +115,7 @@ function build(extra: Record<string, unknown>, opts: { bundle?: (moduleKey: stri
       createIdempotencyPort: () => port,
     } as any,
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "tenant-1" }), "http.people"),
-    scope: { scope: "tenant", idempotency: { required: false } },
+    scope: { scope: "tenant" },
     createPersistence: () => mem.persistence as any,
     getCacheAdapter: vi.fn(),
   })

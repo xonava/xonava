@@ -149,7 +149,7 @@ A write that is not a plain create, update or delete is a business action. Regis
 const approve = createFrameworkWriteHandler({
   adapterDeps,
   requestNormalization, // routeBindings includes an `approve` binding
-  scope: { scope: "tenant", idempotency: { required: true } },
+  scope: { scope: "tenant" },
   moduleKey: "billing.invoices",
   action: "approve", // routeKey defaults to the action
   customCapabilityKey: "billing.invoices.approve",

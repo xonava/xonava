@@ -209,7 +209,7 @@ export async function assertPlatformHttp(provider: PersistenceProvider, probe: P
       resolveTrustedSession: async () => trustedSession({ kind: "tenant", tenantId: "tenant-a" }),
       resolveAdmissionEvidence: admitTenantCredentials,
     },
-    scope: { scope: "platform", idempotency: { required: false } },
+    scope: { scope: "platform" },
     createPersistence: createTenantPersistence,
     getCacheAdapter: runtime.getCacheAdapter,
   })
@@ -240,7 +240,7 @@ export async function assertPlatformHttp(provider: PersistenceProvider, probe: P
   const filtered = CRUD(euAnnouncements, {
     adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "platform", platformKey: "default" }), "app.announcements"),
-    scope: { scope: "platform", idempotency: { required: false } },
+    scope: { scope: "platform" },
     createPersistence: runtime.createPersistence,
     getCacheAdapter: runtime.getCacheAdapter,
   })
@@ -257,7 +257,7 @@ export async function assertPlatformHttp(provider: PersistenceProvider, probe: P
   const fromSystem = CRUD(unfilteredAnnouncements, {
     adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "system", systemKey: "framework" }), "app.announcements"),
-    scope: { scope: "system", idempotency: { required: false } },
+    scope: { scope: "system" },
     createPersistence: runtime.createPersistence,
     getCacheAdapter: runtime.getCacheAdapter,
   })

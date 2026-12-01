@@ -62,8 +62,8 @@ function placeOrderPlan(packageName: string, packageVersion: string, adapterBuil
   const authorization = { authorize: async () => ({ allowed: true }) }
   const dataAccess = { kind: "declared", datasourceKey: "primary", resources: [{ kind: "entity", key: "orders", access: "write" }] }
   const placeOrder = profile!.key === "d1"
-    ? createOperation<unknown, unknown>({ key: "placeOrder", kind: "mutation", authorization, atomicity: { kind: "atomic-batch" }, prepare: () => ({ commands: [], result: {} }), dataAccess } as never)
-    : createOperation<unknown, unknown>({ key: "placeOrder", kind: "mutation", authorization, atomicity: { kind: "standard", mode: "required" }, dataAccess, execute: async () => ({}) } as never)
+    ? createOperation<unknown, unknown>({ key: "placeOrder", kind: "mutation", idempotency: { mode: "forbidden" }, authorization, atomicity: { kind: "atomic-batch" }, prepare: () => ({ commands: [], result: {} }), dataAccess } as never)
+    : createOperation<unknown, unknown>({ key: "placeOrder", kind: "mutation", idempotency: { mode: "forbidden" }, authorization, atomicity: { kind: "standard", mode: "required" }, dataAccess, execute: async () => ({}) } as never)
   return { plan, operations: [placeOrder], entities: [{ name: "orders", versionField: "version" }] }
 }
 

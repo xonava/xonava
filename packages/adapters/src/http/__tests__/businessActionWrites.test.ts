@@ -123,7 +123,7 @@ function setup(options: Options = {}) {
   const build = () => createFrameworkWriteHandler({
     adapterDeps: deps,
     requestNormalization: options.normalization ?? bindings(options.tenant),
-    scope: { scope: options.tenant ? "tenant" : "platform", idempotency: { required: true } },
+    scope: { scope: options.tenant ? "tenant" : "platform" },
     moduleKey: MODULE,
     action: (options.action ?? "approve") as "update",
     ...(options.routeKey !== undefined ? { routeKey: options.routeKey } : {}),
@@ -135,6 +135,7 @@ function setup(options: Options = {}) {
     definition: {
       key: `${MODULE}.${options.action ?? "approve"}`,
       kind: "mutation",
+      idempotency: { mode: "required" },
       atomicity: { kind: "standard", mode: "required" },
       authorization: allowUnrestricted,
       audit: { action: "invoice.approve", resourceType: "invoice", resolveResourceId: () => "inv-1" },
@@ -247,7 +248,7 @@ describe("business action writes", () => {
     const handler = createFrameworkWriteHandler({
       adapterDeps: deps,
       requestNormalization: bindings(),
-      scope: { scope: "platform", idempotency: { required: false } },
+      scope: { scope: "platform" },
       moduleKey: MODULE,
       action: "approve",
       skipCapabilityCheck: true,
@@ -255,7 +256,7 @@ describe("business action writes", () => {
       createPersistence: () => store.persistence,
       rateLimit: { config: { max: 5, timeWindow: "1 minute" }, consistency: "atomic" },
       getRateLimitStore: async () => rateLimitStore,
-      definition: { key: `${MODULE}.approve`, kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute: async () => ({ ok: true }) } as never,
+      definition: { key: `${MODULE}.approve`, kind: "mutation", idempotency: { mode: "required" }, atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute: async () => ({ ok: true }) } as never,
       validation: { body: passthrough },
       resolveInput: async () => ({}),
     })

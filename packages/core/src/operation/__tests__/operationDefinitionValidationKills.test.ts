@@ -17,7 +17,7 @@ function read(extra: Record<string, unknown> = {}): never {
 
 function mutation(extra: Record<string, unknown> = {}): never {
   return {
-    key: "m", kind: "mutation", execute, authorization,
+    key: "m", kind: "mutation", idempotency: { mode: "forbidden" }, execute, authorization,
     atomicity: { kind: "standard", mode: "required" },
     ...extra,
   } as never
@@ -25,7 +25,7 @@ function mutation(extra: Record<string, unknown> = {}): never {
 
 function batch(extra: Record<string, unknown> = {}): never {
   return {
-    key: "m", kind: "mutation", authorization,
+    key: "m", kind: "mutation", idempotency: { mode: "forbidden" }, authorization,
     atomicity: { kind: "atomic-batch" }, prepare,
     ...extra,
   } as never
@@ -212,7 +212,7 @@ describe("standard atomicity", () => {
 describe("atomic-batch atomicity", () => {
   it("accepts a well-formed atomic-batch mutation", () => {
     const result = validateOperationDefinition(batch())
-    expect(result).toMatchObject({ key: "m", kind: "mutation" })
+    expect(result).toMatchObject({ key: "m", kind: "mutation", idempotency: { mode: "forbidden" } })
     expect(Object.isFrozen(result)).toBe(true)
   })
 

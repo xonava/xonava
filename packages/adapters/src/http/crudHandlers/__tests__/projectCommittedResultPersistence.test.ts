@@ -107,7 +107,7 @@ function setup(provider: PersistenceProvider) {
   const handlers = CRUD(entity, {
     adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(session, "pcr.persistence"),
-    scope: { scope: "tenant", idempotency: { required: false } },
+    scope: { scope: "tenant" },
     createPersistence: () => provider,
     getCacheAdapter: vi.fn(),
   } as never)

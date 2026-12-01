@@ -154,6 +154,7 @@ The reservation row is written by an operation, so it commits atomically with an
 export const reserveUpload = createOperation<ReserveUploadInput, Reservation>({
   key: "uploads.reserve",
   kind: "mutation",
+  idempotency: { mode: "forbidden" },
   atomicity: { kind: "standard", mode: "required" },
   authorization: tenantSession,
   async execute({ operation, input }: { operation: MutationOperationContext; input: ReserveUploadInput }) {
@@ -266,6 +267,7 @@ export function createFinalizeUpload(store: ObjectStore) {
   return createOperation<{ reservationId: string }, Readonly<AttachmentMetadata>>({
     key: "uploads.finalize",
     kind: "mutation",
+    idempotency: { mode: "forbidden" },
     atomicity: { kind: "standard", mode: "required" },
       authorization: tenantSession,
     async execute({ operation, input }: { operation: MutationOperationContext; input: { reservationId: string } }) {

@@ -58,7 +58,7 @@ function fixture(options: { scope?: ExecutionScope; queryLimits?: Record<string,
   const handlers = CRUD(entity, {
     adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(trustedSession(scope), "apps.records"),
-    scope: { scope: "application", idempotency: { required: false } },
+    scope: { scope: "application" },
     createPersistence: () => persistence,
     getCacheAdapter: vi.fn(),
     runtimeCapabilities: { deferredExecution: true, cache: false },

@@ -5,13 +5,13 @@ import { enforceRateLimit, type RateLimitConfig, type RateLimitStore } from "@xo
 import { isAtomicBatchIdempotencyPort, isDurableIdempotencyPort, isTransactionalIdempotencyPort, type IdempotencyCommitItem, type IdempotencyResourceIdentity } from "@xonava/core/events"
 import type { AbacWriteEnforcer } from "@xonava/core/security"
 import { emitTelemetry, explicitlySafeTelemetryAttributes } from "@xonava/core/telemetry"
-import { toValidationSchemas, ConfigurationError, ConflictError, ForbiddenError, RequiredHeaderMissingError, UnauthorizedError, ValidationError, assertVerifiedAbacBundle, createAbacAuthorizer, type RequestContext } from "@xonava/core/domain"
+import { toValidationSchemas, ConfigurationError, ConflictError, ForbiddenError, IdempotencyKeyNotAllowedError, RequiredHeaderMissingError, UnauthorizedError, ValidationError, assertVerifiedAbacBundle, createAbacAuthorizer, type RequestContext } from "@xonava/core/domain"
 import { redactPhiDeep } from "./redact"
 import { requestIo, systemIoClock } from "./requestIo"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
 import { assertFrameworkAdapterDeps } from "../server"
 import type { OperationDefinition } from "@xonava/core/operation"
-import { runOperation } from "@xonava/core/operation"
+import { resolveOperationIdempotencyPolicy, runOperation } from "@xonava/core/operation"
 import type { CapabilityCheckConfig } from "@xonava/core/entity"
 import type { AtomicBatchItem, PersistenceProvider } from "@xonava/core/persistence"
 import { createTenantScopedIdempotencyPort, createTenantScopedPersistenceProvider } from "@xonava/core/persistence"
@@ -91,7 +91,18 @@ export type CrudScopeConfig = {
   scope: "application" | "tenant" | "platform" | "system" | "public"
   sessionRequired?: boolean
   csrfRequired?: boolean
-  idempotency?: { required?: boolean }
+}
+
+/**
+ * 0.6.0: the transport-level `scope.idempotency` switch was removed. Whether a write needs a client key is the operation's
+ * own policy, declared as `idempotency` on its definition, so the operation is the only source of truth.
+ */
+export function assertNoLegacyIdempotencyScope(scope: object): void {
+  if ("idempotency" in scope) {
+    throw new ConfigurationError(
+      'scope.idempotency was removed in 0.6.0. Declare idempotency on the operation definition instead: { mode: "required" }, { mode: "derived", key: (input) => string } or { mode: "forbidden" }.',
+    )
+  }
 }
 
 /**
@@ -145,6 +156,19 @@ async function fingerprintClientMutation(value: unknown): Promise<string> {
     if (error instanceof CanonicalJsonError || error instanceof IdempotencyPayloadTooLargeError) throw new ValidationError("Request cannot be used with an Idempotency-Key")
     throw error
   }
+}
+
+/**
+ * The key of a `derived` operation: `key(input)`. It travels the same scope, fingerprint and store path as a client key, so it
+ * must be a usable key: a non-empty string without surrounding whitespace (a client key is trimmed) within the length limit.
+ */
+function deriveIdempotencyKey<TInput>(derive: (input: TInput) => string, input: TInput): string {
+  const key: unknown = derive(input)
+  if (typeof key !== "string" || key.length === 0 || key !== key.trim()) {
+    throw new ValidationError("Derived idempotency key must be a non-empty string without surrounding whitespace")
+  }
+  if (key.length > MAX_IDEMPOTENCY_KEY_LENGTH) throw new ValidationError("Derived idempotency key is too long")
+  return key
 }
 
 function resolveCsrfRequired(scope: CrudScopeConfig): boolean {
@@ -203,6 +227,12 @@ export function createFrameworkWriteHandler<
 } & CapabilityCheckConfig) {
   assertFrameworkAdapterDeps(args.adapterDeps)
   assertWriteAction(args.moduleKey, args.action)
+  assertNoLegacyIdempotencyScope(args.scope)
+  const idempotencyPolicy = resolveOperationIdempotencyPolicy(args.definition)
+  if (!idempotencyPolicy) {
+    throw new ConfigurationError(`Write handler for "${args.moduleKey}" requires a mutation operation definition`)
+  }
+  const idempotentOperation = idempotencyPolicy.mode !== "forbidden"
   const validation = args.validation ? resolveFrameworkValidation(args.validation) : undefined
   const routeKey = args.routeKey ?? args.action
   if (!Object.hasOwn(args.requestNormalization.routeBindings, routeKey)) {
@@ -213,9 +243,9 @@ export function createFrameworkWriteHandler<
 
   // Correctness-critical cache invalidation requires a durable obligation, which
   // is only available when the mutation participates in idempotency.
-  if (args.invalidateTags && args.scope.idempotency?.required !== true) {
+  if (args.invalidateTags && !idempotentOperation) {
     throw new ConfigurationError(
-      `"${args.moduleKey}" configures correctness-critical invalidateTags without required idempotency; durable cache invalidation needs idempotency`,
+      `"${args.moduleKey}" configures correctness-critical invalidateTags on an operation with idempotency mode "forbidden"; durable cache invalidation needs idempotency`,
     )
   }
   if (args.invalidateTags && !args.getCacheAdapter) {
@@ -231,7 +261,7 @@ export function createFrameworkWriteHandler<
   // A durable commit receipt can outlive the request that produced it. Every
   // handler that can create one must therefore have a safe, non-mutating way
   // to rebuild the committed response after a crash.
-  if (args.scope.idempotency?.required === true && (!args.resolveResourceIdentity || !args.recoverCommittedResponse)) {
+  if (idempotentOperation && (!args.resolveResourceIdentity || !args.recoverCommittedResponse)) {
     throw new ConfigurationError(
       `Idempotent write handler "${args.moduleKey}" requires a resource identity and recoverCommittedResponse`,
     )
@@ -350,18 +380,40 @@ export function createFrameworkWriteHandler<
            ? { create: (persistence: PersistenceProvider) => args.outboxSinkFactory!(requestContext, persistence) }
            : undefined
 
-        const idempotencyKey = request.headers.get("Idempotency-Key")?.trim() || undefined
-        if (idempotencyKey && idempotencyKey.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
+        const suppliedKey = request.headers.get("Idempotency-Key")?.trim() || undefined
+        // The operation's own policy decides who owns the key. A client never controls a derived key and a forbidden
+        // operation takes none, so a supplied header is refused rather than silently ignored.
+        if (idempotencyPolicy.mode !== "required" && suppliedKey !== undefined) {
+          throw new IdempotencyKeyNotAllowedError(idempotencyPolicy.mode)
+        }
+        if (suppliedKey && suppliedKey.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
           throw new ValidationError("Idempotency-Key is too long")
         }
-         if (args.scope.idempotency?.required && !idempotencyKey) {
-           throw new RequiredHeaderMissingError("Idempotency-Key")
-         }
-         if (idempotencyKey && (!args.resolveResourceIdentity || !args.recoverCommittedResponse)) {
-           throw new ConfigurationError(
-             `Idempotent write handler "${args.moduleKey}" requires a resource identity and recoverCommittedResponse`,
-           )
-         }
+        if (idempotencyPolicy.mode === "required" && !suppliedKey) {
+          throw new RequiredHeaderMissingError("Idempotency-Key")
+        }
+        if (idempotentOperation && (!args.resolveResourceIdentity || !args.recoverCommittedResponse)) {
+          throw new ConfigurationError(
+            `Idempotent write handler "${args.moduleKey}" requires a resource identity and recoverCommittedResponse`,
+          )
+        }
+        let existing: Awaited<ReturnType<NonNullable<typeof args.resolveExistingRecord>>> | undefined
+        let input: TInput | undefined
+        let inputResolved = false
+        const resolveRequestInput = async (): Promise<void> => {
+          existing = args.resolveExistingRecord
+            ? await args.resolveExistingRecord({ request, validated, context: requestContext })
+            : undefined
+          input = await args.resolveInput({ request, validated, context: requestContext, ...(existing !== undefined ? { existing } : {}) })
+          inputResolved = true
+        }
+        let idempotencyKey: string | undefined = suppliedKey
+        if (idempotencyPolicy.mode === "derived") {
+          // A derived key is a function of the resolved input, so the input is resolved first. No reservation exists yet,
+          // so a failure here has nothing to release.
+          await resolveRequestInput()
+          idempotencyKey = deriveIdempotencyKey(idempotencyPolicy.key, input as TInput)
+        }
 
         const serializeBusinessResult = async (businessResult: TResult): Promise<SerializedResponse> => {
           const response = args.toResponse ? args.toResponse(businessResult) : frameworkJson(businessResult)
@@ -515,17 +567,15 @@ export function createFrameworkWriteHandler<
             if (deps.telemetry) emitTelemetry(deps.telemetry, { name: "idempotency.abandon.failure", severity: "warn", timestamp: new Date(), attributes: explicitlySafeTelemetryAttributes({ phase: "idempotency-abandon", errorType: error instanceof Error ? error.name : "unknown" }) })
           }
         }
-        let existing: Awaited<ReturnType<NonNullable<typeof args.resolveExistingRecord>>> | undefined
-        let input: TInput
-        try {
-          existing = args.resolveExistingRecord
-            ? await args.resolveExistingRecord({ request, validated, context: requestContext })
-            : undefined
-          input = await args.resolveInput({ request, validated, context: requestContext, ...(existing !== undefined ? { existing } : {}) })
-        } catch (error) {
-          await abandonIdempotency()
-          throw error
+        if (!inputResolved) {
+          try {
+            await resolveRequestInput()
+          } catch (error) {
+            await abandonIdempotency()
+            throw error
+          }
         }
+        const resolvedInput = input as TInput
 
         // The durable receipt joins the business commit boundary: in-transaction
         // for transactional adapters, in-batch for atomic-batch adapters. The
@@ -540,7 +590,7 @@ export function createFrameworkWriteHandler<
         }
 
         const resourceIdentity = args.resolveResourceIdentity
-          ? args.resolveResourceIdentity({ input, context: requestContext })
+          ? args.resolveResourceIdentity({ input: resolvedInput, context: requestContext })
           : undefined
 
         const cacheGenerationMarkers: InternalCommitMarker[] = atomicCacheGeneration
@@ -609,7 +659,7 @@ export function createFrameworkWriteHandler<
             result = await runOperation<TInput, TResult>({
               operation: operationContext,
               definition: args.definition,
-              input,
+              input: resolvedInput,
               onBusinessResult: (businessResult) => {
                 businessResponse = args.toResponse ? args.toResponse(businessResult) : frameworkJson(businessResult)
                 return Promise.resolve()

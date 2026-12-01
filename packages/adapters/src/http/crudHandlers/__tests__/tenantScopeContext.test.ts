@@ -43,7 +43,7 @@ function fixture(scope: ExecutionScope) {
   const handlers = CRUD(entity, {
     adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(trustedSession(scope), "tenants.records"),
-    scope: { scope: scope.kind === "tenant" ? "tenant" : "platform", idempotency: { required: false } },
+    scope: { scope: scope.kind === "tenant" ? "tenant" : "platform" },
     createPersistence: () => persistence,
     getCacheAdapter: vi.fn(),
     runtimeCapabilities: { deferredExecution: true, cache: false },
@@ -107,7 +107,7 @@ function platformFixture(options: { facts?: ReturnType<typeof vi.fn>; bundle?: "
   const handlers = CRUD(entity, {
     adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: facts as never, resolveAbacBundle },
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "platform", platformKey: "ops" }), "platform.announcements"),
-    scope: { scope: "platform", idempotency: { required: false } },
+    scope: { scope: "platform" },
     createPersistence: () => persistence,
     getCacheAdapter: vi.fn(),
     runtimeCapabilities: { deferredExecution: true, cache: false },

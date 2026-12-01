@@ -403,7 +403,7 @@ describe("idempotency key header", () => {
   })
 
   it("requires the key only when the scope marks idempotency required", async () => {
-    const optional = makeWrite({ scope: { scope: "platform", idempotency: { required: false } } })
+    const optional = makeWrite({ scope: { scope: "platform" } })
     expect((await optional.send({ key: null })).status).toBe(200)
     const absent = makeWrite({ scope: { scope: "platform" } })
     expect((await absent.send({ key: null })).status).toBe(200)

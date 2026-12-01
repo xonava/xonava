@@ -26,6 +26,7 @@ export type FrameworkCoreErrorCode =
   | "UNAVAILABLE"
   | "REQUIRED_HEADER_MISSING"
   | "PRECONDITION_REQUIRED"
+  | "IDEMPOTENCY_KEY_NOT_ALLOWED"
 
 export type FrameworkErrorCategory = "authentication" | "authorization" | "validation" | "conflict" | "not-found" | "rate-limit" | "configuration" | "dependency" | "internal"
 export type SafeErrorMetadata = Readonly<Record<string, string | number | boolean>>
@@ -46,6 +47,7 @@ const ERROR_DEFAULTS: Readonly<Record<FrameworkCoreErrorCode, ErrorDefaults>> = 
   STALE_CLAIM: { safeMessage: "Conflict", retryable: false, category: "conflict", publicCode: "STALE_CLAIM" },
   REQUIRED_HEADER_MISSING: { safeMessage: "A required request header is missing", retryable: false, category: "validation", publicCode: "REQUIRED_HEADER_MISSING" },
   PRECONDITION_REQUIRED: { safeMessage: "A precondition header is required", retryable: false, category: "validation", publicCode: "PRECONDITION_REQUIRED" },
+  IDEMPOTENCY_KEY_NOT_ALLOWED: { safeMessage: "An Idempotency-Key is not accepted for this operation", retryable: false, category: "validation", publicCode: "IDEMPOTENCY_KEY_NOT_ALLOWED" },
   NOT_FOUND: { safeMessage: "Not found", retryable: false, category: "not-found", publicCode: "NOT_FOUND" },
   RATE_LIMIT_EXCEEDED: { safeMessage: "Rate limit exceeded", retryable: true, category: "rate-limit", publicCode: "RATE_LIMIT_EXCEEDED" },
   RETRYABLE_PERSISTENCE_ERROR: { safeMessage: "Service temporarily unavailable", retryable: true, category: "dependency", publicCode: "SERVICE_UNAVAILABLE" },
@@ -114,6 +116,17 @@ export class RequiredHeaderMissingError extends FrameworkCoreError {
   constructor(header: string) {
     assertSafeHeaderName(header)
     super(`${header} header is required`, "REQUIRED_HEADER_MISSING", undefined, { header })
+  }
+}
+
+/**
+ * A client supplied an `Idempotency-Key` for an operation whose idempotency policy does not take one: `derived` (the
+ * framework derives the key from the input) or `forbidden` (the operation is not idempotent by key). Public metadata
+ * carries the header name and the policy `mode`.
+ */
+export class IdempotencyKeyNotAllowedError extends FrameworkCoreError {
+  constructor(mode: "derived" | "forbidden") {
+    super("Idempotency-Key header is not accepted for this operation", "IDEMPOTENCY_KEY_NOT_ALLOWED", undefined, { header: "Idempotency-Key", mode })
   }
 }
 

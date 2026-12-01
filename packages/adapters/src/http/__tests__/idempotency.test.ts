@@ -46,7 +46,7 @@ function createHandler(deps: FrameworkAdapterDeps, execute: ReturnType<typeof vi
     runtimeCapabilities: { deferredExecution: true, cache: true },
     createPersistence: () => persistence,
     resolveResourceIdentity: () => ({ entity: "test.module", id: "resource-1" }),
-    definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute } as never,
+    definition: { key: "test.module.create", kind: "mutation", idempotency: { mode: "required" }, atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute } as never,
     resolveInput: vi.fn(async () => ({})),
     recoverCommittedResponse: vi.fn(async () => ({ id: "recovered" })),
     ...(toResponse ? { toResponse } : {}),
@@ -145,7 +145,7 @@ describe("framework write handler idempotency", () => {
       runtimeCapabilities: { deferredExecution: true, cache: true },
       createPersistence: () => persistence,
       resolveResourceIdentity: () => ({ entity: "test.module", id: "row-1", version: 1 }),
-      definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute: async () => ({ id: "created" }) } as never,
+      definition: { key: "test.module.create", kind: "mutation", idempotency: { mode: "required" }, atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute: async () => ({ id: "created" }) } as never,
       validation: {
         params: { parse: (value: unknown) => value, parseAsync: async (value: unknown) => value },
         body: { parse: (value: unknown) => value, parseAsync: async (value: unknown) => value },

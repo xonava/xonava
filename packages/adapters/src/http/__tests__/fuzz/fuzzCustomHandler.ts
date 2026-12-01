@@ -30,11 +30,11 @@ export function createCustomWriteHandler() {
     },
     requestNormalization: canonicalRequestNormalization(undefined, MODULE),
     moduleKey: MODULE, action: "create", skipCapabilityCheck: true,
-    scope: { scope: "platform", idempotency: { required: false } },
+    scope: { scope: "platform" },
     createPersistence: () => persistence,
     runtimeCapabilities: { deferredExecution: false, cache: false },
     definition: {
-      key: `${MODULE}.create`, kind: "mutation", atomicity: { kind: "standard", mode: "required" },
+      key: `${MODULE}.create`, kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" },
       authorization: { authorize: async () => ({ allowed: true }) },
       execute: async ({ input }: { input: { name: string; id: string } }) => { executed.push(input.name); return { id: input.id } },
     } as never,

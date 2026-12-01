@@ -181,7 +181,7 @@ function makeOptions(store: Map<string, TestRow>, action: "create" | "update" | 
       resolveClientIp: () => null,
     },
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "tenant-1" }), "test.d1-atomic"),
-    scope: { scope: "tenant" as const, idempotency: { required: false } },
+    scope: { scope: "tenant" as const },
     moduleKey: "test.d1-atomic",
     entity,
     policy: { skipCapabilityCheck: true },

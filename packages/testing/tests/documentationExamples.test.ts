@@ -147,7 +147,7 @@ describe("canonical documentation examples", () => {
       const build = (deps: typeof adapterDeps) => CRUD(orders, {
         adapterDeps: deps,
         requestNormalization: ordersRequestNormalization(async () => ({ userId: "alice", tenantId: "t1", sessionId: "s1" })),
-        scope: { scope: "tenant", idempotency: { required: false } },
+        scope: { scope: "tenant" },
         createPersistence: store.createPersistence,
         getCacheAdapter: async () => ({}) as never,
       })
@@ -218,7 +218,7 @@ describe("canonical documentation examples", () => {
       const build = (deps: typeof standaloneDeps) => CRUD(announcements, {
         adapterDeps: deps,
         requestNormalization: staffRequestNormalization(async () => ({ userId: "staff-1", sessionId: "s1" })),
-        scope: { scope: "platform", idempotency: { required: false } },
+        scope: { scope: "platform" },
         createPersistence: store.createPersistence,
         getCacheAdapter: async () => ({}) as never,
       })

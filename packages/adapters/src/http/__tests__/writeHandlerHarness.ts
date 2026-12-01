@@ -100,6 +100,7 @@ export function makeWrite(
     definition: {
       key: `${MODULE}.create`,
       kind: "mutation",
+      idempotency: { mode: "required" },
       atomicity: { kind: "standard", mode: "required" },
       authorization: allowUnrestricted,
       execute,
@@ -127,7 +128,7 @@ export function makeWrite(
 
 /** An idempotent handler config: required idempotency needs a resource identity and a recovery function. */
 export const idempotentConfig = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({
-  scope: { scope: "platform", idempotency: { required: true } },
+  scope: { scope: "platform" },
   resolveResourceIdentity: () => ({ entity: "thing", id: "thing-1" }),
   recoverCommittedResponse: async () => ({ id: "recovered" }),
   ...extra,

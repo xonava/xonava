@@ -50,7 +50,7 @@ function handlersFor(driver: CrudCommittedReadDriver, kind: "tenant" | "platform
   const runtime = {
     adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: ({ moduleKey: key }: { moduleKey: string }) => allowAllAbacBundle(key) },
     requestNormalization: canonicalRequestNormalization(session, moduleKey),
-    scope: { scope: kind, idempotency: { required: false } } as const,
+    scope: { scope: kind } as const,
     createPersistence: () => driver.provider(),
     getCacheAdapter: () => Promise.reject(new Error("cache is disabled")),
   }

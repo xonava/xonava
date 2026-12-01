@@ -111,7 +111,7 @@ function environment(overrides: Record<string, unknown> = {}) {
 
 function mutation(extra: Record<string, unknown> = {}): never {
   return {
-    key: "m", kind: "mutation", authorization: allow,
+    key: "m", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow,
     atomicity: { kind: "standard", mode: "required" },
     execute: async () => ({ ok: true }),
     ...extra,

@@ -58,7 +58,7 @@ describe("write handler construction: dependent configuration", () => {
 
   it("rejects invalidateTags without required idempotency (idempotency absent, optional, or false)", () => {
     const message = `"${MODULE}" configures correctness-critical invalidateTags without required idempotency; durable cache invalidation needs idempotency`
-    for (const scope of [{ scope: "platform" }, { scope: "platform", idempotency: {} }, { scope: "platform", idempotency: { required: false } }] as const) {
+    for (const scope of [{ scope: "platform" }, { scope: "platform", idempotency: {} }, { scope: "platform" }] as const) {
       expect(() => makeWrite({ invalidateTags: () => [], getCacheAdapter: cache, scope: scope as never })).toThrow(new ConfigurationError(message))
     }
   })
@@ -80,12 +80,12 @@ describe("write handler construction: dependent configuration", () => {
 
   it("requires a resource identity and recovery function for required idempotency, individually", () => {
     const message = `Idempotent write handler "${MODULE}" requires a resource identity and recoverCommittedResponse`
-    const scope = { scope: "platform", idempotency: { required: true } } as const
+    const scope = { scope: "platform" } as const
     expect(() => makeWrite({ scope })).toThrow(new ConfigurationError(message))
     expect(() => makeWrite({ scope, resolveResourceIdentity: () => ({ entity: "t", id: "1" }) })).toThrow(new ConfigurationError(message))
     expect(() => makeWrite({ scope, recoverCommittedResponse: async () => null })).toThrow(new ConfigurationError(message))
     expect(() => makeWrite(idempotentConfig())).not.toThrow()
-    expect(() => makeWrite({ scope: { scope: "platform", idempotency: { required: false } } })).not.toThrow()
+    expect(() => makeWrite({ scope: { scope: "platform" } })).not.toThrow()
     expect(() => makeWrite({ scope: { scope: "platform" } })).not.toThrow()
   })
 

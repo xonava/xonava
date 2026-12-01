@@ -214,7 +214,7 @@ export function createAnnouncementHandlers(
   return CRUD(announcements, {
     adapterDeps,
     requestNormalization: staffRequestNormalization(verifyLogin),
-    scope: { scope: "platform", idempotency: { required: false } },
+    scope: { scope: "platform" },
     createPersistence: runtime.createPersistence,
     getCacheAdapter: runtime.getCacheAdapter,
   })

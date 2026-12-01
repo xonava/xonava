@@ -49,7 +49,7 @@ export function httpCrudFixture(options: { deny?: boolean; disabled?: boolean; p
   const handlers = CRUD(entity, {
     adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => options.deny ? null : allowAllAbacBundle(moduleKey) },
     requestNormalization: options.requestNormalization ?? canonicalRequestNormalization(trustedSession({ kind: 'tenant', tenantId: 'tenant-1' }), 'http.people'),
-    scope: { scope: 'tenant', idempotency: { required: false } },
+    scope: { scope: 'tenant' },
     createPersistence: () => persistence,
     getCacheAdapter: vi.fn(),
     ...(options.protectedFields ? { update: { protectedFields: options.protectedFields } } : {}),

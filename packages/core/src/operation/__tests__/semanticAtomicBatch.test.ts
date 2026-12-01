@@ -59,7 +59,7 @@ function setup(args: {
   const prepare = vi.fn(async ({ input }: { input: unknown }) => ({ commands: args.commands(input), result: { ok: true }, ...(args.verify ? { verify: args.verify } : {}) }))
   const run = (input: unknown = {}) => runOperation({
     operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("semantic"), ...(args.strict !== undefined ? { requireMutationPlan: args.strict } : {}) }),
-    definition: { key: "semantic", kind: "mutation", atomicity: { kind: "atomic-batch" }, commands: "semantic", authorization: { authorize }, prepare, ...args.extra } as never,
+    definition: { key: "semantic", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, commands: "semantic", authorization: { authorize }, prepare, ...args.extra } as never,
     input,
   })
   return { run, provider: provider as ReturnType<typeof createSemanticTestProvider>, authorize, prepare }
@@ -190,7 +190,7 @@ describe("semantic atomic batch: plan enforcement", () => {
 })
 
 describe("semantic atomic batch: configuration", () => {
-  const base = { key: "semantic", kind: "mutation", atomicity: { kind: "atomic-batch" }, authorization: { authorize: async () => ({ allowed: true }) }, prepare: async () => ({ commands: [], result: 1 }) }
+  const base = { key: "semantic", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, authorization: { authorize: async () => ({ allowed: true }) }, prepare: async () => ({ commands: [], result: 1 }) }
 
   it("semantic plus unconstrainedCommands is a ConfigurationError at definition time", () => {
     expect(() => validateOperationDefinition({ ...base, commands: "semantic", unconstrainedCommands: true } as never)).toThrow(ConfigurationError)
@@ -215,7 +215,7 @@ describe("semantic atomic batch: configuration", () => {
 
   it("refuses commands: semantic outside an atomic-batch mutation", () => {
     expect(() => validateOperationDefinition({ key: "r", kind: "read", exposure: "internal", commands: "semantic", execute: async () => 1 } as never)).toThrow(/only allowed on atomic-batch mutation/)
-    expect(() => validateOperationDefinition({ key: "m", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, commands: "semantic", authorization: { authorize: async () => ({ allowed: true }) }, execute: async () => 1 } as never)).toThrow(/only allowed on atomic-batch mutation/)
+    expect(() => validateOperationDefinition({ key: "m", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, commands: "semantic", authorization: { authorize: async () => ({ allowed: true }) }, execute: async () => 1 } as never)).toThrow(/only allowed on atomic-batch mutation/)
   })
 
   it("a provider without the capability is a ConfigurationError before authorize", async () => {
@@ -242,7 +242,7 @@ describe("semantic atomic batch: configuration", () => {
     const provider: AtomicBatchProvider<string> = { dialect: "t", capabilities: { interactiveTransactions: false, atomicBatch: true, returningInsert: false, readSessions: false, jsonQueries: false, exactDecimal: false, persistentConnection: false }, repository: () => { throw new Error("unused") }, executeAtomicBatch: executeAtomicBatch as never }
     const run = (decision: AuthorizationDecision, flag?: true) => runOperation({
       operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("opaque") }),
-      definition: { key: "opaque", kind: "mutation", atomicity: { kind: "atomic-batch" }, authorization: { authorize: async () => decision }, prepare: async () => ({ commands: ["w"], result: 1 }), ...(flag ? { unconstrainedCommands: flag } : {}) } as never,
+      definition: { key: "opaque", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, authorization: { authorize: async () => decision }, prepare: async () => ({ commands: ["w"], result: 1 }), ...(flag ? { unconstrainedCommands: flag } : {}) } as never,
       input: {},
     })
     await expect(run({ allowed: true })).rejects.toThrow(/unconstrainedCommands/)
@@ -323,7 +323,7 @@ describe("semantic atomic batch: atomicity and adversarial commands", () => {
     await runOperation({
       operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("semantic") }),
       definition: {
-        key: "semantic", kind: "mutation", atomicity: { kind: "atomic-batch" }, commands: "semantic",
+        key: "semantic", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, commands: "semantic",
         authorization: { authorize: async () => ({ allowed: true, plan: plan({ mandatory: required }) }) },
         prepare: async ({ operation }: { operation: { addCommand(c: AtomicBatchCommand): void } }) => { operation.addCommand(deleteCommand({ entity, id: "1" })); return { commands: [], result: 1 } },
       } as never,
@@ -373,7 +373,7 @@ describe("semantic atomic batch: markers, outbox and results", () => {
     run: (extra: Record<string, unknown> = {}) => runOperation({
       operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("semantic"), commitMarkers: markers as never }),
       definition: {
-        key: "semantic", kind: "mutation", atomicity: { kind: "atomic-batch" }, commands: "semantic",
+        key: "semantic", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, commands: "semantic",
         authorization: { authorize: async () => ({ allowed: true, plan: unrestricted() }) },
         prepare: async () => ({ commands: [deleteCommand({ entity, id: "1" })], result: { ok: true }, verify: (a: { commandResults: readonly unknown[] }) => { verified.push([...a.commandResults]) } }),
         ...extra,
@@ -414,7 +414,7 @@ describe("semantic atomic batch: markers, outbox and results", () => {
     await runOperation({
       operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("semantic") }),
       definition: {
-        key: "semantic", kind: "mutation", atomicity: { kind: "atomic-batch" }, commands: "semantic",
+        key: "semantic", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, commands: "semantic",
         authorization: { authorize: async () => ({ allowed: true, plan: unrestricted() }) },
         prepare: async ({ operation }: { operation: { addOutboxRecord(record: unknown): void } }) => {
           operation.addOutboxRecord({ kind: "internal", type: "task.deleted", version: 1, scope, scopeId: encodeExecutionScopeId(scope), aggregateType: "task", aggregateId: "1", payload: {}, idempotencyKey: "k1" })
@@ -513,7 +513,7 @@ describe("semantic atomic batch: markers, outbox and results", () => {
         const provider = limited(max)
         return runOperation({
           operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("semantic"), commitMarkers: markers as never }),
-          definition: { key: "semantic", kind: "mutation", atomicity: { kind: "atomic-batch" }, commands: "semantic", authorization: { authorize: async () => ({ allowed: true, plan: unrestricted() }) }, prepare: async () => ({ commands: [deleteCommand({ entity, id: "1" })], result: 1 }) } as never,
+          definition: { key: "semantic", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, commands: "semantic", authorization: { authorize: async () => ({ allowed: true, plan: unrestricted() }) }, prepare: async () => ({ commands: [deleteCommand({ entity, id: "1" })], result: 1 }) } as never,
           input: {},
         })
       }
