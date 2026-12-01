@@ -55,10 +55,10 @@ function runner(key: string, shape: Shape): OperationRunner<any, any> {
   const audit = shape.audit ? { audit: { action: "a", resourceType: "r", required: shape.audit !== "best-effort", auditGuarantee: shape.audit, resolveResourceId: () => "1" } } : {}
   const outbox = shape.outbox ? { outbox: { required: true } } : {}
   if (shape.atomicity === "atomic-batch") {
-    return createOperation<any, any>({ key, kind: "mutation", authorization: allow, atomicity: { kind: "atomic-batch" }, prepare: () => ({ commands: [], result: {} }), ...dataAccess, ...audit, ...outbox } as never)
+    return createOperation<any, any>({ key, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "atomic-batch" }, prepare: () => ({ commands: [], result: {} }), ...dataAccess, ...audit, ...outbox } as never)
   }
   return createOperation<any, any>({
-    key, kind: "mutation", authorization: allow,
+    key, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow,
     atomicity: { kind: "standard", mode: "required", ...(shape.retry ? { retry: { maxAttempts: 2, on: ["deadlock"] } } : {}) },
     ...audit, ...outbox, ...dataAccess,
     execute: async () => ({}),
@@ -459,7 +459,7 @@ describe("verifyCertificateSet structural checks behind a matching pin", () => {
 
 describe("derivation edge cases", () => {
   it("accepts either transaction guarantee when an atomic-batch fallback is declared", () => {
-    const op = createOperation<any, any>({ key: "fb", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, atomicBatch: { prepare: () => ({ commands: [], result: {} }) }, dataAccess: { kind: "declared", datasourceKey: "primary", resources: [{ kind: "entity", key: "o", access: "write" }] }, execute: async () => ({}) } as never)
+    const op = createOperation<any, any>({ key: "fb", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, atomicBatch: { prepare: () => ({ commands: [], result: {} }) }, dataAccess: { kind: "declared", datasourceKey: "primary", resources: [{ kind: "entity", key: "o", access: "write" }] }, execute: async () => ({}) } as never)
     const f = fixture([op])
     expect(deriveGuaranteeRequirements(f.plan, f.runners, ENT).get("fb")!.requirements.filter(r => r.anyOf[0] !== PUSHDOWN)).toEqual([{ anyOf: ["transaction.interactive", "transaction.atomicBatch"] }])
     const batchOnly = verify(makeSet(["transaction.atomicBatch"]))

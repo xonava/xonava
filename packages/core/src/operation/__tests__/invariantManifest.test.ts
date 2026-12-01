@@ -29,6 +29,7 @@ function operations(): OperationRunner<any, any>[] {
   const createOrder = createOperation<{ sku: string }, { id: string }>({
     key: "create-order",
     kind: "mutation",
+    idempotency: { mode: "forbidden" },
     securitySensitive: true,
     authorization: allow,
     atomicity: {
@@ -47,6 +48,7 @@ function operations(): OperationRunner<any, any>[] {
   const archiveOrder = createOperation<{ id: string }, { ok: boolean }>({
     key: "archive-order",
     kind: "mutation",
+    idempotency: { mode: "forbidden" },
     authorization: allow,
     atomicity: { kind: "atomic-batch" },
     prepare: () => ({ commands: [], result: { ok: true } }),
@@ -370,6 +372,7 @@ describe("compileInvariantManifest edge cases", () => {
     const runner = (key: string) => createOperation<void, void>({
       key,
       kind: "mutation",
+      idempotency: { mode: "forbidden" },
       authorization: allow,
       atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["serialization_failure", "lock_timeout", "deadlock"] } },
       execute: async () => undefined,
@@ -395,6 +398,7 @@ describe("compileInvariantManifest edge cases", () => {
     const operation = createOperation<void, void>({
       key: "resourced",
       kind: "mutation",
+      idempotency: { mode: "forbidden" },
       authorization: allow,
       atomicity: { kind: "standard", mode: "required" },
       dataAccess: {
@@ -429,6 +433,7 @@ describe("compileInvariantManifest edge cases", () => {
     const transactional = createOperation<void, void>({
       key: "transactional",
       kind: "mutation",
+      idempotency: { mode: "forbidden" },
       authorization: allow,
       atomicity: { kind: "standard", mode: "required" },
       execution: { kind: "transaction" },
@@ -437,6 +442,7 @@ describe("compileInvariantManifest edge cases", () => {
     const fallback = createOperation<void, string>({
       key: "fallback",
       kind: "mutation",
+      idempotency: { mode: "forbidden" },
       authorization: allow,
       atomicity: { kind: "standard", mode: "required" },
       atomicBatch: { prepare: () => ({ commands: [], result: "ok" }) },
@@ -453,6 +459,7 @@ describe("compileInvariantManifest edge cases", () => {
     const operation = createOperation<void, void>({
       key: "retrying",
       kind: "mutation",
+      idempotency: { mode: "forbidden" },
       authorization: allow,
       atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["deadlock"] } },
       execute: async () => undefined,

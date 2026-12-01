@@ -24,6 +24,7 @@ export type {
   OperationAuditConfig,
   OperationDefinition,
   OperationKind,
+  OperationIdempotencyPolicy,
   ReadOperationExposure,
   PreparedAtomicBatch,
   SemanticAtomicBatchOperationDefinition,
@@ -36,6 +37,7 @@ export type {
   TransactionExecution,
 } from "./operationDefinition"
 export type { TransactionRetryConfig, TransactionRetryBackoff, RetryableTransactionClassification } from "./transactionRetry"
+export { resolveOperationIdempotencyPolicy } from "./idempotencyPolicy"
 export { createOperation, type OperationRunner } from "./createOperation"
 export { createOperationServices, type OperationServices } from "./operationServices"
 export { runOperation, runOperationDetailed } from "./operationPipeline"

@@ -62,6 +62,7 @@ describe("operation public API", () => {
       "issueRawDataAccessGrant",
       "mergeIoContext",
       "openRawDataAccess",
+      "resolveOperationIdempotencyPolicy",
       "runOperation",
       "runOperationDetailed",
       "serializeInvariantManifest",

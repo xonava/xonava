@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { BusinessRuleError, CancelledError, ConfigurationError, ForbiddenError, FrameworkCoreError, PreconditionRequiredError, PublicBusinessError, RequiredHeaderMissingError, TimeoutError, UnavailableError, ValidationError } from "../errors"
+import { BusinessRuleError, CancelledError, ConfigurationError, ForbiddenError, IdempotencyKeyNotAllowedError, FrameworkCoreError, PreconditionRequiredError, PublicBusinessError, RequiredHeaderMissingError, TimeoutError, UnavailableError, ValidationError } from "../errors"
 
 describe("error taxonomy", () => {
   it("classifies timeout, cancellation, and unavailability", () => {
@@ -26,6 +26,8 @@ describe("error taxonomy", () => {
   it("classifies header errors with public metadata", () => {
     expect(new RequiredHeaderMissingError("Idempotency-Key")).toMatchObject({ code: "REQUIRED_HEADER_MISSING", publicCode: "REQUIRED_HEADER_MISSING", safeMessage: "A required request header is missing", category: "validation", retryable: false, safeMetadata: { header: "Idempotency-Key" } })
     expect(new PreconditionRequiredError("If-Match")).toMatchObject({ code: "PRECONDITION_REQUIRED", publicCode: "PRECONDITION_REQUIRED", safeMessage: "A precondition header is required", safeMetadata: { header: "If-Match" } })
+    expect(new IdempotencyKeyNotAllowedError("derived")).toMatchObject({ code: "IDEMPOTENCY_KEY_NOT_ALLOWED", publicCode: "IDEMPOTENCY_KEY_NOT_ALLOWED", safeMessage: "An Idempotency-Key is not accepted for this operation", retryable: false, category: "validation", safeMetadata: { header: "Idempotency-Key", mode: "derived" } })
+    expect(new IdempotencyKeyNotAllowedError("forbidden").safeMetadata).toEqual({ header: "Idempotency-Key", mode: "forbidden" })
     expect(() => new RequiredHeaderMissingError("bad header\n")).toThrow(ConfigurationError)
   })
 
