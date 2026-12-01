@@ -2,7 +2,7 @@
 
 ## Scope
 
-An application that serves entities through the built-in CRUD routes MUST be able to describe them as an OpenAPI 3.1 document that generation derives from the same compiled definitions the handlers run, and that a test holds to the handlers' behaviour. This page defines what that document states for the five CRUD routes (list, detail, create, update, delete). Hand-written endpoints, business actions, cursor pagination and the typed client are outside it.
+An application that serves entities through the built-in CRUD routes MUST be able to describe them as an OpenAPI 3.1 document that generation derives from the same compiled definitions the handlers run, and that a test holds to the handlers' behaviour. This page defines what that document states for the five CRUD routes (list, detail, create, update, delete). Hand-written endpoints, business actions and cursor pagination are outside it. The typed client is not generated from the document, but it MUST agree with it ([The typed client](#the-typed-client)).
 
 The generator is a pure function of the compiled entity definitions, their compiled route bindings and the runtime settings given to the CRUD handlers, plus the document options (title, version, servers, how a caller authenticates). It reads no request, no clock and no environment. It does not run a handler.
 
@@ -18,7 +18,7 @@ The generator is a pure function of the compiled entity definitions, their compi
 
 - The record routes have the path parameter `id`: a UUID unless the entity declares its own `idParams` schema, in which case it is a non-empty string.
 - List accepts `page` (integer, 1 to 1,000,000, default 1), `pageSize` (integer, 1 to 100, default 10), `sorting` (a JSON array of `{ id, desc? }` with at most three keys, naming only the entity's sortable fields), `filters` (a JSON object with `logic`, `conditions` and, when the entity has searchable fields and a substring or prefix search strategy, `search`, naming only its filterable fields), `fields` (comma-separated field names) and `consistency` (`eventual`, `session` or `strong`). The JSON parameters are strings of at most 65,536 bytes. `cursor`, `before` and `limit` are not documented: the CRUD routes paginate by offset and refuse them with 400. A parameter that the entity's own `listQuery` schema adds or removes is not reflected; the document states what the handler reads.
-- `Idempotency-Key` (a string of 1 to 255 characters) is documented on every write, and is required unless the CRUD runtime scope sets `idempotency` without `required: true`. It is required when the scope names no `idempotency`.
+- `Idempotency-Key` (a string of 1 to 255 characters) is documented on every write and is required: the idempotency policy belongs to the operation, and every built-in CRUD write declares `idempotency: { mode: "required" }`.
 - `If-Match` is documented on update and delete when the entity has a version field, and is required: a request without it is refused with 428. Its value is a strong entity tag holding the record's version, quoted or bare; any other value is refused with 409.
 - A parameter that is required carries `x-xonava-missing-response` with the status and error code the handler answers when it is absent.
 
@@ -89,3 +89,14 @@ Every documented route is authenticated and MUST carry a security requirement. B
 5. a route answers 401 to a caller without a session.
 
 A difference is a mismatch report that lists every problem, not the first. Passing the check against one real persistence adapter for each CRUD route is the evidence that a document describes that adapter's handlers.
+
+## The typed client
+
+The typed Fetch client (`createCrudClient`, `@xonava/adapters/client`) is derived from the same compiled definitions and route bindings as the document, through the same route resolution, and never reads the document. The client and the document MUST agree. For every route the document lists:
+
+1. the client exposes exactly one operation, with the same `operationId`, path and method, and exposes none for a route the document does not list;
+2. the client sends exactly the headers the document marks required: `Idempotency-Key` where the operation's idempotency policy is `required`, `If-Match` where the document requires it, and no other optional header;
+3. the client sends only the query parameters the document lists, and a body exactly where the document has a `requestBody`;
+4. the client's success status is the document's, it decodes a success body to the outcome the document describes (a record, a page, `Deleted`, or for create and update a record or the outside-read-scope body), and it decodes every error status the document lists, with each of its codes, to a failure result that carries the status and code.
+
+The client's idempotency header follows the operation's policy: sent for `required`, never sent for `derived` or `forbidden`. A change to the generator or the client that breaks one of these points is a failing test, not a documentation difference: `packages/adapters/src/client/__tests__/openapiAgreement.test.ts` holds both to each other.

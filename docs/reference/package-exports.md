@@ -48,6 +48,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/adapters/next` | Next.js App Router route handlers (no `next` dependency) |
 | `@xonava/adapters/express` | Express 5 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/openapi` | `generateOpenApiDocument`: an OpenAPI 3.1 document for the CRUD routes of compiled entity definitions |
+| `@xonava/adapters/client` | `createCrudClient`: a typed Fetch client for the CRUD routes of compiled entity definitions, with automatic idempotency keys and `If-Match` versions |
 | `@xonava/adapters/server` | Server-side composition/finalization |
 | `@xonava/adapters/drizzle-pg` | PostgreSQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createPgLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration) |
 | `@xonava/adapters/drizzle-mysql` | MySQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createMySqlLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration) |
