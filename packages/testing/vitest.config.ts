@@ -37,6 +37,7 @@ export default defineConfig({
     "@xonava/adapters/drizzle-pg": path.resolve(import.meta.dirname, "../adapters/src/drizzle-pg/index.ts"),
     "@xonava/adapters/storage": path.resolve(import.meta.dirname, "../adapters/src/storage/index.ts"),
     "@xonava/adapters/cache": path.resolve(import.meta.dirname, "../adapters/src/cache/index.ts"),
+    "@xonava/adapters/opentelemetry": path.resolve(import.meta.dirname, "../adapters/src/opentelemetry/index.ts"),
     "@xonava/adapters/drizzle-mysql": path.resolve(import.meta.dirname, "../adapters/src/drizzle-mysql/index.ts"),
     "@xonava/adapters": path.resolve(import.meta.dirname, "../adapters/src/index.ts"),
   }},
