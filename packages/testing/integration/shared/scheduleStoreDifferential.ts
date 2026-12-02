@@ -20,6 +20,8 @@
  *  - nextRunAt values are made unique per row, because the stores order by nextRunAt only (ties are unspecified).
  */
 import { expect } from "vitest"
+import { scheduleFence } from "../../src/fence-fixtures"
+import { fencingResource } from "@xonava/core/domain"
 import { assertDurableIdentifier, MAX_SCHEDULE_FAILURE_COUNT, scheduleOccurrencesConsumed, type FencedScheduleClaim, type ScheduleStore } from "@xonava/core/execution"
 import { forAllAsync, scaledRuns, type Rng } from "../../../core/src/__tests__/differential/harness.js"
 import { TIMING_SCALE } from "../../../core/src/__tests__/timing.js"
@@ -430,6 +432,8 @@ export function generateOps(rng: Rng, nullable: boolean, count: number): Op[] {
 // ---------------------------------------------------------------------------------------------------------------------
 // Executor
 
+/** A fence built without validation, so the differential can present an empty or oversized token or owner to the store. */
+const rawScheduleFence = (scheduleId: string, owner: string, token: string) => ({ resource: fencingResource("schedule", scheduleId), owner, token })
 interface Grant { scheduleId: string; workerId: string; ref: string; real: string }
 
 interface AdvanceMs { nextRunAt: number | null; lastRunAt: number; lastStatus: string; lastError?: string; occurrencesFired?: number; retryAt?: number }
@@ -520,9 +524,9 @@ class Run {
   private compareClaims(real: FencedScheduleClaim[], expected: Claim[], context: string): void {
     expect(real.map((claim) => normalizeClaim(claim, this.driver)), `${context}: claims`).toEqual(expected.map((claim) => normalizeClaim(claim, this.driver)))
     for (const claim of real) {
-      expect(typeof claim.claimToken === "string" && claim.claimToken.length > 0, `${context}: claimToken is a non-empty string`).toBe(true)
-      expect(this.seenTokens.has(claim.claimToken), `${context}: claimToken ${claim.claimToken} is fresh`).toBe(false)
-      this.seenTokens.add(claim.claimToken)
+      expect(typeof claim.fence.token === "string" && claim.fence.token.length > 0, `${context}: claimToken is a non-empty string`).toBe(true)
+      expect(this.seenTokens.has(claim.fence.token), `${context}: claimToken ${claim.fence.token} is fresh`).toBe(false)
+      this.seenTokens.add(claim.fence.token)
     }
   }
 
@@ -538,7 +542,7 @@ class Run {
     const real = await settle(() => this.store.claimDueSchedules(args))
     if ("error" in expected || "error" in real) { expect(real).toEqual(expected); return }
     this.compareClaims(real.ok, expected.ok.map((entry) => entry.claim), "claimDueSchedules")
-    real.ok.forEach((claim, index) => this.grants.push({ scheduleId: claim.scheduleId, workerId: op.worker, ref: expected.ok[index]!.token, real: claim.claimToken }))
+    real.ok.forEach((claim, index) => this.grants.push({ scheduleId: claim.scheduleId, workerId: op.worker, ref: expected.ok[index]!.token, real: claim.fence.token }))
   }
 
   private target(op: GrantRef): { scheduleId: string; workerId: string; ref: string; real: string; valid: boolean } {
@@ -570,21 +574,21 @@ class Run {
     const t = this.target(op)
     const args = this.advanceUnique(op.spec, t.scheduleId)
     const expected = await settle(async () => this.ref.advance({ scheduleId: t.scheduleId, workerId: t.workerId, token: t.ref, ...args }))
-    const real = await settle(() => this.store.advanceSchedule({ scheduleId: t.scheduleId, workerId: t.workerId, claimToken: t.real, ...storeArgs(args) }))
+    const real = await settle(() => this.store.advanceSchedule({ scheduleId: t.scheduleId, fence: rawScheduleFence(t.scheduleId, t.workerId, t.real), ...storeArgs(args) }))
     expect(real, `advanceSchedule(${op.variant})`).toEqual(expected)
   }
 
   async release(op: Extract<Op, { k: "release" }>): Promise<void> {
     const t = this.target(op)
     const expected = await settle(async () => this.ref.release({ scheduleId: t.scheduleId, workerId: t.workerId, token: t.ref }))
-    const real = await settle(() => this.store.releaseSchedule({ scheduleId: t.scheduleId, workerId: t.workerId, claimToken: t.real }))
+    const real = await settle(() => this.store.releaseSchedule({ scheduleId: t.scheduleId, fence: rawScheduleFence(t.scheduleId, t.workerId, t.real)}))
     expect(real, `releaseSchedule(${op.variant})`).toEqual(expected)
   }
 
   async renew(op: Extract<Op, { k: "renew" }>): Promise<void> {
     const t = this.target(op)
     const expected = await settle(async () => this.ref.renew({ scheduleId: t.scheduleId, workerId: t.workerId, token: t.ref, extendByMs: op.extendByMs }))
-    const real = await settle(() => this.store.renewScheduleLease({ scheduleId: t.scheduleId, workerId: t.workerId, claimToken: t.real, now: new Date(), extendByMs: op.extendByMs }))
+    const real = await settle(() => this.store.renewScheduleLease({ scheduleId: t.scheduleId, fence: rawScheduleFence(t.scheduleId, t.workerId, t.real), now: new Date(), extendByMs: op.extendByMs }))
     expect(real, `renewScheduleLease(${op.variant}, ${String(op.extendByMs)})`).toEqual(expected)
   }
 
@@ -618,7 +622,7 @@ class Run {
       const row = this.ref.rows.get(claim.scheduleId)!
       this.compareClaims([claim], [this.ref.toClaim(row, row.lastStatus)], context)
       const { token } = this.ref.grant(row, worker, leaseMs)
-      this.grants.push({ scheduleId: row.id, workerId: worker, ref: token, real: claim.claimToken })
+      this.grants.push({ scheduleId: row.id, workerId: worker, ref: token, real: claim.fence.token })
     }
   }
 
@@ -629,7 +633,7 @@ class Run {
     const a = this.advanceUnique(op.first, t.scheduleId)
     const b = this.advanceUnique(op.second, t.scheduleId)
     if (b.nextRunAt !== null && b.nextRunAt === a.nextRunAt) b.nextRunAt += 1
-    const fence = { scheduleId: t.scheduleId, workerId: t.workerId, claimToken: t.real }
+    const fence = { scheduleId: t.scheduleId, fence: rawScheduleFence(t.scheduleId, t.workerId, t.real)}
     const [first, second, released, renewed] = await Promise.all([
       settle(() => this.store.advanceSchedule({ ...fence, ...storeArgs(a) })),
       settle(() => this.store.advanceSchedule({ ...fence, ...storeArgs(b) })),
@@ -662,9 +666,9 @@ class Run {
     const a = this.advanceUnique(op.spec, t.scheduleId)
     const candidates = this.ref.eligible(now)
     const [advanced, renewed, released, claimed] = await Promise.all([
-      settle(() => this.store.advanceSchedule({ scheduleId: t.scheduleId, workerId: t.workerId, claimToken: t.real, ...storeArgs(a) })),
-      settle(() => this.store.renewScheduleLease({ scheduleId: t.scheduleId, workerId: t.workerId, claimToken: t.real, now: new Date(), extendByMs: 60_000 })),
-      settle(() => this.store.releaseSchedule({ scheduleId: t.scheduleId, workerId: t.workerId, claimToken: t.real })),
+      settle(() => this.store.advanceSchedule({ scheduleId: t.scheduleId, fence: rawScheduleFence(t.scheduleId, t.workerId, t.real), ...storeArgs(a) })),
+      settle(() => this.store.renewScheduleLease({ scheduleId: t.scheduleId, fence: rawScheduleFence(t.scheduleId, t.workerId, t.real), now: new Date(), extendByMs: 60_000 })),
+      settle(() => this.store.releaseSchedule({ scheduleId: t.scheduleId, fence: rawScheduleFence(t.scheduleId, t.workerId, t.real)})),
       settle(() => this.store.claimDueSchedules({ workerId: op.worker, limit: op.limit, now: new Date(now), leaseDurationMs: 600_000 })),
     ])
     expect(oldTokenStillLive, "staleRace: lease was expired").toBe(false)
@@ -833,8 +837,8 @@ export async function assertConcurrentClaimInvariants(driver: ScheduleDriver, ba
           for (const claim of claims) {
             expect(seen.has(claim.scheduleId), `round ${round}: ${claim.scheduleId} granted to cw-${seen.get(claim.scheduleId)} and cw-${w} at once`).toBe(false)
             seen.set(claim.scheduleId, String(w))
-            expect(tokens.has(claim.claimToken), "claim tokens are unique").toBe(false)
-            tokens.add(claim.claimToken)
+            expect(tokens.has(claim.fence.token), "claim tokens are unique").toBe(false)
+            tokens.add(claim.fence.token)
             const row = before.get(claim.scheduleId)!
             expect(claim.lastStatus, `${claim.scheduleId}: claim returns the pre-claim status`).toBe(row.lastStatus)
             expect(claim.consecutiveFailures, `${claim.scheduleId}: claim returns the persisted failure counter`).toBe(row.failureCount)
@@ -854,12 +858,12 @@ export async function assertConcurrentClaimInvariants(driver: ScheduleDriver, ba
         results.forEach((claims, w) => {
           for (const claim of claims) {
             const kind = c.settle[pick++ % c.settle.length]!
-            const common = { scheduleId: claim.scheduleId, workerId: `cw-${w}`, claimToken: claim.claimToken }
+            const common = { scheduleId: claim.scheduleId, fence: scheduleFence(claim.scheduleId, `cw-${w}`, claim.fence.token)}
             const adv = { nextRunAt: new Date(run.cursor + 5_000 + pick), lastRunAt: now, lastStatus: kind === "fail" ? "failed" : "fired", ...(kind === "fail" ? { lastError: "boom", retryAt: new Date(run.cursor + 5_000) } : {}) }
             settlements.push((async () => {
               const ok = await Promise.all([
                 kind === "advance" || kind === "fail" ? buffered.store.advanceSchedule({ ...common, ...adv }) : kind === "release" ? buffered.store.releaseSchedule(common) : Promise.resolve(true),
-                buffered.store.advanceSchedule({ ...common, workerId: `cw-${(w + 1) % c.workers}`, ...adv }),
+                buffered.store.advanceSchedule({ ...common, fence: { ...common.fence, owner: `cw-${(w + 1) % c.workers}` }, ...adv }),
                 buffered.store.renewScheduleLease({ ...common, now, extendByMs: 60_000 }),
               ])
               return { id: claim.scheduleId, w: String(w), kind, ok }

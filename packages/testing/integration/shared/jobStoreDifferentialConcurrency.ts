@@ -1,4 +1,5 @@
 import { expect, it } from "vitest"
+import { jobFence } from "../../src/fence-fixtures"
 import { createJobRegistry, dispatchDueJobs, type JobDefinition } from "@xonava/core/execution"
 import { createRng, forAllAsync, type Rng } from "../../../core/src/__tests__/differential/harness.js"
 import {
@@ -113,12 +114,12 @@ async function executeConcurrently(runner: LifecycleRunner, ops: ConcreteOp[]): 
   return Promise.all(ops.map(async (op) => {
     const jobId = op.k === "claim" ? "" : runner.realId(op.slot)
     switch (op.k) {
-      case "start": return { signature: transitionSig(await store.start!({ jobId, workerId: op.worker, claimToken: runner.realToken(op.token), now: new Date(model.vnow) })) }
-      case "succeed": return { signature: transitionSig(await store.markSucceeded({ jobId, workerId: op.worker, claimToken: runner.realToken(op.token), attempt: op.attempt, ...(op.result ? { result: op.result } : {}) })) }
-      case "retry": return { signature: transitionSig(await store.markRetrying({ jobId, workerId: op.worker, claimToken: runner.realToken(op.token), attempt: op.attempt, nextAttemptAt: new Date(model.vnow + op.delta), error: op.error })) }
-      case "fail": return { signature: transitionSig(await store.markFailed({ jobId, workerId: op.worker, claimToken: runner.realToken(op.token), attempt: op.attempt, error: op.error, status: op.status })) }
-      case "release": return { signature: transitionSig(await store.release!({ jobId, workerId: op.worker, claimToken: runner.realToken(op.token), nextAttemptAt: new Date(model.vnow + op.delta), reason: op.reason })) }
-      case "renew": return { signature: String(await store.renewLease({ jobId, workerId: op.worker, claimToken: runner.realToken(op.token), extendByMs: op.extendMs })) }
+      case "start": return { signature: transitionSig(await store.start!({ jobId, fence: jobFence(jobId, op.worker, runner.realToken(op.token)), now: new Date(model.vnow) })) }
+      case "succeed": return { signature: transitionSig(await store.markSucceeded({ jobId, fence: jobFence(jobId, op.worker, runner.realToken(op.token)), attempt: op.attempt, ...(op.result ? { result: op.result } : {}) })) }
+      case "retry": return { signature: transitionSig(await store.markRetrying({ jobId, fence: jobFence(jobId, op.worker, runner.realToken(op.token)), attempt: op.attempt, nextAttemptAt: new Date(model.vnow + op.delta), error: op.error })) }
+      case "fail": return { signature: transitionSig(await store.markFailed({ jobId, fence: jobFence(jobId, op.worker, runner.realToken(op.token)), attempt: op.attempt, error: op.error, status: op.status })) }
+      case "release": return { signature: transitionSig(await store.release!({ jobId, fence: jobFence(jobId, op.worker, runner.realToken(op.token)), nextAttemptAt: new Date(model.vnow + op.delta), reason: op.reason })) }
+      case "renew": return { signature: String(await store.renewLease({ jobId, fence: jobFence(jobId, op.worker, runner.realToken(op.token)), extendByMs: op.extendMs })) }
       case "cancel": return { signature: transitionSig(await store.cancel({ jobId, requester: requesterOf(op.view), ...(op.reason !== undefined ? { reason: op.reason } : {}) })) }
       case "claim": {
         const jobs = await store.claimDue({ limit: op.limit, workerId: op.worker, leaseDurationMs: HOUR, requester: requesterOf(op.view), now: new Date(model.vnow) })
@@ -271,7 +272,7 @@ async function runStorm(driver: JobStoreDifferentialDriver, input: StormCase): P
         if (job.reserved !== true || job.startedAt !== null) complain(`round ${round}: claimed job ${job.id} is not a reservation`)
         const budget = budgets.get(job.id)
         if (budget !== undefined && job.currentAttempt >= budget) complain(`round ${round}: job ${job.id} reserved with ${job.currentAttempt} attempts already counted of maxAttempts ${budget}`)
-        const result = await store.start!({ jobId: job.id, workerId: worker, claimToken: job.claimToken!, now })
+        const result = await store.start!({ jobId: job.id, fence: { ...job.fence!, owner: worker }, now })
         if (!result.applied || !result.job) { complain(`round ${round}: reservation of ${job.id} did not start (${String(result.reason)})`); return job }
         return result.job
       })),
@@ -299,7 +300,7 @@ async function runStorm(driver: JobStoreDifferentialDriver, input: StormCase): P
     const actions: Promise<void>[] = []
     for (const entry of held) {
       const choice = rng.int(7)
-      const base = { jobId: entry.jobId, workerId: entry.worker, claimToken: entry.token }
+      const base = { jobId: entry.jobId, fence: jobFence(entry.jobId, entry.worker, entry.token)}
       if (choice === 0) actions.push(store.markSucceeded({ ...base, attempt: entry.attempt }).then(() => undefined))
       else if (choice === 1) actions.push(store.markRetrying({ ...base, attempt: entry.attempt, nextAttemptAt: new Date(T0), error: "storm retry" }).then(() => undefined))
       else if (choice === 2) actions.push(store.markFailed({ ...base, attempt: entry.attempt, error: "storm fail", status: "failed" }).then(() => undefined))
@@ -313,7 +314,7 @@ async function runStorm(driver: JobStoreDifferentialDriver, input: StormCase): P
       }
     }
     for (const stale of staleCandidates.slice(0, 6)) {
-      actions.push(store.markSucceeded({ jobId: stale.jobId, workerId: stale.worker, claimToken: stale.token, attempt: stale.attempt }).then((result) => { staleResults.push({ held: stale, applied: result.applied }) }))
+      actions.push(store.markSucceeded({ jobId: stale.jobId, fence: jobFence(stale.jobId, stale.worker, stale.token), attempt: stale.attempt }).then((result) => { staleResults.push({ held: stale, applied: result.applied }) }))
     }
     actions.push(store.claimDue({ limit: input.limit, workerId: "racer", leaseDurationMs: HOUR, requester: SYS, now }).then((jobs) => {
       for (const job of jobs) {
@@ -346,9 +347,9 @@ async function runStorm(driver: JobStoreDifferentialDriver, input: StormCase): P
     const claimed = await store.claimDue({ limit: 5, workerId: "drain", leaseDurationMs: HOUR, requester: SYS, now: new Date(T0 + 10 * HOUR) })
     if (claimed.length === 0) break
     for (const job of claimed) {
-      const started = await store.start!({ jobId: job.id, workerId: "drain", claimToken: job.claimToken!, now: new Date(T0 + 10 * HOUR) })
+      const started = await store.start!({ jobId: job.id, fence: job.fence!, now: new Date(T0 + 10 * HOUR) })
       if (!started.applied || !started.job) { complain(`drain: could not start freshly claimed job ${job.id}`); continue }
-      const result = await store.markSucceeded({ jobId: job.id, workerId: "drain", claimToken: job.claimToken!, attempt: started.job.currentAttempt })
+      const result = await store.markSucceeded({ jobId: job.id, fence: job.fence!, attempt: started.job.currentAttempt })
       if (!result.applied) complain(`drain: could not complete freshly started job ${job.id}`)
     }
   }

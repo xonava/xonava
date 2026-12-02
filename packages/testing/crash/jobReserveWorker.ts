@@ -4,6 +4,7 @@
  * SIGKILL. Nothing is released, completed or flushed: what the database holds afterwards is exactly what a crashed worker leaves.
  */
 import { Miniflare } from "miniflare"
+import { jobFence } from "../src/fence-fixtures"
 import { asyncD1Binding, ASYNC_D1_WORKER_SCRIPT } from "../integration/d1/asyncD1.js"
 import { createD1ReserveStartStore } from "../integration/d1/reserveStartFixture.js"
 import { openMySqlReserveStartFixture } from "../integration/mysql/reserveStartFixture.js"
@@ -25,7 +26,7 @@ const [reserved] = await store.claimDue({ requester: { scope: "system" }, worker
 if (!reserved?.claimToken) throw new Error("worker found no job to claim")
 process.stdout.write(`RESERVED:${reserved.claimToken}\n`)
 if (phase === "start") {
-  const started = await store.start!({ jobId: reserved.id, workerId, claimToken: reserved.claimToken })
+  const started = await store.start!({ jobId: reserved.id, fence: jobFence(reserved.id, workerId, reserved.claimToken)})
   if (!started.applied) throw new Error(`worker could not start its reservation: ${String(started.reason)}`)
   process.stdout.write(`STARTED:${reserved.claimToken}\n`)
 }

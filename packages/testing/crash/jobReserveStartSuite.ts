@@ -1,4 +1,5 @@
 import { expect, it } from "vitest"
+import { jobFence } from "../src/fence-fixtures"
 import type { StoredJob } from "@xonava/core/execution"
 import type { ReserveStartFixture } from "../integration/shared/reserveStartFixture.js"
 import { crashWorkerAfter } from "./jobReserveStartHarness.js"
@@ -42,15 +43,15 @@ export function defineJobReserveStartCrashTests(driver: () => JobCrashDriver): v
     expect(await row(id)).toMatchObject({ status: "running", attempts: 0, startedAt: null, leaseOwner: "crashed", claimToken: token })
     // The reservation holds the job while its lease is live ...
     expect(await claim("survivor")).toEqual([])
-    expect(await store.start!({ jobId: id, workerId: "survivor", claimToken: token })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await store.start!({ jobId: id, fence: jobFence(id, "survivor", token)})).toEqual({ applied: false, reason: "fenced-out" })
     // ... and spends nothing when the lease lapses: even with a budget of one attempt the job is runnable.
     await expireLease(id)
     const [reserved] = await claim("survivor")
     expect(reserved).toMatchObject({ id, reserved: true, currentAttempt: 0, leaseOwner: "survivor" })
     expect(reserved!.claimToken).not.toBe(token)
-    expect(await store.start!({ jobId: id, workerId: "crashed", claimToken: token })).toEqual({ applied: false, reason: "LEASE_LOST" })
-    expect(await store.start!({ jobId: id, workerId: "survivor", claimToken: reserved!.claimToken! })).toMatchObject({ applied: true, job: { currentAttempt: 1 } })
-    expect(await store.markSucceeded({ jobId: id, workerId: "survivor", claimToken: reserved!.claimToken!, attempt: 1 })).toMatchObject({ applied: true })
+    expect(await store.start!({ jobId: id, fence: jobFence(id, "crashed", token)})).toEqual({ applied: false, reason: "fenced-out" })
+    expect(await store.start!({ jobId: id, fence: reserved!.fence! })).toMatchObject({ applied: true, job: { currentAttempt: 1 } })
+    expect(await store.markSucceeded({ jobId: id, fence: reserved!.fence!, attempt: 1 })).toMatchObject({ applied: true })
     expect(await history(id)).toEqual([{ attempt: 1, workerId: "survivor", status: "succeeded" }])
   })
 
@@ -66,8 +67,8 @@ export function defineJobReserveStartCrashTests(driver: () => JobCrashDriver): v
     expect(reserved!.authority).toEqual(authority)
     const context = resolveRunAuthority({ stored: reserved!.authority, recordScope: reserved!.executionScope, recordDefinitionVersion: reserved!.jobVersion, runDefinitionVersion: 1 })
     expect(context).toMatchObject({ source: "stored", identity: { actor: { id: "enqueuing-operation" }, subject: { id: "enqueuing-operation" } }, scope: SCOPE })
-    expect(await store.start!({ jobId: id, workerId: "survivor", claimToken: reserved!.claimToken! })).toMatchObject({ applied: true, job: { authority } })
-    expect(await store.markSucceeded({ jobId: id, workerId: "survivor", claimToken: reserved!.claimToken!, attempt: 2 })).toMatchObject({ applied: true })
+    expect(await store.start!({ jobId: id, fence: reserved!.fence! })).toMatchObject({ applied: true, job: { authority } })
+    expect(await store.markSucceeded({ jobId: id, fence: reserved!.fence!, attempt: 2 })).toMatchObject({ applied: true })
   })
 
   it(`a worker killed after start: the attempt stays counted and the survivor reserves the next one (${label()})`, async () => {
@@ -81,8 +82,8 @@ export function defineJobReserveStartCrashTests(driver: () => JobCrashDriver): v
     await expireLease(id)
     const [reserved] = await claim("survivor")
     expect(reserved).toMatchObject({ id, reserved: true, currentAttempt: 1 })
-    expect(await store.start!({ jobId: id, workerId: "survivor", claimToken: reserved!.claimToken! })).toMatchObject({ applied: true, job: { currentAttempt: 2 } })
-    expect(await store.markSucceeded({ jobId: id, workerId: "survivor", claimToken: reserved!.claimToken!, attempt: 2 })).toMatchObject({ applied: true })
+    expect(await store.start!({ jobId: id, fence: reserved!.fence! })).toMatchObject({ applied: true, job: { currentAttempt: 2 } })
+    expect(await store.markSucceeded({ jobId: id, fence: reserved!.fence!, attempt: 2 })).toMatchObject({ applied: true })
     expect(await history(id)).toEqual([{ attempt: 2, workerId: "survivor", status: "succeeded" }])
   })
 

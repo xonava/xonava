@@ -1,3 +1,4 @@
+import { createFencingToken, fencingResource, type FencingToken } from "@xonava/core/domain"
 import {
   acknowledgeInboxRecord, appendOutboxDelivery, assertReplayAuthorization, issueReplayGrant, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord, markOutboxDeliveryPublished,
   observeInboxRecord, recordOutboxDeliveryFailure, renewInboxClaim, replayInboxRecord, scheduleInboxRetry,
@@ -128,7 +129,7 @@ export interface DeliverySide {
   /** Business-effect ids committed so far, sorted. */
   effects(): Promise<string[]>
   /** Acknowledges with a business effect in the same atomic unit; `failMutation` makes that unit fail after writing the effect. */
-  acknowledgeWithEffect(key: InboxKey, token: string, effectId: string, failMutation: boolean): Promise<{ record: InboxRecord; result: string }>
+  acknowledgeWithEffect(key: InboxKey, fence: FencingToken, effectId: string, failMutation: boolean): Promise<{ record: InboxRecord; result: string }>
   /** Writes a business effect inside the transaction handed to a `consumeInboxMessage` handler. */
   writeEffect(transaction: unknown, effectId: string): Promise<void>
 }
@@ -151,8 +152,8 @@ export class ModelDelivery implements DeliverySide {
   async advance(ms: number): Promise<void> { this.clock += ms }
   async effects(): Promise<string[]> { return [...this.committed].sort() }
   async writeEffect(transaction: unknown, effectId: string): Promise<void> { (transaction as Set<string>).add(effectId) }
-  async acknowledgeWithEffect(key: InboxKey, token: string, effectId: string, failMutation: boolean): Promise<{ record: InboxRecord; result: string }> {
-    return this.inbox.acknowledge(key, token, async (transaction) => { await this.writeEffect(transaction, effectId); if (failMutation) throw new Error("crash"); return effectId })
+  async acknowledgeWithEffect(key: InboxKey, fence: FencingToken, effectId: string, failMutation: boolean): Promise<{ record: InboxRecord; result: string }> {
+    return this.inbox.acknowledge(key, fence, async (transaction) => { await this.writeEffect(transaction, effectId); if (failMutation) throw new Error("crash"); return effectId })
   }
 
   readonly inbox: InboxPort & InboxRetentionPort = {
@@ -173,27 +174,27 @@ export class ModelDelivery implements DeliverySide {
       this.inboxRecords.set(inboxKeyOf(key), next ?? record)
       return next
     },
-    renew: async (key, token, leaseMs) => {
-      const next = renewInboxClaim(existing(this.inboxRecords.get(inboxKeyOf(key))), { token, leaseMs, now: this.now() })
+    renew: async (key, fence, leaseMs) => {
+      const next = renewInboxClaim(existing(this.inboxRecords.get(inboxKeyOf(key))), { fence, leaseMs, now: this.now() })
       this.inboxRecords.set(inboxKeyOf(key), next)
       return next
     },
-    acknowledge: async <T>(key: InboxKey, token: string, localMutation: (transaction?: unknown) => Promise<T>) => {
+    acknowledge: async <T>(key: InboxKey, fence: FencingToken, localMutation: (transaction?: unknown) => Promise<T>) => {
       const record = existing(this.inboxRecords.get(inboxKeyOf(key)))
-      const next = acknowledgeInboxRecord(record, token, this.now())
+      const next = acknowledgeInboxRecord(record, fence, this.now())
       const staged = new Set<string>()
       const result = await localMutation(staged)
       for (const id of staged) this.committed.add(id)
       this.inboxRecords.set(inboxKeyOf(key), next)
       return { record: next, result }
     },
-    scheduleRetry: async (key, token, failureCode, delayMs, maxAttempts) => {
-      const next = scheduleInboxRetry(existing(this.inboxRecords.get(inboxKeyOf(key))), { token, code: failureCode, delayMs, maxAttempts, now: this.now() })
+    scheduleRetry: async (key, fence, failureCode, delayMs, maxAttempts) => {
+      const next = scheduleInboxRetry(existing(this.inboxRecords.get(inboxKeyOf(key))), { fence, code: failureCode, delayMs, maxAttempts, now: this.now() })
       this.inboxRecords.set(inboxKeyOf(key), next)
       return next
     },
-    deadLetter: async (key, token, failureCode) => {
-      const next = deadLetterInboxRecord(existing(this.inboxRecords.get(inboxKeyOf(key))), { token, code: failureCode, now: this.now() })
+    deadLetter: async (key, fence, failureCode) => {
+      const next = deadLetterInboxRecord(existing(this.inboxRecords.get(inboxKeyOf(key))), { fence, code: failureCode, now: this.now() })
       this.inboxRecords.set(inboxKeyOf(key), next)
       return next
     },
@@ -224,13 +225,13 @@ export class ModelDelivery implements DeliverySide {
       this.outboxRecords.set(outboxKeyOf(key), next ?? record)
       return next
     },
-    markPublished: async (key, token) => {
-      const next = markOutboxDeliveryPublished(existing(this.outboxRecords.get(outboxKeyOf(key))), token, this.now())
+    markPublished: async (key, fence) => {
+      const next = markOutboxDeliveryPublished(existing(this.outboxRecords.get(outboxKeyOf(key))), fence, this.now())
       this.outboxRecords.set(outboxKeyOf(key), next)
       return next
     },
-    recordFailure: async (key, token, code, delayMs, maxAttempts) => {
-      const next = recordOutboxDeliveryFailure(existing(this.outboxRecords.get(outboxKeyOf(key))), { token, code, delayMs, maxAttempts, now: this.now() })
+    recordFailure: async (key, fence, code, delayMs, maxAttempts) => {
+      const next = recordOutboxDeliveryFailure(existing(this.outboxRecords.get(outboxKeyOf(key))), { fence, code, delayMs, maxAttempts, now: this.now() })
       this.outboxRecords.set(outboxKeyOf(key), next)
       return next
     },
@@ -352,3 +353,7 @@ export function* shrinkOps(ops: Op[]): Generator<Op[]> {
 export function describeOps(ops: Op[]): string {
   return ops.map((op, index) => `${index}: ${JSON.stringify(op)}`).join("\n")
 }
+
+/** The fence of a claim on an inbox/outbox cell, built from a token (what a test holds) and the claim's owner. */
+export const inboxFenceOf = (key: InboxKey, token: string, owner = "w1"): FencingToken => createFencingToken(fencingResource("inbox", key.scopeId, key.consumerKey, key.messageId), owner, token)
+export const outboxFenceOf = (key: OutboxDeliveryKey, token: string, owner = "w1"): FencingToken => createFencingToken(fencingResource("outbox", key.scopeId, key.messageId), owner, token)

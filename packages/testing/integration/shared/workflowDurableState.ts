@@ -41,7 +41,7 @@ export async function assertWorkflowDurableState(store: WorkflowStore, prefix: s
   await store.start({ id: legacyId, workflowType: waitType, workflowVersion: 1, executionScope: scope, initialStep: "approve", variables: {}, authority: authorityFor(scope) })
   const [claim] = (await store.claimDue({ workerId: `${prefix}-legacy`, limit: 100, leaseDurationMs: 30_000 })).filter((entry) => entry.instance.id === legacyId)
   expect(claim).toBeDefined()
-  const fence = { instanceId: legacyId, workerId: claim!.workerId, claimToken: claim!.claimToken, revision: claim!.instance.revision }
+  const fence = { instanceId: legacyId, fence: claim!.fence!, revision: claim!.instance.revision }
   expect(await store.commit(fence, { ...applyWorkflowStep(claim!.instance, { kind: "wait", signal: "go" }, new Date()), stepAttempt: 3 })).toBe(true)
   await store.deliverSignal({ id: `${prefix}-sig-2`, instanceId: legacyId, name: "go", payload: {} })
   expect(await store.get(legacyId)).toMatchObject({ status: "pending", stepAttempt: 0 })

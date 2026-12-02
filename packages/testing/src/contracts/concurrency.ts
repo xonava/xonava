@@ -24,14 +24,14 @@ export function runJobStoreConcurrencyContractTests(label: string, options: JobS
       expect(second?.claimToken).toEqual(expect.any(String))
       expect(second?.claimToken).not.toBe(first?.claimToken)
 
-      await expect(store.renewLease({ jobId: first!.id, workerId: "worker-1", claimToken: first!.claimToken!, extendByMs: 10_000 })).resolves.toBe(false)
+      await expect(store.renewLease({ jobId: first!.id, fence: first!.fence!, extendByMs: 10_000 })).resolves.toBe(false)
       // A claim only reserves; the attempt is counted at start, fenced like every other transition.
       expect(first?.reserved).toBe(true)
       expect(second?.reserved).toBe(true)
-      await expect(store.start({ jobId: first!.id, workerId: "worker-1", claimToken: first!.claimToken! })).resolves.toMatchObject({ applied: false, reason: "LEASE_LOST" })
-      await expect(store.markSucceeded({ jobId: first!.id, workerId: "worker-1", claimToken: first!.claimToken!, attempt: first!.currentAttempt })).resolves.toMatchObject({ applied: false, reason: "LEASE_LOST" })
-      const startedSecond = (await store.start({ jobId: second!.id, workerId: "worker-2", claimToken: second!.claimToken! })).job
-      await expect(store.markSucceeded({ jobId: second!.id, workerId: "worker-2", claimToken: second!.claimToken!, attempt: startedSecond!.currentAttempt })).resolves.toMatchObject({ applied: true })
+      await expect(store.start({ jobId: first!.id, fence: first!.fence! })).resolves.toMatchObject({ applied: false, reason: "fenced-out" })
+      await expect(store.markSucceeded({ jobId: first!.id, fence: first!.fence!, attempt: first!.currentAttempt })).resolves.toMatchObject({ applied: false, reason: "fenced-out" })
+      const startedSecond = (await store.start({ jobId: second!.id, fence: { ...second!.fence!, owner: "worker-2" } })).job
+      await expect(store.markSucceeded({ jobId: second!.id, fence: { ...second!.fence!, owner: "worker-2" }, attempt: startedSecond!.currentAttempt })).resolves.toMatchObject({ applied: true })
     })
   })
 }
@@ -47,15 +47,15 @@ export function runScheduleConcurrencyContractTests(label: string, options: Sche
       const store = options.createStore()
       const now = options.now ?? new Date("2026-08-10T12:00:00.000Z")
       const first = (await store.claimDueSchedules({ workerId: "worker-1", limit: 1, leaseDurationMs: 1_000, now }))[0]
-      expect(first?.claimToken).toEqual(expect.any(String))
+      expect(first?.fence.token).toEqual(expect.any(String))
       const second = (await store.claimDueSchedules({ workerId: "worker-2", limit: 1, leaseDurationMs: 1_000, now: new Date(now.getTime() + 1_001) }))[0]
-      expect(second?.claimToken).toEqual(expect.any(String))
-      expect(second?.claimToken).not.toBe(first?.claimToken)
+      expect(second?.fence.token).toEqual(expect.any(String))
+      expect(second?.fence.token).not.toBe(first?.fence.token)
 
       if (!store.renewScheduleLease) throw new Error("Schedule store must implement fenced lease renewal")
-      await expect(store.renewScheduleLease({ scheduleId: first!.scheduleId, workerId: "worker-1", claimToken: first!.claimToken, now: new Date(now.getTime() + 1_001), extendByMs: 9_000 })).resolves.toBe(false)
-      await expect(store.advanceSchedule({ scheduleId: first!.scheduleId, workerId: "worker-1", claimToken: first!.claimToken, nextRunAt: new Date(now.getTime() + 60_000), lastRunAt: now, lastStatus: "succeeded" })).resolves.toBe(false)
-      await expect(store.releaseSchedule({ scheduleId: second!.scheduleId, workerId: "worker-2", claimToken: second!.claimToken })).resolves.toBe(true)
+      await expect(store.renewScheduleLease({ scheduleId: first!.scheduleId, fence: first!.fence!, now: new Date(now.getTime() + 1_001), extendByMs: 9_000 })).resolves.toBe(false)
+      await expect(store.advanceSchedule({ scheduleId: first!.scheduleId, fence: first!.fence!, nextRunAt: new Date(now.getTime() + 60_000), lastRunAt: now, lastStatus: "succeeded" })).resolves.toBe(false)
+      await expect(store.releaseSchedule({ scheduleId: second!.scheduleId, fence: { ...second!.fence!, owner: "worker-2" } })).resolves.toBe(true)
     })
   })
 }

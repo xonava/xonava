@@ -1,4 +1,6 @@
 import {afterAll,beforeAll,beforeEach,describe,expect,it} from "vitest"
+import { inboxClaimFence, outboxClaimFence } from "@xonava/core/events"
+import { jobFence, scheduleFence, workflowFence } from "../../src/fence-fixtures"
 import type {Pool} from "mysql2/promise"
 import type {InboxKey,InboxRecord,OutboxDeliveryRecord} from "@xonava/core/events"
 import {ConfigurationError} from "@xonava/core/domain"
@@ -32,14 +34,14 @@ describe("configurable database and table names",()=>{
     expect(await count(pool,`SELECT COUNT(*) n FROM ${q("jobs")} WHERE id=?`,[job.id])).toBe(1)
     const [reserved]=await jobs.claimDue({requester:system,workerId:"w1",limit:5,leaseDurationMs:60_000})
     expect(reserved?.id).toBe(job.id)
-    const claimed=(await jobs.start({jobId:job.id,workerId:"w1",claimToken:reserved!.claimToken!})).job
+    const claimed=(await jobs.start({jobId:job.id,fence: jobFence(job.id, "w1", reserved!.claimToken!)})).job
     const progress=new DrizzleMySqlJobProgressStore(pool,{database,tables:{jobs:altName("jobs"),jobProgress:altName("job_progress")}})
-    const fence={jobId:job.id,workerId:"w1",claimToken:claimed!.claimToken!,attempt:claimed!.currentAttempt}
+    const fence={jobId:job.id,fence: jobFence(job.id, "w1", claimed!.claimToken!),attempt:claimed!.currentAttempt}
     expect((await progress.write(fence,0,{percent:40})).sequence).toBe(1)
     expect((await progress.read(job.id))?.percent).toBe(40)
     expect(await count(pool,`SELECT COUNT(*) n FROM ${q("job_progress")}`)).toBe(1)
-    expect(await jobs.renewLease({jobId:job.id,workerId:"w1",claimToken:claimed!.claimToken!,extendByMs:60_000})).toBe(true)
-    const done=await jobs.markSucceeded({jobId:job.id,workerId:"w1",claimToken:claimed!.claimToken!,attempt:claimed!.currentAttempt})
+    expect(await jobs.renewLease({jobId:job.id,fence: jobFence(job.id, "w1", claimed!.claimToken!),extendByMs:60_000})).toBe(true)
+    const done=await jobs.markSucceeded({jobId:job.id,fence: jobFence(job.id, "w1", claimed!.claimToken!),attempt:claimed!.currentAttempt})
     expect(done).toMatchObject({applied:true})
     expect(await count(pool,`SELECT COUNT(*) n FROM ${q("job_executions")} WHERE id=? AND status='succeeded'`,[done.transitionToken])).toBe(1)
     expect(await jobs.findPending({requester:system} as never)).toEqual([])
@@ -48,8 +50,8 @@ describe("configurable database and table names",()=>{
     const schedules=new DrizzleMySqlScheduleStore(pool,{database,tables:{schedules:altName("schedules")}})
     const [schedule]=await schedules.claimDueSchedules({workerId:"s1",limit:5,leaseDurationMs:60_000})
     expect(schedule?.scheduleId).toBe("alt-schedule")
-    expect(await schedules.renewScheduleLease({scheduleId:"alt-schedule",workerId:"s1",claimToken:schedule!.claimToken,now:new Date(),extendByMs:60_000})).toBe(true)
-    expect(await schedules.advanceSchedule({scheduleId:"alt-schedule",workerId:"s1",claimToken:schedule!.claimToken,nextRunAt:new Date(Date.now()+60_000),lastRunAt:new Date(),lastStatus:"fired"})).toBe(true)
+    expect(await schedules.renewScheduleLease({scheduleId:"alt-schedule",fence: schedule!.fence,now:new Date(),extendByMs:60_000})).toBe(true)
+    expect(await schedules.advanceSchedule({scheduleId:"alt-schedule",fence: schedule!.fence,nextRunAt:new Date(Date.now()+60_000),lastRunAt:new Date(),lastStatus:"fired"})).toBe(true)
     expect(await count(pool,`SELECT COUNT(*) n FROM ${q("schedules")} WHERE last_status='fired'`)).toBe(1)
   })
 
@@ -57,7 +59,7 @@ describe("configurable database and table names",()=>{
     const workflows=new DrizzleMySqlWorkflowStore(pool,{database,tables:{workflows:altName("workflows"),workflowSignals:altName("workflow_signals")}})
     await workflows.start({id:"wf-alt",workflowType:"order",workflowVersion:1,executionScope:{kind:"tenant",tenantId:"t1"},initialStep:"reserve",variables:{amount:1}})
     const [claim]=await workflows.claimDue({workerId:"w",limit:1,leaseDurationMs:60_000})
-    const fence={instanceId:"wf-alt",workerId:"w",claimToken:claim!.claimToken,revision:claim!.instance.revision}
+    const fence={instanceId:"wf-alt",fence: claim!.fence,revision:claim!.instance.revision}
     expect(await workflows.assertLease(fence)).toBe(true)
     expect(await workflows.commit(fence,applyWorkflowStep(claim!.instance,{kind:"wait",signal:"approve"},new Date()))).toBe(true)
     expect(await workflows.deliverSignal({id:"sig-alt",instanceId:"wf-alt",name:"approve",payload:{ok:true}})).toEqual({delivered:true,duplicate:false})
@@ -86,21 +88,21 @@ describe("configurable database and table names",()=>{
     const inbox=createMySqlInboxStore(pool,{database,tables:{atomicRecords:altName("atomic_records")}})
     await inbox.observe(inboxRecord)
     const claim=await inbox.claim(inboxKey,"worker",60_000)
-    await inbox.acknowledge(inboxKey,claim!.claim!.token,async()=>"committed")
+    await inbox.acknowledge(inboxKey, inboxClaimFence(claim!)!,async()=>"committed")
     expect((await inbox.get(inboxKey))?.state).toBe("processed")
 
     const outbox=createMySqlOutboxStore(pool,{database,tables:{atomicRecords:altName("atomic_records")}})
     const delivery:OutboxDeliveryRecord={envelope:{messageId:"alt-outbox"} as never,scopeId,idempotencyKey:"alt-outbox",state:"pending",attempt:0,claim:null}
     await outbox.append(delivery)
     const published=await outbox.claim({messageId:"alt-outbox",scopeId},"publisher",60_000)
-    await outbox.markPublished({messageId:"alt-outbox",scopeId},published!.claim!.token)
+    await outbox.markPublished({messageId:"alt-outbox",scopeId}, outboxClaimFence(published!)!)
     expect((await outbox.get({messageId:"alt-outbox",scopeId}))?.state).toBe("published")
     expect(await count(pool,`SELECT COUNT(*) n FROM ${q("atomic_records")}`)).toBe(2)
 
     const leases=createMySqlLeaseStore(pool,{database,tables:{leases:altName("leases")}})
     const lease=await leases.acquire({scopeId,namespace:"jobs",resourceId:"alt"},"worker",60_000)
-    await leases.assertCurrent(lease!)
-    await leases.release(lease!)
+    await leases.assertCurrent(lease!.resource, lease!.fence)
+    await leases.release(lease!.resource, lease!.fence)
     expect(await count(pool,`SELECT COUNT(*) n FROM ${q("leases")}`)).toBe(1)
 
     const generations=createMySqlTagGenerationStore(pool,{database,tables:{cacheGenerations:altName("cache_generations")}})

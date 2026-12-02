@@ -1,4 +1,5 @@
 import mysql from "mysql2/promise"
+import { jobFence } from "../../src/fence-fixtures"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { drizzle } from "drizzle-orm/mysql2"
@@ -79,8 +80,8 @@ describe.each(ZONES)("MySQL framework with session time_zone %s", (zone) => {
     const held = await store.acquire(resource, "owner-a", 60 * SECOND)
     expect(held).not.toBeNull()
     expect(await store.acquire(resource, "owner-b", 60 * SECOND)).toBeNull()
-    await store.assertCurrent(held!)
-    await store.release(held!)
+    await store.assertCurrent(held!.resource, held!.fence)
+    await store.release(held!.resource, held!.fence)
     const shortLived = await store.acquire(resource, "owner-a", 300)
     expect(shortLived).not.toBeNull()
     await new Promise((resolve) => setTimeout(resolve, 900))
@@ -100,15 +101,15 @@ describe.each(ZONES)("MySQL framework with session time_zone %s", (zone) => {
     // A live lease is not reclaimed; the future job stays invisible.
     expect(await store.claimDue({ limit: 10, workerId: "w2", leaseDurationMs: 60 * SECOND, requester: SYSTEM, now: new Date() })).toEqual([])
     expect(await store.getById({ id: later.id, requester: SYSTEM })).toMatchObject({ status: "pending" })
-    const started = await store.start!({ jobId: due.id, workerId: "w1", claimToken: claimed[0]!.claimToken! })
+    const started = await store.start!({ jobId: due.id, fence: jobFence(due.id, "w1", claimed[0]!.claimToken!)})
     expect(started.applied).toBe(true)
     expect(Math.abs(await scalar("SELECT TIMESTAMPDIFF(SECOND, started_at, UTC_TIMESTAMP(3)) FROM jobs WHERE id = ?", [due.id]))).toBeLessThan(10)
     // An expired lease (judged on the UTC clock) is reclaimed by another worker.
     await pool.query("UPDATE jobs SET lease_expires_at = TIMESTAMPADD(SECOND, -1, UTC_TIMESTAMP(3)) WHERE id = ?", [due.id])
     const reclaimed = await store.claimDue({ limit: 10, workerId: "w2", leaseDurationMs: 60 * SECOND, requester: SYSTEM, now: new Date() })
     expect(reclaimed.map((job) => job.id)).toEqual([due.id])
-    const restarted = await store.start!({ jobId: due.id, workerId: "w2", claimToken: reclaimed[0]!.claimToken! })
-    await store.markSucceeded({ jobId: due.id, workerId: "w2", claimToken: reclaimed[0]!.claimToken!, attempt: restarted.job!.currentAttempt })
+    const restarted = await store.start!({ jobId: due.id, fence: jobFence(due.id, "w2", reclaimed[0]!.claimToken!)})
+    await store.markSucceeded({ jobId: due.id, fence: jobFence(due.id, "w2", reclaimed[0]!.claimToken!), attempt: restarted.job!.currentAttempt })
     expect(Math.abs(await scalar("SELECT TIMESTAMPDIFF(SECOND, completed_at, UTC_TIMESTAMP(3)) FROM jobs WHERE id = ?", [due.id]))).toBeLessThan(10)
     // Retention: a just-finished job is inside a one-day TTL, one finished three days ago is outside it.
     expect(await store.prune({ completedTtlMs: DAY })).toEqual({ deleted: 0 })

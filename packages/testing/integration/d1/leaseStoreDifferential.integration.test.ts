@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe } from "vitest"
-import type { FencedLease } from "@xonava/core/events"
+import type {  } from "@xonava/core/events"
+import type { StoredLeaseView } from "../shared/leaseStoreDifferentialModel.js"
 import { createD1LeaseStore } from "@xonava/adapters/drizzle-d1"
 import { openD1Fixture, type D1Fixture } from "./database.js"
 import { defineLeaseConcurrency } from "../shared/leaseStoreDifferentialConcurrency.js"
 import { defineLeaseDifferential, defineLeaseRegressions, printCoverage, shiftTimestamps, type LeaseDriver } from "../shared/leaseStoreDifferential.js"
 import { keyOf } from "../shared/leaseStoreDifferentialModel.js"
+import { defineLeaseFencing } from "../shared/fencingContracts.js"
 
 const TABLE = "df_lease_records"
 
@@ -30,7 +32,7 @@ describe("D1 lease store differential", () => {
     },
     peek: async (resource) => {
       const row = await d1().prepare(`SELECT (SELECT lease FROM ${TABLE} WHERE resource_key = ?) AS lease, CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now_ms`).bind(keyOf(resource)).first<{ lease: string | null; now_ms: number }>()
-      return { lease: row!.lease === null ? null : JSON.parse(row!.lease) as FencedLease, nowMs: row!.now_ms }
+      return { lease: row!.lease === null ? null : JSON.parse(row!.lease) as StoredLeaseView, nowMs: row!.now_ms }
     },
   }
 
@@ -40,6 +42,7 @@ describe("D1 lease store differential", () => {
   })
   afterAll(async () => { printCoverage("d1"); await fixture?.close() })
 
+  defineLeaseFencing("d1", driver)
   defineLeaseRegressions(driver)
   defineLeaseDifferential(driver)
   defineLeaseConcurrency(driver)

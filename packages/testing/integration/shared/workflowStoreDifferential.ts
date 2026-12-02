@@ -1,3 +1,4 @@
+import { workflowFence } from "../../src/fence-fixtures"
 import { appendFileSync } from "node:fs"
 import { expect, it } from "vitest"
 import {
@@ -428,15 +429,16 @@ class Runner {
     const record = mine[Math.max(0, mine.length - 1 - sel.back)]!
     const mutate = (fence: WorkflowFence): WorkflowFence => {
       switch (sel.mutate) {
-        case "worker": return { ...fence, workerId: `${fence.workerId}-other` }
-        case "token": return { ...fence, claimToken: `${fence.claimToken}-x` }
+        case "worker": return { ...fence, fence: { ...fence.fence, owner: `${fence.fence.owner}-other` } }
+        case "token": return { ...fence, fence: { ...fence.fence, token: `${fence.fence.token}-x` } }
         case "revLow": return { ...fence, revision: fence.revision - 1 }
         case "revHigh": return { ...fence, revision: fence.revision + 1 }
         default: return fence
       }
     }
-    const base = { instanceId: this.ids[record.inst]!, workerId: record.workerId, revision: record.instance.revision }
-    return { record, real: mutate({ ...base, claimToken: record.realToken }), ref: mutate({ ...base, claimToken: record.refToken }) }
+    const instanceId = this.ids[record.inst]!
+    const revision = record.instance.revision
+    return { record, real: mutate({ instanceId, revision, fence: workflowFence(instanceId, record.workerId, record.realToken) }), ref: mutate({ instanceId, revision, fence: workflowFence(instanceId, record.workerId, record.refToken) }) }
   }
 
   async run(op: Op): Promise<void> {
@@ -466,11 +468,11 @@ class Runner {
         for (const claim of got) {
           const peer = reference.find((candidate) => candidate.instance.id === claim.instance.id)
           expect(peer, `${label}: reference claimed ${claim.instance.id}`).toBeDefined()
-          expect(claim.workerId, label).toBe(peer!.workerId)
-          expect(claim.claimToken, `${label}: claim token is the row's token`).toBe(claim.instance.claimToken)
+          expect(claim.fence.owner, label).toBe(peer!.fence.owner)
+          expect(claim.fence.token, `${label}: claim token is the row's token`).toBe(claim.instance.claimToken)
           expect(projectInstance(claim.instance, nowMs), label).toEqual(projectInstance(peer!.instance, nowMs))
           const inst = this.ids.indexOf(claim.instance.id)
-          this.claims.push({ inst, instance: claim.instance, workerId: claim.workerId, realToken: claim.claimToken, refToken: peer!.claimToken })
+          this.claims.push({ inst, instance: claim.instance, workerId: claim.fence.owner, realToken: claim.fence.token, refToken: peer!.fence.token })
           touched.add(inst)
           coverage(`claim:from:${peer!.instance.resumeSignalId ? "resumed" : "plain"}`)
         }

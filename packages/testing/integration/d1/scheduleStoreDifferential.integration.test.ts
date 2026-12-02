@@ -1,3 +1,4 @@
+import { defineScheduleFencing } from "../shared/fencingContracts.js"
 import { afterAll, beforeAll, describe, it } from "vitest"
 import { drizzle } from "drizzle-orm/d1"
 import { getTableColumns } from "drizzle-orm"
@@ -43,6 +44,7 @@ describe("D1 schedule store differential", () => {
   })
   afterAll(async () => { await fixture?.close() })
 
+  defineScheduleFencing("d1", () => driver)
   it("matches the reference store over random lifecycle sequences", async () => { await assertScheduleStoreMatchesReference(driver) }, scaledTimeoutMs(240_000))
   it("holds the claim invariants under concurrent workers", async () => { await assertConcurrentClaimInvariants(driver) }, scaledTimeoutMs(240_000))
   it("does not let live claims use up another worker's claim limit", async () => { await assertLiveClaimsDoNotConsumeClaimLimit(driver) })

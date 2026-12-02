@@ -35,13 +35,13 @@ export function defineJobRetentionScenarios(driver: JobRetentionDriver): void {
     const found = claimed.find((candidate) => candidate.id === job.id)
     if (!found) throw new Error(`job ${job.id} was not claimed`)
     // A claim only reserves; the attempt counts at start, which a worker performs before it runs the job.
-    const started = await store.start!({ jobId: found.id, workerId: "w1", claimToken: found.claimToken! })
+    const started = await store.start!({ jobId: found.id, fence: found.fence! })
     if (!started.applied || !started.job) throw new Error(`job ${job.id} did not start`)
     return started.job
   }
   const succeeded = async (key?: string) => {
     const job = await claim(await enqueue(key))
-    await store.markSucceeded({ jobId: job.id, workerId: "w1", claimToken: job.claimToken!, attempt: job.currentAttempt })
+    await store.markSucceeded({ jobId: job.id, fence: job.fence!, attempt: job.currentAttempt })
     return job
   }
   const ids = async (jobs: readonly StoredJob[]) => (await Promise.all(jobs.map((job) => store.getById({ id: job.id, requester: SYSTEM })))).map((job) => job?.status ?? null)
@@ -50,7 +50,7 @@ export function defineJobRetentionScenarios(driver: JobRetentionDriver): void {
     await driver.reset()
     const done = await succeeded()
     const failedRun = await claim(await enqueue())
-    await store.markFailed({ jobId: failedRun.id, workerId: "w1", claimToken: failedRun.claimToken!, attempt: failedRun.currentAttempt, error: "boom", status: "dead_letter" })
+    await store.markFailed({ jobId: failedRun.id, fence: failedRun.fence!, attempt: failedRun.currentAttempt, error: "boom", status: "dead_letter" })
     const cancelled = await enqueue()
     await store.cancel({ jobId: cancelled.id, requester: SYSTEM })
     const fresh = await succeeded()
@@ -116,14 +116,14 @@ export function defineJobRetentionScenarios(driver: JobRetentionDriver): void {
   it(`progress prune deletes rows of terminal or missing jobs and keeps rows of runnable jobs (${driver.label})`, async () => {
     await driver.reset()
     const running = await claim(await enqueue())
-    const fence = (job: StoredJob) => ({ jobId: job.id, workerId: "w1", claimToken: job.claimToken!, attempt: job.currentAttempt })
+    const fence = (job: StoredJob) => ({ jobId: job.id, fence: job.fence!, attempt: job.currentAttempt })
     await progress.write(fence(running), 0, { percent: 10 })
     const finishing = await claim(await enqueue())
     await progress.write(fence(finishing), 0, { percent: 90 })
-    await store.markSucceeded({ jobId: finishing.id, workerId: "w1", claimToken: finishing.claimToken!, attempt: finishing.currentAttempt })
+    await store.markSucceeded({ jobId: finishing.id, fence: finishing.fence!, attempt: finishing.currentAttempt })
     const pruned = await claim(await enqueue())
     await progress.write(fence(pruned), 0, { percent: 50 })
-    await store.markSucceeded({ jobId: pruned.id, workerId: "w1", claimToken: pruned.claimToken!, attempt: pruned.currentAttempt })
+    await store.markSucceeded({ jobId: pruned.id, fence: pruned.fence!, attempt: pruned.currentAttempt })
     await driver.age(pruned.id)
     await store.prune({ completedTtlMs: DAY })
     expect(await progressJobs()).toEqual([finishing.id, pruned.id, running.id].sort())

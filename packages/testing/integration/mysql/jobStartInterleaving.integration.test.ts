@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { jobFence } from "../../src/fence-fixtures"
 import type { Pool } from "mysql2/promise"
 import { DrizzleMySqlJobStore } from "@xonava/adapters/drizzle-mysql"
 import { openMySqlReserveStartFixture } from "./reserveStartFixture.js"
@@ -54,9 +55,9 @@ for (const history of ["required", "best_effort"] as const) {
 
     it("a release that commits right after the start is counted does not turn the applied start into INVALID_STATE", async () => {
       const { id, token } = await reserve()
-      const { pool, fired } = interleaved(fixture.pool, () => fixture.store.release!({ jobId: id, workerId: "w1", claimToken: token, nextAttemptAt: new Date(NOW.getTime() + 60_000), reason: "handed back" }))
+      const { pool, fired } = interleaved(fixture.pool, () => fixture.store.release!({ jobId: id, fence: jobFence(id, "w1", token), nextAttemptAt: new Date(NOW.getTime() + 60_000), reason: "handed back" }))
       const store = new DrizzleMySqlJobStore(pool, { executionHistory: history })
-      const started = await store.start!({ jobId: id, workerId: "w1", claimToken: token, now: NOW })
+      const started = await store.start!({ jobId: id, fence: jobFence(id, "w1", token), now: NOW })
       // Serial order: start, then release. The start applied and returns the row it started.
       expect(started).toMatchObject({ applied: true, job: { id, currentAttempt: 1, reserved: false, claimToken: token } })
       expect(await fired(), "the release ran after the start").toMatchObject({ applied: true })
@@ -68,7 +69,7 @@ for (const history of ["required", "best_effort"] as const) {
       const { id, token } = await reserve()
       const { pool, fired } = interleaved(fixture.pool, () => fixture.store.cancel({ jobId: id, requester: SYSTEM, reason: "race" }))
       const store = new DrizzleMySqlJobStore(pool, { executionHistory: history })
-      const started = await store.start!({ jobId: id, workerId: "w1", claimToken: token, now: NOW })
+      const started = await store.start!({ jobId: id, fence: jobFence(id, "w1", token), now: NOW })
       expect(started).toMatchObject({ applied: true, job: { id, currentAttempt: 1, claimToken: token } })
       expect(await fired()).toMatchObject({ applied: true })
       expect(await fixture.row(id)).toMatchObject({ status: "cancelled", attempts: 1 })

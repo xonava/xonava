@@ -1,12 +1,14 @@
 import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
-import type { FencedLease } from "@xonava/core/events"
+import type {  } from "@xonava/core/events"
+import type { StoredLeaseView } from "../shared/leaseStoreDifferentialModel.js"
 import { createMySqlLeaseStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl } from "./database.js"
 import { defineLeaseConcurrency } from "../shared/leaseStoreDifferentialConcurrency.js"
 import { defineLeaseDifferential, defineLeaseRegressions, printCoverage, shiftTimestamps, type LeaseDriver } from "../shared/leaseStoreDifferential.js"
 import { keyOf } from "../shared/leaseStoreDifferentialModel.js"
+import { defineLeaseFencing } from "../shared/fencingContracts.js"
 
 const DATABASE = "framework_df_lease"
 
@@ -20,7 +22,7 @@ describe("MySQL lease store differential", () => {
   // The pool connects lazily; the database is created in beforeAll before the first query.
   const pool: Pool = mysql.createPool({ uri: databaseUrl(), connectionLimit: 12 })
   const rows = async (sql: string, params: unknown[] = []) => (await pool.query<RowDataPacket[]>(sql, params))[0] as Record<string, unknown>[]
-  const parse = (value: unknown): FencedLease | null => (value === null || value === undefined ? null : typeof value === "string" ? JSON.parse(value) as FencedLease : value as FencedLease)
+  const parse = (value: unknown): StoredLeaseView | null => (value === null || value === undefined ? null : typeof value === "string" ? JSON.parse(value) as StoredLeaseView : value as StoredLeaseView)
   const driver: LeaseDriver = {
     label: "mysql",
     store: createMySqlLeaseStore(pool),
@@ -54,6 +56,7 @@ describe("MySQL lease store differential", () => {
     await admin.end()
   })
 
+  defineLeaseFencing("mysql", driver)
   defineLeaseRegressions(driver)
   defineLeaseDifferential(driver)
   defineLeaseConcurrency(driver)

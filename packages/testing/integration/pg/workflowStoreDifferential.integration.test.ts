@@ -6,6 +6,7 @@ import { POSTGRES_FIXTURE_MIGRATIONS } from "../../fixtures/postgres/schema.js"
 import { pgCertificationUrl } from "./database.js"
 import { defineStoreContractDifferential, printCoverage, type DbReceipt, type WorkflowStoreDriver } from "../shared/workflowStoreDifferential.js"
 import { defineWorkflowConcurrency } from "../shared/workflowStoreDifferentialConcurrency.js"
+import { defineWorkflowFencing } from "../shared/fencingContracts.js"
 
 // Own schema: other suites use the same server concurrently.
 const SCHEMA = "df_workflows"
@@ -30,6 +31,7 @@ describe("PostgreSQL workflow store differential", () => {
   })
   afterAll(async () => { printCoverage("postgres"); await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
 
+  defineWorkflowFencing("postgres", driver)
   defineStoreContractDifferential(driver)
   defineWorkflowConcurrency(driver)
 })
