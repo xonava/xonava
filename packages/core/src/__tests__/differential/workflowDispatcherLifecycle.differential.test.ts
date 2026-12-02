@@ -341,7 +341,7 @@ describe("workflow dispatcher — options and store failures", () => {
       }
       await expect(call).resolves.toMatchObject({ claimed: 0, advanced: 0, failed: 0 })
       expect(claimDue).toHaveBeenCalledTimes(value.signal === "aborted" ? 0 : 1)
-      if (value.signal !== "aborted") expect(claimDue).toHaveBeenCalledWith(expect.objectContaining({ workerId: value.workerId, limit: value.claimLimit, leaseDurationMs: value.leaseDurationMs }))
+      if (value.signal !== "aborted") expect(claimDue.mock.calls[0]?.[0]).toMatchObject({ workerId: value.workerId, limit: value.claimLimit, leaseDurationMs: value.leaseDurationMs })
     }, { runs: 400, describe: (value) => JSON.stringify(value, (_key, item: unknown) => (typeof item === "number" && !Number.isFinite(item) ? String(item) : item)) })
   })
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
+import { inboxFence, outboxFence } from "./fenceHelpers"
 import {
-  acknowledgeInboxRecord, appendOutboxDelivery, assertDeliveryClaimAlive, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord, isDeliveryClaimable,
+  acknowledgeInboxRecord, appendOutboxDelivery, assertInboxClaimAlive, assertOutboxClaimAlive, claimInboxRecord, inboxClaimFence, outboxClaimFence, claimOutboxDelivery, deadLetterInboxRecord, isDeliveryClaimable,
   markOutboxDeliveryPublished, MAX_DELIVERY_LEASE_MS, MAX_DELIVERY_RETRY_DELAY_MS, observeInboxRecord, recordOutboxDeliveryFailure, renewInboxClaim,
   replayInboxRecord, scheduleInboxRetry,
 } from "../delivery"
@@ -9,6 +10,7 @@ import type { InboxRecord } from "../inbox"
 import type { OutboxDeliveryRecord } from "../outboxStore"
 import { defineConsumer } from "../../consumerDefinition"
 import { ConfigurationError, ConflictError, StaleClaimError } from "../../../domain/errors"
+import { FencedOutError } from "../../../domain/fencing"
 import type { EventEnvelope } from "../../eventEnvelope"
 
 const t0 = new Date("2026-10-01T00:00:00.000Z")
@@ -38,12 +40,12 @@ describe("delivery argument validation", () => {
     for (const leaseMs of [0, -1, 1.5, Number.NaN, MAX_DELIVERY_LEASE_MS + 1]) expect(messageOf(() => claimOutboxDelivery(outbox(), args(leaseMs)))).toBe(message)
     expect(claimOutboxDelivery(outbox(), args(1))?.claim?.leaseExpiresAt).toBe(at(1).toISOString())
     expect(claimOutboxDelivery(outbox(), args(MAX_DELIVERY_LEASE_MS))?.claim?.leaseExpiresAt).toBe(at(MAX_DELIVERY_LEASE_MS).toISOString())
-    expect(messageOf(() => renewInboxClaim(claimedInbox(), { token: "tok", leaseMs: 0, now: t0 }))).toBe(message)
+    expect(messageOf(() => renewInboxClaim(claimedInbox(), { fence: inboxFence(claimedInbox(), "tok"), leaseMs: 0, now: t0 }))).toBe(message)
   })
 
   it("bounds the retry delay inclusively at both ends", () => {
     const message = `Delivery retry delay must be an integer from 0 to ${MAX_DELIVERY_RETRY_DELAY_MS} ms`
-    const failure = (delayMs: number) => recordOutboxDeliveryFailure(claimedOutbox(), { token: "tok", code: "X", delayMs, maxAttempts: 5, now: t0 })
+    const failure = (delayMs: number) => recordOutboxDeliveryFailure(claimedOutbox(), { fence: outboxFence(claimedOutbox(), "tok"), code: "X", delayMs, maxAttempts: 5, now: t0 })
     for (const delayMs of [-1, 1.5, Number.NaN, MAX_DELIVERY_RETRY_DELAY_MS + 1]) expect(messageOf(() => failure(delayMs))).toBe(message)
     expect(failure(0).nextAttemptAt).toBe(t0.toISOString())
     expect(failure(MAX_DELIVERY_RETRY_DELAY_MS).nextAttemptAt).toBe(at(MAX_DELIVERY_RETRY_DELAY_MS).toISOString())
@@ -51,9 +53,9 @@ describe("delivery argument validation", () => {
 
   it("requires a positive integer attempt limit", () => {
     for (const maxAttempts of [0, -1, 1.5, Number.NaN]) {
-      expect(messageOf(() => recordOutboxDeliveryFailure(claimedOutbox(), { token: "tok", code: "X", delayMs: 0, maxAttempts, now: t0 }))).toBe("Delivery maxAttempts must be a positive integer")
+      expect(messageOf(() => recordOutboxDeliveryFailure(claimedOutbox(), { fence: outboxFence(claimedOutbox(), "tok"), code: "X", delayMs: 0, maxAttempts, now: t0 }))).toBe("Delivery maxAttempts must be a positive integer")
     }
-    expect(recordOutboxDeliveryFailure(claimedOutbox(1), { token: "tok", code: "X", delayMs: 0, maxAttempts: 1, now: t0 }).state).toBe("dead_lettered")
+    expect(recordOutboxDeliveryFailure(claimedOutbox(1), { fence: outboxFence(claimedOutbox(1), "tok"), code: "X", delayMs: 0, maxAttempts: 1, now: t0 }).state).toBe("dead_lettered")
   })
 
   it("bounds the claim token to 1 to 256 characters", () => {
@@ -88,28 +90,43 @@ describe("claimability and claim liveness", () => {
     expect(isDeliveryClaimable({ state: "published", claim: { leaseExpiresAt: at(0).toISOString() } }, at(1_000_000))).toBe(false)
   })
 
-  it("accepts only the live claim token of a claimed record", () => {
-    const live = { state: "claimed", claim: { token: "tok", leaseExpiresAt: at(10).toISOString() } }
-    expect(() => assertDeliveryClaimAlive(live, "tok", at(9))).not.toThrow()
-    expect(() => assertDeliveryClaimAlive(live, "tok", at(10))).toThrow(StaleClaimError)
-    expect(() => assertDeliveryClaimAlive(live, "other", at(1))).toThrow(StaleClaimError)
-    expect(() => assertDeliveryClaimAlive({ state: "claimed", claim: null }, "tok", at(1))).toThrow(StaleClaimError)
-    expect(() => assertDeliveryClaimAlive({ state: "retry_scheduled", claim: live.claim }, "tok", at(1))).toThrow(StaleClaimError)
-    expect(() => assertDeliveryClaimAlive({ state: "published", claim: live.claim }, "tok", at(1))).toThrow(StaleClaimError)
+  it("accepts only the live claim fence of a claimed record", () => {
+    const live = claimedInbox(1, 10)
+    expect(() => assertInboxClaimAlive(live, inboxFence(live, "tok"), at(9))).not.toThrow()
+    expect(() => assertInboxClaimAlive(live, inboxFence(live, "tok"), at(10))).toThrow(FencedOutError)
+    expect(() => assertInboxClaimAlive(live, inboxFence(live, "other"), at(1))).toThrow(FencedOutError)
+    expect(() => assertInboxClaimAlive(live, inboxFence(live, "tok", "another-owner"), at(1))).toThrow(FencedOutError)
+    expect(() => assertInboxClaimAlive(live, { ...inboxFence(live, "tok"), resource: outboxFence(claimedOutbox(), "tok").resource }, at(1))).toThrow(FencedOutError)
+    expect(() => assertInboxClaimAlive(live, undefined as never, at(1))).toThrow(FencedOutError)
+    expect(() => assertInboxClaimAlive(inbox({ state: "claimed", claim: null }), inboxFence(live, "tok"), at(1))).toThrow(FencedOutError)
+    expect(() => assertInboxClaimAlive({ ...live, state: "retry_scheduled" }, inboxFence(live, "tok"), at(1))).toThrow(StaleClaimError)
+    expect(() => assertInboxClaimAlive({ ...live, state: "processed" }, inboxFence(live, "tok"), at(1))).toThrow(StaleClaimError)
+  })
+
+  it("never accepts an inbox fence for an outbox delivery or the other way round, even with the same owner and token", () => {
+    const out = claimedOutbox(1, 10)
+    const inb = claimedInbox(1, 10)
+    expect(() => assertOutboxClaimAlive(out, outboxFence(out, "tok"), at(1))).not.toThrow()
+    expect(() => assertOutboxClaimAlive(out, { ...inboxFence(inb, "tok") }, at(1))).toThrow(FencedOutError)
+    expect(() => assertInboxClaimAlive(inb, { ...outboxFence(out, "tok") }, at(1))).toThrow(FencedOutError)
+    expect(inboxClaimFence(inb)).toEqual(inboxFence(inb, "tok"))
+    expect(outboxClaimFence(out)).toEqual(outboxFence(out, "tok"))
+    expect(inboxClaimFence(inbox())).toBeNull()
+    expect(outboxClaimFence(outbox())).toBeNull()
   })
 
   it("fences every transition behind a live claim", () => {
     const stale = { ...claimedOutbox(1, 10) }
-    expect(() => markOutboxDeliveryPublished(stale, "tok", at(10))).toThrow(StaleClaimError)
-    expect(() => markOutboxDeliveryPublished(stale, "bad", at(1))).toThrow(StaleClaimError)
-    expect(() => recordOutboxDeliveryFailure(stale, { token: "bad", code: "X", delayMs: 0, maxAttempts: 5, now: at(1) })).toThrow(StaleClaimError)
-    expect(() => recordOutboxDeliveryFailure(stale, { token: "tok", code: "X", delayMs: 0, maxAttempts: 5, now: at(10) })).toThrow(StaleClaimError)
+    expect(() => markOutboxDeliveryPublished(stale, outboxFence(stale, "tok"), at(10))).toThrow(StaleClaimError)
+    expect(() => markOutboxDeliveryPublished(stale, outboxFence(stale, "bad"), at(1))).toThrow(StaleClaimError)
+    expect(() => recordOutboxDeliveryFailure(stale, { fence: outboxFence(stale, "bad"), code: "X", delayMs: 0, maxAttempts: 5, now: at(1) })).toThrow(StaleClaimError)
+    expect(() => recordOutboxDeliveryFailure(stale, { fence: outboxFence(stale, "tok"), code: "X", delayMs: 0, maxAttempts: 5, now: at(10) })).toThrow(StaleClaimError)
     const inboxStale = claimedInbox(1, 10)
-    expect(() => renewInboxClaim(inboxStale, { token: "bad", leaseMs: 5, now: at(1) })).toThrow(StaleClaimError)
-    expect(() => acknowledgeInboxRecord(inboxStale, "bad", at(1))).toThrow(StaleClaimError)
-    expect(() => scheduleInboxRetry(inboxStale, { token: "bad", code: "X", delayMs: 0, maxAttempts: 5, now: at(1) })).toThrow(StaleClaimError)
-    expect(() => deadLetterInboxRecord(inboxStale, { token: "bad", code: "X", now: at(1) })).toThrow(StaleClaimError)
-    expect(() => deadLetterInboxRecord(inboxStale, { token: "tok", code: "X", now: at(10) })).toThrow(StaleClaimError)
+    expect(() => renewInboxClaim(inboxStale, { fence: inboxFence(inboxStale, "bad"), leaseMs: 5, now: at(1) })).toThrow(StaleClaimError)
+    expect(() => acknowledgeInboxRecord(inboxStale, inboxFence(inboxStale, "bad"), at(1))).toThrow(StaleClaimError)
+    expect(() => scheduleInboxRetry(inboxStale, { fence: inboxFence(inboxStale, "bad"), code: "X", delayMs: 0, maxAttempts: 5, now: at(1) })).toThrow(StaleClaimError)
+    expect(() => deadLetterInboxRecord(inboxStale, { fence: inboxFence(inboxStale, "bad"), code: "X", now: at(1) })).toThrow(StaleClaimError)
+    expect(() => deadLetterInboxRecord(inboxStale, { fence: inboxFence(inboxStale, "tok"), code: "X", now: at(10) })).toThrow(StaleClaimError)
   })
 })
 
@@ -185,7 +202,7 @@ describe("inbox observation and replay", () => {
     expect(observeInboxRecord(existing, inbox(), at(5))).toBe(existing)
   })
 
-  const deadLettered = (): InboxRecord => deadLetterInboxRecord(claimedInbox(2), { token: "tok", code: "BOOM", now: at(1) })
+  const deadLettered = (): InboxRecord => deadLetterInboxRecord(claimedInbox(2), { fence: inboxFence(claimedInbox(2), "tok"), code: "BOOM", now: at(1) })
   const requestedBy = { format: "framework.authority-provenance", formatVersion: 1, correlationId: "op" } as never
 
   it("replays only dead-lettered deliveries under a new generation and keeps history", () => {
@@ -211,14 +228,14 @@ describe("inbox observation and replay", () => {
     expect(dead.history).toHaveLength(1)
     expect("replay" in dead.history[0]!).toBe(false)
     // Operator A replays; that generation dead-letters again and its entry names A.
-    const deadAgain = deadLetterInboxRecord(claimAgain(replayInboxRecord(dead, { requestedBy, reason: "fixed downstream", now: at(2) })), { token: "tok", code: "BOOM", now: at(3) })
+    const deadAgain = deadLetterInboxRecord(claimAgain(replayInboxRecord(dead, { requestedBy, reason: "fixed downstream", now: at(2) })), { fence: inboxFence(claimAgain(replayInboxRecord(dead, { requestedBy, reason: "fixed downstream", now: at(2) })), "tok"), code: "BOOM", now: at(3) })
     expect(deadAgain.history[1]).toMatchObject({ generation: 1, terminalState: "dead_lettered", replay: { requestedAt: at(2).toISOString(), requestedBy, reason: "fixed downstream" } })
     // Operator B replays; the record's `replay` now names B, and history still names A.
     const replayedByB = replayInboxRecord(deadAgain, { requestedBy: second, reason: "second fix", now: at(4) })
     expect(replayedByB.replay).toMatchObject({ kind: "replayed", replayGeneration: 2, requestedBy: second })
     expect(replayedByB.history[1]!.replay).toEqual({ requestedAt: at(2).toISOString(), requestedBy, reason: "fixed downstream" })
     // B's generation is processed, and its entry names B.
-    const processed = acknowledgeInboxRecord(claimAgain(replayedByB), "tok", at(5))
+    const processed = acknowledgeInboxRecord(claimAgain(replayedByB), inboxFence(claimAgain(replayedByB), "tok"), at(5))
     expect(processed.history[2]).toEqual({ generation: 2, terminalState: "processed", at: at(5).toISOString(), replay: { requestedAt: at(4).toISOString(), requestedBy: second, reason: "second fix" } })
   })
 

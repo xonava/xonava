@@ -1,3 +1,4 @@
+import { scheduleFence } from "../../execution/__tests__/fenceFixtures"
 import { describe, expect, it, vi } from "vitest"
 import { computeScheduleOccurrences, createIntlCronTimezoneAdapter, getNextOccurrence, parseCronExpression, shouldFireSchedule } from "../../execution/scheduleCalculator"
 import { materializeDueSchedules } from "../../execution/scheduleDispatcher"
@@ -106,7 +107,7 @@ describe("schedule regressions", () => {
       return {
         scheduleId: "s1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}",
         cronExpression: "*/5 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "queue_all" },
-        nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, claimToken: "claim-1",
+        nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, fence: scheduleFence("s1", "w", "claim-1"),
       }
     }
 
@@ -137,7 +138,7 @@ describe("schedule regressions", () => {
       return {
         scheduleId: "s1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}",
         cronExpression: "*/5 * * * *", timezone: "UTC", overlapPolicy: { type: overlap }, misfirePolicy: { type: misfire },
-        nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus, consecutiveFailures: 0, claimToken: "claim-2",
+        nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus, consecutiveFailures: 0, fence: scheduleFence("s1", "w", "claim-2"),
       }
     }
     function run(claim: FencedScheduleClaim, jobs: { prior?: Partial<StoredJob> | null; existing?: Partial<StoredJob> | null } = {}) {
@@ -189,7 +190,7 @@ describe("schedule regressions", () => {
       const claim: FencedScheduleClaim = {
         scheduleId: "s1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}",
         cronExpression: "*/5 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: misfire },
-        nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, claimToken: "claim-1",
+        nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, fence: scheduleFence("s1", "w", "claim-1"),
         lifecycle: compileScheduleLifecycle({ calendarExclusionKey: "cal" }),
       }
       const advance = vi.fn(async () => true)

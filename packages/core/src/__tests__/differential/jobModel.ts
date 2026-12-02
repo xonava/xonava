@@ -1,4 +1,5 @@
 import { dispatchDueJobs, type DispatchResult } from "../../execution/dispatcher"
+import { createFencingToken, fencingResource, fencingTokensEqual, type FencingToken } from "../../domain/fencing"
 import { createJobRegistry, type JobRegistry } from "../../execution/jobRegistry"
 import {
   CancelledJobError, PermanentJobError, RetryableJobError, decodeStoredJobMaxAttempts, encodeStoredJobMaxAttempts,
@@ -279,8 +280,8 @@ export class JobStoreModel {
     })
   }
 
-  private leaseLive(row: Row, worker: string, token: string): boolean {
-    return row.status === "running" && row.leaseOwner === worker && row.claimToken === token && row.leaseExpiresAt !== null && row.leaseExpiresAt > this.time.now
+  private leaseLive(row: Row, fence: FencingToken): boolean {
+    return row.status === "running" && row.leaseOwner !== null && row.claimToken !== null && fencingTokensEqual(fence, createFencingToken(fencingResource("job", row.id), row.leaseOwner, row.claimToken)) && row.leaseExpiresAt !== null && row.leaseExpiresAt > this.time.now
   }
 
   private clearLease(row: Row): void { row.leaseOwner = null; row.claimToken = null; row.leaseExpiresAt = null }
@@ -313,15 +314,15 @@ export class JobStoreModel {
   renew(args: RenewLeaseArgs, workerNow: number): boolean {
     const row = this.rows.get(args.jobId)
     if (!row) return false
-    if (!Number.isFinite(args.extendByMs) || args.extendByMs <= 0 || !this.leaseLive(row, args.workerId, args.claimToken)) {
-      this.record("renew", row, args.workerId, args.claimToken, null, false, workerNow)
+    if (!Number.isFinite(args.extendByMs) || args.extendByMs <= 0 || !this.leaseLive(row, args.fence)) {
+      this.record("renew", row, args.fence.owner, args.fence.token, null, false, workerNow)
       return false
     }
     // Expiry only ever moves forward for a live claim.
     row.leaseExpiresAt = Math.max(row.leaseExpiresAt!, this.time.now + args.extendByMs)
-    const claim = this.claims.get(args.claimToken)
+    const claim = this.claims.get(args.fence.token)
     if (claim) claim.liveUntil = row.leaseExpiresAt
-    this.record("renew", row, args.workerId, args.claimToken, null, true, workerNow, { leaseUntil: row.leaseExpiresAt })
+    this.record("renew", row, args.fence.owner, args.fence.token, null, true, workerNow, { leaseUntil: row.leaseExpiresAt })
     return true
   }
 
@@ -329,11 +330,11 @@ export class JobStoreModel {
     // The SQL adapters persist the result with JSON.stringify before touching the row.
     if (args.result) JSON.stringify(args.result)
     const row = this.rows.get(args.jobId)
-    if (!row) return { applied: false, reason: "LEASE_LOST" }
-    const ok = this.leaseLive(row, args.workerId, args.claimToken) && row.attempts === args.attempt
+    if (!row) return { applied: false, reason: "fenced-out" }
+    const ok = this.leaseLive(row, args.fence) && row.attempts === args.attempt
     if (ok) { row.status = "succeeded"; this.clearLease(row) }
-    this.record("succeed", row, args.workerId, args.claimToken, args.attempt, ok, workerNow)
-    return ok ? { applied: true, transitionToken: `tt-${++this.tokenSeq}` } : { applied: false, reason: "LEASE_LOST" }
+    this.record("succeed", row, args.fence.owner, args.fence.token, args.attempt, ok, workerNow)
+    return ok ? { applied: true, transitionToken: `tt-${++this.tokenSeq}` } : { applied: false, reason: "fenced-out" }
   }
 
   /** MySQL TEXT: a value over 65,535 bytes is rejected (strict mode) instead of being truncated. */
@@ -344,33 +345,33 @@ export class JobStoreModel {
   retry(args: RetryJobArgs, workerNow: number): JobTransitionResult {
     this.assertErrorColumn(args.error)
     const row = this.rows.get(args.jobId)
-    if (!row) return { applied: false, reason: "LEASE_LOST" }
-    const ok = this.leaseLive(row, args.workerId, args.claimToken) && row.attempts === args.attempt && row.attempts < row.storedMax
+    if (!row) return { applied: false, reason: "fenced-out" }
+    const ok = this.leaseLive(row, args.fence) && row.attempts === args.attempt && row.attempts < row.storedMax
     if (ok) { row.status = "retrying"; row.nextAttemptAt = args.nextAttemptAt.getTime(); row.lastError = args.error; this.clearLease(row) }
-    this.record("retry", row, args.workerId, args.claimToken, args.attempt, ok, workerNow, { nextAttemptAt: args.nextAttemptAt.getTime(), error: args.error })
-    return ok ? { applied: true, transitionToken: `tt-${++this.tokenSeq}` } : { applied: false, reason: "LEASE_LOST" }
+    this.record("retry", row, args.fence.owner, args.fence.token, args.attempt, ok, workerNow, { nextAttemptAt: args.nextAttemptAt.getTime(), error: args.error })
+    return ok ? { applied: true, transitionToken: `tt-${++this.tokenSeq}` } : { applied: false, reason: "fenced-out" }
   }
 
   fail(args: FailJobArgs, workerNow: number): JobTransitionResult {
     this.assertErrorColumn(args.error)
     const row = this.rows.get(args.jobId)
-    if (!row) return { applied: false, reason: "LEASE_LOST" }
-    const ok = this.leaseLive(row, args.workerId, args.claimToken) && row.attempts === args.attempt
+    if (!row) return { applied: false, reason: "fenced-out" }
+    const ok = this.leaseLive(row, args.fence) && row.attempts === args.attempt
     if (ok) { row.status = args.status; row.lastError = args.error; this.clearLease(row) }
-    this.record("fail", row, args.workerId, args.claimToken, args.attempt, ok, workerNow, { error: args.error, failStatus: args.status })
-    return ok ? { applied: true, transitionToken: `tt-${++this.tokenSeq}` } : { applied: false, reason: "LEASE_LOST" }
+    this.record("fail", row, args.fence.owner, args.fence.token, args.attempt, ok, workerNow, { error: args.error, failStatus: args.status })
+    return ok ? { applied: true, transitionToken: `tt-${++this.tokenSeq}` } : { applied: false, reason: "fenced-out" }
   }
 
   release(args: ReleaseJobArgs, workerNow: number): JobTransitionResult {
     const row = this.rows.get(args.jobId)
-    if (!row) return { applied: false, reason: "LEASE_LOST" }
-    const ok = this.leaseLive(row, args.workerId, args.claimToken)
+    if (!row) return { applied: false, reason: "fenced-out" }
+    const ok = this.leaseLive(row, args.fence)
     if (ok) {
       row.status = "retrying"; row.attempts = Math.max(0, row.attempts - 1); row.nextAttemptAt = args.nextAttemptAt.getTime()
       row.lastError = args.reason.slice(0, 512); this.clearLease(row)
     }
-    this.record("release", row, args.workerId, args.claimToken, null, ok, workerNow, { nextAttemptAt: args.nextAttemptAt.getTime(), error: args.reason })
-    return ok ? { applied: true } : { applied: false, reason: "LEASE_LOST" }
+    this.record("release", row, args.fence.owner, args.fence.token, null, ok, workerNow, { nextAttemptAt: args.nextAttemptAt.getTime(), error: args.reason })
+    return ok ? { applied: true } : { applied: false, reason: "fenced-out" }
   }
 
   cancelRow(jobId: string): JobTransitionResult {
@@ -398,7 +399,7 @@ export class JobStoreModel {
       cancel: async (args: CancelJobArgs) => this.cancelRow(args.jobId),
       findPending: async (_args: FindPendingArgs) => [],
       // The model counts the attempt when it hands a job out, so `start` only confirms the reservation and returns the counted job.
-      start: async (args) => { const row = this.rows.get(args.jobId); return row && this.leaseLive(row, args.workerId, args.claimToken) ? { applied: true, job: this.toStored(row) } : { applied: false, reason: "LEASE_LOST" } },
+      start: async (args) => { const row = this.rows.get(args.jobId); return row && this.leaseLive(row, args.fence) ? { applied: true, job: this.toStored(row) } : { applied: false, reason: "fenced-out" } },
       capabilities: { reserveStart: true, atomicTerminalHistory: false },
     }
     if (this.hasRelease) store.release = (args) => wrap("release", (workerNow) => this.release(args, workerNow))

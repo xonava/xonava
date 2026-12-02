@@ -1,4 +1,5 @@
 import { encodeExecutionScopeId, type DurableAuthorityProvenanceV1, type ExecutionScope, type Principal } from "../../domain"
+import { createFencingToken, fencingResource, type FencingToken } from "../../domain/fencing"
 import {
   createDurableExecutionAuthority,
   resolveRunAuthority,
@@ -58,9 +59,14 @@ export function testAuthority(scope: ExecutionScope, options: TestAuthorityOptio
   })
 }
 
-/** Gives a stored-job fixture the authority its own scope and version call for, unless it already sets one (null means none). */
-export function withTestAuthority<T extends { readonly executionScope: ExecutionScope; readonly jobVersion: number; authority?: DurableExecutionAuthorityV1 | null | undefined }>(job: T): T {
-  return job.authority === undefined ? { ...job, authority: testAuthority(job.executionScope, { definitionVersion: job.jobVersion }) } : job
+/**
+ * Gives a stored-job fixture the authority its own scope and version call for, unless it already sets one (null means none), and
+ * the fence of its live claim (resource `job:<id>`, the lease owner and the claim token) unless it already sets one.
+ */
+export function withTestAuthority<T extends { readonly id: string; readonly executionScope: ExecutionScope; readonly jobVersion: number; authority?: DurableExecutionAuthorityV1 | null | undefined; leaseOwner?: string | null; claimToken?: string | null; fence?: FencingToken | null }>(job: T): T & { fence: FencingToken | null } {
+  const fence = job.fence !== undefined ? job.fence : job.leaseOwner && job.claimToken ? createFencingToken(fencingResource("job", job.id), job.leaseOwner, job.claimToken) : null
+  const authorized = job.authority === undefined ? { ...job, authority: testAuthority(job.executionScope, { definitionVersion: job.jobVersion }) } : job
+  return { ...authorized, fence }
 }
 
 /** The run context a worker derives for `scope`, for tests that build a job execution context by hand. */

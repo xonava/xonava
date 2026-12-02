@@ -1,3 +1,4 @@
+import type { FencingToken } from "../domain/fencing"
 import type { ExecutionScope } from "../domain/executionScope"
 import type { DurableExecutionAuthorityV1, ExecutionAuthorityContext } from "../security/durableExecutionAuthority"
 import type { BackoffPolicy } from "../resilience/backoff"
@@ -63,7 +64,8 @@ export interface WorkflowInstance {
   readonly updatedAt: Date
 }
 
-export interface WorkflowClaim { readonly instance: WorkflowInstance; readonly workerId: string; readonly claimToken: string }
+/** A claimed instance and the fence (resource `workflow:<id>`) the store created for the claim. */
+export interface WorkflowClaim { readonly instance: WorkflowInstance; readonly fence: FencingToken }
 /**
  * A signal receipt. Receipts are durable; each is consumed at most once (docs/spec/workflow.md, "Signals").
  * Whether a receipt is pending or consumed is store state and is not part of the value handed to steps.

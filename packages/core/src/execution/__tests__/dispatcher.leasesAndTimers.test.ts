@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { jobFence } from "./fenceFixtures"
 import type { JobDefinition, JobExecution, JobResult, JobTransitionResult } from "../types"
 import { deferred, fakeClock, flush, runOnce, type FakeClock, type StoreMocks } from "./executionMutationHarness"
 
 const never = (): Promise<JobResult> => new Promise<JobResult>(() => undefined)
-const claim = { jobId: "job-1", workerId: "w1", claimToken: "claim-secret" }
+const claim = { jobId: "job-1", fence: jobFence("job-1", "w1", "claim-secret") }
 
 afterEach(() => { vi.useRealTimers() })
 
@@ -37,7 +38,7 @@ describe("re-fence before execution", () => {
     const run = await runOnce({ definition: { execute }, prepare: (mocks) => mocks.renewLease.mockResolvedValue(false) })
     expect(execute).not.toHaveBeenCalled()
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job lease was lost", action: "lease_lost" }])
-    expect(run.rec.find("Job lease re-fence rejected")).toEqual([{ severity: "warn", message: "Job lease re-fence rejected", jobId: "job-1", workerId: "w1", claimToken: "[REDACTED]" }])
+    expect(run.rec.find("Job lease re-fence rejected")).toEqual([{ severity: "warn", message: "Job lease re-fence rejected", jobId: "job-1", workerId: "w1", fence: "job:job-1" }])
   })
 
   it("does not run a job whose re-fence threw", async () => {
@@ -287,7 +288,7 @@ describe("heartbeat", () => {
     expect(run.mocks.markRetrying).not.toHaveBeenCalled()
     expect(run.mocks.markFailed).not.toHaveBeenCalled()
     expect(run.mocks.markSucceeded).not.toHaveBeenCalled()
-    expect(run.rec.find("Job heartbeat lease renewal failed")).toEqual([{ severity: "warn", message: "Job heartbeat lease renewal failed", jobId: "job-1", error: "Job lease was lost", claimToken: "[REDACTED]" }])
+    expect(run.rec.find("Job heartbeat lease renewal failed")).toEqual([{ severity: "warn", message: "Job heartbeat lease renewal failed", jobId: "job-1", error: "Job lease was lost", fence: "job:job-1" }])
     expect(run.rec.find("Job lease lost")).toHaveLength(1)
     const renewals = run.mocks.renewLease.mock.calls.length
     expect(renewals).toBe(2)
@@ -307,7 +308,7 @@ describe("heartbeat", () => {
     const run = await h.pending
     expect(run.result.leaseLost).toBe(1)
     expect((captured?.signal?.reason as Error).message).toBe("Job lease was lost")
-    expect(run.rec.find("Job heartbeat lease renewal failed")).toEqual([{ severity: "warn", message: "Job heartbeat lease renewal failed", jobId: "job-1", error: "raw failure", claimToken: "[REDACTED]" }])
+    expect(run.rec.find("Job heartbeat lease renewal failed")).toEqual([{ severity: "warn", message: "Job heartbeat lease renewal failed", jobId: "job-1", error: "raw failure", fence: "job:job-1" }])
   })
 
   it("aborts with the renewal error itself when the store failed with an Error", async () => {

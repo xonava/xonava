@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { scheduleFence } from "./fenceFixtures"
 import { ConfigurationError } from "../../domain"
 import { dispatchDueJobs, type DispatcherConfig } from "../dispatcher"
 import { createJobRegistry } from "../jobRegistry"
@@ -126,7 +127,7 @@ describe("queue_all backlog draining", () => {
     const claim = (): FencedScheduleClaim => ({
       scheduleId: "schedule-1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1,
       tenantId: null, payload: "{}", cronExpression: "0 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "queue_all" },
-      nextRunAt, lastRunAt: null, lastStatus: null, consecutiveFailures: 0, claimToken: "claim-1",
+      nextRunAt, lastRunAt: null, lastStatus: null, consecutiveFailures: 0, fence: scheduleFence("schedule-1", "worker-1", "claim-1"),
     })
     const advances: { nextRunAt: Date | null; lastStatus: string }[] = []
     const scheduleStore: ScheduleStore = {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { fencingResource } from "../../domain/fencing"
 import { forAll, type Rng } from "./harness"
 import { compileScheduleLifecycle, isScheduleEffective, type ScheduleLifecycle } from "../../execution/scheduleLifecycle"
 import { assertFencedScheduleClaim } from "../../execution/scheduleStore"
@@ -140,12 +141,12 @@ describe("schedule lifecycle", () => {
     }, { runs: 400 })
   })
 
-  it("assertFencedScheduleClaim accepts only non-blank string tokens", () => {
+  it("assertFencedScheduleClaim accepts only a fence with a non-empty token for that schedule", () => {
     forAll("fenced schedule claim token validation", (rng) => rng.pick<unknown>(["token", "t", " x ", "", "   ", "\n\t", null, undefined, 0, 1, {}, [], " ", "​"]), (token) => {
-      const valid = typeof token === "string" && token.trim().length > 0
-      const run = () => assertFencedScheduleClaim(token as string | null | undefined, "s1")
+      const valid = typeof token === "string" && token.length > 0
+      const run = () => assertFencedScheduleClaim(token === null || token === undefined ? token : { resource: fencingResource("schedule", "s1"), owner: "w", token: token as string }, "s1")
       if (valid) expect(run).not.toThrow()
-      else expect(run).toThrow(/no claim token/)
+      else expect(run).toThrow(/no fence/)
     }, { runs: 100 })
   })
 })

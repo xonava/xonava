@@ -469,7 +469,7 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
     while (next < claims.length) {
       const claim = claims[next++]!
       const instance = claim.instance
-      const fence = { instanceId: instance.id, workerId: claim.workerId, claimToken: claim.claimToken, revision: instance.revision }
+      const fence: WorkflowFence = { instanceId: instance.id, revision: instance.revision, fence: claim.fence }
       let outcome: ClaimOutcome
       const stepSpan = startSpan(args.tracing, SPAN_NAMES.workflowStep, { kind: "internal", attributes: { [SPAN_ATTRIBUTES.workflowType]: String(instance.workflowType), [SPAN_ATTRIBUTES.workflowVersion]: instance.workflowVersion } })
       try { outcome = await runClaim(args, instance, fence, clock, now) } catch (error) {

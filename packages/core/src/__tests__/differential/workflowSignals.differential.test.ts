@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { workflowFence } from "../../execution/__tests__/fenceFixtures"
 import { forAllAsync, scaledRuns, type Rng } from "./harness"
 import { drive, flush, ManualClock, MemoryWorkflowStore, signalKey, signalLedgerViolations } from "./workflowFixtures"
 import { buildWorld, generateSignalWorld, LEASE_MS, STEP_TIMEOUT_MS, stableJson, type Behavior, type StepSpec, type World, type WorldSpec } from "./workflowWorld"
@@ -216,7 +217,7 @@ describe("workflow signal buffering — delivery contract", () => {
               // A real `wait` commit: it parks the instance, unless a receipt of that name is already buffered (then the oldest is consumed at once).
               const leased = { ...base, status: "pending" as const, waitingSignal: null, wakeAt: null, resumeSignalId: null, leaseOwner: "w", claimToken: "t", leaseExpiresAt: new Date(clock.current + 1_000) }
               store.rows.set(op.id, leased)
-              const accepted = await store.commit({ instanceId: op.id, workerId: "w", claimToken: "t", revision: leased.revision }, { ...leased, status: "waiting", waitingSignal: "go", leaseOwner: null, claimToken: null, leaseExpiresAt: null })
+              const accepted = await store.commit({ instanceId: op.id, fence: workflowFence(op.id, "w", "t"), revision: leased.revision }, { ...leased, status: "waiting", waitingSignal: "go", leaseOwner: null, claimToken: null, leaseExpiresAt: null })
               expect(accepted, "the wait commit is accepted").toBe(true)
               const oldest = o.receipts.find((receipt) => receipt.name === "go" && !receipt.consumed)
               if (oldest) {

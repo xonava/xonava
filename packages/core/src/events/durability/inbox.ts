@@ -1,6 +1,7 @@
 import type { IoContext } from "../../operation/deadline"
 import type { DurableAuthorityProvenanceV1, ExecutionScopeId } from "../../domain"
 import type { DurableExecutionAuthorityV1 } from "../../security/durableExecutionAuthority"
+import type { FencingToken } from "../../domain/fencing"
 import type { ReplayGrant } from "./replayGrant"
 
 export type InboxState = "pending" | "claimed" | "retry_scheduled" | "processed" | "dead_lettered"
@@ -63,9 +64,10 @@ export interface InboxPort {
    * exhausted instead of claiming it.
    */
   claim(key: InboxKey, owner: string, leaseMs: number, maxAttempts?: number, io?: IoContext): Promise<InboxRecord | null>
-  renew(key: InboxKey, token: string, leaseMs: number, io?: IoContext): Promise<InboxRecord>
-  acknowledge<T>(key: InboxKey, token: string, localMutation: (transaction?: unknown) => Promise<T>, io?: IoContext): Promise<{ record: InboxRecord; result: T }>
-  scheduleRetry(key: InboxKey, token: string, failureCode: string, delayMs: number, maxAttempts: number, io?: IoContext): Promise<InboxRecord>
-  deadLetter(key: InboxKey, token: string, failureCode: string, io?: IoContext): Promise<InboxRecord>
+  /** Every method below that takes `fence` throws `FencedOutError` unless it is the live, unexpired claim of exactly this record (`inboxClaimFence`). */
+  renew(key: InboxKey, fence: FencingToken, leaseMs: number, io?: IoContext): Promise<InboxRecord>
+  acknowledge<T>(key: InboxKey, fence: FencingToken, localMutation: (transaction?: unknown) => Promise<T>, io?: IoContext): Promise<{ record: InboxRecord; result: T }>
+  scheduleRetry(key: InboxKey, fence: FencingToken, failureCode: string, delayMs: number, maxAttempts: number, io?: IoContext): Promise<InboxRecord>
+  deadLetter(key: InboxKey, fence: FencingToken, failureCode: string, io?: IoContext): Promise<InboxRecord>
   replay(key: InboxKey, request: InboxReplayRequest, io?: IoContext): Promise<InboxRecord>
 }

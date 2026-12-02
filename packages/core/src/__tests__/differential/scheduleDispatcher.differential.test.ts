@@ -552,8 +552,8 @@ class Runner {
         const expected = fin.advances[position]!.args
         const where = `${label} ${id} advance #${position}`
         expect(event.args.scheduleId).toBe(id)
-        expect(event.args.workerId, where).toBe(workerId)
-        expect(event.args.claimToken, where).toBe(record.claim.claimToken)
+        expect(event.args.fence.owner, where).toBe(workerId)
+        expect(event.args.fence, where).toEqual(record.claim.fence)
         expect(event.args.nextRunAt === null ? null : event.args.nextRunAt.getTime(), `${where}: nextRunAt (${event.args.lastStatus})`).toBe(expected.nextRunAt)
         expect(event.args.lastRunAt.getTime(), where).toBe(expected.lastRunAt)
         expect(event.args.lastStatus, where).toBe(expected.lastStatus)

@@ -8,7 +8,7 @@ import type { ConsumerDefinition } from "../consumerDefinition"
 import type { InboxKey, InboxPort, InboxRecord } from "./inbox"
 import type { EventPublisher, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxStore } from "./outboxStore"
 import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanFailed, endSpanOk, endSpanError, guardTracing, startSpan, type TracingPort, type SpanHandle } from "../../telemetry/tracing"
-import { MAX_DELIVERY_RETRY_DELAY_MS, normalizeDeliveryFailureCode } from "./delivery"
+import { MAX_DELIVERY_RETRY_DELAY_MS, inboxClaimFence, normalizeDeliveryFailureCode, outboxClaimFence } from "./delivery"
 
 /**
  * Reference runners for one outbox message and one inbox message. They own
@@ -119,7 +119,7 @@ async function deliverOutboxMessageTraced(args: DeliverOutboxMessageArgs, startD
   // A claim of an exhausted record dead-letters it instead of starting another attempt.
   if (claimed?.state === "dead_lettered") return { outcome: "dead_lettered", record: claimed }
   if (!claimed || !claimed.claim) return { outcome: "not_claimable", record: claimed }
-  const token = claimed.claim.token
+  const fence = outboxClaimFence(claimed)!
   const deliverSpan = startDeliverSpan(claimed.envelope)
   const publishSpan = startSpan(args.tracing, SPAN_NAMES.outboxPublish, { kind: "producer", parent: deliverSpan, attributes: { [SPAN_ATTRIBUTES.outboxEventType]: String(claimed.envelope.eventType) } })
   try {
@@ -133,7 +133,7 @@ async function deliverOutboxMessageTraced(args: DeliverOutboxMessageArgs, startD
     const maxAttempts = permanent ? claimed.attempt : policy.maxAttempts
     const delayMs = permanent || !canRetryAfter(policy, claimed.attempt) ? 0 : Math.min(MAX_DELIVERY_RETRY_DELAY_MS, computeBackoffDelayMs(policy, claimed.attempt, args.random))
     try {
-      const record = await args.store.recordFailure(args.key, token, failureCode(error), delayMs, maxAttempts)
+      const record = await args.store.recordFailure(args.key, fence, failureCode(error), delayMs, maxAttempts)
       return { outcome: record.state === "dead_lettered" ? "dead_lettered" : "retry_scheduled", record }
     } catch (transitionError) {
       if (transitionError instanceof StaleClaimError) return { outcome: "lease_lost", record: claimed }
@@ -141,7 +141,7 @@ async function deliverOutboxMessageTraced(args: DeliverOutboxMessageArgs, startD
     }
   }
   try {
-    return { outcome: "published", record: await args.store.markPublished(args.key, token) }
+    return { outcome: "published", record: await args.store.markPublished(args.key, fence) }
   } catch (error) {
     // Published but not recorded: it will be published again (at-least-once).
     if (error instanceof StaleClaimError) return { outcome: "lease_lost", record: claimed }
@@ -225,12 +225,12 @@ async function consumeInboxMessageUntraced<T>(args: ConsumeInboxMessageArgs<T>):
   // A claim of an exhausted record dead-letters it instead of starting another attempt.
   if (claimed?.state === "dead_lettered") return { outcome: "dead_lettered", record: claimed }
   if (!claimed || !claimed.claim) return { outcome: "not_claimable", record: claimed }
-  const token = claimed.claim.token
+  const fence = inboxClaimFence(claimed)!
   const fail = async (code: string, permanent: boolean): Promise<{ outcome: DeliveryOutcome; record: InboxRecord | null }> => {
     try {
       const record = permanent
-        ? await args.inbox.deadLetter(key, token, code)
-        : await args.inbox.scheduleRetry(key, token, code, consumerDelay(consumer, claimed.attempt, args.random), maxAttempts)
+        ? await args.inbox.deadLetter(key, fence, code)
+        : await args.inbox.scheduleRetry(key, fence, code, consumerDelay(consumer, claimed.attempt, args.random), maxAttempts)
       return { outcome: record.state === "dead_lettered" ? "dead_lettered" : "retry_scheduled", record }
     } catch (error) {
       if (error instanceof StaleClaimError) return { outcome: "lease_lost", record: claimed }
@@ -242,7 +242,7 @@ async function consumeInboxMessageUntraced<T>(args: ConsumeInboxMessageArgs<T>):
   if (!consumer.acceptedPayloadVersions.includes(envelope.payloadVersion)) return fail("UNSUPPORTED_PAYLOAD_VERSION", false)
   try {
     const acknowledged = await withDeadline(args.signal, timeoutMs, (signal) =>
-      args.inbox.acknowledge(key, token, (transaction) => args.handle({ envelope, ...(transaction !== undefined ? { transaction } : {}), signal, attempt: claimed.attempt })))
+      args.inbox.acknowledge(key, fence, (transaction) => args.handle({ envelope, ...(transaction !== undefined ? { transaction } : {}), signal, attempt: claimed.attempt })))
     return { outcome: "processed", record: acknowledged.record, result: acknowledged.result }
   } catch (error) {
     if (error instanceof StaleClaimError) return { outcome: "lease_lost", record: claimed }

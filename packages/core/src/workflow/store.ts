@@ -1,4 +1,5 @@
 import type { IoContext } from "../operation/deadline"
+import type { FencingToken } from "../domain/fencing"
 import type { ExecutionScope } from "../domain/executionScope"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal } from "../workflow/types"
 import { WorkflowDefinitionError } from "./workflowErrors"
@@ -37,7 +38,12 @@ export function encodeStartAuthority(input: Pick<StartWorkflowInput, "authority"
   }
   return encodeDurableExecutionAuthority(authority)
 }
-export interface WorkflowFence { readonly instanceId: string; readonly workerId: string; readonly claimToken: string; readonly revision: number }
+/**
+ * Proof of a workflow claim: the instance, the revision the claim was taken at, and the `fence` (resource `workflow:<id>`) the
+ * store returned in the `WorkflowClaim`. A store refuses a fence whose resource is not `instanceId`'s, whose token or owner is
+ * not the live one, whose lease has expired, or whose revision is not the instance's current revision.
+ */
+export interface WorkflowFence { readonly instanceId: string; readonly revision: number; readonly fence: FencingToken }
 
 /**
  * How a receipt id is deduplicated. `"instance"` (the default): the id is unique per workflow instance, so the same id on

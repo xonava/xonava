@@ -6,6 +6,8 @@ import { materializeDueSchedules } from "../scheduleDispatcher"
 import type { JobStore, StoredJob } from "../types"
 import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
 import { assertFencedScheduleClaim } from "../scheduleStore"
+import { createFencingToken, fencingResource } from "../../domain/fencing"
+import { scheduleFence } from "./fenceFixtures"
 import { testAuthority, testRunAuthority } from "./authorityFixtures"
 import { asReserved, reserveStartFixture } from "./jobStoreStartFixture"
 
@@ -29,6 +31,7 @@ function makeStoredJob(overrides: Partial<StoredJob> = {}): StoredJob {
     leaseOwner: "worker-1",
     leaseExpiresAt: new Date(Date.now() + 10_000),
     claimToken: "claim-1",
+    fence: createFencingToken(fencingResource("job", "job-1"), "worker-1", "claim-1"),
     idempotencyKey: null,
     fingerprint: "fp",
     correlationId: null,
@@ -44,10 +47,13 @@ function makeStoredJob(overrides: Partial<StoredJob> = {}): StoredJob {
 
 describe("P1-08 fencing + P2-04 observability", () => {
   it("assertFencedScheduleClaim validates token presence", () => {
-    expect(() => assertFencedScheduleClaim("tok", "sched-1")).not.toThrow()
-    expect(() => assertFencedScheduleClaim(null, "sched-1")).toThrow("no claim token")
-    expect(() => assertFencedScheduleClaim("", "sched-1")).toThrow("no claim token")
-    expect(() => assertFencedScheduleClaim("   ", "sched-1")).toThrow("no claim token")
+    const fence = createFencingToken(fencingResource("schedule", "sched-1"), "worker-1", "tok")
+    expect(() => assertFencedScheduleClaim(fence, "sched-1")).not.toThrow()
+    expect(() => assertFencedScheduleClaim(null, "sched-1")).toThrow("no fence")
+    expect(() => assertFencedScheduleClaim(undefined, "sched-1")).toThrow("no fence")
+    expect(() => assertFencedScheduleClaim({ ...fence, token: "" }, "sched-1")).toThrow("no fence")
+    expect(() => assertFencedScheduleClaim(fence, "sched-2")).toThrow("no fence")
+    expect(() => assertFencedScheduleClaim(createFencingToken(fencingResource("job", "sched-1"), "worker-1", "tok"), "sched-1")).toThrow("no fence")
   })
 
   it("dispatcher logs claimed count and batch completion", async () => {
@@ -67,7 +73,7 @@ describe("P1-08 fencing + P2-04 observability", () => {
   })
 
   it("dispatcher warns when claimed job has no claim token (fencing)", async () => {
-    const job = makeStoredJob({ claimToken: null })
+    const job = makeStoredJob({ claimToken: null, fence: null })
     const store: JobStore = {
       enqueue: vi.fn(), getById: vi.fn(), getByCorrelationId: vi.fn(), getLatestPriorScheduleExecution: vi.fn(), getByIdempotencyKey: vi.fn(),
       claimDue: vi.fn(async () => [asReserved(job)]), renewLease: vi.fn(async () => true),
@@ -98,7 +104,7 @@ describe("P1-08 fencing + P2-04 observability", () => {
 
   it("scheduleDispatcher double-fences enqueue and logs occurrence enqueue", async () => {
     const claim: FencedScheduleClaim = {
-      scheduleId: "sched-1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "0 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, claimToken: "claim-1",
+      scheduleId: "sched-1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "0 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, fence: scheduleFence("sched-1", "worker-1", "claim-1"),
     }
     const renewScheduleLease = vi.fn(async () => true)
     const advanceSchedule = vi.fn(async () => true)
@@ -121,7 +127,7 @@ describe("P1-08 fencing + P2-04 observability", () => {
 
   it("scheduleDispatcher logs best-effort advance failure", async () => {
     const claim: FencedScheduleClaim = {
-      scheduleId: "sched-2", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "not-json", cronExpression: "0 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, claimToken: "claim-2",
+      scheduleId: "sched-2", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "not-json", cronExpression: "0 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, fence: scheduleFence("sched-2", "worker-1", "claim-2"),
     }
     const scheduleStore: ScheduleStore = {
       claimDueSchedules: vi.fn(async () => [claim]),

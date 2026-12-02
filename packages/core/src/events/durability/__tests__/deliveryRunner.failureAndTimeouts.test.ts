@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
+import type { FencingToken } from "../../../domain/fencing"
 import { deliverOutboxMessage, consumeInboxMessage, createInboxRecord } from "../deliveryRunner"
 import type { InboxKey, InboxPort, InboxRecord } from "../inbox"
 import type { OutboxDeliveryKey, OutboxDeliveryRecord, OutboxStore } from "../outboxStore"
@@ -39,7 +40,7 @@ describe("outbox failure classification", () => {
   it("records DELIVERY_FAILED for a thrown null", async () => {
     const { result, call } = await failWith(null)
     expect(result.outcome).toBe("retry_scheduled")
-    expect(call).toEqual([key, "tok", "DELIVERY_FAILED", 1000, 5])
+    expect(call).toEqual([key, expect.objectContaining({ owner: "w", token: "tok" }), "DELIVERY_FAILED", 1000, 5])
   })
 
   it("ignores a code carried by a thrown function", async () => {
@@ -56,11 +57,11 @@ describe("outbox failure classification", () => {
   })
 
   it("schedules backoff for a transient failure and none for exhausted or permanent ones", async () => {
-    expect((await failWith(new Error("x"), 1)).call).toEqual([key, "tok", "Error", 1000, 5])
-    expect((await failWith(new Error("x"), 2)).call).toEqual([key, "tok", "Error", 2000, 5])
-    expect((await failWith(new Error("x"), 5)).call).toEqual([key, "tok", "Error", 0, 5])
-    expect((await failWith(new ConfigurationError("bad"), 1)).call).toEqual([key, "tok", "CONFIGURATION_ERROR", 0, 1])
-    expect((await failWith(new ConfigurationError("bad"), 3)).call).toEqual([key, "tok", "CONFIGURATION_ERROR", 0, 3])
+    expect((await failWith(new Error("x"), 1)).call).toEqual([key, expect.objectContaining({ owner: "w", token: "tok" }), "Error", 1000, 5])
+    expect((await failWith(new Error("x"), 2)).call).toEqual([key, expect.objectContaining({ owner: "w", token: "tok" }), "Error", 2000, 5])
+    expect((await failWith(new Error("x"), 5)).call).toEqual([key, expect.objectContaining({ owner: "w", token: "tok" }), "Error", 0, 5])
+    expect((await failWith(new ConfigurationError("bad"), 1)).call).toEqual([key, expect.objectContaining({ owner: "w", token: "tok" }), "CONFIGURATION_ERROR", 0, 1])
+    expect((await failWith(new ConfigurationError("bad"), 3)).call).toEqual([key, expect.objectContaining({ owner: "w", token: "tok" }), "CONFIGURATION_ERROR", 0, 3])
   })
 
   it("reports lease_lost when recording the failure meets a stale claim and rethrows other errors", async () => {
@@ -185,7 +186,7 @@ describe("consumeInboxMessage", () => {
     const claimFn = vi.fn(o.claim ?? (async () => claimedInbox))
     const scheduleRetry = vi.fn(o.scheduleRetry ?? (async () => ({ ...claimedInbox, state: "retry_scheduled" as const, claim: null })))
     const deadLetter = vi.fn(o.deadLetter ?? (async () => ({ ...claimedInbox, state: "dead_lettered" as const, claim: null })))
-    const acknowledge = vi.fn(o.acknowledge ?? (async <T>(_k: InboxKey, _t: string, mutation: (transaction?: unknown) => Promise<T>) => ({ record: { ...claimedInbox, state: "processed" as const, claim: null }, result: await mutation() })))
+    const acknowledge = vi.fn(o.acknowledge ?? (async <T>(_k: InboxKey, _t: FencingToken, mutation: (transaction?: unknown) => Promise<T>) => ({ record: { ...claimedInbox, state: "processed" as const, claim: null }, result: await mutation() })))
     const inbox: InboxPort = { observe, get: unused, claim: claimFn, renew: unused, acknowledge: acknowledge as InboxPort["acknowledge"], scheduleRetry, deadLetter, replay: unused }
     return { inbox, observe, claim: claimFn, scheduleRetry, deadLetter, acknowledge }
   }
@@ -241,9 +242,9 @@ describe("consumeInboxMessage", () => {
   it("passes the transaction to the handler only when the store provides one", async () => {
     const seen: Array<Record<string, unknown>> = []
     const handle = async (context: Record<string, unknown>): Promise<string> => { seen.push(context); return "ok" }
-    const withTx = inboxPort({ acknowledge: async <T>(_k: InboxKey, _t: string, mutation: (transaction?: unknown) => Promise<T>) => ({ record: claimedInbox, result: await mutation("tx-1") }) })
+    const withTx = inboxPort({ acknowledge: async <T>(_k: InboxKey, _t: FencingToken, mutation: (transaction?: unknown) => Promise<T>) => ({ record: claimedInbox, result: await mutation("tx-1") }) })
     expect((await run(withTx.inbox, { handle })).result).toBe("ok")
-    const withoutTx = inboxPort({ acknowledge: async <T>(_k: InboxKey, _t: string, mutation: (transaction?: unknown) => Promise<T>) => ({ record: claimedInbox, result: await mutation(undefined) }) })
+    const withoutTx = inboxPort({ acknowledge: async <T>(_k: InboxKey, _t: FencingToken, mutation: (transaction?: unknown) => Promise<T>) => ({ record: claimedInbox, result: await mutation(undefined) }) })
     await run(withoutTx.inbox, { handle })
     expect(seen[0]).toMatchObject({ envelope, transaction: "tx-1", attempt: 2 })
     expect(seen[0]?.signal).toBeInstanceOf(AbortSignal)
@@ -262,14 +263,14 @@ describe("consumeInboxMessage", () => {
     const { inbox, scheduleRetry } = inboxPort({ acknowledge: async () => { throw Object.assign(new Error("x"), { code: "DOWNSTREAM_DOWN" }) } })
     const result = await run(inbox)
     expect(result.outcome).toBe("retry_scheduled")
-    expect(scheduleRetry).toHaveBeenCalledWith(inboxKey, "tok", "DOWNSTREAM_DOWN", 100, 3)
+    expect(scheduleRetry).toHaveBeenCalledWith(inboxKey, expect.objectContaining({ owner: "w", token: "tok" }), "DOWNSTREAM_DOWN", 100, 3)
   })
 
   it("dead-letters a permanent handler failure", async () => {
     const { inbox, deadLetter, scheduleRetry } = inboxPort({ acknowledge: async () => { throw new ConfigurationError("bad") } })
     const result = await run(inbox)
     expect(result.outcome).toBe("dead_lettered")
-    expect(deadLetter).toHaveBeenCalledWith(inboxKey, "tok", "CONFIGURATION_ERROR")
+    expect(deadLetter).toHaveBeenCalledWith(inboxKey, expect.objectContaining({ owner: "w", token: "tok" }), "CONFIGURATION_ERROR")
     expect(scheduleRetry).not.toHaveBeenCalled()
   })
 
@@ -278,7 +279,7 @@ describe("consumeInboxMessage", () => {
     const { inbox, scheduleRetry, acknowledge } = inboxPort()
     const result = await run(inbox, { envelope: { ...envelope, payloadVersion: 9 } as EventEnvelope, handle })
     expect(result.outcome).toBe("retry_scheduled")
-    expect(scheduleRetry).toHaveBeenCalledWith(inboxKey, "tok", "UNSUPPORTED_PAYLOAD_VERSION", 100, 3)
+    expect(scheduleRetry).toHaveBeenCalledWith(inboxKey, expect.objectContaining({ owner: "w", token: "tok" }), "UNSUPPORTED_PAYLOAD_VERSION", 100, 3)
     expect(handle).not.toHaveBeenCalled()
     expect(acknowledge).not.toHaveBeenCalled()
   })
