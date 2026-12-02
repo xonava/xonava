@@ -4,7 +4,7 @@ import { MAX_IDEMPOTENCY_KEY_LENGTH } from "../http/idempotency"
 import { MAX_LIST_PAGE } from "../http/crudHandlers/types"
 import { DEFAULT_MAX_QUERY_JSON_BYTES, DEFAULT_MAX_SORT_KEYS } from "../http/filterInterop"
 import { DEFAULT_MAX_QUERY_PARAMETER_BYTES } from "../http/requestBody"
-import { resolveCrudRoutes, type ResolvedCrudRoute } from "./crudRoutes"
+import { crudIdempotencyMode, crudVersionField, resolveCrudRoutes, type ResolvedCrudRoute } from "./crudRoutes"
 import { ERROR_ISSUE_SCHEMA, ERROR_SCHEMA, ERROR_SCHEMA_NAME, errorResponse, errorShapes, successHeaders, type CrudAction, type ErrorShape } from "./errorResponses"
 import { fieldSchema } from "./fieldSchema"
 import type { OpenApiCompiledInput, OpenApiCrudResource, OpenApiDocument, OpenApiJson, OpenApiJsonObject, OpenApiOptions } from "./types"
@@ -152,11 +152,8 @@ function idParameter(resource: OpenApiCrudResource): OpenApiJsonObject {
 }
 
 function versionFieldOf(resource: OpenApiCrudResource): string | undefined {
-  return resource.definition.optimisticConcurrency?.versionField ?? resource.definition.entity.versionField
+  return crudVersionField(resource.definition)
 }
-
-// Every built-in CRUD write operation declares `idempotency: { mode: "required" }` (0.6.0), so its routes always require the header.
-const CRUD_WRITES_REQUIRE_IDEMPOTENCY_KEY = true
 
 function idempotencyParameter(required: boolean): OpenApiJsonObject {
   return {
@@ -194,7 +191,7 @@ function planOperation(resource: OpenApiCrudResource, route: ResolvedCrudRoute):
   return {
     resource,
     route,
-    shapes: errorShapes({ action: route.action, idempotencyRequired: CRUD_WRITES_REQUIRE_IDEMPOTENCY_KEY, versioned: versionFieldOf(resource) !== undefined, rateLimited: resource.definition.rateLimit[route.action] !== undefined }),
+    shapes: errorShapes({ action: route.action, idempotencyRequired: crudIdempotencyMode(route.action) === "required", versioned: versionFieldOf(resource) !== undefined, rateLimited: resource.definition.rateLimit[route.action] !== undefined }),
   }
 }
 
@@ -207,7 +204,7 @@ function buildOperation(planned: PlannedOperation, security: readonly OpenApiJso
   if (seenOperations.has(operationId)) fail(`Operation id "${operationId}" is used by two modules.`)
   seenOperations.add(operationId)
   const versionField = versionFieldOf(resource)
-  const idempotency = CRUD_WRITES_REQUIRE_IDEMPOTENCY_KEY
+  const idempotency = crudIdempotencyMode(action) === "required"
   const parameters: OpenApiJson[] = []
   if (action === "detail" || action === "update" || action === "delete") parameters.push(idParameter(resource))
   if (action === "list") parameters.push(...listQueryParameters(resource))

@@ -2,6 +2,26 @@ import { ConfigurationError } from "@xonava/core/domain"
 import type { CrudAction } from "./errorResponses"
 import type { OpenApiCrudResource } from "./types"
 
+/** The idempotency policy modes an operation declares (`idempotency` on its definition). */
+export type CrudIdempotencyMode = "required" | "derived" | "forbidden"
+
+/**
+ * The idempotency policy of a built-in CRUD operation: every write (create, update, delete) declares `{ mode: "required" }`,
+ * and reads are not idempotent operations. The OpenAPI generator and the typed client both read the policy here, so a document
+ * and a client cannot disagree about whether `Idempotency-Key` is sent.
+ */
+export function crudIdempotencyMode(action: CrudAction): CrudIdempotencyMode | undefined {
+  return action === "create" || action === "update" || action === "delete" ? "required" : undefined
+}
+
+/** The field an entity's optimistic concurrency uses, when it has one: `If-Match` carries its value on update and delete. */
+export function crudVersionField(definition: CrudRouteSource["definition"]): string | undefined {
+  return definition.optimisticConcurrency?.versionField ?? definition.entity.versionField
+}
+
+/** What route resolution reads of a mounted `CRUD()` module: its compiled definition and route bindings. */
+export type CrudRouteSource = Pick<OpenApiCrudResource, "definition" | "routeBindings">
+
 export const CRUD_ACTIONS: readonly CrudAction[] = ["list", "detail", "create", "update", "delete"]
 
 const METHOD_BY_ACTION: Readonly<Record<CrudAction, string>> = { list: "GET", detail: "GET", create: "POST", update: "PATCH", delete: "DELETE" }
@@ -34,7 +54,7 @@ function validateCollectionPath(where: string, path: string): void {
  * routers do: collection routes (list, create) share one path, record routes (detail, update, delete) share that path plus
  * `/:id`, each with its own method, and a route the entity disables has no binding.
  */
-export function resolveCrudRoutes(resource: OpenApiCrudResource): readonly ResolvedCrudRoute[] {
+export function resolveCrudRoutes(resource: CrudRouteSource): readonly ResolvedCrudRoute[] {
   const { definition, routeBindings } = resource
   const module = definition.moduleKey
   const resolved: Array<{ action: CrudAction; routeKey: string; method: string; path: string }> = []

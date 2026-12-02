@@ -294,6 +294,10 @@ await writeFile("openapi.json", `${JSON.stringify(document, null, 2)}\n`)
 
 A route the entity disables is not documented, and a binding that does not match its handler (the wrong method, an operation key other than `<moduleKey>.<action>`, a record path that does not end in `/:id`) or a field type that has no JSON Schema is a `ConfigurationError`. Request bodies are built from the entity fields, not from your validation schemas: hold the document to your handlers with `assertOpenApiMatchesHandlers` from `@xonava/testing/openapi` (see [testing](testing.md#holding-an-openapi-document-to-the-handlers)).
 
+## Typed client
+
+`createCrudClient` in `@xonava/adapters/client` is a typed Fetch client for the same routes. See [typed client](client.md).
+
 ## Verification
 
 Run the transport and real-framework tests with:
