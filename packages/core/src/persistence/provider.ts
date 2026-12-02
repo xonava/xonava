@@ -298,7 +298,7 @@ export type TenantScopedAtomicBatchPlan<TCommand = unknown> = AtomicBatchPlan<TC
 
 export interface AtomicBatchProvider<TCommand = unknown> extends PersistenceProvider {
   readonly capabilities: PersistenceCapabilities & { atomicBatch: true; atomicBatchScope?: "unscoped" }
-  executeAtomicBatch(plan: AtomicBatchPlan<TCommand>): Promise<AtomicBatchResult>
+  executeAtomicBatch(plan: AtomicBatchPlan<TCommand>, io?: IoContext): Promise<AtomicBatchResult>
 }
 
 export interface TenantScopedAtomicBatchProvider<TCommand = unknown> extends PersistenceProvider {
@@ -306,7 +306,7 @@ export interface TenantScopedAtomicBatchProvider<TCommand = unknown> extends Per
   /** The scoped provider's adapter-owned command encoder. */
   readonly tenantId: string
   readonly commandEncoder: TenantScopedAtomicBatchCommandEncoder<TCommand>
-  executeAtomicBatch(plan: TenantScopedAtomicBatchPlan<TCommand>): Promise<AtomicBatchResult>
+  executeAtomicBatch(plan: TenantScopedAtomicBatchPlan<TCommand>, io?: IoContext): Promise<AtomicBatchResult>
 }
 
 export type AtomicBatchCapableProvider<TCommand = unknown> =

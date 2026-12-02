@@ -84,7 +84,7 @@ const methods = ports.flatMap(([port, spec]) => Object.entries(spec).map(([metho
 describe("the I/O port inventory", () => {
   it("covers every port the framework adapters implement", () => {
     expect(ports.map(([name]) => name)).toEqual([
-      "repository", "cache", "rateLimitStore", "idempotency", "outboxSink", "auditSink", "auditRetention", "outboxStore", "eventPublisher",
+      "repository", "atomicBatch", "cache", "rateLimitStore", "idempotency", "outboxSink", "auditSink", "auditRetention", "outboxStore", "eventPublisher",
       "deliveryRetention", "inbox", "lease", "jobStore", "jobRetention", "jobProgress", "scheduleStore", "workflowStore", "workflowSignalRetention",
       "sequenceStore", "temporalHistory",
     ])
@@ -93,6 +93,7 @@ describe("the I/O port inventory", () => {
 
   it("pins every slot to the port's signature: io is the parameter after the last declared one", () => {
     expect(IO_PORT_SPECS).toEqual({
+      atomicBatch: { executeAtomicBatch: 1, executeSemanticAtomicBatch: 1 },
       repository: { findById: 1, findOneWhere: 1, countUpTo: 2, findMany: 1, insert: 1, bulkInsert: 1, update: 3, updateOneWhere: 3, updateOneWhereReturning: 3, updateManyWhere: 3, delete: 2, deleteWhere: 2, findByIdForUpdate: 1, updateVersionedBatch: 2, deleteVersionedBatch: 2 },
       cache: { get: 1, set: 3, delete: 1, has: 1, clear: 0, addToTag: 2, getTagKeys: 1, deleteTag: 1, getTagGeneration: 1, advanceTagGeneration: 1 },
       rateLimitStore: { increment: 2, consume: 1, incrementAtomically: 2, consumeAtomically: 1 },
