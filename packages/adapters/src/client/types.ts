@@ -1,0 +1,138 @@
+import type { CompiledEntityDefinition } from "@xonava/core/entity"
+import type { CrudRouteBindings } from "../server"
+
+/** A mounted `CRUD()` module as the client reads it: the compiled entity definition and the compiled route bindings. */
+export interface CrudClientResource<TDefinition extends CompiledEntityDefinition<any, any, any, any, any, any, any> = CompiledEntityDefinition<any, any, any, any, any, any, any>> {
+  readonly definition: TDefinition
+  /** A binding for every route the entity enables, as `CRUD()`'s request normalization holds them. */
+  readonly routeBindings: CrudRouteBindings
+}
+
+export type CrudClientResources = Readonly<Record<string, CrudClientResource>>
+
+export interface CrudClientOptions {
+  /** Where the routes are served, without a trailing path the bindings already carry: `https://api.example.com`. */
+  readonly baseUrl: string
+  /** The Fetch implementation. Defaults to the global `fetch`, looked up on every call. */
+  readonly fetch?: (input: string, init: RequestInit) => Promise<Response>
+  /** Headers sent with every request (an `Authorization` token, a CSRF token). A function is called once per request. The client's own headers win. */
+  readonly headers?: Readonly<Record<string, string>> | (() => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>)
+  /** Generates the `Idempotency-Key` of a write that needs one. Defaults to `crypto.randomUUID()`. */
+  readonly idempotencyKey?: () => string
+  /** Sent as the Fetch `credentials` mode; set `"include"` for a cookie session on another origin. */
+  readonly credentials?: RequestCredentials
+}
+
+/** Options every call takes. */
+export interface CrudCallOptions {
+  readonly signal?: AbortSignal
+}
+
+/** Options of a write that needs an `Idempotency-Key`: pass the key of an earlier attempt to retry it. */
+export interface CrudWriteOptions extends CrudCallOptions {
+  readonly idempotencyKey?: string
+}
+
+/**
+ * Options of an update or a delete. `version` is required: an entity that enables update or delete routes must have a version
+ * field (`defineEntity` refuses it otherwise), and the handler answers 428 without `If-Match`. Pass the `version` value of the
+ * record you read.
+ */
+export interface CrudVersionedWriteOptions extends CrudWriteOptions {
+  readonly version: number
+}
+
+export interface CrudFilterCondition {
+  readonly field: string
+  readonly operator: string
+  readonly value?: unknown
+  readonly logic?: "AND" | "OR"
+  readonly conditions?: readonly CrudFilterCondition[]
+}
+
+/** The list query the framework's default list schema reads. An entity with its own `listQuery` schema is typed from that schema instead. */
+export interface CrudDefaultListQuery {
+  readonly page?: number
+  readonly pageSize?: number
+  readonly sorting?: readonly { readonly id: string; readonly desc?: boolean }[]
+  readonly filters?: { readonly logic?: "AND" | "OR"; readonly search?: string; readonly conditions?: readonly CrudFilterCondition[] }
+  /** Field names to return; sent comma-separated. */
+  readonly fields?: readonly string[]
+  readonly consistency?: "eventual" | "session" | "strong"
+  readonly cursor?: string
+  readonly before?: string
+  readonly limit?: number
+}
+
+/**
+ * A record as a caller receives it. Every field is optional because field-level read policy can omit any field and `fields`
+ * narrows a list to the fields asked for. A field the policy masks arrives as a masked string (`j***@example.com`, `***1234`)
+ * whatever its declared type, so each field is its declared type or `string`.
+ */
+export type CrudRecord<TRow> = { readonly [K in keyof TRow]?: TRow[K] | string }
+
+export interface CrudPage<TRow> {
+  readonly rows: readonly CrudRecord<TRow>[]
+  /** Offset pages only. */
+  readonly rowCount?: number
+  readonly page: number
+  readonly pageSize: number
+  /** Cursor pagination state, when the route paginates by cursor. */
+  readonly pageInfo?: { readonly kind: string; readonly [key: string]: unknown }
+}
+
+/** The body of a create or update the caller may not read back: the write was applied. */
+export interface CreatedOutsideReadScope { readonly success: true; readonly reason: "CREATED_OUTSIDE_READ_SCOPE" }
+export interface UpdatedOutsideReadScope { readonly success: true; readonly reason: "UPDATED_OUTSIDE_READ_SCOPE" }
+
+/** The parts of a response every result carries. */
+export interface CrudResponseMeta {
+  readonly status: number
+  readonly headers: Headers
+  /** The `x-request-id` the server assigned, when it sent one. */
+  readonly requestId: string | undefined
+}
+
+/** A response with an HTTP error status, decoded from the error envelope. The client does not throw for these. */
+export interface CrudFailure extends CrudResponseMeta {
+  readonly ok: false
+  readonly error: { readonly code: string; readonly message: string; readonly details: unknown }
+  /** Seconds from `Retry-After` (429, 503), when the server sent a number. */
+  readonly retryAfterSeconds: number | undefined
+}
+
+export type CrudSuccess<TOutcome extends string, TData> = CrudResponseMeta & { readonly ok: true; readonly outcome: TOutcome; readonly data: TData }
+
+/** The `Idempotency-Key` a write was sent with: reuse it to retry the same write. */
+export interface CrudWriteKey { readonly idempotencyKey: string }
+
+export type CrudListResult<TRow> = CrudSuccess<"page", CrudPage<TRow>> | CrudFailure
+export type CrudGetResult<TRow> = CrudSuccess<"record", CrudRecord<TRow>> | CrudFailure
+export type CrudCreateResult<TRow> = (CrudSuccess<"record", CrudRecord<TRow>> | CrudSuccess<"outside-read-scope", CreatedOutsideReadScope> | CrudFailure) & CrudWriteKey
+export type CrudUpdateResult<TRow> = (CrudSuccess<"record", CrudRecord<TRow>> | CrudSuccess<"outside-read-scope", UpdatedOutsideReadScope> | CrudFailure) & CrudWriteKey
+export type CrudDeleteResult = (CrudSuccess<"deleted", { readonly message: "Deleted" }> | CrudFailure) & CrudWriteKey
+
+type DefinitionParts<TResource> = TResource extends { readonly definition: CompiledEntityDefinition<infer TRow, infer TCreate, infer TUpdate, infer TList, infer TDetail, infer TId, infer TQuery> }
+  ? { row: TRow; create: TCreate; update: TUpdate; list: TList; detail: TDetail; id: TId; query: TQuery }
+  : never
+
+/** The id argument: the `id` of the entity's own `idParams` schema when it has one, otherwise a string. */
+export type CrudIdOf<TId> = unknown extends TId ? string : TId extends { readonly id: infer TIdValue } ? TIdValue : string
+/** The list query argument: the entity's own `listQuery` schema type when it has one, otherwise the default query. */
+export type CrudListQueryOf<TQuery> = unknown extends TQuery ? CrudDefaultListQuery : TQuery
+
+/** `list(query?, options?)`; the query is required when the entity's own `listQuery` schema has a required field. */
+export type CrudListArgs<TQuery> = object extends CrudListQueryOf<TQuery>
+  ? [query?: CrudListQueryOf<TQuery>, options?: CrudCallOptions]
+  : [query: CrudListQueryOf<TQuery>, options?: CrudCallOptions]
+
+/** What the client offers for one `CRUD()` module. A route the entity disables throws {@link CrudClientMisuseError} when called. */
+export interface CrudResourceClient<TResource extends CrudClientResource> {
+  list(...args: CrudListArgs<DefinitionParts<TResource>["query"]>): Promise<CrudListResult<DefinitionParts<TResource>["list"]>>
+  get(id: CrudIdOf<DefinitionParts<TResource>["id"]>, options?: CrudCallOptions): Promise<CrudGetResult<DefinitionParts<TResource>["detail"]>>
+  create(body: DefinitionParts<TResource>["create"], options?: CrudWriteOptions): Promise<CrudCreateResult<DefinitionParts<TResource>["detail"]>>
+  update(id: CrudIdOf<DefinitionParts<TResource>["id"]>, patch: DefinitionParts<TResource>["update"], options: CrudVersionedWriteOptions): Promise<CrudUpdateResult<DefinitionParts<TResource>["detail"]>>
+  delete(id: CrudIdOf<DefinitionParts<TResource>["id"]>, options: CrudVersionedWriteOptions): Promise<CrudDeleteResult>
+}
+
+export type CrudClient<TResources extends CrudClientResources> = { readonly [K in keyof TResources]: CrudResourceClient<TResources[K]> }

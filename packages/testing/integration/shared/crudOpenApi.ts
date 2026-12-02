@@ -70,6 +70,8 @@ export interface CrudOpenApiDriver {
   provider(): PersistenceProvider
   /** Defaults to a transactional port that accepts every key (no replay), for providers without a real store. */
   idempotencyPort?(): IdempotencyPort<unknown>
+  /** Called after a create has committed, once per create the handler really executed (never for a replay). */
+  onCreateCommitted?(): void
 }
 
 const acceptingPort: TransactionalIdempotencyPort<unknown> = {
@@ -94,6 +96,7 @@ export function buildCrudOpenApiApp(driver: CrudOpenApiDriver) {
     validation: { createBody: widgetCreateBody, updateBody: widgetUpdateBody },
     searchableColumns: ["name"], filterableColumns: ["status", "quantity", "active"], sortableColumns: ["name", "quantity"],
     listDefaults: { sortColumn: "name" },
+    ...(driver.onCreateCommitted === undefined ? {} : { crud: { create: { afterCommit: () => { driver.onCreateCommitted!(); return Promise.resolve() } } } }),
   })
   const widgetScope = { scope: "tenant" } as const
   const widgetHandlers = CRUD(widget, { ...base, requestNormalization: normalization(widgetBindings, "openapi.widgets"), scope: widgetScope } as never)
