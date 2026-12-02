@@ -2,7 +2,7 @@ import type { AuditRecord, AuditSink, AuditSinkFactory } from "@xonava/core/even
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
-import { getDrizzleSession } from "./drizzlePersistenceProvider"
+import { d1Sessions } from "./d1Sessions"
 import { mapAuditRecord, type AuditRecordMapper } from "./drizzlePersistenceProvider"
 
 /**
@@ -44,7 +44,7 @@ export function createDrizzleAuditSinkFactory(
 ): AuditSinkFactory {
   return {
     create(persistence: PersistenceProvider) {
-      const session = getDrizzleSession(persistence)
+      const session = d1Sessions.resolve(persistence)
       return new DrizzleAuditSink(session, table, mapRecord)
     },
   }

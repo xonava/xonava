@@ -1,4 +1,5 @@
 import { registerTenantScopedProvider } from "../persistence/tenantScopeBrand"
+import { registerDerivedPersistenceProvider } from "../persistence/persistenceRoot"
 import { ConfigurationError, ConflictError, ForbiddenError, PersistenceError, evaluatePredicate, executionScopesEqual } from "../domain"
 import { evaluatePredicateTruth } from "../domain/evaluatePredicate"
 import { Predicate, type PredicateNode } from "../domain/predicate"
@@ -156,6 +157,7 @@ export function createPlanConstrainedPersistenceProvider(
     } : {}),
   }
   if (isTenantScopedPersistenceProvider(provider)) registerTenantScopedProvider(constrained)
+  registerDerivedPersistenceProvider(constrained, provider)
   return Object.freeze(constrained)
 }
 

@@ -2,7 +2,7 @@ import type { AuditRecord, AuditSink, AuditSinkFactory } from "@xonava/core/even
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
-import { getDrizzleSession } from "./drizzlePersistenceProvider"
+import { pgSessions } from "./pgSessions"
 
 export class DrizzleAuditSink implements AuditSink {
   constructor(
@@ -34,7 +34,7 @@ export function createDrizzleAuditSinkFactory(
 ): AuditSinkFactory {
   return {
     create(persistence: PersistenceProvider) {
-      const session = getDrizzleSession(persistence)
+      const session = pgSessions.resolve(persistence)
       return new DrizzleAuditSink(session, table)
     },
   }

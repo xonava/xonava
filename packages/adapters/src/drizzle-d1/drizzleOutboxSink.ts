@@ -7,7 +7,8 @@ import type { AnyColumn } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { and, eq, sql } from "drizzle-orm"
 import { ConfigurationError } from "@xonava/core/domain"
-import { getDrizzleSession, PLATFORM_IDEMPOTENCY_SCOPE } from "./drizzlePersistenceProvider"
+import { PLATFORM_IDEMPOTENCY_SCOPE } from "./drizzlePersistenceProvider"
+import { d1Sessions } from "./d1Sessions"
 import { assertOutboxFingerprintMatches, assertOutboxProtectedFields, fingerprintOutboxRecord, outboxProvenanceColumn } from "../drizzle-shared/outbox"
 import { d1ColumnCutoff, getAffectedRows } from "./d1Utils"
 import { validateD1AtomicOutboxColumns, type D1OutboxColumns } from "./d1OutboxSchema"
@@ -81,7 +82,7 @@ export function createDrizzleOutboxSinkFactory(
 ): OutboxSinkFactory {
   return {
     create(persistence: PersistenceProvider) {
-      const session = getDrizzleSession(persistence)
+      const session = d1Sessions.resolve(persistence)
       return new DrizzleOutboxSink(session, table, mapRecord)
     },
   }
