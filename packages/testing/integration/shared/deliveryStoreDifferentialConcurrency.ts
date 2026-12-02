@@ -1,7 +1,7 @@
 import { expect, it } from "vitest"
 import { forAllAsync } from "../../../core/src/__tests__/differential/harness.js"
-import type { InboxRecord, OutboxDeliveryRecord } from "@xonava/core/events"
-import { INBOX_KEYS, OUTBOX_KEYS, PAST_RETENTION_MS, PRUNE_TTL_MS, inboxRecordFor, inboxView, outboxRecordFor, outboxView } from "./deliveryStoreDifferentialModel.js"
+import { inboxClaimFence, outboxClaimFence, type InboxRecord, type OutboxDeliveryRecord } from "@xonava/core/events"
+import { INBOX_KEYS, OUTBOX_KEYS, PAST_RETENTION_MS, PRUNE_TTL_MS, inboxRecordFor, inboxView, outboxRecordFor, outboxView, inboxFenceOf, outboxFenceOf } from "./deliveryStoreDifferentialModel.js"
 import { HOUR, MINUTE, PROPERTY_TIMEOUT_MS, classify, type DeliveryDriver } from "./deliveryStoreDifferential.js"
 
 /**
@@ -38,8 +38,8 @@ const stored = (driver: DeliveryDriver, kind: Kind) => (kind === "inbox" ? drive
 const viewOfRecord = (kind: Kind, record: InboxRecord | OutboxDeliveryRecord | null): string =>
   JSON.stringify(kind === "inbox" ? inboxView(record as InboxRecord | null, NO_TOKEN) : outboxView(record as OutboxDeliveryRecord | null, NO_TOKEN))
 
-async function fail(driver: DeliveryDriver, kind: Kind, token: string, delayMs: number, maxAttempts: number) {
-  return kind === "inbox" ? driver.inbox.scheduleRetry(inboxKey, token, "E_PREP", delayMs, maxAttempts) : driver.outbox.recordFailure(outboxKey, token, "E_PREP", delayMs, maxAttempts)
+async function fail(driver: DeliveryDriver, kind: Kind, token: string, delayMs: number, maxAttempts: number, owner = "w0") {
+  return kind === "inbox" ? driver.inbox.scheduleRetry(inboxKey, inboxFenceOf(inboxKey, token, owner), "E_PREP", delayMs, maxAttempts) : driver.outbox.recordFailure(outboxKey, outboxFenceOf(outboxKey, token, owner), "E_PREP", delayMs, maxAttempts)
 }
 
 // ------------------------------------------------------------------------------------------------ claim race
@@ -74,8 +74,8 @@ function defineClaimRace(driver: DeliveryDriver): void {
       }
       if (previous !== undefined) {
         const stale: (() => Promise<unknown>)[] = kind === "inbox"
-          ? [() => driver.inbox.renew(inboxKey, previous!, MINUTE), () => driver.acknowledgeWithEffect(inboxKey, previous!, "stale", false)]
-          : [() => driver.outbox.markPublished(outboxKey, previous!), () => driver.outbox.recordFailure(outboxKey, previous!, "E", 0, 5)]
+          ? [() => driver.inbox.renew(inboxKey, inboxFenceOf(inboxKey, previous!, "w0"), MINUTE), () => driver.acknowledgeWithEffect(inboxKey, inboxFenceOf(inboxKey, previous!, "w0"), "stale", false)]
+          : [() => driver.outbox.markPublished(outboxKey, outboxFenceOf(outboxKey, previous!, "w0")), () => driver.outbox.recordFailure(outboxKey, outboxFenceOf(outboxKey, previous!, "w0"), "E", 0, 5)]
         for (const attempt of stale) await expect(attempt()).rejects.toMatchObject({ code: "STALE_CLAIM" })
         expect(await driver.effects()).toEqual([])
       }
@@ -104,13 +104,13 @@ function defineFinishRace(driver: DeliveryDriver): void {
         name: `${action}#${index}`,
         run: () => {
           switch (action) {
-            case "ack": return driver.acknowledgeWithEffect(inboxKey, token, `a${index}`, false)
-            case "retry": return driver.inbox.scheduleRetry(inboxKey, token, "E_RETRY", HOUR, 5)
-            case "deadLetter": return driver.inbox.deadLetter(inboxKey, token, "E_DEAD")
-            case "renew": return driver.inbox.renew(inboxKey, token, 10 * MINUTE)
-            case "publish": return driver.outbox.markPublished(outboxKey, token)
-            case "fail": return driver.outbox.recordFailure(outboxKey, token, "E_RETRY", HOUR, 5)
-            default: return driver.outbox.recordFailure(outboxKey, token, "E_FINAL", 0, 1)
+            case "ack": return driver.acknowledgeWithEffect(inboxKey, inboxFenceOf(inboxKey, token, "w1"), `a${index}`, false)
+            case "retry": return driver.inbox.scheduleRetry(inboxKey, inboxFenceOf(inboxKey, token, "w1"), "E_RETRY", HOUR, 5)
+            case "deadLetter": return driver.inbox.deadLetter(inboxKey, inboxFenceOf(inboxKey, token, "w1"), "E_DEAD")
+            case "renew": return driver.inbox.renew(inboxKey, inboxFenceOf(inboxKey, token, "w1"), 10 * MINUTE)
+            case "publish": return driver.outbox.markPublished(outboxKey, outboxFenceOf(outboxKey, token))
+            case "fail": return driver.outbox.recordFailure(outboxKey, outboxFenceOf(outboxKey, token), "E_RETRY", HOUR, 5)
+            default: return driver.outbox.recordFailure(outboxKey, outboxFenceOf(outboxKey, token), "E_FINAL", 0, 1)
           }
         },
       }))
@@ -173,10 +173,10 @@ function definePruneRace(driver: DeliveryDriver): void {
       await create(driver, test.kind)
       if (test.kind === "inbox") {
         const claimed = await driver.inbox.claim(inboxKey, "w1", MINUTE)
-        await driver.acknowledgeWithEffect(inboxKey, claimed!.claim!.token, "effect", false)
+        await driver.acknowledgeWithEffect(inboxKey, inboxClaimFence(claimed!)!, "effect", false)
       } else {
         const claimed = await driver.outbox.claim(outboxKey, "w1", MINUTE)
-        await driver.outbox.markPublished(outboxKey, claimed!.claim!.token)
+        await driver.outbox.markPublished(outboxKey, outboxClaimFence(claimed!)!)
       }
       await driver.advance(PAST_RETENTION_MS)
       const prune = () => (test.kind === "inbox" ? driver.inbox.prune({ processedTtlMs: PRUNE_TTL_MS }) : driver.outbox.prune({ publishedTtlMs: PRUNE_TTL_MS }))

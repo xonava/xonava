@@ -500,17 +500,59 @@ These differences are intentional. The differential suites accept exactly these 
 - **Deadlines.** Database-enforced deadlines are available only where the adapter reports the
   `transactionTimeouts` capability.
 
+### Deadlines and in-flight cancellation
+
+Every I/O port accepts an `io` (`signal`, `deadline`) and an expired deadline or aborted signal fails before the
+I/O starts, for every call core makes (the guard does not depend on the adapter). What happens to a call that is
+already running differs by driver, and no adapter promises full in-flight cancellation in 0.6:
+
+| Adapter | Before the I/O | Deadline in flight | `io.signal` in flight |
+|---|---|---|---|
+| PostgreSQL (`pg`, Drizzle) | Yes, including `runInTransaction` | Yes, inside a transaction: `SET LOCAL statement_timeout` from `timeoutMs` or the remaining `io.deadline` | No. node-postgres cannot cancel a running statement through Drizzle; an abort is honoured at the transaction's next repository call |
+| MySQL (`mysql2`, Drizzle) | Yes, including `runInTransaction` | Yes, inside a transaction on a pooled client: session `max_execution_time` and lock wait limits plus the `KILL QUERY` watchdog (`io.deadline` joins `timeoutMs`). A single-connection client checks `io` before the transaction only | Yes, inside a transaction on a pooled client: the same `KILL QUERY` fires when `io.signal` aborts, the transaction rolls back and the caller sees the cancellation. Outside a transaction, no |
+| D1 | Yes | No. The D1 binding takes no signal or timeout, and a submitted batch runs to completion | No |
+| KV cache adapter, R2 object store | Yes | No. The Workers bindings take no signal | No |
+| In-memory cache, rate-limit store and object store | Yes | Not applicable: the work is synchronous | Not applicable |
+
+A deadline is therefore checked before the I/O and not during it wherever the table says No. In every case a
+transaction that has outlived its deadline or signal is never committed by core, and a multi-call operation stops at
+its next call. `COMMIT` is not interrupted. `CacheService` does not take an `io` yet (its single-flight resolvers are
+shared between callers); the `CacheAdapter` port does. `SecretProvider`, `HealthPort` and `ObjectStore` keep their own
+existing `signal` and numeric `deadline` options. The atomic-batch execution methods take `io` like every other port: PostgreSQL and MySQL run them in a transaction and inherit its deadline handling, and D1 checks before its batch.
+
+### Tracing
+
+- **Context stops at the outbox.** The W3C context travels with outbox records and envelopes (`traceContext`). Jobs, workflows, schedules and HTTP requests do not carry one in 0.6: a job or workflow span starts a new trace (or continues the active OpenTelemetry context) rather than the enqueuing operation's.
+- **Atomic-batch operations** (D1 and the batch fallback) have an operation span and the operation span's context on their durable outbox records, but no transaction, authorize or per-record append span.
+- **The transactional outbox table is yours.** Persist `record.traceContext` through your `mapRecord` (a nullable text or JSON column) and restore it when you rebuild the record; without it the relay's envelope starts a new trace. The delivery record stores need no change.
+- **Handlers are not run inside the span.** The bridge does not make a framework span the active OpenTelemetry context, so spans created by a handler's own instrumentation (for example a database client) are siblings, not children, unless you pass the context yourself.
+- **No metrics, no span links.** A consumer span is a child of the producer's append span; fan-out and batching links are not modelled.
+
 ## Authorization
 
 - **Strict mutation authority and atomic-batch.** Strict mutation authority is the default from 0.5.0
-  (`requireMutationPlan: false` on `createOperationContext` is the opt-out). Atomic-batch commands are
-  opaque, so no mutation plan can constrain them and any plan is rejected for an atomic batch. Under strict
-  mode an atomic-batch mutation therefore runs only if its definition declares `unconstrainedCommands: true`
-  and its authorizer allows it without a plan; without the flag it is refused with a `ConfigurationError`
-  before authorizing. The flag is a reviewable acknowledgement, not a constraint: those commands are
-  authorized by the operation's decision alone until adapter-bound command plans exist. The built-in CRUD
-  handlers declare it only for their atomic-batch (D1) fallback and use an unrestricted plan on providers
-  with interactive transactions.
+  (`requireMutationPlan: false` on `createOperationContext` is the opt-out). Opaque atomic-batch commands
+  cannot be constrained by a mutation plan, so from 0.6.0 an opaque atomic-batch mutation is always refused
+  under strict mode with a `ConfigurationError` that names `commands: "semantic"`; `unconstrainedCommands`
+  was removed, and a definition that still declares it is refused. With `requireMutationPlan: false` an
+  opaque batch still runs, and any plan is still rejected for it.
+- **CRUD routes are authenticated-only; anonymous reads are not supported.** The built-in list and detail handlers
+  authorize with the caller's ABAC policy set, which only a caller with a session has. Binding any CRUD route to a
+  route compiled `public` is a `ConfigurationError` when `CRUD()` builds its handlers, and `generateOpenApiDocument`
+  refuses such a binding too. Serve a public read through a hand-written endpoint.
+- **Semantic atomic batches.** `commands: "semantic"` (0.6) is translated by the PostgreSQL, MySQL and D1
+  adapters, and the built-in CRUD handlers' atomic-batch fallback (D1) uses it with the unrestricted plan, so
+  D1 CRUD now enforces writable fields like every other provider. An update's `values` cannot set the primary
+  key or the version column, `undefined` values are refused, a CRUD update with no values is refused with 400 (a semantic update with no values is invalid, even on a
+  versioned entity), and command `values` and conditions are copied once when the batch is prepared (a
+  `Date` or byte array inside them is copied, not frozen). D1 caveats: every update or delete adds a guard
+  statement, so a batch holds about half as many of them as `maxBatchItems` (100) suggests and is refused
+  by the limit check before it runs; the guard row (`__mutation__` in the assertion table) of a committed
+  update or delete stays behind and is not pruned by the framework; update and delete need
+  `mutationAssertionTable` (inserts do not); D1's JSON transport carries neither integers beyond 2^53 nor
+  byte arrays. MySQL counts a matched row, so an update that changes nothing is still a match. PostgreSQL
+  and MySQL offer the capability outside a transaction only, and their audit, outbox, idempotency and
+  cache-generation commands need the matching table or store in the provider arguments.
 - **Read allowlists in the lowest tier.** A lowest-tier allow with a read map narrows the readable
   fields even when a higher tier decides the row, because read maps are allowlists.
 - **Soft deletes.** If an ABAC policy condition references a soft-delete field, plan-constrained soft
@@ -634,3 +676,15 @@ None at present.
 ## Tooling
 
 - **npm 10 crash on the Vitest peer.** npm 10.9 can crash with `Cannot read properties of null (reading 'edgesOut')` while it resolves the `vitest` 4 peer of `@xonava/testing`. `--legacy-peer-deps` avoids the crash, but it also skips the peer, so install `vitest` explicitly.
+
+## Idempotency policy
+
+- **A derived operation cannot read the existing record to build its input.** The derived key is computed before the reservation, so a write handler configured with `resolveExistingRecord` is refused with a `ConfigurationError` when `idempotency` is `derived`; declare `required` for updates and deletes that need the current row.
+- **A transport-optional key no longer exists.** A mutation is `required`, `derived` or `forbidden`. A client that sent the key only sometimes must now always send it (`required`), or never (`derived`, `forbidden`; a supplied header is refused with 400).
+
+## 0.6.0: one fencing token
+
+- **Breaking for store implementers.** The job, schedule, workflow, inbox, outbox, lease and job-progress ports take a `FencingToken` (`fence`) instead of `workerId` + `claimToken` / `leaseOwner` pairs, and `{ applied: false, reason: "LEASE_LOST" }` became `"fenced-out"`. `StoredJob`, `FencedScheduleClaim`, `WorkflowClaim` and `FencedLease` carry the `fence` the store created. See the changeset `0-6-0-unified-fencing` for the migration.
+- **Delivery and lease rows are unchanged, so the fence is derived.** The inbox, outbox and lease stores persist their claim as JSON (`token` / `owner`, `claimToken`); the fence is built from it (`inboxClaimFence`, `outboxClaimFence`, `FencedLease.fence`) rather than stored. Adapters for other databases do the same.
+- **Idempotency is not part of this abstraction.** The reservation token and the finalizer claim token bind a request fingerprint and a pending invalidation, not a lease owner, so `IdempotencyPort` and `IdempotencyFinalizationPort` keep their string tokens.
+- **Boolean ports cannot say why.** `renewLease`, `renewScheduleLease`, `advanceSchedule`, `releaseSchedule` and the workflow methods return `false` for a refused fence; callers that need to tell fencing from an expired lease or a missing row must read the row.

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest"
 import type { FencedLease } from "@xonava/core/events"
 import { forAllAsync } from "../../../core/src/__tests__/differential/harness.js"
-import { CELLS, HOUR, MINUTE } from "./leaseStoreDifferentialModel.js"
+import { CELLS, HOUR, MINUTE, type StoredLeaseView } from "./leaseStoreDifferentialModel.js"
 import { PROPERTY_TIMEOUT_MS, classify, type LeaseDriver } from "./leaseStoreDifferential.js"
 
 /**
@@ -21,7 +21,7 @@ async function race(racers: readonly Racer[]): Promise<Settled[]> {
   }))
 }
 
-const heldLease = async (driver: LeaseDriver): Promise<FencedLease | null> => {
+const heldLease = async (driver: LeaseDriver): Promise<StoredLeaseView | null> => {
   const { lease, nowMs } = await driver.peek(resource)
   return lease !== null && nowMs < Date.parse(lease.expiresAt) ? lease : null
 }
@@ -40,8 +40,8 @@ async function prepare(driver: LeaseDriver, config: AcquireRace): Promise<Fenced
     last = (await driver.store.acquire(resource, `prior${grant}`, 5 * MINUTE))!
     if (grant < config.priorGrants - 1) await driver.advance(5 * MINUTE)
   }
-  if (config.start === "released") await driver.store.release(last!)
-  else if (config.start === "renewedThenExpired") { last = await driver.store.renew(last!, HOUR); await driver.advance(HOUR) } else await driver.advance(5 * MINUTE)
+  if (config.start === "released") await driver.store.release(last!.resource, last!.fence)
+  else if (config.start === "renewedThenExpired") { last = await driver.store.renew(last!.resource, last!.fence, HOUR); await driver.advance(HOUR) } else await driver.advance(5 * MINUTE)
   return last
 }
 
@@ -53,7 +53,7 @@ function defineAcquireRace(driver: LeaseDriver): void {
       const racers: Racer[] = Array.from({ length: config.workers }, (_unused, index) => ({ name: `w${index + 1}`, run: () => driver.store.acquire(resource, `w${index + 1}`, 15 * MINUTE) }))
       if (stale !== undefined) {
         // The previous holder is fenced whatever its calls interleave with.
-        racers.push({ name: "stale-renew", run: () => driver.store.renew(stale, MINUTE) }, { name: "stale-release", run: () => driver.store.release(stale) })
+        racers.push({ name: "stale-renew", run: () => driver.store.renew(stale.resource, stale.fence, MINUTE) }, { name: "stale-release", run: () => driver.store.release(stale.resource, stale.fence) })
       }
       const settled = await race(racers)
       for (const entry of settled) {
@@ -65,9 +65,9 @@ function defineAcquireRace(driver: LeaseDriver): void {
       const winner = winners[0]!.value as FencedLease
       expect(winner.fencingToken, "the grant continues the fence by exactly one").toBe(priorFence + 1)
       expect(winner.owner).toBe(winners[0]!.name)
-      expect(await heldLease(driver)).toEqual(winner)
-      await driver.store.assertCurrent(winner)
-      if (stale !== undefined) await expect(driver.store.assertCurrent(stale)).rejects.toMatchObject({ code: "STALE_CLAIM" })
+      expect(await heldLease(driver)).toMatchObject({ owner: winner.owner, claimToken: winner.fence.token, fencingToken: winner.fencingToken, acquiredAt: winner.acquiredAt, expiresAt: winner.expiresAt })
+      await driver.store.assertCurrent(winner.resource, winner.fence)
+      if (stale !== undefined) await expect(driver.store.assertCurrent(stale.resource, stale.fence)).rejects.toMatchObject({ code: "STALE_CLAIM" })
     }, { runs: driver.concurrencyRuns ?? 50, describe: (config) => JSON.stringify(config) })
   }, PROPERTY_TIMEOUT_MS)
 }
@@ -87,10 +87,10 @@ function defineFenceSequence(driver: LeaseDriver): void {
         expect(won, `round ${round}: exactly one winner`).toHaveLength(1)
         const lease = won[0]!.value as FencedLease
         fences.push(lease.fencingToken)
-        tokens.add(lease.claimToken)
-        if (ends[round]! === "release") await driver.store.release(lease)
+        tokens.add(lease.fence.token)
+        if (ends[round]! === "release") await driver.store.release(lease.resource, lease.fence)
         else await driver.advance(5 * MINUTE)
-        await expect(driver.store.assertCurrent(lease)).rejects.toMatchObject({ code: "STALE_CLAIM" })
+        await expect(driver.store.assertCurrent(lease.resource, lease.fence)).rejects.toMatchObject({ code: "STALE_CLAIM" })
       }
       expect(fences).toEqual(Array.from({ length: rounds }, (_unused, index) => index + 1))
       expect(tokens.size, "every grant has its own claim token").toBe(rounds)
@@ -108,7 +108,7 @@ function defineHolderRace(driver: LeaseDriver): void {
       const lease = (await driver.store.acquire(resource, "holder", 15 * MINUTE))!
       const racers: Racer[] = actions.map((action, index) => ({
         name: `${action}#${index}`,
-        run: () => action === "renew" ? driver.store.renew(lease, 30 * MINUTE) : action === "release" ? driver.store.release(lease) : driver.store.assertCurrent(lease),
+        run: () => action === "renew" ? driver.store.renew(lease.resource, lease.fence, 30 * MINUTE) : action === "release" ? driver.store.release(lease.resource, lease.fence) : driver.store.assertCurrent(lease.resource, lease.fence),
       }))
       // A rival cannot take a live lease, whatever the holder does at the same time, until the release lands.
       if (rival) racers.push({ name: "rival", run: () => driver.store.acquire(resource, "rival", MINUTE) })
@@ -124,11 +124,11 @@ function defineHolderRace(driver: LeaseDriver): void {
       const held = await heldLease(driver)
       if (releases.length === 0) {
         expect(rivalGrant === undefined || (rivalGrant.ok && rivalGrant.value === null), "no release, no takeover").toBe(true)
-        expect(held).toMatchObject({ owner: "holder", claimToken: lease.claimToken, fencingToken: 1 })
+        expect(held).toMatchObject({ owner: "holder", claimToken: lease.fence.token, fencingToken: 1 })
       } else if (rivalGrant?.ok && rivalGrant.value !== null) {
         const granted = rivalGrant.value as FencedLease
         expect(granted.fencingToken, "a grant after the release continues the fence").toBe(2)
-        expect(held).toEqual(granted)
+        expect(held).toMatchObject({ owner: granted.owner, claimToken: granted.fence.token, fencingToken: granted.fencingToken })
       } else {
         expect(held, "the released lease stays released").toBeNull()
       }

@@ -7,6 +7,139 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and deployment requirements.
 
+## [0.6.0] — 2026-12-02
+
+The execution contract: atomic batches under authorization plans, composition (deadlines and cancellation on every port, a
+declared idempotency policy on every mutation, one fencing token), an OpenTelemetry bridge, and OpenAPI with a typed client.
+
+### Upgrade notes
+
+There are no database migrations in 0.6.0. The changes are in code:
+
+1. **Declare `idempotency` on every mutation**: `{ mode: "required" }`, `{ mode: "derived", key }` or `{ mode: "forbidden" }`. Remove
+   `scope.idempotency` from `CRUD()` configuration and `idempotencyRequirement` from route bindings; both are refused.
+2. **Move atomic-batch mutations to `commands: "semantic"`** and build them with `insertCommand`, `updateCommand` and `deleteCommand`.
+   `unconstrainedCommands` is refused; opaque batches run only with `requireMutationPlan: false`.
+3. **Custom store implementers**: job, schedule, workflow, job-progress, inbox, outbox and lease methods take a `FencingToken`
+   (`fence`) instead of `workerId`/`claimToken` pairs, and a stale fence is refused as `"fenced-out"` / `FencedOutError`.
+4. **CRUD behaviour**: CRUD routes must be bound to authenticated routes, and an update that changes nothing is a 400
+   `VALIDATION_ERROR`.
+5. Optional: pass a `tracing` port (`@xonava/adapters/opentelemetry`) and generate OpenAPI or the typed client from your `CRUD()`
+   modules.
+
+### Changes
+
+#### Atomic batch: semantic commands constrained by authorization plans
+
+Add semantic atomic-batch commands, so an atomic-batch operation can run under a mutation plan. This is the core command model and plan enforcement; database adapters translate the commands in a later change.
+
+- **Command set.** `@xonava/core/persistence` exports the closed, versioned `AtomicBatchCommand` union (`insert`, `update`, `delete`, `audit`, `outbox`, `idempotencyCommit`, `cacheGeneration`), constructors that validate and freeze (`insertCommand`, `updateCommand`, `deleteCommand`, `auditCommand`, `outboxCommand`, `idempotencyCommitCommand`, `cacheGenerationCommand`), `normalizeAtomicBatchCommand`, and the optional provider port `SemanticAtomicBatchProvider` (`capabilities.semanticAtomicBatch`, `executeSemanticAtomicBatch`) with `supportsSemanticAtomicBatch`.
+- **Opt in with `commands: "semantic"`.** An atomic-batch definition that declares it returns these commands from `prepare()`. Core re-validates every command, accepts a restricted or unrestricted mutation plan, lets an insert or update set only `writableFields`, requires an insert's values to satisfy the plan's row predicate, and adds the plan's row predicate (and the update post-image residual) to every update and delete condition, using the same helpers as plan-constrained repositories. `commands: "semantic"` together with `unconstrainedCommands` is a `ConfigurationError`, as is a semantic definition on a provider without the capability. Opaque atomic batches are unchanged.
+- **`@xonava/testing`:** `createInMemorySemanticBatchProvider` (the all-or-nothing reference provider) and `runSemanticAtomicBatchContractTests`, the contract the PostgreSQL, MySQL and D1 adapters will pass.
+
+#### Atomic batch: adapters run semantic commands; `unconstrainedCommands` removed
+
+Translate semantic atomic-batch commands in the PostgreSQL, MySQL and D1 adapters, move the CRUD handlers onto them, and remove `unconstrainedCommands`.
+
+- **Breaking: `unconstrainedCommands` is removed** from `AtomicBatchOperationDefinition`, the standard mutation's `atomicBatch` fallback and the validator. A definition that still declares it is a `ConfigurationError` naming the removal. Under strict mutation authority (the default) an opaque atomic-batch mutation is now always refused with a `ConfigurationError` that names `commands: "semantic"`; with `requireMutationPlan: false` opaque batches run as before.
+- **Migrating.** Declare `commands: "semantic"` on the definition (or on the `atomicBatch` fallback) and return commands built with `insertCommand`, `updateCommand` and `deleteCommand` (plus the audit, outbox and receipt commands) instead of adapter-bound values. Return an explicit plan from the authorizer (`createUnrestrictedMutationPlan` for a row-unconstrained handler). If you cannot migrate yet, create the operation context with `requireMutationPlan: false`.
+- **Adapters.** `createDrizzlePersistenceProvider` for pg, mysql and d1 report `capabilities.semanticAtomicBatch` and implement `executeSemanticAtomicBatch`: pg and mysql in one transaction, d1 in one `db.batch` with the mutation-assertion guard, so a conditional update or delete that matches no row fails the whole batch with `ConflictError` (d1 needs `mutationAssertionTable` for updates and deletes). Pass `auditTable`, `outboxTable` and `mapOutboxRecord`, `idempotencyTable`, and `tagGenerationTable` (pg) or `tagGenerationStore` (mysql) to use the matching commands.
+- **Tenant scope.** `createTenantScopedPersistenceProvider` forwards the capability and attenuates every command (tenant injected or verified on insert, ANDed into update and delete conditions, audit, outbox, cache tags and idempotency scopes checked) before any I/O. `AtomicBatchEntityRef` gains an optional `tenantField`.
+- **Behaviour change: an empty CRUD update is refused.** A CRUD update with nothing to change (body `{}`, or only undefined or stripped fields) is now a 400 `VALIDATION_ERROR` before any batch or transaction on every dialect. The interactive path used to accept it on a versioned entity as a version bump, and fail in the database on an unversioned one.
+- **CRUD handlers.** The built-in create, update and delete handlers use semantic commands for their atomic-batch fallback, and `allowCrudMutation` returns the unrestricted plan on every provider, so D1 CRUD now enforces writable fields.
+- **`@xonava/testing`:** `runSemanticAtomicBatchTypedTests` (type mapping, version chains, rollback of mixed batches, tenant isolation), and the `batch.semanticAtomic` conformance check, which the release check requires of every built-in adapter.
+
+#### Every mutation declares an idempotency policy
+
+Every mutation declares its idempotency policy; the transport-level `scope.idempotency` option is removed.
+
+- Every operation definition with `kind: "mutation"` (standard and atomic-batch) now requires `idempotency`, one of `{ mode: "required" }`, `{ mode: "derived", key: (input) => string }` or `{ mode: "forbidden" }` (`OperationIdempotencyPolicy`, `@xonava/core/operation`). A missing, malformed or unknown policy is a `ConfigurationError` naming the allowed modes; a `derived` policy without a `key` function is a `ConfigurationError`; a read that declares `idempotency` is a `ConfigurationError`. `resolveOperationIdempotencyPolicy` exposes the validated policy to transports.
+- `required`: the HTTP write handler needs the `Idempotency-Key` header and answers a missing one with 400 `REQUIRED_HEADER_MISSING`, as before. `derived`: the key is `key(input)` of the validated input and travels the same scope, fingerprint and store path as a client key; a supplied header is refused with 400 `IDEMPOTENCY_KEY_NOT_ALLOWED` (new `IdempotencyKeyNotAllowedError`, `@xonava/core/domain`); a derived key that is not a non-empty string without surrounding whitespace of at most 255 characters is a `ValidationError` before any idempotency I/O. `forbidden`: no receipt is acquired and the idempotency port is never touched; a supplied header is refused with 400 `IDEMPOTENCY_KEY_NOT_ALLOWED`.
+- Operations invoked outside HTTP (nested operations, jobs) are not subject to the policy; it governs how a transport obtains the key.
+- The built-in CRUD create, update and delete operations declare `{ mode: "required" }`.
+
+- Route bindings no longer carry `mutation.idempotencyRequirement`: `mutation` is `{ allowed: boolean }`. The invariant manifest derives the route's requirement from the bound operation's policy (`required | derived | forbidden`; `optional` is gone), and `deriveGuaranteeRequirements` needs the `idempotency.atomicCommitReceipt` guarantee for `required` and `derived` operations. A route that still sets `idempotencyRequirement` is a `ConfigurationError` from `compileFramework`.
+
+Migration:
+
+- Add `idempotency` to every mutation definition. Use `{ mode: "required" }` where clients send keys, `{ mode: "derived", key }` where the key follows from the input, and `{ mode: "forbidden" }` where keys are never used.
+- Remove `idempotencyRequirement` from route `mutation` configs (declare `idempotency` on the operation instead).
+- Remove `scope: { idempotency: { required } }` from `CRUD()` and `createFrameworkWriteHandler()` configuration; setting it is now a `ConfigurationError`. The old "optional key" mode no longer exists: CRUD writes always require `Idempotency-Key` and a `createIdempotencyPort`, even where the option was `{ required: false }` or omitted on a custom write handler.
+- A custom write handler that is `required` or `derived` needs `resolveResourceIdentity` and `recoverCommittedResponse`; `invalidateTags` needs a `required` or `derived` operation.
+- A `derived` operation resolves its input before the reservation is taken, from the request alone; a write handler with `resolveExistingRecord` cannot be `derived` (`ConfigurationError`), use `required`.
+- `@xonava/testing` fixtures and documentation examples declare the policy; the guides' `adapterDeps` now include an idempotency port.
+
+#### One fencing token for jobs, workflows, schedules, deliveries and leases
+
+One fencing token type and one check for jobs, workflows, schedules, inbox and outbox deliveries, leases and job progress.
+
+- `FencingToken` (`@xonava/core/domain`): `{ resource, owner, token }`, created only by the store that grants a claim and passed back unchanged. `resource` is built by `fencingResource(kind, ...parts)` (`job:<id>`, `workflow:<id>`, `schedule:<id>`, `inbox:...`, `outbox:...`, `lease:...`); a store refuses a fence whose resource is not the one addressed, so a token never fences another resource or another component kind. New helpers: `createFencingToken`, `isFencingToken`, `fencingTokensEqual` (exact, constant-shape, no prefix matching), `fenceCovers`, `fencingResourceKind`, `FENCING_KINDS`, `FENCED_OUT`.
+- One refusal everywhere: `FencedOutError` (a `StaleClaimError`, code `STALE_CLAIM`) for methods that throw; `{ applied: false, reason: "fenced-out" }` for job results; `false` for boolean methods. `WorkflowLeaseLostError` now extends `FencedOutError`.
+- Port changes (breaking for custom store implementers):
+  - `JobStore`: `RenewLeaseArgs`, `StartJobArgs`, `CompleteJobArgs`, `RetryJobArgs`, `ReleaseJobArgs`, `FailJobArgs` take `fence` instead of `workerId` + `claimToken`; `StoredJob.fence` carries the claim (`claimToken` and `leaseOwner` stay as data). `JobStartResult.reason` and `JobTransitionResult.reason` use `"fenced-out"` instead of `"LEASE_LOST"`. `JobProgressFence` is `{ jobId, attempt, fence }`.
+  - `ScheduleStore`: `AdvanceScheduleArgs`, `ReleaseScheduleArgs`, `RenewScheduleLeaseArgs` take `fence`; `FencedScheduleClaim.fence` replaces `claimToken`.
+  - `WorkflowStore`: `WorkflowFence` is `{ instanceId, revision, fence }`; `WorkflowClaim` is `{ instance, fence }`.
+  - `InboxPort` / `OutboxStore`: `renew`, `acknowledge`, `scheduleRetry`, `deadLetter`, `markPublished`, `recordFailure` take `fence` in place of the token (same positions, so the `io` slots are unchanged); the pure transitions take `fence` too (`inboxClaimFence` / `outboxClaimFence` derive it from a claimed record). The stored record is unchanged.
+  - `LeasePort`: `renew(resource, fence, durationMs)`, `release(resource, fence)`, `assertCurrent(resource, fence)`; `FencedLease` carries `fence` instead of `claimToken` (`fencingToken`, the monotonic counter, stays). `LEASE_IO` slots are now `renew: 3, release: 2, assertCurrent: 2`.
+- No database change: `fence.owner` and `fence.token` map onto the existing owner and claim-token columns and are compared in the same SQL `WHERE` (or the same row-locked / compare-and-set transition) as before. No migration.
+- `@xonava/testing`: `runFencingContractTests` with `jobFencingSubject`, `workflowFencingSubject`, `scheduleFencingSubject`, `inboxFencingSubject`, `outboxFencingSubject` and `leaseFencingSubject`, run against in-memory models and the PostgreSQL, MySQL and D1 stores.
+
+Migration for custom store implementers:
+
+- Return the `FencingToken` from your claim method (`StoredJob.fence`, `FencedScheduleClaim.fence`, `WorkflowClaim.fence`, `FencedLease.fence`) built with `createFencingToken(fencingResource(kind, id), owner, token)`; pass `fence.owner` / `fence.token` to the columns you used for the worker and claim token.
+- Check `fenceCovers(fence, kind, ...parts)` (or compare `fence.resource`) before touching the row and refuse a foreign fence as a stale one; compare the token with `fencingTokensEqual` when you compare in code.
+- Return `reason: "fenced-out"` where you returned `"LEASE_LOST"`; throw `FencedOutError` where you threw `StaleClaimError` for a stale claim.
+- Delivery and lease stores that persisted the claim keep doing so; derive the fence from the persisted claim.
+- Callers: replace `{ workerId, claimToken }` with `fence: job.fence` (and `claim.fence`, `lease.fence`); a `FencedLease` is no longer passed to the lease port, pass `lease.resource` and `lease.fence`.
+- `IdempotencyPort` and `IdempotencyFinalizationPort` are unchanged.
+
+#### Deadlines and cancellation on every I/O port
+
+Deadlines and cancellation on every I/O port. Every port method now accepts an `io` (`{ signal?, deadline? }`, the new `IoContext`) and an expired deadline or an aborted signal fails before the I/O starts, whatever the adapter does with it. The change is additive: an adapter that ignores `io` keeps compiling and keeps working.
+
+- **One type, one check.** `IoContext` reuses `ExecutionDeadline`; `assertIoActive(io, clock)` is the same abort and deadline check `assertExecutionActive` runs, so the errors are the pipeline's own: `CancelledError` (or the framework error the signal was aborted with) and `TimeoutError`.
+- **Where `io` goes.** Positional ports take an optional trailing `io` (`findById(id, io?)`, `claim(key, owner, leaseMs, maxAttempts?, io?)`, and `TransactionOptions.io` for `runInTransaction`): persistence repositories, the cache adapter, the rate-limit store, the idempotency, outbox, inbox, audit, lease, workflow, sequence and temporal ports and their retention ports. The job store and the schedule store, whose every method takes one args object, take an `io` field of it. `docs/spec/operations.md` lists them.
+- **A core-side guard.** `guardIo(port, IO_PORT_SPECS.<port>, { clock, io })` (from `@xonava/core/operation`) rejects before calling the adapter and hands the merged `io` to it. A port method added without a declared slot fails to compile. Core applies it to the persistence view an operation's code receives (repository calls and `runInTransaction`), the audit and outbox sinks, and the stop signal of the job, schedule and workflow dispatchers, the delivery runners and the retention runner. The raw transaction provider is still what infrastructure receives, because adapters look their session up by that object.
+- **Behaviour changes to know.** `runInTransaction` always receives `options.io` from the pipeline, and repository calls made by an operation's code carry a trailing `io` argument, so a test double that asserts exact call arguments sees one more. `DispatcherConfig.signal` and `materializeDueSchedules({ signal })` are new stop signals: they gate claiming and starting, never recording the outcome of work that already ran. `checkRateLimit`/`enforceRateLimit` take `io` and never wave a cancelled caller through under `fail-open`. `allocateSequence` takes `request.io` and `reconstructAsOf` takes `options.io`.
+- **Adapters.** PostgreSQL derives its `statement_timeout` from `io.deadline` and refuses to open a cancelled or expired transaction. MySQL does the same and also interrupts the statement in flight with its `KILL QUERY` watchdog when `io.signal` aborts inside a transaction on a pooled client. D1, the KV cache adapter and the R2 store check before the I/O only: their bindings take no signal. The HTTP write handler carries the request's signal and deadline to rate limiting and idempotency acquisition. The per-driver table is in `docs/KNOWN-LIMITATIONS.md`.
+- **Testing.** `runIoDeadlineContractTests` (`@xonava/testing/contracts/io-deadline`) proves the pre-I/O check through the guard on the job, schedule and workflow stores; it runs against PostgreSQL, MySQL and D1.
+- **Not yet.** The atomic-batch execution methods, `CacheService` (its single-flight resolvers are shared between callers) and the object, secret and health ports (which keep their own `signal` and numeric `deadline` options) take no `io`.
+
+#### `io` on the atomic-batch execution methods
+
+The atomic-batch execution methods take `io`. `executeAtomicBatch(plan, io?)` and `executeSemanticAtomicBatch(items, io?)` accept the same optional trailing `IoContext` as every other I/O port, and the core guard covers both, so an expired deadline or an aborted signal refuses the batch before the adapter is called and nothing is written.
+
+- **Pipeline.** The atomic-batch pipeline passes its run's `signal` and `deadline` to both calls. A deadline that passes while the batch is being prepared is a `TimeoutError` before the batch is sent.
+- **Tenant-scoped wrappers.** `createTenantScopedPersistenceProvider` forwards `io` to both methods, and only when it is given.
+- **Adapters.** PostgreSQL and MySQL pass `io` into `TransactionOptions.io` of the transaction that runs the semantic batch, so the statement timeout and the MySQL `KILL QUERY` watchdog apply to it. D1 checks `io` before its batch; its binding takes no signal, so the batch runs to completion once submitted.
+- **Ports.** `IO_PORT_SPECS.atomicBatch` declares the two slots (`@xonava/core/operation`).
+- **Behaviour change.** A test double that asserts the exact arguments of either method sees a trailing `io` once the pipeline runs.
+
+#### OpenTelemetry bridge
+
+OpenTelemetry bridge. Core gains a dependency-free `TracingPort` (`@xonava/core/telemetry`: `startSpan`, `inject`, `extract`, `SpanHandle`, `SPAN_NAMES`, `SPAN_ATTRIBUTES`, `parseTraceContext`) and, when a `tracing` port is configured, starts spans for operations, transactions, authorization, outbox appends, outbox delivery and publishing, inbox consumption, job claim and run, and workflow claim and step. Attributes are an allowlist of low-cardinality `xonava.*` names (operation key and kind, outcome, framework error code and class, dialect, job and workflow type and version, outbox event type); ids, tenants, actors, inputs, idempotency keys, SQL and error messages are never recorded. A tracer that throws never changes an operation's result. Durable outbox records and `EventEnvelope` gain an optional `traceContext` (W3C `traceparent` and `tracestate`, validated on every read, never thrown on); delivery and the inbox continue the producer's trace. No migration: the delivery stores keep the envelope as JSON, and the deployment-owned outbox table stores `record.traceContext` through `mapRecord`.
+
+`@xonava/adapters/opentelemetry` adds `createOpenTelemetryTracing(tracer, propagator?)` over `@opentelemetry/api` (optional peer dependency `^1.9.0`, loaded only by that subpath). `@xonava/testing` adds the trace propagation integration tests. Everything is additive and off unless you pass `tracing`.
+
+#### OpenAPI from `CRUD()`
+
+OpenAPI generated from `CRUD()`, checked against the handlers.
+
+- `generateOpenApiDocument(compiled, options)` (`@xonava/adapters/openapi`) returns an OpenAPI 3.1 document, as plain JSON, for the routes the built-in CRUD handlers serve. It takes the compiled entity definition and compiled route bindings of each module and the `scope` and `update` settings given to `CRUD()`, and documents each enabled route: paths and methods, the `id` path parameter, the pagination, sorting, filtering, `fields` and `consistency` query parameters the list handler reads, request bodies built from the entity's writable fields, the record, page and error envelopes, only the statuses and error codes each handler can answer with, the `Idempotency-Key` and `If-Match` headers (required where the handler requires them, with the response their absence gets), and security requirements on authenticated routes only. The same input gives byte-identical JSON. Disabled and internal routes are never documented. A field type that has no JSON Schema, a binding that does not match its handler (method, operation key, `/:id` path, shared collection path) and a missing security scheme are `ConfigurationError`s. The new export is added to the approved public export manifest.
+- `assertOpenApiMatchesHandlers(compiled, document, options)` (`@xonava/testing/openapi`) drives the real handlers through their HTTP router and checks the document against them: it is structurally valid, every served route is documented and nothing else is, every response (status, body schema, content type, required headers) is documented, a documented required header or query parameter is enforced with the documented error and an optional one can be omitted, and routes refuse a caller without a session. It throws `OpenApiMismatchError` listing every difference. `validateJsonSchema` and `validateOpenApiDocument` are exported with it.
+- CRUD routes are authenticated-only: `CRUD()` refuses, with a `ConfigurationError`, a list, detail, create, update or delete route bound to a `public` route binding (the list and detail handlers need the caller's ABAC policy set, so an anonymous read could only ever answer 403), and `generateOpenApiDocument` refuses the same binding. Anonymous reads are not supported; serve a public read through a hand-written endpoint.
+- Documented in `docs/spec/openapi.md`.
+
+#### Typed Fetch client
+
+A typed Fetch client for the CRUD routes.
+
+- `createCrudClient(resources, { baseUrl, fetch?, headers?, idempotencyKey?, credentials? })` (`@xonava/adapters/client`) returns `list`, `get`, `create`, `update` and `delete` for each resource. It is derived from the compiled entity definitions and route bindings through the route resolution `generateOpenApiDocument` uses, typed from the entity and `CRUD()` types (including a custom `idParams` and `listQuery` schema), with no code generation, no runtime dependency and the global `fetch`.
+- A call returns `{ ok: true, status, outcome, data, ... }` or `{ ok: false, status, error: { code, message, details }, ... }`; an HTTP error status is never thrown. `create` and `update` model `CREATED_OUTSIDE_READ_SCOPE` and `UPDATED_OUTSIDE_READ_SCOPE` as the `"outside-read-scope"` outcome. Record fields are optional (field-level read policy can omit them) and a masked value is a `string`. It throws `CrudClientTransportError` when a request does not complete and `CrudClientMisuseError` before sending when it is used wrongly.
+- Writes whose operation policy is `required` (every CRUD write) get an `Idempotency-Key` from `crypto.randomUUID()` or the `idempotencyKey` option; the result and `CrudClientTransportError` carry the key, and `{ idempotencyKey }` retries with it. The header is never sent for `derived` or `forbidden` operations. `update` and `delete` require `{ version }`, by type and at runtime, and send it as a strong `If-Match`.
+- The client and the OpenAPI document are held to each other by a test: one client operation per documented route, with the same path, method, required headers and status decoding. `docs/spec/openapi.md` states the rule; the guide is `docs/typescript/client.md`.
+- `describeCrudClient` lists the operations; `resolveCrudRoutes` now also serves the client, and the generator reads the CRUD idempotency policy from one shared function.
+
 ## [0.5.1] — 2026-12-02
 
 ### Patch changes

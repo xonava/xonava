@@ -24,7 +24,8 @@ function keyOf(provider: object): PersistenceRootKey {
 }
 
 /**
- * Framework-internal. Records that `derived` is an attenuated view of `source` (tenant-scoped or plan-constrained), so both resolve to the same root key. A view is derived once: it never moves to another root.
+ * Framework-internal. Records that `derived` is an attenuated view of `source` (tenant-scoped, plan-constrained or
+ * deadline-guarded), so both resolve to the same root key. A view is derived once: it never moves to another root.
  */
 export function registerDerivedPersistenceProvider(derived: object, source: object): void {
   if (keys.has(derived)) return

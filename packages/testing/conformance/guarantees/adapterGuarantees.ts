@@ -13,7 +13,10 @@
 import { expect } from "vitest"
 import { OptimisticConcurrencyError, Predicate, encodeExecutionScopeId, type PredicateNode } from "@xonava/core/domain"
 import type { AuditRecord, IdempotencyAcquireResult, IdempotencyCommitItem, IdempotencyCompletion, IdempotencyRequest, OutboxRecord } from "@xonava/core/events"
-import { createTenantScopedPersistenceProvider, type PersistenceProvider, type VersionedEntityDescriptor } from "@xonava/core/persistence"
+import {
+  auditCommand, cacheGenerationCommand, createTenantScopedPersistenceProvider, idempotencyCommitCommand, insertCommand, outboxCommand, supportsSemanticAtomicBatch, updateCommand,
+  type AtomicBatchCommand, type PersistenceProvider, type VersionedEntityDescriptor,
+} from "@xonava/core/persistence"
 import type { SequenceStore } from "@xonava/core/sequence"
 import type { TemporalHistoryStore } from "@xonava/core/temporal"
 import { registerPredicatePushdownScenarios, type PredicatePushdownDriver } from "./predicatePushdown.js"
@@ -491,6 +494,10 @@ export function registerGuaranteeScenarios(it: TestRegistrar, driver: GuaranteeD
     })
   }
 
+  // ---- batch.semanticAtomic ---------------------------------------------------------------------------------------------------
+
+  registerSemanticBatchChecks(test, driver, { seed, reserve, receiptFor, receiptOf, refused })
+
   // ---- temporal.* and sequence.* checks --------------------------------------------------------------------------------------
 
   if (driver.stores) registerStoreChecks(test, driver.stores)
@@ -503,7 +510,114 @@ export function registerGuaranteeScenarios(it: TestRegistrar, driver: GuaranteeD
 }
 
 /** The check ids the store scenarios prove; the release check requires every one of them in each built-in adapter's evidence. */
-export const STORE_CHECK_IDS = ["temporal.atomicAppend", "temporal.monotonicRevision", "sequence.atomicGapless"] as const
+export const STORE_CHECK_IDS = ["temporal.atomicAppend", "temporal.monotonicRevision", "sequence.atomicGapless", "batch.semanticAtomic"] as const
+
+/** The business entity as a semantic command names it: plain data the adapter checks against its own registration. */
+const guaranteeRecordRef = {
+  name: "GuaranteeRecord", primaryKey: "id", versionField: "version", tenantField: "tenantId", fields: ["id", "tenantId", "name", "status", "version"],
+} as const
+
+/**
+ * The semantic atomic batch (`executeSemanticAtomicBatch`), driven through the adapter's own provider: every command kind in
+ * one unit commits together, a conditional write that matches no row rolls the whole unit back wherever it sits, a lost
+ * idempotency reservation fails the unit, and a tenant-scoped provider can neither write another tenant's row nor smuggle
+ * another tenant's records in.
+ */
+function registerSemanticBatchChecks(
+  test: (name: string, guarantees: readonly string[], body: () => Promise<void>, timeoutMs?: number) => void,
+  driver: GuaranteeDriver,
+  helpers: {
+    seed(id: string, tenantId?: string, name?: string): Promise<void>
+    reserve(key: string, fingerprint?: string): Promise<string>
+    receiptFor(key: string, token: string, extra?: Partial<IdempotencyCommitItem>): IdempotencyCommitItem
+    receiptOf(observed: Observed, key: string): ObservedReceipt | undefined
+    refused(promise: Promise<unknown>, ...codes: string[]): Promise<void>
+  },
+): void {
+  const check = ["batch.semanticAtomic"] as const
+  const { seed, reserve, receiptFor, receiptOf, refused } = helpers
+  const batch = (commands: readonly AtomicBatchCommand[]) => {
+    expect(supportsSemanticAtomicBatch(driver.provider), `${driver.label} must offer the semantic atomic batch`).toBe(true)
+    return (driver.provider as unknown as { executeSemanticAtomicBatch(items: readonly AtomicBatchCommand[]): Promise<unknown> }).executeSemanticAtomicBatch(commands)
+  }
+  const everything = (id: string, key: string, token: string, tag: string): AtomicBatchCommand[] => [
+    insertCommand({ entity: guaranteeRecordRef, values: { id: `new-${key}`, tenantId: TENANT_A, name: "inserted", status: "open", version: 1 } }),
+    updateCommand({ entity: guaranteeRecordRef, id, expectedVersion: 1, values: { name: "updated" } }),
+    auditCommand(auditRecordFor(`audit-${key}`, id, TENANT_A)),
+    outboxCommand(outboxRecordFor(`outbox-${key}`, `event-${key}`)),
+    idempotencyCommitCommand(receiptFor(key, token)),
+    cacheGenerationCommand(tag),
+  ]
+
+  test("semantic batch: commits writes, audit, outbox, receipt and cache generation together", check, async () => {
+    await seed("r1")
+    const token = await reserve("sk1")
+    await batch(everything("r1", "sk1", token, "tag-sk1"))
+    const observed = await driver.observe()
+    expect(observed.records.r1).toMatchObject({ name: "updated", version: 2 })
+    expect(observed.records["new-sk1"]).toMatchObject({ tenantId: TENANT_A, name: "inserted", version: 1 })
+    expect(observed.audit).toEqual(["audit-sk1"])
+    expect(observed.outbox).toEqual(["outbox-sk1"])
+    expect(receiptOf(observed, "sk1")).toMatchObject({ status: "business-committed" })
+    expect(observed.generations["tag-sk1"]).toBe(1)
+  })
+
+  test("semantic batch: a conditional write that matches no row rolls every participant back, whichever position it takes", check, async () => {
+    await seed("r1")
+    const token = await reserve("sk1")
+    const before = await driver.observe()
+    const miss = updateCommand({ entity: guaranteeRecordRef, id: "r1", expectedVersion: 99, values: { name: "stale" } })
+    const unit = everything("r1", "sk1", token, "tag-sk1")
+    await refused(batch([...unit, miss]), "CONFLICT", STALE)
+    expect(await driver.observe()).toEqual(before)
+    await refused(batch([miss, ...unit]), "CONFLICT", STALE)
+    const after = await driver.observe()
+    expect(after).toEqual(before)
+    expect(receiptOf(after, "sk1")).toMatchObject({ status: "in-progress" })
+    expect(after.generations["tag-sk1"]).toBeUndefined()
+  })
+
+  test("semantic batch: a version that moved after the read, or a row another writer closed, fails the unit", check, async () => {
+    await seed("r1")
+    await driver.tamper({ id: "r1", set: { bumpVersion: true } })
+    const before = await driver.observe()
+    await refused(batch([updateCommand({ entity: guaranteeRecordRef, id: "r1", expectedVersion: 1, values: { name: "stale" } }), auditCommand(auditRecordFor("audit-late", "r1", TENANT_A))]), "CONFLICT", STALE)
+    await driver.tamper({ id: "r1", set: { status: "closed" } })
+    const closed = await driver.observe()
+    await refused(batch([auditCommand(auditRecordFor("audit-closed", "r1", TENANT_A)), updateCommand({ entity: guaranteeRecordRef, id: "r1", condition: Predicate.eq("status", "open"), values: { name: "authorized-by-stale-read" } })]), "CONFLICT", STALE)
+    expect(await driver.observe()).toEqual(closed)
+    expect(before.records.r1).toMatchObject({ version: 2 })
+    expect(closed.audit).toEqual([])
+  })
+
+  test("semantic batch: an idempotency reservation that was lost fails the unit and writes nothing", check, async () => {
+    await seed("r1")
+    await reserve("sk1")
+    const before = await driver.observe()
+    await refused(batch(everything("r1", "sk1", "someone-elses-token", "tag-sk1")), "CONFLICT")
+    expect(await driver.observe()).toEqual(before)
+  })
+
+  test("semantic batch: a tenant-scoped provider cannot write another tenant's row or records, and writes nothing", check, async () => {
+    await seed("a1", TENANT_A, "mine")
+    await seed("b1", TENANT_B, "theirs")
+    const scoped = createTenantScopedPersistenceProvider(driver.provider, TENANT_A) as unknown as { executeSemanticAtomicBatch(items: readonly AtomicBatchCommand[]): Promise<unknown> }
+    expect(supportsSemanticAtomicBatch(scoped as never)).toBe(true)
+    const before = await driver.observe()
+    // The row of another tenant is not matched by the tenant predicate the wrapper adds, so the unit fails in the database.
+    await refused(scoped.executeSemanticAtomicBatch([updateCommand({ entity: guaranteeRecordRef, id: "a1", values: { name: "first" } }), updateCommand({ entity: guaranteeRecordRef, id: "b1", values: { name: "stolen" } })]), "CONFLICT", STALE)
+    expect(await driver.observe()).toEqual(before)
+    // A command for another tenant is refused before anything is executed.
+    await refused(scoped.executeSemanticAtomicBatch([updateCommand({ entity: guaranteeRecordRef, id: "a1", values: { name: "first" } }), insertCommand({ entity: guaranteeRecordRef, values: { id: "x1", tenantId: TENANT_B, name: "x", status: "open" } })]), "CONFIGURATION_ERROR")
+    await refused(scoped.executeSemanticAtomicBatch([auditCommand(auditRecordFor("audit-b", "a1", TENANT_B))]), "CONFIGURATION_ERROR")
+    expect(await driver.observe()).toEqual(before)
+    await scoped.executeSemanticAtomicBatch([updateCommand({ entity: guaranteeRecordRef, id: "a1", expectedVersion: 1, values: { name: "changed" } }), insertCommand({ entity: guaranteeRecordRef, values: { id: "x2", name: "mine-too", status: "open" } })])
+    const after = await driver.observe()
+    expect(after.records.a1).toMatchObject({ name: "changed", version: 2 })
+    expect(after.records.x2).toMatchObject({ tenantId: TENANT_A, name: "mine-too" })
+    expect(after.records.b1).toMatchObject({ tenantId: TENANT_B, name: "theirs", version: 1 })
+  })
+}
 
 /**
  * The temporal history and sequence stores, driven through their public interfaces on the shipped tables, with adversarial

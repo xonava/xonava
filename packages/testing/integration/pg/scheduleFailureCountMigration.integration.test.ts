@@ -64,7 +64,7 @@ describe("PostgreSQL migration 0007_schedule_failure_count", () => {
     const now = new Date()
     const [claim] = await store.claimDueSchedules({ workerId: "w1", limit: 1, now, leaseDurationMs: 60_000 })
     expect(claim).toMatchObject({ scheduleId: "idle", consecutiveFailures: 0 })
-    await expect(store.advanceSchedule({ scheduleId: "idle", workerId: "w1", claimToken: claim!.claimToken, nextRunAt: claim!.nextRunAt, lastRunAt: now, lastStatus: "failed", retryAt: now })).resolves.toBe(true)
+    await expect(store.advanceSchedule({ scheduleId: "idle", fence: claim!.fence!, nextRunAt: claim!.nextRunAt, lastRunAt: now, lastStatus: "failed", retryAt: now })).resolves.toBe(true)
     expect((await pool.query(`SELECT failure_count FROM ${SCHEMA}.schedules WHERE id = 'idle'`)).rows).toEqual([{ failure_count: 1 }])
   })
 })

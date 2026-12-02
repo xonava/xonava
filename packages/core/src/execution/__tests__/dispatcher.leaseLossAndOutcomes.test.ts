@@ -166,6 +166,7 @@ describe("dispatcher focused validation and result branches", () => {
     const execute = vi.fn(async () => ({ success: true as const }))
     const missingToken = setup(execute)
     missingToken.stored.claimToken = null
+    missingToken.stored.fence = null
 
     const result = await dispatchDueJobs({ store: missingToken.store, registry: missingToken.registry, workerId: "w", leaseDurationMs: 10, claimLimit: 1, requester: { scope: "system" } })
 
@@ -184,7 +185,7 @@ describe("dispatcher focused validation and result branches", () => {
 
     expect(result.deadLettered).toBe(1)
     expect(execute).not.toHaveBeenCalled()
-    expect(exhausted.markFailed).toHaveBeenCalledWith(expect.objectContaining({ claimToken: "claim-1", attempt: 2, status: "dead_letter" }))
+    expect(exhausted.markFailed).toHaveBeenCalledWith(expect.objectContaining({ fence: expect.objectContaining({ token: "claim-1" }), attempt: 2, status: "dead_letter" }))
   })
 
   it("covers cancelled, non-retryable, and unsuccessful transition outcomes", async () => {

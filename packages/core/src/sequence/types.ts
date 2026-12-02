@@ -1,3 +1,4 @@
+import type { IoContext } from "../operation/deadline"
 import type { ExecutionScopeId } from "../domain"
 
 export type SequenceResetPeriod = "never" | "year" | "month" | "day"
@@ -27,6 +28,8 @@ export interface SequenceAllocationRequest {
   readonly definition: SequenceDefinition
   /** Allocation instant; must come from a trusted server clock, never from client input. */
   readonly at?: Date
+  /** The caller's signal and deadline: a cancelled or expired allocation fails before the store is touched. */
+  readonly io?: IoContext
 }
 export interface SequenceAllocation {
   readonly scopeId: ExecutionScopeId
@@ -37,5 +40,5 @@ export interface SequenceAllocation {
 }
 export interface SequenceStore {
   /** Allocates inside the store's current transaction. Rollback must return the number to the sequence. */
-  next(scopeId: ExecutionScopeId, name: string, period: string): Promise<number>
+  next(scopeId: ExecutionScopeId, name: string, period: string, io?: IoContext): Promise<number>
 }

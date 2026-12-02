@@ -208,6 +208,7 @@ function normalizeFixtureDefinition(definition: FixtureDefinition): OperationDef
   return {
     ...definition,
     kind: "mutation",
+    idempotency: { mode: "forbidden" },
     atomicity: atomicity ?? { kind: "standard", mode: "required" },
     authorization: definition.authorization ?? { authorize: async () => ({ allowed: true }) },
   } as unknown as OperationDefinition<unknown, unknown, unknown>
@@ -341,6 +342,7 @@ describe("operationPipeline", () => {
       definition: {
         key: "business-result-after-commit",
           kind: "mutation",
+          idempotency: { mode: "forbidden" },
           atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => ({ allowed: true }) },
          execute: async ({ operation }: { operation: MutationOperationContext }) => {
@@ -365,6 +367,7 @@ describe("operationPipeline", () => {
       definition: {
         key: "business-result-rollback",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => ({ allowed: true }) },
          execute: async ({ operation }: { operation: MutationOperationContext }) => {
@@ -419,6 +422,7 @@ describe("operationPipeline", () => {
       definition: {
          key: "enabled-capabilities",
          kind: "mutation",
+         idempotency: { mode: "forbidden" },
          requiredRuntimeCapabilities: ["objectStore", "cache"],
          atomicity: { kind: "standard", mode: "required" },
          authorization: { authorize: async () => ({ allowed: true }) },
@@ -441,6 +445,7 @@ describe("operationPipeline", () => {
       definition: {
          key: "side-effects-without-tx",
          kind: "mutation",
+         idempotency: { mode: "forbidden" },
          atomicity: { kind: "standard", mode: "required" },
          authorization: { authorize: async () => ({ allowed: true }) },
         execute: async ({ operation }: { operation: MutationOperationContext; input: Record<string, never> }) => {
@@ -462,6 +467,7 @@ describe("operationPipeline", () => {
       definition: {
          key: "after-commit",
          kind: "mutation",
+         idempotency: { mode: "forbidden" },
          atomicity: { kind: "standard", mode: "required" },
          authorization: { authorize: async () => ({ allowed: true }) },
         execute: async () => ({ ok: true }),
@@ -576,6 +582,7 @@ describe("operationPipeline", () => {
       definition: {
          key: "detailed-best-effort-failure",
          kind: "mutation",
+         idempotency: { mode: "forbidden" },
          atomicity: { kind: "standard", mode: "required" },
          authorization: { authorize: async () => ({ allowed: true }) },
         execute: async ({ operation }) => {
@@ -604,6 +611,7 @@ describe("operationPipeline", () => {
       definition: {
          key: "detailed-best-effort-no-correlation",
          kind: "mutation",
+         idempotency: { mode: "forbidden" },
          atomicity: { kind: "standard", mode: "required" },
          authorization: { authorize: async () => ({ allowed: true }) },
         execute: async ({ operation }) => {
@@ -738,7 +746,9 @@ describe("operationPipeline", () => {
         key: "root-provider-after-commit",
         atomicity: { kind: "standard", mode: "required" },
         execute: async ({ operation }) => {
-          expect(operation.persistence).toBe(scopedProvider)
+          // User code sees the pre-I/O guarded view of the transaction-scoped provider, never the raw adapter object.
+          expect(operation.persistence.dialect).toBe(scopedProvider?.dialect)
+          expect(operation.persistence).not.toBe(scopedProvider)
           return { ok: true }
         },
         afterCommit,
@@ -762,6 +772,7 @@ describe("operationPipeline", () => {
       definition: {
          key: "after-commit-restrictions",
          kind: "mutation",
+         idempotency: { mode: "forbidden" },
          atomicity: { kind: "standard", mode: "required" },
          authorization: { authorize: async () => ({ allowed: true }) },
         execute: async () => ({}),
@@ -850,6 +861,7 @@ describe("operationPipeline", () => {
       definition: {
          key: "after-commit-skip",
          kind: "mutation",
+         idempotency: { mode: "forbidden" },
          atomicity: { kind: "standard", mode: "required" },
          authorization: { authorize: async () => ({ allowed: true }) },
         execute: async () => ({ ok: true }),
@@ -894,7 +906,7 @@ describe("shared side-effect state", () => {
       operation: ctx,
       definition: {
        key: "first-run",
-       kind: "mutation" as const,
+       kind: "mutation" as const, idempotency: { mode: "forbidden" as const },
        atomicity: { kind: "standard" as const, mode: "required" as const },
        authorization: { authorize: async () => ({ allowed: true }) },
         execute: async ({ operation }) => {
@@ -910,6 +922,7 @@ describe("shared side-effect state", () => {
       definition: {
        key: "second-run",
        kind: "mutation",
+       idempotency: { mode: "forbidden" },
        atomicity: { kind: "standard", mode: "required" },
        authorization: { authorize: async () => ({ allowed: true }) },
         execute: async ({ operation }) => {
@@ -956,6 +969,7 @@ describe("shared side-effect state", () => {
      const definition = {
        key: "run-scoped-effects",
        kind: "mutation",
+       idempotency: { mode: "forbidden" },
        atomicity: { kind: "standard", mode: "required" },
        authorization: { authorize: async () => ({ allowed: true }) },
         execute: async ({ operation }: { operation: InternalOperationRunContext }) => {
@@ -1034,7 +1048,7 @@ describe("shared side-effect state", () => {
     expect(result.operationId).toBe(ids[0])
     expect(append).toHaveBeenCalledWith(expect.objectContaining({
       idempotencyKey: `audit:${result.operationId}:entity.updated`,
-    }))
+    }), expect.objectContaining({ signal: expect.any(AbortSignal), deadline: expect.anything() }))
   })
 
   it("does not expose persistence escape hatches to effects", async () => {
@@ -1046,6 +1060,7 @@ describe("shared side-effect state", () => {
       definition: {
          key: "nested-persistence-effects",
          kind: "mutation",
+         idempotency: { mode: "forbidden" },
          atomicity: { kind: "standard", mode: "required" },
          authorization: { authorize: async () => ({ allowed: true }) },
         execute: async ({ operation }) => {
@@ -1074,6 +1089,7 @@ describe("shared side-effect state", () => {
       definition: {
         key: "failed-run",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => ({ allowed: true }) },
         execute: async ({ operation }) => {
@@ -1107,7 +1123,7 @@ describe("shared side-effect state", () => {
 
       const definition = {
        key: "late-registration",
-       kind: "mutation" as const,
+       kind: "mutation" as const, idempotency: { mode: "forbidden" as const },
        atomicity: { kind: "standard" as const, mode: "required" as const },
       authorization: { authorize: async () => ({ allowed: true }) },
       execute: async () => ({}),
@@ -1131,6 +1147,7 @@ describe("shared side-effect state", () => {
       definition: {
          key: "dynamic-effect-registration",
          kind: "mutation",
+         idempotency: { mode: "forbidden" },
          atomicity: { kind: "standard", mode: "required" },
          authorization: { authorize: async () => ({ allowed: true }) },
         execute: async ({ operation }) => {
@@ -1166,6 +1183,7 @@ describe("atomic-batch operations", () => {
       definition: {
         key: "atomic-fallback-business-result",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => ({ allowed: true }) },
         execute: async () => ({ ok: true }),
@@ -1878,7 +1896,7 @@ describe("audit modes", () => {
       resourceType: "entity",
       resourceId: "ent-1",
       actor: expect.objectContaining({ id: "user-1", kind: "human" }),
-    }))
+    }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it("fails the operation when a required transaction-bound audit sink fails", async () => {
@@ -1892,6 +1910,7 @@ describe("audit modes", () => {
       definition: {
         key: "required-audit-failure",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => ({ allowed: true }) },
         execute: async () => ({ id: "ent-1" }),
@@ -1977,7 +1996,7 @@ describe("audit modes", () => {
     })
 
     expect(append).toHaveBeenCalledTimes(1)
-    expect(append).toHaveBeenCalledWith(expect.objectContaining({ type: "framework.audit.write" }))
+    expect(append).toHaveBeenCalledWith(expect.objectContaining({ type: "framework.audit.write" }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it("rejects durable mutation audit fallback without required atomicity", async () => {
@@ -2123,7 +2142,7 @@ describe("audit modes", () => {
     expect(write).toHaveBeenCalledWith(expect.objectContaining({
       oldValue: { status: "draft" },
       newValue: { status: "active" },
-    }))
+    }), expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it("defaults to best-effort audit when no guarantee is specified", async () => {
@@ -2194,7 +2213,7 @@ describe("transaction boundary", () => {
     expect(execute).toHaveBeenCalledTimes(2)
     expect(operationIds).toEqual(["operation-1", "operation-1"])
     expect(afterCommit).toHaveBeenCalledOnce()
-    expect(seenOptions).toEqual([options, options])
+    expect(seenOptions).toEqual([{ ...options, io: expect.objectContaining({ signal: expect.any(AbortSignal) }) }, { ...options, io: expect.objectContaining({ signal: expect.any(AbortSignal) }) }])
   })
 
   it("retries rolled-back attempts even with idempotency commit markers; the marker commits once (P1-07 revised)", async () => {
@@ -2611,7 +2630,7 @@ describe("operation pipeline branch outcomes", () => {
       input: {},
     })
 
-    expect(recorded.getOptions()).toEqual({ isolationLevel: "serializable", accessMode: "read write" })
+    expect(recorded.getOptions()).toEqual({ isolationLevel: "serializable", accessMode: "read write", io: expect.objectContaining({ signal: expect.any(AbortSignal), deadline: expect.anything() }) })
   })
 
   it("allows explicitly optional audit without an actor or sink", async () => {
@@ -2664,6 +2683,7 @@ describe("durable commit markers", () => {
       definition: {
         key: "tx-commit-marker-rollback",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => ({ allowed: true }) },
         execute: async () => ({ ok: true }),
@@ -2752,6 +2772,7 @@ describe("durable commit markers", () => {
       definition: {
         key: "tx-commit-marker-persistence",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => ({ allowed: true }) },
         execute: async () => ({ ok: true }),

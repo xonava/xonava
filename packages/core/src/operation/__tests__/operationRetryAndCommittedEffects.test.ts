@@ -32,7 +32,7 @@ describe("post-commit failure contract", () => {
     const handler = vi.fn((failure: CommittedEffectFailure) => { seen.push(failure); throw new Error("pager down") })
     const outcome = await runOperationDetailed({
       operation: createOperationContext({ persistence: provider(), runtimeCapabilities, idGenerator: () => "op-1", onCommittedEffectFailure: handler }),
-      definition: { key: "post-commit", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => ({ id: "r1" }), afterCommit: async () => { throw new Error("email failed") } },
+      definition: { key: "post-commit", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => ({ id: "r1" }), afterCommit: async () => { throw new Error("email failed") } },
       input: {},
       onBusinessResult: async () => { throw new Error("projection failed") },
     })
@@ -46,7 +46,7 @@ describe("post-commit failure contract", () => {
     const handler = vi.fn(async () => { throw new Error("async pager down") })
     await expect(runOperation({
       operation: createOperationContext({ persistence: provider(), runtimeCapabilities, onCommittedEffectFailure: handler }),
-      definition: { key: "post-commit-plain", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => "done", afterCommit: async () => { throw new Error("webhook failed") } },
+      definition: { key: "post-commit-plain", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => "done", afterCommit: async () => { throw new Error("webhook failed") } },
       input: {},
     })).resolves.toBe("done")
     expect(handler).toHaveBeenCalledOnce()
@@ -56,7 +56,7 @@ describe("post-commit failure contract", () => {
     const handler = vi.fn()
     const outcome = await runOperationDetailed({
       operation: createOperationContext({ persistence: provider(), runtimeCapabilities, onCommittedEffectFailure: handler }),
-      definition: { key: "many-failures", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => 1, afterCommit: Array.from({ length: MAX_RECORDED_EFFECT_FAILURES + 20 }, () => async () => { throw new Error("x") }) },
+      definition: { key: "many-failures", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => 1, afterCommit: Array.from({ length: MAX_RECORDED_EFFECT_FAILURES + 20 }, () => async () => { throw new Error("x") }) },
       input: {},
     })
     expect(outcome.postCommitEffectFailures).toHaveLength(MAX_RECORDED_EFFECT_FAILURES)
@@ -72,18 +72,19 @@ describe("transaction deadline propagation", () => {
     ;(tx as { capabilities: object }).capabilities = { ...capabilities, transactionTimeouts: true }
     tx.runInTransaction = async (work, options) => { seen.push(options); return work(tx) }
     const environment = createOperationContext({ persistence: tx, runtimeCapabilities, clock: { now: () => now }, deadline: createExecutionDeadline(new Date(now.getTime() + 5_000)) })
-    await runOperation({ operation: environment, definition: { key: "deadline-a", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required", transactionOptions: { isolationLevel: "serializable" } }, execute: async () => 1 }, input: {} })
-    await runOperation({ operation: environment, definition: { key: "deadline-b", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required", transactionOptions: { timeoutMs: 250 } }, execute: async () => 1 }, input: {} })
-    expect(seen).toEqual([{ isolationLevel: "serializable", timeoutMs: 5_000 }, { timeoutMs: 250 }])
+    await runOperation({ operation: environment, definition: { key: "deadline-a", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required", transactionOptions: { isolationLevel: "serializable" } }, execute: async () => 1 }, input: {} })
+    await runOperation({ operation: environment, definition: { key: "deadline-b", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required", transactionOptions: { timeoutMs: 250 } }, execute: async () => 1 }, input: {} })
+    expect(seen).toEqual([{ isolationLevel: "serializable", timeoutMs: 5_000, io: expect.anything() }, { timeoutMs: 250, io: expect.anything() }])
   })
 
   it("leaves options untouched for providers without the capability and validates timeoutMs", async () => {
     const seen: unknown[] = []
     const tx = provider()
     tx.runInTransaction = async (work, options) => { seen.push(options); return work(tx) }
-    await runOperation({ operation: createOperationContext({ persistence: tx, runtimeCapabilities }), definition: { key: "plain", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => 1 }, input: {} })
-    expect(seen).toEqual([undefined])
-    await expect(runOperation({ operation: createOperationContext({ persistence: tx, runtimeCapabilities }), definition: { key: "bad", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required", transactionOptions: { timeoutMs: 0 } }, execute: async () => 1 }, input: {} })).rejects.toThrow("timeoutMs")
+    await runOperation({ operation: createOperationContext({ persistence: tx, runtimeCapabilities }), definition: { key: "plain", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => 1 }, input: {} })
+    // Without the timeout capability only the run's `io` is added; nothing else is touched.
+    expect(seen).toEqual([{ io: expect.objectContaining({ signal: expect.any(AbortSignal), deadline: expect.anything() }) }])
+    await expect(runOperation({ operation: createOperationContext({ persistence: tx, runtimeCapabilities }), definition: { key: "bad", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required", transactionOptions: { timeoutMs: 0 } }, execute: async () => 1 }, input: {} })).rejects.toThrow("timeoutMs")
   })
 })
 
@@ -92,9 +93,9 @@ describe("operation.completed telemetry", () => {
     let now = 1_000
     const events: { name: string; attributes: Record<string, unknown> }[] = []
     const environment = createOperationContext({ persistence: provider(), runtimeCapabilities, clock: { now: () => new Date(now) }, idGenerator: () => "op", telemetry: { emit: (event) => { events.push(event as never) } } })
-    await runOperation({ operation: environment, definition: { key: "ok", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => { now += 42; return 1 } }, input: {} })
-    await expect(runOperation({ operation: environment, definition: { key: "bad", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => { throw new ValidationError("nope") } }, input: {} })).rejects.toThrow("nope")
-    await runOperation({ operation: environment, definition: { key: "warn", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => 1, afterCommit: async () => { throw new Error("x") } }, input: {} })
+    await runOperation({ operation: environment, definition: { key: "ok", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => { now += 42; return 1 } }, input: {} })
+    await expect(runOperation({ operation: environment, definition: { key: "bad", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => { throw new ValidationError("nope") } }, input: {} })).rejects.toThrow("nope")
+    await runOperation({ operation: environment, definition: { key: "warn", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => 1, afterCommit: async () => { throw new Error("x") } }, input: {} })
     const completed = events.filter((event) => event.name === "operation.completed").map((event) => event.attributes)
     expect(completed).toEqual([
       expect.objectContaining({ operationKey: "ok", outcome: "success", durationMs: 42, operationKind: "mutation" }),
@@ -105,6 +106,6 @@ describe("operation.completed telemetry", () => {
 
   it("never lets a failing telemetry sink or clock change the result", async () => {
     const environment = createOperationContext({ persistence: provider(), runtimeCapabilities, telemetry: { emit: () => { throw new Error("sink down") } } })
-    await expect(runOperation({ operation: environment, definition: { key: "ok", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => "fine" }, input: {} })).resolves.toBe("fine")
+    await expect(runOperation({ operation: environment, definition: { key: "ok", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, execute: async () => "fine" }, input: {} })).resolves.toBe("fine")
   })
 })

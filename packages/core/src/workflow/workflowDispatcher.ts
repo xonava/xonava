@@ -1,3 +1,5 @@
+import { guardStop } from "../operation/ioGuard"
+import { WORKFLOW_STORE_IO } from "../operation/ioPorts"
 import { systemClock, type TimerClock } from "../kernel/clock"
 import type { WorkflowFence, WorkflowStore } from "../workflow/store"
 import { applyWorkflowStep, completeCompensation, createWorkflowFailure, failCompensation, failWorkflowStep, isStalledWorkflowAttempt, markWorkflowAttemptStalled, releaseWorkflowClaim, scheduleWorkflowRetry } from "./workflowStateMachine"
@@ -6,6 +8,7 @@ import { WorkflowDefinitionError, WorkflowLeaseLostError, WorkflowStateError, Wo
 import type { WorkflowRegistry } from "./workflowRegistry"
 import type { WorkflowDefinition, WorkflowInstance, WorkflowSignal, WorkflowStepDefinition, WorkflowStepResult } from "./types"
 import { TimeoutError } from "../domain/errors"
+import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanFailed, endSpanOk, startSpan, type TracingPort } from "../telemetry/tracing"
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
 import { DurableExecutionAuthorityError, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator } from "../security/durableExecutionAuthority"
 import { assertTimerDelayWithinLimit } from "../execution/types"
@@ -53,6 +56,8 @@ export interface WorkflowDispatchOptions {
   random?: () => number
   /** Receives a warning when instances without stored authority are waiting. */
   telemetry?: TelemetryPort
+  /** Optional tracing: a `xonava.workflow.claim` span per tick and a `xonava.workflow.step` span per claimed instance. */
+  tracing?: TracingPort
   /**
    * Rechecks an instance's stored authority before each step (and compensation) runs when the authority's policy is
    * `revalidate-on-run`. An instance that requires revalidation with none configured fails closed (AUTHORITY_REVALIDATOR_MISSING).
@@ -362,11 +367,11 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
       const resumeId = instance.resumeSignalId
       if (typeof resumeId === "string" && typeof args.store.getSignalById === "function") {
         // The step receives exactly the receipt that resumed it, never a later receipt of the same name.
-        const delivered = await bounded(args.store.getSignalById(instance.id, resumeId))
+        const delivered = await bounded(args.store.getSignalById(instance.id, resumeId, { signal: controller.signal }))
         if (isValidSignal(delivered, instance.id, waitingSignal, resumeId)) signal = delivered
       } else if (typeof args.store.getSignal === "function") {
         // Stores without per-receipt lookup (or instances resumed before resumeSignalId existed): latest receipt by name.
-        const delivered = await bounded(args.store.getSignal(instance.id, waitingSignal))
+        const delivered = await bounded(args.store.getSignal(instance.id, waitingSignal, { signal: controller.signal }))
         if (isValidSignal(delivered, instance.id, waitingSignal)) signal = delivered
       }
     }
@@ -435,10 +440,21 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
   const result: WorkflowDispatchResult = { claimed: 0, advanced: 0, compensated: 0, retried: 0, deferred: 0, stalled: 0, leaseLost: 0, failed: 0 }
   if (args.signal?.aborted) return result
   // Instances without a stored authority are never claimed: they wait, untouched, instead of failing, and are counted and reported.
-  const claims = await args.store.claimDue({ workerId: args.workerId, limit: args.claimLimit, leaseDurationMs: args.leaseDurationMs, now: validNow(now), requireAuthority: true })
-  if (typeof args.store.countWithoutAuthority === "function") {
+  // The stop signal gates new work: claiming and counting fail before their I/O once it fires. A claim that is already held is
+  // still handed back below (a deliberate, documented post-abort call), so no attempt is lost to a shutdown.
+  const gated = guardStop(args.store, WORKFLOW_STORE_IO, args.signal, clock)
+  const claimSpan = startSpan(args.tracing, SPAN_NAMES.workflowClaim, { kind: "internal" })
+  let claims: Awaited<ReturnType<WorkflowStore["claimDue"]>>
+  try {
+    claims = await gated.claimDue({ workerId: args.workerId, limit: args.claimLimit, leaseDurationMs: args.leaseDurationMs, now: validNow(now), requireAuthority: true })
+  } catch (error) {
+    endSpanError(claimSpan, error)
+    throw error
+  }
+  endSpanOk(claimSpan)
+  if (typeof gated.countWithoutAuthority === "function") {
     // A failed count is reported, not read as "nothing is waiting".
-    const waiting = await args.store.countWithoutAuthority().catch((error: unknown) => {
+    const waiting = await gated.countWithoutAuthority().catch((error: unknown) => {
       if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.authority_count_failed", severity: "warn", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", errorName: error instanceof Error ? error.name : "unknown" }) })
       return 0
     })
@@ -453,13 +469,17 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
     while (next < claims.length) {
       const claim = claims[next++]!
       const instance = claim.instance
-      const fence = { instanceId: instance.id, workerId: claim.workerId, claimToken: claim.claimToken, revision: instance.revision }
+      const fence: WorkflowFence = { instanceId: instance.id, revision: instance.revision, fence: claim.fence }
       let outcome: ClaimOutcome
+      const stepSpan = startSpan(args.tracing, SPAN_NAMES.workflowStep, { kind: "internal", attributes: { [SPAN_ATTRIBUTES.workflowType]: String(instance.workflowType), [SPAN_ATTRIBUTES.workflowVersion]: instance.workflowVersion } })
       try { outcome = await runClaim(args, instance, fence, clock, now) } catch (error) {
+        endSpanError(stepSpan, error)
         // Counted as failed, and reported: a bare count hides what went wrong.
         outcome = "failed"
         if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.claim_failed", severity: "error", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", errorName: error instanceof Error ? error.name : "unknown" }) })
       }
+      if (outcome === "advanced" || outcome === "compensated") endSpanOk(stepSpan)
+      else endSpanFailed(stepSpan, { code: `WORKFLOW_${outcome.toUpperCase().replace("-", "_")}`, className: "WorkflowOutcome" })
       if (outcome === "advanced") result.advanced++
       else if (outcome === "compensated") result.compensated++
       else if (outcome === "retried") result.retried++

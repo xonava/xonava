@@ -11,6 +11,7 @@ import { createFrameworkErrorHandler } from "../handleFrameworkCoreError"
 import { ConflictError } from "@xonava/core/domain"
 import { httpCrudFixture } from "./httpCrudFixture"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization } from "./canonicalRequest"
+import { KEY_HEADER, grantingIdempotencyPort } from "./testIdempotency"
 
 const ORIGIN = "https://api.example.test"
 type Body = { name: string }
@@ -25,7 +26,7 @@ const validators: Record<string, () => Schemas> = {
 const json = { "content-type": "application/json" }
 
 async function call(route: (request: Request) => Promise<Response>, method: string, path: string, body?: string, headers: Record<string, string> = {}) {
-  const response = await route(new Request(ORIGIN + path, { method, headers: { ...json, ...headers }, ...(body !== undefined ? { body } : {}) }))
+  const response = await route(new Request(ORIGIN + path, { method, headers: { ...json, ...(method === "GET" ? {} : KEY_HEADER), ...headers }, ...(body !== undefined ? { body } : {}) }))
   const text = await response.text()
   return { status: response.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : undefined }
 }
@@ -119,13 +120,15 @@ describe("validators agree", () => {
 function writeHandler(validation: { params?: ValidationSchemaInput; query?: ValidationSchemaInput; body?: ValidationSchemaInput }) {
   const seen: unknown[] = []
   const handler = createFrameworkWriteHandler({
-    adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(undefined, "http.custom"),
     moduleKey: "http.custom", action: "create", skipCapabilityCheck: true,
-    scope: { scope: "platform", idempotency: { required: false } },
+    scope: { scope: "platform" },
     createPersistence: vi.fn(),
     runtimeCapabilities: { deferredExecution: false, cache: false },
-    definition: { key: "http.custom.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute: vi.fn() },
+    definition: { key: "http.custom.create", kind: "mutation", idempotency: { mode: "required" }, atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute: vi.fn() },
+    resolveResourceIdentity: () => ({ entity: "custom", id: "1" }),
+    recoverCommittedResponse: async () => null,
     resolveInput: async ({ validated }) => { seen.push(validated); throw new ConflictError("stop after validation") },
     validation,
   })
@@ -163,7 +166,7 @@ describe("createFrameworkWriteHandler with Standard Schema", () => {
 
   it("refuses an asynchronous params schema as a configuration error, not a client error", async () => {
     const { route, seen } = writeHandler({ params: v.objectAsync({ id: v.pipeAsync(v.string(), v.checkAsync(async () => true, "never")) }) })
-    const response = await route(new Request(`${ORIGIN}/x`, { method: "POST" }))
+    const response = await route(new Request(`${ORIGIN}/x`, { method: "POST", headers: KEY_HEADER }))
     expect(response.status).toBe(500)
     expect(await response.json()).toEqual({ error: "Internal Server Error", code: "INTERNAL_SERVER_ERROR" })
     expect(seen).toEqual([])

@@ -12,6 +12,7 @@
     "@xonava/adapters": [
       ".",
       "./cache",
+      "./client",
       "./d1-certificate",
       "./drizzle-d1",
       "./drizzle-d1-build",
@@ -29,13 +30,15 @@
       "./http",
       "./mysql-certificate",
       "./next",
+      "./openapi",
+      "./opentelemetry",
       "./pg-certificate",
       "./server",
       "./storage"
     ],
     "@xonava/testing": [
       ".", "./abac", "./contracts/atomic-batch", "./contracts/cache-adapter",
-      "./contracts/object-store", "./contracts/persistence-provider", "./contracts/shared-conformance", "./predicates",
+      "./contracts/io-deadline", "./contracts/object-store", "./contracts/persistence-provider", "./contracts/shared-conformance", "./openapi", "./predicates",
       "./repositories"
     ]
   }

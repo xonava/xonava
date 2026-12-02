@@ -189,7 +189,7 @@ describe("CRUD route binding construction", () => {
   const runtime = (normalization: FrameworkRequestNormalization) => ({
     adapterDeps: depsFor(),
     requestNormalization: normalization,
-    scope: { scope: "tenant" as const, idempotency: { required: false } },
+    scope: { scope: "tenant" as const },
     createPersistence: () => ({}) as PersistenceProvider,
     getCacheAdapter: vi.fn(),
   })

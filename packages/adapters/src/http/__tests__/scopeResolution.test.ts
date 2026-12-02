@@ -132,9 +132,9 @@ describe("trusted scope normalization", () => {
     })
     const routes = [
       platformRoute({ routeKey: "admin.list", method: "GET", pathTemplate: "/admin/items" }),
-      platformRoute({ routeKey: "admin.create", method: "POST", pathTemplate: "/admin/items", mutation: { allowed: true, idempotencyRequirement: "optional" } }),
-      platformRoute({ routeKey: "admin.update", method: "PATCH", pathTemplate: "/admin/items/:id", mutation: { allowed: true, idempotencyRequirement: "optional" } }),
-      platformRoute({ routeKey: "admin.delete", method: "DELETE", pathTemplate: "/admin/items/:id", mutation: { allowed: true, idempotencyRequirement: "optional" } }),
+      platformRoute({ routeKey: "admin.create", method: "POST", pathTemplate: "/admin/items", mutation: { allowed: true } }),
+      platformRoute({ routeKey: "admin.update", method: "PATCH", pathTemplate: "/admin/items/:id", mutation: { allowed: true } }),
+      platformRoute({ routeKey: "admin.delete", method: "DELETE", pathTemplate: "/admin/items/:id", mutation: { allowed: true } }),
     ]
     for (const r of routes) {
       await expect(normalizeFrameworkRequest({ ...base({ key: "directory", resolve }), route: r, session, admit })).rejects.toThrow(expect.objectContaining({ name: "ForbiddenError", message: expect.stringMatching(/session and fixed route scope mismatch/) }))

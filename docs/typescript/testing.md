@@ -48,3 +48,19 @@ const plan = explainAuthorizationPlan({ bundle, action: "read", structuralScope:
 - **`restrictions`:** each conjunct of the plan and the policies that produced it. `scope-grant` and `scope-deny` name the policy whose removal changes the row scope; a policy shadowed by a higher tier, or one that duplicates another, is not listed. `field` names the omitted or masked field (`*` is the default for every field an allowlist does not name) and the policies at the deciding priority. `structural-scope` and `default-deny` name no policy.
 
 `predicate` and `refusal` come from the functions enforcement uses. Results are deeply frozen. An explanation contains policy identifiers and conditions, so use it for operators and tests, never for the caller being authorized.
+
+## Holding an OpenAPI document to the handlers
+
+`assertOpenApiMatchesHandlers` in `@xonava/testing/openapi` checks a document from `generateOpenApiDocument` against the behaviour of the real CRUD handlers. Give it the same compiled resources, the document, a `fetch` function that reaches your application (the handlers behind their HTTP router, on the persistence adapter you want evidence for), headers that your session resolution accepts and, for each module, a valid create body and update body:
+
+```ts
+import { assertOpenApiMatchesHandlers } from "@xonava/testing/openapi"
+
+const report = await assertOpenApiMatchesHandlers({ resources }, document, {
+  fetch: (request) => router(request),
+  authenticatedHeaders: { cookie: "sid=test-session" },
+  fixtures: { "shop.orders": { create: { name: "first" }, update: { name: "renamed" } } },
+})
+```
+
+It creates, reads, updates and deletes through the documented routes and checks every response against the document: its status, its body against the documented schema, its content type and required headers. It also checks that every route the compiled bindings serve is documented and that nothing else is, that omitting a required header or query parameter gives the documented error, that an optional one can be omitted, and that a route refuses a caller without a session. A difference throws `OpenApiMismatchError`, which lists every problem. The report names the responses observed and the documented statuses no scenario provoked (the 5xx statuses and, unless your fixture provokes them, 403 and 429).

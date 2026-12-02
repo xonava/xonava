@@ -5,9 +5,10 @@ import { evaluatePredicate, type PredicateNode } from "@xonava/core/domain"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { CRUD } from "../../crud"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
+import { KEY_HEADER, grantingIdempotencyPort } from "../../__tests__/testIdempotency"
 
 type Row = { id: string; tenantId: string; name: string; version: number }
-type Command = { kind: string; values?: Record<string, unknown>; filter?: PredicateNode }
+type SemanticCommand = { kind: string; id?: string; values?: Record<string, unknown>; condition?: PredicateNode }
 
 const descriptor = { name: "pcrPersistenceItem", primaryKey: "id", tenantField: "tenantId", versionField: "version", fields: { id: { type: "string" }, tenantId: { type: "string" }, name: { type: "string" }, version: { type: "number" } } } as const
 
@@ -62,21 +63,19 @@ function atomicBatchProvider(seed: Row[] = []) {
     findOneWhere: async (filter: PredicateNode) => select(filter)[0] ?? null,
     findMany: async ({ filter }: { filter?: PredicateNode }) => ({ rows: select(filter), rowCount: select(filter).length, page: 1, pageSize: 20 }),
   }
-  const encoder = (tenantId: string) => ({ tenantId, encode: (command: Command) => command })
   const root = {
     dialect: "test-d1",
-    capabilities: { interactiveTransactions: false, atomicBatch: true, atomicBatchScope: "tenant-scoped", maxPageSize: 100, maxBindParams: 100, maxStatementBytes: 100_000 },
+    capabilities: { interactiveTransactions: false, atomicBatch: false, semanticAtomicBatch: true, maxPageSize: 100, maxBindParams: 100, maxStatementBytes: 100_000 },
     tenantId: "tenant-1",
-    commandEncoder: encoder("tenant-1"),
-    createTenantScopedCommandEncoder: encoder,
     repository: () => { state.freshRepositoryCalls++; return repository },
-    executeAtomicBatch: async (plan: { items: readonly { kind: string; command?: Command }[] }) => plan.items.map((item) => {
-      const command = item.command
-      if (item.kind !== "command" || !command) return { kind: item.kind, result: { ok: true } }
-      if (command.kind === "insert") { rows.set(String(command.values!.id), command.values as Row); return { kind: "command", result: { meta: { changes: 1 } } } }
-      const targets = select(command.filter)
-      for (const target of targets) rows.set(target.id, { ...target, ...command.values, version: target.version + 1 })
-      return { kind: "command", result: { meta: { changes: targets.length } } }
+    executeSemanticAtomicBatch: async (commands: readonly SemanticCommand[]) => commands.map((command) => {
+      if (command.kind === "insert") { rows.set(String(command.values!.id), command.values as Row); return { kind: "insert", result: { affectedRows: 1 } } }
+      if (command.kind !== "update" && command.kind !== "delete") return { kind: command.kind, result: { applied: true } }
+      const target = rows.get(String(command.id))
+      if (!target || (command.condition && !evaluatePredicate(target, command.condition))) throw new Error("simulated miss")
+      if (command.kind === "delete") rows.delete(target.id)
+      else rows.set(target.id, { ...target, ...command.values, version: target.version + 1 })
+      return { kind: command.kind, result: { affectedRows: 1 } }
     }),
   } as unknown as PersistenceProvider
   return { root, rows, state }
@@ -105,9 +104,9 @@ function setup(provider: PersistenceProvider) {
     crud: { create: { projectCommittedResult, afterCommit }, update: { projectCommittedResult, afterCommit } },
   } as never)
   const handlers = CRUD(entity, {
-    adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey) },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: async ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey) },
     requestNormalization: canonicalRequestNormalization(session, "pcr.persistence"),
-    scope: { scope: "tenant", idempotency: { required: false } },
+    scope: { scope: "tenant" },
     createPersistence: () => provider,
     getCacheAdapter: vi.fn(),
   } as never)
@@ -115,7 +114,7 @@ function setup(provider: PersistenceProvider) {
 }
 
 const request = (method: string, body: unknown, headers: Record<string, string> = {}) =>
-  new Request("https://example.test/items", { method, body: JSON.stringify(body), headers: { "content-type": "application/json", ...headers } })
+  new Request("https://example.test/items", { method, body: JSON.stringify(body), headers: { ...KEY_HEADER, "content-type": "application/json", ...headers } })
 
 describe("projectCommittedResult persistence", () => {
   it("create hook reads through the writing transaction on an interactive provider and cannot write", async () => {

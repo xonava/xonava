@@ -49,16 +49,17 @@ function message(fn: () => unknown): string {
   throw new Error("expected throw")
 }
 
-interface Shape { atomicity?: "atomic-batch"; retry?: boolean; audit?: "atomic" | "durable" | "best-effort"; outbox?: boolean; datasource?: string | null; write?: boolean; source?: string; entity?: string; resourceKind?: "read-model"; extraSource?: string }
+interface Shape { atomicity?: "atomic-batch"; retry?: boolean; audit?: "atomic" | "durable" | "best-effort"; outbox?: boolean; datasource?: string | null; write?: boolean; source?: string; entity?: string; resourceKind?: "read-model"; extraSource?: string; idempotency?: "required" | "derived" }
 function runner(key: string, shape: Shape): OperationRunner<any, any> {
+  const idempotency = shape.idempotency === "derived" ? { mode: "derived", key: () => key } : { mode: shape.idempotency ?? "forbidden" }
   const dataAccess = shape.datasource === null ? {} : { dataAccess: { kind: "declared" as const, datasourceKey: shape.datasource ?? "primary", resources: [...(shape.extraSource ? [{ kind: "entity" as const, key: "orders2", access: "write" as const, source: shape.extraSource }] : []), { kind: (shape.resourceKind ?? "entity") as "entity", key: shape.entity ?? "orders", access: shape.write === false ? "read" as const : "write" as const, ...(shape.source ? { source: shape.source } : {}) }] } }
   const audit = shape.audit ? { audit: { action: "a", resourceType: "r", required: shape.audit !== "best-effort", auditGuarantee: shape.audit, resolveResourceId: () => "1" } } : {}
   const outbox = shape.outbox ? { outbox: { required: true } } : {}
   if (shape.atomicity === "atomic-batch") {
-    return createOperation<any, any>({ key, kind: "mutation", authorization: allow, atomicity: { kind: "atomic-batch" }, prepare: () => ({ commands: [], result: {} }), ...dataAccess, ...audit, ...outbox } as never)
+    return createOperation<any, any>({ key, kind: "mutation", idempotency, authorization: allow, atomicity: { kind: "atomic-batch" }, prepare: () => ({ commands: [], result: {} }), ...dataAccess, ...audit, ...outbox } as never)
   }
   return createOperation<any, any>({
-    key, kind: "mutation", authorization: allow,
+    key, kind: "mutation", idempotency, authorization: allow,
     atomicity: { kind: "standard", mode: "required", ...(shape.retry ? { retry: { maxAttempts: 2, on: ["deadlock"] } } : {}) },
     ...audit, ...outbox, ...dataAccess,
     execute: async () => ({}),
@@ -68,7 +69,7 @@ function read(key: string, atomicity?: "preferred"): OperationRunner<any, any> {
   return createOperation<any, any>({ key, kind: "read", exposure: "public", ...(atomicity ? { atomicity: { kind: "standard", mode: atomicity } } : {}), dataAccess: { kind: "declared", datasourceKey: "primary", resources: [{ kind: "entity", key: "orders", access: "read" }] }, execute: async () => ({}) } as never)
 }
 
-interface RouteSpec { operation: string; suffix?: string; scope?: "tenant" | "application" | "fixedTenant"; idempotency?: "required" | "optional" | "forbidden" | "none" }
+interface RouteSpec { operation: string; suffix?: string; scope?: "tenant" | "application" | "fixedTenant"; /** Whether the route allows mutations; the requirement itself comes from the operation policy. */ idempotency?: "mutates" | "none" }
 function fixture(runners: OperationRunner<any, any>[], options: { routes?: RouteSpec[]; datasources?: { key: string; adapter: string; adapterBuildId?: string }[]; production?: boolean; unbound?: readonly string[] } = {}) {
   // Unless a test says an operation is unbound, bind it to a non-tenant route: an unbound write is tenant data (fail closed).
   const listed = new Set((options.routes ?? []).map(r => r.operation))
@@ -84,7 +85,7 @@ function fixture(runners: OperationRunner<any, any>[], options: { routes?: Route
       kind: "route", key: `${route.operation}-route${route.suffix ?? ""}`, definitionVersion: 1, method: "post", path: `/${route.operation}${route.suffix ?? ""}`, operationKey: route.operation, exposure: "authenticated",
       scopeResolution: tenant ? { kind: "resolver", resolverKey: "host-tenant", allowedTargetKinds: ["tenant"] } : route.scope === "fixedTenant" ? { kind: "fixed", scope: { kind: "tenant", tenantId: "t" } } : { kind: "fixed", scope: { kind: "application", applicationKey: "app" } },
       authorizationPlanKey: "p",
-      mutation: route.idempotency === "none" || route.idempotency === undefined ? { allowed: false } : { allowed: true, idempotencyRequirement: route.idempotency },
+      mutation: route.idempotency === "none" || route.idempotency === undefined ? { allowed: false } : { allowed: true },
     } as never)
   }
   const resolver = { key: "host-tenant", resolve: async () => createVerifiedScopeResolution("host-tenant", { kind: "tenant", tenantId: "t" }) }
@@ -197,8 +198,8 @@ describe("deriveGuaranteeRequirements", () => {
 
   it("derives from each manifest shape", () => {
     const f = fixture(
-      [runner("tx", {}), runner("batch", { atomicity: "atomic-batch" }), runner("aud", { audit: "atomic" }), runner("dur", { audit: "durable" }), runner("best", { audit: "best-effort" }), runner("box", { outbox: true }), read("plain"), read("pref", "preferred"), runner("idem", {}), runner("ten", {}), runner("tenRead", { write: false })],
-      { routes: [{ operation: "idem", idempotency: "required" }, { operation: "ten", scope: "tenant" }, { operation: "tenRead", scope: "tenant" }] },
+      [runner("tx", {}), runner("batch", { atomicity: "atomic-batch" }), runner("aud", { audit: "atomic" }), runner("dur", { audit: "durable" }), runner("best", { audit: "best-effort" }), runner("box", { outbox: true }), read("plain"), read("pref", "preferred"), runner("idem", { idempotency: "required" }), runner("ten", {}), runner("tenRead", { write: false })],
+      { routes: [{ operation: "idem", idempotency: "mutates" }, { operation: "ten", scope: "tenant" }, { operation: "tenRead", scope: "tenant" }] },
     )
     const d = deriveGuaranteeRequirements(f.plan, f.runners, ENT)
     expect(flat(d, "tx")).toEqual(["transaction.interactive"])
@@ -214,17 +215,18 @@ describe("deriveGuaranteeRequirements", () => {
     expect(flat(d, "tenRead")).toEqual(["transaction.interactive"])
   })
 
-  it("does not require idempotency for optional or forbidden routes", () => {
-    const f = fixture([runner("a", {}), runner("b", {})], { routes: [{ operation: "a", idempotency: "optional" }, { operation: "b", idempotency: "forbidden" }] })
+  it("requires the receipt for required and derived operations, not for forbidden ones", () => {
+    const f = fixture([runner("a", { idempotency: "derived" }), runner("b", {}), runner("c", { idempotency: "required" })], { routes: [{ operation: "a", idempotency: "mutates" }, { operation: "b", idempotency: "mutates" }, { operation: "c", idempotency: "mutates" }] })
     const d = deriveGuaranteeRequirements(f.plan, f.runners, ENT)
-    expect(flat(d, "a")).toEqual(["transaction.interactive"])
+    expect(flat(d, "a")).toEqual(["idempotency.atomicCommitReceipt", "transaction.interactive"])
     expect(flat(d, "b")).toEqual(["transaction.interactive"])
+    expect(flat(d, "c")).toEqual(["idempotency.atomicCommitReceipt", "transaction.interactive"])
   })
 })
 
 describe("assertCertifiedOperations", () => {
   it("passes when the bound adapter proves every derived guarantee", () => {
-    const f = fixture([runner("create", { audit: "atomic", outbox: true })], { routes: [{ operation: "create", scope: "tenant", idempotency: "required" }] })
+    const f = fixture([runner("create", { audit: "atomic", outbox: true, idempotency: "required" })], { routes: [{ operation: "create", scope: "tenant", idempotency: "mutates" }] })
     const all: GuaranteeId[] = ["transaction.interactive", "audit.atomic", "outbox.atomic", "idempotency.atomicCommitReceipt", "persistence.conditionalAuthorizedMutation"]
     expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [verify(makeSet(all))] })).not.toThrow()
   })
@@ -459,7 +461,7 @@ describe("verifyCertificateSet structural checks behind a matching pin", () => {
 
 describe("derivation edge cases", () => {
   it("accepts either transaction guarantee when an atomic-batch fallback is declared", () => {
-    const op = createOperation<any, any>({ key: "fb", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, atomicBatch: { prepare: () => ({ commands: [], result: {} }) }, dataAccess: { kind: "declared", datasourceKey: "primary", resources: [{ kind: "entity", key: "o", access: "write" }] }, execute: async () => ({}) } as never)
+    const op = createOperation<any, any>({ key: "fb", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required" }, atomicBatch: { prepare: () => ({ commands: [], result: {} }) }, dataAccess: { kind: "declared", datasourceKey: "primary", resources: [{ kind: "entity", key: "o", access: "write" }] }, execute: async () => ({}) } as never)
     const f = fixture([op])
     expect(deriveGuaranteeRequirements(f.plan, f.runners, ENT).get("fb")!.requirements.filter(r => r.anyOf[0] !== PUSHDOWN)).toEqual([{ anyOf: ["transaction.interactive", "transaction.atomicBatch"] }])
     const batchOnly = verify(makeSet(["transaction.atomicBatch"]))
@@ -483,7 +485,7 @@ describe("derivation edge cases", () => {
   })
 
   it("merges the requirements of every route that binds an operation, once each", () => {
-    const f = fixture([runner("m", {})], { routes: [{ operation: "m", idempotency: "required" }, { operation: "m", suffix: "-b", scope: "tenant" }, { operation: "m", suffix: "-c", scope: "tenant" }] })
+    const f = fixture([runner("m", { idempotency: "required" })], { routes: [{ operation: "m", idempotency: "mutates" }, { operation: "m", suffix: "-b", scope: "tenant" }, { operation: "m", suffix: "-c", scope: "tenant" }] })
     expect(flat(deriveGuaranteeRequirements(f.plan, f.runners, ENT), "m")).toEqual(["idempotency.atomicCommitReceipt", "persistence.conditionalAuthorizedMutation", "transaction.interactive"])
   })
 

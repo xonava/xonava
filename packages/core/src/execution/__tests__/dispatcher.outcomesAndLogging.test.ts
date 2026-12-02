@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { jobFence } from "./fenceFixtures"
 import { dispatchDueJobs } from "../dispatcher"
 import { createJobRegistry } from "../jobRegistry"
 import type { JobExecution } from "../types"
@@ -32,13 +33,13 @@ describe("dispatch tick logging", () => {
     expect(run.result).toMatchObject({ succeeded: 1, errors: [] })
     expect(run.rec.records().filter((record) => record.severity !== "info" || record.message !== "Dispatch claimed jobs")[0]).toEqual({ severity: "debug", message: "Job succeeded", ...jobFields, attempt: 2 })
     expect(run.rec.records().filter((record) => record.severity === "warn" || record.severity === "error")).toEqual([])
-    expect(run.mocks.markSucceeded.mock.calls).toStrictEqual([[{ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", attempt: 2 }]])
+    expect(run.mocks.markSucceeded.mock.calls).toStrictEqual([[{ jobId: "job-1", fence: jobFence("job-1", "w1", "claim-secret"), attempt: 2 }]])
     expect(run.rec.find("Dispatch batch completed")).toEqual([{ severity: "info", message: "Dispatch batch completed", workerId: "w1", claimed: 1, succeeded: 1, failed: 0, retried: 0, deadLettered: 0, leaseLost: 0, stalled: 0 }])
   })
 
   it("persists the handler result data with the completion", async () => {
     const run = await runOnce({ definition: { execute: async () => ({ success: true, data: { total: 3 } }) } })
-    expect(run.mocks.markSucceeded.mock.calls).toStrictEqual([[{ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", attempt: 1, result: { total: 3 } }]])
+    expect(run.mocks.markSucceeded.mock.calls).toStrictEqual([[{ jobId: "job-1", fence: jobFence("job-1", "w1", "claim-secret"), attempt: 1, result: { total: 3 } }]])
   })
 
   it("surfaces a history error of a successful completion at warn level", async () => {
@@ -51,17 +52,17 @@ describe("dispatch tick logging", () => {
   })
 
   it("reports a completion the store did not apply as a lost lease", async () => {
-    const run = await runOnce({ prepare: (mocks) => mocks.markSucceeded.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }) })
+    const run = await runOnce({ prepare: (mocks) => mocks.markSucceeded.mockResolvedValue({ applied: false, reason: "fenced-out" }) })
     expect(run.result).toMatchObject({ leaseLost: 1, succeeded: 0 })
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job lease was lost", action: "lease_lost" }])
-    expect(warnings(run, "Job markSucceeded not applied; lease lost")).toEqual([{ severity: "warn", message: "Job markSucceeded not applied; lease lost", jobId: "job-1", claimToken: "[REDACTED]", reason: "LEASE_LOST" }])
-    expect(warnings(run, "Job lease lost")).toEqual([{ severity: "warn", message: "Job lease lost", ...jobFields, claimToken: "[REDACTED]", error: "Job lease was lost" }])
+    expect(warnings(run, "Job markSucceeded not applied; lease lost")).toEqual([{ severity: "warn", message: "Job markSucceeded not applied; lease lost", jobId: "job-1", fence: "job:job-1", reason: "fenced-out" }])
+    expect(warnings(run, "Job lease lost")).toEqual([{ severity: "warn", message: "Job lease lost", ...jobFields, fence: "job:job-1", error: "Job lease was lost" }])
   })
 
   it("reports a completion that throws as a lost lease with the store message", async () => {
     const run = await runOnce({ prepare: (mocks) => mocks.markSucceeded.mockRejectedValue(new Error("db gone")) })
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "db gone", action: "lease_lost" }])
-    expect(run.rec.find("Job markSucceeded threw")).toEqual([{ severity: "error", message: "Job markSucceeded threw", jobId: "job-1", error: "db gone", claimToken: "[REDACTED]" }])
+    expect(run.rec.find("Job markSucceeded threw")).toEqual([{ severity: "error", message: "Job markSucceeded threw", jobId: "job-1", error: "db gone", fence: "job:job-1" }])
   })
 
   it("fails permanently, once, a result that cannot be serialised", async () => {
@@ -81,7 +82,7 @@ describe("failure handling", () => {
     const run = await runOnce({ definition: { execute: async () => ({ success: false, error: permanent("fatal") }) }, job: { attemptsCompleted: 1, currentAttempt: 2 } })
     expect(run.result).toMatchObject({ deadLettered: 1, failed: 0 })
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "fatal", action: "dead_letter" }])
-    expect(run.mocks.markFailed.mock.calls).toStrictEqual([[{ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", error: "fatal", status: "dead_letter", attempt: 2 }]])
+    expect(run.mocks.markFailed.mock.calls).toStrictEqual([[{ jobId: "job-1", fence: jobFence("job-1", "w1", "claim-secret"), error: "fatal", status: "dead_letter", attempt: 2 }]])
     expect(run.rec.find("Job failed")).toEqual([{ severity: "error", message: "Job failed", ...jobFields, kind: "dead_letter", error: "fatal" }])
   })
 
@@ -89,7 +90,7 @@ describe("failure handling", () => {
     const run = await runOnce({ definition: { execute: async () => ({ success: false, error: cancelled("stopped by user") }) }, job: { attemptsCompleted: 2, currentAttempt: 3 } })
     expect(run.result).toMatchObject({ failed: 1, deadLettered: 0 })
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "stopped by user", action: "failed" }])
-    expect(run.mocks.markFailed.mock.calls).toStrictEqual([[{ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", error: "stopped by user", status: "cancelled", attempt: 3 }]])
+    expect(run.mocks.markFailed.mock.calls).toStrictEqual([[{ jobId: "job-1", fence: jobFence("job-1", "w1", "claim-secret"), error: "stopped by user", status: "cancelled", attempt: 3 }]])
     expect(run.rec.find("Job failed")).toEqual([{ severity: "error", message: "Job failed", ...jobFields, kind: "failed", error: "stopped by user" }])
     expect(run.rec.find("Job cancelled transition not applied")).toEqual([])
   })
@@ -97,17 +98,17 @@ describe("failure handling", () => {
   it("reports an unapplied cancellation as a lost lease with the store's reason", async () => {
     const run = await runOnce({
       definition: { execute: async () => ({ success: false, error: cancelled("stopped") }) },
-      prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }),
+      prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "fenced-out" }),
     })
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job lease was lost", action: "lease_lost" }])
-    expect(run.rec.find("Job cancelled transition not applied")).toEqual([{ severity: "warn", message: "Job cancelled transition not applied", jobId: "job-1", error: "Job lease was lost", claimToken: "[REDACTED]" }])
+    expect(run.rec.find("Job cancelled transition not applied")).toEqual([{ severity: "warn", message: "Job cancelled transition not applied", jobId: "job-1", error: "Job lease was lost", fence: "job:job-1" }])
   })
 
   it("retries a retryable failure with the backoff of the attempt, at the dispatcher clock", async () => {
     const first = await runOnce({ definition: { execute: async () => ({ success: false, error: new Error("boom") }) } })
     expect(first.result).toMatchObject({ retried: 1 })
     expect(first.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "boom", action: "retry" }])
-    expect(first.mocks.markRetrying.mock.calls).toStrictEqual([[{ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", nextAttemptAt: new Date(NOW.getTime() + 100), error: "boom", attempt: 1 }]])
+    expect(first.mocks.markRetrying.mock.calls).toStrictEqual([[{ jobId: "job-1", fence: jobFence("job-1", "w1", "claim-secret"), nextAttemptAt: new Date(NOW.getTime() + 100), error: "boom", attempt: 1 }]])
     expect(first.rec.find("Job will retry")).toEqual([{ severity: "info", message: "Job will retry", ...jobFields, attempt: 1, nextAttemptAt: new Date(NOW.getTime() + 100).toISOString() }])
 
     const second = await runOnce({ definition: { execute: async () => ({ success: false, error: new Error("boom") }) }, job: { attemptsCompleted: 1, currentAttempt: 2 } })
@@ -149,14 +150,14 @@ describe("failure handling", () => {
   it("reports a retry the store did not apply as a lost lease", async () => {
     const run = await runOnce({ definition: { execute: async () => { throw new Error("boom") } }, prepare: (mocks) => mocks.markRetrying.mockResolvedValue({ applied: false, reason: "INVALID_STATE" }) })
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "boom", action: "lease_lost" }])
-    expect(run.rec.find("Job markRetrying not applied; lease lost")).toEqual([{ severity: "warn", message: "Job markRetrying not applied; lease lost", jobId: "job-1", claimToken: "[REDACTED]", reason: "INVALID_STATE" }])
+    expect(run.rec.find("Job markRetrying not applied; lease lost")).toEqual([{ severity: "warn", message: "Job markRetrying not applied; lease lost", jobId: "job-1", fence: "job:job-1", reason: "INVALID_STATE" }])
     expect(run.rec.find("Job will retry")).toEqual([])
   })
 
   it("reports a retry that throws as a lost lease", async () => {
     const run = await runOnce({ definition: { execute: async () => { throw new Error("boom") } }, prepare: (mocks) => mocks.markRetrying.mockRejectedValue(new Error("retry write failed")) })
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "retry write failed", action: "lease_lost" }])
-    expect(run.rec.find("Job markRetrying threw")).toEqual([{ severity: "error", message: "Job markRetrying threw", jobId: "job-1", error: "retry write failed", claimToken: "[REDACTED]" }])
+    expect(run.rec.find("Job markRetrying threw")).toEqual([{ severity: "error", message: "Job markRetrying threw", jobId: "job-1", error: "retry write failed", fence: "job:job-1" }])
   })
 
   it("runs onRetry after the transition with the transition token, once the claim is fenced off", async () => {
@@ -222,7 +223,7 @@ describe("failure handling", () => {
       prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: true, transitionToken: "tok-2" }),
     })
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "boom", action: "dead_letter" }])
-    expect(run.mocks.markFailed.mock.calls).toStrictEqual([[{ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", error: "boom", status: "dead_letter", attempt: 1 }]])
+    expect(run.mocks.markFailed.mock.calls).toStrictEqual([[{ jobId: "job-1", fence: jobFence("job-1", "w1", "claim-secret"), error: "boom", status: "dead_letter", attempt: 1 }]])
     expect(seen?.transitionToken).toBe("tok-2")
     expect(fenced).toBe("Job lease was lost: the claim is no longer active")
   })
@@ -268,7 +269,7 @@ describe("failure handling", () => {
       prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "INVALID_STATE" }),
     })
     expect(notApplied.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "boom", action: "lease_lost" }])
-    expect(notApplied.rec.find("Job markFailed not applied; lease lost")).toEqual([{ severity: "warn", message: "Job markFailed not applied; lease lost", jobId: "job-1", claimToken: "[REDACTED]", reason: "INVALID_STATE" }])
+    expect(notApplied.rec.find("Job markFailed not applied; lease lost")).toEqual([{ severity: "warn", message: "Job markFailed not applied; lease lost", jobId: "job-1", fence: "job:job-1", reason: "INVALID_STATE" }])
 
     const thrown = await runOnce({
       definition: { execute: async () => { throw new Error("boom") } },
@@ -276,7 +277,7 @@ describe("failure handling", () => {
       prepare: (mocks) => mocks.markFailed.mockRejectedValue(new Error("fail write failed")),
     })
     expect(thrown.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "fail write failed", action: "lease_lost" }])
-    expect(thrown.rec.find("Job markFailed threw")).toEqual([{ severity: "error", message: "Job markFailed threw", jobId: "job-1", error: "fail write failed", claimToken: "[REDACTED]" }])
+    expect(thrown.rec.find("Job markFailed threw")).toEqual([{ severity: "error", message: "Job markFailed threw", jobId: "job-1", error: "fail write failed", fence: "job:job-1" }])
   })
 
   it("bounds an over-long failure text before it reaches the store", async () => {

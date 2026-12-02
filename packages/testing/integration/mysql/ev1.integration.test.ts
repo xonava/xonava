@@ -1,4 +1,5 @@
 import {describe,expect,it} from "vitest"
+import { inboxClaimFence, outboxClaimFence } from "@xonava/core/events"
 import type { InboxKey, InboxRecord, OutboxDeliveryRecord } from "@xonava/core/events"
 import {createMySqlInboxStore,createMySqlLeaseStore,createMySqlOutboxStore} from "@xonava/adapters/drizzle-mysql"
 import {openMySqlFixture} from "./database.js"
@@ -17,7 +18,7 @@ describe("durable delivery and lease state machines",()=>{
       const claims=await Promise.all([store.claim(inboxKey,"worker-a",60_000),store.claim(inboxKey,"worker-b",60_000)])
       expect(claims.filter(Boolean)).toHaveLength(1)
       const claim=claims.find(Boolean)!
-      await store.acknowledge(inboxKey,claim.claim!.token,async()=>"committed")
+      await store.acknowledge(inboxKey, inboxClaimFence(claim)!,async()=>"committed")
       expect((await store.get(inboxKey))!.state).toBe("processed")
 
       const takeoverKey={...inboxKey,messageId:"mysql-inbox-takeover"}
@@ -26,7 +27,7 @@ describe("durable delivery and lease state machines",()=>{
       await new Promise(resolve=>setTimeout(resolve,5))
       const second=await store.claim(takeoverKey,"second",60_000)
       expect(second!.claim!.token).not.toBe(first!.claim!.token)
-      await expect(store.renew(takeoverKey,first!.claim!.token,1000)).rejects.toMatchObject({code:"STALE_CLAIM"})
+      await expect(store.renew(takeoverKey, inboxClaimFence(first!)!,1000)).rejects.toMatchObject({code:"STALE_CLAIM"})
     }finally{await pool.end()}
   })
 
@@ -42,7 +43,7 @@ describe("durable delivery and lease state machines",()=>{
       ])
       expect(claims.filter(Boolean)).toHaveLength(1)
       const claim=claims.find(Boolean)!
-      await outbox.markPublished({messageId:"mysql-outbox",scopeId},claim.claim!.token)
+      await outbox.markPublished({messageId:"mysql-outbox",scopeId}, outboxClaimFence(claim)!)
       expect((await outbox.get({messageId:"mysql-outbox",scopeId}))!.state).toBe("published")
 
       const leases=createMySqlLeaseStore(pool)
@@ -50,9 +51,9 @@ describe("durable delivery and lease state machines",()=>{
       const [first,second]=await Promise.all([leases.acquire(resource,"worker-a",60_000),leases.acquire(resource,"worker-b",60_000)])
       expect([first,second].filter(Boolean)).toHaveLength(1)
       const lease=(first??second)!
-      await leases.assertCurrent(lease)
-      await leases.release(lease)
-      await expect(leases.assertCurrent(lease)).rejects.toMatchObject({code:"STALE_CLAIM"})
+      await leases.assertCurrent(lease.resource, lease.fence)
+      await leases.release(lease.resource, lease.fence)
+      await expect(leases.assertCurrent(lease.resource, lease.fence)).rejects.toMatchObject({code:"STALE_CLAIM"})
     }finally{await pool.end()}
   })
 })

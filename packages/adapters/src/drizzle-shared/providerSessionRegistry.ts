@@ -3,7 +3,7 @@ import { persistenceRoot, type PersistenceProvider } from "@xonava/core/persiste
 
 /**
  * The single `provider -> Drizzle session` lookup of a dialect. Sessions are registered against the provider's root identity,
- * which the framework shares with every attenuated view of that provider (tenant-scoped, plan-constrained).
+ * which the framework shares with every attenuated view of that provider (tenant-scoped, plan-constrained, deadline-guarded).
  *
  * Two readers, one map:
  * - `exact` is the public accessor (`getDrizzleSession`). It answers only for the provider the adapter built: handing user

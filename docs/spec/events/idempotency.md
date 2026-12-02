@@ -4,6 +4,10 @@ An idempotency namespace binds canonical execution scope, operation key, princip
 
 Acquire produces one of acquired, in-progress, replay, or conflict. Matching completed requests replay the durable response; the same key with a different fingerprint conflicts. Receipt, mutation, audit, outbox and required cache-generation effects commit atomically where that guarantee is claimed. Finalization is claim-fenced and restart-safe.
 
+## Key policy
+
+Where the key of a mutation comes from is the operation's own `idempotency` policy ([operations](../operations.md#idempotency-policy-normative)): `required` (the client supplies it), `derived` (the framework derives it from the validated input with the declared function) or `forbidden` (no key, no receipt). A derived key is not a separate path: it is acquired, fingerprinted, committed and replayed under the same scope as a client key, so a derived operation and a `required` operation given the same key store identical scopes and fingerprints. A derived key MUST be a non-empty string without surrounding whitespace of at most 255 characters. A transport MUST refuse a client key on a `derived` or `forbidden` operation; an operation run outside a transport (nested or from a job) is not subject to the policy.
+
 ## Scope encoding
 
 Every idempotency scope, whatever stores it, is rooted in the execution scope id of the request or job that owns it: `fscope:v1:<base64url canonical JSON>`, optionally followed by `:` and a suffix (`<scopeId>:<moduleKey>:<action>:principal:<identity>` for HTTP writes). There is no other encoding: the `tenant:<len>:<id>` form of earlier releases is not recognised, and a job's `idempotency_scope` is the execution scope id of its job scope (a platform or system key included).
@@ -12,7 +16,7 @@ A tenant-scoped idempotency port (and a tenant-scoped atomic batch) accepts a sc
 
 ## Lost ownership
 
-Every operation that is fenced by the reservation token or by the finalizer claim token (`renew`, the commit fence `markCommittedInTransaction`, `complete`, `ackClaimedInvalidation`, `completeClaimedInvalidation`) MUST fail with `ConflictError` (`CONFLICT`) when the caller no longer owns the reservation or claim: the token is stale, the lease was taken over, or the claim expired. The error class is identical on every provider; a plain `Error` MUST NOT be used. `STALE_CLAIM` is reserved for outbox/inbox delivery claims and is not used by the idempotency store.
+Every operation that is fenced by the reservation token or by the finalizer claim token (these two tokens are bound to the request fingerprint and are not `FencingToken`s; see docs/spec/execution.md, "Fencing") (`renew`, the commit fence `markCommittedInTransaction`, `complete`, `ackClaimedInvalidation`, `completeClaimedInvalidation`) MUST fail with `ConflictError` (`CONFLICT`) when the caller no longer owns the reservation or claim: the token is stale, the lease was taken over, or the claim expired. The error class is identical on every provider; a plain `Error` MUST NOT be used. `STALE_CLAIM` is reserved for outbox/inbox delivery claims and is not used by the idempotency store.
 
 ## Retention
 

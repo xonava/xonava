@@ -19,7 +19,7 @@ const persistence = {
   },
 } as unknown as PersistenceProvider
 
-/** A platform-scoped create handler with params, query and body contracts and optional idempotency. */
+/** A platform-scoped create handler with params, query and body contracts and required idempotency. */
 export function createCustomWriteHandler() {
   return createFrameworkWriteHandler({
     adapterDeps: {
@@ -30,11 +30,11 @@ export function createCustomWriteHandler() {
     },
     requestNormalization: canonicalRequestNormalization(undefined, MODULE),
     moduleKey: MODULE, action: "create", skipCapabilityCheck: true,
-    scope: { scope: "platform", idempotency: { required: false } },
+    scope: { scope: "platform" },
     createPersistence: () => persistence,
     runtimeCapabilities: { deferredExecution: false, cache: false },
     definition: {
-      key: `${MODULE}.create`, kind: "mutation", atomicity: { kind: "standard", mode: "required" },
+      key: `${MODULE}.create`, kind: "mutation", idempotency: { mode: "required" }, atomicity: { kind: "standard", mode: "required" },
       authorization: { authorize: async () => ({ allowed: true }) },
       execute: async ({ input }: { input: { name: string; id: string } }) => { executed.push(input.name); return { id: input.id } },
     } as never,

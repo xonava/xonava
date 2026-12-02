@@ -83,7 +83,7 @@ describe("whole-operation retry", () => {
     let handlerCalls = 0
     let hookCalls = 0
     const definition = mutation({
-      key: "retry-ok", kind: "mutation", authorization: allow, atomicity: atomicity(),
+      key: "retry-ok", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity(),
       before: async ({ input }) => { hookCalls++; return input },
       execute: async ({ operation }) => {
         handlerCalls++
@@ -104,7 +104,7 @@ describe("whole-operation retry", () => {
     const { root, transactions } = fakeProvider()
     let calls = 0
     const definition = mutation({
-      key: "retry-exhausted", kind: "mutation", authorization: allow, atomicity: atomicity(retry({ maxAttempts: 3 })),
+      key: "retry-exhausted", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity(retry({ maxAttempts: 3 })),
       execute: async () => { calls++; throw deadlock(`attempt ${calls}`) },
     })
     await expect(runOperation({ operation: environment(root), definition, input: {} })).rejects.toMatchObject({ message: "attempt 3" })
@@ -115,7 +115,7 @@ describe("whole-operation retry", () => {
   it("maxAttempts 1 never retries", async () => {
     const { root } = fakeProvider()
     let calls = 0
-    const definition = mutation({ key: "one", kind: "mutation", authorization: allow, atomicity: atomicity(retry({ maxAttempts: 1 })), execute: async () => { calls++; throw deadlock() } })
+    const definition = mutation({ key: "one", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity(retry({ maxAttempts: 1 })), execute: async () => { calls++; throw deadlock() } })
     await expect(runOperation({ operation: environment(root), definition, input: {} })).rejects.toBeInstanceOf(RetryablePersistenceError)
     expect(calls).toBe(1)
   })
@@ -135,7 +135,7 @@ describe("whole-operation retry", () => {
     for (const [on, expected] of [[["deadlock"], 1], [["deadlock", "lock_timeout"], 2]] as const) {
       const { root } = fakeProvider()
       let calls = 0
-      const definition = mutation({ key: `lt-${expected}`, kind: "mutation", authorization: allow, atomicity: atomicity(retry({ on: [...on] })), execute: async () => { calls++; if (calls < 2) throw lockTimeout(); return "ok" } })
+      const definition = mutation({ key: `lt-${expected}`, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity(retry({ on: [...on] })), execute: async () => { calls++; if (calls < 2) throw lockTimeout(); return "ok" } })
       const outcome = runOperation({ operation: environment(root), definition, input: {} })
       if (expected === 1) await expect(outcome).rejects.toBeInstanceOf(TimeoutError)
       else await expect(outcome).resolves.toBe("ok")
@@ -154,7 +154,7 @@ describe("whole-operation retry", () => {
   ])("does not retry %s", async (_name, make) => {
     const { root } = fakeProvider()
     let calls = 0
-    const definition = mutation({ key: "no-retry", kind: "mutation", authorization: allow, atomicity: atomicity(), execute: async () => { calls++; throw make() } })
+    const definition = mutation({ key: "no-retry", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity(), execute: async () => { calls++; throw make() } })
     await expect(runOperation({ operation: environment(root), definition, input: {} })).rejects.toBeInstanceOf(Error)
     expect(calls).toBe(1)
   })
@@ -162,7 +162,7 @@ describe("whole-operation retry", () => {
   it("retries a definite rollback reported at commit but never an unknown commit outcome", async () => {
     const rolledBack = fakeProvider({ commitFailures: [new TransactionRolledBackError("rolled back at commit", undefined, "serialization_failure")] })
     let calls = 0
-    const definition = mutation({ key: "commit-rollback", kind: "mutation", authorization: allow, atomicity: atomicity(), execute: async ({ operation }) => { calls++; operation.addDurableEffect(outboxEffect(`c-${calls}`)); return calls } })
+    const definition = mutation({ key: "commit-rollback", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity(), execute: async ({ operation }) => { calls++; operation.addDurableEffect(outboxEffect(`c-${calls}`)); return calls } })
     await expect(runOperation({ operation: environment(rolledBack.root), definition, input: {} })).resolves.toBe(2)
     expect(rolledBack.committedOutbox).toEqual(["c-2"])
 
@@ -192,7 +192,7 @@ describe("whole-operation retry", () => {
     const human = { id: "u1", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2026-09-10T00:00:00.000Z" } }
     const request = { requestId: "r1", correlationId: "c1", identity: { actor: human, subject: human }, scope, scopeId } as never
     const definition = mutation({
-      key: "reset", kind: "mutation", authorization: allow, atomicity: atomicity(),
+      key: "reset", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity(),
       audit: { action: "reset.write", resourceType: "row", auditGuarantee: "durable", resolveResourceId: () => "r1" },
       execute: async ({ operation }) => {
         calls++
@@ -226,7 +226,7 @@ describe("whole-operation retry", () => {
     const ran: string[] = []
     let calls = 0
     const definition = mutation({
-      key: "effects-discarded", kind: "mutation", authorization: allow, atomicity: atomicity(),
+      key: "effects-discarded", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity(),
       execute: async ({ operation }) => {
         calls++
         operation.addBestEffortEffect(`effect-${calls}`, async () => { ran.push(`effect-${calls}`) })
@@ -243,7 +243,7 @@ describe("whole-operation retry", () => {
     const { clock, delays } = timerClock()
     let calls = 0
     const definition = mutation({
-      key: "backoff", kind: "mutation", authorization: allow,
+      key: "backoff", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow,
       atomicity: atomicity({ maxAttempts: 4, on: ["deadlock"], backoff: { initialMs: 100, maxMs: 250, multiplier: 2, jitter: "none" } }),
       execute: async () => { calls++; if (calls < 4) throw deadlock(); return calls },
     })
@@ -255,7 +255,7 @@ describe("whole-operation retry", () => {
     const { root } = fakeProvider()
     const { clock, delays } = timerClock()
     let calls = 0
-    const definition = mutation({ key: "jitter", kind: "mutation", authorization: allow, atomicity: atomicity({ maxAttempts: 2, on: ["deadlock"], backoff: { initialMs: 100, maxMs: 100 } }), execute: async () => { calls++; if (calls < 2) throw deadlock(); return calls } })
+    const definition = mutation({ key: "jitter", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity({ maxAttempts: 2, on: ["deadlock"], backoff: { initialMs: 100, maxMs: 100 } }), execute: async () => { calls++; if (calls < 2) throw deadlock(); return calls } })
     await runOperation({ operation: environment(root, { clock }), definition, input: {} })
     expect(delays).toHaveLength(1)
     expect(delays[0]).toBeGreaterThanOrEqual(50)
@@ -267,7 +267,7 @@ describe("whole-operation retry", () => {
     const now = new Date("2026-01-01T00:00:00.000Z")
     let calls = 0
     const definition = mutation({
-      key: "deadline", kind: "mutation", authorization: allow,
+      key: "deadline", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow,
       atomicity: atomicity({ maxAttempts: 5, on: ["deadlock"], backoff: { initialMs: 5_000, maxMs: 5_000, jitter: "none" } }),
       execute: async () => { calls++; throw deadlock(`attempt ${calls}`) },
     })
@@ -284,7 +284,7 @@ describe("whole-operation retry", () => {
     let calls = 0
     const timers: { cleared: number } = { cleared: 0 }
     const clock: TimerClock = { now: () => new Date("2026-01-01T00:00:00.000Z"), setTimeout: () => { queueMicrotask(() => controller.abort(new Error("shutdown"))); return 1 }, clearTimeout: () => { timers.cleared++ } }
-    const definition = mutation({ key: "cancel", kind: "mutation", authorization: allow, atomicity: atomicity({ maxAttempts: 5, on: ["deadlock"], backoff: { initialMs: 10, maxMs: 10, jitter: "none" } }), execute: async () => { calls++; throw deadlock() } })
+    const definition = mutation({ key: "cancel", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity({ maxAttempts: 5, on: ["deadlock"], backoff: { initialMs: 10, maxMs: 10, jitter: "none" } }), execute: async () => { calls++; throw deadlock() } })
     await expect(runOperation({ operation: environment(root, { clock, signal: controller.signal }), definition, input: {} })).rejects.toMatchObject({ code: "CANCELLED" })
     expect(calls).toBe(1)
     expect(timers.cleared).toBe(1)
@@ -294,7 +294,7 @@ describe("whole-operation retry", () => {
     const { root } = fakeProvider()
     const { clock, delays } = timerClock()
     let calls = 0
-    const definition = mutation({ key: "defaults", kind: "mutation", authorization: allow, atomicity: atomicity({ maxAttempts: 10, on: ["deadlock"] }), execute: async () => { calls++; if (calls < 10) throw deadlock(); return calls } })
+    const definition = mutation({ key: "defaults", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity({ maxAttempts: 10, on: ["deadlock"] }), execute: async () => { calls++; if (calls < 10) throw deadlock(); return calls } })
     await runOperation({ operation: environment(root, { clock }), definition, input: {} })
     expect(delays).toHaveLength(9)
     // Equal jitter keeps each delay within [base / 2, base].
@@ -309,7 +309,7 @@ describe("whole-operation retry", () => {
     const { root } = fakeProvider()
     const { clock, delays } = timerClock()
     let calls = 0
-    const definition = mutation({ key: "big-initial", kind: "mutation", authorization: allow, atomicity: atomicity({ maxAttempts: 3, on: ["deadlock"], backoff: { initialMs: 2_000, jitter: "none" } }), execute: async () => { calls++; if (calls < 3) throw deadlock(); return calls } })
+    const definition = mutation({ key: "big-initial", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity({ maxAttempts: 3, on: ["deadlock"], backoff: { initialMs: 2_000, jitter: "none" } }), execute: async () => { calls++; if (calls < 3) throw deadlock(); return calls } })
     await runOperation({ operation: environment(root, { clock, deadline: createExecutionDeadline(new Date("2026-01-01T01:00:00.000Z")) }), definition, input: {} })
     expect(delays).toEqual([2_000, 2_000])
   })
@@ -318,7 +318,7 @@ describe("whole-operation retry", () => {
     const { root } = fakeProvider()
     const { clock, delays } = timerClock()
     let calls = 0
-    const definition = mutation({ key: "zero", kind: "mutation", authorization: allow, atomicity: atomicity(), execute: async () => { calls++; if (calls < 3) throw deadlock(); return calls } })
+    const definition = mutation({ key: "zero", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity(), execute: async () => { calls++; if (calls < 3) throw deadlock(); return calls } })
     await runOperation({ operation: environment(root, { clock }), definition, input: {} })
     expect(delays).toEqual([])
   })
@@ -329,7 +329,7 @@ describe("whole-operation retry", () => {
       const { root } = fakeProvider()
       const { clock } = timerClock()
       let calls = 0
-      const definition = mutation({ key: `boundary-${remainingMs}`, kind: "mutation", authorization: allow, atomicity: atomicity({ maxAttempts: 2, on: ["deadlock"], backoff: { initialMs: 100, maxMs: 100, jitter: "none" } }), execute: async () => { calls++; if (calls < 2) throw deadlock(); return calls } })
+      const definition = mutation({ key: `boundary-${remainingMs}`, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity({ maxAttempts: 2, on: ["deadlock"], backoff: { initialMs: 100, maxMs: 100, jitter: "none" } }), execute: async () => { calls++; if (calls < 2) throw deadlock(); return calls } })
       const outcome = runOperation({ operation: environment(root, { clock, deadline: createExecutionDeadline(new Date(now.getTime() + remainingMs)) }), definition, input: {} })
       if (expectedCalls === 1) await expect(outcome).rejects.toBeInstanceOf(RetryablePersistenceError)
       else await expect(outcome).resolves.toBe(2)
@@ -342,7 +342,7 @@ describe("whole-operation retry", () => {
     const controller = new AbortController()
     const scheduled: number[] = []
     const clock: TimerClock = { now: () => new Date("2026-01-01T00:00:00.000Z"), setTimeout: (_cb, ms) => { scheduled.push(ms); return 1 }, clearTimeout: () => undefined }
-    const definition = mutation({ key: "pre-aborted", kind: "mutation", authorization: allow, atomicity: atomicity({ maxAttempts: 3, on: ["deadlock"], backoff: { initialMs: 10, maxMs: 10, jitter: "none" } }), execute: async () => { controller.abort(new Error("stop")); throw deadlock() } })
+    const definition = mutation({ key: "pre-aborted", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity({ maxAttempts: 3, on: ["deadlock"], backoff: { initialMs: 10, maxMs: 10, jitter: "none" } }), execute: async () => { controller.abort(new Error("stop")); throw deadlock() } })
     await expect(runOperation({ operation: environment(root, { clock, signal: controller.signal }), definition, input: {} })).rejects.toMatchObject({ code: "CANCELLED" })
     expect(scheduled).toEqual([])
   })
@@ -358,7 +358,7 @@ describe("whole-operation retry", () => {
     for (const clock of clocks) {
       const { root } = fakeProvider()
       let calls = 0
-      const definition = mutation({ key: "global-timers", kind: "mutation", authorization: allow, atomicity: atomicity({ maxAttempts: 2, on: ["deadlock"], backoff: { initialMs: 1, maxMs: 1, jitter: "none" } }), execute: async () => { calls++; if (calls < 2) throw deadlock(); return calls } })
+      const definition = mutation({ key: "global-timers", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity({ maxAttempts: 2, on: ["deadlock"], backoff: { initialMs: 1, maxMs: 1, jitter: "none" } }), execute: async () => { calls++; if (calls < 2) throw deadlock(); return calls } })
       await expect(runOperation({ operation: environment(root, { clock: clock as never }), definition, input: {} })).resolves.toBe(2)
     }
     expect(used).toEqual([])
@@ -368,7 +368,7 @@ describe("whole-operation retry", () => {
     const { root } = fakeProvider()
     const controller = new AbortController()
     let calls = 0
-    const definition = mutation({ key: "global-cancel", kind: "mutation", authorization: allow, atomicity: atomicity({ maxAttempts: 3, on: ["deadlock"], backoff: { initialMs: 5_000, maxMs: 5_000, jitter: "none" } }), execute: async () => { calls++; setTimeout(() => controller.abort(new Error("stop")), 10); throw deadlock() } })
+    const definition = mutation({ key: "global-cancel", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity({ maxAttempts: 3, on: ["deadlock"], backoff: { initialMs: 5_000, maxMs: 5_000, jitter: "none" } }), execute: async () => { calls++; setTimeout(() => controller.abort(new Error("stop")), 10); throw deadlock() } })
     const started = Date.now()
     await expect(runOperation({ operation: environment(root, { signal: controller.signal }), definition, input: {} })).rejects.toMatchObject({ code: "CANCELLED" })
     expect(Date.now() - started).toBeLessThan(2_000)
@@ -379,7 +379,7 @@ describe("whole-operation retry", () => {
     const { root } = fakeProvider()
     const events: Array<{ name: string; attributes: Record<string, unknown> }> = []
     let calls = 0
-    const definition = mutation({ key: "telemetry", kind: "mutation", authorization: allow, atomicity: atomicity(), execute: async () => { calls++; if (calls < 3) throw deadlock(); return calls } })
+    const definition = mutation({ key: "telemetry", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity(), execute: async () => { calls++; if (calls < 3) throw deadlock(); return calls } })
     await runOperation({ operation: environment(root, { telemetry: { emit: (event: never) => { events.push(event) } } as never }), definition, input: {} })
     const retries = events.filter(event => event.name === "operation.transaction.retry")
     expect(retries.map(event => [event.attributes.attempt, event.attributes.nextAttempt, event.attributes.maxAttempts, event.attributes.classification, event.attributes.operationKey])).toEqual([[1, 2, 3, "deadlock", "telemetry"], [2, 3, 3, "deadlock", "telemetry"]])
@@ -392,7 +392,7 @@ describe("nested operations under whole-operation retry", () => {
     let childCalls = 0
     let rootCalls = 0
     const child = mutation<string, string>({
-      key: "child", kind: "mutation", authorization: allow,
+      key: "child", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow,
       // A child's own retry declaration is ignored: it never retries when joined.
       atomicity: atomicity(retry({ maxAttempts: 5 })),
       execute: async ({ operation, input }) => {
@@ -403,7 +403,7 @@ describe("nested operations under whole-operation retry", () => {
       },
     })
     const parent = mutation({
-      key: "parent", kind: "mutation", authorization: allow, atomicity: atomicity(retry({ maxAttempts: 3 })),
+      key: "parent", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity(retry({ maxAttempts: 3 })),
       execute: async ({ operation }) => {
         rootCalls++
         operation.addDurableEffect(outboxEffect(`root-${rootCalls}`))
@@ -419,7 +419,7 @@ describe("nested operations under whole-operation retry", () => {
   it("an invoker-composed top-level operation retries on its own", async () => {
     const { root } = fakeProvider()
     let calls = 0
-    const definition = mutation({ key: "composed", kind: "mutation", authorization: allow, atomicity: atomicity(), execute: async () => { calls++; if (calls < 2) throw deadlock(); return "ok" } })
+    const definition = mutation({ key: "composed", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: atomicity(), execute: async () => { calls++; if (calls < 2) throw deadlock(); return "ok" } })
     const invoker = createOperationInvoker(environment(root))
     await expect(invoker.invoke(definition, {})).resolves.toBe("ok")
     expect(calls).toBe(2)
@@ -428,7 +428,7 @@ describe("nested operations under whole-operation retry", () => {
 
 describe("transaction retry configuration", () => {
   const define = (retryConfig: unknown, extra: Record<string, unknown> = {}, atomicityOverride: Record<string, unknown> = {}) => mutation({
-    key: "config", kind: "mutation", authorization: allow,
+    key: "config", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow,
     atomicity: { kind: "standard", mode: "required", retry: retryConfig as TransactionRetryConfig, ...atomicityOverride } as never,
     execute: async () => "ok", ...extra,
   } as never)
@@ -474,7 +474,7 @@ describe("transaction retry configuration", () => {
     await expect(run(readDefinition)).rejects.toThrow(/requires required atomicity/)
     await expect(run(define(retry(), { execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 1, maxDelay: 0 } }))).rejects.toThrow(/retryable-transaction.*removed in 0\.5\.0.*atomicity: \{ kind: "standard", mode: "required", retry/)
     await expect(run(define(retry(), { atomicBatch: { prepare: async () => ({ commands: [], result: "ok" }) } }))).rejects.toThrow(/atomic-batch fallback/)
-    const batch = { key: "batch", kind: "mutation", authorization: allow, atomicity: { kind: "atomic-batch", retry: retry() }, prepare: async () => ({ commands: [], result: 1 }) } as never
+    const batch = { key: "batch", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "atomic-batch", retry: retry() }, prepare: async () => ({ commands: [], result: 1 }) } as never
     await expect(run(batch)).rejects.toThrow(/not supported for atomic-batch/)
   })
 

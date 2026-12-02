@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { scheduleFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { getTableColumns } from "drizzle-orm"
 import { boolean, integer, pgTable, text, timestamp } from "drizzle-orm/pg-core"
 import { ConfigurationError, ValidationError } from "@xonava/core/domain"
@@ -183,7 +184,7 @@ describe("schedule claim decoding and timezones", () => {
 })
 
 describe("schedule fenced transitions", () => {
-  const args = { scheduleId: "s1", workerId: "w1", claimToken: "ct", nextRunAt: NOW, lastRunAt: NOW }
+  const args = { scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), nextRunAt: NOW, lastRunAt: NOW }
 
   it("advance clears the lease under the fence and records the outcome", async () => {
     const { store, ops } = build(() => affected(1))
@@ -225,31 +226,31 @@ describe("schedule fenced transitions", () => {
 
   it("advance, release and renew refuse an empty claim token and report lost fences", async () => {
     const f = build(() => affected(1))
-    expect(await f.store.advanceSchedule({ ...args, claimToken: "", lastStatus: "success" } as never)).toBe(false)
-    expect(await f.store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "" } as never)).toBe(false)
+    expect(await f.store.advanceSchedule({ ...args, fence: { ...args.fence, token: "" }, lastStatus: "success" } as never)).toBe(false)
+    expect(await f.store.releaseSchedule({ scheduleId: "s1", fence: { ...scheduleFence("s1", "w1", "x"), token: "" }} as never)).toBe(false)
     expect(f.ops).toEqual([])
     const lost = build(() => affected(0))
     expect(await lost.store.advanceSchedule({ ...args, lastStatus: "success" } as never)).toBe(false)
-    expect(await lost.store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "ct" } as never)).toBe(false)
-    expect(await lost.store.renewScheduleLease({ scheduleId: "s1", workerId: "w1", claimToken: "ct", extendByMs: 5 } as never)).toBe(false)
+    expect(await lost.store.releaseSchedule({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct")} as never)).toBe(false)
+    expect(await lost.store.renewScheduleLease({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), extendByMs: 5 } as never)).toBe(false)
   })
 
   it("release returns the schedule to idle under the fence", async () => {
     const { store, ops } = build(() => affected(1))
-    expect(await store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "ct" } as never)).toBe(true)
+    expect(await store.releaseSchedule({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct")} as never)).toBe(true)
     expect(whereOf(ops[0])).toEqual({ sql: FENCE, params: ["s1", "w1", "ct", "running"] })
     expect(ops[0]!.set).toEqual({ lastStatus: "idle", leaseOwner: null, claimToken: null, leaseExpiresAt: null })
   })
 
   it("renewal only extends a live owned lease and never shortens it", async () => {
     const { store, ops } = build(() => affected(1))
-    expect(await store.renewScheduleLease({ scheduleId: "s1", workerId: "w1", claimToken: "ct", extendByMs: 500 } as never)).toBe(true)
+    expect(await store.renewScheduleLease({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), extendByMs: 500 } as never)).toBe(true)
     expect(whereOf(ops[0])).toEqual({ sql: FENCE, params: ["s1", "w1", "ct", "running"] })
     expect(Object.keys(ops[0]!.set as object)).toEqual(["leaseExpiresAt"])
     expect(renderedSet(ops[0], "leaseExpiresAt")).toEqual({ sql: `GREATEST("schedules"."lease_expires_at", now() + ($1 * interval '1 millisecond'))`, params: [500] })
-    for (const extendByMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) expect(await store.renewScheduleLease({ scheduleId: "s1", workerId: "w1", claimToken: "ct", extendByMs } as never)).toBe(false)
+    for (const extendByMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) expect(await store.renewScheduleLease({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), extendByMs } as never)).toBe(false)
     expect(ops).toHaveLength(1)
-    await expect(store.renewScheduleLease({ scheduleId: "s1", workerId: "x".repeat(101), claimToken: "ct", extendByMs: 5 } as never)).rejects.toThrow("workerId exceeds")
+    await expect(store.renewScheduleLease({ scheduleId: "s1", fence: scheduleFence("s1", "x".repeat(101), "ct"), extendByMs: 5 } as never)).rejects.toThrow("workerId exceeds")
   })
 
   it("names the missing column in the construction error", () => {
@@ -266,7 +267,7 @@ describe("schedule fenced transitions", () => {
 })
 
 describe("schedule consecutive-failure counter", () => {
-  const args = { scheduleId: "s1", workerId: "w1", claimToken: "ct", nextRunAt: NOW, lastRunAt: NOW }
+  const args = { scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), nextRunAt: NOW, lastRunAt: NOW }
 
   it("a failed advance increments the counter, clamped before the addition, in the fenced write that records the failure", async () => {
     const { store, ops } = build(() => affected(1))
@@ -288,8 +289,8 @@ describe("schedule consecutive-failure counter", () => {
 
   it("release and renew leave the counter alone", async () => {
     const { store, ops } = build(() => affected(1))
-    await store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "ct" })
-    await store.renewScheduleLease({ scheduleId: "s1", workerId: "w1", claimToken: "ct", now: NOW, extendByMs: 1_000 })
+    await store.releaseSchedule({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct")})
+    await store.renewScheduleLease({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), now: NOW, extendByMs: 1_000 })
     expect(ops.map((op) => Object.keys(op.set as object))).toEqual([["lastStatus", "leaseOwner", "claimToken", "leaseExpiresAt"], ["leaseExpiresAt"]])
   })
 

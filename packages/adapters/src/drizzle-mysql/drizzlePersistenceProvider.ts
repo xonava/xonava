@@ -1,22 +1,25 @@
-import {classifyTransactionFailure,transactionTimeoutError} from "../drizzle-shared/transactionOutcome"
+import {assertTransactionIoActive,classifyTransactionFailure,effectiveTransactionTimeoutMs,transactionTimeoutError} from "../drizzle-shared/transactionOutcome"
 import {hasMySqlErrorCode,normalizeDrizzleError} from "../drizzle-shared/errors"
 import {sql} from "drizzle-orm"
 import {mySqlSessions} from "./mysqlSessions"
 import type {AnyMySqlTable} from "drizzle-orm/mysql-core"
 import {ConfigurationError,PersistenceError} from "@xonava/core/domain"
-import type { EntityDescriptor, InteractiveTransactionProvider, PersistenceProvider, TransactionOptions, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
+import type {IoContext} from "@xonava/core/operation"
+import type { AtomicBatchCommand, EntityDescriptor, InteractiveTransactionProvider, PersistenceProvider, SemanticAtomicBatchProvider, TransactionOptions, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
 import type { PersistenceCapabilities } from "@xonava/core/persistence"
 import {createDrizzleMySqlRepository,type MySqlDatabaseLike} from "./drizzleRepository"
 import type {DrizzleColumnMap} from "../drizzle-shared/predicateCompiler"
 import {CachePrefixLedger,resolveRegistration,type RegistrableEntity} from "../drizzle-shared/entityRegistration"
 import {validateMySqlConstraintMap,validateMySqlTransactionTimeout} from "./mysqlUtils"
+import {applySemanticCommands,validateSemanticCommands} from "../drizzle-shared/semanticBatch"
+import {createMySqlSemanticDialect,type MySqlSemanticBatchTables} from "./mysqlSemanticBatch"
 
-/** The session of a provider this adapter built. A tenant-scoped or plan-constrained view of it is not such a provider. */
+/** The session of a provider this adapter built. A tenant-scoped, plan-constrained or deadline-guarded view of it is not such a provider. */
 export function getDrizzleMySqlSession(provider:PersistenceProvider):MySqlDatabaseLike{return mySqlSessions.exact(provider)}
 
-export interface MySqlEntityMapping{readonly table:AnyMySqlTable;readonly columnMap:DrizzleColumnMap}
+export interface MySqlEntityMapping{readonly table:AnyMySqlTable;readonly columnMap:DrizzleColumnMap;/** The registered descriptor. Semantic atomic batches check each command's entity reference against it. */readonly entity?:EntityDescriptor<Record<string,unknown>>}
 /** Accepts a persistence descriptor or a compiled `defineEntity()` definition; a compiled entity's resolved cache key prefix must be unique across the registry. */
-export class DrizzleMySqlEntityRegistry{private readonly mappings=new Map<string,MySqlEntityMapping>();private readonly cachePrefixes=new CachePrefixLedger();register<T>(input:RegistrableEntity<T>,table:AnyMySqlTable,columnMap:DrizzleColumnMap,namespace?:string):this{const {descriptor:entity,cachePrefix}=resolveRegistration(input);const key=namespace?`${namespace}:${entity?.name}`:String(entity?.name);validateMySqlEntityRegistration(entity,columnMap,key);if(this.mappings.has(key))throw new ConfigurationError(`Invalid or duplicate MySQL entity registration: ${key}`);this.cachePrefixes.assertAvailable(cachePrefix);this.cachePrefixes.claim(cachePrefix);this.mappings.set(key,{table,columnMap});return this}get(name:string,namespace?:string){return this.mappings.get(namespace?`${namespace}:${name}`:name)}}
+export class DrizzleMySqlEntityRegistry{private readonly mappings=new Map<string,MySqlEntityMapping>();private readonly cachePrefixes=new CachePrefixLedger();register<T>(input:RegistrableEntity<T>,table:AnyMySqlTable,columnMap:DrizzleColumnMap,namespace?:string):this{const {descriptor:entity,cachePrefix}=resolveRegistration(input);const key=namespace?`${namespace}:${entity?.name}`:String(entity?.name);validateMySqlEntityRegistration(entity,columnMap,key);if(this.mappings.has(key))throw new ConfigurationError(`Invalid or duplicate MySQL entity registration: ${key}`);this.cachePrefixes.assertAvailable(cachePrefix);this.cachePrefixes.claim(cachePrefix);this.mappings.set(key,{table,columnMap,entity:entity as unknown as EntityDescriptor<Record<string,unknown>>});return this}get(name:string,namespace?:string){return this.mappings.get(namespace?`${namespace}:${name}`:name)}}
 /** Mirrors the PostgreSQL registry: primary key and version field must be declared, mapped fields. */
 function validateMySqlEntityRegistration<T>(entity:EntityDescriptor<T>,columnMap:DrizzleColumnMap,key:string):void{
   if(!entity||typeof entity.name!=="string"||!entity.name.trim())throw new ConfigurationError(`MySQL registry registration "${key}" requires a non-empty entity name`)
@@ -66,6 +69,8 @@ class MySqlTransactionDeadline{
   private timer:ReturnType<typeof setTimeout>|undefined
   private killInFlight:Promise<void>|undefined
   fired=false
+  /** The signal that cancelled this transaction, once it aborted while the watchdog was armed. */
+  cancelledBy:AbortSignal|undefined
   shortenedLockWait=false
   constructor(private readonly tx:MySqlDatabaseLike,private readonly killPool:MySqlKillPool|undefined,private readonly deadlineAt:number){}
   private async execute(statement:string):Promise<unknown>{return await this.tx.execute(sql.raw(statement))}
@@ -87,6 +92,12 @@ class MySqlTransactionDeadline{
     await this.execute(`SET SESSION max_execution_time = ${maxExecutionTime}, innodb_lock_wait_timeout = ${lockWaitTimeout}`)
     if(this.finished)return
     this.timer=setTimeout(()=>this.fire(),Math.max(0,this.deadlineAt-Date.now()))
+  }
+  /** A caller's signal aborted: interrupt the statement in flight the way the deadline does, and never commit. */
+  cancel(signal:AbortSignal):void{
+    if(this.finished||this.cancelledBy!==undefined)return
+    this.cancelledBy=signal
+    this.sendKill()
   }
   private fire():void{
     this.timer=undefined
@@ -130,7 +141,7 @@ class MySqlTransactionDeadline{
   }
 }
 
-export interface DrizzleMySqlPersistenceProviderArgs{
+export interface DrizzleMySqlPersistenceProviderArgs extends MySqlSemanticBatchTables{
   readonly db:MySqlDatabaseLike
   readonly registry:DrizzleMySqlEntityRegistry
   readonly maxPageSize?:number
@@ -145,14 +156,21 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
   // conditionalAbacUpdate: updateOneWhere ANDs the compiled predicate into the single UPDATE statement.
   // transactionTimeouts: session max_execution_time/innodb_lock_wait_timeout plus a KILL QUERY watchdog,
   // which needs a pool to send KILL from a separate connection.
-  const capabilities:PersistenceCapabilities={interactiveTransactions:true,atomicBatch:false,returningInsert:false,readSessions:false,jsonQueries:true,exactDecimal:false,persistentConnection:true,conditionalAbacUpdate:true,transactionTimeouts:killPool!==undefined,maxPageSize:maxPageSize??100,execution:Object.freeze({"transaction.interactive":{status:"proven"},"transaction.atomicBatch":{status:"unsupported"},"locking.pessimistic":{status:"unsupported"},"bulk.versioned.atomic":{status:"unsupported"},"bulk.versioned.partial":{status:"unsupported"},"read.streaming":{status:"unsupported"},"read.boundedPagedScan":{status:"proven"}})}
+  const baseCapabilities:PersistenceCapabilities={interactiveTransactions:true,atomicBatch:false,returningInsert:false,readSessions:false,jsonQueries:true,exactDecimal:false,persistentConnection:true,conditionalAbacUpdate:true,transactionTimeouts:killPool!==undefined,maxPageSize:maxPageSize??100,execution:Object.freeze({"transaction.interactive":{status:"proven"},"transaction.atomicBatch":{status:"unsupported"},"locking.pessimistic":{status:"unsupported"},"bulk.versioned.atomic":{status:"unsupported"},"bulk.versioned.partial":{status:"unsupported"},"read.streaming":{status:"unsupported"},"read.boundedPagedScan":{status:"proven"}})}
+  // The semantic batch opens its own transaction, so only the provider outside one offers it.
+  const capabilities:PersistenceCapabilities=baseCapabilities
+  const rootCapabilities:PersistenceCapabilities={...baseCapabilities,semanticAtomicBatch:true}
   const build=(db:MySqlDatabaseLike,nested:boolean):InteractiveTransactionProvider=>{
     function repository<T,TId=string>(entity:VersionedEntityDescriptor<T>):VersionedRepository<T,TId>
     function repository<T,TId=string>(entity:UnversionedEntityDescriptor<T>):UnversionedRepository<T,TId>
     function repository<T,TId=string>(entity:EntityDescriptor<T>):VersionedRepository<T,TId>|UnversionedRepository<T,TId>{const mapping=args.registry.get(entity.name,entity.namespace);if(!mapping)throw new ConfigurationError(`Entity ${entity.name} is not registered in the MySQL registry`);return createDrizzleMySqlRepository({db,table:mapping.table,entity:entity as never,columnMap:mapping.columnMap,...(capabilities.maxPageSize!==undefined?{maxPageSize:capabilities.maxPageSize}:{}),...(constraintMap!==undefined?{constraintMap}:{})}) as VersionedRepository<T,TId>|UnversionedRepository<T,TId>}
-    const provider:InteractiveTransactionProvider={dialect:"mysql",capabilities:capabilities as PersistenceCapabilities&{interactiveTransactions:true},repository,async runInTransaction<TResult>(work:(scoped:InteractiveTransactionProvider)=>Promise<TResult>,options?:TransactionOptions):Promise<TResult>{
+    const provider:InteractiveTransactionProvider={dialect:"mysql",capabilities:(nested?capabilities:rootCapabilities) as PersistenceCapabilities&{interactiveTransactions:true},repository,async runInTransaction<TResult>(work:(scoped:InteractiveTransactionProvider)=>Promise<TResult>,options?:TransactionOptions):Promise<TResult>{
       if(nested)throw new ConfigurationError("Nested MySQL transactions are not supported")
-      const timeoutMs=validateMySqlTransactionTimeout(options?.timeoutMs)
+      // An aborted or expired io never opens a transaction. In flight, io.deadline joins the timeout and io.signal triggers the
+      // same KILL QUERY watchdog the deadline does; both need the watchdog, so a provider without a kill pool checks io only here.
+      const io=options?.io
+      assertTransactionIoActive(io)
+      const timeoutMs=effectiveTransactionTimeoutMs(validateMySqlTransactionTimeout(options?.timeoutMs),killPool!==undefined?io:undefined)
       const deadlineAt=timeoutMs===undefined?undefined:Date.now()+timeoutMs
       const config={...(options?.isolationLevel?{isolationLevel:options.isolationLevel}:{}),...(options?.accessMode?{accessMode:options.accessMode}:{})}
       let callbackCompleted=false
@@ -163,13 +181,21 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
           if(deadlineAt===undefined){const result=await work(build(scopedDb,true));callbackCompleted=true;return result}
           const guard=deadline=new MySqlTransactionDeadline(scopedDb,killPool,deadlineAt)
           let result:TResult
+          const signal=io?.signal
+          const onAbort=():void=>guard.cancel(signal!)
+          signal?.addEventListener("abort",onAbort,{once:true})
           try{
             await guard.arm()
+            // Aborted while the session limits were being set: the watchdog had no connection to kill yet.
+            if(signal?.aborted)guard.cancel(signal)
+            if(guard.cancelledBy)assertTransactionIoActive({signal:guard.cancelledBy})
             result=await work(build(scopedDb,true))
             guard.disarm()
-            // A transaction whose deadline passed is never committed, even if its last statement escaped the KILL.
+            // A transaction whose deadline passed or whose caller cancelled is never committed, even if its last statement escaped the KILL.
+            if(guard.cancelledBy)assertTransactionIoActive({signal:guard.cancelledBy})
             if(guard.fired)throw transactionTimeoutError("mysql",undefined,true)
-          }catch(error){await guard.release(true);throw error}
+          }catch(error){signal?.removeEventListener("abort",onAbort);await guard.release(true);throw error}
+          signal?.removeEventListener("abort",onAbort)
           await guard.release(false)
           callbackCompleted=true
           return result
@@ -177,11 +203,13 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
       }catch(error){
         // Every path below failed before COMMIT was sent, so the transaction was rolled back.
         if(!callbackCompleted&&deadline!==undefined){
+          // The statement the cancellation interrupted fails with a driver error; the caller sees the cancellation.
+          if(deadline.cancelledBy)assertTransactionIoActive({signal:deadline.cancelledBy})
           if(deadline.fired)throw transactionTimeoutError("mysql",TIMEOUT_CODES.find(code=>hasMySqlErrorCode(error,code)),true)
           if(hasMySqlErrorCode(error,"ER_QUERY_TIMEOUT"))throw transactionTimeoutError("mysql","ER_QUERY_TIMEOUT",true)
           if(deadline.shortenedLockWait&&hasMySqlErrorCode(error,"ER_LOCK_WAIT_TIMEOUT"))throw transactionTimeoutError("mysql","ER_LOCK_WAIT_TIMEOUT",true)
         }
         throw classifyTransactionFailure(error,"mysql",callbackCompleted)
       }
-    }};mySqlSessions.register(provider,db);return provider};return build(args.db,false)
+    }};if(!nested){(provider as InteractiveTransactionProvider&{executeSemanticAtomicBatch?:SemanticAtomicBatchProvider["executeSemanticAtomicBatch"]}).executeSemanticAtomicBatch=async(items:readonly AtomicBatchCommand[],io?:IoContext)=>{const commands=validateSemanticCommands(items);return provider.runInTransaction(scoped=>applySemanticCommands(commands,createMySqlSemanticDialect({resolve:(name,namespace)=>args.registry.get(name,namespace),...(constraintMap!==undefined?{constraintMap}:{}),tables:args,session:getDrizzleMySqlSession(scoped),persistence:scoped}),"mysql"),io===undefined?undefined:{io})}};mySqlSessions.register(provider,db);return provider};return build(args.db,false)
 }

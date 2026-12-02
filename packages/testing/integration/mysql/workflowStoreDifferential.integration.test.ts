@@ -6,6 +6,7 @@ import { bootstrapMySqlFixture } from "../../fixtures/mysql/bootstrap.js"
 import { mysqlCertificationUrl } from "./database.js"
 import { defineStoreContractDifferential, printCoverage, type DbReceipt, type WorkflowStoreDriver } from "../shared/workflowStoreDifferential.js"
 import { defineWorkflowConcurrency } from "../shared/workflowStoreDifferentialConcurrency.js"
+import { defineWorkflowFencing } from "../shared/fencingContracts.js"
 
 // Own database: other suites use the same server concurrently.
 const DATABASE = "framework_df_workflows"
@@ -42,6 +43,7 @@ describe("MySQL workflow store differential", () => {
     await admin?.end()
   })
 
+  defineWorkflowFencing("mysql", driver)
   defineStoreContractDifferential(driver)
   defineWorkflowConcurrency(driver)
 })

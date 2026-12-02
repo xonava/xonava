@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { workflowFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { ConfigurationError } from "@xonava/core/domain"
 import type { WorkflowInstance } from "@xonava/core/workflow"
 import { DrizzleMySqlWorkflowStore } from "../drizzleWorkflowStore"
@@ -6,7 +7,7 @@ import { createScriptedMySqlPool, type PoolCall, type PoolResponder } from "../.
 
 const NOW = new Date("2026-01-01T00:00:00.000Z")
 const scope = { kind: "system", systemKey: "framework" }
-const fence = { instanceId: "wf1", workerId: "w1", claimToken: "tok", revision: 3 }
+const fence = { instanceId: "wf1", fence: workflowFence("wf1", "w1", "tok"), revision: 3 }
 const instance = (overrides: Partial<WorkflowInstance> = {}): WorkflowInstance => ({
   id: "wf1", workflowType: "order", workflowVersion: 1, executionScope: scope as never, status: "running", currentStep: "charge", variables: { n: 2 }, stepAttempt: 1, compensationStack: [] as never,
   waitingSignal: null, wakeAt: null, outcome: null, revision: 3, resumeSignalId: null, failure: null, leaseOwner: "w1", claimToken: "tok", leaseExpiresAt: NOW, createdAt: NOW, updatedAt: NOW, ...overrides,

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { jobFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { getTableColumns } from "drizzle-orm"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { ConfigurationError, ConflictError, encodeExecutionScopeId } from "@xonava/core/domain"
@@ -81,13 +82,13 @@ describe("d1 job store construction messages", () => {
       jobsTable: jobs, executionsTable: dupExec,
       columnMap: { jobs: jobColumns as never, executions: { ...cols, workerId: cols.second } as never },
     })
-    await store.markSucceeded({ jobId: "j", workerId: "w", claimToken: "t", attempt: 1 })
+    await store.markSucceeded({ jobId: "j", fence: jobFence("j", "w", "t"), attempt: 1 })
     expect(scripted.ops[1]!.values).toMatchObject({ second: "w" })
     expect(scripted.ops[1]!.values).not.toHaveProperty("first")
     expect(scripted.ops[1]!.values).not.toHaveProperty("workerId")
     const lookalike = sqliteTable("lookalike", { id: text("id"), jobId: text("job_id") })
     const byName = build(() => changes(1), { execMap: { ...execColumns, id: lookalike.id, jobId: lookalike.jobId } })
-    await byName.store.markSucceeded({ jobId: "j", workerId: "w", claimToken: "t", attempt: 1 })
+    await byName.store.markSucceeded({ jobId: "j", fence: jobFence("j", "w", "t"), attempt: 1 })
     expect(byName.ops[1]!.values).toMatchObject({ id: expect.any(String), jobId: "j" })
   })
 })
@@ -411,7 +412,7 @@ describe("d1 job store claiming", () => {
     const f = build(() => [])
     await expect(f.store.claimDue({ workerId: "w".repeat(101), leaseDurationMs: 1, limit: 1, requester: system })).rejects.toThrow("workerId exceeds the maximum of 100 bytes")
     await expect(f.store.claimDue({ workerId: "\u00e9".repeat(51), leaseDurationMs: 1, limit: 1, requester: system })).rejects.toThrow("workerId exceeds the maximum of 100 bytes")
-    await expect(f.store.renewLease({ jobId: "j", workerId: "w".repeat(101), claimToken: "t", extendByMs: 1 })).rejects.toThrow("workerId exceeds the maximum of 100 bytes")
+    await expect(f.store.renewLease({ jobId: "j", fence: jobFence("j", "w".repeat(101), "t"), extendByMs: 1 })).rejects.toThrow("workerId exceeds the maximum of 100 bytes")
     expect(f.ops).toEqual([])
     await expect(f.store.claimDue({ workerId: "w".repeat(100), leaseDurationMs: 1, limit: 1, requester: system })).resolves.toEqual([])
   })
@@ -432,7 +433,7 @@ describe("d1 job store claiming", () => {
 describe("d1 job store lease renewal and release", () => {
   it("renewal only extends a live, owned, running claim and never shortens the lease", async () => {
     const f = build(() => changes(1))
-    expect(await f.store.renewLease({ jobId: "j", workerId: "w", claimToken: "t", extendByMs: 100 })).toBe(true)
+    expect(await f.store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: 100 })).toBe(true)
     expect(whereOf(f.ops[0])).toEqual({
       sql: `(${J}"id" = ? and ${J}"lease_owner" = ? and ${J}"claim_token" = ? and ${J}"status" = ? and ${J}"lease_expires_at" > ${CUR})`,
       params: ["j", "w", "t", "running"],
@@ -441,17 +442,17 @@ describe("d1 job store lease renewal and release", () => {
     expect(sqlOf((f.ops[0]!.set as { leaseExpiresAt: unknown }).leaseExpiresAt)).toEqual({
       sql: `MAX(${J}"lease_expires_at", CAST((julianday('now') - 2440587.5) * 86400000 + ? AS INTEGER))`, params: [100],
     })
-    expect(await f.store.renewLease({ jobId: "j", workerId: "w", claimToken: "t", extendByMs: 0 })).toBe(false)
-    expect(await f.store.renewLease({ jobId: "j", workerId: "w", claimToken: "t", extendByMs: Number.POSITIVE_INFINITY })).toBe(false)
-    expect(await f.store.renewLease({ jobId: "j", workerId: "w", claimToken: "t", extendByMs: Number.NaN })).toBe(false)
-    expect(await f.store.renewLease({ jobId: "j", workerId: "w", claimToken: "t", extendByMs: -5 })).toBe(false)
+    expect(await f.store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: 0 })).toBe(false)
+    expect(await f.store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: Number.POSITIVE_INFINITY })).toBe(false)
+    expect(await f.store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: Number.NaN })).toBe(false)
+    expect(await f.store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: -5 })).toBe(false)
     expect(f.ops).toHaveLength(1)
-    expect(await build(() => changes(0)).store.renewLease({ jobId: "j", workerId: "w", claimToken: "t", extendByMs: 100 })).toBe(false)
+    expect(await build(() => changes(0)).store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: 100 })).toBe(false)
   })
 
   it("release is fenced, restores the attempt and truncates the reason to 512 characters", async () => {
     const f = build(() => changes(1))
-    expect(await f.store.release({ jobId: "j", workerId: "w", claimToken: "t", nextAttemptAt: RUN_AT, reason: "r".repeat(600) })).toEqual({ applied: true })
+    expect(await f.store.release({ jobId: "j", fence: jobFence("j", "w", "t"), nextAttemptAt: RUN_AT, reason: "r".repeat(600) })).toEqual({ applied: true })
     expect(whereOf(f.ops[0])).toEqual({
       sql: `(${J}"id" = ? and ${J}"lease_owner" = ? and ${J}"claim_token" = ? and ${J}"status" = ? and ${J}"lease_expires_at" > ${CUR})`,
       params: ["j", "w", "t", "running"],
@@ -461,12 +462,12 @@ describe("d1 job store lease renewal and release", () => {
     expect(set).toMatchObject({ status: "retrying", nextAttemptAt: RUN_AT, lastError: "r".repeat(512), leaseOwner: null, leaseExpiresAt: null, claimToken: null })
     // Only a started claim (started_at set) gives its attempt back; a reservation never counted one.
     expect(sqlOf(set.attempts)).toEqual({ sql: `CASE WHEN ${J}"started_at" IS NOT NULL AND ${J}"attempts" > 0 THEN ${J}"attempts" - 1 ELSE ${J}"attempts" END`, params: [] })
-    expect(await build(() => changes(0)).store.release({ jobId: "j", workerId: "w", claimToken: "t", nextAttemptAt: RUN_AT, reason: "r" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await build(() => changes(0)).store.release({ jobId: "j", fence: jobFence("j", "w", "t"), nextAttemptAt: RUN_AT, reason: "r" })).toEqual({ applied: false, reason: "fenced-out" })
   })
 })
 
 describe("d1 job store best-effort transitions write exact fences, values and history", () => {
-  const args = { jobId: "j", workerId: "w", claimToken: "t", attempt: 2 }
+  const args = { jobId: "j", fence: jobFence("j", "w", "t"), attempt: 2 }
   // Completing, retrying and failing need a started attempt (a reservation has no started_at).
   const fence = `${J}"id" = ? and ${J}"lease_owner" = ? and ${J}"claim_token" = ? and ${J}"attempts" = ? and ${J}"started_at" is not null`
 
@@ -480,7 +481,7 @@ describe("d1 job store best-effort transitions write exact fences, values and hi
     expect(f.ops[1]!.values).toEqual({ id: (result as { transitionToken: string }).transitionToken, jobId: "j", attempt: 2, workerId: "w", status: "succeeded", errorMessage: null, startedAt: nowMs, finishedAt: nowMs })
     await f.store.markSucceeded(args)
     expect((f.ops[2]!.set as { resultPayload: unknown }).resultPayload).toBeNull()
-    expect(await build(() => changes(0)).store.markSucceeded(args)).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await build(() => changes(0)).store.markSucceeded(args)).toEqual({ applied: false, reason: "fenced-out" })
   })
 
   it("markRetrying", async () => {
@@ -492,7 +493,7 @@ describe("d1 job store best-effort transitions write exact fences, values and hi
     expect(Object.keys(f.ops[0]!.set as object)).toEqual(["status", "nextAttemptAt", "lastError", "leaseOwner", "leaseExpiresAt", "claimToken"])
     expect(f.ops[0]!.set).toMatchObject({ status: "retrying", nextAttemptAt: next, lastError: "oops", leaseOwner: null, claimToken: null, leaseExpiresAt: null })
     expect(f.ops[1]!.values).toEqual({ id: (result as { transitionToken: string }).transitionToken, jobId: "j", attempt: 2, workerId: "w", status: "retrying", errorMessage: "oops", startedAt: nowMs, finishedAt: nowMs })
-    expect(await build(() => changes(0)).store.markRetrying({ ...args, error: "e", nextAttemptAt: next })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await build(() => changes(0)).store.markRetrying({ ...args, error: "e", nextAttemptAt: next })).toEqual({ applied: false, reason: "fenced-out" })
   })
 
   it("markFailed", async () => {
@@ -503,7 +504,7 @@ describe("d1 job store best-effort transitions write exact fences, values and hi
     expect(Object.keys(f.ops[0]!.set as object)).toEqual(["status", "lastError", "completedAt", "leaseOwner", "leaseExpiresAt", "claimToken"])
     expect(f.ops[0]!.set).toMatchObject({ status: "dead_letter", lastError: "fatal", completedAt: nowMs, leaseOwner: null, claimToken: null, leaseExpiresAt: null })
     expect(f.ops[1]!.values).toMatchObject({ status: "dead_letter", errorMessage: "fatal", attempt: 2 })
-    expect(await build(() => changes(0)).store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await build(() => changes(0)).store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "fenced-out" })
   })
 
   it("a failing history insert still reports the applied transition with its token", async () => {
@@ -580,7 +581,7 @@ describe("d1 job store cancel", () => {
 })
 
 describe("d1 job store required-history transitions", () => {
-  const args = { jobId: "j", workerId: "w", claimToken: "t", attempt: 2 }
+  const args = { jobId: "j", fence: jobFence("j", "w", "t"), attempt: 2 }
   // Completing, retrying and failing need a started attempt (a reservation has no started_at).
   const fence = `${J}"id" = ? and ${J}"lease_owner" = ? and ${J}"claim_token" = ? and ${J}"attempts" = ? and ${J}"started_at" is not null`
 
@@ -615,11 +616,11 @@ describe("d1 job store required-history transitions", () => {
     expect(f.ops).toEqual([])
   })
 
-  it("an unapplied atomic transition is LEASE_LOST and an atomic failure is a coded HISTORY_FAILED", async () => {
+  it("an unapplied atomic transition is fenced-out and an atomic failure is a coded HISTORY_FAILED", async () => {
     const unapplied = build(() => [], { history: "required", atomic: () => ({ applied: false, historyId: "x" }) })
-    expect(await unapplied.store.markSucceeded(args)).toEqual({ applied: false, reason: "LEASE_LOST" })
-    expect(await unapplied.store.markRetrying({ ...args, error: "e", nextAttemptAt: RUN_AT })).toEqual({ applied: false, reason: "LEASE_LOST" })
-    expect(await unapplied.store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await unapplied.store.markSucceeded(args)).toEqual({ applied: false, reason: "fenced-out" })
+    expect(await unapplied.store.markRetrying({ ...args, error: "e", nextAttemptAt: RUN_AT })).toEqual({ applied: false, reason: "fenced-out" })
+    expect(await unapplied.store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "fenced-out" })
     const failing = build(() => [], { history: "required", atomic: () => { throw new Error("secret table dx_jobs") } })
     for (const result of [
       await failing.store.markSucceeded(args),

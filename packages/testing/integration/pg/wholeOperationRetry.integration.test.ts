@@ -57,7 +57,7 @@ describe("PostgreSQL whole-operation retry", () => {
     const barrier = createBarrier(2)
     const attempts: Record<string, number> = { first: 0, second: 0 }
     const operation = (name: "first" | "second", read: string, write: string): StandardMutationOperationDefinition<Record<string, never>, number> => ({
-      key: `${prefix}-${name}`, kind: "mutation", authorization: allowUnrestricted("id", "amount"),
+      key: `${prefix}-${name}`, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allowUnrestricted("id", "amount"),
       atomicity: { kind: "standard", mode: "required", transactionOptions: { isolationLevel: "serializable" }, retry: { maxAttempts: 5, on: ["serialization_failure"], backoff: { initialMs: 10, maxMs: 100 } } },
       execute: async ({ operation: context }) => {
         attempts[name] = attempts[name]! + 1

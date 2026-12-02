@@ -8,6 +8,7 @@ import { applyShippedPgMigrations } from "./frameworkMigrations.js"
 import { pgCertificationUrl } from "./database.js"
 import { defineConcurrentLinearizability, defineConcurrentStorm, defineDispatcherAgainstStore } from "../shared/jobStoreDifferentialConcurrency.js"
 import { defineLifecycleDifferential, defineLifecycleRegressions, printCoverage, type JobStoreDifferentialDriver, type RawJobRow } from "../shared/jobStoreDifferential.js"
+import { defineJobFencing } from "../shared/fencingContracts.js"
 
 // The tables are the shipped ones: the reference migrations applied to a schema of their own, mapped with the adapter's Drizzle schema.
 const SCHEMA = "df_jobs"
@@ -42,6 +43,7 @@ describe("PostgreSQL job store differential", () => {
   beforeAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA) })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
 
+  defineJobFencing("postgres", driverFor("best_effort"))
   defineLifecycleRegressions(driverFor("best_effort"))
   defineLifecycleDifferential(driverFor("best_effort"))
   defineLifecycleDifferential(driverFor("required"))

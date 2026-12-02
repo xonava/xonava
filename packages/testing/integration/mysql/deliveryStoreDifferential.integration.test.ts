@@ -8,6 +8,7 @@ import { createMySqlInboxStore, createMySqlOutboxStore } from "@xonava/adapters/
 import { mysqlCertificationUrl } from "./database.js"
 import { defineDeliveryConcurrency } from "../shared/deliveryStoreDifferentialConcurrency.js"
 import { defineDeliveryDifferential, defineDeliveryPruneScenarios, defineDeliveryRegressions, printCoverage, shiftTimestamps, type DeliveryDriver } from "../shared/deliveryStoreDifferential.js"
+import { defineDeliveryFencing } from "../shared/fencingContracts.js"
 
 const DATABASE = "framework_df_delivery"
 
@@ -68,6 +69,7 @@ describe("MySQL delivery store differential", () => {
     await admin.end()
   })
 
+  defineDeliveryFencing("mysql", driver)
   defineDeliveryRegressions(driver)
   defineDeliveryDifferential(driver)
   defineDeliveryConcurrency(driver)

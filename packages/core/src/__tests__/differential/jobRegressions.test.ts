@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { jobFence } from "../../execution/__tests__/fenceFixtures"
 import { DEFAULT_UNKNOWN_DEFINITION_MAX_DEFERRAL_MS, MAX_JOB_ERROR_BYTES, boundJobErrorMessage, dispatchDueJobs } from "../../execution/dispatcher"
 import { buildJobFingerprintInput, fingerprintJob, jobFingerprintMatches } from "../../execution/jobFingerprint"
 import { canonicalJsonString } from "../../serialization/canonicalJson"
@@ -276,7 +277,7 @@ describe("one claimed job's setup failure stays with that job", () => {
     await dispatch()
     // Before the fix the job was reported lease_lost and never released: it waited out its whole lease.
     expect(store.release).toHaveBeenCalledTimes(1)
-    expect(store.release).toHaveBeenCalledWith(expect.objectContaining({ jobId: "job-1", workerId: "w", claimToken: "tok-1", nextAttemptAt: new Date(NOW.getTime() + 60_000), reason: expect.stringContaining("id source down") as string }))
+    expect(store.release).toHaveBeenCalledWith(expect.objectContaining({ jobId: "job-1", fence: jobFence("job-1", "w", "tok-1"), nextAttemptAt: new Date(NOW.getTime() + 60_000), reason: expect.stringContaining("id source down") as string }))
     expect(store.markRetrying).not.toHaveBeenCalled()
     expect(store.markFailed).not.toHaveBeenCalled()
   })

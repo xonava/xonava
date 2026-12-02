@@ -102,6 +102,7 @@ describe("authorization decision and plan enforcement", () => {
       definition: {
         key: "missing-decision",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => undefined as never },
         execute,
@@ -129,6 +130,7 @@ describe("authorization decision and plan enforcement", () => {
       definition: {
         key: "missing-batch-decision",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "atomic-batch" },
         authorization: { authorize: async () => undefined as never },
         prepare,
@@ -221,7 +223,7 @@ describe("authorization decision and plan enforcement", () => {
     })
     expect(listed).not.toHaveProperty("rowCount")
     expect(counted).toBe(2)
-    expect(countUpTo).toHaveBeenCalledWith(Predicate.eq("tenantId", "tenant-1"), 3)
+    expect(countUpTo).toHaveBeenCalledWith(Predicate.eq("tenantId", "tenant-1"), 3, expect.objectContaining({ signal: expect.any(AbortSignal), deadline: expect.anything() }))
   })
 
   it("binds mandatory and mutable-fact predicates to conditional mutations", async () => {
@@ -241,6 +243,7 @@ describe("authorization decision and plan enforcement", () => {
       definition: {
         key: "predicate-update",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => ({ allowed: true, plan: authorizationPlan }) },
         execute: async ({ operation }: { operation: import("../operationContext").MutationOperationContext }) => {
@@ -267,6 +270,7 @@ describe("authorization decision and plan enforcement", () => {
       definition: {
         key: "revalidate-membership",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "standard", mode: "required" },
         authorization: { authorize: async () => ({ allowed: true, plan: authorizationPlan }) },
         execute: async () => ({ status: "changed" }),
@@ -290,12 +294,12 @@ describe("authorization decision and plan enforcement", () => {
     }
     const prepare = vi.fn(async () => ({ commands: ["write"], result: { status: "changed" } }))
     await expect(runOperation({
-      operation: createOperationContext({ persistence: atomic, runtimeCapabilities, request: request("predicate-batch") }),
+      operation: createOperationContext({ persistence: atomic, runtimeCapabilities, request: request("predicate-batch"), requireMutationPlan: false }),
       definition: {
         key: "predicate-batch",
         kind: "mutation",
+        idempotency: { mode: "forbidden" },
         atomicity: { kind: "atomic-batch" },
-        unconstrainedCommands: true,
         authorization: { authorize: async () => ({ allowed: true, plan: plan({ operationKind: "mutation", mandatoryResourcePredicate: Predicate.eq("tenantId", "tenant-1") }) }) },
         prepare,
       },

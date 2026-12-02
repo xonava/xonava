@@ -2,6 +2,7 @@ import { Predicate, type PredicateNode } from "../domain/predicate"
 import { isAlwaysTrue, simplifyPredicate } from "../domain/predicateSimplifier"
 import { encodeExecutionScopeId } from "../domain/executionScope"
 import { ConfigurationError, UnsupportedCapabilityError, NotFoundError, TenantScopeViolationError, ImmutableFieldViolationError } from "../domain/errors"
+import { ioArgs, type IoContext } from "../operation/deadline"
 import type { EntityDescriptor } from "./provider"
 import { isTenantScopedPersistenceProvider, supportsInteractiveTransactions } from "./provider"
 import { registerTenantScopedProvider } from "./tenantScopeBrand"
@@ -29,6 +30,18 @@ import type {
   ListResult,
 } from "./provider"
 import { assertVersionedWriteHasExpectedVersion } from "./provider"
+import {
+  auditCommand,
+  insertCommand,
+  isAtomicBatchWriteCommand,
+  normalizeAtomicBatchCommand,
+  outboxCommand,
+  supportsSemanticAtomicBatch,
+  withAtomicBatchCondition,
+  type AtomicBatchCommand,
+  type AtomicBatchCommandResult,
+  type SemanticAtomicBatchProvider,
+} from "./atomicBatchCommands"
 import { stripWidenedFields, widenProjection } from "./projectionWidening"
 import type { AuditRecord } from "../events/durability/audit"
 import type { OutboxRecord } from "../events/durability/outbox"
@@ -43,12 +56,12 @@ import type {
 
 /** Framework-internal dynamic dispatch shape; never exported from the public port. */
 interface FrameworkRepository<T, TId = string> extends ReadRepository<T, TId>, InsertRepository<T> {
-  update(id: TId, data: Partial<T>, options?: UpdateWhereOptions): Promise<T>
-  updateOneWhere?(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions): Promise<{ updatedCount: number }>
-  updateOneWhereReturning?(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions): Promise<T | null>
-  updateManyWhere?(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions): Promise<number>
-  delete(id: TId, options?: DeleteOptions): Promise<void>
-  deleteWhere?(filter: PredicateNode, options?: DeleteOptions): Promise<{ deletedCount: number }>
+  update(id: TId, data: Partial<T>, options?: UpdateWhereOptions, io?: IoContext): Promise<T>
+  updateOneWhere?(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions, io?: IoContext): Promise<{ updatedCount: number }>
+  updateOneWhereReturning?(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions, io?: IoContext): Promise<T | null>
+  updateManyWhere?(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions, io?: IoContext): Promise<number>
+  delete(id: TId, options?: DeleteOptions, io?: IoContext): Promise<void>
+  deleteWhere?(filter: PredicateNode, options?: DeleteOptions, io?: IoContext): Promise<{ deletedCount: number }>
 }
 
 function internalRepositoryForDescriptor<T, TId = string>(
@@ -301,6 +314,49 @@ export function createTenantScopedIdempotencyPort<TResult, TPort extends Idempot
   return scoped as TenantScopedIdempotencyPort<TResult, TPort>
 }
 
+/**
+ * Attenuates one semantic command to a tenant, with the same rules the opaque batch applies. It throws
+ * `TenantScopeViolationError` before anything is executed; it never rewrites a command into another tenant's.
+ * - A row-writing command must name an entity with a `tenantField` (a global entity is refused).
+ * - insert: the tenant field is injected, or verified when supplied.
+ * - update and delete: the tenant predicate is ANDed into the condition, so the database applies it with the write;
+ *   an update may not set the tenant field.
+ * - audit and outbox records are bound to the tenant; cache tags and idempotency scopes must be tenant-owned.
+ */
+function scopeSemanticCommandToTenant(command: AtomicBatchCommand, tenantId: string): AtomicBatchCommand {
+  if (isAtomicBatchWriteCommand(command)) {
+    const tenantField = command.entity.tenantField
+    if (tenantField === undefined) {
+      throw new TenantScopeViolationError(
+        `Global entity "${command.entity.name}" cannot be written through tenant-scoped persistence. ` +
+        "Use an explicit platform-scoped provider and authorize the required global capability.",
+      )
+    }
+    if (command.kind === "insert") {
+      const supplied = command.values[tenantField]
+      if (supplied !== undefined && supplied !== tenantId) {
+        throw new TenantScopeViolationError(`Tenant-scoped insert for "${command.entity.name}" targets another tenant.`)
+      }
+      return insertCommand({ entity: command.entity, values: { ...command.values, [tenantField]: tenantId } })
+    }
+    if (command.kind === "update" && Object.prototype.hasOwnProperty.call(command.values, tenantField)) {
+      throw new TenantScopeViolationError(`Cannot mutate tenant field "${tenantField}" on entity "${command.entity.name}" through update operations.`)
+    }
+    const own = Predicate.eq(tenantField, tenantId)
+    return withAtomicBatchCondition(command, command.condition === undefined ? own : Predicate.and(command.condition, own))
+  }
+  switch (command.kind) {
+    case "audit": return auditCommand(normalizeTenantRecord<AuditRecord>(command.record, tenantId, "audit record"))
+    case "outbox": return outboxCommand(normalizeTenantOutboxRecord(command.record, tenantId))
+    case "cacheGeneration":
+      assertTenantCacheTag(command.tag, tenantId)
+      return command
+    case "idempotencyCommit":
+      assertTenantIdempotencyScope(command.commit.scope, tenantId)
+      return command
+  }
+}
+
 export function createTenantScopedPersistenceProvider<TTenantId extends string>(
   base: PersistenceProvider,
   tenantId: TTenantId,
@@ -337,43 +393,43 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
       const primaryKey = getPrimaryKey(entity)
 
       const common = {
-        async findById(id: TId): Promise<T | null> {
+        async findById(id: TId, io?: IoContext): Promise<T | null> {
           const filter = withTenantScope(Predicate.eq(primaryKey, id as never), tenantField, tenantId)
           if (repo.findOneWhere) {
-            return assertReturnedTenantRecord(await repo.findOneWhere(filter), tenantField, tenantId, entity.name)
+            return assertReturnedTenantRecord(await repo.findOneWhere(filter, ...ioArgs(io)), tenantField, tenantId, entity.name)
           }
-          const result = await repo.findMany({ filter, pagination: { kind: "offset", page: 1, pageSize: 1 } })
+          const result = await repo.findMany({ filter, pagination: { kind: "offset", page: 1, pageSize: 1 } }, ...ioArgs(io))
           return assertReturnedTenantRecord(result.rows[0] ?? null, tenantField, tenantId, entity.name)
         },
-        async findOneWhere(filter: PredicateNode): Promise<T | null> {
+        async findOneWhere(filter: PredicateNode, io?: IoContext): Promise<T | null> {
           const scopedFilter = withTenantScope(filter, tenantField, tenantId)
           if (repo.findOneWhere) {
-            return assertReturnedTenantRecord(await repo.findOneWhere(scopedFilter), tenantField, tenantId, entity.name)
+            return assertReturnedTenantRecord(await repo.findOneWhere(scopedFilter, ...ioArgs(io)), tenantField, tenantId, entity.name)
           }
-          const result = await repo.findMany({ filter: scopedFilter, pagination: { kind: "offset", page: 1, pageSize: 1 } })
+          const result = await repo.findMany({ filter: scopedFilter, pagination: { kind: "offset", page: 1, pageSize: 1 } }, ...ioArgs(io))
           return assertReturnedTenantRecord(result.rows[0] ?? null, tenantField, tenantId, entity.name)
         },
         ...(repo.countUpTo
-          ? { async countUpTo(filter: PredicateNode | undefined, limit: number): Promise<number> { return repo.countUpTo!(withTenantScope(filter, tenantField, tenantId), limit) } }
+          ? { async countUpTo(filter: PredicateNode | undefined, limit: number, io?: IoContext): Promise<number> { return repo.countUpTo!(withTenantScope(filter, tenantField, tenantId), limit, ...ioArgs(io)) } }
           : {}),
-        async findMany(options?: QueryOptions): Promise<ListResult<T>> {
+        async findMany(options?: QueryOptions, io?: IoContext): Promise<ListResult<T>> {
           const widened = widenProjection(options, [tenantField])
           const result = await repo.findMany({
             ...widened.options,
             filter: withTenantScope(options?.filter, tenantField, tenantId),
-          })
+          }, ...ioArgs(io))
           for (const row of result.rows) assertReturnedTenantRecord(row, tenantField, tenantId, entity.name)
           if (widened.stripFields.size === 0) return result
           return { ...result, rows: result.rows.map((row) => stripWidenedFields(row, widened.stripFields)) }
         },
-        async insert(data: Partial<T>): Promise<T> {
+        async insert(data: Partial<T>, io?: IoContext): Promise<T> {
           assertScopedTenantInsert(data, tenantField, tenantId, entity.name)
           return assertReturnedTenantRecord(await repo.insert({
             ...data,
             [tenantField]: tenantId,
-          }), tenantField, tenantId, entity.name) as T
+          }, ...ioArgs(io)), tenantField, tenantId, entity.name) as T
         },
-        async update(id: TId, data: Partial<T>, options?: UpdateWhereOptions): Promise<T> {
+        async update(id: TId, data: Partial<T>, options?: UpdateWhereOptions, io?: IoContext): Promise<T> {
           assertUpdateDataValid(data, entity)
           assertVersionedWriteHasExpectedVersion(entity as EntityDescriptor<unknown>, options)
 
@@ -387,26 +443,27 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
             withTenantScope(Predicate.eq(primaryKey, id as never), tenantField, tenantId),
             data,
             options,
+            ...ioArgs(io),
           )
           if (!updated) {
             throw new NotFoundError(`Scoped update failed: ${entity.name} not found`, { entity: entity.name, id })
           }
           return assertReturnedTenantRecord(updated, tenantField, tenantId, entity.name) as T
         },
-        async updateOneWhere(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions): Promise<{ updatedCount: number }> {
+        async updateOneWhere(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions, io?: IoContext): Promise<{ updatedCount: number }> {
           assertUpdateDataValid(data, entity)
           assertSafeDestructiveFilter(filter, entity.name)
           assertVersionedWriteHasExpectedVersion(entity as EntityDescriptor<unknown>, options)
 
           const scopedFilter = withTenantScope(filter, tenantField, tenantId)
           if (repo.updateOneWhere) {
-            return repo.updateOneWhere(scopedFilter, data, options)
+            return repo.updateOneWhere(scopedFilter, data, options, ...ioArgs(io))
           }
           throw new UnsupportedCapabilityError(
             `updateOneWhere is not supported by the ${entity.name} repository adapter.`,
           )
         },
-        updateOneWhereReturning: async (filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions): Promise<T | null> => {
+        updateOneWhereReturning: async (filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions, io?: IoContext): Promise<T | null> => {
             assertUpdateDataValid(data, entity)
             assertSafeDestructiveFilter(filter, entity.name)
             assertVersionedWriteHasExpectedVersion(entity as EntityDescriptor<unknown>, options)
@@ -415,9 +472,9 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
             if (!repo.updateOneWhereReturning) {
               throw new UnsupportedCapabilityError(`updateOneWhereReturning is not supported by the ${entity.name} repository adapter.`)
             }
-            return assertReturnedTenantRecord(await repo.updateOneWhereReturning(scopedFilter, data, options), tenantField, tenantId, entity.name)
+            return assertReturnedTenantRecord(await repo.updateOneWhereReturning(scopedFilter, data, options, ...ioArgs(io)), tenantField, tenantId, entity.name)
         },
-        async updateManyWhere(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions): Promise<number> {
+        async updateManyWhere(filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions, io?: IoContext): Promise<number> {
           assertUpdateDataValid(data, entity)
           assertSafeDestructiveFilter(filter, entity.name)
           if (entity.versionField) {
@@ -430,14 +487,14 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
 
           const scopedFilter = withTenantScope(filter, tenantField, tenantId)
           if (repo.updateManyWhere) {
-            return repo.updateManyWhere(scopedFilter, data, options)
+            return repo.updateManyWhere(scopedFilter, data, options, ...ioArgs(io))
           }
           throw new UnsupportedCapabilityError(
             `updateManyWhere is not supported by the ${entity.name} repository adapter. ` +
             "Use a loop with individual updates or implement updateManyWhere on the adapter.",
           )
         },
-        async delete(id: TId, options?: DeleteOptions): Promise<void> {
+        async delete(id: TId, options?: DeleteOptions, io?: IoContext): Promise<void> {
           assertDeleteAllowed(entity)
           assertVersionedWriteHasExpectedVersion(entity as EntityDescriptor<unknown>, options, false)
           if (!repo.deleteWhere) {
@@ -448,26 +505,27 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
           const result = await repo.deleteWhere(
             withTenantScope(Predicate.eq(primaryKey, id as never), tenantField, tenantId),
             options,
+            ...ioArgs(io),
           )
            if (result.deletedCount === 0 && !options?.idempotent) {
              throw new NotFoundError(`Scoped delete failed: ${entity.name} not found`, { entity: entity.name, id })
            }
           return
         },
-        async deleteWhere(filter: PredicateNode, options?: DeleteOptions): Promise<{ deletedCount: number }> {
+        async deleteWhere(filter: PredicateNode, options?: DeleteOptions, io?: IoContext): Promise<{ deletedCount: number }> {
           assertDeleteAllowed(entity)
           assertSafeDestructiveFilter(filter, entity.name)
           assertVersionedWriteHasExpectedVersion(entity as EntityDescriptor<unknown>, options, false)
           const scopedFilter = withTenantScope(filter, tenantField, tenantId)
           if (repo.deleteWhere) {
-            return repo.deleteWhere(scopedFilter, options)
+            return repo.deleteWhere(scopedFilter, options, ...ioArgs(io))
           }
           throw new UnsupportedCapabilityError(
             `deleteWhere is not supported by the ${entity.name} repository adapter.`,
           )
         },
         ...(repo.bulkInsert != null && {
-          bulkInsert: async (data: Partial<T>[]) => {
+          bulkInsert: async (data: Partial<T>[], io?: IoContext) => {
             const normalized = data.map((row) => {
               assertScopedTenantInsert(row, tenantField, tenantId, entity.name)
               assertPrimaryKeyUnchanged(row, entity)
@@ -478,7 +536,7 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
                 [tenantField]: tenantId,
               }
             })
-            const rows = await repo.bulkInsert!(normalized)
+            const rows = await repo.bulkInsert!(normalized, ...ioArgs(io))
             for (const row of rows) assertReturnedTenantRecord(row, tenantField, tenantId, entity.name)
             return rows
           },
@@ -501,7 +559,7 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
     } = scoped
     const commandEncoder = atomicBase.createTenantScopedCommandEncoder?.(tenantId)
     if (commandEncoder) atomicScoped.commandEncoder = commandEncoder
-    atomicScoped.executeAtomicBatch = async (plan: TenantScopedAtomicBatchPlan<unknown>): Promise<AtomicBatchResult> => {
+    atomicScoped.executeAtomicBatch = async (plan: TenantScopedAtomicBatchPlan<unknown>, io?: IoContext): Promise<AtomicBatchResult> => {
       if (!commandEncoder) {
         throw new ConfigurationError(
           "Tenant-scoped atomic batches require an adapter-owned command encoder.",
@@ -532,7 +590,17 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
           throw new ConfigurationError(`Unknown atomic batch item kind ${JSON.stringify((item as { kind?: unknown }).kind)}`)
         }),
       }
-      return atomicBase.executeAtomicBatch!(encodedPlan)
+      return atomicBase.executeAtomicBatch!(encodedPlan, ...ioArgs(io))
+    }
+  }
+
+  if (supportsSemanticAtomicBatch(base)) {
+    const semanticBase: SemanticAtomicBatchProvider = base
+    const semanticScoped: typeof scoped & { executeSemanticAtomicBatch?: SemanticAtomicBatchProvider["executeSemanticAtomicBatch"] } = scoped
+    semanticScoped.executeSemanticAtomicBatch = async (items: readonly AtomicBatchCommand[], io?: IoContext): Promise<readonly AtomicBatchCommandResult[]> => {
+      // Every command is validated and attenuated before the first one reaches the adapter.
+      const attenuated = items.map((item) => scopeSemanticCommandToTenant(normalizeAtomicBatchCommand(item), tenantId))
+      return semanticBase.executeSemanticAtomicBatch(Object.freeze(attenuated), ...ioArgs(io))
     }
   }
 

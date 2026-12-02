@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { inboxClaimFence } from "@xonava/core/events"
 import type { InboxKey, InboxRecord, OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
 import { D1AtomicRecordBackend, DrizzleD1InboxStore, createDrizzleD1OutboxStore } from "@xonava/adapters/drizzle-d1"
 import { openD1Fixture, type D1Fixture } from "./database.js"
 import { defineDeliveryConcurrency } from "../shared/deliveryStoreDifferentialConcurrency.js"
 import { defineDeliveryDifferential, defineDeliveryPruneScenarios, defineDeliveryRegressions, printCoverage, shiftTimestamps, type DeliveryDriver } from "../shared/deliveryStoreDifferential.js"
 import { INBOX_KEYS, inboxRecordFor } from "../shared/deliveryStoreDifferentialModel.js"
+import { defineDeliveryFencing } from "../shared/fencingContracts.js"
 
 const SCHEMA = [
   "CREATE TABLE df_inbox_records (record_key TEXT PRIMARY KEY, record TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0)",
@@ -54,6 +56,7 @@ describe("D1 delivery store differential", () => {
   })
   afterAll(async () => { printCoverage("d1"); await fixture?.close() })
 
+  defineDeliveryFencing("d1", driver)
   defineDeliveryRegressions(driver)
   defineDeliveryDifferential(driver)
   defineDeliveryConcurrency(driver)
@@ -64,7 +67,7 @@ describe("D1 delivery store differential", () => {
     const key = INBOX_KEYS[0]!
     await driver.inbox.observe(inboxRecordFor(0))
     const claimed = (await driver.inbox.claim(key, "w1", 300_000))!
-    expect(() => inbox().acknowledgeBatch(key, claimed.claim!.token, [], "none")).toThrow("at least one business statement")
+    expect(() => inbox().acknowledgeBatch(key, inboxClaimFence(claimed)!, [], "none")).toThrow("at least one business statement")
     expect(await driver.inbox.get(key)).toMatchObject({ state: "claimed", claim: { token: claimed.claim!.token } })
   })
 })

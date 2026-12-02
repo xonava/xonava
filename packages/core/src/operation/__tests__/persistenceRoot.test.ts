@@ -4,7 +4,9 @@ import * as operationBarrel from "../index"
 import * as coreRoot from "../../index"
 import { createReadOnlyPersistenceProvider, createTenantScopedPersistenceProvider, persistenceRoot, type InteractiveTransactionProvider, type PersistenceProvider } from "../../persistence"
 import { createAuthorizedExecutionPlan } from "../../security"
+import { createExecutionDeadline } from "../deadline"
 import { createPlanConstrainedPersistenceProvider } from "../authorizationPlanEnforcement"
+import { guardPersistenceIo } from "../persistenceIoGuard"
 
 const capabilities = { interactiveTransactions: true, atomicBatch: false, returningInsert: true, readSessions: false, jsonQueries: false, exactDecimal: false, persistentConnection: false, maxPageSize: 100, maxBindParams: 100, maxStatementBytes: 100_000 } as InteractiveTransactionProvider["capabilities"]
 const principal = { id: "user-1", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2026-09-10T00:00:00.000Z" } } as const
@@ -26,6 +28,8 @@ function adapterProvider(): InteractiveTransactionProvider {
   }
   return make()
 }
+const clock = { now: () => new Date("2030-01-01T00:00:00.000Z") }
+const io = { deadline: createExecutionDeadline(new Date("2031-01-01T00:00:00.000Z")) }
 
 describe("persistenceRoot", () => {
   it("names a provider's own identity, stably, and marks it as not derived", () => {
@@ -36,16 +40,17 @@ describe("persistenceRoot", () => {
     expect(persistenceRoot(adapterProvider()).key).not.toBe(first.key)
   })
 
-  it("gives the tenant-scoped and plan-constrained views the root key of what they wrap, marked derived", () => {
+  it("gives the tenant-scoped, plan-constrained and io-guarded views the root key of what they wrap, marked derived", () => {
     const provider = adapterProvider()
     const root = persistenceRoot(provider).key
     const tenant = createTenantScopedPersistenceProvider(provider, "tenant-1")
+    const guarded = guardPersistenceIo(provider, { clock, io })
     const constrained = createPlanConstrainedPersistenceProvider(provider, plan)
-    for (const view of [tenant, constrained]) {
+    for (const view of [tenant, guarded, constrained]) {
       expect(persistenceRoot(view)).toEqual({ key: root, derived: true })
     }
     // Stacked views still resolve to the one root.
-    const stacked = createPlanConstrainedPersistenceProvider(createTenantScopedPersistenceProvider(provider, "tenant-1"), plan)
+    const stacked = createPlanConstrainedPersistenceProvider(guardPersistenceIo(createTenantScopedPersistenceProvider(provider, "tenant-1"), { clock, io }), plan)
     expect(persistenceRoot(stacked)).toEqual({ key: root, derived: true })
   })
 
@@ -58,6 +63,10 @@ describe("persistenceRoot", () => {
       expect(view.derived).toBe(true)
       expect(view.key).not.toBe(outside)
       return undefined
+    })
+    await guardPersistenceIo(provider, { clock, io }).runInTransaction(async (inner) => {
+      expect(persistenceRoot(inner).key).not.toBe(outside)
+      expect(persistenceRoot(inner).derived).toBe(true)
     })
   })
 

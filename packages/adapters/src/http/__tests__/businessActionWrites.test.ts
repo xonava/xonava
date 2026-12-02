@@ -123,7 +123,7 @@ function setup(options: Options = {}) {
   const build = () => createFrameworkWriteHandler({
     adapterDeps: deps,
     requestNormalization: options.normalization ?? bindings(options.tenant),
-    scope: { scope: options.tenant ? "tenant" : "platform", idempotency: { required: true } },
+    scope: { scope: options.tenant ? "tenant" : "platform" },
     moduleKey: MODULE,
     action: (options.action ?? "approve") as "update",
     ...(options.routeKey !== undefined ? { routeKey: options.routeKey } : {}),
@@ -135,6 +135,7 @@ function setup(options: Options = {}) {
     definition: {
       key: `${MODULE}.${options.action ?? "approve"}`,
       kind: "mutation",
+      idempotency: { mode: "required" },
       atomicity: { kind: "standard", mode: "required" },
       authorization: allowUnrestricted,
       audit: { action: "invoice.approve", resourceType: "invoice", resolveResourceId: () => "inv-1" },
@@ -195,7 +196,7 @@ describe("business action writes", () => {
 
   it("protectedFields blocks a generic update of a reserved field", async () => {
     const row = { id: "r1", tenantId: "tenant-1", name: "a", version: 1 }
-    const request = () => new Request("https://x/people/r1", { method: "PATCH", body: JSON.stringify({ name: "b" }), headers: { "content-type": "application/json", "if-match": '"1"' } })
+    const request = () => new Request("https://x/people/r1", { method: "PATCH", body: JSON.stringify({ name: "b" }), headers: { "content-type": "application/json", "idempotency-key": "k-1", "if-match": '"1"' } })
     const reserved = httpCrudFixture({ protectedFields: ["name"] })
     reserved.rows.set("r1", { ...row })
     const blocked = await reserved.handlers.update(request(), { params: Promise.resolve({ id: "r1" }) })
@@ -247,7 +248,7 @@ describe("business action writes", () => {
     const handler = createFrameworkWriteHandler({
       adapterDeps: deps,
       requestNormalization: bindings(),
-      scope: { scope: "platform", idempotency: { required: false } },
+      scope: { scope: "platform" },
       moduleKey: MODULE,
       action: "approve",
       skipCapabilityCheck: true,
@@ -255,7 +256,7 @@ describe("business action writes", () => {
       createPersistence: () => store.persistence,
       rateLimit: { config: { max: 5, timeWindow: "1 minute" }, consistency: "atomic" },
       getRateLimitStore: async () => rateLimitStore,
-      definition: { key: `${MODULE}.approve`, kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute: async () => ({ ok: true }) } as never,
+      definition: { key: `${MODULE}.approve`, kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute: async () => ({ ok: true }) } as never,
       validation: { body: passthrough },
       resolveInput: async () => ({}),
     })

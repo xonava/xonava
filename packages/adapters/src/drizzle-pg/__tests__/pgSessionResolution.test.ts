@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { integer, pgTable, text } from "drizzle-orm/pg-core"
 import { ConfigurationError } from "@xonava/core/domain"
+import { createExecutionDeadline, guardPersistenceIo } from "@xonava/core/operation"
 import { createReadOnlyPersistenceProvider, createTenantScopedPersistenceProvider, type InteractiveTransactionProvider, type PersistenceProvider } from "@xonava/core/persistence"
 import { createDrizzlePersistenceProvider, DrizzleEntityRegistry, getDrizzleSession } from "../drizzlePersistenceProvider"
 import { pgSessions } from "../pgSessions"
@@ -15,14 +16,17 @@ function provider(): InteractiveTransactionProvider {
   registry.register(entity, table, { id: table.id, tenantId: table.tenantId, version: table.version })
   return createDrizzlePersistenceProvider({ db: db as never, registry })
 }
+const clock = { now: () => new Date("2030-01-01T00:00:00.000Z") }
+const io = { deadline: createExecutionDeadline(new Date("2031-01-01T00:00:00.000Z")) }
 
 describe("PostgreSQL session resolution for framework stores", () => {
-  it("resolves the transaction session through the tenant-scoped view the operation hands the stores", async () => {
+  it("resolves the transaction session through the tenant-scoped and deadline-guarded views the operation hands the stores", async () => {
     const root = provider()
     await root.runInTransaction(async (tx) => {
       const session = getDrizzleSession(tx)
       const tenant = createTenantScopedPersistenceProvider(tx, "tenant-1")
       expect(pgSessions.resolve(tenant)).toBe(session)
+      expect(pgSessions.resolve(guardPersistenceIo(tenant, { clock, io }))).toBe(session)
       expect(pgSessions.resolve(tx)).toBe(session)
     })
   })
@@ -36,10 +40,11 @@ describe("PostgreSQL session resolution for framework stores", () => {
   })
 
   describe("adversarial: the public accessor never hands out a session through a view", () => {
-    it("refuses the tenant-scoped view of a provider although the stores may resolve them", async () => {
+    it("refuses the tenant-scoped and guarded views of a provider although the stores may resolve them", async () => {
       const root = provider()
       const tenant = createTenantScopedPersistenceProvider(root, "tenant-1")
-      for (const view of [tenant, createTenantScopedPersistenceProvider(tenant, "tenant-1")]) {
+      const guarded = guardPersistenceIo(root, { clock, io })
+      for (const view of [tenant, guarded, createTenantScopedPersistenceProvider(guarded, "tenant-1")]) {
         expect(() => getDrizzleSession(view)).toThrow(new ConfigurationError("No Drizzle session found for this persistence provider"))
         expect(pgSessions.resolve(view)).toBe(getDrizzleSession(root))
       }

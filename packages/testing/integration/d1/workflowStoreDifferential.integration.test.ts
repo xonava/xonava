@@ -3,6 +3,7 @@ import { DrizzleD1WorkflowStore } from "@xonava/adapters/drizzle-d1"
 import { openD1Fixture, type D1Fixture } from "./database.js"
 import { defineStoreContractDifferential, printCoverage, type DbReceipt, type WorkflowStoreDriver } from "../shared/workflowStoreDifferential.js"
 import { defineWorkflowConcurrency } from "../shared/workflowStoreDifferentialConcurrency.js"
+import { defineWorkflowFencing } from "../shared/fencingContracts.js"
 
 describe("D1 workflow store differential", () => {
   // Own Miniflare instance (openD1Fixture creates a fresh in-memory database).
@@ -28,6 +29,7 @@ describe("D1 workflow store differential", () => {
   beforeAll(async () => { fixture = await openD1Fixture() })
   afterAll(async () => { printCoverage("d1"); await fixture?.close() })
 
+  defineWorkflowFencing("d1", driver)
   defineStoreContractDifferential(driver)
   defineWorkflowConcurrency(driver)
 })

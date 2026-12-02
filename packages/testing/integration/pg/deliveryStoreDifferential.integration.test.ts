@@ -5,6 +5,7 @@ import { PgAtomicRecordBackend, createDrizzlePgInboxStore, createDrizzlePgOutbox
 import { pgCertificationUrl } from "./database.js"
 import { defineDeliveryConcurrency } from "../shared/deliveryStoreDifferentialConcurrency.js"
 import { defineDeliveryDifferential, defineDeliveryPruneScenarios, defineDeliveryRegressions, printCoverage, shiftTimestamps, type DeliveryDriver } from "../shared/deliveryStoreDifferential.js"
+import { defineDeliveryFencing } from "../shared/fencingContracts.js"
 
 const SCHEMA = "df_delivery"
 const DDL = `DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; CREATE SCHEMA ${SCHEMA};
@@ -44,6 +45,7 @@ describe("PostgreSQL delivery store differential", () => {
   beforeAll(async () => { await pool.query(DDL) })
   afterAll(async () => { printCoverage("pg"); await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
 
+  defineDeliveryFencing("postgres", driver)
   defineDeliveryRegressions(driver)
   defineDeliveryDifferential(driver)
   defineDeliveryConcurrency(driver)

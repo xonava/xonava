@@ -1,4 +1,5 @@
 import { expect, it } from "vitest"
+import { outboxClaimFence } from "@xonava/core/events"
 import type { OutboxDeliveryRecord, OutboxStore, OutboxTableRetentionPort } from "@xonava/core/events"
 
 const HOUR = 3_600_000
@@ -28,12 +29,12 @@ export function defineOutboxTableRetentionScenarios(driver: OutboxTableRetention
   const published = async (id: string) => {
     await append(id)
     const claimed = await delivery.claim(key(id), "relay", MINUTE)
-    await delivery.markPublished(key(id), claimed!.claim!.token)
+    await delivery.markPublished(key(id), outboxClaimFence(claimed!)!)
   }
   const deadLettered = async (id: string) => {
     await append(id)
     const claimed = await delivery.claim(key(id), "relay", MINUTE)
-    await delivery.recordFailure(key(id), claimed!.claim!.token, "BROKER_DOWN", 0, 1)
+    await delivery.recordFailure(key(id), outboxClaimFence(claimed!)!, "BROKER_DOWN", 0, 1)
   }
 
   it(`outbox table prune deletes only old rows whose event is published (${driver.label})`, async () => {
@@ -55,7 +56,7 @@ export function defineOutboxTableRetentionScenarios(driver: OutboxTableRetention
     expect(await driver.retention.prune({ olderThanMs: HOUR })).toEqual({ deleted: 0, undelivered: 4 })
     // Once the relay publishes a kept row, the next prune deletes it.
     const claimed = await delivery.claim(key("old-pending"), "relay", MINUTE)
-    await delivery.markPublished(key("old-pending"), claimed!.claim!.token)
+    await delivery.markPublished(key("old-pending"), outboxClaimFence(claimed!)!)
     expect(await driver.retention.prune({ olderThanMs: HOUR })).toEqual({ deleted: 1, undelivered: 3 })
     expect(await driver.ids()).not.toContain("old-pending")
   })

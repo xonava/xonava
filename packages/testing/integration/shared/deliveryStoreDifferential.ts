@@ -1,13 +1,13 @@
 import { appendFileSync } from "node:fs"
 import { expect, it } from "vitest"
-import { FrameworkCoreError, OptimisticConcurrencyError, ValidationError } from "@xonava/core/domain"
-import { consumeInboxMessage, defineConsumer, deliverOutboxMessage, type InboxRecord, type OutboxDeliveryRecord } from "@xonava/core/events"
+import { FrameworkCoreError, OptimisticConcurrencyError, ValidationError, type FencingToken } from "@xonava/core/domain"
+import { consumeInboxMessage, defineConsumer, deliverOutboxMessage, inboxClaimFence, outboxClaimFence, type InboxRecord, type OutboxDeliveryRecord } from "@xonava/core/events"
 import type { BackoffPolicy } from "@xonava/core/resilience"
 import { forAllAsync, scaledRuns } from "../../../core/src/__tests__/differential/harness.js"
 import {
   EVENT_TYPE, HOUR, INBOX_KEYS, MINUTE, OPERATOR, OUTBOX_KEYS, POLICIES, PROVENANCE, T0, replayGrantFor, describeOps, generateOps, inboxRecordFor, inboxView, outboxRecordFor, outboxView, shrinkOps,
   ModelDelivery, type Behaviour, type DeliverySide, type Op, type TokenRef,
-  PAST_RETENTION_MS, PRUNE_TTL_MS,
+  PAST_RETENTION_MS, PRUNE_TTL_MS, inboxFenceOf, outboxFenceOf,
 } from "./deliveryStoreDifferentialModel.js"
 import { TIMING_SCALE } from "../../../core/src/__tests__/timing.js"
 
@@ -51,28 +51,33 @@ export function classify(error: unknown, mutationMayFail = false): string {
 
 // ------------------------------------------------------------------------------------------------ one side
 
-interface Ctx { side: DeliverySide; issued: Map<string, string[]> }
+interface Ctx { side: DeliverySide; issued: Map<string, FencingToken[]> }
 type Raw = { error: string } | { record: InboxRecord | OutboxDeliveryRecord | null; extra?: unknown }
 
 const cellKey = (kind: "i" | "o", cell: number): string => `${kind}${cell}`
 
 function remember(ctx: Ctx, kind: "i" | "o", cell: number, record: InboxRecord | OutboxDeliveryRecord | null): void {
-  const token = record?.claim?.token
-  if (token === undefined) return
+  const fence = record === null ? null : kind === "i" ? inboxClaimFence(record as InboxRecord) : outboxClaimFence(record as OutboxDeliveryRecord)
+  if (fence === null) return
   const list = ctx.issued.get(cellKey(kind, cell)) ?? []
-  if (!list.includes(token)) { list.push(token); ctx.issued.set(cellKey(kind, cell), list) }
+  if (!list.some((known) => known.token === fence.token)) { list.push(fence); ctx.issued.set(cellKey(kind, cell), list) }
 }
 
-function tokenFor(ctx: Ctx, kind: "i" | "o", cell: number, ref: TokenRef): string {
+function fenceAt(kind: "i" | "o", cell: number, token: string): FencingToken {
+  return kind === "i" ? inboxFenceOf(INBOX_KEYS[cell]!, token) : outboxFenceOf(OUTBOX_KEYS[cell]!, token)
+}
+
+/** The fence a call presents: the cell's own (latest, previous or bogus), or the live fence of ANOTHER cell (a foreign resource). */
+function tokenFor(ctx: Ctx, kind: "i" | "o", cell: number, ref: TokenRef): FencingToken {
   const list = ctx.issued.get(cellKey(kind, cell)) ?? []
   switch (ref) {
-    case "latest": return list[list.length - 1] ?? "no-token"
-    case "previous": return list[list.length - 2] ?? "no-previous-token"
-    case "bogus": return "bogus-token"
+    case "latest": return list[list.length - 1] ?? fenceAt(kind, cell, "no-token")
+    case "previous": return list[list.length - 2] ?? fenceAt(kind, cell, "no-previous-token")
+    case "bogus": return fenceAt(kind, cell, "bogus-token")
     case "foreign": {
       const cells = kind === "i" ? INBOX_KEYS.length : OUTBOX_KEYS.length
       for (let step = 1; step < cells; step++) { const other = ctx.issued.get(cellKey(kind, (cell + step) % cells)); if (other?.length) return other[other.length - 1]! }
-      return "no-foreign-token"
+      return fenceAt(kind, cell, "no-foreign-token")
     }
   }
 }
@@ -136,7 +141,7 @@ async function readCell(ctx: Ctx, kind: "i" | "o", cell: number): Promise<InboxR
 }
 
 function viewOf(ctx: Ctx, kind: "i" | "o", cell: number, record: InboxRecord | OutboxDeliveryRecord | null): unknown {
-  const tokenIndex = (token: string): number => (ctx.issued.get(cellKey(kind, cell)) ?? []).indexOf(token)
+  const tokenIndex = (token: string): number => (ctx.issued.get(cellKey(kind, cell)) ?? []).findIndex((known) => known.token === token)
   return kind === "i" ? inboxView(record as InboxRecord | null, tokenIndex) : outboxView(record as OutboxDeliveryRecord | null, tokenIndex)
 }
 
@@ -210,13 +215,13 @@ export function defineDeliveryRegressions(driver: DeliveryDriver): void {
     await driver.reset()
     await driver.inbox.observe(inboxRecordFor(0))
     const claimed = (await driver.inbox.claim(key, "w1", 5 * MINUTE))!
-    await expect(driver.acknowledgeWithEffect(key, claimed.claim!.token, "bad", true)).rejects.toThrow()
+    await expect(driver.acknowledgeWithEffect(key, inboxClaimFence(claimed)!, "bad", true)).rejects.toThrow()
     expect(await driver.effects()).toEqual([])
     expect(await driver.inbox.get(key)).toMatchObject({ state: "claimed", attempt: 1, claim: { token: claimed.claim!.token } })
-    const done = await driver.acknowledgeWithEffect(key, claimed.claim!.token, "good", false)
+    const done = await driver.acknowledgeWithEffect(key, inboxClaimFence(claimed)!, "good", false)
     expect(done).toMatchObject({ result: "good", record: { state: "processed", claim: null } })
     expect(await driver.effects()).toEqual(["good"])
-    await expect(driver.acknowledgeWithEffect(key, claimed.claim!.token, "again", false)).rejects.toMatchObject({ code: "STALE_CLAIM" })
+    await expect(driver.acknowledgeWithEffect(key, inboxClaimFence(claimed)!, "again", false)).rejects.toMatchObject({ code: "STALE_CLAIM" })
     expect(await driver.effects()).toEqual(["good"])
   })
 
@@ -229,8 +234,8 @@ export function defineDeliveryRegressions(driver: DeliveryDriver): void {
     const second = (await driver.inbox.claim(key, "w2", 5 * MINUTE))!
     expect(second).toMatchObject({ attempt: 2, claim: { owner: "w2" } })
     expect(second.claim!.token).not.toBe(first.claim!.token)
-    await expect(driver.inbox.renew(key, first.claim!.token, MINUTE)).rejects.toMatchObject({ code: "STALE_CLAIM" })
-    await expect(driver.acknowledgeWithEffect(key, first.claim!.token, "late", false)).rejects.toMatchObject({ code: "STALE_CLAIM" })
+    await expect(driver.inbox.renew(key, inboxClaimFence(first)!, MINUTE)).rejects.toMatchObject({ code: "STALE_CLAIM" })
+    await expect(driver.acknowledgeWithEffect(key, inboxClaimFence(first)!, "late", false)).rejects.toMatchObject({ code: "STALE_CLAIM" })
     expect(await driver.effects()).toEqual([])
   })
 
@@ -238,16 +243,16 @@ export function defineDeliveryRegressions(driver: DeliveryDriver): void {
     await driver.reset()
     const unseen = INBOX_KEYS[3]!
     await expect(driver.inbox.claim(unseen, "w1", MINUTE)).rejects.toMatchObject({ code: "CONFLICT" })
-    await expect(driver.inbox.renew(unseen, "t", MINUTE)).rejects.toMatchObject({ code: "CONFLICT" })
-    await expect(driver.acknowledgeWithEffect(unseen, "t", "none", false)).rejects.toMatchObject({ code: "CONFLICT" })
-    await expect(driver.inbox.scheduleRetry(unseen, "t", "E", 0, 3)).rejects.toMatchObject({ code: "CONFLICT" })
-    await expect(driver.inbox.deadLetter(unseen, "t", "E")).rejects.toMatchObject({ code: "CONFLICT" })
+    await expect(driver.inbox.renew(unseen, inboxFenceOf(unseen, "t"), MINUTE)).rejects.toMatchObject({ code: "CONFLICT" })
+    await expect(driver.acknowledgeWithEffect(unseen, inboxFenceOf(unseen, "t"), "none", false)).rejects.toMatchObject({ code: "CONFLICT" })
+    await expect(driver.inbox.scheduleRetry(unseen, inboxFenceOf(unseen, "t"), "E", 0, 3)).rejects.toMatchObject({ code: "CONFLICT" })
+    await expect(driver.inbox.deadLetter(unseen, inboxFenceOf(unseen, "t"), "E")).rejects.toMatchObject({ code: "CONFLICT" })
     await expect(driver.inbox.replay(unseen, { requestedBy: OPERATOR, reason: "r", grant: replayGrantFor(unseen), validateReplayEligibility: () => undefined })).rejects.toMatchObject({ code: "CONFLICT" })
     expect(await driver.inbox.get(unseen)).toBeNull()
     const unsent = OUTBOX_KEYS[3]!
     await expect(driver.outbox.claim(unsent, "w1", MINUTE)).rejects.toMatchObject({ code: "CONFLICT" })
-    await expect(driver.outbox.markPublished(unsent, "t")).rejects.toMatchObject({ code: "CONFLICT" })
-    await expect(driver.outbox.recordFailure(unsent, "t", "E", 0, 3)).rejects.toMatchObject({ code: "CONFLICT" })
+    await expect(driver.outbox.markPublished(unsent, outboxFenceOf(unsent, "t"))).rejects.toMatchObject({ code: "CONFLICT" })
+    await expect(driver.outbox.recordFailure(unsent, outboxFenceOf(unsent, "t"), "E", 0, 3)).rejects.toMatchObject({ code: "CONFLICT" })
     expect(await driver.outbox.get(unsent)).toBeNull()
   })
 
@@ -259,7 +264,7 @@ export function defineDeliveryRegressions(driver: DeliveryDriver): void {
     await driver.advance(5 * MINUTE)
     const dead = await driver.outbox.claim(okey, "relay", 5 * MINUTE, 1)
     expect(dead).toMatchObject({ state: "dead_lettered", attempt: 1, claim: null, lastFailure: { code: "LEASE_EXPIRED" } })
-    await expect(driver.outbox.markPublished(okey, claimed.claim!.token)).rejects.toMatchObject({ code: "STALE_CLAIM" })
+    await expect(driver.outbox.markPublished(okey, outboxClaimFence(claimed)!)).rejects.toMatchObject({ code: "STALE_CLAIM" })
     expect(await driver.outbox.claim(okey, "relay", 5 * MINUTE, 1)).toBeNull()
   })
 
@@ -267,14 +272,14 @@ export function defineDeliveryRegressions(driver: DeliveryDriver): void {
     await driver.reset()
     await driver.inbox.observe(inboxRecordFor(0))
     const claimed = (await driver.inbox.claim(key, "w1", 5 * MINUTE))!
-    const retry = await driver.inbox.scheduleRetry(key, claimed.claim!.token, "BROKER_DOWN", HOUR, 2)
+    const retry = await driver.inbox.scheduleRetry(key, inboxClaimFence(claimed)!, "BROKER_DOWN", HOUR, 2)
     expect(retry).toMatchObject({ state: "retry_scheduled", claim: null, lastFailure: { code: "BROKER_DOWN", retryable: true } })
     expect(await driver.inbox.claim(key, "w2", 5 * MINUTE)).toBeNull()
     await driver.advance(HOUR)
     const again = (await driver.inbox.claim(key, "w2", 5 * MINUTE, 2))!
     expect(again).toMatchObject({ state: "claimed", attempt: 2 })
     expect(again.nextAttemptAt).toBeUndefined()
-    const dead = await driver.inbox.scheduleRetry(key, again.claim!.token, "BROKER_DOWN", 0, 2)
+    const dead = await driver.inbox.scheduleRetry(key, inboxClaimFence(again)!, "BROKER_DOWN", 0, 2)
     expect(dead).toMatchObject({ state: "dead_lettered", history: [{ generation: 0, terminalState: "dead_lettered", failure: { code: "BROKER_DOWN", retryable: false } }] })
     const replayed = await driver.inbox.replay(key, { requestedBy: OPERATOR, reason: "fixed", grant: replayGrantFor(key), validateReplayEligibility: () => undefined })
     expect(replayed).toMatchObject({ state: "pending", attempt: 0, replayGeneration: 1, replay: { kind: "replayed", replayGeneration: 1, reason: "fixed" }, history: [{ generation: 0 }] })
@@ -285,7 +290,7 @@ export function defineDeliveryRegressions(driver: DeliveryDriver): void {
       await driver.reset()
       await driver.inbox.observe(inboxRecordFor(0))
       const claimed = (await driver.inbox.claim(key, "w1", 5 * MINUTE))!
-      expect(() => driver.inbox.acknowledge(key, claimed.claim!.token, async () => "x")).toThrowError(expect.objectContaining({ code: "CONFIGURATION_ERROR" }))
+      expect(() => driver.inbox.acknowledge(key, inboxClaimFence(claimed)!, async () => "x")).toThrowError(expect.objectContaining({ code: "CONFIGURATION_ERROR" }))
       expect(await driver.inbox.get(key)).toMatchObject({ state: "claimed", claim: { token: claimed.claim!.token } })
     })
   }
@@ -313,12 +318,12 @@ export function defineDeliveryPruneScenarios(driver: DeliveryDriver): void {
   const published = async (cell: number) => {
     await driver.outbox.append(outboxRecordFor(cell))
     const claimed = await driver.outbox.claim(okey(cell), "w1", MINUTE)
-    await driver.outbox.markPublished(okey(cell), claimed!.claim!.token)
+    await driver.outbox.markPublished(okey(cell), outboxClaimFence(claimed!)!)
   }
   const processed = async (cell: number) => {
     await driver.inbox.observe(inboxRecordFor(cell))
     const claimed = await driver.inbox.claim(ikey(cell), "w1", MINUTE)
-    await driver.acknowledgeWithEffect(ikey(cell), claimed!.claim!.token, `effect-${cell}`, false)
+    await driver.acknowledgeWithEffect(ikey(cell), inboxClaimFence(claimed!)!, `effect-${cell}`, false)
   }
 
   it(`outbox prune deletes only published records past retention (${driver.label})`, async () => {
@@ -326,7 +331,7 @@ export function defineDeliveryPruneScenarios(driver: DeliveryDriver): void {
     await published(0)
     await driver.outbox.append(outboxRecordFor(1))
     const failing = await driver.outbox.append(outboxRecordFor(2)).then(() => driver.outbox.claim(okey(2), "w1", MINUTE))
-    await driver.outbox.recordFailure(okey(2), failing!.claim!.token, "BROKER_DOWN", 0, 1)
+    await driver.outbox.recordFailure(okey(2), outboxClaimFence(failing!)!, "BROKER_DOWN", 0, 1)
     await driver.outbox.append(outboxRecordFor(3)).then(() => driver.outbox.claim(okey(3), "w1", MINUTE))
     await driver.advance(PAST_RETENTION_MS)
     expect(await driver.outbox.prune({ publishedTtlMs: PRUNE_TTL_MS })).toEqual({ deleted: 1 })
@@ -353,7 +358,7 @@ export function defineDeliveryPruneScenarios(driver: DeliveryDriver): void {
     await processed(0)
     await driver.inbox.observe(inboxRecordFor(1))
     const doomed = await driver.inbox.observe(inboxRecordFor(2)).then(() => driver.inbox.claim(ikey(2), "w1", MINUTE))
-    await driver.inbox.deadLetter(ikey(2), doomed!.claim!.token, "POISON")
+    await driver.inbox.deadLetter(ikey(2), inboxClaimFence(doomed!)!, "POISON")
     await driver.advance(PAST_RETENTION_MS)
     await processed(3)
     expect(await driver.inbox.prune({ processedTtlMs: PRUNE_TTL_MS })).toEqual({ deleted: 1 })

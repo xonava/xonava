@@ -1,5 +1,6 @@
-import { ConfigurationError, ConflictError, StaleClaimError } from "@xonava/core/domain"
+import { ConfigurationError, ConflictError, FencedOutError } from "@xonava/core/domain"
 import { decodeStoredJobCheckpoint, validateJobProgress, validateJobProgressPrune, type JobProgress, type JobProgressFence, type JobProgressPort, type JobProgressPruneRequest, type JobProgressRetentionPort, type JobPruneResult } from "@xonava/core/execution"
+import { coveringFence } from "../drizzle-shared/fencing"
 import type { DrizzleColumnMap } from "../drizzle-shared/predicateCompiler"
 import type { D1AtomicDatabase } from "./d1AtomicRecordBackend"
 
@@ -78,12 +79,14 @@ export class DrizzleD1JobProgressStore implements JobProgressPort, JobProgressRe
 
   async write(fence: JobProgressFence, expectedSequence: number, progress: { percent?: number; checkpoint?: Record<string, unknown> }): Promise<JobProgress> {
     validateJobProgress(progress)
+    const claim = coveringFence(fence.fence, "job", fence.jobId)
+    if (!claim) throw new FencedOutError("Job progress ownership was lost")
     const p = this.progress
     const row = await this.database.prepare(`INSERT INTO ${p}(job_id,attempt,sequence,percent,checkpoint,updated_at_ms) SELECT ${this.fence.id},${this.fence.attempt},?,?,?,${NOW_MS} FROM ${this.jobs} WHERE ${this.fenceWhere()} AND (?=0 OR EXISTS(SELECT 1 FROM ${p} WHERE job_id=?)) ON CONFLICT(job_id) DO UPDATE SET attempt=excluded.attempt,sequence=excluded.sequence,percent=excluded.percent,checkpoint=excluded.checkpoint,updated_at_ms=excluded.updated_at_ms WHERE ${p}.sequence=? RETURNING job_id,attempt,sequence,percent,checkpoint,updated_at_ms`)
-      .bind(expectedSequence + 1, progress.percent ?? null, progress.checkpoint === undefined ? null : JSON.stringify(progress.checkpoint), fence.jobId, fence.workerId, fence.claimToken, fence.attempt, expectedSequence, fence.jobId, expectedSequence).first<StoredRow>()
+      .bind(expectedSequence + 1, progress.percent ?? null, progress.checkpoint === undefined ? null : JSON.stringify(progress.checkpoint), fence.jobId, claim.owner, claim.token, fence.attempt, expectedSequence, fence.jobId, expectedSequence).first<StoredRow>()
     if (!row) {
-      const owner = await this.database.prepare(`SELECT 1 AS ok FROM ${this.jobs} WHERE ${this.fenceWhere()}`).bind(fence.jobId, fence.workerId, fence.claimToken, fence.attempt).first()
-      if (!owner) throw new StaleClaimError("Job progress ownership was lost")
+      const owner = await this.database.prepare(`SELECT 1 AS ok FROM ${this.jobs} WHERE ${this.fenceWhere()}`).bind(fence.jobId, claim.owner, claim.token, fence.attempt).first()
+      if (!owner) throw new FencedOutError("Job progress ownership was lost", claim.resource)
       throw new ConflictError("Job progress sequence conflict")
     }
     return toProgress(row)

@@ -6,6 +6,8 @@ This page fixes the order in which a mutation's boundaries happen and what is du
 
 For a mutation with required idempotency on a provider with interactive transactions (PostgreSQL, MySQL), a run MUST proceed through these boundaries in this order. Steps 1 and 2 belong to the transport (the write handler); steps 3 to 12 are `runOperation`; steps 13 to 15 are the transport again.
 
+A mutation with `idempotency: { mode: "derived" }` takes step 2 before step 1: its key is a function of the resolved input, so the input is resolved first, from the request alone, and a failure there has no reservation to release. A derived write handler MUST NOT read the existing record to build its input (a build-time `ConfigurationError`), so a retry whose row is gone or changed still replays. A `forbidden` mutation has no reservation: steps 1 and 14, and the receipt parts of steps 10 and 11, do not occur.
+
 | # | Boundary | Durable after this step |
 |---|---|---|
 | 1 | Idempotency reservation (`acquire`, with a lease) | The reservation row only, in its own statement outside the business transaction. |

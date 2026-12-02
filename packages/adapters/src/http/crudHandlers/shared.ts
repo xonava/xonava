@@ -1,3 +1,4 @@
+import { requestIo } from "../requestIo"
 import { enforceRateLimit, type RateLimitConfig, type RateLimitPolicy, type RateLimitStore } from "@xonava/core/rate-limit"
 import type { EntityVersion } from "@xonava/core/serialization"
 import { internalRepositoryForDescriptor } from "../../repository/dynamicRepository"
@@ -16,6 +17,7 @@ import {
   type RequestContext,
 } from "@xonava/core/domain"
 import { createReadOnlyPersistenceProvider, createTenantScopedPersistenceProvider, encodeTenantCacheTag, type PersistenceProvider } from "@xonava/core/persistence"
+import type { insertCommand } from "@xonava/core/persistence"
 import { CacheBackedRateLimitStore } from "../../cache"
 import type {
   CrudMutationHookContext,
@@ -48,14 +50,24 @@ export function tenantIdFromContext(context: RequestContext): string | undefined
   return context.scope.kind === "tenant" ? context.scope.tenantId : undefined
 }
 
-/** Fails at handler construction when an enabled CRUD handler has no route binding. */
+/**
+ * Fails at handler construction when an enabled CRUD route has no route binding (list and detail, which read their binding up front),
+ * or when its binding is public: the CRUD handlers authorize with the caller's ABAC policy set, which an anonymous caller has none of.
+ */
 export function assertCrudRouteBinding(
   normalization: FrameworkRequestNormalization,
-  routeKey: "list" | "detail",
+  routeKey: "list" | "detail" | "create" | "update" | "delete",
   moduleKey: string,
+  options: { readonly required?: boolean } = { required: true },
 ): void {
-  if (!Object.hasOwn(normalization.routeBindings, routeKey))
-    throw new ConfigurationError(`CRUD handler for "${moduleKey}" has no route binding "${routeKey}"`)
+  const present = Object.hasOwn(normalization.routeBindings, routeKey)
+  if (!present) {
+    if (options.required !== false) throw new ConfigurationError(`CRUD handler for "${moduleKey}" has no route binding "${routeKey}"`)
+    return
+  }
+  if (normalization.routeBindings[routeKey]?.exposure === "public") {
+    throw new ConfigurationError(`CRUD route "${routeKey}" of "${moduleKey}" is bound to a public route; CRUD routes require an authenticated route because list and detail need the caller's ABAC policy set, and anonymous reads are not supported`)
+  }
 }
 
 export async function normalizeCrudRequest(args: {
@@ -422,16 +434,15 @@ export function toCrudReadContext(
  * handler's authority over its own entity is deliberately row-unconstrained; since 0.5.0 strict mutation
  * authority is the default, that is stated as an explicit unrestricted plan (writes limited to the entity's
  * declared fields) instead of the absence of one. Without a request there is nothing to bind a plan to, and the
- * bare allow then fails closed under strict mode.
+ * bare allow then fails closed under strict mode. The same plan constrains the semantic atomic-batch commands of
+ * the fallback path, so every provider, D1 included, enforces the writable fields.
  */
 export function allowCrudMutation(
   operation: AuthorizationOperationContext,
   entity: { readonly fields: Record<string, unknown> },
 ): { readonly allowed: true; readonly plan?: AuthorizedExecutionPlan } {
   const request = operation.request
-  // Atomic-batch commands are opaque and any plan is refused there, so the fallback path (no interactive
-  // transactions) allows without one and relies on the definition's `unconstrainedCommands` acknowledgement.
-  if (!request || operation.persistence.capabilities.interactiveTransactions !== true) return { allowed: true }
+  if (!request) return { allowed: true }
   return {
     allowed: true,
     plan: createUnrestrictedMutationPlan({
@@ -440,6 +451,30 @@ export function allowCrudMutation(
       writableFields: new Set(Object.keys(entity.fields)),
     }),
   }
+}
+
+/** The entity reference of a semantic atomic-batch command: plain data an adapter resolves against its own registry. */
+export function semanticEntityRef(entity: {
+  readonly name: string
+  readonly namespace?: string
+  readonly primaryKey?: string
+  readonly versionField?: string
+  readonly tenantField?: string
+  readonly fields: Record<string, unknown>
+}): Parameters<typeof insertCommand>[0]["entity"] {
+  return {
+    name: entity.name,
+    ...(entity.namespace !== undefined ? { namespace: entity.namespace } : {}),
+    primaryKey: entity.primaryKey ?? "id",
+    ...(entity.versionField !== undefined ? { versionField: entity.versionField } : {}),
+    ...(entity.tenantField !== undefined ? { tenantField: entity.tenantField } : {}),
+    fields: Object.keys(entity.fields),
+  }
+}
+
+/** Values for a semantic command: an absent field and an undefined one are the same thing to a database default. */
+export function definedValues(values: object): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined))
 }
 
 export function resolveOperationRequestContext(
@@ -581,7 +616,7 @@ export function createShared<
     const store: RateLimitStore = normalized.consistency === "atomic"
       ? await options.getRateLimitStore!()
       : new CacheBackedRateLimitStore(await options.getCacheAdapter())
-    await enforceRateLimit({ store, key, ...normalized })
+    await enforceRateLimit({ store, key, ...normalized, io: requestIo(context) })
   }
   const enforceReadAccess = async (
     _request: Request,

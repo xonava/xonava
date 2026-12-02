@@ -1,4 +1,5 @@
 import {afterAll,beforeAll,beforeEach,describe,expect,it} from "vitest"
+import { jobFence } from "../../src/fence-fixtures"
 import type {Pool} from "mysql2/promise"
 import {DrizzleMySqlJobStore,MYSQL_JOB_LEASE_EXHAUSTED_REASON,type DrizzleMySqlJobStoreOptions} from "@xonava/adapters/drizzle-mysql"
 import {altName,clearAltDatabase,openAltDatabase} from "./altDatabase.js"
@@ -19,8 +20,8 @@ describe("job store executionHistory modes",()=>{
   const store=(executionHistory:DrizzleMySqlJobStoreOptions["executionHistory"],broken=false)=>new DrizzleMySqlJobStore(pool,{database,...(executionHistory?{executionHistory}:{}),tables:{jobs:altName("jobs"),jobExecutions:broken?"missing_job_executions":altName("job_executions")}})
   const jobRow=async(id:string)=>{const [rows]=await pool.query(`SELECT status,worker_id,claim_token,attempt,last_error,lease_expires_at FROM ${q("jobs")} WHERE id=?`,[id]);return (rows as Record<string,unknown>[])[0]!}
   const history=async(id:string)=>{const [rows]=await pool.query(`SELECT id,status,attempt,error_message FROM ${q("job_executions")} WHERE job_id=? ORDER BY finished_at,id`,[id]);return rows as Record<string,unknown>[]}
-  const claimOne=async(target:DrizzleMySqlJobStore,overrides:Record<string,unknown>={},leaseDurationMs=60_000)=>{const job=await target.enqueue({requester:system,job:systemJob(overrides)} as never);const [reserved]=await target.claimDue({requester:system,workerId:"w1",limit:1,leaseDurationMs});expect(reserved?.id).toBe(job.id);expect(reserved).toMatchObject({reserved:true,currentAttempt:0});const started=await target.start({jobId:job.id,workerId:"w1",claimToken:reserved!.claimToken!});expect(started.applied).toBe(true);return started.job!}
-  const fence=(job:{id:string;claimToken:string|null;currentAttempt:number})=>({jobId:job.id,workerId:"w1",claimToken:job.claimToken!,attempt:job.currentAttempt})
+  const claimOne=async(target:DrizzleMySqlJobStore,overrides:Record<string,unknown>={},leaseDurationMs=60_000)=>{const job=await target.enqueue({requester:system,job:systemJob(overrides)} as never);const [reserved]=await target.claimDue({requester:system,workerId:"w1",limit:1,leaseDurationMs});expect(reserved?.id).toBe(job.id);expect(reserved).toMatchObject({reserved:true,currentAttempt:0});const started=await target.start({jobId:job.id,fence: jobFence(job.id, "w1", reserved!.claimToken!)});expect(started.applied).toBe(true);return started.job!}
+  const fence=(job:{id:string;claimToken:string|null;currentAttempt:number})=>({jobId:job.id,fence: jobFence(job.id, "w1", job.claimToken!),attempt:job.currentAttempt})
 
   it("required (the default) commits each transition together with its history row",async()=>{
     for(const target of [store("required"),store(undefined)]){
@@ -34,7 +35,7 @@ describe("job store executionHistory modes",()=>{
       expect(retry).toMatchObject({applied:true})
       expect((await jobRow(retried.id)).status).toBe("retrying")
       expect(await history(retried.id)).toEqual([{id:retry.transitionToken,status:"retrying",attempt:1,error_message:"boom"}])
-      expect(await target.markSucceeded(fence(succeeded))).toEqual({applied:false,reason:"LEASE_LOST"})
+      expect(await target.markSucceeded(fence(succeeded))).toEqual({applied:false,reason:"fenced-out"})
     }
   })
 
@@ -79,7 +80,7 @@ describe("job store executionHistory modes",()=>{
     const failed=await healthy.markFailed({...fence(next),status:"dead_letter",error:"fatal"} as never)
     expect(failed).toMatchObject({applied:true});expect(failed.historyError).toBeUndefined()
     expect(await history(next.id)).toEqual([{id:failed.transitionToken,status:"dead_letter",attempt:1,error_message:"fatal"}])
-    expect(await healthy.markFailed({...fence(next),status:"dead_letter",error:"again"} as never)).toEqual({applied:false,reason:"LEASE_LOST"})
+    expect(await healthy.markFailed({...fence(next),status:"dead_letter",error:"again"} as never)).toEqual({applied:false,reason:"fenced-out"})
   })
 
   it("dead-lettering an exhausted expired lease writes a job_executions row in both modes",async()=>{

@@ -53,14 +53,14 @@ describe("a missing login answers 401, not 500", () => {
     const handler = createFrameworkWriteHandler({
       adapterDeps: deps,
       requestNormalization: normalization,
-      scope: { scope: "platform", idempotency: { required: false } },
+      scope: { scope: "platform" },
       moduleKey: MODULE,
       action: "update",
       skipCapabilityCheck: true,
       runtimeCapabilities: { deferredExecution: true, cache: true },
       createPersistence: () => { throw new Error("persistence must not be reached") },
       auditSinkFactory: () => ({ write: audit }),
-      definition: { key: `${MODULE}.update`, kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute } as never,
+      definition: { key: `${MODULE}.update`, kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute } as never,
       validation: { body: { parse: (value: unknown) => value, parseAsync: async (value: unknown) => value } } as never,
       resolveInput: async () => ({}),
     })
@@ -77,9 +77,7 @@ describe("a missing login answers 401, not 500", () => {
     expect(response.status).toBe(500)
   })
 
-  it("a public route without a compiled anonymous principal stays a configuration error", async () => {
-    const fixture = httpCrudFixture({ requestNormalization: noLogin((route) => ({ ...route, exposure: "public" })) })
-    const response = await fixture.handlers.list(new Request("https://example.test/items"))
-    expect(response.status).toBe(500)
+  it("a CRUD route bound to a public route is refused when the handlers are built", () => {
+    expect(() => httpCrudFixture({ requestNormalization: noLogin((route) => ({ ...route, exposure: "public" })) })).toThrow(/CRUD routes require an authenticated route because list and detail need the caller's ABAC policy set/)
   })
 })

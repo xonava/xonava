@@ -34,26 +34,21 @@ function memoryPersistence(atomicBatch = false) {
     },
     deleteWhere: async (f: PredicateNode) => { const m = select(f); for (const r of m) rows.delete(r.id); return { deletedCount: m.length } },
   }
-  type Command = { kind: string; values?: Record<string, unknown>; filter?: PredicateNode }
-  const encoder = (tenantId: string) => ({ tenantId, encode: (c: Command) => c })
+  type Command = { kind: string; id?: string; values?: Record<string, unknown>; condition?: PredicateNode }
   const persistence: Record<string, unknown> = atomicBatch
     ? {
         dialect: "test-d1",
-        capabilities: { interactiveTransactions: false, atomicBatch: true, atomicBatchScope: "tenant-scoped", maxPageSize: 100, maxBindParams: 100, maxStatementBytes: 100_000 },
+        capabilities: { interactiveTransactions: false, atomicBatch: false, semanticAtomicBatch: true, maxPageSize: 100, maxBindParams: 100, maxStatementBytes: 100_000 },
         tenantId: "tenant-1",
-        commandEncoder: encoder("tenant-1"),
-        createTenantScopedCommandEncoder: encoder,
         repository: () => repository,
-        executeAtomicBatch: async (plan: { items: readonly { kind: string; command?: Command }[] }) => plan.items.map((item) => {
-          const cmd = item.command
-          if (item.kind !== "command" || !cmd) return { kind: item.kind, result: { ok: true } }
-          if (cmd.kind === "insert") { rows.set(String(cmd.values!.id), cmd.values as Row); return { kind: "command", result: { meta: { changes: 1 } } } }
-          const targets = select(cmd.filter)
-          for (const t of targets) {
-            if (cmd.kind === "delete") rows.delete(t.id)
-            else rows.set(t.id, { ...t, ...cmd.values, version: t.version + 1 })
-          }
-          return { kind: "command", result: { meta: { changes: targets.length } } }
+        executeSemanticAtomicBatch: async (commands: readonly Command[]) => commands.map((cmd) => {
+          if (cmd.kind === "insert") { rows.set(String(cmd.values!.id), cmd.values as Row); return { kind: "insert", result: { affectedRows: 1 } } }
+          if (cmd.kind !== "update" && cmd.kind !== "delete") return { kind: cmd.kind, result: { applied: true } }
+          const target = rows.get(String(cmd.id))
+          if (!target || (cmd.condition && !evaluatePredicate(target, cmd.condition))) throw new Error("simulated miss")
+          if (cmd.kind === "delete") rows.delete(target.id)
+          else rows.set(target.id, { ...target, ...cmd.values, version: target.version + 1 })
+          return { kind: cmd.kind, result: { affectedRows: 1 } }
         }),
       }
     : {
@@ -115,7 +110,7 @@ function build(extra: Record<string, unknown>, opts: { bundle?: (moduleKey: stri
       createIdempotencyPort: () => port,
     } as any,
     requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "tenant-1" }), "http.people"),
-    scope: { scope: "tenant", idempotency: { required: false } },
+    scope: { scope: "tenant" },
     createPersistence: () => mem.persistence as any,
     getCacheAdapter: vi.fn(),
   })
@@ -248,7 +243,7 @@ describe("defect 3: ABAC create/update is re-enforced on the transformed record"
   for (const atomicBatch of [false, true]) {
     it(`rejects a create whose transformed body writes a forbidden field (atomicBatch=${atomicBatch})`, async () => {
       const { handlers, rows } = build({ crud, validation }, { bundle: writeNameOwnerBundle, atomicBatch })
-      const res = await handlers.create(new Request("https://x/people", { method: "POST", body: JSON.stringify({ name: "a", owner: "victim" }), headers: { "content-type": "application/json" } }))
+      const res = await handlers.create(new Request("https://x/people", { method: "POST", body: JSON.stringify({ name: "a", owner: "victim" }), headers: { "idempotency-key": "k-create", "content-type": "application/json" } }))
       expect(res.status).toBe(403)
       expect(rows.size).toBe(0)
     })
@@ -256,7 +251,7 @@ describe("defect 3: ABAC create/update is re-enforced on the transformed record"
     it(`rejects an update whose transformed patch writes a forbidden field (atomicBatch=${atomicBatch})`, async () => {
       const { handlers, rows } = build({ crud, validation }, { bundle: writeNameOwnerBundle, atomicBatch })
       rows.set("r1", { id: "r1", tenantId: "tenant-1", name: "a", ownerId: "me", version: 1 })
-      const res = await handlers.update(new Request("https://x/people/r1", { method: "PATCH", body: JSON.stringify({ name: "b", owner: "victim" }), headers: { "content-type": "application/json", "if-match": '"1"' } }), { params: Promise.resolve({ id: "r1" }) })
+      const res = await handlers.update(new Request("https://x/people/r1", { method: "PATCH", body: JSON.stringify({ name: "b", owner: "victim" }), headers: { "idempotency-key": "k-update", "content-type": "application/json", "if-match": '"1"' } }), { params: Promise.resolve({ id: "r1" }) })
       expect(res.status).toBe(403)
       expect(rows.get("r1")?.ownerId).toBe("me")
     })

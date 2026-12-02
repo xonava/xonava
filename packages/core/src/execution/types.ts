@@ -1,5 +1,7 @@
 import type { Clock } from "../kernel/clock"
+import type { IoContext } from "../operation/deadline"
 import { ConfigurationError, TenantScopeViolationError } from "../domain/errors"
+import type { FencedOutReason, FencingToken } from "../domain/fencing"
 import { executionScopesEqual, validateExecutionScope, type ExecutionScope } from "../domain/executionScope"
 import { assertIssuedDurableExecutionAuthority, encodeDurableExecutionAuthority, type DurableExecutionAuthorityV1, type ExecutionAuthorityContext } from "../security/durableExecutionAuthority"
 
@@ -79,6 +81,8 @@ export interface StoredJob {
   leaseOwner: string | null
   leaseExpiresAt: Date | null
   claimToken: string | null
+  /** The fence of the live claim (resource `job:<id>`, the lease owner and claim token); null while no claim is held. Created by the store that granted the claim. */
+  fence: FencingToken | null
   idempotencyKey: string | null
   fingerprint: string
   correlationId: string | null
@@ -171,7 +175,15 @@ export class InvalidJobPayloadError extends PermanentJobError {
   }
 }
 
-export interface ClaimDueJobsArgs {
+/**
+ * Every argument object of an args-style port (the job store, the schedule store) carries an optional `io`: an expired
+ * `io.deadline` or aborted `io.signal` fails the call before any I/O starts, and a store may forward `io.signal` to its driver.
+ */
+export interface IoArgs {
+  readonly io?: IoContext
+}
+
+export interface ClaimDueJobsArgs extends IoArgs {
   /**
    * Claim only jobs that carry a stored execution authority. The dispatcher always sets it, so
    * jobs written before authority existed stay pending, untouched, until the operator backfills their authority or re-enqueues
@@ -185,10 +197,10 @@ export interface ClaimDueJobsArgs {
   now?: Date
 }
 
-export interface RenewLeaseArgs {
+export interface RenewLeaseArgs extends IoArgs {
   jobId: string
-  workerId: string
-  claimToken: string
+  /** Proves ownership of the claim: the fence `claimDue` returned on the job. A stale, foreign or expired fence is not applied (`fenced-out`). */
+  fence: FencingToken
   /** Duration in milliseconds to extend the lease. The DB computes the absolute expiry. */
   extendByMs: number
 }
@@ -201,18 +213,18 @@ export class CorruptJobMetadataError extends PermanentJobError {
 }
 
 /** Begins the attempt of a reserved job: counts it and records the start, fenced on the reservation's token. */
-export interface StartJobArgs {
+export interface StartJobArgs extends IoArgs {
   jobId: string
-  workerId: string
-  claimToken: string
+  /** Proves ownership of the claim: the fence `claimDue` returned on the job. A stale, foreign or expired fence is not applied (`fenced-out`). */
+  fence: FencingToken
   /** Recorded as `startedAt`; the store's clock when omitted. */
   now?: Date
 }
 
 export interface JobStartResult {
   applied: boolean
-  /** LEASE_LOST: stale token, wrong worker or expired lease. INVALID_STATE: the job is not a pending reservation. */
-  reason?: "LEASE_LOST" | "INVALID_STATE"
+  /** fenced-out: stale token, another owner's or resource's token, or an expired lease. INVALID_STATE: the job is not a pending reservation. */
+  reason?: FencedOutReason | "INVALID_STATE"
   /** The started job: same claim token, `currentAttempt` incremented, `reserved` false. Present when applied. */
   job?: StoredJob
 }
@@ -229,10 +241,10 @@ export interface JobStoreCapabilities {
   readonly atomicTerminalHistory: boolean
 }
 
-export interface CompleteJobArgs {
+export interface CompleteJobArgs extends IoArgs {
   jobId: string
-  workerId: string
-  claimToken: string
+  /** Proves ownership of the claim: the fence `claimDue` returned on the job. A stale, foreign or expired fence is not applied (`fenced-out`). */
+  fence: FencingToken
   attempt: number
   result?: Record<string, unknown>
 }
@@ -334,7 +346,7 @@ function assertJsonObject(value: unknown, label: string, budget: JsonObjectBudge
 
 export interface JobTransitionResult {
   applied: boolean
-  reason?: "LEASE_LOST" | "INVALID_STATE" | "HISTORY_FAILED"
+  reason?: FencedOutReason | "INVALID_STATE" | "HISTORY_FAILED"
   /** Present when the transition was applied and can be used by post-transition hooks. */
   transitionToken?: string
   /** Set when required execution history could not be persisted. */
@@ -360,30 +372,30 @@ export interface CronTimezoneAdapter {
 }
 
 
-export interface RetryJobArgs {
+export interface RetryJobArgs extends IoArgs {
   jobId: string
-  workerId: string
-  claimToken: string
+  /** Proves ownership of the claim: the fence `claimDue` returned on the job. A stale, foreign or expired fence is not applied (`fenced-out`). */
+  fence: FencingToken
   nextAttemptAt: Date
   error: string
   attempt: number
 }
 
 /** Hands a claimed job back without consuming an attempt (e.g. this worker lacks its definition). */
-export interface ReleaseJobArgs {
+export interface ReleaseJobArgs extends IoArgs {
   jobId: string
-  workerId: string
-  claimToken: string
+  /** Proves ownership of the claim: the fence `claimDue` returned on the job. A stale, foreign or expired fence is not applied (`fenced-out`). */
+  fence: FencingToken
   /** Earliest time another worker may claim it. */
   nextAttemptAt: Date
   /** Stable reason recorded as the job's last error. */
   reason: string
 }
 
-export interface FailJobArgs {
+export interface FailJobArgs extends IoArgs {
   jobId: string
-  workerId: string
-  claimToken: string
+  /** Proves ownership of the claim: the fence `claimDue` returned on the job. A stale, foreign or expired fence is not applied (`fenced-out`). */
+  fence: FencingToken
   error: string
   status: "failed" | "dead_letter" | "cancelled"
   attempt: number
@@ -432,17 +444,17 @@ export function assertJobScopeMatches(executionScope: ExecutionScope, definition
   }
 }
 
-export interface GetJobByIdArgs {
+export interface GetJobByIdArgs extends IoArgs {
   id: string
   requester: JobRequester
 }
 
-export interface GetByCorrelationIdArgs {
+export interface GetByCorrelationIdArgs extends IoArgs {
   correlationId: string
   requester: JobRequester
 }
 
-export interface GetLatestPriorScheduleExecutionArgs {
+export interface GetLatestPriorScheduleExecutionArgs extends IoArgs {
   scheduleId: string
   beforeOccurrence: Date
   requester: JobRequester
@@ -453,18 +465,18 @@ export function scheduleCorrelationId(scheduleId: string): string {
   return `sched:${scheduleId}`
 }
 
-export interface GetByIdempotencyKeyArgs {
+export interface GetByIdempotencyKeyArgs extends IoArgs {
   key: string
   requester: JobRequester
 }
 
-export interface CancelJobArgs {
+export interface CancelJobArgs extends IoArgs {
   jobId: string
   requester: JobRequester
   reason?: string
 }
 
-export interface FindPendingArgs {
+export interface FindPendingArgs extends IoArgs {
   requester: JobRequester
   jobType?: string
   limit?: number
@@ -479,7 +491,7 @@ export function encodeScheduleAuthority(authority: DurableExecutionAuthorityV1 |
   return encodeEnqueueAuthority(authority, schedule)
 }
 
-export interface EnqueueJobArgs {
+export interface EnqueueJobArgs extends IoArgs {
   requester: JobRequester
   job: NewJob
   /**
@@ -557,7 +569,7 @@ export interface JobStore {
    * Optional: how many claimable-in-principle jobs (pending or retrying) have no stored execution authority. The dispatcher
    * warns with this count on every dispatch; operators can read it to see what is waiting.
    */
-  countWithoutAuthority?(args: { requester: JobRequester }): Promise<number>
+  countWithoutAuthority?(args: { requester: JobRequester } & IoArgs): Promise<number>
 }
 
 export class JobIdempotencyConflictError extends Error {
@@ -738,7 +750,7 @@ export interface ScheduleQuarantine {
   readonly reason: ScheduleQuarantineReason
 }
 
-export interface ClaimDueSchedulesArgs {
+export interface ClaimDueSchedulesArgs extends IoArgs {
   workerId: string
   limit: number
   now?: Date
@@ -751,9 +763,10 @@ export interface ClaimDueSchedulesArgs {
   onQuarantined?: (quarantine: ScheduleQuarantine) => void
 }
 
-export interface AdvanceScheduleArgs {
+export interface AdvanceScheduleArgs extends IoArgs {
   scheduleId: string
-  workerId: string
+  /** The fence `claimDueSchedules` returned on the claim. */
+  fence: FencingToken
   nextRunAt: Date | null
   lastRunAt: Date
   lastStatus: string
@@ -791,9 +804,10 @@ export function scheduleOccurrencesConsumed(args: Pick<AdvanceScheduleArgs, "las
   return args.lastStatus === "fired" ? 1 : 0
 }
 
-export interface ReleaseScheduleArgs {
+export interface ReleaseScheduleArgs extends IoArgs {
   scheduleId: string
-  workerId: string
+  /** The fence `claimDueSchedules` returned on the claim. */
+  fence: FencingToken
 }
 
 export function requesterTenantId(requester: JobRequester): string | null {

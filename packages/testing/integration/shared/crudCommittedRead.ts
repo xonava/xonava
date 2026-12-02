@@ -6,6 +6,7 @@ import { CRUD } from "../../../adapters/src/http/crud.js"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../../adapters/src/http/__tests__/canonicalRequest.js"
 import { Predicate } from "@xonava/core/domain"
 import type { IdempotencyPort } from "@xonava/core/events"
+import { inMemoryIdempotencyPort } from "../../tests/inMemoryIdempotencyPort"
 
 /**
  * Built-in CRUD create/update must answer with the committed row. The initial
@@ -16,7 +17,7 @@ import type { IdempotencyPort } from "@xonava/core/events"
 export type CrudCommittedReadDriver = {
   /** Provider whose registry maps the entities "ccrTenantItem" and "ccrPlatformItem" to tables (id, [tenant_id], name, version). */
   provider(): PersistenceProvider
-  /** The dialect's real idempotency store. Without it the suite sends no Idempotency-Key and wires no port. */
+  /** The dialect's real idempotency store. Without it the suite uses the accept-everything port, which replays nothing. */
   idempotencyPort?(): IdempotencyPort<unknown>
 }
 
@@ -50,13 +51,13 @@ const projectHookSawRow = async ({ result, context }: { result: NamedRow; contex
 
 export function crudCommittedReadHandlers(driver: CrudCommittedReadDriver, kind: "tenant" | "platform") { return handlersFor(driver, kind) }
 
-function handlersFor(driver: CrudCommittedReadDriver, kind: "tenant" | "platform", withHook = false) {
+function handlersFor(driver: CrudCommittedReadDriver, kind: "tenant" | "platform", withHook = false, validation: typeof bodies = bodies) {
   const session = kind === "tenant" ? trustedSession({ kind: "tenant", tenantId: "tenant-1" }) : trustedSession({ kind: "platform", platformKey: "test" })
   const moduleKey = `ccr.${kind}`
   const runtime = {
-    adapterDeps: { assertValidCsrf: () => undefined, ...(driver.idempotencyPort ? { createIdempotencyPort: driver.idempotencyPort as never } : {}), resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: ({ moduleKey: key }: { moduleKey: string }) => allowAllAbacBundle(key) },
+    adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: (driver.idempotencyPort ?? inMemoryIdempotencyPort) as never, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: ({ moduleKey: key }: { moduleKey: string }) => allowAllAbacBundle(key) },
     requestNormalization: canonicalRequestNormalization(session, moduleKey),
-    scope: { scope: kind, idempotency: { required: false } } as const,
+    scope: { scope: kind } as const,
     createPersistence: () => driver.provider(),
     getCacheAdapter: () => Promise.reject(new Error("cache is disabled")),
   }
@@ -64,28 +65,26 @@ function handlersFor(driver: CrudCommittedReadDriver, kind: "tenant" | "platform
     ? CRUD(defineEntity<TenantRow, { name: string }, { name: string }>({
         moduleKey,
         entity: crudCommittedReadTenantDescriptor,
-        entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false, audit: false, validation: bodies,
+        entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false, audit: false, validation,
         ...(withHook ? { entity: { ...crudCommittedReadTenantDescriptor, fields: { ...tenantFields, hookSaw: { type: "string" } } } as never, crud: { create: { projectCommittedResult: (args: never) => projectHookSawRow(args, crudCommittedReadTenantDescriptor) }, update: { projectCommittedResult: (args: never) => projectHookSawRow(args, crudCommittedReadTenantDescriptor) } } as never } : {}),
       }), runtime as never)
     : CRUD(defineEntity<PlatformRow, { name: string }, { name: string }>({
         moduleKey,
         entity: crudCommittedReadPlatformDescriptor,
-        entityScope: { kind: "platform", acknowledged: true }, policy: { skipCapabilityCheck: true }, cache: false, audit: false, validation: bodies,
+        entityScope: { kind: "platform", acknowledged: true }, policy: { skipCapabilityCheck: true }, cache: false, audit: false, validation,
         ...(withHook ? { entity: { ...crudCommittedReadPlatformDescriptor, fields: { ...platformFields, hookSaw: { type: "string" } } } as never, crud: { create: { projectCommittedResult: (args: never) => projectHookSawRow(args, crudCommittedReadPlatformDescriptor) }, update: { projectCommittedResult: (args: never) => projectHookSawRow(args, crudCommittedReadPlatformDescriptor) } } as never } : {}),
       }), runtime as never)
 }
 
 export const crudJson = (method: string, body: unknown, headers: Record<string, string> = {}) =>
-  new Request("https://example.test/items", { method, body: JSON.stringify(body), headers: { "content-type": "application/json", ...headers } })
+  new Request("https://example.test/items", { method, body: JSON.stringify(body), headers: { ...(method === "GET" ? {} : { "idempotency-key": crypto.randomUUID() }), "content-type": "application/json", ...headers } })
 
 export function defineCrudCommittedReadSuite(label: string, driver: CrudCommittedReadDriver): void {
-  // With a real idempotency store every write carries a fresh key, as a production client does.
-  const json = (method: string, body: unknown, headers: Record<string, string> = {}) => crudJson(method, body, { ...(driver.idempotencyPort ? { "idempotency-key": crypto.randomUUID() } : {}), ...headers })
   describe(`${label}: built-in CRUD reads the committed row inside the writing transaction`, () => {
     for (const kind of ["tenant", "platform"] as const) {
       it(`create answers the created ${kind}-scoped row`, async () => {
         const handlers = handlersFor(driver, kind)
-        const response = await handlers.create(json("POST", { name: "created" }))
+        const response = await handlers.create(crudJson("POST", { name: "created" }))
         const body = await response.json() as Record<string, unknown>
         expect(body).not.toHaveProperty("error")
         expect(response.status).toBe(201)
@@ -100,7 +99,7 @@ export function defineCrudCommittedReadSuite(label: string, driver: CrudCommitte
         const seed = kind === "tenant" ? { id: `seed-${kind}-${crypto.randomUUID()}`, tenantId: "tenant-1", name: "before", version: 1 } : { id: `seed-${kind}-${crypto.randomUUID()}`, name: "before", version: 1 }
         const created = { id: seed.id }
         await driver.provider().repository((kind === "tenant" ? crudCommittedReadTenantDescriptor : crudCommittedReadPlatformDescriptor) as VersionedEntityDescriptor<Record<string, unknown>>).insert(seed as never)
-        const response = await handlers.update(json("PATCH", { name: "after" }, { "if-match": '"1"' }), { params: Promise.resolve({ id: created.id }) })
+        const response = await handlers.update(crudJson("PATCH", { name: "after" }, { "if-match": '"1"' }), { params: Promise.resolve({ id: created.id }) })
         const body = await response.json() as Record<string, unknown>
         expect(body).not.toHaveProperty("error")
         expect(response.status).toBe(200)
@@ -108,9 +107,24 @@ export function defineCrudCommittedReadSuite(label: string, driver: CrudCommitte
         expect(body).toMatchObject({ id: created.id, name: "after", version: 2 })
       })
 
+      it(`update with nothing to change is refused with 400 before any write (${kind}-scoped)`, async () => {
+        const handlers = handlersFor(driver, kind, false, { ...bodies, updateBody: z.object({ name: z.string().optional() }) as never })
+        const seed = kind === "tenant" ? { id: `empty-${kind}-${crypto.randomUUID()}`, tenantId: "tenant-1", name: "before", version: 1 } : { id: `empty-${kind}-${crypto.randomUUID()}`, name: "before", version: 1 }
+        const descriptor = (kind === "tenant" ? crudCommittedReadTenantDescriptor : crudCommittedReadPlatformDescriptor) as VersionedEntityDescriptor<Record<string, unknown>>
+        await driver.provider().repository(descriptor).insert(seed as never)
+        // `{}`, a body whose only field is undefined (dropped by JSON) and a body of fields the schema strips.
+        for (const body of [{}, { name: undefined }, { unknown: 1 }]) {
+          const response = await handlers.update(crudJson("PATCH", body, { "if-match": '"1"' }), { params: Promise.resolve({ id: seed.id }) })
+          const payload = await response.json() as Record<string, unknown>
+          expect(response.status).toBe(400)
+          expect(payload).toMatchObject({ code: "VALIDATION_ERROR" })
+        }
+        expect(await driver.provider().repository(descriptor).findById(seed.id as never)).toMatchObject({ name: "before", version: 1 })
+      })
+
       it(`create projectCommittedResult hook reads the just-created ${kind}-scoped row through its context persistence`, async () => {
         const handlers = handlersFor(driver, kind, true)
-        const response = await handlers.create(json("POST", { name: "hooked" }))
+        const response = await handlers.create(crudJson("POST", { name: "hooked" }))
         const body = await response.json() as Record<string, unknown>
         expect(body).not.toHaveProperty("error")
         expect(response.status).toBe(201)
@@ -122,7 +136,7 @@ export function defineCrudCommittedReadSuite(label: string, driver: CrudCommitte
         const handlers = handlersFor(driver, kind, true)
         const seed = kind === "tenant" ? { id: `hook-${kind}-${crypto.randomUUID()}`, tenantId: "tenant-1", name: "before", version: 1 } : { id: `hook-${kind}-${crypto.randomUUID()}`, name: "before", version: 1 }
         await driver.provider().repository((kind === "tenant" ? crudCommittedReadTenantDescriptor : crudCommittedReadPlatformDescriptor) as VersionedEntityDescriptor<Record<string, unknown>>).insert(seed as never)
-        const response = await handlers.update(json("PATCH", { name: "after" }, { "if-match": '"1"' }), { params: Promise.resolve({ id: seed.id }) })
+        const response = await handlers.update(crudJson("PATCH", { name: "after" }, { "if-match": '"1"' }), { params: Promise.resolve({ id: seed.id }) })
         const body = await response.json() as Record<string, unknown>
         expect(body).not.toHaveProperty("error")
         expect(response.status).toBe(200)

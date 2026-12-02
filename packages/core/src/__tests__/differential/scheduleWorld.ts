@@ -1,3 +1,4 @@
+import { scheduleFence } from "../../execution/__tests__/fenceFixtures"
 import type { JobExecutionScope, JobRequester, JobStatus, JobStore, NewJob, StoredJob, AdvanceScheduleArgs } from "../../execution/types"
 import { reserveStartFixture } from "../../execution/__tests__/jobStoreStartFixture"
 import type { FencedAdvanceScheduleArgs, FencedReleaseScheduleArgs, FencedScheduleClaim, RenewScheduleLeaseArgs, ScheduleStore } from "../../execution/scheduleStore"
@@ -165,7 +166,7 @@ export class ScheduleWorld {
       const row = this.schedules.get(args.scheduleId)
       const call = (this.advanceCalls.get(args.scheduleId) ?? 0) + 1
       this.advanceCalls.set(args.scheduleId, call)
-      const base = { type: "advance" as const, scheduleId: args.scheduleId, token: args.claimToken, args }
+      const base = { type: "advance" as const, scheduleId: args.scheduleId, token: args.fence.token, args }
       if (this.fault(args.scheduleId, "advance_throws")) {
         this.events.push({ ...base, outcome: "threw" })
         throw new Error(FAULT_TEXT.advance)
@@ -174,7 +175,7 @@ export class ScheduleWorld {
         this.events.push({ ...base, outcome: "false_fault" })
         return false
       }
-      if (!this.holds(row, args.workerId, args.claimToken)) {
+      if (!this.holds(row, args.fence.owner, args.fence.token)) {
         this.events.push({ ...base, outcome: "rejected" })
         return false
       }
@@ -198,7 +199,7 @@ export class ScheduleWorld {
     },
     releaseSchedule: async (args: FencedReleaseScheduleArgs) => {
       const row = this.schedules.get(args.scheduleId)
-      if (!this.holds(row, args.workerId, args.claimToken)) return false
+      if (!this.holds(row, args.fence.owner, args.fence.token)) return false
       row.lastStatus = "idle"
       row.leaseOwner = null
       row.claimToken = null
@@ -207,13 +208,13 @@ export class ScheduleWorld {
     },
     renewScheduleLease: async (args: RenewScheduleLeaseArgs) => {
       const row = this.schedules.get(args.scheduleId)
-      const callKey = `${args.scheduleId}:${args.claimToken}`
+      const callKey = `${args.scheduleId}:${args.fence.token}`
       const call = (this.renewCalls.get(callKey) ?? 0) + 1
       this.renewCalls.set(callKey, call)
       const injected = this.fault(args.scheduleId, "renew_false")
-      const ok = !(injected && injected.call === call) && this.holds(row, args.workerId, args.claimToken) && args.extendByMs > 0
+      const ok = !(injected && injected.call === call) && this.holds(row, args.fence.owner, args.fence.token) && args.extendByMs > 0
       if (ok) row!.leaseExpiresAt = Math.max(row!.leaseExpiresAt!, this.now + args.extendByMs)
-      this.events.push({ type: "renew", scheduleId: args.scheduleId, token: args.claimToken, ok })
+      this.events.push({ type: "renew", scheduleId: args.scheduleId, token: args.fence.token, ok })
       return ok
     },
   }
@@ -243,7 +244,7 @@ export class ScheduleWorld {
         ...(row.remaining === null ? {} : { remainingOccurrences: row.remaining }),
         ...(row.calendarKey === null ? {} : { calendarExclusionKey: row.calendarKey }),
       },
-      claimToken,
+      fence: scheduleFence(row.id, row.leaseOwner ?? "worker", claimToken),
     }
   }
 

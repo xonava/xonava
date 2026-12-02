@@ -1,3 +1,4 @@
+import { ioArgs, type IoContext } from "./deadline"
 import { registerTenantScopedProvider } from "../persistence/tenantScopeBrand"
 import { registerDerivedPersistenceProvider } from "../persistence/persistenceRoot"
 import { ConfigurationError, ConflictError, ForbiddenError, PersistenceError, evaluatePredicate, executionScopesEqual } from "../domain"
@@ -6,12 +7,14 @@ import { Predicate, type PredicateNode } from "../domain/predicate"
 import type { AuthorizationFactRevalidator } from "../security/authorizationFacts"
 import { supportsInteractiveTransactions, isTenantScopedPersistenceProvider, type EntityDescriptor, type PersistenceProvider, type TransactionOptions } from "../persistence/provider"
 import { stripWidenedFields, widenProjection } from "../persistence/projectionWidening"
+import { withAtomicBatchCondition, type AtomicBatchCommand } from "../persistence/atomicBatchCommands"
 import type { QueryOptions } from "../query"
 import { canonicalJsonBytes, hmacSha256Hex } from "../serialization"
 import { isAuthorizedExecutionPlan, isUnrestrictedMutationPlan, type AuthorizationObligation, type AuthorizedExecutionPlan, type DynamicFactEvidence } from "../security"
 import type { AuthorizationOperationContext } from "./operationContext"
 import type { AuthorizationDecision, OperationAuthorizationPort, OperationKind } from "./operationDefinition"
 import type { InternalOperationRunContext } from "./operationRunContext"
+import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanOk, startSpan, type SpanHandle } from "../telemetry/tracing"
 
 type AuthorizedDefinition<TInput> = {
   readonly key: string
@@ -31,13 +34,28 @@ export async function authorizeOperation<TInput>(args: {
   readonly input: TInput
   /** Strict mode (default; only an explicit `false` opts out): an allowed mutation must carry a plan (restricted or explicitly unrestricted). */
   readonly requireMutationPlan: boolean
+  /** The span the `xonava.authorize` span is a child of; without one no span is started. */
+  readonly traceParent?: SpanHandle
 }): Promise<AuthorizedExecutionPlan | undefined> {
   const authorizer = args.definition.authorization
   if (authorizer === undefined) return undefined
   if (!authorizer || typeof authorizer.authorize !== "function") {
     throw new ConfigurationError(`Operation ${args.definition.key} authorization is invalid.`)
   }
-  const decision = await authorizer.authorize({ operation: args.operation, input: args.input })
+  const span = args.traceParent === undefined ? undefined : startSpan(args.operation.services.tracing, SPAN_NAMES.authorize, {
+    kind: "internal",
+    parent: args.traceParent,
+    attributes: { [SPAN_ATTRIBUTES.operationKey]: String(args.definition.key), [SPAN_ATTRIBUTES.operationKind]: args.definition.kind ?? "read" },
+  })
+  let decision: unknown
+  try {
+    decision = await authorizer.authorize({ operation: args.operation, input: args.input })
+  } catch (error) {
+    if (span) endSpanError(span, error)
+    throw error
+  }
+  // The authorize span covers the authorizer call; a denial is a successful evaluation, whose outcome is the thrown ForbiddenError of the operation.
+  if (span) endSpanOk(span)
   const validated = validateAuthorizationDecision(decision, args.definition.key)
   if (validated.allowed !== true) {
     throw new ForbiddenError(validated.reason ?? `Operation is not allowed: ${args.definition.key}. Operation ${args.definition.key} is not allowed.`)
@@ -138,6 +156,44 @@ function assertObligationBeforeExecution<TInput>(
 export function assertAtomicBatchPlanSupported(plan: AuthorizedExecutionPlan | undefined, operationKey: string): void {
   if (!plan || plan.operationKind !== "mutation") return
   throw new ConfigurationError(`Atomic-batch operation ${operationKey} cannot execute a mutation authorization plan without an adapter-bound command plan.`)
+}
+
+/**
+ * Constrains an already validated semantic command list with a mutation plan. It reuses the standard path's
+ * helpers (`assertWritableFields`, `permittedRecord`, `addRequiredPredicate`, `postImageFilter`) and the core
+ * predicate evaluator, so a semantic batch and a plan-constrained repository accept and refuse the same writes.
+ *
+ * - insert: only `writableFields`, and the values must satisfy the required resource predicate.
+ * - update: only `writableFields`; the condition becomes `own AND required AND post-image(mandatory)`, so the
+ *   database applies the row constraint atomically with the write. The caller's condition cannot remove it.
+ * - delete: the condition becomes `own AND required`.
+ * - audit, outbox, idempotencyCommit and cacheGeneration are not row writes and pass through.
+ *
+ * With no plan (only possible under `requireMutationPlan: false`) the list is returned unchanged.
+ */
+export function constrainSemanticCommands(commands: readonly AtomicBatchCommand[], plan: AuthorizedExecutionPlan | undefined): readonly AtomicBatchCommand[] {
+  if (plan === undefined) return commands
+  const required = requiredResourcePredicate(plan)
+  const mandatory = plan.mandatoryResourcePredicate ?? undefined
+  return Object.freeze(commands.map((command): AtomicBatchCommand => {
+    switch (command.kind) {
+      case "insert":
+        assertWritableFields(command.values, plan)
+        if (!permittedRecord(command.values, required)) throw new ForbiddenError("Authorization plan resource predicate does not permit this insert.")
+        return command
+      case "update": {
+        assertWritableFields(command.values, plan)
+        const condition = addRequiredPredicate(addRequiredPredicate(command.condition, required), postImageFilter(command.values, mandatory))
+        return condition === undefined ? command : withAtomicBatchCondition(command, condition)
+      }
+      case "delete": {
+        const condition = addRequiredPredicate(command.condition, required)
+        return condition === undefined ? command : withAtomicBatchCondition(command, condition)
+      }
+      default:
+        return command
+    }
+  }))
 }
 
 /** Restricts every repository reached through an authorized standard operation. */
@@ -296,31 +352,31 @@ function constrainRepository<T, TId>(repository: ReturnType<PersistenceProvider[
   // Dynamic-fact equalities guard the pre-image only (compare-and-set); the
   // post-image must satisfy the mandatory resource predicate.
   const mandatory = plan.mandatoryResourcePredicate ?? undefined
-  const findOneWhere = async (filter: PredicateNode): Promise<T | null> => {
-    const row = await (repository as { findOneWhere(filter: PredicateNode): Promise<T | null> }).findOneWhere(addRequiredPredicate(filter, required)!)
+  const findOneWhere = async (filter: PredicateNode, io?: IoContext): Promise<T | null> => {
+    const row = await (repository as { findOneWhere(filter: PredicateNode, io?: IoContext): Promise<T | null> }).findOneWhere(addRequiredPredicate(filter, required)!, ...ioArgs(io))
     // The required predicate was pushed down, so a returned row that fails it is a DB/oracle disagreement, not "not found".
     if (row !== null && required !== undefined && !permittedRecord(row, required)) throw new PersistenceError(RECHECK_DISAGREEMENT)
     return row
   }
   const read = {
-    findById: async (id: TId): Promise<T | null> => {
-      const row = await (repository as { findById(id: TId): Promise<T | null> }).findById(id)
+    findById: async (id: TId, io?: IoContext): Promise<T | null> => {
+      const row = await (repository as { findById(id: TId, io?: IoContext): Promise<T | null> }).findById(id, ...ioArgs(io))
       return permittedRecord(row, required) ? row : null
     },
     ...(typeof (repository as { findOneWhere?: unknown }).findOneWhere === "function" ? { findOneWhere } : {}),
     // countUpTo returns a number, so nothing can be rechecked: it is pushed down only, and relies on the
     // `predicate.pushdownEquivalence` guarantee (certifiedCapabilities.ts) that the database agrees with the oracle.
     ...(typeof (repository as { countUpTo?: unknown }).countUpTo === "function"
-      ? { countUpTo: (filter: PredicateNode | undefined, limit: number) => (repository as { countUpTo(filter: PredicateNode | undefined, limit: number): Promise<number> }).countUpTo(addRequiredPredicate(filter, required), limit) }
+      ? { countUpTo: (filter: PredicateNode | undefined, limit: number, io?: IoContext) => (repository as { countUpTo(filter: PredicateNode | undefined, limit: number, io?: IoContext): Promise<number> }).countUpTo(addRequiredPredicate(filter, required), limit, ...ioArgs(io)) }
       : {}),
-    findMany: async (options?: QueryOptions) => {
+    findMany: async (options?: QueryOptions, io?: IoContext) => {
       const filter = addRequiredPredicate(options?.filter, required)
       const constrainedOptions: QueryOptions | undefined = filter === undefined
         ? options
         : { ...(options ?? {}), filter }
       // Widen the projection with every predicate field, recheck every returned row, then strip what the caller did not ask for.
       const widened = widenProjection(constrainedOptions, requiredFields ?? [])
-      const result = await (repository as { findMany(options?: QueryOptions): Promise<{ rows: T[]; rowCount?: number; page: number; pageSize: number; pageInfo?: unknown }> }).findMany(widened.options)
+      const result = await (repository as { findMany(options?: QueryOptions, io?: IoContext): Promise<{ rows: T[]; rowCount?: number; page: number; pageSize: number; pageInfo?: unknown }> }).findMany(widened.options, ...ioArgs(io))
       if (required !== undefined && requiredFields !== undefined) {
         // Every row is rechecked and none is dropped: the recheck either passes or throws, so rowCount and pageInfo stay exact.
         // Cursor predicates are pagination, not authorization; only the required predicate is rechecked.
@@ -332,65 +388,65 @@ function constrainRepository<T, TId>(repository: ReturnType<PersistenceProvider[
   if (plan.operationKind === "read") return Object.freeze(read)
 
   const mutation = repository as {
-    insert(data: Partial<T>): Promise<T>
-    bulkInsert?: (data: Partial<T>[]) => Promise<T[]>
-    update(id: TId, data: Partial<T>, options?: unknown): Promise<T>
-    updateOneWhere?: (filter: PredicateNode, data: Partial<T>, options?: unknown) => Promise<{ updatedCount: number }>
-    updateOneWhereReturning?: (filter: PredicateNode, data: Partial<T>, options?: unknown) => Promise<T | null>
-    updateManyWhere?: (filter: PredicateNode, data: Partial<T>, options?: unknown) => Promise<number>
-    delete(id: TId, options?: unknown): Promise<void>
-    deleteWhere?: (filter: PredicateNode, options?: unknown) => Promise<{ deletedCount: number }>
+    insert(data: Partial<T>, io?: IoContext): Promise<T>
+    bulkInsert?: (data: Partial<T>[], io?: IoContext) => Promise<T[]>
+    update(id: TId, data: Partial<T>, options?: unknown, io?: IoContext): Promise<T>
+    updateOneWhere?: (filter: PredicateNode, data: Partial<T>, options?: unknown, io?: IoContext) => Promise<{ updatedCount: number }>
+    updateOneWhereReturning?: (filter: PredicateNode, data: Partial<T>, options?: unknown, io?: IoContext) => Promise<T | null>
+    updateManyWhere?: (filter: PredicateNode, data: Partial<T>, options?: unknown, io?: IoContext) => Promise<number>
+    delete(id: TId, options?: unknown, io?: IoContext): Promise<void>
+    deleteWhere?: (filter: PredicateNode, options?: unknown, io?: IoContext) => Promise<{ deletedCount: number }>
   }
   return Object.freeze({
     ...read,
-    insert: async (data: Partial<T>) => {
+    insert: async (data: Partial<T>, io?: IoContext) => {
       assertWritableFields(data, plan)
       if (!permittedRecord(data, required)) throw new ForbiddenError("Authorization plan resource predicate does not permit this insert.")
-      const row = await mutation.insert(data)
+      const row = await mutation.insert(data, ...ioArgs(io))
       if (!permittedRecord(row, required)) throw new ConflictError("Inserted record no longer satisfies the authorization predicate.")
       return row
     },
     ...(mutation.bulkInsert ? {
-      bulkInsert: async (data: Partial<T>[]) => {
+      bulkInsert: async (data: Partial<T>[], io?: IoContext) => {
         data.forEach((entry) => { assertWritableFields(entry, plan); if (!permittedRecord(entry, required)) throw new ForbiddenError("Authorization plan resource predicate does not permit this insert.") })
-        const rows = await mutation.bulkInsert!(data)
+        const rows = await mutation.bulkInsert!(data, ...ioArgs(io))
         if (rows.some((row) => !permittedRecord(row, required))) throw new ConflictError("Inserted record no longer satisfies the authorization predicate.")
         return rows
       },
     } : {}),
-    update: async (id: TId, data: Partial<T>, options?: unknown) => {
+    update: async (id: TId, data: Partial<T>, options?: unknown, io?: IoContext) => {
       assertWritableFields(data, plan)
       assertDirectMutationIsSafe(required)
-      return mutation.update(id, data, options)
+      return mutation.update(id, data, options, ...ioArgs(io))
     },
     ...(mutation.updateOneWhere ? {
-      updateOneWhere: async (filter: PredicateNode, data: Partial<T>, options?: unknown) => {
+      updateOneWhere: async (filter: PredicateNode, data: Partial<T>, options?: unknown, io?: IoContext) => {
         assertWritableFields(data, plan)
         const written = writtenData(data)
-        return mutation.updateOneWhere!(addRequiredPredicate(addRequiredPredicate(filter, required), postImageFilter(written, mandatory))!, written, options)
+        return mutation.updateOneWhere!(addRequiredPredicate(addRequiredPredicate(filter, required), postImageFilter(written, mandatory))!, written, options, ...ioArgs(io))
       },
     } : {}),
     ...(mutation.updateOneWhereReturning ? {
-      updateOneWhereReturning: async (filter: PredicateNode, data: Partial<T>, options?: unknown) => {
+      updateOneWhereReturning: async (filter: PredicateNode, data: Partial<T>, options?: unknown, io?: IoContext) => {
         assertWritableFields(data, plan)
         const written = writtenData(data)
-        const row = await mutation.updateOneWhereReturning!(addRequiredPredicate(addRequiredPredicate(filter, required), postImageFilter(written, mandatory))!, written, options)
+        const row = await mutation.updateOneWhereReturning!(addRequiredPredicate(addRequiredPredicate(filter, required), postImageFilter(written, mandatory))!, written, options, ...ioArgs(io))
         return permittedRecord(row, mandatory) ? row : null
       },
     } : {}),
     ...(mutation.updateManyWhere ? {
-      updateManyWhere: async (filter: PredicateNode, data: Partial<T>, options?: unknown) => {
+      updateManyWhere: async (filter: PredicateNode, data: Partial<T>, options?: unknown, io?: IoContext) => {
         assertWritableFields(data, plan)
         const written = writtenData(data)
-        return mutation.updateManyWhere!(addRequiredPredicate(addRequiredPredicate(filter, required), postImageFilter(written, mandatory))!, written, options)
+        return mutation.updateManyWhere!(addRequiredPredicate(addRequiredPredicate(filter, required), postImageFilter(written, mandatory))!, written, options, ...ioArgs(io))
       },
     } : {}),
-    delete: (id: TId, options?: unknown) => {
+    delete: (id: TId, options?: unknown, io?: IoContext) => {
       assertDirectMutationIsSafe(required)
-      return mutation.delete(id, options)
+      return mutation.delete(id, options, ...ioArgs(io))
     },
     ...(mutation.deleteWhere ? {
-      deleteWhere: (filter: PredicateNode, options?: unknown) => mutation.deleteWhere!(addRequiredPredicate(filter, required)!, options),
+      deleteWhere: (filter: PredicateNode, options?: unknown, io?: IoContext) => mutation.deleteWhere!(addRequiredPredicate(filter, required)!, options, ...ioArgs(io)),
     } : {}),
   })
 }

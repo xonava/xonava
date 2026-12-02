@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { workflowFence } from "../../execution/__tests__/fenceFixtures"
 import { defineWorkflow } from "../workflowDefinition"
 import { dispatchWorkflows, type WorkflowDispatcherClock } from "../workflowDispatcher"
 import { createWorkflowRegistry } from "../workflowRegistry"
@@ -31,7 +32,7 @@ function setup(execute: Parameters<typeof defineWorkflow>[0]["steps"][string]["e
   const instance = workflowInstance()
   const commit = vi.fn(async (_fence: unknown, _next: WorkflowInstance) => true)
   const store = {
-    claimDue: vi.fn(async () => [{ instance, workerId: "worker", claimToken: "token" }]),
+    claimDue: vi.fn(async () => [{ instance, fence: workflowFence(instance.id, "worker", "token") }]),
     assertLease: vi.fn(async () => true),
     renewLease,
     commit,
@@ -97,8 +98,8 @@ describe("workflow dispatcher lifecycle hardening", () => {
     const execute = vi.fn(async () => ({ kind: "complete" as const }))
     const { registry, store } = setup(execute)
     store.claimDue = vi.fn(async () => [
-      { instance: workflowInstance(), workerId: "worker", claimToken: "one" },
-      { instance: workflowInstance(), workerId: "worker", claimToken: "two" },
+      { instance: workflowInstance(), fence: workflowFence("wf", "worker", "one") },
+      { instance: workflowInstance(), fence: workflowFence("wf", "worker", "two") },
     ])
 
     await expect(dispatchWorkflows({ store, registry, workerId: "worker", claimLimit: 1, leaseDurationMs: 300 })).rejects.toThrow(/claim batch/)

@@ -1,4 +1,5 @@
 import pg from "pg"
+import { jobFence } from "../../src/fence-fixtures"
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
 import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/node-postgres"
@@ -51,7 +52,7 @@ describe("PostgreSQL DrizzleJobStore against a real database", () => {
   /** Claims one job and starts its reservation (the attempt counts at start), like the dispatcher. */
   const claimStarted = async (jobStore: ReturnType<typeof store>, workerId: string) => {
     const [reserved] = await jobStore.claimDue({ limit: 1, workerId, leaseDurationMs: 60_000, requester: sys })
-    const started = await jobStore.start!({ jobId: reserved!.id, workerId, claimToken: reserved!.claimToken! })
+    const started = await jobStore.start!({ jobId: reserved!.id, fence: jobFence(reserved!.id, workerId, reserved!.claimToken!)})
     return started.job!
   }
 
@@ -64,7 +65,7 @@ describe("PostgreSQL DrizzleJobStore against a real database", () => {
     const enqueued = await jobStore.enqueue({ job: job(), requester: sys })
     const [claimed] = await jobStore.claimDue({ limit: 1, workerId: "w1", leaseDurationMs: 60_000, requester: sys })
     expect(claimed?.id).toBe(enqueued.id)
-    await expect(jobStore.markSucceeded({ jobId: enqueued.id, workerId: "w1", claimToken: "stale-token", attempt: 1 })).resolves.toEqual({ applied: false, reason: "LEASE_LOST" })
+    await expect(jobStore.markSucceeded({ jobId: enqueued.id, fence: jobFence(enqueued.id, "w1", "stale-token"), attempt: 1 })).resolves.toEqual({ applied: false, reason: "fenced-out" })
     expect((await q(`SELECT status FROM ${SCHEMA}.jobs WHERE id=$1`, [enqueued.id]))[0]).toEqual({ status: "running" })
     expect(await q(`SELECT id FROM ${SCHEMA}.job_executions`)).toHaveLength(0)
   })
@@ -75,7 +76,7 @@ describe("PostgreSQL DrizzleJobStore against a real database", () => {
       const jobStore = store(mode)
       const enqueued = await jobStore.enqueue({ job: job(), requester: sys })
       const claimed = await claimStarted(jobStore, "w1")
-      const result = await jobStore.markRetrying({ jobId: enqueued.id, workerId: "w1", claimToken: claimed!.claimToken!, attempt: 1, error: "boom", nextAttemptAt: new Date() })
+      const result = await jobStore.markRetrying({ jobId: enqueued.id, fence: claimed!.fence!, attempt: 1, error: "boom", nextAttemptAt: new Date() })
       expect(result).toMatchObject({ applied: true })
       const rows = await q(`SELECT job_id, attempt, worker_id, status, error_message, started_at, finished_at FROM ${SCHEMA}.job_executions`)
       expect(rows).toHaveLength(1)
@@ -176,7 +177,7 @@ describe("PostgreSQL DrizzleJobStore against a real database", () => {
       const jobStore = store("required")
       const enqueued = await jobStore.enqueue({ job: job(), requester: sys })
       const claimed = await claimStarted(jobStore, "w-secret")
-      const result = await jobStore.markSucceeded({ jobId: enqueued.id, workerId: "w-secret", claimToken: claimed!.claimToken!, attempt: 1 })
+      const result = await jobStore.markSucceeded({ jobId: enqueued.id, fence: { ...claimed!.fence!, owner: "w-secret" }, attempt: 1 })
       expect(result).toMatchObject({ applied: false, reason: "HISTORY_FAILED" })
       expect(result.historyError).not.toMatch(/secret|job_executions|insert|constraint/i)
       expect((await q(`SELECT status FROM ${SCHEMA}.jobs WHERE id=$1`, [enqueued.id]))[0]).toEqual({ status: "running" })
@@ -190,8 +191,8 @@ describe("PostgreSQL DrizzleJobStore against a real database", () => {
     const enqueued = await jobStore.enqueue({ job: job(), requester: sys })
     const claimed = await claimStarted(jobStore, "w1")
     const progress = new DrizzlePgJobProgressStore(pool, { schema: SCHEMA, jobsTable: "jobs", jobColumns })
-    await expect(progress.write({ jobId: enqueued.id, workerId: "w1", claimToken: claimed!.claimToken!, attempt: 1 }, 0, { percent: 10 })).resolves.toMatchObject({ sequence: 1, percent: 10 })
-    await expect(progress.write({ jobId: enqueued.id, workerId: "w1", claimToken: "stale", attempt: 1 }, 1, { percent: 20 })).rejects.toMatchObject({ code: "STALE_CLAIM" })
+    await expect(progress.write({ jobId: enqueued.id, fence: claimed!.fence!, attempt: 1 }, 0, { percent: 10 })).resolves.toMatchObject({ sequence: 1, percent: 10 })
+    await expect(progress.write({ jobId: enqueued.id, fence: jobFence(enqueued.id, "w1", "stale"), attempt: 1 }, 1, { percent: 20 })).rejects.toMatchObject({ code: "STALE_CLAIM" })
   })
 
   it("schedule claim re-checks pause state inside the claiming UPDATE", async () => {

@@ -114,7 +114,7 @@ describe("release hardening regression chains", () => {
   it("does not trust caller-controlled retry flags", async () => {
     const error = Object.assign(new RetryablePersistenceError("retry", undefined, "deadlock"), { __hadSideEffects: true })
     const execute = vi.fn().mockRejectedValueOnce(error).mockResolvedValue("ok")
-    await expect(runOperation({ operation: createOperationContext({ persistence: provider(), runtimeCapabilities: caps }), definition: { key: "retry", kind: "mutation", authorization: { authorize: async () => ({ allowed: true }) }, atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["deadlock"], backoff: { initialMs: 1, maxMs: 1, jitter: "none" } } }, execute }, input: {} })).resolves.toBe("ok")
+    await expect(runOperation({ operation: createOperationContext({ persistence: provider(), runtimeCapabilities: caps }), definition: { key: "retry", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: { authorize: async () => ({ allowed: true }) }, atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["deadlock"], backoff: { initialMs: 1, maxMs: 1, jitter: "none" } } }, execute }, input: {} })).resolves.toBe("ok")
     expect(execute).toHaveBeenCalledTimes(2)
   })
   it("rejects missing interactive transaction execution before callbacks", async () => {
@@ -124,20 +124,20 @@ describe("release hardening regression chains", () => {
     expect(execute).not.toHaveBeenCalled()
   })
   it("rejects transaction options on atomic fallback", () => {
-    expect(() => validateOperationDefinition({ key: "m", kind: "mutation", authorization: { authorize: async () => ({ allowed: true }) }, atomicity: { kind: "standard", mode: "required", transactionOptions: { isolationLevel: "serializable" } }, atomicBatch: { prepare: () => ({ commands: [], result: null }) }, execute: () => null })).toThrow("transaction options")
+    expect(() => validateOperationDefinition({ key: "m", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: { authorize: async () => ({ allowed: true }) }, atomicity: { kind: "standard", mode: "required", transactionOptions: { isolationLevel: "serializable" } }, atomicBatch: { prepare: () => ({ commands: [], result: null }) }, execute: () => null })).toThrow("transaction options")
   })
   it("rechecks cancellation after commit markers and before commit", async () => {
     const abort = new AbortController()
     let committed = false
     const raw = provider()
     raw.runInTransaction = async work => { const value = await work(raw); committed = true; return value }
-    await expect(runOperation({ operation: createOperationContext({ persistence: raw, runtimeCapabilities: caps, signal: abort.signal, commitMarkers: [{ name: "cancel", commit: async () => { abort.abort(new Error("cancelled")) } }] }), definition: { key: "m", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute: () => "ok" }, input: {} })).rejects.toThrow("cancelled")
+    await expect(runOperation({ operation: createOperationContext({ persistence: raw, runtimeCapabilities: caps, signal: abort.signal, commitMarkers: [{ name: "cancel", commit: async () => { abort.abort(new Error("cancelled")) } }] }), definition: { key: "m", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute: () => "ok" }, input: {} })).rejects.toThrow("cancelled")
     expect(committed).toBe(false)
   })
   it("does not finalize parent commit markers from a child operation", async () => {
     const commit = vi.fn(async () => {})
     const parent = createOperationContext({ persistence: provider(), runtimeCapabilities: caps, commitMarkers: [{ name: "parent", commit }] })
-    await expect(createOperationInvoker(parent).invoke({ key: "child", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute: () => "child-result" }, {})).resolves.toBe("child-result")
+    await expect(createOperationInvoker(parent).invoke({ key: "child", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute: () => "child-result" }, {})).resolves.toBe("child-result")
     expect(commit).not.toHaveBeenCalled()
     expect(() => createOperationInvoker({ ...parent, nestingDepth: NaN })).toThrow("nesting depth")
   })

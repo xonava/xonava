@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { scheduleFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/d1"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
@@ -111,9 +112,9 @@ describe("D1 schedule store on a real SQLite engine", () => {
     insert("s1", { remaining_occurrences: 5 })
     const [claim] = await store.claimDueSchedules(claimArgs)
     const next = new Date(Date.now() + 3_600_000)
-    const advance = { scheduleId: "s1", workerId: "w1", claimToken: claim!.claimToken, nextRunAt: next, lastRunAt: new Date(), lastStatus: "fired", occurrencesFired: 2 }
-    expect(await store.advanceSchedule({ ...advance, claimToken: "stale" } as never)).toBe(false)
-    expect(await store.advanceSchedule({ ...advance, claimToken: "" } as never)).toBe(false)
+    const advance = { scheduleId: "s1", fence: claim!.fence!, nextRunAt: next, lastRunAt: new Date(), lastStatus: "fired", occurrencesFired: 2 }
+    expect(await store.advanceSchedule({ ...advance, fence: { ...advance.fence, token: "stale" } } as never)).toBe(false)
+    expect(await store.advanceSchedule({ ...advance, fence: { ...advance.fence, token: "" } } as never)).toBe(false)
     expect(await store.advanceSchedule(advance as never)).toBe(true)
     expect(state("s1")).toMatchObject({ last_status: "fired", remaining_occurrences: 3, lease_owner: null, claim_token: null, lease_expires_at: null, next_run_at: next.getTime() })
     expect(await store.advanceSchedule(advance as never)).toBe(false)
@@ -124,7 +125,7 @@ describe("D1 schedule store on a real SQLite engine", () => {
     insert("s1", { remaining_occurrences: 1 })
     const [claim] = await store.claimDueSchedules(claimArgs)
     const retryAt = new Date(Date.now() + 600_000)
-    expect(await store.advanceSchedule({ scheduleId: "s1", workerId: "w1", claimToken: claim!.claimToken, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "failed", lastError: "boom", retryAt } as never)).toBe(true)
+    expect(await store.advanceSchedule({ scheduleId: "s1", fence: claim!.fence!, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "failed", lastError: "boom", retryAt } as never)).toBe(true)
     expect(state("s1")).toMatchObject({ last_status: "failed", last_error: "boom", lease_expires_at: retryAt.getTime(), remaining_occurrences: 1 })
     expect(await store.claimDueSchedules(claimArgs)).toEqual([])
   })
@@ -132,11 +133,11 @@ describe("D1 schedule store on a real SQLite engine", () => {
   it("counts consecutive failures, resets on success and never lets a stale owner touch the counter", async () => {
     const { store, insert, state, d1 } = await build()
     insert("s1")
-    const fail = (workerId: string, claimToken: string) => store.advanceSchedule({ scheduleId: "s1", workerId, claimToken, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "failed", lastError: "boom", retryAt: new Date(PAST) } as never)
+    const fail = (workerId: string, claimToken: string) => store.advanceSchedule({ scheduleId: "s1", fence: scheduleFence("s1", workerId, claimToken), nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "failed", lastError: "boom", retryAt: new Date(PAST) } as never)
     for (const earlier of [0, 1, 2]) {
       const [claim] = await store.claimDueSchedules(claimArgs)
       expect(claim!.consecutiveFailures).toBe(earlier)
-      expect(await fail("w1", claim!.claimToken)).toBe(true)
+      expect(await fail("w1", claim!.fence.token)).toBe(true)
       expect(state("s1").failure_count).toBe(earlier + 1)
     }
     // The old owner's lease runs out and w2 reclaims: neither the expired owner nor a foreign token can change the counter.
@@ -144,19 +145,19 @@ describe("D1 schedule store on a real SQLite engine", () => {
     d1.sqlite.prepare("UPDATE dx_schedules SET lease_expires_at = ? WHERE id = 's1'").run(PAST)
     const [fresh] = await store.claimDueSchedules({ ...claimArgs, workerId: "w2" })
     expect(fresh!.consecutiveFailures).toBe(3)
-    expect(await fail("w1", stale!.claimToken)).toBe(false)
-    expect(await fail("w2", stale!.claimToken)).toBe(false)
-    expect(await store.advanceSchedule({ scheduleId: "s1", workerId: "w1", claimToken: stale!.claimToken, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "fired" } as never)).toBe(false)
+    expect(await fail("w1", stale!.fence.token)).toBe(false)
+    expect(await fail("w2", stale!.fence.token)).toBe(false)
+    expect(await store.advanceSchedule({ scheduleId: "s1", fence: stale!.fence!, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "fired" } as never)).toBe(false)
     expect(state("s1").failure_count).toBe(3)
-    expect(await store.renewScheduleLease({ scheduleId: "s1", workerId: "w2", claimToken: fresh!.claimToken, now: new Date(), extendByMs: 60_000 })).toBe(true)
+    expect(await store.renewScheduleLease({ scheduleId: "s1", fence: { ...fresh!.fence!, owner: "w2" }, now: new Date(), extendByMs: 60_000 })).toBe(true)
     expect(state("s1").failure_count).toBe(3)
-    expect(await store.advanceSchedule({ scheduleId: "s1", workerId: "w2", claimToken: fresh!.claimToken, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "fired" } as never)).toBe(true)
+    expect(await store.advanceSchedule({ scheduleId: "s1", fence: { ...fresh!.fence!, owner: "w2" }, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "fired" } as never)).toBe(true)
     expect(state("s1").failure_count).toBe(0)
     // A release leaves the counter as it is.
     const [failing] = await store.claimDueSchedules(claimArgs)
-    expect(await fail("w1", failing!.claimToken)).toBe(true)
+    expect(await fail("w1", failing!.fence.token)).toBe(true)
     const [released] = await store.claimDueSchedules(claimArgs)
-    expect(await store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: released!.claimToken })).toBe(true)
+    expect(await store.releaseSchedule({ scheduleId: "s1", fence: released!.fence! })).toBe(true)
     expect(state("s1").failure_count).toBe(1)
   })
 
@@ -165,7 +166,7 @@ describe("D1 schedule store on a real SQLite engine", () => {
     insert("s1", { failure_count: 2_147_483_646 })
     for (const expected of [2_147_483_647, 2_147_483_647]) {
       const [claim] = await store.claimDueSchedules(claimArgs)
-      expect(await store.advanceSchedule({ scheduleId: "s1", workerId: "w1", claimToken: claim!.claimToken, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "failed", retryAt: new Date(PAST) } as never)).toBe(true)
+      expect(await store.advanceSchedule({ scheduleId: "s1", fence: claim!.fence!, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "failed", retryAt: new Date(PAST) } as never)).toBe(true)
       expect(state("s1").failure_count).toBe(expected)
     }
     expect((await store.claimDueSchedules(claimArgs))[0]!.consecutiveFailures).toBe(2_147_483_647)
@@ -175,7 +176,7 @@ describe("D1 schedule store on a real SQLite engine", () => {
     const { store, insert, state } = await build()
     insert("s1")
     const [claim] = await store.claimDueSchedules(claimArgs)
-    const lease = { scheduleId: "s1", workerId: "w1", claimToken: claim!.claimToken }
+    const lease = { scheduleId: "s1", fence: claim!.fence! }
     const before = Number(state("s1").lease_expires_at)
     expect(await store.renewScheduleLease({ now: new Date(), ...lease, extendByMs: 3_600_000 })).toBe(true)
     expect(Number(state("s1").lease_expires_at)).toBeGreaterThan(before + 3_000_000)
@@ -184,10 +185,10 @@ describe("D1 schedule store on a real SQLite engine", () => {
     expect(Number(state("s1").lease_expires_at)).toBe(extended)
     expect(await store.renewScheduleLease({ now: new Date(), ...lease, extendByMs: 0 })).toBe(false)
     expect(await store.renewScheduleLease({ now: new Date(), ...lease, extendByMs: Number.NaN })).toBe(false)
-    expect(await store.renewScheduleLease({ now: new Date(), ...lease, claimToken: "stale", extendByMs: 10 })).toBe(false)
-    await expect(store.renewScheduleLease({ now: new Date(), ...lease, workerId: "w".repeat(101), extendByMs: 10 })).rejects.toThrow("workerId exceeds")
-    expect(await store.releaseSchedule({ ...lease, claimToken: "" })).toBe(false)
-    expect(await store.releaseSchedule({ ...lease, claimToken: "stale" })).toBe(false)
+    expect(await store.renewScheduleLease({ now: new Date(), ...lease, fence: { ...lease.fence, token: "stale" }, extendByMs: 10 })).toBe(false)
+    await expect(store.renewScheduleLease({ now: new Date(), ...lease, fence: { ...lease.fence, owner: "w".repeat(101) }, extendByMs: 10 })).rejects.toThrow("workerId exceeds")
+    expect(await store.releaseSchedule({ ...lease, fence: { ...lease.fence, token: "" } })).toBe(false)
+    expect(await store.releaseSchedule({ ...lease, fence: { ...lease.fence, token: "stale" } })).toBe(false)
     expect(await store.releaseSchedule(lease)).toBe(true)
     expect(state("s1")).toMatchObject({ last_status: "idle", lease_owner: null })
     expect(await store.releaseSchedule(lease)).toBe(false)

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { jobFence } from "./fenceFixtures"
 import { ConfigurationError } from "../../domain/errors"
 import { boundJobErrorMessage, decodeJobPayload, dispatchDueJobs, MAX_JOB_ERROR_BYTES, MAX_STORED_JOB_PAYLOAD_BYTES } from "../dispatcher"
 import { createJobRegistry } from "../jobRegistry"
@@ -104,7 +105,7 @@ describe("failure classification and unsuccessful results", () => {
 
     const cancelled = await runOnce({ definition: { execute: async () => ({ success: false, error: Object.assign(new Error("stop"), { kind: "cancelled" as const }) }) } })
     expect(cancelled.result).toMatchObject({ failed: 1, deadLettered: 0, retried: 0 })
-    expect(cancelled.mocks.markFailed).toHaveBeenCalledWith({ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", error: "stop", status: "cancelled", attempt: 1 })
+    expect(cancelled.mocks.markFailed).toHaveBeenCalledWith({ jobId: "job-1", fence: jobFence("job-1", "w1", "claim-secret"), error: "stop", status: "cancelled", attempt: 1 })
 
     const explicit = await runOnce({ definition: { execute: async () => ({ success: false, error: Object.assign(new Error("again"), { kind: "retryable" as const }) }) } })
     expect(explicit.result).toMatchObject({ retried: 1, deadLettered: 0 })
@@ -146,7 +147,7 @@ describe("markFailed fallbacks when the store does not apply the dead-letter", (
   const mismatch = { definition: { scope: "tenant" as const } }
 
   it("reports the lost lease when the store refuses the transition", async () => {
-    const run = await runOnce({ ...mismatch, prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }) })
+    const run = await runOnce({ ...mismatch, prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "fenced-out" }) })
     expect(run.result.leaseLost).toBe(1)
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job lease was lost", action: "lease_lost" }])
   })
@@ -171,18 +172,18 @@ describe("markFailed fallbacks when the store does not apply the dead-letter", (
     expect(run.result).toMatchObject({ deadLettered: 1, leaseLost: 0 })
     expect(run.result.errors).toHaveLength(1)
     expect(run.result.errors[0]).toMatchObject({ action: "dead_letter" })
-    expect(run.mocks.markFailed).toHaveBeenCalledWith({ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", error: run.result.errors[0]!.error, status: "dead_letter", attempt: 1 })
+    expect(run.mocks.markFailed).toHaveBeenCalledWith({ jobId: "job-1", fence: jobFence("job-1", "w1", "claim-secret"), error: run.result.errors[0]!.error, status: "dead_letter", attempt: 1 })
   })
 
   it("covers the invalid retry policy, exhausted attempts and undecodable payload dead-letters the same way", async () => {
     const policy = await runOnce({ job: { maxAttempts: 0 } })
     expect(policy.result.errors[0]).toMatchObject({ action: "dead_letter", error: "Invalid retry policy: maxAttempts must be a finite integer >= 1" })
-    const policyLost = await runOnce({ job: { maxAttempts: 0 }, prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }) })
+    const policyLost = await runOnce({ job: { maxAttempts: 0 }, prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "fenced-out" }) })
     expect(policyLost.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job lease was lost", action: "lease_lost" }])
 
     const exceeded = await runOnce({ job: { currentAttempt: 4, maxAttempts: 3 } })
     expect(exceeded.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job attempt 4 exceeds maxAttempts 3", action: "dead_letter" }])
-    const exceededLost = await runOnce({ job: { currentAttempt: 4, maxAttempts: 3 }, prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }) })
+    const exceededLost = await runOnce({ job: { currentAttempt: 4, maxAttempts: 3 }, prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "fenced-out" }) })
     expect(exceededLost.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job lease was lost", action: "lease_lost" }])
     // The attempt equal to the budget still runs.
     const boundary = await runOnce({ job: { currentAttempt: 3, maxAttempts: 3 } })
@@ -190,7 +191,7 @@ describe("markFailed fallbacks when the store does not apply the dead-letter", (
 
     const bad = await runOnce({ job: { payload: "[1]" } })
     expect(bad.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job payload must be a JSON object", action: "dead_letter" }])
-    const badLost = await runOnce({ job: { payload: "[1]" }, prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }) })
+    const badLost = await runOnce({ job: { payload: "[1]" }, prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "fenced-out" }) })
     expect(badLost.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job lease was lost", action: "lease_lost" }])
   })
 

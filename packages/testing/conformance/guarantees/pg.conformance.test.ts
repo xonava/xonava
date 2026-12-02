@@ -54,7 +54,9 @@ const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 24 })
 const db = drizzle(pool)
 const registry = new DrizzleEntityRegistry().register(guaranteeRecordEntity, records, { id: records.id, tenantId: records.tenantId, name: records.name, status: records.status, version: records.version })
 registry.register(pushdown, pushdownRows, { id: pushdownRows.id, t: pushdownRows.t, tn: pushdownRows.tn, i: pushdownRows.i, bi: pushdownRows.bi, dec: pushdownRows.dec, decw: pushdownRows.decw, dbl: pushdownRows.dbl, b: pushdownRows.b, ts: pushdownRows.ts, ts2: pushdownRows.ts2 })
-const provider: InteractiveTransactionProvider = createDrizzlePersistenceProvider({ db, registry })
+const provider: InteractiveTransactionProvider = createDrizzlePersistenceProvider({
+  db, registry, auditTable: audit, outboxTable: outbox, mapOutboxRecord: mapNestedOutboxRecord, idempotencyTable: idempotency, tagGenerationTable: generations,
+})
 const store = createDrizzlePgIdempotencyStore<unknown>(db as never, idempotency)
 const auditFactory = createDrizzleAuditSinkFactory(audit)
 const outboxFactory = createDrizzleOutboxSinkFactory(outbox, mapNestedOutboxRecord)

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest"
+import { jobFence } from "../../src/fence-fixtures"
 import { drizzle } from "drizzle-orm/d1"
 import { integer, sqliteTable, text, uniqueIndex, type AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { ConfigurationError, ConflictError, encodeExecutionScopeId, Predicate, type DurableAuthorityProvenanceV1 } from "@xonava/core/domain"
@@ -183,7 +184,7 @@ describe("D1 adapter defect regressions", () => {
   /** Claims one job and starts the reservation (the attempt counts at start), like the dispatcher. */
   const claimStarted = async (store: ReturnType<typeof jobStore>, workerId = "w1", leaseDurationMs = 60_000) => {
     const [reserved] = await store.claimDue({ workerId, leaseDurationMs, limit: 10, requester })
-    return (await store.start!({ jobId: reserved!.id, workerId, claimToken: reserved!.claimToken! })).job!
+    return (await store.start!({ jobId: reserved!.id, fence: jobFence(reserved!.id, workerId, reserved!.claimToken!)})).job!
   }
 
   it("D1-4: required execution history applies transitions and writes complete history rows", async () => {
@@ -191,7 +192,7 @@ describe("D1 adapter defect regressions", () => {
     const store = jobStore(db, "required")
     await store.enqueue({ job: newJob(), requester })
     const claimed = await claimStarted(store)
-    const result = await store.markSucceeded({ jobId: claimed.id, workerId: "w1", claimToken: claimed.claimToken!, attempt: claimed.currentAttempt, result: { ok: 1 } })
+    const result = await store.markSucceeded({ jobId: claimed.id, fence: claimed.fence!, attempt: claimed.currentAttempt, result: { ok: 1 } })
     expect(result, JSON.stringify(result)).toMatchObject({ applied: true })
     expect(await d1.prepare("SELECT status, claim_token FROM dx_jobs").first()).toMatchObject({ status: "succeeded", claim_token: null })
     const history = await d1.prepare("SELECT * FROM dx_execs").first<Record<string, unknown>>()
@@ -207,7 +208,7 @@ describe("D1 adapter defect regressions", () => {
     const store = jobStore(db)
     await store.enqueue({ job: newJob(), requester })
     const claimed = await claimStarted(store)
-    expect(await store.markSucceeded({ jobId: claimed.id, workerId: "w1", claimToken: claimed.claimToken!, attempt: claimed.currentAttempt })).toMatchObject({ applied: true })
+    expect(await store.markSucceeded({ jobId: claimed.id, fence: claimed.fence!, attempt: claimed.currentAttempt })).toMatchObject({ applied: true })
     expect(await d1.prepare("SELECT job_id, worker_id, status, typeof(started_at) AS t FROM dx_execs").first()).toMatchObject({ job_id: claimed.id, worker_id: "w1", status: "succeeded", t: "integer" })
   })
 
@@ -217,7 +218,7 @@ describe("D1 adapter defect regressions", () => {
     const store = jobStore(db, "required")
     await store.enqueue({ job: newJob(), requester })
     const claimed = await claimStarted(store)
-    const result = await store.markSucceeded({ jobId: claimed.id, workerId: "w1", claimToken: claimed.claimToken!, attempt: claimed.currentAttempt })
+    const result = await store.markSucceeded({ jobId: claimed.id, fence: claimed.fence!, attempt: claimed.currentAttempt })
     expect(result).toMatchObject({ applied: false, reason: "HISTORY_FAILED" })
     expect(JSON.stringify(result)).not.toMatch(/secret|dx_execs|D1_ERROR/)
   })
@@ -234,7 +235,7 @@ describe("D1 adapter defect regressions", () => {
     expect(reclaimed).toHaveLength(1)
     expect(reclaimed[0]).toMatchObject({ reserved: true, currentAttempt: 0 })
     // A started final attempt that lapses can never be reclaimed: the claim dead-letters it, with its history row.
-    await store.start!({ jobId: reclaimed[0]!.id, workerId: "w1b", claimToken: reclaimed[0]!.claimToken! })
+    await store.start!({ jobId: reclaimed[0]!.id, fence: { ...reclaimed[0]!.fence!, owner: "w1b" } })
     await d1.prepare("UPDATE dx_jobs SET lease_expires_at = 1").run()
     expect(await store.claimDue({ workerId: "w2", leaseDurationMs: 60_000, limit: 10, requester })).toHaveLength(0)
     const row = await d1.prepare("SELECT status, lease_owner, lease_expires_at, claim_token, last_error FROM dx_jobs").first<Record<string, unknown>>()

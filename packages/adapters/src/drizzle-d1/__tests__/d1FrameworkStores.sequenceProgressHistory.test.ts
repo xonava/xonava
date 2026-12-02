@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { ConflictError, StaleClaimError } from "@xonava/core/domain"
+import { jobFence } from "../../drizzle-shared/__tests__/fenceFixtures"
+import { ConflictError, FencedOutError, StaleClaimError } from "@xonava/core/domain"
 import { DrizzleD1JobProgressStore, DrizzleD1SequenceStore, DrizzleD1TemporalHistoryStore } from "@xonava/adapters/drizzle-d1"
 
 interface Prepared { readonly sql: string; binds: unknown[]; ran: number }
@@ -73,7 +74,7 @@ describe("d1 sequence store", () => {
 })
 
 describe("d1 job progress store", () => {
-  const fence = { jobId: "j1", workerId: "w1", claimToken: "tok", attempt: 2 }
+  const fence = { jobId: "j1", fence: jobFence("j1", "w1", "tok"), attempt: 2 }
   const stored = { job_id: "j1", attempt: 2, sequence: 4, percent: 50, checkpoint: '{"cursor":3}', updated_at_ms: 5_000 }
 
   it("reads and maps stored progress, omitting absent percent and checkpoint", async () => {
@@ -108,7 +109,7 @@ describe("d1 job progress store", () => {
 
   it("tells a lost claim from a sequence conflict when nothing was written", async () => {
     const lost = stub({ first: (sql) => (sql.startsWith("INSERT") ? null : null) })
-    await expect(new DrizzleD1JobProgressStore(lost.db).write(fence, 1, {})).rejects.toThrow(new StaleClaimError("Job progress ownership was lost"))
+    await expect(new DrizzleD1JobProgressStore(lost.db).write(fence, 1, {})).rejects.toThrow(new FencedOutError("Job progress ownership was lost", "job:j1"))
     expect(lost.prepared[1]!.sql).toBe(`SELECT 1 AS ok FROM "jobs" WHERE "id"=? AND "status"='running' AND "lease_owner"=? AND "claim_token"=? AND "attempts"=? AND "lease_expires_at">CAST(unixepoch('subsec')*1000 AS INTEGER)`)
     expect(lost.prepared[1]!.binds).toEqual(["j1", "w1", "tok", 2])
     const conflict = stub({ first: (sql) => (sql.startsWith("INSERT") ? null : { ok: 1 }) })

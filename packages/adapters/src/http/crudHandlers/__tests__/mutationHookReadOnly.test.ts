@@ -6,6 +6,7 @@ import { z } from "zod"
 import { createCreateHandler } from "../create"
 import type { CrudShared } from "../types"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
+import { KEY_HEADER, grantingIdempotencyPort } from "../../__tests__/testIdempotency"
 
 type TestRow = { id: string; tenantId: string; name: string }
 type TestShared = CrudShared<TestRow, TestRow, Partial<TestRow>, TestRow, TestRow>
@@ -71,12 +72,12 @@ function makeHandler(opts: { hookWrites: boolean }) {
   const persistence = makePersistence(store)
   const options = {
     adapterDeps: {
-      assertValidCsrf: () => undefined,
+      assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort,
       resolveAbacBundle: async ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey),
       resolveModuleAuthorizationFacts: allowAllModuleFacts,
     },
     requestNormalization: canonicalRequestNormalization(() => trustedSession({ kind: "tenant", tenantId: "tenant-1" }, currentSession.value.actor.id), "test.mutation-hook"),
-    scope: { scope: "tenant" as const, idempotency: { required: false } },
+    scope: { scope: "tenant" as const },
     moduleKey: "test.mutation-hook",
     entity,
     policy: { skipCapabilityCheck: true },
@@ -118,7 +119,7 @@ function makeHandler(opts: { hookWrites: boolean }) {
 function request() {
   return new Request("https://example.test/items", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { ...KEY_HEADER, "content-type": "application/json" },
     body: JSON.stringify({ name: "created" }),
   })
 }
@@ -145,12 +146,12 @@ function makeHandlerViaOperation(opts: { operationWrite: "insert" | "update" | "
   const persistence = makePersistence(store)
   const options = {
     adapterDeps: {
-      assertValidCsrf: () => undefined,
+      assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort,
       resolveAbacBundle: async ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey),
       resolveModuleAuthorizationFacts: allowAllModuleFacts,
     },
     requestNormalization: canonicalRequestNormalization(() => trustedSession({ kind: "tenant", tenantId: "tenant-1" }, currentSession.value.actor.id), "test.mutation-hook"),
-    scope: { scope: "tenant" as const, idempotency: { required: false } },
+    scope: { scope: "tenant" as const },
     moduleKey: "test.mutation-hook",
     entity,
     policy: { skipCapabilityCheck: true },

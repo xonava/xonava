@@ -1,3 +1,4 @@
+import type { IoContext } from "../../operation/deadline"
 import type { Principal } from "../../domain/principal"
 import type { PersistenceProvider } from "../../persistence/provider"
 import { redactSensitiveText } from "./auditRedaction"
@@ -122,7 +123,7 @@ export function buildAuditRecord(args: {
 }
 
 export interface AuditSink {
-  write(record: AuditRecord): Promise<void>
+  write(record: AuditRecord, io?: IoContext): Promise<void>
 }
 
 export interface AuditSinkFactory {
@@ -154,7 +155,7 @@ export interface AuditPruneResult {
 
 /** A store that can delete old audit records. Calls are safe to repeat and to overlap. */
 export interface AuditRetentionPort {
-  prune(request: AuditPruneRequest): Promise<AuditPruneResult>
+  prune(request: AuditPruneRequest, io?: IoContext): Promise<AuditPruneResult>
 }
 
 export interface ValidatedAuditPrune {

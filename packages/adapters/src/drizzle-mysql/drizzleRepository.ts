@@ -11,7 +11,7 @@ import type {InternalDynamicRepository} from "../repository/dynamicRepository"
 import {DEFAULT_MAX_PAGE_SIZE,resolvePagination} from "../drizzle-shared/pagination"
 import {compileCursorPredicate,executionSort,normalizeCursorWindow} from "../drizzle-shared/cursorPagination"
 import {assertVersionFieldIsFrameworkManaged,assertVersionedInsertValue,requireMappedVersionColumn,requireOptimisticConcurrencyVersion} from "../drizzle-shared/versioning"
-import {mysqlConstraintField,normalizeDrizzleError} from "../drizzle-shared/errors"
+import {rethrowMySqlWriteError} from "../drizzle-shared/errors"
 import {DrizzlePredicateCompiler,sortExpression,type DrizzleColumnMap} from "../drizzle-shared/predicateCompiler"
 import {getMySqlAffectedRows,validateMySqlConstraintMap} from "./mysqlUtils"
 import {createBinaryCollationGuard} from "./mysqlPredicate"
@@ -39,7 +39,7 @@ function buildDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:MySqlDat
    * Normalizes a provider failure. A duplicate-key violation on a unique index listed in `constraintMap`
    * becomes a ConflictError carrying the mapped field; the index name, value and message are never exposed.
    */
-  function fail(error:unknown):never{const normalized=normalizeDrizzleError(error,"mysql");if(constraintMap&&normalized instanceof ConflictError&&!(error instanceof ConflictError)){const field=mysqlConstraintField(error,constraintMap);if(field!==undefined)throw new ConflictError(normalized.message,{...(normalized.details as Record<string,unknown>),field})}throw normalized}
+  function fail(error:unknown):never{return rethrowMySqlWriteError(error,constraintMap)}
   const first=async(where:SQL<unknown>|undefined):Promise<T|null>=>((await args.db.select().from(args.table).where(where).limit(1))[0] as T|undefined)??null
   const repository:InternalDynamicRepository<T,TId>={
     async findById(id){try{return await first(eq(primaryColumn,id as never))}catch(error){fail(error)}},

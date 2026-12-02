@@ -109,6 +109,12 @@ describe("tenant id and route binding", () => {
     expect(() => assertCrudRouteBinding({ ...base, routeBindings: {} }, "list", "m.x")).toThrow(new ConfigurationError('CRUD handler for "m.x" has no route binding "list"'))
     expect(() => assertCrudRouteBinding({ ...base, routeBindings: { detail: base.routeBindings.detail } } as never, "list", "m.x")).toThrow(ConfigurationError)
     expect(() => assertCrudRouteBinding({ ...base, routeBindings: { list: base.routeBindings.list } } as never, "detail", "m.x")).toThrow('has no route binding "detail"')
+    expect(() => assertCrudRouteBinding({ ...base, routeBindings: {} }, "create", "m.x", { required: false })).not.toThrow()
+    expect(() => assertCrudRouteBinding({ ...base, routeBindings: {} }, "create", "m.x", { required: true })).toThrow('has no route binding "create"')
+    for (const action of ["list", "detail", "create", "update", "delete"] as const) {
+      const publicBinding = { ...base.routeBindings[action], exposure: "public" }
+      expect(() => assertCrudRouteBinding({ ...base, routeBindings: { [action]: publicBinding } } as never, action, "m.x", { required: false })).toThrow(`CRUD route "${action}" of "m.x" is bound to a public route; CRUD routes require an authenticated route because list and detail need the caller's ABAC policy set, and anonymous reads are not supported`)
+    }
   })
 })
 
@@ -665,6 +671,7 @@ describe("read access and rate limits", () => {
       config: { max: 5, timeWindow: "1 minute" },
       consistency: "atomic",
       policy: { failureMode: "fail-open" },
+      io: { signal: expect.any(AbortSignal) },
     })
   })
 

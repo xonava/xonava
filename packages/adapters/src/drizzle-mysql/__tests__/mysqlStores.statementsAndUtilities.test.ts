@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest"
+import { jobFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import { CacheAdapterError } from "@xonava/core/cache"
-import { ConfigurationError, ConflictError, StaleClaimError } from "@xonava/core/domain"
+import { ConfigurationError, ConflictError, FencedOutError, StaleClaimError } from "@xonava/core/domain"
 import type { InboxKey, OutboxDeliveryKey, OutboxRecord } from "@xonava/core/events"
 import { DrizzleMySqlJobProgressStore } from "../drizzleJobProgressStore"
 import { DrizzleMySqlSequenceStore } from "../drizzleSequenceStore"
@@ -160,7 +161,7 @@ describe("MySQL sequence and job progress statements", () => {
     expect(scripted.calls).toEqual([{ via: "pool", sql: "INSERT INTO `sequences`(scope_id,name,period,value) VALUES(?,?,?,LAST_INSERT_ID(1)) ON DUPLICATE KEY UPDATE value=LAST_INSERT_ID(value+1)", params: ["s", "invoice", "2026"] }])
   })
 
-  const fence = { jobId: "j1", workerId: "w1", claimToken: "tok", attempt: 2 }
+  const fence = { jobId: "j1", fence: jobFence("j1", "w1", "tok"), attempt: 2 }
   const stored = (overrides: Record<string, unknown> = {}) => ({ job_id: "j1", attempt: 2, sequence: "3", percent: "10", checkpoint: '{"step":1}', updated_at: at(5).toISOString(), ...overrides })
 
   it("reads progress by job id", async () => {
@@ -190,7 +191,7 @@ describe("MySQL sequence and job progress statements", () => {
 
   it("reports the exact lost-ownership and conflict messages", async () => {
     const lost = createScriptedMySqlPool((call) => (call.sql.includes("FROM `jobs`") ? [] : [stored()]))
-    await expect(new DrizzleMySqlJobProgressStore(lost.pool as never).write(fence, 0, { percent: 1 })).rejects.toThrow(new StaleClaimError("Job progress ownership was lost"))
+    await expect(new DrizzleMySqlJobProgressStore(lost.pool as never).write(fence, 0, { percent: 1 })).rejects.toThrow(new FencedOutError("Job progress ownership was lost", "job:j1"))
     const conflict = (current: number | null, expected: number) => createScriptedMySqlPool((call) => {
       if (call.sql.includes("FROM `jobs`")) return [{ 1: 1 }]
       if (call.sql.includes("FOR UPDATE")) return current === null ? [] : [{ sequence: current }]
@@ -405,10 +406,10 @@ describe("MySQL atomic lease backend", () => {
 
   it("qualifies lease tables only when a database is given", async () => {
     const scripted = createScriptedMySqlPool(responder(null))
-    await createMySqlLeaseStore(scripted.pool as never, { database: "app", tables: { leases: "ls" } }).assertCurrent({ resource: resourceKey, owner: "a", fencingToken: 1 } as never).catch(() => undefined)
+    await createMySqlLeaseStore(scripted.pool as never, { database: "app", tables: { leases: "ls" } }).assertCurrent(resourceKey, { resource: "lease:x", owner: "a", token: "t" }).catch(() => undefined)
     expect(scripted.calls[0]!.sql).toContain("`app`.`ls`")
     const plain = createScriptedMySqlPool(responder(null))
-    await createMySqlLeaseStore(plain.pool as never).assertCurrent({ resource: resourceKey, owner: "a", fencingToken: 1 } as never).catch(() => undefined)
+    await createMySqlLeaseStore(plain.pool as never).assertCurrent(resourceKey, { resource: "lease:x", owner: "a", token: "t" }).catch(() => undefined)
     expect(plain.calls[0]!.sql).toContain("FROM `leases`")
   })
 })
@@ -592,7 +593,7 @@ describe("MySQL atomic lease backend: empty and legacy cases", () => {
 
   it("accepts a legacy table name string for the lease store", async () => {
     const scripted = createScriptedMySqlPool(() => [{ lease: null, now: 1767225600000 }])
-    await createMySqlLeaseStore(scripted.pool as never, "legacy_leases").assertCurrent({ resource: resourceKey, owner: "a", fencingToken: 1 } as never).catch(() => undefined)
+    await createMySqlLeaseStore(scripted.pool as never, "legacy_leases").assertCurrent(resourceKey, { resource: "lease:x", owner: "a", token: "t" }).catch(() => undefined)
     expect(scripted.calls[0]!.sql).toContain("`legacy_leases`")
   })
 })

@@ -25,6 +25,23 @@ export type OperationKind = "read" | "mutation"
 export type ReadOperationExposure = "internal" | "protected" | "public"
 
 /**
+ * How a transport obtains the idempotency key of a mutation. Every mutation declares one (0.6.0); a read never does.
+ *
+ * - `"required"`: the transport must supply a client key (HTTP: the `Idempotency-Key` header). A write without one is refused.
+ * - `"derived"`: the key is `key(input)`, a deterministic function of the validated operation input. A transport refuses a
+ *   client-supplied key, because the client does not control it. The derived key then follows the same scope, fingerprint and
+ *   store path as a client key. `key` must return a non-empty string within the key length limit (255).
+ * - `"forbidden"`: the operation is not idempotent by key. A transport refuses a supplied key and acquires no receipt.
+ *
+ * The policy governs how a TRANSPORT obtains the key. An operation invoked outside a transport (nested, or from a job) is not
+ * subject to it.
+ */
+export type OperationIdempotencyPolicy<TInput = unknown> =
+  | { readonly mode: "required" }
+  | { readonly mode: "derived"; readonly key: (input: TInput) => string }
+  | { readonly mode: "forbidden" }
+
+/**
  * Runs the operation in an interactive transaction without retrying it. To replay the whole attempt on a classified
  * pre-commit failure, declare `atomicity.retry` (`TransactionRetryConfig`) instead.
  */
@@ -96,6 +113,8 @@ export interface StandardReadOperationDefinition<TInput, TResult> extends BaseOp
   kind: "read"
   /** Required: the declared reach of this read. See `ReadOperationExposure`. */
   exposure: ReadOperationExposure
+  /** A read is not idempotent by key and never declares an idempotency policy. */
+  idempotency?: never
   atomicity?: StandardAtomicity
   execute: (args: { operation: ReadExecutionContext; input: TInput }) => MaybePromise<TResult>
 }
@@ -104,6 +123,8 @@ export interface StandardMutationOperationDefinition<TInput, TResult> extends Om
   kind: "mutation"
   /** Mutations never declare an exposure: they always require authorization. */
   exposure?: never
+  /** Required: how a transport obtains the idempotency key. See `OperationIdempotencyPolicy`. */
+  idempotency: OperationIdempotencyPolicy<TInput>
   atomicity: StandardAtomicity & { mode: "required" }
   execution?: TransactionExecution
   authorization: OperationAuthorizationPort<TInput>
@@ -111,12 +132,12 @@ export interface StandardMutationOperationDefinition<TInput, TResult> extends Om
   /** Optional adapter-native fallback when interactive transactions are unavailable. */
   atomicBatch?: {
     /**
-     * The same acknowledgement as `AtomicBatchOperationDefinition.unconstrainedCommands`, for the fallback path:
-     * under strict mutation authority (the default) the fallback runs only when this is `true`, and then only
-     * when the authorizer allows without a plan (it must not return one when the provider has no interactive
-     * transactions). Must be the boolean `true`.
+     * `"semantic"`: the fallback's `prepare()` returns `AtomicBatchCommand` values, exactly as for
+     * `AtomicBatchOperationDefinition.commands`. The authorization plan constrains them, so the fallback runs
+     * under strict mutation authority on any provider with `capabilities.semanticAtomicBatch`. Without it the
+     * fallback is opaque and strict mode refuses it.
      */
-    unconstrainedCommands?: true
+    commands?: "semantic"
     prepare: (args: {
       operation: AtomicBatchPreparationContext<unknown>
       input: TInput
@@ -158,18 +179,29 @@ export interface AtomicBatchOperationDefinition<TInput, TResult, TCommand = unkn
   kind: "mutation"
   /** Mutations never declare an exposure: they always require authorization. */
   exposure?: never
+  /** Required: how a transport obtains the idempotency key. See `OperationIdempotencyPolicy`. */
+  idempotency: OperationIdempotencyPolicy<TInput>
   authorization: OperationAuthorizationPort<TInput>
   atomicity: AtomicBatchAtomicity
   /**
-   * Explicit acknowledgement that this batch's commands are opaque adapter values that no authorization plan
-   * can constrain. Under strict mutation authority (the default, `requireMutationPlan !== false`) an
-   * atomic-batch mutation runs only when this is `true` AND its authorizer allows it without a plan; any
-   * mutation plan is still rejected. Not needed with `requireMutationPlan: false`. Must be the boolean `true`.
+   * `"semantic"`: `prepare()` returns `AtomicBatchCommand` values (build them with `insertCommand`, `updateCommand`,
+   * `deleteCommand` and the other constructors from `@xonava/core/persistence`). Core validates them and constrains
+   * them with the authorization plan (writable fields, required row predicate added to every update and delete
+   * condition) before the provider's `executeSemanticAtomicBatch` sees them, so a restricted or unrestricted
+   * mutation plan is accepted. Requires a provider with
+   * `capabilities.semanticAtomicBatch`. Omit it for the opaque, adapter-bound command style, which strict
+   * mutation authority (the default) refuses; it runs only with `requireMutationPlan: false`.
    */
-  unconstrainedCommands?: true
+  commands?: "semantic"
   afterCommit?: AfterCommitHook<TInput, TResult> | AfterCommitHook<TInput, TResult>[]
   prepare: (args: { operation: AtomicBatchPreparationContext<TCommand>; input: TInput }) => MaybePromise<PreparedAtomicBatch<TCommand, TResult>>
 }
+
+/** An atomic-batch mutation whose commands are the closed semantic union that an authorization plan can constrain. */
+export type SemanticAtomicBatchOperationDefinition<TInput, TResult> =
+  Omit<AtomicBatchOperationDefinition<TInput, TResult, import("../persistence/atomicBatchCommands").AtomicBatchCommand>, "commands"> & {
+    commands: "semantic"
+  }
 
 export type OperationDefinition<TInput, TResult, TCommand = unknown> =
   | StandardOperationDefinition<TInput, TResult>

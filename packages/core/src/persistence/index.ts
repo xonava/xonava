@@ -1,6 +1,7 @@
 export * from "./datasource.js"
 export * from "./persistenceRouter.js"
 export * from "./provider"
+export * from "./atomicBatchCommands"
 export * from "./scoped"
 export * from "./bulk"
 export * from "./streaming"

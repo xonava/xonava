@@ -7,7 +7,7 @@ import type { Rng } from "../../../core/src/__tests__/differential/harness.js"
  * replaces percent and checkpoint wholesale and advances the sequence by one. The row takes the claim's attempt.
  *
  * Check order, as the core port documents it: invalid progress is a ConfigurationError before the store is touched, a lost
- * claim (including a job that does not exist) is a StaleClaimError, and only a live claim can see a ConflictError.
+ * claim (including a job that does not exist) is a FencedOutError, and only a live claim can see a ConflictError.
  */
 
 /** The checkpoint bound in canonical UTF-8 bytes (MAX_JOB_CHECKPOINT_BYTES), written out from the spec. */
@@ -33,7 +33,7 @@ export type Op =
 export type Outcome =
   | { ok: { jobId: string; attempt: number; sequence: number; percent?: number; checkpoint?: Record<string, unknown> } }
   | { ok: null }
-  | { error: "ConfigurationError" | "StaleClaimError" | "ConflictError" }
+  | { error: "ConfigurationError" | "FencedOutError" | "ConflictError" }
 
 export type RawProgress = { jobId: string; attempt: number; sequence: number; percent: number | null; checkpoint: Record<string, unknown> | null }
 
@@ -78,7 +78,7 @@ export class RefJobProgress {
   write(op: { job: string; fence: Fence; expected: number; progress: ProgressSpec }): Outcome {
     if (invalidProgress(op.progress)) return { error: "ConfigurationError" }
     const job = this.jobs.get(op.job)
-    if (job === undefined || !job.live || job.worker !== op.fence.worker || job.token !== op.fence.token || job.attempt !== op.fence.attempt) return { error: "StaleClaimError" }
+    if (job === undefined || !job.live || job.worker !== op.fence.worker || job.token !== op.fence.token || job.attempt !== op.fence.attempt) return { error: "FencedOutError" }
     const existing = this.rows.get(op.job)
     if (existing === undefined ? op.expected !== 0 : existing.sequence !== op.expected) return { error: "ConflictError" }
     const row: ProgressRow = {

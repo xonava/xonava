@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { jobFence } from "./fenceFixtures"
 import { dispatchDueJobs } from "../dispatcher"
 import { createJobRegistry } from "../jobRegistry"
 import type { DispatcherClock } from "../dispatcher"
@@ -449,9 +450,9 @@ describe("dispatchDueJobs timeout handling", () => {
 
     expect(result.succeeded).toBe(1)
     expect(renewLease.mock.calls).toHaveLength(2)
-    expect(renewLease.mock.calls[0]?.[0]).toMatchObject({ jobId: job.id, workerId: "worker-1", claimToken: "claim-1" })
+    expect(renewLease.mock.calls[0]?.[0]).toMatchObject({ jobId: job.id, fence: jobFence("job-1", "worker-1", "claim-1") })
     expect(markSucceeded).toHaveBeenCalledOnce()
-    expect(markSucceeded).toHaveBeenCalledWith(expect.objectContaining({ claimToken: "claim-1" }))
+    expect(markSucceeded).toHaveBeenCalledWith(expect.objectContaining({ fence: jobFence("job-1", "worker-1", "claim-1") }))
   })
 
   it("shares one in-flight renewal between the heartbeat and fenced effects", async () => {

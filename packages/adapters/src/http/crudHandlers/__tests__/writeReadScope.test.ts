@@ -7,6 +7,7 @@ import { createDeleteHandler } from "../delete"
 import { createUpdateHandler } from "../update"
 import type { CrudShared } from "../types"
 import { allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../__tests__/canonicalRequest"
+import { KEY_HEADER, grantingIdempotencyPort } from "../../__tests__/testIdempotency"
 
 type TestRow = { id: string; tenantId: string; name: string; version: number }
 type TestShared = CrudShared<TestRow, TestRow, Partial<TestRow>, TestRow, TestRow>
@@ -75,7 +76,7 @@ async function makeOptions(repository: Record<string, unknown>, action: "update"
   } as unknown as PersistenceProvider
   return {
     adapterDeps: {
-      assertValidCsrf: () => undefined,
+      assertValidCsrf: () => undefined, createIdempotencyPort: grantingIdempotencyPort,
       resolveAbacBundle: async () => abacBundle,
       resolveModuleAuthorizationFacts: allowAllModuleFacts,
     },
@@ -132,7 +133,7 @@ describe("CRUD mutation and read scopes", () => {
     const response = await handler(new Request(`https://example.test/items/${id}`, {
       method: "PATCH",
       body: JSON.stringify({ name: "after" }),
-      headers: { "content-type": "application/json", "if-match": "1" },
+      headers: { ...KEY_HEADER, "content-type": "application/json", "if-match": "1" },
     }), { params: Promise.resolve({ id }) })
 
     const body = await response.json() as Record<string, unknown>
@@ -154,7 +155,7 @@ describe("CRUD mutation and read scopes", () => {
 
     const response = await handler(new Request(`https://example.test/items/${id}`, {
       method: "DELETE",
-      headers: { "if-match": "1" },
+      headers: { ...KEY_HEADER, "if-match": "1" },
     }), { params: Promise.resolve({ id }) })
 
     expect(response.status).toBe(200)

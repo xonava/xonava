@@ -1,6 +1,6 @@
 {
   "name": "@xonava/testing",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Conformance contracts and test kit for verifying server framework adapters against persistence, cache, concurrency, and access-policy guarantees.",
   "keywords": [
     "server",
@@ -52,6 +52,10 @@
       "types": "./dist/abac-contracts.d.ts",
       "default": "./dist/abac-contracts.js"
     },
+    "./openapi": {
+      "types": "./dist/openapi/index.d.ts",
+      "default": "./dist/openapi/index.js"
+    },
     "./contracts/persistence-provider": {
       "types": "./dist/contracts/persistence-provider.d.ts",
       "default": "./dist/contracts/persistence-provider.js"
@@ -63,6 +67,10 @@
     "./contracts/cache-adapter": {
       "types": "./dist/contracts/cache-adapter.d.ts",
       "default": "./dist/contracts/cache-adapter.js"
+    },
+    "./contracts/io-deadline": {
+      "types": "./dist/contracts/io-deadline.d.ts",
+      "default": "./dist/contracts/io-deadline.js"
     },
     "./contracts/object-store": {
       "types": "./dist/contracts/object-store/index.d.ts",
@@ -104,9 +112,11 @@
     "vitest": "^4.1.7 || ^5.0.0"
   },
   "devDependencies": {
+    "@opentelemetry/api": "1.9.1",
+    "@opentelemetry/sdk-trace-base": "2.12.0",
     "@types/pg": "8.23.1",
     "@vitest/coverage-v8": "^5.0.5",
-    "@xonava/adapters": "0.5.1",
+    "@xonava/adapters": "0.6.0",
     "drizzle-orm": "0.45.4",
     "esbuild": "0.28.2",
     "miniflare": "4.20260730.0",
@@ -115,6 +125,6 @@
     "vitest": "^5.1.0"
   },
   "dependencies": {
-    "@xonava/core": "0.5.1"
+    "@xonava/core": "0.6.0"
   }
 }

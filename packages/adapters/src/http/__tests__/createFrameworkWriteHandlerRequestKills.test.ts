@@ -402,23 +402,20 @@ describe("idempotency key header", () => {
     expect(await bodyOf(response)).toEqual({ error: "A required request header is missing", code: "REQUIRED_HEADER_MISSING", details: { header: "Idempotency-Key" } })
   })
 
-  it("requires the key only when the scope marks idempotency required", async () => {
-    const optional = makeWrite({ scope: { scope: "platform", idempotency: { required: false } } })
-    expect((await optional.send({ key: null })).status).toBe(200)
-    const absent = makeWrite({ scope: { scope: "platform" } })
-    expect((await absent.send({ key: null })).status).toBe(200)
+  it("requires the key only when the operation declares idempotency required", async () => {
+    const forbidden = makeWrite({})
+    expect((await forbidden.send({ key: null })).status).toBe(200)
+    const required = makeWrite(idempotentConfig())
+    const missing = await required.send({ key: null })
+    expect(missing.status).toBe(400)
+    expect(lastError()).toEqual(new RequiredHeaderMissingError("Idempotency-Key"))
   })
 
-  it("refuses a supplied key when the handler cannot recover a committed response", async () => {
-    const { send, execute } = makeWrite({})
-    const response = await send({ key: "key-1" })
-    expect(response.status).toBe(500)
-    expect(execute).not.toHaveBeenCalled()
-    expect(lastError()).toEqual(new ConfigurationError(`Idempotent write handler "${MODULE}" requires a resource identity and recoverCommittedResponse`))
-    const onlyIdentity = makeWrite({ resolveResourceIdentity: () => ({ entity: "t", id: "1" }) })
-    expect((await onlyIdentity.send({ key: "key-1" })).status).toBe(500)
-    const onlyRecover = makeWrite({ recoverCommittedResponse: async () => null })
-    expect((await onlyRecover.send({ key: "key-1" })).status).toBe(500)
+  it("refuses an idempotent handler that cannot recover a committed response when it is built", () => {
+    const message = `Idempotent write handler "${MODULE}" requires a resource identity and recoverCommittedResponse`
+    expect(() => makeWrite({})).not.toThrow()
+    expect(() => makeWrite({ resolveResourceIdentity: () => ({ entity: "t", id: "1" }) })).toThrow(new ConfigurationError(message))
+    expect(() => makeWrite({ recoverCommittedResponse: async () => null })).toThrow(new ConfigurationError(message))
   })
 
   it("refuses a supplied key when the adapter has no idempotency port factory", async () => {

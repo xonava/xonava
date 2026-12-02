@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs"
+import { jobFence, workflowFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { fileURLToPath } from "node:url"
 import { beforeEach, describe, expect, it } from "vitest"
-import { ConfigurationError, ConflictError, ForbiddenError, StaleClaimError, encodeExecutionScopeId } from "@xonava/core/domain"
+import { ConfigurationError, ConflictError, FencedOutError, ForbiddenError, StaleClaimError, createFencingToken, encodeExecutionScopeId, fencingResource } from "@xonava/core/domain"
 import { createAuthorizedExecutionPlan } from "@xonava/core/security"
-import { issueReplayGrant, type InboxKey, type InboxRecord, type OutboxDeliveryKey, type OutboxDeliveryRecord } from "@xonava/core/events"
+import { inboxClaimFence, issueReplayGrant, outboxClaimFence, type InboxKey, type InboxRecord, type OutboxDeliveryKey, type OutboxDeliveryRecord } from "@xonava/core/events"
 import { applyWorkflowStep, completeCompensation, type WorkflowFence, type WorkflowInstance } from "@xonava/core/workflow"
 import {
   createD1LeaseStore, createDrizzleD1InboxStore, createDrizzleD1OutboxStore, D1AtomicLeaseBackend, D1AtomicRecordBackend, DrizzleD1InboxStore,
@@ -31,6 +32,7 @@ const PROVENANCE = { format: "framework.authority-provenance", formatVersion: 1,
 const OPERATOR_PRINCIPAL = { id: "op", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2026-09-17T00:00:00Z" } } as const
 const replayGrant = (target: InboxKey) => issueReplayGrant(createAuthorizedExecutionPlan({ identity: { actor: OPERATOR_PRINCIPAL, subject: OPERATOR_PRINCIPAL }, scope: { kind: "application", applicationKey: "app" }, action: "replay", operationKind: "mutation", readableFields: new Set(), writableFields: new Set(), obligations: [], dynamicFacts: [], policy: { key: "p", version: 1, digest: "d" } }), target)
 const inboxKey: InboxKey = { consumerKey: "c1", messageId: "m1", scopeId: SCOPE }
+const bogusInbox = (token: string) => createFencingToken(fencingResource("inbox", SCOPE, inboxKey.consumerKey, inboxKey.messageId), "w1", token)
 const inboxRecord = (key: InboxKey = inboxKey): InboxRecord => {
   const at = new Date().toISOString()
   return {
@@ -63,14 +65,14 @@ describe("D1 atomic record backend, inbox and outbox stores", () => {
     const claimed = (await store.claim(inboxKey, "w1", 60_000))!
     expect(claimed).toMatchObject({ state: "claimed", attempt: 1, claim: { owner: "w1" } })
     expect(await store.claim(inboxKey, "w2", 60_000)).toBeNull()
-    const renewed = await store.renew(inboxKey, claimed.claim!.token, 120_000)
+    const renewed = await store.renew(inboxKey, inboxClaimFence(claimed)!, 120_000)
     expect(renewed.claim!.token).toBe(claimed.claim!.token)
-    await expect(store.renew(inboxKey, "wrong", 1_000)).rejects.toBeInstanceOf(StaleClaimError)
-    const retried = await store.scheduleRetry(inboxKey, claimed.claim!.token, "TRANSIENT", 0, 3)
+    await expect(store.renew(inboxKey, bogusInbox("wrong"), 1_000)).rejects.toBeInstanceOf(StaleClaimError)
+    const retried = await store.scheduleRetry(inboxKey, inboxClaimFence(claimed)!, "TRANSIENT", 0, 3)
     expect(retried.state).toBe("retry_scheduled")
     const second = (await store.claim(inboxKey, "w1", 60_000))!
     expect(second.attempt).toBe(2)
-    const dead = await store.deadLetter(inboxKey, second.claim!.token, "FATAL")
+    const dead = await store.deadLetter(inboxKey, inboxClaimFence(second)!, "FATAL")
     expect(dead.state).toBe("dead_lettered")
     const operator = { format: "framework.authority-provenance", formatVersion: 1, correlationId: "operator", actor: OPERATOR_PRINCIPAL, subject: OPERATOR_PRINCIPAL } as never
     const eligibility: string[] = []
@@ -93,24 +95,24 @@ describe("D1 atomic record backend, inbox and outbox stores", () => {
   it("rejects transitions on records that were never observed", async () => {
     const store = new DrizzleD1InboxStore(inboxBackend())
     await expect(store.claim(inboxKey, "w1", 1_000)).rejects.toBeInstanceOf(ConflictError)
-    await expect(store.renew(inboxKey, "t", 1_000)).rejects.toBeInstanceOf(ConflictError)
-    await expect(store.acknowledgeBatch(inboxKey, "t", [d1.prepare("INSERT INTO effects (id) VALUES ('e')") as never], "x")).rejects.toBeInstanceOf(ConflictError)
+    await expect(store.renew(inboxKey, bogusInbox("t"), 1_000)).rejects.toBeInstanceOf(ConflictError)
+    await expect(store.acknowledgeBatch(inboxKey, bogusInbox("t"), [d1.prepare("INSERT INTO effects (id) VALUES ('e')") as never], "x")).rejects.toBeInstanceOf(ConflictError)
   })
 
   it("acknowledges together with business statements atomically, and rolls everything back when a statement fails", async () => {
     const store = new DrizzleD1InboxStore(inboxBackend())
     await store.observe(inboxRecord())
     const claimed = (await store.claim(inboxKey, "w1", 60_000))!
-    expect(() => store.acknowledgeBatch(inboxKey, claimed.claim!.token, [], "none")).toThrow("at least one business statement")
+    expect(() => store.acknowledgeBatch(inboxKey, inboxClaimFence(claimed)!, [], "none")).toThrow("at least one business statement")
     const failing = d1.prepare("UPDATE effects SET id = id WHERE id = '__missing__'")
-    await expect(store.acknowledgeBatch(inboxKey, claimed.claim!.token, [d1.prepare("INSERT INTO effects (id) VALUES ('e1')") as never, failing as never], "x")).rejects.toThrow()
+    await expect(store.acknowledgeBatch(inboxKey, inboxClaimFence(claimed)!, [d1.prepare("INSERT INTO effects (id) VALUES ('e1')") as never, failing as never], "x")).rejects.toThrow()
     expect(rows("SELECT id FROM effects")).toEqual([])
     expect(await store.get(inboxKey)).toMatchObject({ state: "claimed" })
-    const done = await store.acknowledgeBatch(inboxKey, claimed.claim!.token, [d1.prepare("INSERT INTO effects (id) VALUES ('e1')") as never], "ok")
+    const done = await store.acknowledgeBatch(inboxKey, inboxClaimFence(claimed)!, [d1.prepare("INSERT INTO effects (id) VALUES ('e1')") as never], "ok")
     expect(done.result).toBe("ok")
     expect(done.record.state).toBe("processed")
     expect(rows("SELECT id FROM effects")).toEqual([{ id: "e1" }])
-    await expect(store.acknowledgeBatch(inboxKey, claimed.claim!.token, [d1.prepare("INSERT INTO effects (id) VALUES ('e2')") as never], "again")).rejects.toThrow()
+    await expect(store.acknowledgeBatch(inboxKey, inboxClaimFence(claimed)!, [d1.prepare("INSERT INTO effects (id) VALUES ('e2')") as never], "again")).rejects.toThrow()
     expect(rows("SELECT id FROM effects")).toEqual([{ id: "e1" }])
   })
 
@@ -131,7 +133,7 @@ describe("D1 atomic record backend, inbox and outbox stores", () => {
       },
     })
     const racingStore = new DrizzleD1InboxStore(new D1AtomicRecordBackend<InboxKey, InboxRecord>({ database: racing as never, table: "inbox_records", encodeKey: (key) => `${key.scopeId}:${key.consumerKey}:${key.messageId}`, maxRetries: 2 }))
-    const done = await racingStore.acknowledgeBatch(inboxKey, claimed.claim!.token, [d1.prepare("INSERT INTO effects (id) VALUES ('raced')") as never], "ok")
+    const done = await racingStore.acknowledgeBatch(inboxKey, inboxClaimFence(claimed)!, [d1.prepare("INSERT INTO effects (id) VALUES ('raced')") as never], "ok")
     expect(done.record.state).toBe("processed")
     expect(rows("SELECT id FROM effects")).toEqual([{ id: "raced" }])
 
@@ -150,7 +152,7 @@ describe("D1 atomic record backend, inbox and outbox stores", () => {
     const foreign = { transactional: false, transact: async () => undefined, read: async () => null } as never
     const plain = createDrizzleD1InboxStore(foreign)
     expect(plain).not.toBeInstanceOf(DrizzleD1InboxStore)
-    expect(() => plain.acknowledge(inboxKey, "t", async () => 1)).toThrow("Transactional inbox acknowledgement is unsupported")
+    expect(() => plain.acknowledge(inboxKey, bogusInbox("t"), async () => 1)).toThrow("Transactional inbox acknowledgement is unsupported")
   })
 
   it("runs the outbox delivery lifecycle", async () => {
@@ -162,12 +164,12 @@ describe("D1 atomic record backend, inbox and outbox stores", () => {
     const claimed = (await store.claim(outboxKey, "p1", 60_000))!
     expect(claimed).toMatchObject({ state: "claimed", attempt: 1 })
     expect(await store.claim(outboxKey, "p2", 60_000)).toBeNull()
-    const failed = await store.recordFailure(outboxKey, claimed.claim!.token, "BROKER_DOWN", 0, 3)
+    const failed = await store.recordFailure(outboxKey, outboxClaimFence(claimed)!, "BROKER_DOWN", 0, 3)
     expect(failed.state).toBe("retry_scheduled")
     const again = (await store.claim(outboxKey, "p1", 60_000))!
-    const published = await store.markPublished(outboxKey, again.claim!.token)
+    const published = await store.markPublished(outboxKey, outboxClaimFence(again)!)
     expect(published.state).toBe("published")
-    await expect(store.markPublished(outboxKey, again.claim!.token)).rejects.toThrow()
+    await expect(store.markPublished(outboxKey, outboxClaimFence(again)!)).rejects.toThrow()
     await expect(store.claim({ messageId: "ghost", scopeId: SCOPE }, "p1", 1_000)).rejects.toBeInstanceOf(ConflictError)
   })
 })
@@ -180,13 +182,13 @@ describe("D1 fenced lease store", () => {
     const first = (await store.acquire(resource, "a", 60_000))!
     expect(first).toMatchObject({ owner: "a", fencingToken: 1 })
     expect(await store.acquire(resource, "b", 60_000)).toBeNull()
-    await store.assertCurrent(first)
-    const renewed = await store.renew(first, 120_000)
+    await store.assertCurrent(resource, first.fence)
+    const renewed = await store.renew(resource, first.fence, 120_000)
     expect(Date.parse(renewed.expiresAt)).toBeGreaterThan(Date.parse(first.expiresAt))
-    await store.release(first)
-    await expect(store.assertCurrent(first)).rejects.toBeInstanceOf(StaleClaimError)
-    await expect(store.release(first)).rejects.toBeInstanceOf(StaleClaimError)
-    await expect(store.renew(first, 1_000)).rejects.toBeInstanceOf(StaleClaimError)
+    await store.release(resource, first.fence)
+    await expect(store.assertCurrent(resource, first.fence)).rejects.toBeInstanceOf(StaleClaimError)
+    await expect(store.release(resource, first.fence)).rejects.toBeInstanceOf(StaleClaimError)
+    await expect(store.renew(resource, first.fence, 1_000)).rejects.toBeInstanceOf(StaleClaimError)
     const second = (await store.acquire(resource, "b", 60_000))!
     expect(second).toMatchObject({ owner: "b", fencingToken: 2 })
     expect(row("SELECT count(*) AS c FROM framework_lease_records")).toEqual({ c: 1 })
@@ -196,7 +198,7 @@ describe("D1 fenced lease store", () => {
     const store = createD1LeaseStore(db(), "framework_lease_records")
     await expect(store.acquire(resource, "", 1_000)).rejects.toThrow("claimOwner is required")
     await expect(store.acquire(resource, "a", 0)).rejects.toThrow("lease duration")
-    await expect(store.renew({ resource, owner: "a", claimToken: "t", fencingToken: 1, acquiredAt: "", expiresAt: "" }, Number.NaN)).rejects.toThrow("lease duration")
+    await expect(store.renew(resource, createFencingToken("lease:x", "a", "t"), Number.NaN)).rejects.toThrow("lease duration")
   })
 
   it("accepts a table name or options, and reports exhausted retries or unsafe tables", async () => {
@@ -253,7 +255,7 @@ describe("D1 sequence store", () => {
 })
 
 describe("D1 job progress store", () => {
-  const fence = { jobId: "j1", workerId: "w1", claimToken: "tok", attempt: 1 }
+  const fence = { jobId: "j1", fence: jobFence("j1", "w1", "tok"), attempt: 1 }
   // The shipped jobs table (migration 0010), with the one job the fence checks.
   const JOBS_DDL = readFileSync(fileURLToPath(new URL("../../../../testing/fixtures/d1/migrations/0010_remaining_framework_tables.sql", import.meta.url)), "utf8").split("\n").find((line) => line.startsWith("CREATE TABLE IF NOT EXISTS jobs "))!
   const addJob = (leaseOffsetMs = 60_000, id = "j1", status = "running") => {
@@ -279,9 +281,9 @@ describe("D1 job progress store", () => {
     await store.write(fence, 0, { percent: 1 })
     await expect(store.write(fence, 0, { percent: 2 })).rejects.toBeInstanceOf(ConflictError)
     await expect(store.write(fence, 5, { percent: 2 })).rejects.toBeInstanceOf(ConflictError)
-    await expect(store.write({ ...fence, claimToken: "other" }, 1, { percent: 2 })).rejects.toBeInstanceOf(StaleClaimError)
+    await expect(store.write({ ...fence, fence: { ...fence.fence, token: "other" } }, 1, { percent: 2 })).rejects.toBeInstanceOf(StaleClaimError)
     await expect(store.write({ ...fence, attempt: 2 }, 1, { percent: 2 }), "another attempt").rejects.toBeInstanceOf(StaleClaimError)
-    await expect(store.write({ ...fence, workerId: "w2" }, 1, { percent: 2 }), "another worker").rejects.toBeInstanceOf(StaleClaimError)
+    await expect(store.write({ ...fence, fence: { ...fence.fence, owner: "w2" } }, 1, { percent: 2 }), "another worker").rejects.toBeInstanceOf(StaleClaimError)
     d1.sqlite.exec("UPDATE jobs SET status = 'retrying'")
     await expect(store.write(fence, 1, { percent: 2 }), "a job that is not running").rejects.toBeInstanceOf(StaleClaimError)
     d1.sqlite.exec("UPDATE jobs SET status = 'running', lease_expires_at = 1")
@@ -316,14 +318,14 @@ describe("D1 job progress store", () => {
     d1.sqlite.exec("CREATE TABLE my_progress (job_id TEXT PRIMARY KEY, attempt INTEGER NOT NULL, sequence INTEGER NOT NULL, percent REAL, checkpoint TEXT, updated_at_ms INTEGER NOT NULL)")
     d1.sqlite.exec("INSERT INTO my_jobs VALUES ('k1','running','w1','tok',1, CAST(unixepoch('subsec')*1000 AS INTEGER) + 60000)")
     const store = new DrizzleD1JobProgressStore(db(), { jobsTable: "my_jobs", progressTable: "my_progress", fenceColumns: { id: "key", status: "state", workerId: "owner", claimToken: "token", attempt: "tries", leaseExpiresAt: "lease" } })
-    expect(await store.write({ ...fence, jobId: "k1" }, 0, { percent: 5 })).toMatchObject({ jobId: "k1", sequence: 1 })
+    expect(await store.write({ ...fence, jobId: "k1", fence: jobFence("k1", "w1", "tok") }, 0, { percent: 5 })).toMatchObject({ jobId: "k1", sequence: 1 })
     expect(rows("SELECT job_id FROM my_progress")).toEqual([{ job_id: "k1" }])
     d1.sqlite.exec("UPDATE my_jobs SET state = 'failed'")
     expect(await store.prune()).toEqual({ deleted: 1 })
     const named = (name: string) => ({ name }) as never
     const mapped = new DrizzleD1JobProgressStore(db(), { jobsTable: "my_jobs", progressTable: "my_progress", jobColumns: { id: named("key"), status: named("state"), leaseOwner: named("owner"), claimToken: named("token"), attempts: named("tries"), leaseExpiresAt: named("lease") } })
     d1.sqlite.exec("UPDATE my_jobs SET state = 'running'")
-    expect(await mapped.write({ ...fence, jobId: "k1" }, 0, {})).toMatchObject({ sequence: 1 })
+    expect(await mapped.write({ ...fence, jobId: "k1", fence: jobFence("k1", "w1", "tok") }, 0, {})).toMatchObject({ sequence: 1 })
     const refused = (options: object) => { try { new DrizzleD1JobProgressStore(db(), options as never) } catch (error) { return (error as Error).message } return "accepted" }
     expect(refused({ jobsTable: "x y" })).toBe("Unsafe or missing D1 identifier for job progress 'jobsTable'")
     expect(refused({ progressTable: 5 })).toBe("Unsafe or missing D1 identifier for job progress 'progressTable'")
@@ -402,7 +404,7 @@ describe("D1 temporal history store", () => {
 describe("D1 workflow store", () => {
   const scope = { kind: "system", systemKey: "framework" } as never
   const start = (store: DrizzleD1WorkflowStore, id = "wf1") => store.start({ id, workflowType: "order", workflowVersion: 1, executionScope: scope, initialStep: "reserve", variables: { n: 1 } })
-  const fenceOf = (instance: WorkflowInstance, workerId = "w1", claimToken = "tok"): WorkflowFence => ({ instanceId: instance.id, workerId, claimToken, revision: instance.revision })
+  const fenceOf = (instance: WorkflowInstance, workerId = "w1", claimToken = "tok"): WorkflowFence => ({ instanceId: instance.id, fence: workflowFence(instance.id, workerId, claimToken), revision: instance.revision })
   const claimed = async (store: DrizzleD1WorkflowStore, id = "wf1") => {
     await start(store, id)
     const [claim] = await store.claimDue({ workerId: "w1", limit: 1, leaseDurationMs: 60_000 })
@@ -436,15 +438,15 @@ describe("D1 workflow store", () => {
 
   it("fences lease assertion and renewal by owner, token, revision and expiry", async () => {
     const store = new DrizzleD1WorkflowStore(db())
-    const { instance, claimToken } = await claimed(store)
-    const fence = fenceOf(instance, "w1", claimToken)
+    const { instance, fence: granted } = await claimed(store)
+    const fence = fenceOf(instance, granted.owner, granted.token)
     expect(await store.assertLease(fence)).toBe(true)
-    expect(await store.assertLease({ ...fence, workerId: "w2" })).toBe(false)
-    expect(await store.assertLease({ ...fence, claimToken: "x" })).toBe(false)
+    expect(await store.assertLease({ ...fence, fence: { ...fence.fence, owner: "w2" } })).toBe(false)
+    expect(await store.assertLease({ ...fence, fence: { ...fence.fence, token: "x" } })).toBe(false)
     expect(await store.assertLease({ ...fence, revision: 99 })).toBe(false)
     expect(await store.renewLease(fence, 0)).toBe(false)
     expect(await store.renewLease(fence, Number.NaN)).toBe(false)
-    expect(await store.renewLease({ ...fence, claimToken: "x" }, 1_000)).toBe(false)
+    expect(await store.renewLease({ ...fence, fence: { ...fence.fence, token: "x" } }, 1_000)).toBe(false)
     const before = Number(row("SELECT lease_expires_at_ms AS l FROM framework_workflows")!.l)
     expect(await store.renewLease(fence, 3_600_000)).toBe(true)
     expect(Number(row("SELECT lease_expires_at_ms AS l FROM framework_workflows")!.l)).toBeGreaterThan(before + 3_000_000)
@@ -455,10 +457,10 @@ describe("D1 workflow store", () => {
 
   it("commits a forward transition under the fence and refuses a stale one", async () => {
     const store = new DrizzleD1WorkflowStore(db())
-    const { instance, claimToken } = await claimed(store)
-    const fence = fenceOf(instance, "w1", claimToken)
+    const { instance, fence: granted } = await claimed(store)
+    const fence = fenceOf(instance, granted.owner, granted.token)
     const next: WorkflowInstance = { ...instance, currentStep: "charge", variables: { n: 2 }, stepAttempt: 0, compensationStack: ["release"] }
-    expect(await store.commit({ ...fence, claimToken: "x" }, next)).toBe(false)
+    expect(await store.commit({ ...fence, fence: { ...fence.fence, token: "x" } }, next)).toBe(false)
     expect(await store.commit(fence, next)).toBe(true)
     expect(await store.get(instance.id)).toMatchObject({ currentStep: "charge", variables: { n: 2 }, compensationStack: ["release"], revision: 2, leaseOwner: null, claimToken: null })
     expect(await store.commit(fence, next)).toBe(false)
@@ -466,9 +468,9 @@ describe("D1 workflow store", () => {
 
   it("persists failure details and terminal outcomes through commit", async () => {
     const store = new DrizzleD1WorkflowStore(db())
-    const { instance, claimToken } = await claimed(store)
+    const { instance, fence: granted } = await claimed(store)
     const failure = { code: "STEP_FAILED", message: "boom", step: "reserve", phase: "execute" as const, attempt: 1, at: new Date("2026-01-01T00:00:00.000Z") }
-    expect(await store.commit(fenceOf(instance, "w1", claimToken), { ...instance, status: "failed", outcome: "failed", failure })).toBe(true)
+    expect(await store.commit(fenceOf(instance, granted.owner, granted.token), { ...instance, status: "failed", outcome: "failed", failure })).toBe(true)
     const stored = (await store.get(instance.id))!
     expect(stored).toMatchObject({ status: "failed", outcome: "failed" })
     expect(stored.failure).toEqual(failure)
@@ -478,7 +480,7 @@ describe("D1 workflow store", () => {
 
   it("buffers a signal delivered before the wait and resumes the wait from it at commit", async () => {
     const store = new DrizzleD1WorkflowStore(db())
-    const { instance, claimToken } = await claimed(store)
+    const { instance, fence: granted } = await claimed(store)
     expect(await store.deliverSignal({ id: "s1", instanceId: instance.id, name: "approved", payload: { by: "x" } })).toEqual({ delivered: true, duplicate: false })
     expect(await store.deliverSignal({ id: "s1", instanceId: instance.id, name: "approved", payload: { by: "x" } })).toEqual({ delivered: false, duplicate: true })
     expect(await store.deliverSignal({ id: "s2", instanceId: "ghost", name: "approved", payload: {} })).toEqual({ delivered: false, duplicate: false })
@@ -487,15 +489,15 @@ describe("D1 workflow store", () => {
     expect(await store.getSignalById(instance.id, "nope")).toBeNull()
     expect(await store.getSignal(instance.id, "other")).toBeNull()
     const waiting: WorkflowInstance = { ...instance, status: "waiting", waitingSignal: "approved", wakeAt: null }
-    expect(await store.commit(fenceOf(instance, "w1", claimToken), waiting)).toBe(true)
+    expect(await store.commit(fenceOf(instance, granted.owner, granted.token), waiting)).toBe(true)
     expect(await store.get(instance.id)).toMatchObject({ status: "pending", resumeSignalId: "s1", stepAttempt: 0 })
   })
 
   it("parks on a signal wait, wakes on delivery and consumes each receipt once", async () => {
     const store = new DrizzleD1WorkflowStore(db())
-    const { instance, claimToken } = await claimed(store)
+    const { instance, fence: granted } = await claimed(store)
     const waiting: WorkflowInstance = { ...instance, status: "waiting", waitingSignal: "approved", wakeAt: null }
-    expect(await store.commit(fenceOf(instance, "w1", claimToken), waiting)).toBe(true)
+    expect(await store.commit(fenceOf(instance, granted.owner, granted.token), waiting)).toBe(true)
     expect(await store.get(instance.id)).toMatchObject({ status: "waiting", waitingSignal: "approved" })
     expect(await store.deliverSignal({ id: "s1", instanceId: instance.id, name: "other", payload: {} })).toEqual({ delivered: true, duplicate: false })
     expect(await store.get(instance.id)).toMatchObject({ status: "waiting" })
@@ -534,7 +536,7 @@ describe("D1 workflow store", () => {
 
   it("closes the pending receipts of an instance that ends, in the commit or cancel that ends it", async () => {
     const store = new DrizzleD1WorkflowStore(db())
-    const { instance, claimToken } = await claimed(store, "done")
+    const { instance, fence: granted } = await claimed(store, "done")
     await store.start({ id: "other", workflowType: "order", workflowVersion: 1, executionScope: scope, initialStep: "reserve", variables: {} })
     await store.deliverSignal({ id: "a", instanceId: "done", name: "go", payload: {} })
     await store.deliverSignal({ id: "b", instanceId: "done", name: "later", payload: {} })
@@ -543,7 +545,7 @@ describe("D1 workflow store", () => {
     // A rejected fence closes nothing; the accepted commit closes only this instance's receipts.
     expect(await store.commit(fenceOf(instance, "w1", "wrong"), applyWorkflowStep(instance, { kind: "complete" }, new Date()))).toBe(false)
     expect(receipts()).toEqual(["a:pending", "b:pending", "x:pending"])
-    expect(await store.commit(fenceOf(instance, "w1", claimToken), applyWorkflowStep(instance, { kind: "complete" }, new Date()))).toBe(true)
+    expect(await store.commit(fenceOf(instance, granted.owner, granted.token), applyWorkflowStep(instance, { kind: "complete" }, new Date()))).toBe(true)
     expect(receipts()).toEqual(["a:closed(terminal)", "b:closed(terminal)", "x:pending"])
     expect(rows("SELECT closed_at_ms FROM framework_workflow_signals WHERE id = 'a'")[0]!.closed_at_ms).toBeGreaterThan(0)
     expect(await store.getSignalById("done", "a")).toMatchObject({ id: "a", name: "go" })
@@ -557,23 +559,23 @@ describe("D1 workflow store", () => {
     expect(receipts()).toEqual(["a:closed(terminal)", "b:closed(terminal)", "x:closed(cancelled)", "c:pending"])
     const [compensating] = await store.claimDue({ workerId: "w9", limit: 5, leaseDurationMs: 60_000 })
     expect(compensating!.instance).toMatchObject({ id: "comp", status: "compensating" })
-    expect(await store.commit(fenceOf(compensating!.instance, "w9", compensating!.claimToken), completeCompensation(compensating!.instance, new Date()))).toBe(true)
+    expect(await store.commit(fenceOf(compensating!.instance, "w9", compensating!.fence.token), completeCompensation(compensating!.instance, new Date()))).toBe(true)
     expect(receipts()).toEqual(["a:closed(terminal)", "b:closed(terminal)", "x:closed(cancelled)", "c:closed(cancelled)"])
   })
 
   it("never consumes a closed receipt, and keeps a consumed receipt consumed when the instance ends", async () => {
     const store = new DrizzleD1WorkflowStore(db())
-    const { instance, claimToken } = await claimed(store, "wait")
+    const { instance, fence: granted } = await claimed(store, "wait")
     // Close a receipt by hand, then wait for its name: the wait must not resume from it.
     await store.deliverSignal({ id: "old", instanceId: "wait", name: "go", payload: {} })
     d1.sqlite.exec("UPDATE framework_workflow_signals SET closed_at_ms = 1, closed_reason = 'terminal' WHERE id = 'old'")
-    expect(await store.commit(fenceOf(instance, "w1", claimToken), applyWorkflowStep(instance, { kind: "wait", signal: "go" }, new Date()))).toBe(true)
+    expect(await store.commit(fenceOf(instance, granted.owner, granted.token), applyWorkflowStep(instance, { kind: "wait", signal: "go" }, new Date()))).toBe(true)
     expect(await store.get("wait")).toMatchObject({ status: "waiting", resumeSignalId: null })
     expect(await store.deliverSignal({ id: "new", instanceId: "wait", name: "go", payload: {} })).toEqual({ delivered: true, duplicate: false })
     expect(await store.get("wait")).toMatchObject({ status: "pending", resumeSignalId: "new" })
     expect(receipts()).toEqual(["old:closed(terminal)", "new:consumed"])
     const [again] = await store.claimDue({ workerId: "w2", limit: 5, leaseDurationMs: 60_000 })
-    expect(await store.commit(fenceOf(again!.instance, "w2", again!.claimToken), applyWorkflowStep(again!.instance, { kind: "complete" }, new Date()))).toBe(true)
+    expect(await store.commit(fenceOf(again!.instance, "w2", again!.fence.token), applyWorkflowStep(again!.instance, { kind: "complete" }, new Date()))).toBe(true)
     expect(receipts()).toEqual(["old:closed(terminal)", "new:consumed"])
   })
 

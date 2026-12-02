@@ -4,6 +4,7 @@
  * when the store regresses. Shared by the PostgreSQL, MySQL and D1 suites.
  */
 import { expect } from "vitest"
+import { scheduleFence } from "../../src/fence-fixtures"
 import { DEFAULT_SCHEDULE_FAILURE_BACKOFF, materializeDueSchedules, MAX_SCHEDULE_FAILURE_COUNT, type JobStore, type ScheduleStore } from "@xonava/core/execution"
 import { clearRows, insertRow, readRows, updateRow, type RefRow, type ScheduleDriver } from "./scheduleStoreDifferential.js"
 
@@ -44,7 +45,7 @@ export async function assertRenewalNeverShortensLease(driver: ScheduleDriver): P
   await clearRows(driver)
   await insertRow(driver, scheduleRow("renewed"))
   const [claim] = await driver.store.claimDueSchedules(claimArgs("worker-1", 1, T0, 600_000))
-  const fence = { scheduleId: "renewed", workerId: "worker-1", claimToken: claim!.claimToken }
+  const fence = { scheduleId: "renewed", fence: claim!.fence! }
   const leaseOf = async () => (await readRows(driver)).get("renewed")!.leaseAt!
   const claimed = await leaseOf()
   expect(claimed - Date.now()).toBeGreaterThan(590_000)
@@ -78,7 +79,7 @@ export async function assertElapsedLeaseExpiryFencesOldOwner(driver: ScheduleDri
   await insertRow(driver, scheduleRow("short", { lastStatus: "fired" }))
   const [old] = await driver.store.claimDueSchedules(claimArgs("old-owner", 1, T0))
   expect(old!.lastStatus).toBe("fired")
-  const fence = { scheduleId: "short", workerId: "old-owner", claimToken: old!.claimToken }
+  const fence = { scheduleId: "short", fence: { ...old!.fence!, owner: "old-owner" } }
   await expect(driver.store.renewScheduleLease({ ...fence, now: new Date(), extendByMs: 400 })).resolves.toBe(true)
   await expect(driver.store.claimDueSchedules(claimArgs("new-owner", 1, T0)), "a live lease is not claimable").resolves.toEqual([])
   const runsOutAt = Date.now() + 200
@@ -93,13 +94,13 @@ export async function assertElapsedLeaseExpiryFencesOldOwner(driver: ScheduleDri
   const [fresh] = await driver.store.claimDueSchedules(claimArgs("new-owner", 1, T0))
   expect(fresh!.scheduleId).toBe("short")
   expect(fresh!.lastStatus, "the claim reports the pre-claim status, which after a lapsed lease is the lease marker").toBe("running")
-  expect(fresh!.claimToken).not.toBe(old!.claimToken)
+  expect(fresh!.fence.token).not.toBe(old!.fence.token)
   await expect(driver.store.advanceSchedule(advance)).resolves.toBe(false)
   await expect(driver.store.releaseSchedule(fence)).resolves.toBe(false)
   await expect(driver.store.renewScheduleLease({ ...fence, now: new Date(), extendByMs: 60_000 })).resolves.toBe(false)
   const row = (await readRows(driver)).get("short")!
-  expect([row.lastStatus, row.leaseOwner, row.claimToken]).toEqual(["running", "new-owner", fresh!.claimToken])
-  await expect(driver.store.advanceSchedule({ scheduleId: "short", workerId: "new-owner", claimToken: fresh!.claimToken, nextRunAt: new Date(T0 + 300_000), lastRunAt: new Date(T0), lastStatus: "fired", occurrencesFired: 1 })).resolves.toBe(true)
+  expect([row.lastStatus, row.leaseOwner, row.claimToken]).toEqual(["running", "new-owner", fresh!.fence.token])
+  await expect(driver.store.advanceSchedule({ scheduleId: "short", fence: { ...fresh!.fence!, owner: "new-owner" }, nextRunAt: new Date(T0 + 300_000), lastRunAt: new Date(T0), lastStatus: "fired", occurrencesFired: 1 })).resolves.toBe(true)
   await clearRows(driver)
 }
 
@@ -138,7 +139,7 @@ export async function assertNullNextRunAtRetiresSchedule(driver: ScheduleDriver)
   await clearRows(driver)
   await insertRow(driver, scheduleRow("finished"))
   const [claim] = await driver.store.claimDueSchedules(claimArgs("worker-1", 1, T0))
-  await expect(driver.store.advanceSchedule({ scheduleId: "finished", workerId: "worker-1", claimToken: claim!.claimToken, nextRunAt: null, lastRunAt: new Date(T0), lastStatus: "skipped" })).resolves.toBe(true)
+  await expect(driver.store.advanceSchedule({ scheduleId: "finished", fence: claim!.fence!, nextRunAt: null, lastRunAt: new Date(T0), lastStatus: "skipped" })).resolves.toBe(true)
   expect((await readRows(driver)).get("finished")).toMatchObject({ nextRunAt: null, lastStatus: "skipped", leaseOwner: null, claimToken: null })
   await expect(driver.store.claimDueSchedules(claimArgs("worker-2", 10, T0 + 10 * 365 * 86_400_000))).resolves.toEqual([])
   await clearRows(driver)
@@ -221,7 +222,7 @@ export async function assertDispatcherEnqueuesEachOccurrenceOnce(h: DispatcherHa
   const taken = await materialize("rescuer", new Date(NOW))
   expect(taken).toMatchObject({ schedulesProcessed: 1, jobsEnqueued: 1, errors: [] })
   expect(await h.jobKeys()).toHaveLength(1)
-  await expect(driver.store.advanceSchedule({ scheduleId: "dies", workerId: "dead-worker", claimToken: held!.claimToken, nextRunAt: new Date(NOW), lastRunAt: new Date(NOW), lastStatus: "fired" })).resolves.toBe(false)
+  await expect(driver.store.advanceSchedule({ scheduleId: "dies", fence: { ...held!.fence!, owner: "dead-worker" }, nextRunAt: new Date(NOW), lastRunAt: new Date(NOW), lastStatus: "fired" })).resolves.toBe(false)
   await clearRows(driver); await h.clearJobs()
 }
 
@@ -269,21 +270,21 @@ export async function assertStaleOwnerCannotChangeFailureCount(driver: ScheduleD
   await updateRow(driver, "fenced", { leaseAt: Date.now() - 3_600_000 })
   const [fresh] = await driver.store.claimDueSchedules(claimArgs("new-owner", 1, T0))
   expect(fresh!.consecutiveFailures).toBe(4)
-  const settle = (workerId: string, claimToken: string, lastStatus: string) => driver.store.advanceSchedule({ scheduleId: "fenced", workerId, claimToken, nextRunAt: new Date(T0), lastRunAt: new Date(T0), lastStatus, ...(lastStatus === "failed" ? { lastError: "boom", retryAt: new Date(T0) } : {}) })
+  const settle = (workerId: string, claimToken: string, lastStatus: string) => driver.store.advanceSchedule({ scheduleId: "fenced", fence: scheduleFence("fenced", workerId, claimToken), nextRunAt: new Date(T0), lastRunAt: new Date(T0), lastStatus, ...(lastStatus === "failed" ? { lastError: "boom", retryAt: new Date(T0) } : {}) })
   for (const status of ["failed", "fired"]) {
-    await expect(settle("old-owner", stale!.claimToken, status), `the expired owner's ${status} advance`).resolves.toBe(false)
-    await expect(settle("new-owner", stale!.claimToken, status), `the new owner with the old token: ${status}`).resolves.toBe(false)
-    await expect(settle("old-owner", fresh!.claimToken, status), `the old owner with the new token: ${status}`).resolves.toBe(false)
+    await expect(settle("old-owner", stale!.fence.token, status), `the expired owner's ${status} advance`).resolves.toBe(false)
+    await expect(settle("new-owner", stale!.fence.token, status), `the new owner with the old token: ${status}`).resolves.toBe(false)
+    await expect(settle("old-owner", fresh!.fence.token, status), `the old owner with the new token: ${status}`).resolves.toBe(false)
   }
-  await expect(driver.store.renewScheduleLease({ scheduleId: "fenced", workerId: "new-owner", claimToken: fresh!.claimToken, now: new Date(T0), extendByMs: 600_000 })).resolves.toBe(true)
+  await expect(driver.store.renewScheduleLease({ scheduleId: "fenced", fence: { ...fresh!.fence!, owner: "new-owner" }, now: new Date(T0), extendByMs: 600_000 })).resolves.toBe(true)
   expect((await readRows(driver)).get("fenced")).toMatchObject({ failureCount: 4, leaseOwner: "new-owner" })
-  await expect(settle("new-owner", fresh!.claimToken, "failed")).resolves.toBe(true)
+  await expect(settle("new-owner", fresh!.fence.token, "failed")).resolves.toBe(true)
   expect((await readRows(driver)).get("fenced")).toMatchObject({ failureCount: 5, lastStatus: "failed" })
-  await expect(settle("new-owner", fresh!.claimToken, "fired"), "a settled claim cannot settle again").resolves.toBe(false)
+  await expect(settle("new-owner", fresh!.fence.token, "fired"), "a settled claim cannot settle again").resolves.toBe(false)
   expect((await readRows(driver)).get("fenced")!.failureCount).toBe(5)
   const [released] = await driver.store.claimDueSchedules(claimArgs("new-owner", 1, T0))
   expect(released!.consecutiveFailures).toBe(5)
-  await expect(driver.store.releaseSchedule({ scheduleId: "fenced", workerId: "new-owner", claimToken: released!.claimToken })).resolves.toBe(true)
+  await expect(driver.store.releaseSchedule({ scheduleId: "fenced", fence: { ...released!.fence!, owner: "new-owner" } })).resolves.toBe(true)
   expect((await readRows(driver)).get("fenced")).toMatchObject({ failureCount: 5, lastStatus: "idle" })
 
   // The clamp: the counter reaches the 32-bit maximum and stays there.
@@ -291,7 +292,7 @@ export async function assertStaleOwnerCannotChangeFailureCount(driver: ScheduleD
   await insertRow(driver, scheduleRow("saturated", { failureCount: MAX_SCHEDULE_FAILURE_COUNT - 1 }))
   for (const expected of [MAX_SCHEDULE_FAILURE_COUNT, MAX_SCHEDULE_FAILURE_COUNT]) {
     const [claim] = await driver.store.claimDueSchedules(claimArgs("worker-1", 1, T0))
-    await expect(driver.store.advanceSchedule({ scheduleId: "saturated", workerId: "worker-1", claimToken: claim!.claimToken, nextRunAt: new Date(T0), lastRunAt: new Date(T0), lastStatus: "failed", retryAt: new Date(T0) })).resolves.toBe(true)
+    await expect(driver.store.advanceSchedule({ scheduleId: "saturated", fence: claim!.fence!, nextRunAt: new Date(T0), lastRunAt: new Date(T0), lastStatus: "failed", retryAt: new Date(T0) })).resolves.toBe(true)
     expect((await readRows(driver)).get("saturated")!.failureCount).toBe(expected)
   }
   expect((await driver.store.claimDueSchedules(claimArgs("worker-1", 1, T0)))[0]!.consecutiveFailures).toBe(MAX_SCHEDULE_FAILURE_COUNT)
@@ -334,14 +335,14 @@ export async function assertBadScheduleRowIsQuarantined(driver: ScheduleDriver):
   for (const id of ["good-1", "good-2"]) expect(state.get(id), id).toMatchObject({ quarantinedAt: null, quarantineReason: null, leaseOwner: "worker-1", lastStatus: "running" })
 
   // Quarantined rows are never claimed again, with or without a free lease; a good row released meanwhile is.
-  for (const claim of claims) await expect(driver.store.releaseSchedule({ scheduleId: claim.scheduleId, workerId: "worker-1", claimToken: claim.claimToken })).resolves.toBe(true)
+  for (const claim of claims) await expect(driver.store.releaseSchedule({ scheduleId: claim.scheduleId, fence: claim.fence! })).resolves.toBe(true)
   const second: string[] = []
   const again = await driver.store.claimDueSchedules({ ...claimArgs("worker-2", 10, T0), onQuarantined: (entry) => { second.push(entry.scheduleId) } })
   expect(again.map((claim) => claim.scheduleId)).toEqual(["good-1", "good-2"])
   expect(second, "a quarantined row is not reached, so it is not reported again").toEqual([])
 
   // Clearing: only a quarantined row clears; a row that is still unreadable is quarantined again; a repaired one is claimed.
-  for (const claim of again) await driver.store.releaseSchedule({ scheduleId: claim.scheduleId, workerId: "worker-2", claimToken: claim.claimToken })
+  for (const claim of again) await driver.store.releaseSchedule({ scheduleId: claim.scheduleId, fence: { ...claim.fence!, owner: "worker-2" } })
   await expect(admin.clearScheduleQuarantine("good-1"), "not quarantined").resolves.toBe(false)
   await expect(admin.clearScheduleQuarantine("missing"), "unknown").resolves.toBe(false)
   await expect(admin.clearScheduleQuarantine("bad-scope")).resolves.toBe(true)
@@ -353,7 +354,7 @@ export async function assertBadScheduleRowIsQuarantined(driver: ScheduleDriver):
   const third = await driver.store.claimDueSchedules({ ...claimArgs("worker-3", 10, T0), onQuarantined: (entry) => { requarantined.push(entry.scheduleId) } })
   expect(third.map((claim) => claim.scheduleId)).toEqual(["good-1", "good-2"])
   expect(requarantined, "cleared but not repaired: quarantined again").toEqual(["bad-scope"])
-  for (const claim of third) await driver.store.releaseSchedule({ scheduleId: claim.scheduleId, workerId: "worker-3", claimToken: claim.claimToken })
+  for (const claim of third) await driver.store.releaseSchedule({ scheduleId: claim.scheduleId, fence: { ...claim.fence!, owner: "worker-3" } })
   await updateRow(driver, "bad-scope", { scope: "system" })
   await expect(admin.clearScheduleQuarantine("bad-scope")).resolves.toBe(true)
   const fourth = await driver.store.claimDueSchedules(claimArgs("worker-4", 10, T0))

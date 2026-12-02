@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { workflowFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import type { WorkflowFence, WorkflowInstance } from "@xonava/core/workflow"
 import { DrizzleD1WorkflowStore } from "@xonava/adapters/drizzle-d1"
 
@@ -33,7 +34,7 @@ const baseRow = {
   id: "wf1", workflow_type: "order", workflow_version: 2, execution_scope: '{"kind":"system","systemKey":"framework"}', status: "pending", current_step: "reserve",
   variables: '{"n":1}', step_attempt: 3, compensation_stack: '["undo"]', revision: 5, created_at_ms: 1_000, updated_at_ms: 2_000,
 }
-const fence: WorkflowFence = { instanceId: "wf1", workerId: "w1", claimToken: "tok", revision: 4 }
+const fence: WorkflowFence = { instanceId: "wf1", fence: workflowFence("wf1", "w1", "tok"), revision: 4 }
 const instance = (overrides: Partial<WorkflowInstance> = {}): WorkflowInstance => ({
   id: "wf1", workflowType: "order", workflowVersion: 2, executionScope: { kind: "system", systemKey: "framework" }, status: "pending", currentStep: "next", variables: { n: 2 }, stepAttempt: 1,
   compensationStack: ["undo"], waitingSignal: null, wakeAt: null, outcome: null, revision: 4, resumeSignalId: null, failure: null, authority: null, leaseOwner: "w1", claimToken: "tok", leaseExpiresAt: null,
@@ -105,7 +106,7 @@ describe("d1 workflow store claiming and leases", () => {
     const token = f.prepared[0]!.binds[1]
     expect(f.prepared[0]!.binds).toEqual(["w7", token, 500, 2])
     expect(typeof token).toBe("string")
-    expect(claims.map((claim) => [claim.instance.id, claim.workerId, claim.claimToken])).toEqual([["wf1", "w7", token], ["wf2", "w7", token]])
+    expect(claims.map((claim) => [claim.instance.id, claim.fence.owner, claim.fence.token])).toEqual([["wf1", "w7", token], ["wf2", "w7", token]])
     expect(await stub({ all: () => ({ success: true }) }).store.claimDue({ workerId: "w", limit: 1, leaseDurationMs: 1 })).toEqual([])
   })
 

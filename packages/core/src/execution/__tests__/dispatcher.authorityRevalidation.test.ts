@@ -5,6 +5,7 @@ import { createJobRegistry } from "../jobRegistry"
 import type { JobStore, StoredJob } from "../types"
 import type { ExecutionAuthorityRevalidator } from "../../security/durableExecutionAuthority"
 import { testAuthority } from "./authorityFixtures"
+import { createFencingToken, fencingResource } from "../../domain/fencing"
 import { asReserved, reserveStartFixture } from "./jobStoreStartFixture"
 
 const SCOPE = { kind: "system", systemKey: "framework" } as const
@@ -12,7 +13,7 @@ const SCOPE = { kind: "system", systemKey: "framework" } as const
 function setup(maxAttempts: number) {
   const stored: StoredJob = {
     id: "j", jobType: "job", jobVersion: 1, tenantId: null, scope: "system", executionScope: SCOPE, payload: "{}", status: "pending", priority: 0,
-    attemptsCompleted: 0, currentAttempt: 1, maxAttempts, runAt: new Date(), nextAttemptAt: null, leaseOwner: "w", leaseExpiresAt: new Date(), claimToken: "claim-1",
+    attemptsCompleted: 0, currentAttempt: 1, maxAttempts, runAt: new Date(), nextAttemptAt: null, leaseOwner: "w", leaseExpiresAt: new Date(), claimToken: "claim-1", fence: createFencingToken(fencingResource("job", "j"), "w", "claim-1"),
     idempotencyKey: null, fingerprint: "fp", correlationId: null, lastError: null, resultPayload: null, metadata: null, partitionKey: null, createdAt: new Date(), startedAt: new Date(), completedAt: null,
     authority: testAuthority(SCOPE, { revalidation: { kind: "revalidate-on-run", method: "authorizer" } }),
   }

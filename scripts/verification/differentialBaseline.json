@@ -181,6 +181,8 @@
       "packages/core/src/__tests__/differential/scheduleLifecycle.differential.test.ts::fenced schedule claim token validation": 1,
       "packages/core/src/__tests__/differential/scheduleLifecycle.differential.test.ts::schedule lifecycle effectiveness follows the half-open window": 1,
       "packages/core/src/__tests__/differential/scheduleLifecycle.differential.test.ts::schedule lifecycle instant validation matches the ISO reference": 1,
+      "packages/core/src/__tests__/differential/semanticBatchPlan.differential.test.ts::semantic batch differential": 1,
+      "packages/core/src/__tests__/differential/semanticBatchPlan.differential.test.ts::semantic condition not weaker": 1,
       "packages/core/src/__tests__/differential/workflowDispatcher.differential.test.ts::workflow dispatcher concurrent claims": 1,
       "packages/core/src/__tests__/differential/workflowDispatcher.differential.test.ts::workflow dispatcher model equivalence": 1,
       "packages/core/src/__tests__/differential/workflowDispatcherLifecycle.differential.test.ts::workflow dispatcher claim batch violation": 1,

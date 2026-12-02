@@ -123,7 +123,7 @@ describe("MySQL first sequence allocation with whole-operation retry", () => {
     let attempts = 0
     // Worker 0 inserts the key first and then rolls back while the others wait behind its lock: the known deadlock.
     const definitionFor = (index: number): StandardMutationOperationDefinition<Record<string, never>, number> => ({
-      key: `seq-${index}`, kind: "mutation", authorization: { authorize: async () => ({ allowed: true }) },
+      key: `seq-${index}`, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: { authorize: async () => ({ allowed: true }) },
       atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 10, on: ["deadlock"], backoff: { initialMs: 5, maxMs: 50 } } },
       execute: async ({ operation }) => {
         attempts++
