@@ -37,7 +37,7 @@ function sealedRuntime(adapter: string, datasourceKeys: readonly string[] = ["pr
   const registry = new FrameworkDefinitionRegistry()
   for (const key of datasourceKeys) registry.register({ kind: "datasource", key, definitionVersion: 1, adapter, capabilities: ["transactions"] })
   registry.register({ kind: "entity", key: "orders", definitionVersion: 1, datasourceKey: datasourceKeys[0]!, requiredCapabilities: ["transactions"], requiredPorts: [{ key: "database", capability: "database" }] })
-  const plan = compileFramework(registry, { frameworkVersion: "0.4.1", sourceRevision: "integration", availableCapabilities: ["transactions"] })
+  const plan = compileFramework(registry, { frameworkVersion: "0.5.0", sourceRevision: "integration", availableCapabilities: ["transactions"] })
   const runtime = new FrameworkRuntimeRegistry(plan, registry).bind("database", { adapter })
   return { plan, registry, runtime }
 }
