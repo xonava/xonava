@@ -7,18 +7,17 @@ import { createDrizzleRepository } from "./drizzleRepository"
 import type { DrizzleColumnMap } from "../drizzle-shared/predicateCompiler"
 import { CachePrefixLedger, resolveRegistration, type RegistrableEntity } from "../drizzle-shared/entityRegistration"
 import { ConfigurationError } from "@xonava/core/domain"
+import type { IoContext } from "@xonava/core/operation"
 import { sql } from "drizzle-orm"
+import { pgSessions } from "./pgSessions"
 import { assertTransactionIoActive, classifyTransactionFailure, effectiveTransactionTimeoutMs, statementTimeoutMs } from "../drizzle-shared/transactionOutcome"
 import { createPgSession, type PgDatabaseLike } from "./pgSession"
 import { applySemanticCommands, validateSemanticCommands } from "../drizzle-shared/semanticBatch"
 import { createPgSemanticDialect, type PgSemanticBatchTables } from "./pgSemanticBatch"
 
-const sessionByProvider = new WeakMap<PersistenceProvider, DrizzleSessionLike>()
-
+/** The session of a provider this adapter built. A tenant-scoped, plan-constrained or deadline-guarded view of it is not such a provider. */
 export function getDrizzleSession(provider: PersistenceProvider): DrizzleSessionLike {
-  const session = sessionByProvider.get(provider)
-  if (!session) throw new ConfigurationError("No Drizzle session found for this persistence provider")
-  return session
+  return pgSessions.exact(provider)
 }
 
 export interface EntityMapping {
@@ -185,7 +184,8 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
     }
     if (!inTransaction) {
       const semantic = provider as InteractiveTransactionProvider & { executeSemanticAtomicBatch?: SemanticAtomicBatchProvider["executeSemanticAtomicBatch"] }
-      semantic.executeSemanticAtomicBatch = async (items: readonly AtomicBatchCommand[]) => {
+      // `io` rides in TransactionOptions: an expired or aborted io never opens the transaction, and the deadline sets its statement_timeout.
+      semantic.executeSemanticAtomicBatch = async (items: readonly AtomicBatchCommand[], io?: IoContext) => {
         const commands = validateSemanticCommands(items)
         return provider.runInTransaction((scoped) => applySemanticCommands(commands, createPgSemanticDialect({
           resolve: (name, namespace) => args.registry.get(name, namespace),
@@ -193,10 +193,10 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
           tables: args,
           session: getDrizzleSession(scoped),
           persistence: scoped,
-        }), "postgresql"))
+        }), "postgresql"), io === undefined ? undefined : { io })
       }
     }
-    sessionByProvider.set(provider, session)
+    pgSessions.register(provider, session)
     return provider
   }
 

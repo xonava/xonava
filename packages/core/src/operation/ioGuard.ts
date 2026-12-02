@@ -106,18 +106,26 @@ export function guardIo<T extends object>(port: T, spec: IoSpec<T>, binding: IoG
     const slot = Object.hasOwn(spec, property) ? (spec as Readonly<Record<string | symbol, IoSlot>>)[property] : undefined
     const wrapper = slot === undefined
       ? (...args: unknown[]): unknown => Reflect.apply(value, port, args)
-      : (...args: unknown[]): unknown => {
-        const io = mergeIoContext(binding.io, explicitIo(args, slot))
-        try {
-          assertIoActive(io, binding.clock)
-        } catch (error) {
-          return Promise.reject(error)
-        }
-        return Reflect.apply(value, port, io === undefined ? args : withIo(args, slot, io))
-      }
+      : guardedCall(port, value as (...args: unknown[]) => unknown, slot, binding)
     wrappers.set(property, wrapper)
     return wrapper
   })
+}
+
+/**
+ * One guarded method call: the merged bound and per-call `io` is checked before `method` runs, and `method` receives it at
+ * `slot`. A failed check rejects without calling `method`. Shared by `guardIo` and the persistence guard's batch methods.
+ */
+export function guardedCall(target: object, method: (...args: unknown[]) => unknown, slot: IoSlot, binding: IoGuardBinding): (...args: unknown[]) => Promise<unknown> {
+  return (...args: unknown[]): Promise<unknown> => {
+    const io = mergeIoContext(binding.io, explicitIo(args, slot))
+    try {
+      assertIoActive(io, binding.clock)
+    } catch (error) {
+      return Promise.reject(error)
+    }
+    return Reflect.apply(method, target, io === undefined ? args : withIo(args, slot, io)) as Promise<unknown>
+  }
 }
 
 /**

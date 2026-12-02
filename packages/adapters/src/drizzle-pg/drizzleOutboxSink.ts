@@ -6,7 +6,7 @@ import type { DrizzleSessionLike } from "./drizzleRepository"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import { getTableColumns, sql, type AnyColumn } from "drizzle-orm"
 import { ConfigurationError } from "@xonava/core/domain"
-import { getDrizzleSession } from "./drizzlePersistenceProvider"
+import { pgSessions } from "./pgSessions"
 import { assertOutboxFingerprintMatches, assertOutboxProtectedFields, fingerprintOutboxRecord, outboxProvenanceColumn } from "../drizzle-shared/outbox"
 export type OutboxFingerprintRecord = Pick<OutboxRecord, "type" | "version" | "scopeId" | "aggregateType" | "aggregateId" | "payload">
 export { fingerprintOutboxRecord as computeOutboxFingerprint }
@@ -76,7 +76,7 @@ export function createDrizzleOutboxSinkFactory(
 ): OutboxSinkFactory {
   return {
     create(persistence: PersistenceProvider) {
-      const session = getDrizzleSession(persistence)
+      const session = pgSessions.resolve(persistence)
       return new DrizzleOutboxSink(session, table, mapRecord)
     },
   }

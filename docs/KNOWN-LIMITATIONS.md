@@ -518,7 +518,7 @@ A deadline is therefore checked before the I/O and not during it wherever the ta
 transaction that has outlived its deadline or signal is never committed by core, and a multi-call operation stops at
 its next call. `COMMIT` is not interrupted. `CacheService` does not take an `io` yet (its single-flight resolvers are
 shared between callers); the `CacheAdapter` port does. `SecretProvider`, `HealthPort` and `ObjectStore` keep their own
-existing `signal` and numeric `deadline` options. The atomic-batch execution methods take no `io` yet.
+existing `signal` and numeric `deadline` options. The atomic-batch execution methods take `io` like every other port: PostgreSQL and MySQL run them in a transaction and inherit its deadline handling, and D1 checks before its batch.
 
 ### Tracing
 

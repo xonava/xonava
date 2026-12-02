@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { ConfigurationError, ForbiddenError, ValidationError, ConflictError, encodeExecutionScopeId, type Principal, type RequestContext } from "../../domain"
+import { ConfigurationError, ForbiddenError, ValidationError, ConflictError, TimeoutError, encodeExecutionScopeId, type Principal, type RequestContext } from "../../domain"
 import { Predicate, type PredicateNode } from "../../domain/predicate"
 import type { AtomicBatchProvider, AtomicBatchResult } from "../../persistence"
 import {
@@ -8,6 +8,7 @@ import {
 import type { RuntimeCapabilities } from "../../bootstrap/runtimeCapabilities"
 import { createAuthorizedExecutionPlan, createUnrestrictedMutationPlan } from "../../security"
 import { createOperationContext } from "../operationContext"
+import { createExecutionDeadline } from "../deadline"
 import { runOperation } from "../operationPipeline"
 import { validateOperationDefinition } from "../validateOperationDefinition"
 import type { AuthorizationDecision } from "../operationDefinition"
@@ -529,5 +530,58 @@ describe("semantic atomic batch: markers, outbox and results", () => {
       await expect(exec(2)).resolves.toBe(1)
       await expect(exec(1)).rejects.toThrow("2 > 1")
     })
+  })
+})
+
+describe("semantic atomic batch: io", () => {
+  it("hands the batch call the run's own signal and deadline, by identity", async () => {
+    const provider = createSemanticTestProvider(seedRows())
+    const spy = vi.spyOn(provider, "executeSemanticAtomicBatch")
+    const controller = new AbortController()
+    const deadline = createExecutionDeadline(new Date("2031-01-01T00:00:00.000Z"))
+    const operation = createOperationContext({ persistence: provider, runtimeCapabilities, request: { ...request("semantic"), signal: controller.signal }, deadline })
+    await runOperation({
+      operation,
+      definition: { key: "semantic", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, commands: "semantic", authorization: { authorize: vi.fn(async () => ({ allowed: true as const, plan: unrestricted() })) }, prepare: () => ({ commands: [updateCommand({ entity, id: "1", values: { title: "x" } })], result: { ok: true } }) } as never,
+      input: {},
+    })
+    const io = spy.mock.calls[0]![1] as { signal?: AbortSignal; deadline?: { expiresAt: Date } }
+    // The batch carries the run's signal: aborting the request aborts it, and the deadline is the run's.
+    expect(io.signal).toBeInstanceOf(AbortSignal)
+    controller.abort()
+    expect(io.signal!.aborted).toBe(true)
+    expect(io.deadline!.expiresAt.getTime()).toBe(deadline.expiresAt.getTime())
+  })
+
+  it("makes no batch call when the deadline passes after the last check before the batch", async () => {
+    let now = Date.parse("2030-01-01T00:00:00.000Z")
+    const provider = createSemanticTestProvider(seedRows())
+    const spy = vi.spyOn(provider, "executeSemanticAtomicBatch")
+    await expect(runOperation({
+      operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("semantic"), clock: { now: () => new Date(now) }, commitMarkers: [{ name: "late", fence: async () => { now += 365 * 24 * 60 * 60 * 1000 } }] } as never),
+      definition: { key: "semantic", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, commands: "semantic", authorization: { authorize: vi.fn(async () => ({ allowed: true as const, plan: unrestricted() })) }, prepare: () => ({ commands: [updateCommand({ entity, id: "1", values: { title: "x" } })], result: { ok: true } }) } as never,
+      input: {},
+    })).rejects.toBeInstanceOf(TimeoutError)
+    expect(spy).not.toHaveBeenCalled()
+  })
+
+  it("makes no batch call when the deadline passes while the batch is being prepared", async () => {
+    let now = Date.parse("2030-01-01T00:00:00.000Z")
+    const clock = { now: () => new Date(now) }
+    const provider = createSemanticTestProvider(seedRows())
+    const spy = vi.spyOn(provider, "executeSemanticAtomicBatch")
+    const authorize = vi.fn(async () => ({ allowed: true as const, plan: unrestricted() }))
+    const prepare = vi.fn(async () => {
+      now += 365 * 24 * 60 * 60 * 1000
+      return { commands: [updateCommand({ entity, id: "1", values: { title: "x" } })], result: { ok: true } }
+    })
+    await expect(runOperation({
+      operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("semantic"), clock }),
+      definition: { key: "semantic", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, commands: "semantic", authorization: { authorize }, prepare } as never,
+      input: {},
+    })).rejects.toBeInstanceOf(TimeoutError)
+    expect(prepare).toHaveBeenCalledTimes(1)
+    expect(spy).not.toHaveBeenCalled()
+    expect(provider.received).toEqual([])
   })
 })

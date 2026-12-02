@@ -6,6 +6,7 @@ import { ioArgs, type IoContext } from "../operation/deadline"
 import type { EntityDescriptor } from "./provider"
 import { isTenantScopedPersistenceProvider, supportsInteractiveTransactions } from "./provider"
 import { registerTenantScopedProvider } from "./tenantScopeBrand"
+import { registerDerivedPersistenceProvider } from "./persistenceRoot"
 import type {
   AtomicBatchPlan,
   AtomicBatchProvider,
@@ -558,7 +559,7 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
     } = scoped
     const commandEncoder = atomicBase.createTenantScopedCommandEncoder?.(tenantId)
     if (commandEncoder) atomicScoped.commandEncoder = commandEncoder
-    atomicScoped.executeAtomicBatch = async (plan: TenantScopedAtomicBatchPlan<unknown>): Promise<AtomicBatchResult> => {
+    atomicScoped.executeAtomicBatch = async (plan: TenantScopedAtomicBatchPlan<unknown>, io?: IoContext): Promise<AtomicBatchResult> => {
       if (!commandEncoder) {
         throw new ConfigurationError(
           "Tenant-scoped atomic batches require an adapter-owned command encoder.",
@@ -589,17 +590,17 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
           throw new ConfigurationError(`Unknown atomic batch item kind ${JSON.stringify((item as { kind?: unknown }).kind)}`)
         }),
       }
-      return atomicBase.executeAtomicBatch!(encodedPlan)
+      return atomicBase.executeAtomicBatch!(encodedPlan, ...ioArgs(io))
     }
   }
 
   if (supportsSemanticAtomicBatch(base)) {
     const semanticBase: SemanticAtomicBatchProvider = base
     const semanticScoped: typeof scoped & { executeSemanticAtomicBatch?: SemanticAtomicBatchProvider["executeSemanticAtomicBatch"] } = scoped
-    semanticScoped.executeSemanticAtomicBatch = async (items: readonly AtomicBatchCommand[]): Promise<readonly AtomicBatchCommandResult[]> => {
+    semanticScoped.executeSemanticAtomicBatch = async (items: readonly AtomicBatchCommand[], io?: IoContext): Promise<readonly AtomicBatchCommandResult[]> => {
       // Every command is validated and attenuated before the first one reaches the adapter.
       const attenuated = items.map((item) => scopeSemanticCommandToTenant(normalizeAtomicBatchCommand(item), tenantId))
-      return semanticBase.executeSemanticAtomicBatch(Object.freeze(attenuated))
+      return semanticBase.executeSemanticAtomicBatch(Object.freeze(attenuated), ...ioArgs(io))
     }
   }
 
@@ -620,6 +621,7 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
   // The provider's identity and attenuation surface must not be rewritable
   // after it has been recognized as tenant-scoped.
   registerTenantScopedProvider(scoped)
+  registerDerivedPersistenceProvider(scoped, base)
   return Object.freeze(scoped)
 }
 

@@ -1,16 +1,17 @@
 import { isTenantScopedPersistenceProvider, type EntityDescriptor, type PersistenceProvider, type TransactionOptions } from "../persistence/provider"
 import { registerTenantScopedProvider } from "../persistence/tenantScopeBrand"
+import { registerDerivedPersistenceProvider } from "../persistence/persistenceRoot"
 import { assertIoActive, type IoContext } from "./deadline"
-import { createReadThroughView, guardIo, mergeIoContext, type IoGuardBinding } from "./ioGuard"
-import { REPOSITORY_IO } from "./ioPorts"
+import { createReadThroughView, guardedCall, guardIo, mergeIoContext, type IoGuardBinding } from "./ioGuard"
+import { ATOMIC_BATCH_IO, REPOSITORY_IO } from "./ioPorts"
 
 const guardedBy = new WeakMap<object, IoContext>()
 
 /**
  * Applies the pre-I/O guard to a persistence provider: every repository method it hands out, and `runInTransaction`
  * (which also guards the provider handed to the transaction callback), fails before the I/O when `binding.io` or the
- * per-call `io` is aborted or past its deadline, and passes the merged `io` down. `executeAtomicBatch` is not guarded here:
- * the atomic-batch execution methods take no `io` yet.
+ * per-call `io` is aborted or past its deadline, and passes the merged `io` down. The atomic-batch execution methods
+ * (`executeAtomicBatch`, `executeSemanticAtomicBatch`) are guarded the same way, by `ATOMIC_BATCH_IO`.
  */
 export function guardPersistenceIo<T extends PersistenceProvider>(persistence: T, binding: IoGuardBinding): T {
   const bound = binding.io
@@ -33,6 +34,9 @@ export function guardPersistenceIo<T extends PersistenceProvider>(persistence: T
         return guarded
       }
     }
+    if (property === "executeAtomicBatch" || property === "executeSemanticAtomicBatch") {
+      return guardedCall(persistence, value as (...args: unknown[]) => unknown, ATOMIC_BATCH_IO[property], binding)
+    }
     if (property === "runInTransaction") {
       return (work: (scoped: PersistenceProvider) => Promise<unknown>, options?: TransactionOptions): Promise<unknown> => {
         const io = mergeIoContext(binding.io, options?.io)
@@ -52,6 +56,7 @@ export function guardPersistenceIo<T extends PersistenceProvider>(persistence: T
   }
   const guarded = createReadThroughView(persistence, read)
   if (isTenantScopedPersistenceProvider(persistence)) registerTenantScopedProvider(guarded)
+  registerDerivedPersistenceProvider(guarded, persistence)
   guardedBy.set(guarded, bound)
   return guarded
 }

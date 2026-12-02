@@ -12,6 +12,7 @@ import * as hono from "../hono"
 import * as fetchAdapter from "../fetch"
 import * as next from "../next"
 import * as express from "../express"
+import * as client from "../client"
 import path from "node:path"
 import { access, readFile } from "node:fs/promises"
 
@@ -82,6 +83,12 @@ describe("packages/adapters package exports", () => {
     const exports = manifest.exports as Record<string, unknown>
     expect(exports["./http/filterInterop"]).toBeUndefined()
     expect(exports["./http/createTenantFrameworkWriteHandler"]).toBeUndefined()
+  })
+
+  it("exports the dependency-free typed client from its own subpath", () => {
+    expect(manifest.exports["./client"]).toEqual({ types: "./dist/client/index.d.ts", default: "./dist/client/index.js" })
+    expect(manifest.peerDependenciesMeta).not.toHaveProperty("client")
+    for (const symbol of ["createCrudClient", "describeCrudClient", "serializeListQuery", "CrudClientMisuseError", "CrudClientTransportError"] as const) expect(typeof client[symbol]).toBe("function")
   })
 
   it("exports the generic HTTP surface", () => {

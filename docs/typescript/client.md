@@ -1,0 +1,55 @@
+# Typed client
+
+`createCrudClient` in `@xonava/adapters/client` is a typed Fetch client for the routes `CRUD()` serves. It is derived from the compiled entity definitions and route bindings, the same inputs `generateOpenApiDocument` reads, so there is no code generation step and it never parses the OpenAPI document. It has no runtime dependencies and uses the global `fetch`. The rule that the client and the document agree is in [OpenAPI description of CRUD routes](../spec/openapi.md#the-typed-client).
+
+```ts
+import { createCrudClient } from "@xonava/adapters/client"
+
+const client = createCrudClient(
+  { orders: { definition: orders, routeBindings: normalization.routeBindings } },
+  { baseUrl: "https://api.example.com", headers: () => ({ authorization: `Bearer ${token()}` }) },
+)
+
+const created = await client.orders.create({ name: "Desk", quantity: 2 })
+if (created.ok && created.outcome === "record") {
+  const { id, version } = created.data
+  const updated = await client.orders.update(id!, { quantity: 3 }, { version: version as number })
+  if (!updated.ok && updated.status === 409) { /* stale version: reload and retry */ }
+}
+```
+
+Each resource has `list(query?)`, `get(id)`, `create(body)`, `update(id, patch, { version })` and `delete(id, { version })`. Options: `baseUrl`, `fetch`, `headers` (an object, or a function called per request), `idempotencyKey` (a key generator) and `credentials`. Every call also takes `{ signal }`.
+
+## Results
+
+A call returns `{ ok: true, status, outcome, data, headers, requestId }` or `{ ok: false, status, error: { code, message, details }, retryAfterSeconds, headers, requestId }`. An HTTP error status, a 409 for a stale version or a 400 for a bad body, is a result with `ok: false`, never an exception. `outcome` is `"page"` (list), `"record"` (get, create, update), `"deleted"`, or `"outside-read-scope"` for a create or update the caller may not read back: the write was applied and `data` is `{ success, reason }`, as in the OpenAPI document. A response that is not the error envelope (a proxy's HTML, say) is `{ ok: false, error: { code: "UNEXPECTED_RESPONSE" } }`.
+
+The client throws only for what is not an answer. `CrudClientTransportError` means the request did not complete (the network failed, the call was aborted) or a success body was unreadable; its `cause` is the original error. `CrudClientMisuseError` means the client was used wrongly and nothing was sent: a missing, negative or non-integer `version`, a missing id, a malformed idempotency key, a route the entity disables, or no `baseUrl`. The promise rejects; the request is never sent.
+
+## Types
+
+Types come from the entity and `CRUD()` types: `create` takes the create body type, `update` the update body type, and `get` and `list` return rows of the detail and list row types. A custom `idParams` schema types the `id` argument by its `id`, and a custom `listQuery` schema types the `list` query (it is then required when the schema has a required field); without them the id is a string and the query is the default one (`page`, `pageSize`, `sorting`, `filters`, `fields`, `consistency`, `cursor`, `before`, `limit`). Query values are sent as text, objects and arrays as JSON, and `fields` comma-separated.
+
+Record fields are optional in the result type. Field-level read policy can omit any field, and `fields` narrows a list, so a type that promised a field would be wrong for some caller. A masked field arrives as a masked string (`j***@example.com`, `***1234`) whatever its declared type, so each field is typed as its declared type or `string`.
+
+## Versions
+
+`update` and `delete` need `{ version }`, the `version` value of the record you read. An entity that enables those routes must declare a version field, so the option is required by the type and checked at runtime. The client sends it as a strong entity tag, `If-Match: "3"`.
+
+## Idempotency
+
+The idempotency policy belongs to the operation. Every CRUD write is `required`, so the client adds an `Idempotency-Key` to `create`, `update` and `delete`: the `idempotencyKey` option of `createCrudClient` if given, else `crypto.randomUUID()`. A header that is not required for an operation (a `derived` or `forbidden` policy) is never sent, even if it is in your default `headers`.
+
+The result of a write, success or failure, carries `idempotencyKey`, and so does a `CrudClientTransportError`. To retry a write whose outcome you do not know, pass the same key; the server replays the first result instead of writing again:
+
+```ts
+const first = await client.orders.create(body).catch((error) => error)
+const key = first.idempotencyKey            // a result or a CrudClientTransportError
+const again = await client.orders.create(body, { idempotencyKey: key })
+```
+
+A key reused with a different body is refused with 409 `CONFLICT`.
+
+## What the client needs at runtime
+
+The client reads compiled definitions and route bindings, the same objects the server mounts. Import them from a module the browser can load, or build the client on the server or in a worker. `describeCrudClient(resources)` lists the operations the client exposes (path, method, idempotency policy, version header, outcomes), which is what the agreement test compares with the document.

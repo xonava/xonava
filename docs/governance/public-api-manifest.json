@@ -12,6 +12,7 @@
     "@xonava/adapters": [
       ".",
       "./cache",
+      "./client",
       "./d1-certificate",
       "./drizzle-d1",
       "./drizzle-d1-build",
