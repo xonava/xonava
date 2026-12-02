@@ -111,15 +111,15 @@ describe("D1 job store: start", () => {
     expect(await f.store.start!({ jobId: "j1", workerId: "w", claimToken: "t" })).toEqual({ applied: false, reason: "INVALID_STATE" })
   })
 
-  it("a current claim that is already started is INVALID_STATE, a stale one LEASE_LOST", async () => {
+  it("a current claim that is already started is INVALID_STATE, a stale one fenced-out", async () => {
     const started = build((op) => (op.kind === "select" ? [startedRow] : changes(0)))
     expect(await started.store.start!({ jobId: "j1", workerId: "w", claimToken: "t" })).toEqual({ applied: false, reason: "INVALID_STATE" })
     expect(started.ops.map((op) => op.kind)).toEqual(["update", "select"])
     expect(whereOf(started.ops[1])).toEqual({ sql: `(${OWNED} and ${J}"lease_expires_at" > ${CUR})`, params: ["j1", "w", "t", "running"] })
     const stale = build((op) => (op.kind === "select" ? [] : changes(0)))
-    expect(await stale.store.start!({ jobId: "j1", workerId: "w", claimToken: "stale" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await stale.store.start!({ jobId: "j1", workerId: "w", claimToken: "stale" })).toEqual({ applied: false, reason: "fenced-out" })
     const noRows = build(() => [], { returning: () => [] })
-    expect(await noRows.store.start!({ jobId: "j1", workerId: "w", claimToken: "stale" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await noRows.store.start!({ jobId: "j1", workerId: "w", claimToken: "stale" })).toEqual({ applied: false, reason: "fenced-out" })
   })
 
   it("validates the worker id before touching the database", async () => {

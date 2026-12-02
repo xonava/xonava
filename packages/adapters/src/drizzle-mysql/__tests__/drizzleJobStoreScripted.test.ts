@@ -215,7 +215,7 @@ describe("MySQL job store: transitions", () => {
     expect(ok.calls[0]!.params[0]).toBe('{"ok":true}')
     expect(ok.calls[1]!.sql).toContain("INSERT INTO `job_executions`")
     const lost = createScriptedMySqlPool(() => header(0))
-    expect(await new DrizzleMySqlJobStore(lost.pool as never, { executionHistory: "best_effort" }).markFailed({ ...completion, status: "failed", error: "x" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await new DrizzleMySqlJobStore(lost.pool as never, { executionHistory: "best_effort" }).markFailed({ ...completion, status: "failed", error: "x" })).toEqual({ applied: false, reason: "fenced-out" })
     const noHistory = createScriptedMySqlPool((call) => { if (call.sql.startsWith("INSERT INTO `job_executions`")) throw Object.assign(new Error("secret table text"), { code: "ER_NO_SUCH_TABLE", errno: 1146 }); return header(1) })
     const degraded = await new DrizzleMySqlJobStore(noHistory.pool as never, { executionHistory: "best_effort" }).markRetrying({ ...completion, error: "e", nextAttemptAt: RUN_AT })
     expect(degraded).toMatchObject({ applied: true, historyError: "Execution history persistence failed (provider code ER_NO_SUCH_TABLE)" })
@@ -237,9 +237,9 @@ describe("MySQL job store: transitions", () => {
     expect(scripted.calls.find((call) => call.sql.includes("status='retrying'"))!.sql).toContain("attempt<max_attempts")
   })
 
-  it("required transitions roll back and report LEASE_LOST or a sanitized HISTORY_FAILED", async () => {
+  it("required transitions roll back and report fenced-out or a sanitized HISTORY_FAILED", async () => {
     const lost = createScriptedMySqlPool(() => header(0))
-    expect(await new DrizzleMySqlJobStore(lost.pool as never).markSucceeded(completion)).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await new DrizzleMySqlJobStore(lost.pool as never).markSucceeded(completion)).toEqual({ applied: false, reason: "fenced-out" })
     expect(lost.events).toEqual(["begin", "rollback", "release"])
     const failing = createScriptedMySqlPool((call) => { if (call.sql.startsWith("INSERT INTO `job_executions`")) throw Object.assign(new Error("secret"), { errno: 1146 }); return header(1) })
     const result = await new DrizzleMySqlJobStore(failing.pool as never).markSucceeded(completion)
@@ -266,7 +266,7 @@ describe("MySQL job store: transitions", () => {
     expect(await store.release({ jobId: "j1", workerId: "w", claimToken: "t", nextAttemptAt: RUN_AT, reason: "r".repeat(600) })).toEqual({ applied: true })
     expect((scripted.calls[0]!.params[1] as string).length).toBe(512)
     const lost = new DrizzleMySqlJobStore(createScriptedMySqlPool(() => header(0)).pool as never)
-    expect(await lost.release({ jobId: "j1", workerId: "w", claimToken: "t", nextAttemptAt: RUN_AT, reason: "x" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await lost.release({ jobId: "j1", workerId: "w", claimToken: "t", nextAttemptAt: RUN_AT, reason: "x" })).toEqual({ applied: false, reason: "fenced-out" })
   })
 })
 

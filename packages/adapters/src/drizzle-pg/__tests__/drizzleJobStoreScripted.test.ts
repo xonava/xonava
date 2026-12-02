@@ -195,7 +195,7 @@ describe("PostgreSQL job store: claiming and leases", () => {
     const { store, ops } = build(() => affected(1))
     expect(await store.release({ jobId: "j", workerId: "w", claimToken: "t", nextAttemptAt: RUN_AT, reason: "bad\u0000reason" })).toEqual({ applied: true })
     expect((ops[0]!.set as Record<string, unknown>).lastError).toBe("bad�reason")
-    expect(await build(() => affected(0)).store.release({ jobId: "j", workerId: "w", claimToken: "t", nextAttemptAt: RUN_AT, reason: "x" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await build(() => affected(0)).store.release({ jobId: "j", workerId: "w", claimToken: "t", nextAttemptAt: RUN_AT, reason: "x" })).toEqual({ applied: false, reason: "fenced-out" })
   })
 })
 
@@ -214,11 +214,11 @@ describe("PostgreSQL job store: best-effort transitions", () => {
     expect(ops[4]!.set).toMatchObject({ status: "dead_letter", lastError: "fatal" })
   })
 
-  it("reports LEASE_LOST when the fence matches nothing and tolerates a failing history insert", async () => {
+  it("reports fenced-out when the fence matches nothing and tolerates a failing history insert", async () => {
     const lost = build(() => affected(0))
-    expect(await lost.store.markSucceeded(args)).toEqual({ applied: false, reason: "LEASE_LOST" })
-    expect(await lost.store.markRetrying({ ...args, error: "e", nextAttemptAt: RUN_AT })).toEqual({ applied: false, reason: "LEASE_LOST" })
-    expect(await lost.store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await lost.store.markSucceeded(args)).toEqual({ applied: false, reason: "fenced-out" })
+    expect(await lost.store.markRetrying({ ...args, error: "e", nextAttemptAt: RUN_AT })).toEqual({ applied: false, reason: "fenced-out" })
+    expect(await lost.store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "fenced-out" })
     expect(lost.ops.every((op) => op.kind === "update")).toBe(true)
     const degraded = build((op) => { if (op.kind === "insert") throw new Error("history down"); return affected(1) })
     expect(await degraded.store.markSucceeded(args)).toMatchObject({ applied: true })
@@ -260,9 +260,9 @@ describe("PostgreSQL job store: required history", () => {
     expect(requests.map((request) => (request.updateSet as { status: string }).status)).toEqual(["succeeded", "retrying", "failed"])
   })
 
-  it("reports LEASE_LOST for unapplied transitions and a coded HISTORY_FAILED for failures", async () => {
+  it("reports fenced-out for unapplied transitions and a coded HISTORY_FAILED for failures", async () => {
     const unapplied = build(() => [], { history: "required", atomic: () => ({ applied: false, historyId: "x" }) })
-    expect(await unapplied.store.markSucceeded(args)).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await unapplied.store.markSucceeded(args)).toEqual({ applied: false, reason: "fenced-out" })
     const failing = build(() => [], { history: "required", atomic: () => { throw Object.assign(new Error("secret table text"), { code: "23505" }) } })
     const result = await failing.store.markFailed({ ...args, status: "failed", error: "x" })
     expect(result).toMatchObject({ applied: false, reason: "HISTORY_FAILED", historyError: "Execution history persistence failed (CONFLICT)" })

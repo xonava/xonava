@@ -111,7 +111,7 @@ describe("D1 schedule store on a real SQLite engine", () => {
     insert("s1", { remaining_occurrences: 5 })
     const [claim] = await store.claimDueSchedules(claimArgs)
     const next = new Date(Date.now() + 3_600_000)
-    const advance = { scheduleId: "s1", workerId: "w1", claimToken: claim!.claimToken, nextRunAt: next, lastRunAt: new Date(), lastStatus: "fired", occurrencesFired: 2 }
+    const advance = { scheduleId: "s1", fence: claim!.fence!, nextRunAt: next, lastRunAt: new Date(), lastStatus: "fired", occurrencesFired: 2 }
     expect(await store.advanceSchedule({ ...advance, claimToken: "stale" } as never)).toBe(false)
     expect(await store.advanceSchedule({ ...advance, claimToken: "" } as never)).toBe(false)
     expect(await store.advanceSchedule(advance as never)).toBe(true)
@@ -124,7 +124,7 @@ describe("D1 schedule store on a real SQLite engine", () => {
     insert("s1", { remaining_occurrences: 1 })
     const [claim] = await store.claimDueSchedules(claimArgs)
     const retryAt = new Date(Date.now() + 600_000)
-    expect(await store.advanceSchedule({ scheduleId: "s1", workerId: "w1", claimToken: claim!.claimToken, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "failed", lastError: "boom", retryAt } as never)).toBe(true)
+    expect(await store.advanceSchedule({ scheduleId: "s1", fence: claim!.fence!, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "failed", lastError: "boom", retryAt } as never)).toBe(true)
     expect(state("s1")).toMatchObject({ last_status: "failed", last_error: "boom", lease_expires_at: retryAt.getTime(), remaining_occurrences: 1 })
     expect(await store.claimDueSchedules(claimArgs)).toEqual([])
   })
@@ -146,17 +146,17 @@ describe("D1 schedule store on a real SQLite engine", () => {
     expect(fresh!.consecutiveFailures).toBe(3)
     expect(await fail("w1", stale!.claimToken)).toBe(false)
     expect(await fail("w2", stale!.claimToken)).toBe(false)
-    expect(await store.advanceSchedule({ scheduleId: "s1", workerId: "w1", claimToken: stale!.claimToken, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "fired" } as never)).toBe(false)
+    expect(await store.advanceSchedule({ scheduleId: "s1", fence: stale!.fence!, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "fired" } as never)).toBe(false)
     expect(state("s1").failure_count).toBe(3)
-    expect(await store.renewScheduleLease({ scheduleId: "s1", workerId: "w2", claimToken: fresh!.claimToken, now: new Date(), extendByMs: 60_000 })).toBe(true)
+    expect(await store.renewScheduleLease({ scheduleId: "s1", fence: fresh!.fence!, now: new Date(), extendByMs: 60_000 })).toBe(true)
     expect(state("s1").failure_count).toBe(3)
-    expect(await store.advanceSchedule({ scheduleId: "s1", workerId: "w2", claimToken: fresh!.claimToken, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "fired" } as never)).toBe(true)
+    expect(await store.advanceSchedule({ scheduleId: "s1", fence: fresh!.fence!, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "fired" } as never)).toBe(true)
     expect(state("s1").failure_count).toBe(0)
     // A release leaves the counter as it is.
     const [failing] = await store.claimDueSchedules(claimArgs)
     expect(await fail("w1", failing!.claimToken)).toBe(true)
     const [released] = await store.claimDueSchedules(claimArgs)
-    expect(await store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: released!.claimToken })).toBe(true)
+    expect(await store.releaseSchedule({ scheduleId: "s1", fence: released!.fence! })).toBe(true)
     expect(state("s1").failure_count).toBe(1)
   })
 
@@ -165,7 +165,7 @@ describe("D1 schedule store on a real SQLite engine", () => {
     insert("s1", { failure_count: 2_147_483_646 })
     for (const expected of [2_147_483_647, 2_147_483_647]) {
       const [claim] = await store.claimDueSchedules(claimArgs)
-      expect(await store.advanceSchedule({ scheduleId: "s1", workerId: "w1", claimToken: claim!.claimToken, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "failed", retryAt: new Date(PAST) } as never)).toBe(true)
+      expect(await store.advanceSchedule({ scheduleId: "s1", fence: claim!.fence!, nextRunAt: new Date(PAST), lastRunAt: new Date(), lastStatus: "failed", retryAt: new Date(PAST) } as never)).toBe(true)
       expect(state("s1").failure_count).toBe(expected)
     }
     expect((await store.claimDueSchedules(claimArgs))[0]!.consecutiveFailures).toBe(2_147_483_647)
@@ -175,7 +175,7 @@ describe("D1 schedule store on a real SQLite engine", () => {
     const { store, insert, state } = await build()
     insert("s1")
     const [claim] = await store.claimDueSchedules(claimArgs)
-    const lease = { scheduleId: "s1", workerId: "w1", claimToken: claim!.claimToken }
+    const lease = { scheduleId: "s1", fence: claim!.fence! }
     const before = Number(state("s1").lease_expires_at)
     expect(await store.renewScheduleLease({ now: new Date(), ...lease, extendByMs: 3_600_000 })).toBe(true)
     expect(Number(state("s1").lease_expires_at)).toBeGreaterThan(before + 3_000_000)

@@ -518,10 +518,10 @@ describe("job store required-history transitions", () => {
     expect(f.ops).toEqual([])
   })
 
-  it("an unapplied atomic transition is LEASE_LOST and an atomic failure is a coded HISTORY_FAILED", async () => {
+  it("an unapplied atomic transition is fenced-out and an atomic failure is a coded HISTORY_FAILED", async () => {
     const unapplied = build(() => [], { history: "required", atomic: () => ({ applied: false, historyId: "x" }) })
-    expect(await unapplied.store.markRetrying({ ...args, error: "e", nextAttemptAt: RUN_AT })).toEqual({ applied: false, reason: "LEASE_LOST" })
-    expect(await unapplied.store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await unapplied.store.markRetrying({ ...args, error: "e", nextAttemptAt: RUN_AT })).toEqual({ applied: false, reason: "fenced-out" })
+    expect(await unapplied.store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "fenced-out" })
     const failing = build(() => [], { history: "required", atomic: () => { throw Object.assign(new Error("secret"), { code: "40001" }) } })
     for (const result of [
       await failing.store.markSucceeded(args),

@@ -194,7 +194,7 @@ describe("D1 job-store idempotency lookup", () => {
            ? { jobId: "job-1", workerId: "worker-1", claimToken: "claim-1", attempt: 2, nextAttemptAt: new Date(), error: "retry" }
            : { jobId: "job-1", workerId: "worker-1", claimToken: "claim-1", attempt: 2, status: "failed" as const, error: "failed" }
 
-      await expect(store[method](args as never)).resolves.toEqual({ applied: false, reason: "LEASE_LOST" })
+      await expect(store[method](args as never)).resolves.toEqual({ applied: false, reason: "fenced-out" })
 
       const query = new SQLiteSyncDialect().sqlToQuery(getWhere() as SQL<unknown>)
       expect(query.sql).toContain('"platform_jobs"."attempts" = ?')
@@ -367,7 +367,7 @@ describe("job release without consuming an attempt", () => {
 
   it("reports a lost lease when the fenced update matches nothing", async () => {
     const { store } = createStore({ affectedRows: 0 })
-    await expect(store.release({ jobId: "j1", workerId: "w", claimToken: "stale", nextAttemptAt: new Date(), reason: "x" })).resolves.toEqual({ applied: false, reason: "LEASE_LOST" })
+    await expect(store.release({ jobId: "j1", workerId: "w", claimToken: "stale", nextAttemptAt: new Date(), reason: "x" })).resolves.toEqual({ applied: false, reason: "fenced-out" })
   })
 })
 

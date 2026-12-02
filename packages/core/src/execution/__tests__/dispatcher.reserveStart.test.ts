@@ -3,6 +3,8 @@ import { dispatchDueJobs } from "../dispatcher"
 import { ConfigurationError } from "../../domain/errors"
 import { createJobRegistry } from "../jobRegistry"
 import type { ClaimDueJobsArgs, JobDefinition, JobStore, JobTransitionResult, StartJobArgs, JobStartResult, StoredJob } from "../types"
+import { holdsJobFence, jobFenceOf } from "./fenceFixtures"
+import type { FencingToken } from "../../domain/fencing"
 import { withTestAuthority } from "./authorityFixtures"
 
 const requester = { scope: "system" as const }
@@ -27,12 +29,12 @@ class ReservingStore implements JobStore {
       ...overrides,
     })
   }
-  private live(token: string, worker: string): boolean {
-    return this.job.status === "running" && this.job.claimToken === token && this.job.leaseOwner === worker && this.job.leaseExpiresAt!.getTime() > this.clock
+  private live(fence: FencingToken): boolean {
+    return this.job.status === "running" && holdsJobFence(this.job, fence) && this.job.leaseExpiresAt!.getTime() > this.clock
   }
   private snapshot(): StoredJob {
     const reserved = this.job.status === "running" && this.job.startedAt === null
-    return { ...this.job, reserved, attemptsCompleted: reserved ? this.job.currentAttempt : Math.max(0, this.job.currentAttempt - 1) }
+    return { ...this.job, fence: jobFenceOf(this.job), reserved, attemptsCompleted: reserved ? this.job.currentAttempt : Math.max(0, this.job.currentAttempt - 1) }
   }
   enqueue = vi.fn()
   getById = vi.fn()
@@ -51,19 +53,19 @@ class ReservingStore implements JobStore {
   }
   async start(args: StartJobArgs): Promise<JobStartResult> {
     this.calls.push("start")
-    if (!this.live(args.claimToken, args.workerId)) return { applied: false, reason: "LEASE_LOST" }
+    if (!this.live(args.fence)) return { applied: false, reason: "fenced-out" }
     if (this.job.startedAt !== null) return { applied: false, reason: "INVALID_STATE" }
     this.job = { ...this.job, currentAttempt: this.job.currentAttempt + 1, startedAt: args.now ?? new Date(this.clock) }
     return { applied: true, job: this.snapshot() }
   }
-  async renewLease(args: { jobId: string; workerId: string; claimToken: string; extendByMs: number }): Promise<boolean> {
+  async renewLease(args: { jobId: string; fence: FencingToken; extendByMs: number }): Promise<boolean> {
     this.calls.push("renewLease")
-    if (!this.live(args.claimToken, args.workerId)) return false
+    if (!this.live(args.fence)) return false
     this.job = { ...this.job, leaseExpiresAt: new Date(this.clock + args.extendByMs) }
     return true
   }
-  private end(args: { workerId: string; claimToken: string; attempt: number }, apply: () => void): JobTransitionResult {
-    if (!this.live(args.claimToken, args.workerId) || this.job.startedAt === null || this.job.currentAttempt !== args.attempt) return { applied: false, reason: "LEASE_LOST" }
+  private end(args: { fence: FencingToken; attempt: number }, apply: () => void): JobTransitionResult {
+    if (!this.live(args.fence) || this.job.startedAt === null || this.job.currentAttempt !== args.attempt) return { applied: false, reason: "fenced-out" }
     apply()
     this.job = { ...this.job, leaseOwner: null, claimToken: null, leaseExpiresAt: null }
     return { applied: true, transitionToken: `transition-${++this.seq}` }
@@ -82,7 +84,7 @@ class ReservingStore implements JobStore {
   }
   async release(args: Parameters<NonNullable<JobStore["release"]>>[0]): Promise<JobTransitionResult> {
     this.calls.push("release")
-    if (!this.live(args.claimToken, args.workerId)) return { applied: false, reason: "LEASE_LOST" }
+    if (!this.live(args.fence)) return { applied: false, reason: "fenced-out" }
     const started = this.job.startedAt !== null
     this.job = { ...this.job, status: "retrying", currentAttempt: started ? Math.max(0, this.job.currentAttempt - 1) : this.job.currentAttempt, nextAttemptAt: args.nextAttemptAt, lastError: args.reason, leaseOwner: null, claimToken: null, leaseExpiresAt: null }
     return { applied: true }
@@ -128,7 +130,7 @@ describe("dispatcher with a reserve/start store", () => {
       store.start = async (): Promise<JobStartResult> => {
         if (failure === "throws") throw new Error("database down")
         if (failure === "no-job") return { applied: true }
-        return failure === "rejected" ? { applied: false, reason: "LEASE_LOST" } : { applied: false, reason: "INVALID_STATE" }
+        return failure === "rejected" ? { applied: false, reason: "fenced-out" } : { applied: false, reason: "INVALID_STATE" }
       }
       const result = await dispatch(store, registry)
       expect(result, failure).toMatchObject({ claimed: 1, leaseLost: 1, succeeded: 0 })
@@ -211,7 +213,7 @@ describe("dispatcher with a reserve/start store", () => {
     const [reserved] = await store.claimDue({ limit: 1, workerId: "w1", leaseDurationMs: 1_000, requester })
     expect(reserved).toMatchObject({ reserved: true, currentAttempt: 0, startedAt: null })
     store.clock += 1_001
-    await expect(store.start({ jobId: reserved!.id, workerId: "w1", claimToken: reserved!.claimToken! })).resolves.toEqual({ applied: false, reason: "LEASE_LOST" })
+    await expect(store.start({ jobId: reserved!.id, fence: reserved!.fence! })).resolves.toEqual({ applied: false, reason: "fenced-out" })
     expect(store.job.currentAttempt).toBe(0)
     // Even with a budget of one attempt the job is still runnable.
     const registry = createJobRegistry()

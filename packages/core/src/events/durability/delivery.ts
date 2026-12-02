@@ -1,4 +1,5 @@
-import { ConfigurationError, ConflictError, StaleClaimError } from "../../domain/errors"
+import { ConfigurationError, ConflictError } from "../../domain/errors"
+import { FencedOutError, createFencingToken, fencingResource, fencingTokensEqual, isFencingToken, type FencingToken } from "../../domain/fencing"
 import { canonicalJsonString } from "../../serialization/canonicalJson"
 import type { DurableAuthorityProvenanceV1 } from "../../domain"
 import { assertIssuedDurableExecutionAuthority, type DurableExecutionAuthorityV1 } from "../../security/durableExecutionAuthority"
@@ -80,11 +81,27 @@ export function isDeliveryClaimable(record: Claimable, now: Date): boolean {
   return record.state === "claimed" && record.claim !== null && time >= Date.parse(record.claim.leaseExpiresAt)
 }
 
-/** Throws StaleClaimError unless `token` is the live, unexpired claim. */
-export function assertDeliveryClaimAlive(record: Claimed, token: string, now: Date): void {
-  const time = validTime(now)
-  if (record.state !== "claimed" || record.claim === null || record.claim.token !== token || time >= Date.parse(record.claim.leaseExpiresAt)) throw new StaleClaimError()
+/** The fence of an inbox record's live claim (resource `inbox:<scope>:<consumer>:<message>`), or null while it holds none. */
+export function inboxClaimFence(record: Pick<InboxRecord, "scopeId" | "consumerKey" | "messageId" | "claim">): FencingToken | null {
+  return record.claim === null ? null : createFencingToken(fencingResource("inbox", record.scopeId, record.consumerKey, record.messageId), record.claim.owner, record.claim.token)
 }
+
+/** The fence of an outbox delivery's live claim (resource `outbox:<scope>:<message>`), or null while it holds none. */
+export function outboxClaimFence(record: Pick<OutboxDeliveryRecord, "scopeId" | "envelope" | "claim">): FencingToken | null {
+  return record.claim === null ? null : createFencingToken(fencingResource("outbox", record.scopeId, record.envelope.messageId), record.claim.owner, record.claim.token)
+}
+
+/** Throws FencedOutError unless `fence` is the live, unexpired claim: same resource, owner and token. */
+function assertAlive(record: Claimed, live: FencingToken | null, fence: FencingToken, now: Date): void {
+  const time = validTime(now)
+  if (record.state !== "claimed" || record.claim === null || live === null || !isFencingToken(fence) || !fencingTokensEqual(live, fence) || time >= Date.parse(record.claim.leaseExpiresAt)) throw new FencedOutError(undefined, isFencingToken(fence) ? fence.resource : undefined)
+}
+
+/** Throws FencedOutError unless `fence` is the inbox record's live, unexpired claim. */
+export function assertInboxClaimAlive(record: InboxRecord, fence: FencingToken, now: Date): void { assertAlive(record, inboxClaimFence(record), fence, now) }
+
+/** Throws FencedOutError unless `fence` is the outbox delivery's live, unexpired claim. */
+export function assertOutboxClaimAlive(record: OutboxDeliveryRecord, fence: FencingToken, now: Date): void { assertAlive(record, outboxClaimFence(record), fence, now) }
 
 function newClaim(args: { owner: string; token: string; leaseMs: number; now: Date }): InboxClaim {
   const time = validTime(args.now)
@@ -155,14 +172,14 @@ export function claimOutboxDelivery(record: OutboxDeliveryRecord, args: Delivery
   return { ...withoutRetryTime(record), state: "claimed", attempt: record.attempt + 1, claim: newClaim(args) }
 }
 
-export function markOutboxDeliveryPublished(record: OutboxDeliveryRecord, token: string, now: Date): OutboxDeliveryRecord {
-  assertDeliveryClaimAlive(record, token, now)
+export function markOutboxDeliveryPublished(record: OutboxDeliveryRecord, fence: FencingToken, now: Date): OutboxDeliveryRecord {
+  assertOutboxClaimAlive(record, fence, now)
   return { ...withoutRetryTime(record), state: "published", claim: null, publishedAt: iso(now) }
 }
 
 /** Schedules a retry after `delayMs`, or dead-letters once `attempt` has reached `maxAttempts`. */
-export function recordOutboxDeliveryFailure(record: OutboxDeliveryRecord, args: { token: string; code: string; delayMs: number; maxAttempts: number; now: Date }): OutboxDeliveryRecord {
-  assertDeliveryClaimAlive(record, args.token, args.now)
+export function recordOutboxDeliveryFailure(record: OutboxDeliveryRecord, args: { fence: FencingToken; code: string; delayMs: number; maxAttempts: number; now: Date }): OutboxDeliveryRecord {
+  assertOutboxClaimAlive(record, args.fence, args.now)
   const lastFailure = { code: normalizeDeliveryFailureCode(args.code), occurredAt: iso(args.now) }
   if (record.attempt >= attemptLimit(args.maxAttempts)) return { ...withoutRetryTime(record), state: "dead_lettered", claim: null, lastFailure }
   return { ...record, state: "retry_scheduled", claim: null, nextAttemptAt: iso(new Date(validTime(args.now) + retryDelay(args.delayMs))), lastFailure }
@@ -186,8 +203,8 @@ export function claimInboxRecord(record: InboxRecord, args: DeliveryClaimArgs): 
   return { ...withoutRetryTime(record), state: "claimed", attempt: record.attempt + 1, claim: newClaim(args), lastObservedAt: iso(args.now) }
 }
 
-export function renewInboxClaim(record: InboxRecord, args: { token: string; leaseMs: number; now: Date }): InboxRecord {
-  assertDeliveryClaimAlive(record, args.token, args.now)
+export function renewInboxClaim(record: InboxRecord, args: { fence: FencingToken; leaseMs: number; now: Date }): InboxRecord {
+  assertInboxClaimAlive(record, args.fence, args.now)
   return { ...record, claim: { ...record.claim!, leaseExpiresAt: iso(new Date(validTime(args.now) + leaseDuration(args.leaseMs))) }, lastObservedAt: iso(args.now) }
 }
 
@@ -201,8 +218,8 @@ function replayAttribution(record: InboxRecord): { replay?: InboxReplayAttributi
 }
 
 /** The local mutation committed in the same transaction: mark processed and record history. */
-export function acknowledgeInboxRecord(record: InboxRecord, token: string, now: Date): InboxRecord {
-  assertDeliveryClaimAlive(record, token, now)
+export function acknowledgeInboxRecord(record: InboxRecord, fence: FencingToken, now: Date): InboxRecord {
+  assertInboxClaimAlive(record, fence, now)
   return { ...withoutRetryTime(record), state: "processed", claim: null, processedAt: iso(now), lastObservedAt: iso(now), history: [...record.history, { generation: record.replayGeneration, terminalState: "processed", at: iso(now), ...replayAttribution(record) }] }
 }
 
@@ -211,15 +228,15 @@ function deadLettered(record: InboxRecord, code: string, now: Date): InboxRecord
   return { ...withoutRetryTime(record), state: "dead_lettered", claim: null, deadLetteredAt: iso(now), lastFailure: failure, lastObservedAt: iso(now), history: [...record.history, { generation: record.replayGeneration, terminalState: "dead_lettered", at: iso(now), failure, ...replayAttribution(record) }] }
 }
 
-export function scheduleInboxRetry(record: InboxRecord, args: { token: string; code: string; delayMs: number; maxAttempts: number; now: Date }): InboxRecord {
-  assertDeliveryClaimAlive(record, args.token, args.now)
+export function scheduleInboxRetry(record: InboxRecord, args: { fence: FencingToken; code: string; delayMs: number; maxAttempts: number; now: Date }): InboxRecord {
+  assertInboxClaimAlive(record, args.fence, args.now)
   if (record.attempt >= attemptLimit(args.maxAttempts)) return deadLettered(record, args.code, args.now)
   const failure: InboxFailure = { code: normalizeDeliveryFailureCode(args.code), retryable: true, occurredAt: iso(args.now) }
   return { ...record, state: "retry_scheduled", claim: null, nextAttemptAt: iso(new Date(validTime(args.now) + retryDelay(args.delayMs))), lastFailure: failure, lastObservedAt: iso(args.now) }
 }
 
-export function deadLetterInboxRecord(record: InboxRecord, args: { token: string; code: string; now: Date }): InboxRecord {
-  assertDeliveryClaimAlive(record, args.token, args.now)
+export function deadLetterInboxRecord(record: InboxRecord, args: { fence: FencingToken; code: string; now: Date }): InboxRecord {
+  assertInboxClaimAlive(record, args.fence, args.now)
   return deadLettered(record, args.code, args.now)
 }
 

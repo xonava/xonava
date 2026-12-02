@@ -172,8 +172,6 @@ export async function materializeDueSchedules(args: {
       renewal = startLeaseRenewal({
         scheduleStore: args.scheduleStore,
         claim,
-        claimToken: claim.claimToken,
-        workerId: args.workerId,
         leaseDurationMs,
         clock: args.renewalClock ?? systemScheduleRenewalClock,
       })
@@ -184,7 +182,7 @@ export async function materializeDueSchedules(args: {
       const isCalendarExcluded = async (occurrence: Date): Promise<boolean> => calendarKey !== undefined && await args.calendarExclusionProvider?.isExcluded(calendarKey, occurrence) === true
       const singleRun = claim.misfirePolicy.type !== "queue_all"
       if (lifecycleExcluded || (singleRun && await isCalendarExcluded(claim.nextRunAt))) {
-        await advanceSchedule(args.scheduleStore, { scheduleId: claim.scheduleId, workerId: args.workerId, claimToken: claim.claimToken, nextRunAt: calculateNextRun(claim.cronExpression, now, claim.timezone, args.tzAdapter), lastRunAt: now, lastStatus: "skipped" })
+        await advanceSchedule(args.scheduleStore, { scheduleId: claim.scheduleId, fence: claim.fence, nextRunAt: calculateNextRun(claim.cronExpression, now, claim.timezone, args.tzAdapter), lastRunAt: now, lastStatus: "skipped" })
         result.schedulesProcessed += 1
         continue
       }
@@ -230,8 +228,7 @@ export async function materializeDueSchedules(args: {
       if (decision === "ignore" || decision === "skip") {
         await advanceSchedule(args.scheduleStore, {
           scheduleId: claim.scheduleId,
-          workerId: args.workerId,
-           claimToken: claim.claimToken,
+          fence: claim.fence,
           nextRunAt: calculateNextRun(claim.cronExpression, now, scheduleTz, args.tzAdapter),
           lastRunAt: now,
           lastStatus: "skipped",
@@ -271,8 +268,7 @@ export async function materializeDueSchedules(args: {
       if (occurrences.length === 0) {
         await advanceSchedule(args.scheduleStore, {
           scheduleId: claim.scheduleId,
-          workerId: args.workerId,
-           claimToken: claim.claimToken,
+          fence: claim.fence,
           nextRunAt: calculateNextRun(claim.cronExpression, now, scheduleTz, args.tzAdapter),
           lastRunAt: now,
           lastStatus: "skipped",
@@ -387,8 +383,7 @@ export async function materializeDueSchedules(args: {
       if (!nextRun) throw new ValidationError(`Schedule ${claim.scheduleId} has no future occurrence for its cron expression.`)
       await advanceSchedule(args.scheduleStore, {
         scheduleId: claim.scheduleId,
-        workerId: args.workerId,
-         claimToken: claim.claimToken,
+        fence: claim.fence,
         nextRunAt: nextRun,
         lastRunAt: now,
         lastStatus,
@@ -403,7 +398,7 @@ export async function materializeDueSchedules(args: {
       log.error(`Failed to process schedule`, {
         scheduleId: claim.scheduleId,
         workerId: args.workerId,
-        claimToken: claim.claimToken,
+        fence: claim.fence.resource,
         error: msg,
         leaseLost: isLeaseLost,
       })
@@ -420,8 +415,7 @@ export async function materializeDueSchedules(args: {
         log.warn("Schedule failure backoff", { scheduleId: claim.scheduleId, consecutiveFailures, retryAt: retryAt.toISOString() })
         await args.scheduleStore.advanceSchedule({
           scheduleId: claim.scheduleId,
-          workerId: args.workerId,
-          claimToken: claim.claimToken,
+          fence: claim.fence,
           nextRunAt: claim.nextRunAt,
           lastRunAt: now,
           lastStatus: "failed",
@@ -432,7 +426,7 @@ export async function materializeDueSchedules(args: {
           log.error("Failed to mark schedule failed after processing error", {
             scheduleId: claim.scheduleId,
             workerId: args.workerId,
-            claimToken: claim.claimToken,
+            fence: claim.fence.resource,
             originalError: msg,
             bestEffortError: bestEffortError instanceof Error ? bestEffortError.message : String(bestEffortError),
           })
@@ -514,8 +508,6 @@ interface LeaseRenewal {
 function startLeaseRenewal(args: {
   scheduleStore: ScheduleStore
   claim: FencedScheduleClaim
-  claimToken: string
-  workerId: string
   leaseDurationMs: number
   clock: ScheduleRenewalClock
 }): LeaseRenewal {
@@ -538,8 +530,7 @@ function startLeaseRenewal(args: {
       try {
         const renewal = args.scheduleStore.renewScheduleLease({
           scheduleId: args.claim.scheduleId,
-          workerId: args.workerId,
-          claimToken: args.claimToken,
+          fence: args.claim.fence,
           now: args.clock.now(),
           extendByMs: args.leaseDurationMs,
         })

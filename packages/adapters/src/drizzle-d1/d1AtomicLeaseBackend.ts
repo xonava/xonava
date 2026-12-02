@@ -1,6 +1,6 @@
 import { uuidv7 } from "uuidv7"
-import type { FencedLease, LeaseResourceKey } from "@xonava/core/events"
-import { FencedLeaseStore, type AtomicLeaseBackend } from "../drizzle-shared/fencedLeaseStore"
+import type { LeaseResourceKey } from "@xonava/core/events"
+import { FencedLeaseStore, type AtomicLeaseBackend, type StoredLease } from "../drizzle-shared/fencedLeaseStore"
 import type { D1AtomicDatabase, D1Result } from "./d1AtomicRecordBackend"
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/
@@ -35,7 +35,7 @@ export class D1AtomicLeaseBackend implements AtomicLeaseBackend {
     for (let attempt = 0; attempt < this.maxRetries; attempt += 1) {
       const row = await this.database.prepare(`SELECT lease, revision, ${NOW_MS} AS now_ms FROM ${this.table} WHERE resource_key = ?`).bind(key).first<{ lease: string | null; revision: number; now_ms: number }>()
       const nowMs = row?.now_ms ?? (await this.database.prepare(`SELECT ${NOW_MS} AS now_ms`).first<{ now_ms: number }>())!.now_ms
-      const outcome = change(row?.lease ? JSON.parse(row.lease) as FencedLease : null, new Date(nowMs), uuidv7)
+      const outcome = change(row?.lease ? JSON.parse(row.lease) as StoredLease : null, new Date(nowMs), uuidv7)
       const encoded = outcome.lease === null ? null : JSON.stringify(outcome.lease)
       const statement = row
         ? this.database.prepare(`UPDATE ${this.table} SET lease = ?, revision = revision + 1 WHERE resource_key = ? AND revision = ?`).bind(encoded, key, row.revision)
@@ -46,9 +46,9 @@ export class D1AtomicLeaseBackend implements AtomicLeaseBackend {
     throw new Error("D1 lease transition exceeded retry budget")
   }
 
-  async read(resource: LeaseResourceKey): Promise<{ lease: FencedLease | null; backendNow: Date }> {
+  async read(resource: LeaseResourceKey): Promise<{ lease: StoredLease | null; backendNow: Date }> {
     const row = await this.database.prepare(`SELECT (SELECT lease FROM ${this.table} WHERE resource_key = ?) AS lease, ${NOW_MS} AS now_ms`).bind(this.key(resource)).first<{ lease: string | null; now_ms: number }>()
-    return { lease: row?.lease ? JSON.parse(row.lease) as FencedLease : null, backendNow: new Date(row!.now_ms) }
+    return { lease: row?.lease ? JSON.parse(row.lease) as StoredLease : null, backendNow: new Date(row!.now_ms) }
   }
 }
 

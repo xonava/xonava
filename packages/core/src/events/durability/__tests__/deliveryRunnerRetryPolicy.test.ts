@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import type { FencingToken } from "../../../domain/fencing"
 import { acknowledgeInboxRecord, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord, markOutboxDeliveryPublished, MAX_DELIVERY_RETRY_DELAY_MS, observeInboxRecord, recordOutboxDeliveryFailure, scheduleInboxRetry } from "../delivery"
 import { consumeInboxMessage, deliverOutboxMessage } from "../deliveryRunner"
 import type { InboxKey, InboxPort, InboxRecord } from "../inbox"
@@ -25,9 +26,9 @@ function inboxPort(): InboxPort & { scheduleRetry: ReturnType<typeof vi.fn>; dea
     get: async (key) => rows.get(id(key)) ?? null,
     claim: async (key, owner, leaseMs) => { const next = claimInboxRecord(rows.get(id(key))!, { owner, token: "c1", leaseMs, now: t0 })!; rows.set(id(key), next); return next },
     renew: async () => { throw new Error("unused") },
-    acknowledge: async <T>(key: InboxKey, token: string, mutation: (transaction?: unknown) => Promise<T>) => { const next = acknowledgeInboxRecord(rows.get(id(key))!, token, t0); const result = await mutation("tx"); rows.set(id(key), next); return { record: next, result } },
-    scheduleRetry: vi.fn(async (key: InboxKey, token: string, code: string, delayMs: number, maxAttempts: number) => scheduleInboxRetry(rows.get(id(key))!, { token, code, delayMs, maxAttempts, now: t0 })),
-    deadLetter: vi.fn(async (key: InboxKey, token: string, code: string) => deadLetterInboxRecord(rows.get(id(key))!, { token, code, now: t0 })),
+    acknowledge: async <T>(key: InboxKey, fence: FencingToken, mutation: (transaction?: unknown) => Promise<T>) => { const next = acknowledgeInboxRecord(rows.get(id(key))!, fence, t0); const result = await mutation("tx"); rows.set(id(key), next); return { record: next, result } },
+    scheduleRetry: vi.fn(async (key: InboxKey, fence: FencingToken, code: string, delayMs: number, maxAttempts: number) => scheduleInboxRetry(rows.get(id(key))!, { fence, code, delayMs, maxAttempts, now: t0 })),
+    deadLetter: vi.fn(async (key: InboxKey, fence: FencingToken, code: string) => deadLetterInboxRecord(rows.get(id(key))!, { fence, code, now: t0 })),
     replay: async () => { throw new Error("unused") },
   }
 }
@@ -59,8 +60,8 @@ describe("delivery runner failure classification", () => {
       append: async (record) => record,
       get: async (key) => rows.get(key.messageId) ?? null,
       claim: async (key, owner, leaseMs) => { const next = claimOutboxDelivery(rows.get(key.messageId)!, { owner, token: "t1", leaseMs, now: t0 })!; rows.set(key.messageId, next); return next },
-      markPublished: async (key: OutboxDeliveryKey, token: string) => markOutboxDeliveryPublished(rows.get(key.messageId)!, token, t0),
-      recordFailure: async (key, token, code, delayMs, maxAttempts) => recordOutboxDeliveryFailure(rows.get(key.messageId)!, { token, code, delayMs, maxAttempts, now: t0 }),
+      markPublished: async (key: OutboxDeliveryKey, fence: FencingToken) => markOutboxDeliveryPublished(rows.get(key.messageId)!, fence, t0),
+      recordFailure: async (key, fence, code, delayMs, maxAttempts) => recordOutboxDeliveryFailure(rows.get(key.messageId)!, { fence, code, delayMs, maxAttempts, now: t0 }),
     }
     const result = await deliverOutboxMessage({ store, publisher: { publish: async () => { throw new OptimisticConcurrencyError() } }, key: { messageId: "m1", scopeId }, owner: "r", leaseMs: 1000, random: () => 0 })
     expect(result.outcome).toBe("retry_scheduled")

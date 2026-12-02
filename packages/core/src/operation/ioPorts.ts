@@ -74,7 +74,7 @@ export const OUTBOX_RETENTION_IO: IoSpec<OutboxRetentionPort & InboxRetentionPor
 
 export const INBOX_IO: IoSpec<InboxPort> = Object.freeze({ observe: 1, get: 1, claim: 4, renew: 3, acknowledge: 3, scheduleRetry: 5, deadLetter: 3, replay: 2 })
 
-export const LEASE_IO: IoSpec<LeasePort> = Object.freeze({ acquire: 3, renew: 2, release: 1, assertCurrent: 1 })
+export const LEASE_IO: IoSpec<LeasePort> = Object.freeze({ acquire: 3, renew: 3, release: 2, assertCurrent: 2 })
 
 const ARGS = Object.freeze({ field: 0 })
 export const JOB_STORE_IO: IoSpec<JobStore> = Object.freeze({

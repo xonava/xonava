@@ -271,7 +271,7 @@ async function runStorm(driver: JobStoreDifferentialDriver, input: StormCase): P
         if (job.reserved !== true || job.startedAt !== null) complain(`round ${round}: claimed job ${job.id} is not a reservation`)
         const budget = budgets.get(job.id)
         if (budget !== undefined && job.currentAttempt >= budget) complain(`round ${round}: job ${job.id} reserved with ${job.currentAttempt} attempts already counted of maxAttempts ${budget}`)
-        const result = await store.start!({ jobId: job.id, workerId: worker, claimToken: job.claimToken!, now })
+        const result = await store.start!({ jobId: job.id, fence: job.fence!, now })
         if (!result.applied || !result.job) { complain(`round ${round}: reservation of ${job.id} did not start (${String(result.reason)})`); return job }
         return result.job
       })),
@@ -346,9 +346,9 @@ async function runStorm(driver: JobStoreDifferentialDriver, input: StormCase): P
     const claimed = await store.claimDue({ limit: 5, workerId: "drain", leaseDurationMs: HOUR, requester: SYS, now: new Date(T0 + 10 * HOUR) })
     if (claimed.length === 0) break
     for (const job of claimed) {
-      const started = await store.start!({ jobId: job.id, workerId: "drain", claimToken: job.claimToken!, now: new Date(T0 + 10 * HOUR) })
+      const started = await store.start!({ jobId: job.id, fence: job.fence!, now: new Date(T0 + 10 * HOUR) })
       if (!started.applied || !started.job) { complain(`drain: could not start freshly claimed job ${job.id}`); continue }
-      const result = await store.markSucceeded({ jobId: job.id, workerId: "drain", claimToken: job.claimToken!, attempt: started.job.currentAttempt })
+      const result = await store.markSucceeded({ jobId: job.id, fence: job.fence!, attempt: started.job.currentAttempt })
       if (!result.applied) complain(`drain: could not complete freshly started job ${job.id}`)
     }
   }

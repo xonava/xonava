@@ -123,12 +123,12 @@ describe("deferral of a job no definition can run", () => {
 
   it("reports a lost lease when the store refuses the unknown-definition dead-letter", async () => {
     const past = new Date(NOW.getTime() - 1001).toISOString()
-    const run = await runOnce({ ...unknown, job: { lastError: `x${SINCE_MARKER(past)}` }, config: { unknownDefinitionMaxDeferralMs: 1000 }, prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }) })
+    const run = await runOnce({ ...unknown, job: { lastError: `x${SINCE_MARKER(past)}` }, config: { unknownDefinitionMaxDeferralMs: 1000 }, prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "fenced-out" }) })
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job lease was lost", action: "lease_lost" }])
   })
 
   it("reports a lost lease when the release is not applied, without retrying it", async () => {
-    const run = await runOnce({ ...unknown, prepare: (mocks) => mocks.release.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }) })
+    const run = await runOnce({ ...unknown, prepare: (mocks) => mocks.release.mockResolvedValue({ applied: false, reason: "fenced-out" }) })
     expect(run.mocks.release).toHaveBeenCalledOnce()
     expect(run.mocks.markRetrying).not.toHaveBeenCalled()
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job lease was lost", action: "lease_lost" }])
@@ -190,7 +190,7 @@ describe("deferral of a job no definition can run", () => {
     expect(thrown.rec.find("Job deferral failed")).toEqual([{ severity: "warn", message: "Job deferral failed", jobId: "job-1", error: "retry boom" }])
     expect(thrown.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: reason, action: "dead_letter" }])
 
-    const lost = await runOnce({ ...unknown, withRelease: false, prepare: (mocks: StoreMocks) => { mocks.markRetrying.mockResolvedValue({ applied: false }); mocks.markFailed.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }) } })
+    const lost = await runOnce({ ...unknown, withRelease: false, prepare: (mocks: StoreMocks) => { mocks.markRetrying.mockResolvedValue({ applied: false }); mocks.markFailed.mockResolvedValue({ applied: false, reason: "fenced-out" }) } })
     expect(lost.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job lease was lost", action: "lease_lost" }])
   })
 
@@ -241,7 +241,7 @@ describe("a claimed job whose execution setup fails", () => {
   })
 
   it("reports a lost lease when the release is not applied", async () => {
-    const run = await runOnce({ config: failingIds(), prepare: (mocks) => mocks.release.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }) })
+    const run = await runOnce({ config: failingIds(), prepare: (mocks) => mocks.release.mockResolvedValue({ applied: false, reason: "fenced-out" }) })
     expect(run.result).toMatchObject({ leaseLost: 1, retried: 0 })
     expect(run.rec.find("Job released: setup failed")).toEqual([])
   })

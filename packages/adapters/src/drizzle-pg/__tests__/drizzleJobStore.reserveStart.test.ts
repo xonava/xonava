@@ -100,9 +100,9 @@ describe("PostgreSQL job store: start", () => {
     expect(f.ops[1]).toMatchObject({ limit: 1 })
   })
 
-  it("a stale token, another worker or a lapsed lease is LEASE_LOST", async () => {
+  it("a stale token, another worker or a lapsed lease is fenced-out", async () => {
     const f = build(() => [])
-    expect(await f.store.start!({ jobId: "j1", workerId: "w", claimToken: "stale" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await f.store.start!({ jobId: "j1", workerId: "w", claimToken: "stale" })).toEqual({ applied: false, reason: "fenced-out" })
   })
 
   it("validates the worker id before touching the database", async () => {

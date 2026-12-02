@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { scheduleFence } from "./fenceFixtures"
 import { materializeDueSchedules } from "../scheduleDispatcher"
 import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
 import type { ClaimDueSchedulesArgs, JobStore, ScheduleQuarantine } from "../types"
@@ -7,7 +8,7 @@ import type { TelemetryPort } from "../../telemetry/telemetry"
 const NOW = new Date("2026-08-05T11:00:00Z")
 const claim = (overrides: Partial<FencedScheduleClaim> = {}): FencedScheduleClaim => ({
   scheduleId: "good", scope: "system", executionScope: { kind: "system", systemKey: "framework" }, jobType: "job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "*/5 * * * *", timezone: "UTC",
-  overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-05T10:55:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, claimToken: "token", ...overrides,
+  overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-05T10:55:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, fence: scheduleFence("good", "worker-1", "token"), ...overrides,
 })
 const jobStore = () => ({ enqueue: vi.fn(async () => ({})), getById: vi.fn(), getByCorrelationId: vi.fn(async () => []), getLatestPriorScheduleExecution: vi.fn(async () => null), getByIdempotencyKey: vi.fn(async () => null) }) as unknown as JobStore
 

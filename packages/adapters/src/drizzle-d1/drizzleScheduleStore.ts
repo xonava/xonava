@@ -2,7 +2,8 @@ import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { and, asc, eq, gt, isNotNull, isNull, lte, or, sql, type AnyColumn } from "drizzle-orm"
 import { uuidv7 } from "uuidv7"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
-import { ConfigurationError } from "@xonava/core/domain"
+import { ConfigurationError, createFencingToken, fencingResource } from "@xonava/core/domain"
+import { coveringFence } from "../drizzle-shared/fencing"
 import type { ScheduleStore, ScheduleQuarantineAdmin, RenewScheduleLeaseArgs, FencedScheduleClaim, FencedAdvanceScheduleArgs, FencedReleaseScheduleArgs } from "@xonava/core/execution"
 import type { ClaimDueSchedulesArgs, ScheduleClaim, OverlapPolicy, MisfirePolicy } from "@xonava/core/execution"
 import { assertDurableIdentifier, scheduleOccurrencesConsumed } from "@xonava/core/execution"
@@ -118,7 +119,7 @@ export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAd
       try {
         // Claiming marks the scheduler lease as running. Keep the execution state
         // observed before that write for overlapPolicy decisions.
-        resultClaims.push({ ...toScheduleClaim({ ...row, lastStatus: priorStatus }), claimToken: row.claimToken as string })
+        resultClaims.push({ ...toScheduleClaim({ ...row, lastStatus: priorStatus }), fence: createFencingToken(fencingResource("schedule", row.id as string), args.workerId, row.claimToken as string) })
       } catch (error) {
         // A row that cannot be decoded is set aside and the rest of the batch goes on.
         if (!isInvalidScheduleScope(error)) throw error
@@ -148,7 +149,8 @@ export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAd
   }
 
   async advanceSchedule(args: FencedAdvanceScheduleArgs): Promise<boolean> {
-    if (!args.claimToken) return false
+    const fence = coveringFence(args.fence, "schedule", args.scheduleId)
+    if (!fence) return false
     const schedules = this.config.columnMap.schedules
     // The consecutive-failure counter changes in this same fenced write: a failure increments it (clamped), anything else resets it.
     const failureCount = args.lastStatus === "failed" ? sql`MIN(${schedules.failureCount!}, ${FAILURE_COUNT_INCREMENT_CEILING}) + 1` : 0
@@ -157,12 +159,14 @@ export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAd
     if (schedules.remainingOccurrences && consumed > 0) values.remainingOccurrences = sql`CASE WHEN ${schedules.remainingOccurrences} IS NULL THEN NULL ELSE MAX(${schedules.remainingOccurrences} - ${consumed}, 0) END`
     // Failure backoff: no owner or token, so the row is unleased, but it is not claimable before retryAt.
     if (args.lastStatus === "failed" && args.retryAt) values.leaseExpiresAt = d1ColumnInputValue(schedules.leaseExpiresAt!, args.retryAt)
-    const result = await this.db.update(this.config.schedulesTable).set(values).where(and(eq(schedules.id!, args.scheduleId), eq(schedules.leaseOwner!, args.workerId), eq(schedules.claimToken!, args.claimToken), eq(schedules.lastStatus!, "running"), gt(schedules.leaseExpiresAt!, d1CurrentEpochMilliseconds())))
+    const result = await this.db.update(this.config.schedulesTable).set(values).where(and(eq(schedules.id!, args.scheduleId), eq(schedules.leaseOwner!, fence.owner), eq(schedules.claimToken!, fence.token), eq(schedules.lastStatus!, "running"), gt(schedules.leaseExpiresAt!, d1CurrentEpochMilliseconds())))
     return getAffectedRows(result) > 0
   }
 
   async renewScheduleLease(args: RenewScheduleLeaseArgs): Promise<boolean> {
-    assertDurableIdentifier(args.workerId, "workerId", 100)
+    const fence = coveringFence(args.fence, "schedule", args.scheduleId)
+    if (!fence) return false
+    assertDurableIdentifier(fence.owner, "workerId", 100)
     const schedules = this.config.columnMap.schedules
     // Only a positive extension is meaningful. The absolute expiry is computed
     // on the database clock so writes never mix app and DB time, and a renewal
@@ -170,16 +174,17 @@ export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAd
     if (!Number.isFinite(args.extendByMs) || args.extendByMs <= 0) return false
     const leaseExpiresAt = d1EpochMillisecondsAfter(args.extendByMs)
     const result = await this.db.update(this.config.schedulesTable).set({ leaseExpiresAt: sql`MAX(${schedules.leaseExpiresAt!}, ${leaseExpiresAt})` }).where(and(
-      eq(schedules.id!, args.scheduleId), eq(schedules.leaseOwner!, args.workerId), eq(schedules.claimToken!, args.claimToken),
+      eq(schedules.id!, args.scheduleId), eq(schedules.leaseOwner!, fence.owner), eq(schedules.claimToken!, fence.token),
       eq(schedules.lastStatus!, "running"), gt(schedules.leaseExpiresAt!, d1CurrentEpochMilliseconds()),
     ))
     return getAffectedRows(result) > 0
   }
 
   async releaseSchedule(args: FencedReleaseScheduleArgs): Promise<boolean> {
-    if (!args.claimToken) return false
+    const fence = coveringFence(args.fence, "schedule", args.scheduleId)
+    if (!fence) return false
     const schedules = this.config.columnMap.schedules
-    const result = await this.db.update(this.config.schedulesTable).set({ lastStatus: "idle", leaseOwner: null, leaseExpiresAt: null, claimToken: null }).where(and(eq(schedules.id!, args.scheduleId), eq(schedules.leaseOwner!, args.workerId), eq(schedules.claimToken!, args.claimToken), eq(schedules.lastStatus!, "running"), gt(schedules.leaseExpiresAt!, d1CurrentEpochMilliseconds())))
+    const result = await this.db.update(this.config.schedulesTable).set({ lastStatus: "idle", leaseOwner: null, leaseExpiresAt: null, claimToken: null }).where(and(eq(schedules.id!, args.scheduleId), eq(schedules.leaseOwner!, fence.owner), eq(schedules.claimToken!, fence.token), eq(schedules.lastStatus!, "running"), gt(schedules.leaseExpiresAt!, d1CurrentEpochMilliseconds())))
     return getAffectedRows(result) > 0
   }
 }

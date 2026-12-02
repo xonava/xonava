@@ -51,10 +51,10 @@ describe("dispatch tick logging", () => {
   })
 
   it("reports a completion the store did not apply as a lost lease", async () => {
-    const run = await runOnce({ prepare: (mocks) => mocks.markSucceeded.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }) })
+    const run = await runOnce({ prepare: (mocks) => mocks.markSucceeded.mockResolvedValue({ applied: false, reason: "fenced-out" }) })
     expect(run.result).toMatchObject({ leaseLost: 1, succeeded: 0 })
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job lease was lost", action: "lease_lost" }])
-    expect(warnings(run, "Job markSucceeded not applied; lease lost")).toEqual([{ severity: "warn", message: "Job markSucceeded not applied; lease lost", jobId: "job-1", claimToken: "[REDACTED]", reason: "LEASE_LOST" }])
+    expect(warnings(run, "Job markSucceeded not applied; lease lost")).toEqual([{ severity: "warn", message: "Job markSucceeded not applied; lease lost", jobId: "job-1", claimToken: "[REDACTED]", reason: "fenced-out" }])
     expect(warnings(run, "Job lease lost")).toEqual([{ severity: "warn", message: "Job lease lost", ...jobFields, claimToken: "[REDACTED]", error: "Job lease was lost" }])
   })
 
@@ -97,7 +97,7 @@ describe("failure handling", () => {
   it("reports an unapplied cancellation as a lost lease with the store's reason", async () => {
     const run = await runOnce({
       definition: { execute: async () => ({ success: false, error: cancelled("stopped") }) },
-      prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }),
+      prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "fenced-out" }),
     })
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job lease was lost", action: "lease_lost" }])
     expect(run.rec.find("Job cancelled transition not applied")).toEqual([{ severity: "warn", message: "Job cancelled transition not applied", jobId: "job-1", error: "Job lease was lost", claimToken: "[REDACTED]" }])

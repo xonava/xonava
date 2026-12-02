@@ -74,7 +74,7 @@ describe("MySQL job store: start", () => {
     expect(await new DrizzleMySqlJobStore(scripted.pool as never).start!(args)).toEqual({ applied: false, reason: "INVALID_STATE" })
   })
 
-  it("a current claim that is already started is INVALID_STATE, a stale or lapsed one LEASE_LOST", async () => {
+  it("a current claim that is already started is INVALID_STATE, a stale or lapsed one fenced-out", async () => {
     const started = createScriptedMySqlPool((call) => (isSelect(call) ? [{ id: "j1" }] : header(0)))
     expect(await new DrizzleMySqlJobStore(started.pool as never).start!(args)).toEqual({ applied: false, reason: "INVALID_STATE" })
     expect(started.calls.map((call) => [call.sql, call.params])).toEqual([
@@ -82,7 +82,7 @@ describe("MySQL job store: start", () => {
       [START_CLASSIFY, ["j1", "w", "t"]],
     ])
     const stale = createScriptedMySqlPool((call) => (isSelect(call) ? [] : header(0)))
-    expect(await new DrizzleMySqlJobStore(stale.pool as never).start!({ ...args, claimToken: "stale" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await new DrizzleMySqlJobStore(stale.pool as never).start!({ ...args, claimToken: "stale" })).toEqual({ applied: false, reason: "fenced-out" })
   })
 
   it("repeats the UPDATE after up to five deadlocks and gives up after the sixth", async () => {

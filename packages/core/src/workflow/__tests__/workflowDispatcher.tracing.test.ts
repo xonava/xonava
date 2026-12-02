@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { workflowFence } from "../../execution/__tests__/fenceFixtures"
 import { defineWorkflow } from "../workflowDefinition"
 import { dispatchWorkflows, type WorkflowDispatcherClock } from "../workflowDispatcher"
 import { createWorkflowRegistry } from "../workflowRegistry"
@@ -17,7 +18,7 @@ function instance(): WorkflowInstance {
 }
 
 function run(execute: () => Promise<WorkflowStepResult>, tracing: TracingPort, failClaim = false) {
-  const claim: WorkflowClaim = { instance: instance(), workerId: "worker", claimToken: "token" }
+  const claim: WorkflowClaim = { instance: instance(), fence: workflowFence("wf-SECRET-1", "worker", "token") }
   const store = {
     claimDue: async () => { if (failClaim) throw new TypeError("db down"); return [claim] },
     renewLease: async () => true, assertLease: async () => true, commit: async () => true,

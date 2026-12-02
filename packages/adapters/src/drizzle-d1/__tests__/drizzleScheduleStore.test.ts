@@ -162,11 +162,11 @@ describe("D1 schedule store timezone resolution", () => {
 
     expect(second.claimToken).not.toBe(first.claimToken)
     await expect(store.renewScheduleLease({
-      scheduleId: first.scheduleId, workerId: "worker-1", claimToken: first.claimToken,
+      scheduleId: first.scheduleId, fence: first.fence!,
       now: new Date(now.getTime() + 60_001), extendByMs: 60_000,
     })).resolves.toBe(false)
     await expect(store.advanceSchedule({
-      scheduleId: first.scheduleId, workerId: "worker-1", claimToken: first.claimToken,
+      scheduleId: first.scheduleId, fence: first.fence!,
       nextRunAt: new Date(now.getTime() + 180_000), lastRunAt: now, lastStatus: "succeeded",
     })).resolves.toBe(false)
   })

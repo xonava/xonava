@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { scheduleFence } from "./fenceFixtures"
 import { materializeDueSchedules, scheduleFailureBackoffDelayMs, validateScheduleFailureBackoff } from "../scheduleDispatcher"
 import { ConfigurationError } from "../../domain"
 import { MAX_SCHEDULE_FAILURE_COUNT, type JobStore, type StoredJob } from "../types"
@@ -8,7 +9,7 @@ import { reserveStartFixture } from "./jobStoreStartFixture"
 const now = new Date("2026-08-01T10:30:00Z")
 
 function claim(overrides: Partial<FencedScheduleClaim> = {}): FencedScheduleClaim {
-  return { scheduleId: "s1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "*/5 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, claimToken: "claim-1", ...overrides }
+  return { scheduleId: "s1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "*/5 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, fence: scheduleFence("s1", "worker-1", "claim-1"), ...overrides }
 }
 
 function stores(claims: FencedScheduleClaim[]) {
@@ -16,7 +17,7 @@ function stores(claims: FencedScheduleClaim[]) {
   const advanceSchedule = vi.fn<ScheduleStore["advanceSchedule"]>(async () => true)
   const scheduleStore: ScheduleStore = { claimDueSchedules: vi.fn(async () => claims), advanceSchedule, releaseSchedule: vi.fn(async () => true), renewScheduleLease: vi.fn(async () => true) }
   const enqueue = vi.fn<JobStore["enqueue"]>(async ({ job }) => {
-    const stored = { id: `job-${byKey.size + 1}`, jobType: job.jobType, jobVersion: job.jobVersion, tenantId: null, executionScope: job.executionScope, scope: "platform", payload: "{}", status: "pending", priority: 0, attemptsCompleted: 0, currentAttempt: 0, runAt: job.runAt ?? now, nextAttemptAt: null, leaseOwner: null, leaseExpiresAt: null, claimToken: null, idempotencyKey: job.idempotencyKey ?? null, fingerprint: "fp", correlationId: job.correlationId ?? null, lastError: null, resultPayload: null, metadata: null, partitionKey: null, createdAt: now, startedAt: null, completedAt: null } satisfies StoredJob
+    const stored = { id: `job-${byKey.size + 1}`, jobType: job.jobType, jobVersion: job.jobVersion, tenantId: null, executionScope: job.executionScope, scope: "platform", payload: "{}", status: "pending", priority: 0, attemptsCompleted: 0, currentAttempt: 0, runAt: job.runAt ?? now, nextAttemptAt: null, leaseOwner: null, leaseExpiresAt: null, claimToken: null, fence: null, idempotencyKey: job.idempotencyKey ?? null, fingerprint: "fp", correlationId: job.correlationId ?? null, lastError: null, resultPayload: null, metadata: null, partitionKey: null, createdAt: now, startedAt: null, completedAt: null } satisfies StoredJob
     byKey.set(job.idempotencyKey!, stored)
     return stored
   })
@@ -74,7 +75,7 @@ describe("failing schedules back off", () => {
     const first = stores([claim({ payload: "not-json" })])
     await expect(materializeDueSchedules({ ...first, workerId: "w", now })).resolves.toMatchObject({ errors: ["Schedule payload is not valid JSON."] })
     expect(first.advanceSchedule).toHaveBeenCalledTimes(1)
-    expect(first.advanceSchedule).toHaveBeenCalledWith({ scheduleId: "s1", workerId: "w", claimToken: "claim-1", nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: now, lastStatus: "failed", lastError: "Schedule payload is not valid JSON.", retryAt: new Date(now.getTime() + 5_000) })
+    expect(first.advanceSchedule).toHaveBeenCalledWith({ scheduleId: "s1", workerId: "w", fence: scheduleFence("s1", "worker-1", "claim-1"), nextRunAt: new Date("2026-08-01T10:00:00Z"), lastRunAt: now, lastStatus: "failed", lastError: "Schedule payload is not valid JSON.", retryAt: new Date(now.getTime() + 5_000) })
   })
 
   it.each([
@@ -103,7 +104,7 @@ describe("failing schedules back off", () => {
   })
 
   it("clamps the retry time to the Date range, so a huge maxDelayMs fails one schedule and not the whole tick", async () => {
-    const s = stores([claim({ scheduleId: "bad", claimToken: "claim-bad", payload: "not-json", consecutiveFailures: 60 }), claim({ scheduleId: "healthy" })])
+    const s = stores([claim({ scheduleId: "bad", fence: scheduleFence("s1", "worker-1", "claim-bad"), payload: "not-json", consecutiveFailures: 60 }), claim({ scheduleId: "healthy" })])
     const result = await materializeDueSchedules({ ...s, workerId: "w", now, failureBackoff: { initialDelayMs: 1, maxDelayMs: Number.MAX_SAFE_INTEGER } })
     expect(result.errors).toHaveLength(1)
     expect(result.schedulesProcessed).toBe(1)
@@ -112,7 +113,7 @@ describe("failing schedules back off", () => {
   })
 
   it.each([undefined, null, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, MAX_SCHEDULE_FAILURE_COUNT + 1, "2"])("refuses a claim whose consecutiveFailures is %s without writing to it, and still runs the other claims", async (count) => {
-    const broken = { ...claim({ scheduleId: "broken", claimToken: "claim-b" }), consecutiveFailures: count } as unknown as FencedScheduleClaim
+    const broken = { ...claim({ scheduleId: "broken", fence: scheduleFence("s1", "worker-1", "claim-b") }), consecutiveFailures: count } as unknown as FencedScheduleClaim
     const s = stores([broken, claim({ scheduleId: "healthy" })])
     const result = await materializeDueSchedules({ ...s, workerId: "w", now })
     expect(result.errors).toEqual(["Schedule broken was claimed without a valid consecutiveFailures count; the ScheduleStore must return the persisted failure counter."])

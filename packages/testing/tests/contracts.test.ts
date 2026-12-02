@@ -191,14 +191,14 @@ function createMemoryJobStore(): Omit<JobStore, "start" | "capabilities"> {
     },
     markSucceeded: async ({ jobId, workerId, claimToken, attempt, result }) => {
       const job = jobs.get(jobId)
-      if (!job || job.status !== "running" || job.leaseOwner !== workerId || job.claimToken !== claimToken || job.currentAttempt !== attempt) return { applied: false, reason: "LEASE_LOST" as const }
+      if (!job || job.status !== "running" || job.leaseOwner !== workerId || job.claimToken !== claimToken || job.currentAttempt !== attempt) return { applied: false, reason: "fenced-out" as const }
       job.status = "succeeded"
       job.resultPayload = result ? JSON.stringify(result) : null
       return { applied: true }
     },
-    markRetrying: async () => ({ applied: false, reason: "LEASE_LOST" as const }),
-    markFailed: async () => ({ applied: false, reason: "LEASE_LOST" as const }),
-    cancel: async () => ({ applied: false, reason: "LEASE_LOST" as const }),
+    markRetrying: async () => ({ applied: false, reason: "fenced-out" as const }),
+    markFailed: async () => ({ applied: false, reason: "fenced-out" as const }),
+    cancel: async () => ({ applied: false, reason: "fenced-out" as const }),
     findPending: async () => [],
   }
   return store
@@ -245,7 +245,7 @@ function createReservingMemoryJobStore(): JobStore {
     },
     start: async ({ jobId, workerId, claimToken, now }) => {
       const job = jobs.get(jobId)
-      if (!live(job, workerId, claimToken)) return { applied: false, reason: "LEASE_LOST" }
+      if (!live(job, workerId, claimToken)) return { applied: false, reason: "fenced-out" }
       if (job.startedAt !== null) return { applied: false, reason: "INVALID_STATE" }
       Object.assign(job, { currentAttempt: job.currentAttempt + 1, startedAt: now ?? new Date(clock) })
       return { applied: true, job: view(job) }
@@ -258,27 +258,27 @@ function createReservingMemoryJobStore(): JobStore {
     },
     markSucceeded: async ({ jobId, workerId, claimToken, attempt }) => {
       const job = jobs.get(jobId)
-      if (!live(job, workerId, claimToken) || job.startedAt === null || job.currentAttempt !== attempt) return { applied: false, reason: "LEASE_LOST" as const }
+      if (!live(job, workerId, claimToken) || job.startedAt === null || job.currentAttempt !== attempt) return { applied: false, reason: "fenced-out" as const }
       finish(job, "succeeded")
       return { applied: true }
     },
     markRetrying: async ({ jobId, workerId, claimToken, attempt, nextAttemptAt, error }) => {
       const job = jobs.get(jobId)
-      if (!live(job, workerId, claimToken) || job.startedAt === null || job.currentAttempt !== attempt || attempt >= (job.maxAttempts ?? 3)) return { applied: false, reason: "LEASE_LOST" as const }
+      if (!live(job, workerId, claimToken) || job.startedAt === null || job.currentAttempt !== attempt || attempt >= (job.maxAttempts ?? 3)) return { applied: false, reason: "fenced-out" as const }
       Object.assign(job, { nextAttemptAt, lastError: error })
       finish(job, "retrying")
       return { applied: true }
     },
     markFailed: async ({ jobId, workerId, claimToken, attempt, status, error }) => {
       const job = jobs.get(jobId)
-      if (!live(job, workerId, claimToken) || job.startedAt === null || job.currentAttempt !== attempt) return { applied: false, reason: "LEASE_LOST" as const }
+      if (!live(job, workerId, claimToken) || job.startedAt === null || job.currentAttempt !== attempt) return { applied: false, reason: "fenced-out" as const }
       job.lastError = error
       finish(job, status)
       return { applied: true }
     },
     release: async ({ jobId, workerId, claimToken, nextAttemptAt, reason }) => {
       const job = jobs.get(jobId)
-      if (!live(job, workerId, claimToken)) return { applied: false, reason: "LEASE_LOST" as const }
+      if (!live(job, workerId, claimToken)) return { applied: false, reason: "fenced-out" as const }
       Object.assign(job, { currentAttempt: job.startedAt !== null ? Math.max(0, job.currentAttempt - 1) : job.currentAttempt, nextAttemptAt, lastError: reason })
       finish(job, "retrying")
       return { applied: true }

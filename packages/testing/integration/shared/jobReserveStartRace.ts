@@ -41,7 +41,7 @@ export function defineReserveStartRaces(name: string, fixture: () => ReserveStar
       if (claimed.some((job) => job.id === id)) expect(row, id).toMatchObject({ status: "running", startedAt: null })
     }
     // Nothing was started, so nothing may complete.
-    for (const job of claimed) expect(await store().markSucceeded({ jobId: job.id, workerId: job.leaseOwner!, claimToken: job.claimToken!, attempt: 0 })).toMatchObject({ applied: false, reason: "LEASE_LOST" })
+    for (const job of claimed) expect(await store().markSucceeded({ jobId: job.id, fence: job.fence!, attempt: 0 })).toMatchObject({ applied: false, reason: "fenced-out" })
   })
 
   it(`concurrent starts of one reservation count exactly one attempt (${label()})`, async () => {
@@ -67,7 +67,7 @@ export function defineReserveStartRaces(name: string, fixture: () => ReserveStar
         applied++
         expect(row.attempts, "an applied start counts one attempt").toBe(1)
       } else {
-        expect(result.reason).toBe("LEASE_LOST")
+        expect(result.reason).toBe("fenced-out")
         expect(row.attempts, "a refused start spends nothing").toBe(0)
       }
       // Either way the job can be taken over: lapse it, claim it again, and the counter matches the starts so far.
@@ -103,14 +103,14 @@ export function defineReserveStartRaces(name: string, fixture: () => ReserveStar
       const [reserved] = await claim(`w${round}`)
       expect(reserved, `reservation ${round}`).toMatchObject({ id, reserved: true, currentAttempt: 0 })
       await fixture().expireLease(id!)
-      expect(await start(reserved!, `w${round}`)).toEqual({ applied: false, reason: "LEASE_LOST" })
+      expect(await start(reserved!, `w${round}`)).toEqual({ applied: false, reason: "fenced-out" })
     }
     expect(await fixture().row(id!)).toMatchObject({ status: "running", attempts: 0 })
     expect(await fixture().history(id!)).toEqual([])
     const [final] = await claim("final")
     const started = await start(final!, "final")
     expect(started).toMatchObject({ applied: true, job: { currentAttempt: 1 } })
-    expect(await store().markSucceeded({ jobId: id!, workerId: "final", claimToken: final!.claimToken!, attempt: 1 })).toMatchObject({ applied: true })
+    expect(await store().markSucceeded({ jobId: id!, fence: final!.fence!, attempt: 1 })).toMatchObject({ applied: true })
     expect(await fixture().history(id!)).toEqual([{ attempt: 1, workerId: "final", status: "succeeded" }])
   })
 

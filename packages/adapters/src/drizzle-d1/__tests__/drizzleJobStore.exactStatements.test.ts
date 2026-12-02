@@ -461,7 +461,7 @@ describe("d1 job store lease renewal and release", () => {
     expect(set).toMatchObject({ status: "retrying", nextAttemptAt: RUN_AT, lastError: "r".repeat(512), leaseOwner: null, leaseExpiresAt: null, claimToken: null })
     // Only a started claim (started_at set) gives its attempt back; a reservation never counted one.
     expect(sqlOf(set.attempts)).toEqual({ sql: `CASE WHEN ${J}"started_at" IS NOT NULL AND ${J}"attempts" > 0 THEN ${J}"attempts" - 1 ELSE ${J}"attempts" END`, params: [] })
-    expect(await build(() => changes(0)).store.release({ jobId: "j", workerId: "w", claimToken: "t", nextAttemptAt: RUN_AT, reason: "r" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await build(() => changes(0)).store.release({ jobId: "j", workerId: "w", claimToken: "t", nextAttemptAt: RUN_AT, reason: "r" })).toEqual({ applied: false, reason: "fenced-out" })
   })
 })
 
@@ -480,7 +480,7 @@ describe("d1 job store best-effort transitions write exact fences, values and hi
     expect(f.ops[1]!.values).toEqual({ id: (result as { transitionToken: string }).transitionToken, jobId: "j", attempt: 2, workerId: "w", status: "succeeded", errorMessage: null, startedAt: nowMs, finishedAt: nowMs })
     await f.store.markSucceeded(args)
     expect((f.ops[2]!.set as { resultPayload: unknown }).resultPayload).toBeNull()
-    expect(await build(() => changes(0)).store.markSucceeded(args)).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await build(() => changes(0)).store.markSucceeded(args)).toEqual({ applied: false, reason: "fenced-out" })
   })
 
   it("markRetrying", async () => {
@@ -492,7 +492,7 @@ describe("d1 job store best-effort transitions write exact fences, values and hi
     expect(Object.keys(f.ops[0]!.set as object)).toEqual(["status", "nextAttemptAt", "lastError", "leaseOwner", "leaseExpiresAt", "claimToken"])
     expect(f.ops[0]!.set).toMatchObject({ status: "retrying", nextAttemptAt: next, lastError: "oops", leaseOwner: null, claimToken: null, leaseExpiresAt: null })
     expect(f.ops[1]!.values).toEqual({ id: (result as { transitionToken: string }).transitionToken, jobId: "j", attempt: 2, workerId: "w", status: "retrying", errorMessage: "oops", startedAt: nowMs, finishedAt: nowMs })
-    expect(await build(() => changes(0)).store.markRetrying({ ...args, error: "e", nextAttemptAt: next })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await build(() => changes(0)).store.markRetrying({ ...args, error: "e", nextAttemptAt: next })).toEqual({ applied: false, reason: "fenced-out" })
   })
 
   it("markFailed", async () => {
@@ -503,7 +503,7 @@ describe("d1 job store best-effort transitions write exact fences, values and hi
     expect(Object.keys(f.ops[0]!.set as object)).toEqual(["status", "lastError", "completedAt", "leaseOwner", "leaseExpiresAt", "claimToken"])
     expect(f.ops[0]!.set).toMatchObject({ status: "dead_letter", lastError: "fatal", completedAt: nowMs, leaseOwner: null, claimToken: null, leaseExpiresAt: null })
     expect(f.ops[1]!.values).toMatchObject({ status: "dead_letter", errorMessage: "fatal", attempt: 2 })
-    expect(await build(() => changes(0)).store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await build(() => changes(0)).store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "fenced-out" })
   })
 
   it("a failing history insert still reports the applied transition with its token", async () => {
@@ -615,11 +615,11 @@ describe("d1 job store required-history transitions", () => {
     expect(f.ops).toEqual([])
   })
 
-  it("an unapplied atomic transition is LEASE_LOST and an atomic failure is a coded HISTORY_FAILED", async () => {
+  it("an unapplied atomic transition is fenced-out and an atomic failure is a coded HISTORY_FAILED", async () => {
     const unapplied = build(() => [], { history: "required", atomic: () => ({ applied: false, historyId: "x" }) })
-    expect(await unapplied.store.markSucceeded(args)).toEqual({ applied: false, reason: "LEASE_LOST" })
-    expect(await unapplied.store.markRetrying({ ...args, error: "e", nextAttemptAt: RUN_AT })).toEqual({ applied: false, reason: "LEASE_LOST" })
-    expect(await unapplied.store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await unapplied.store.markSucceeded(args)).toEqual({ applied: false, reason: "fenced-out" })
+    expect(await unapplied.store.markRetrying({ ...args, error: "e", nextAttemptAt: RUN_AT })).toEqual({ applied: false, reason: "fenced-out" })
+    expect(await unapplied.store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "fenced-out" })
     const failing = build(() => [], { history: "required", atomic: () => { throw new Error("secret table dx_jobs") } })
     for (const result of [
       await failing.store.markSucceeded(args),

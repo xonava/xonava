@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
+import type { FencingToken } from "../../../domain/fencing"
 import { deliverOutboxMessage, consumeInboxMessage, createInboxRecord } from "../deliveryRunner"
 import type { InboxKey, InboxPort, InboxRecord } from "../inbox"
 import type { OutboxDeliveryKey, OutboxDeliveryRecord, OutboxStore } from "../outboxStore"
@@ -185,7 +186,7 @@ describe("consumeInboxMessage", () => {
     const claimFn = vi.fn(o.claim ?? (async () => claimedInbox))
     const scheduleRetry = vi.fn(o.scheduleRetry ?? (async () => ({ ...claimedInbox, state: "retry_scheduled" as const, claim: null })))
     const deadLetter = vi.fn(o.deadLetter ?? (async () => ({ ...claimedInbox, state: "dead_lettered" as const, claim: null })))
-    const acknowledge = vi.fn(o.acknowledge ?? (async <T>(_k: InboxKey, _t: string, mutation: (transaction?: unknown) => Promise<T>) => ({ record: { ...claimedInbox, state: "processed" as const, claim: null }, result: await mutation() })))
+    const acknowledge = vi.fn(o.acknowledge ?? (async <T>(_k: InboxKey, _t: FencingToken, mutation: (transaction?: unknown) => Promise<T>) => ({ record: { ...claimedInbox, state: "processed" as const, claim: null }, result: await mutation() })))
     const inbox: InboxPort = { observe, get: unused, claim: claimFn, renew: unused, acknowledge: acknowledge as InboxPort["acknowledge"], scheduleRetry, deadLetter, replay: unused }
     return { inbox, observe, claim: claimFn, scheduleRetry, deadLetter, acknowledge }
   }
@@ -241,9 +242,9 @@ describe("consumeInboxMessage", () => {
   it("passes the transaction to the handler only when the store provides one", async () => {
     const seen: Array<Record<string, unknown>> = []
     const handle = async (context: Record<string, unknown>): Promise<string> => { seen.push(context); return "ok" }
-    const withTx = inboxPort({ acknowledge: async <T>(_k: InboxKey, _t: string, mutation: (transaction?: unknown) => Promise<T>) => ({ record: claimedInbox, result: await mutation("tx-1") }) })
+    const withTx = inboxPort({ acknowledge: async <T>(_k: InboxKey, _t: FencingToken, mutation: (transaction?: unknown) => Promise<T>) => ({ record: claimedInbox, result: await mutation("tx-1") }) })
     expect((await run(withTx.inbox, { handle })).result).toBe("ok")
-    const withoutTx = inboxPort({ acknowledge: async <T>(_k: InboxKey, _t: string, mutation: (transaction?: unknown) => Promise<T>) => ({ record: claimedInbox, result: await mutation(undefined) }) })
+    const withoutTx = inboxPort({ acknowledge: async <T>(_k: InboxKey, _t: FencingToken, mutation: (transaction?: unknown) => Promise<T>) => ({ record: claimedInbox, result: await mutation(undefined) }) })
     await run(withoutTx.inbox, { handle })
     expect(seen[0]).toMatchObject({ envelope, transaction: "tx-1", attempt: 2 })
     expect(seen[0]?.signal).toBeInstanceOf(AbortSignal)

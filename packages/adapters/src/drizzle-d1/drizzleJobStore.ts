@@ -1,6 +1,7 @@
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, lt, ne, or, sql, type AnyColumn, type SQL } from "drizzle-orm"
-import { ConfigurationError, ConflictError } from "@xonava/core/domain"
+import { ConfigurationError, ConflictError, FENCED_OUT, createFencingToken, fencingResource } from "@xonava/core/domain"
+import { coveringFence } from "../drizzle-shared/fencing"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import type {
   JobStore,
@@ -100,6 +101,7 @@ function toStoredJob(row: Record<string, unknown>): StoredJob {
     leaseOwner: (row.leaseOwner as string) ?? null,
     leaseExpiresAt: row.leaseExpiresAt ? new Date(row.leaseExpiresAt as number) : null,
     claimToken: (row.claimToken as string) ?? null,
+    fence: row.leaseOwner && row.claimToken ? createFencingToken(fencingResource("job", row.id as string), row.leaseOwner as string, row.claimToken as string) : null,
     idempotencyKey: (row.idempotencyKey as string) ?? null,
     fingerprint: decodePersistedJobFingerprint(row.fingerprint),
     correlationId: (row.correlationId as string) ?? null,
@@ -399,9 +401,11 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
    * unstarted reservation, so it applies once and never for a stale claim.
    */
   async start(args: StartJobArgs): Promise<JobStartResult> {
-    assertDurableIdentifier(args.workerId, "workerId", 100)
+    const fence = coveringFence(args.fence, "job", args.jobId)
+    if (!fence) return { applied: false, reason: FENCED_OUT }
+    assertDurableIdentifier(fence.owner, "workerId", 100)
     const j = this.jobs
-    const owned = and(eq(j.id!, args.jobId), eq(j.leaseOwner!, args.workerId), eq(j.claimToken!, args.claimToken), eq(j.status!, "running"))
+    const owned = and(eq(j.id!, args.jobId), eq(j.leaseOwner!, fence.owner), eq(j.claimToken!, fence.token), eq(j.status!, "running"))
     const set = { attempts: sql`${j.attempts!} + 1`, startedAt: args.now ?? new Date() }
     const where = and(owned, isNull(j.startedAt!), lt(j.attempts!, j.maxAttempts!), gt(j.leaseExpiresAt!, d1CurrentEpochMilliseconds()))
     let started: Record<string, unknown> | undefined
@@ -414,17 +418,19 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
     }
     if (started) return { applied: true, job: toStoredJob(started) }
     const current = await this.db.select().from(this.jobsTable).where(and(owned, gt(j.leaseExpiresAt!, d1CurrentEpochMilliseconds()))).limit(1)
-    return { applied: false, reason: current[0] ? "INVALID_STATE" : "LEASE_LOST" }
+    return { applied: false, reason: current[0] ? "INVALID_STATE" : FENCED_OUT }
   }
 
   async renewLease(args: RenewLeaseArgs): Promise<boolean> {
-    assertDurableIdentifier(args.workerId, "workerId", 100)
+    const fence = coveringFence(args.fence, "job", args.jobId)
+    if (!fence) return false
+    assertDurableIdentifier(fence.owner, "workerId", 100)
     const durationMs = args.extendByMs
     if (!Number.isFinite(durationMs) || durationMs <= 0) return false
     // Renewal only ever moves the expiry forward: a shorter extension than the time left must not shorten the lease.
     const leaseExpiresAt = sql`MAX(${this.jobs.leaseExpiresAt!}, ${d1EpochMillisecondsAfter(durationMs)})`
     const result = await this.db.update(this.jobsTable).set({ leaseExpiresAt }).where(and(
-         eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, args.workerId), eq(this.jobs.claimToken!, args.claimToken), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds()),
+         eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, fence.owner), eq(this.jobs.claimToken!, fence.token), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds()),
     ))
     return getAffectedRows(result) > 0
   }
@@ -454,45 +460,53 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
   }
 
   async markSucceeded(args: CompleteJobArgs): Promise<JobTransitionResult> {
+    const fence = coveringFence(args.fence, "job", args.jobId)
+    if (!fence) return { applied: false, reason: FENCED_OUT }
     const now = new Date()
     const token = uuidv7()
-    const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, args.workerId), eq(this.jobs.claimToken!, args.claimToken), eq(this.jobs.attempts!, args.attempt), isNotNull(this.jobs.startedAt!), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds()))
-    if (this.executionHistory === "required") return this.atomicTransition({ where, token, set: { status: "succeeded", resultPayload: args.result ? JSON.stringify(args.result) : null, completedAt: now, leaseOwner: null, claimToken: token, leaseExpiresAt: null }, status: "succeeded", attempt: args.attempt, workerId: args.workerId, jobId: args.jobId, now })
+    const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, fence.owner), eq(this.jobs.claimToken!, fence.token), eq(this.jobs.attempts!, args.attempt), isNotNull(this.jobs.startedAt!), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds()))
+    if (this.executionHistory === "required") return this.atomicTransition({ where, token, set: { status: "succeeded", resultPayload: args.result ? JSON.stringify(args.result) : null, completedAt: now, leaseOwner: null, claimToken: token, leaseExpiresAt: null }, status: "succeeded", attempt: args.attempt, workerId: fence.owner, jobId: args.jobId, now })
       const result = await this.db.update(this.jobsTable).set({ status: "succeeded", resultPayload: args.result ? JSON.stringify(args.result) : null, completedAt: now, leaseOwner: null, leaseExpiresAt: null, claimToken: null }).where(where)
     const affected = getAffectedRows(result) > 0
-     if (!affected) return { applied: false, reason: "LEASE_LOST" }
-      const history = await this.recordExecution(args.jobId, "succeeded", args.attempt, args.workerId, undefined, now)
+     if (!affected) return { applied: false, reason: FENCED_OUT }
+      const history = await this.recordExecution(args.jobId, "succeeded", args.attempt, fence.owner, undefined, now)
      return { applied: true, transitionToken: history.token }
   }
 
   async markRetrying(args: RetryJobArgs): Promise<JobTransitionResult> {
+    const fence = coveringFence(args.fence, "job", args.jobId)
+    if (!fence) return { applied: false, reason: FENCED_OUT }
       const now = new Date()
        const token = uuidv7()
-       const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, args.workerId), eq(this.jobs.claimToken!, args.claimToken), eq(this.jobs.attempts!, args.attempt), isNotNull(this.jobs.startedAt!), lt(this.jobs.attempts!, this.jobs.maxAttempts!), inArray(this.jobs.status!, ["running"]), gt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds()))
-       if (this.executionHistory === "required") return this.atomicTransition({ where, token, set: { status: "retrying", nextAttemptAt: args.nextAttemptAt, lastError: args.error, leaseOwner: null, leaseExpiresAt: null, claimToken: token }, status: "retrying", attempt: args.attempt, workerId: args.workerId, error: args.error, jobId: args.jobId, now })
+       const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, fence.owner), eq(this.jobs.claimToken!, fence.token), eq(this.jobs.attempts!, args.attempt), isNotNull(this.jobs.startedAt!), lt(this.jobs.attempts!, this.jobs.maxAttempts!), inArray(this.jobs.status!, ["running"]), gt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds()))
+       if (this.executionHistory === "required") return this.atomicTransition({ where, token, set: { status: "retrying", nextAttemptAt: args.nextAttemptAt, lastError: args.error, leaseOwner: null, leaseExpiresAt: null, claimToken: token }, status: "retrying", attempt: args.attempt, workerId: fence.owner, error: args.error, jobId: args.jobId, now })
        const result = await this.db.update(this.jobsTable).set({ status: "retrying", nextAttemptAt: args.nextAttemptAt, lastError: args.error, leaseOwner: null, leaseExpiresAt: null, claimToken: null }).where(where)
     const affected = getAffectedRows(result) > 0
-     if (!affected) return { applied: false, reason: "LEASE_LOST" }
-      const history = await this.recordExecution(args.jobId, "retrying", args.attempt, args.workerId, args.error, now)
+     if (!affected) return { applied: false, reason: FENCED_OUT }
+      const history = await this.recordExecution(args.jobId, "retrying", args.attempt, fence.owner, args.error, now)
      return { applied: true, transitionToken: history.token }
   }
 
   /** Gives a live claim back without consuming an attempt: a started claim's attempt is returned, a reservation had none. */
   async release(args: ReleaseJobArgs): Promise<JobTransitionResult> {
-    const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, args.workerId), eq(this.jobs.claimToken!, args.claimToken), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds()))
+    const fence = coveringFence(args.fence, "job", args.jobId)
+    if (!fence) return { applied: false, reason: FENCED_OUT }
+    const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, fence.owner), eq(this.jobs.claimToken!, fence.token), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds()))
     const result = await this.db.update(this.jobsTable).set({ status: "retrying", attempts: sql`CASE WHEN ${this.jobs.startedAt!} IS NOT NULL AND ${this.jobs.attempts!} > 0 THEN ${this.jobs.attempts!} - 1 ELSE ${this.jobs.attempts!} END`, nextAttemptAt: args.nextAttemptAt, lastError: args.reason.slice(0, 512), leaseOwner: null, leaseExpiresAt: null, claimToken: null }).where(where)
-    return getAffectedRows(result) > 0 ? { applied: true } : { applied: false, reason: "LEASE_LOST" }
+    return getAffectedRows(result) > 0 ? { applied: true } : { applied: false, reason: FENCED_OUT }
   }
 
   async markFailed(args: FailJobArgs): Promise<JobTransitionResult> {
+    const fence = coveringFence(args.fence, "job", args.jobId)
+    if (!fence) return { applied: false, reason: FENCED_OUT }
       const now = new Date()
        const token = uuidv7()
-        const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, args.workerId), eq(this.jobs.claimToken!, args.claimToken), eq(this.jobs.attempts!, args.attempt), isNotNull(this.jobs.startedAt!), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds()))
-       if (this.executionHistory === "required") return this.atomicTransition({ where, token, set: { status: args.status, lastError: args.error, completedAt: now, leaseOwner: null, leaseExpiresAt: null, claimToken: token }, status: args.status, attempt: args.attempt, workerId: args.workerId, error: args.error, jobId: args.jobId, now })
+        const where = and(eq(this.jobs.id!, args.jobId), eq(this.jobs.leaseOwner!, fence.owner), eq(this.jobs.claimToken!, fence.token), eq(this.jobs.attempts!, args.attempt), isNotNull(this.jobs.startedAt!), eq(this.jobs.status!, "running"), gt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds()))
+       if (this.executionHistory === "required") return this.atomicTransition({ where, token, set: { status: args.status, lastError: args.error, completedAt: now, leaseOwner: null, leaseExpiresAt: null, claimToken: token }, status: args.status, attempt: args.attempt, workerId: fence.owner, error: args.error, jobId: args.jobId, now })
        const result = await this.db.update(this.jobsTable).set({ status: args.status, lastError: args.error, completedAt: now, leaseOwner: null, leaseExpiresAt: null, claimToken: null }).where(where)
     const affected = getAffectedRows(result) > 0
-     if (!affected) return { applied: false, reason: "LEASE_LOST" }
-      const history = await this.recordExecution(args.jobId, args.status, args.attempt, args.workerId, args.error, now)
+     if (!affected) return { applied: false, reason: FENCED_OUT }
+      const history = await this.recordExecution(args.jobId, args.status, args.attempt, fence.owner, args.error, now)
      return { applied: true, transitionToken: history.token }
   }
 
@@ -574,7 +588,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
     try {
       const historyValues = this.historyValues({ id: args.token, jobId: args.jobId, attempt: args.attempt, workerId: args.workerId, status: args.status, errorMessage: args.error ?? null, startedAt: args.now, finishedAt: args.now })
       const result = await this.db.atomicJobTransition!({ updateTable: this.jobsTable, updateSet: args.set, updateWhere: args.where, historyTable: this.executionsTable, historyValues, historyWhere: eq(this.jobs.claimToken!, args.token) })
-      return result.applied ? { applied: true, transitionToken: args.token } : { applied: false, reason: "LEASE_LOST" }
+      return result.applied ? { applied: true, transitionToken: args.token } : { applied: false, reason: FENCED_OUT }
     } catch (error) { return { applied: false, reason: "HISTORY_FAILED", historyError: historyFailure(error) } }
   }
 }

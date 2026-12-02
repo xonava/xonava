@@ -34,7 +34,7 @@ describe("job store executionHistory modes",()=>{
       expect(retry).toMatchObject({applied:true})
       expect((await jobRow(retried.id)).status).toBe("retrying")
       expect(await history(retried.id)).toEqual([{id:retry.transitionToken,status:"retrying",attempt:1,error_message:"boom"}])
-      expect(await target.markSucceeded(fence(succeeded))).toEqual({applied:false,reason:"LEASE_LOST"})
+      expect(await target.markSucceeded(fence(succeeded))).toEqual({applied:false,reason:"fenced-out"})
     }
   })
 
@@ -79,7 +79,7 @@ describe("job store executionHistory modes",()=>{
     const failed=await healthy.markFailed({...fence(next),status:"dead_letter",error:"fatal"} as never)
     expect(failed).toMatchObject({applied:true});expect(failed.historyError).toBeUndefined()
     expect(await history(next.id)).toEqual([{id:failed.transitionToken,status:"dead_letter",attempt:1,error_message:"fatal"}])
-    expect(await healthy.markFailed({...fence(next),status:"dead_letter",error:"again"} as never)).toEqual({applied:false,reason:"LEASE_LOST"})
+    expect(await healthy.markFailed({...fence(next),status:"dead_letter",error:"again"} as never)).toEqual({applied:false,reason:"fenced-out"})
   })
 
   it("dead-lettering an exhausted expired lease writes a job_executions row in both modes",async()=>{
