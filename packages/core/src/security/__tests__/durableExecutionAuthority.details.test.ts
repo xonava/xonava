@@ -238,29 +238,27 @@ describe("issuing", () => {
 
 describe("run authority details", () => {
   const base = { stored: null, recordScope: TENANT, recordDefinitionVersion: 1, runDefinitionVersion: 1 } as const
-  it("describes the legacy identity and reads the clock once, only when needed", () => {
-    const now = vi.fn(() => NOW)
-    const context = resolveRunAuthority({ ...base, legacy: { mode: "system-identity", identityId: "bot" }, now })
-    expect(now).toHaveBeenCalledOnce()
-    expect(context.identity.actor.authentication).toEqual({ kind: "authenticated", method: "legacy-row-migration", authenticatedAt: NOW.toISOString() })
-    expect(context.identity.actor).toBe(context.identity.subject)
+  it("derives a frozen context from the stored authority alone", () => {
+    const authority = testAuthority(TENANT)
+    const context = resolveRunAuthority({ ...base, stored: authority })
+    expect(context.source).toBe("stored")
+    expect(context.authority).toBe(authority)
+    expect(context.identity).toEqual({ actor: authority.provenance.actor, subject: authority.provenance.subject })
     expect(Object.isFrozen(context)).toBe(true)
     expect(Object.isFrozen(context.identity)).toBe(true)
-    expect(context.scopeId).toBe(testAuthority(TENANT).scopeId)
-    const stored = vi.fn(() => NOW)
-    resolveRunAuthority({ ...base, stored: testAuthority(TENANT), now: stored })
-    expect(stored).not.toHaveBeenCalled()
+    expect(context.scopeId).toBe(authority.scopeId)
   })
   it("names the failure in the error code and message", () => {
     const fail = (over: Partial<Parameters<typeof resolveRunAuthority>[0]>): DurableExecutionAuthorityError => {
-      try { resolveRunAuthority({ ...base, now: () => NOW, ...over }) } catch (error) { return error as DurableExecutionAuthorityError }
+      try { resolveRunAuthority({ ...base, ...over }) } catch (error) { return error as DurableExecutionAuthorityError }
       throw new Error("expected a failure")
     }
     const missing = fail({})
     expect(missing).toBeInstanceOf(DurableExecutionAuthorityError)
     expect(missing).toMatchObject({ code: "AUTHORITY_MISSING", kind: "permanent", name: "DurableExecutionAuthorityError" })
     expect(missing.message).toMatch(/^AUTHORITY_MISSING: the record has no stored execution authority/)
-    expect(missing.message).toMatch(/legacyAuthority/)
+    expect(missing.message).toMatch(/never run/)
+    expect(missing.message).not.toMatch(/legacyAuthority/)
     expect(fail({ stored: { nope: true } as never })).toMatchObject({ code: "AUTHORITY_INVALID" })
     expect(fail({ stored: { nope: true } as never }).message).toMatch(/the stored execution authority is invalid: /)
     const wrongScope = fail({ stored: testAuthority(TENANT), recordScope: { kind: "tenant", tenantId: "b" } })
@@ -274,21 +272,19 @@ describe("run authority details", () => {
     expect(older.message).toMatch(/version 3 \(at-least\); definition version 2 may not run it/)
   })
   it("treats an equal version as satisfying at-least, and a same-version run as satisfying exact", () => {
-    expect(resolveRunAuthority({ ...base, stored: testAuthority(TENANT, { definitionVersionRule: "at-least" }), now: () => NOW }).source).toBe("stored")
-    expect(resolveRunAuthority({ ...base, stored: testAuthority(TENANT, { definitionVersionRule: "exact" }), now: () => NOW }).source).toBe("stored")
+    expect(resolveRunAuthority({ ...base, stored: testAuthority(TENANT, { definitionVersionRule: "at-least" }) }).source).toBe("stored")
+    expect(resolveRunAuthority({ ...base, stored: testAuthority(TENANT, { definitionVersionRule: "exact" }) }).source).toBe("stored")
   })
 })
 
 describe("revalidation details", () => {
-  const context = (revalidation: Parameters<typeof testAuthority>[1] extends infer T ? T : never) => resolveRunAuthority({ stored: testAuthority(TENANT, revalidation), recordScope: TENANT, recordDefinitionVersion: 1, runDefinitionVersion: 1, now: () => NOW })
+  const context = (revalidation: Parameters<typeof testAuthority>[1] extends infer T ? T : never) => resolveRunAuthority({ stored: testAuthority(TENANT, revalidation), recordScope: TENANT, recordDefinitionVersion: 1, runDefinitionVersion: 1 })
   const work = { kind: "job", id: "j", type: "t", version: 1 } as const
   const policy = { revalidation: { kind: "revalidate-on-run", method: "authorizer" } } as const
   const denial = async (promise: Promise<void>): Promise<DurableExecutionAuthorityError> => promise.then(() => { throw new Error("expected a denial") }, (error: unknown) => error as DurableExecutionAuthorityError)
 
-  it("returns for a legacy context and for the none policy, without calling the revalidator", async () => {
+  it("returns for the none policy without calling the revalidator", async () => {
     const revalidate = vi.fn(async () => false)
-    const legacy = resolveRunAuthority({ stored: null, recordScope: TENANT, recordDefinitionVersion: 1, runDefinitionVersion: 1, legacy: { mode: "system-identity", identityId: "bot" }, now: () => NOW })
-    await expect(revalidateStoredExecutionAuthority(legacy, work, { revalidate })).resolves.toBeUndefined()
     await expect(revalidateStoredExecutionAuthority(context({}), work, { revalidate })).resolves.toBeUndefined()
     expect(revalidate).not.toHaveBeenCalled()
   })

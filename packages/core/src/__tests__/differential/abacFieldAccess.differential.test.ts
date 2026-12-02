@@ -8,7 +8,7 @@ import {
   actionPolicies, effectiveReadMode, generateWriteCases, queryDenials, readPlan, referenceFieldWritable, referenceWriteDecision, referencedFields,
   writeOutcome, type WriteCase,
 } from "./abacOracle"
-import { DIFFERENTIAL_FIELDS } from "./arbitraries"
+import { DIFFERENTIAL_FIELDS, differentialFieldCatalog } from "./arbitraries"
 import { createAbacAuthorizer } from "../../domain/abacAuthorizer"
 import { evaluateAbacRecordAction } from "../../domain/abacDecision"
 import { buildActionScope } from "../../domain/abacReadScope"
@@ -313,6 +313,8 @@ describe("ABAC differential: date spellings on write", () => {
     const dateHeavy = { fields: DIFFERENTIAL_FIELDS.filter((field) => field.key === "dueOn" || field.key === "ownerId"), unconditionalRate: 0.2, fieldAccessRate: 0.4, min: 1 }
     await forAllAsync("abac date spellings on write", generateWriteBundle(dateHeavy), async ({ policies, writes }) => {
       const bundle = await bindPolicies(policies)
+      // Date values are accepted only by a catalog that opts out of the strict default.
+      const lenient = await bindPolicies(policies, { fieldCatalog: differentialFieldCatalog(DIFFERENTIAL_FIELDS, { lenientDates: true }) })
       for (const write of writes) {
         if (write.action === "delete") continue
         const day = write.record.dueOn
@@ -320,7 +322,9 @@ describe("ABAC differential: date spellings on write", () => {
         const changedFields = [...new Set([...(write.changedFields ?? Object.keys(write.record)), "dueOn"])]
         const canonical = writeOutcome(bundle, { ...write, changedFields })
         const respell = (value: unknown): WriteCase => ({ ...write, record: { ...write.record, dueOn: value }, changedFields })
-        expect(writeOutcome(bundle, respell(new Date(`${day}T00:00:00.000Z`))), `Date(${day})`).toBe(canonical)
+        // strict default: a Date is refused before authorization, whatever the day
+        expect(writeOutcome(bundle, respell(new Date(`${day}T00:00:00.000Z`))), `Date(${day}) strict`).toMatch(/^INVALID:/)
+        expect(writeOutcome(lenient, respell(new Date(`${day}T00:00:00.000Z`))), `Date(${day})`).toBe(canonical)
         for (const spelling of dateSpellings(day)) {
           const outcome = writeOutcome(bundle, respell(spelling))
           if (outcome === "ok") expect(canonical, `${JSON.stringify(spelling)} passed where ${day} is ${canonical}`).toBe("ok")

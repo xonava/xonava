@@ -12,6 +12,8 @@ import {
 import { createDrizzleMySqlPersistenceProvider, DrizzleMySqlEntityRegistry } from "@xonava/adapters/drizzle-mysql"
 import { drizzle } from "drizzle-orm/mysql2"
 import { assertOperationEnqueuesWithItsOwnAuthority } from "../shared/executionAuthorityOperation.js"
+import { encodeDurableExecutionAuthority } from "@xonava/core/security"
+import { authorityFor } from "../shared/executionAuthority.js"
 import { runAuthorityScenarios, tenantRequester, type AuthorityBackend } from "../shared/executionAuthorityScenarios.js"
 
 // Own database: other suites share this server. It is built at 0009 (every reference migration before 0010), seeded with rows from
@@ -74,7 +76,7 @@ describe("MySQL durable execution authority (migration 0010)", () => {
     expect(statements[3]).toBe("INSERT IGNORE INTO xonava_schema_version (migration_id) VALUES ('0010_durable_execution_authority')")
   })
 
-  it("leaves a pre-existing job untouched, and runs it only under the named legacy opt-in", async () => {
+  it("leaves a pre-existing job untouched, ignores the removed legacy option, and runs it only once its authority is backfilled", async () => {
     const requester = tenantRequester(LEGACY_TENANT)
     const stored = await jobStore.getById({ id: "pre-job", requester })
     expect(stored!.authority ?? null).toBeNull()
@@ -86,8 +88,14 @@ describe("MySQL durable execution authority (migration 0010)", () => {
     expect(seen).toHaveLength(0)
     expect(await jobStore.getById({ id: "pre-job", requester })).toMatchObject({ status: "pending", currentAttempt: 0, lastError: null })
     expect(await jobStore.countWithoutAuthority!({ requester })).toBe(1)
-    expect(await run({ legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })).toMatchObject({ succeeded: 1 })
-    expect(seen[0]!.authority).toMatchObject({ source: "legacy-system", identity: { actor: { id: "migration-bot" } }, scope: { kind: "tenant", tenantId: LEGACY_TENANT } })
+    // The removed legacyAuthority option has no effect: the row is still not claimed, run or consumed.
+    expect(await run({ legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })).toMatchObject({ claimed: 0, succeeded: 0, deadLettered: 0 })
+    expect(seen).toHaveLength(0)
+    expect(await jobStore.countWithoutAuthority!({ requester })).toBe(1)
+    // Backfilling the column from a trusted source is the migration path: the job then runs as that stored authority.
+    await pool.query("UPDATE jobs SET authority=? WHERE id=?", [encodeDurableExecutionAuthority(authorityFor({ kind: "tenant", tenantId: LEGACY_TENANT })), "pre-job"])
+    expect(await run({})).toMatchObject({ succeeded: 1 })
+    expect(seen[0]!.authority).toMatchObject({ source: "stored", identity: { actor: { id: "integration-actor" } }, scope: { kind: "tenant", tenantId: LEGACY_TENANT } })
   })
 
   it("reads a pre-existing workflow instance as having no authority", async () => {

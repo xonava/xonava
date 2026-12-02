@@ -173,9 +173,9 @@ export class InvalidJobPayloadError extends PermanentJobError {
 
 export interface ClaimDueJobsArgs {
   /**
-   * Claim only jobs that carry a stored execution authority. The dispatcher sets it unless `legacyAuthority` is configured, so
-   * jobs written before authority existed stay pending, untouched, until the operator opts in or re-enqueues them, instead of
-   * being claimed and dead-lettered. A store that cannot filter (no authority column) fails with a ConfigurationError.
+   * Claim only jobs that carry a stored execution authority. The dispatcher always sets it, so
+   * jobs written before authority existed stay pending, untouched, until the operator backfills their authority or re-enqueues
+   * them, instead of being claimed and dead-lettered. A store that cannot filter (no authority column) fails with a ConfigurationError.
    */
   requireAuthority?: boolean
   limit: number
@@ -219,8 +219,8 @@ export interface JobStartResult {
 
 /** What a job store guarantees beyond the base port. */
 export interface JobStoreCapabilities {
-  /** `claimDue` only reserves; `start` counts the attempt. A store without it counts the attempt at claim. */
-  readonly reserveStart: boolean
+  /** `claimDue` only reserves; `start` counts the attempt. Always true: every store counts attempts at start. */
+  readonly reserveStart: true
   /**
    * Every terminal transition (succeeded, failed, dead_letter, cancelled), including the dead-lettering of an exhausted
    * expired lease inside `claimDue`, commits its execution-history row in the same transaction or batch as the state
@@ -533,18 +533,14 @@ export interface JobStore {
   /** Every returned running job must carry a fresh, opaque claimToken. */
   claimDue(args: ClaimDueJobsArgs): Promise<StoredJob[]>
   /**
-   * Optional: begins the attempt of a job `claimDue` returned with `reserved: true`. Fenced on worker, token and a live
+   * Begins the attempt of a job `claimDue` returned with `reserved: true`. Fenced on worker, token and a live
    * lease: it increments the attempt counter once and stamps `startedAt` (`reserved` becomes false). A stale token, a
    * lapsed lease or a job that is already started is not applied. A reservation whose lease lapses before `start` is
-   * claimable again with its attempt counter unchanged. A store that does not implement it counts the attempt at claim.
-   * @deprecated Optional only as a compatibility fallback: `start` becomes required in 0.5.0.
+   * claimable again with its attempt counter unchanged. Attempts are always counted here, never at claim.
    */
-  start?(args: StartJobArgs): Promise<JobStartResult>
-  /**
-   * Optional: what this store guarantees; absent means the conservative reading (counted at claim, history best effort).
-   * @deprecated Optional only as a compatibility fallback: `capabilities` becomes required in 0.5.0.
-   */
-  readonly capabilities?: JobStoreCapabilities
+  start(args: StartJobArgs): Promise<JobStartResult>
+  /** What this store guarantees (attempts are counted at start; whether terminal history is atomic). */
+  readonly capabilities: JobStoreCapabilities
   renewLease(args: RenewLeaseArgs): Promise<boolean>
   markSucceeded(args: CompleteJobArgs): Promise<JobTransitionResult>
   markRetrying(args: RetryJobArgs): Promise<JobTransitionResult>
@@ -559,7 +555,7 @@ export interface JobStore {
   findPending(args: FindPendingArgs): Promise<StoredJob[]>
   /**
    * Optional: how many claimable-in-principle jobs (pending or retrying) have no stored execution authority. The dispatcher
-   * warns with this count while it is not opting in to `legacyAuthority`; operators can read it to see what is waiting.
+   * warns with this count on every dispatch; operators can read it to see what is waiting.
    */
   countWithoutAuthority?(args: { requester: JobRequester }): Promise<number>
 }

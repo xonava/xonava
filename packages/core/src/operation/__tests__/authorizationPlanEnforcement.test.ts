@@ -145,7 +145,7 @@ describe("authorization decision and plan enforcement", () => {
       operation: createOperationContext({ persistence: provider(() => { throw new Error("unused") }), runtimeCapabilities, request: request("masked-read") }),
       definition: {
         key: "masked-read",
-        kind: "read",
+        kind: "read", exposure: "protected",
         authorization: { authorize: async () => ({ allowed: true, plan: authorizationPlan }) },
         execute: async () => ({ id: "1", tenantId: "tenant-1", secret: "private", status: "visible", internal: "never-returned" }),
       },
@@ -160,7 +160,7 @@ describe("authorization decision and plan enforcement", () => {
       operation: createOperationContext({ persistence: provider(() => { throw new Error("unused") }), runtimeCapabilities, request: request("forged-plan") }),
       definition: {
         key: "forged-plan",
-        kind: "read",
+        kind: "read", exposure: "protected",
         authorization: { authorize: async () => ({ allowed: true, plan: { operationKind: "read" } as never }) },
         execute,
       },
@@ -180,7 +180,7 @@ describe("authorization decision and plan enforcement", () => {
       operation: createOperationContext({ persistence: provider(() => repository), runtimeCapabilities, request: request("predicate-read") }),
       definition: {
         key: "predicate-read",
-        kind: "read",
+        kind: "read", exposure: "protected",
         authorization: { authorize: async () => ({ allowed: true, plan: plan({ mandatoryResourcePredicate: Predicate.eq("tenantId", "tenant-1") }) }) },
         execute: async ({ operation }) => {
           const row = await operation.persistence.repository(entity).findById("other")
@@ -208,7 +208,7 @@ describe("authorization decision and plan enforcement", () => {
       operation: createOperationContext({ persistence: provider(() => repository), runtimeCapabilities, request: request("total-read") }),
       definition: {
         key: "total-read",
-        kind: "read",
+        kind: "read", exposure: "protected",
         authorization: { authorize: async () => ({ allowed: true, plan: plan({ mandatoryResourcePredicate: Predicate.eq("tenantId", "tenant-1") }) }) },
         execute: async ({ operation }) => {
           const repo = operation.persistence.repository(entity) as unknown as { findMany(options?: unknown): Promise<unknown>; countUpTo(filter: unknown, limit: number): Promise<number> }
@@ -295,6 +295,7 @@ describe("authorization decision and plan enforcement", () => {
         key: "predicate-batch",
         kind: "mutation",
         atomicity: { kind: "atomic-batch" },
+        unconstrainedCommands: true,
         authorization: { authorize: async () => ({ allowed: true, plan: plan({ operationKind: "mutation", mandatoryResourcePredicate: Predicate.eq("tenantId", "tenant-1") }) }) },
         prepare,
       },

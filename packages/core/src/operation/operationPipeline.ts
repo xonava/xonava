@@ -173,7 +173,7 @@ function childEnvironment(parent: InternalOperationRunContext, nestingDepth: num
     ...(parent.auditSinkFactory !== undefined ? { auditSinkFactory: parent.auditSinkFactory } : {}),
     ...(parent.outboxSinkFactory !== undefined ? { outboxSinkFactory: parent.outboxSinkFactory } : {}),
     ...(parent.maskingKey !== undefined ? { maskingKey: parent.maskingKey } : {}),
-    ...(parent.requireMutationPlan !== undefined ? { requireMutationPlan: parent.requireMutationPlan } : {}),
+    requireMutationPlan: parent.requireMutationPlan,
     ...(parent.onCommittedEffectFailure !== undefined ? { onCommittedEffectFailure: parent.onCommittedEffectFailure } : {}),
   }
 }

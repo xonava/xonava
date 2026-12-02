@@ -1,7 +1,6 @@
 import { ForbiddenError, ConfigurationError } from "../../domain"
 import { describe, expect, expectTypeOf, it } from "vitest"
 import {
-  defineInfrastructureRawDataAccess,
   defineOperationDataAccess,
   issueRawDataAccessGrant,
   openRawDataAccess,
@@ -41,7 +40,7 @@ describe("operation data-access declarations", () => {
 
   it("keeps reviewed raw access out of ordinary operation definitions", () => {
     expectTypeOf<BaseOperationDefinition<unknown, unknown>["dataAccess"]>().not.toEqualTypeOf<InfrastructureRawDataAccessCapability>()
-    expect(() => defineInfrastructureRawDataAccess({
+    expect(() => issueRawDataAccessGrant({
       kind: "infrastructure-raw",
       datasourceKey: "primary",
       justification: "",
@@ -83,7 +82,6 @@ describe("raw data access grant", () => {
     ["spread copy", () => ({ ...issueRawDataAccessGrant(spec) })],
     ["JSON round-trip", () => JSON.parse(JSON.stringify(issueRawDataAccessGrant(spec)))],
     ["Object.create(grant)", () => Object.create(issueRawDataAccessGrant(spec))],
-    ["structural capability from the deprecated factory", () => defineInfrastructureRawDataAccess({ ...spec })],
     ["null", () => null],
     ["string", () => "grant"],
   ])("rejects %s", (_name, make) => {

@@ -24,7 +24,7 @@ import { assertRequesterCanEnqueueScope, assertJobScopeCanEnqueue, assertDurable
 import { buildJobFingerprintInput, decodeStoredJobMaxAttempts, encodeStoredJobMaxAttempts, fingerprintJob, jobFingerprintMatches } from "@xonava/core/execution"
 import { assertAuthorityColumn, readStoredAuthority } from "../drizzle-shared/executionAuthority"
 import { encodeEnqueueAuthority } from "@xonava/core/execution"
-import { decodePersistedJobFingerprint, decodePersistedJobScope, encodeJobScope, readPersistedScopeKey } from "../drizzle-shared/jobScope"
+import { decodePersistedJobFingerprint, decodePersistedJobScope, encodeJobScope, jobIdempotencyScope, readPersistedScopeKey, requesterIdempotencyScope } from "../drizzle-shared/jobScope"
 import { uuidv7 } from "uuidv7"
 import type { DrizzleColumnMap } from "../drizzle-shared/predicateCompiler"
 import type { DrizzleSessionLike } from "./drizzleRepository"
@@ -55,10 +55,6 @@ function parseMetadata(raw: unknown): Record<string, unknown> | null {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object")
     return parsed as Record<string, unknown>
   } catch (error) { throw new CorruptJobMetadataError("Job metadata is not valid JSON", { cause: error }) }
-}
-
-function buildIdempotencyScope(tenantId: string | null | undefined, scope: string): string {
-  return tenantId ? `tenant:${tenantId}` : scope
 }
 
 /**
@@ -281,7 +277,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
     assertRequesterCanEnqueueScope(args.requester, scope, tenantId)
     assertJobScopeCanEnqueue(scope, tenantId)
     const now = new Date()
-    const idempotencyScope = buildIdempotencyScope(tenantId, scope)
+    const idempotencyScope = jobIdempotencyScope(job.executionScope)
     const fingerprintInput = buildJobFingerprintInput(job, runAt)
     const fingerprint = await fingerprintJob(fingerprintInput)
     if (job.idempotencyKey) {
@@ -329,22 +325,21 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
 
   async getById(args: GetJobByIdArgs): Promise<StoredJob | null> {
      const conditions = [eq(this.jobs.id!, args.id)]
-      conditions.push(...this.requesterFilters(args.requester))
+    conditions.push(...this.requesterFilters(args.requester))
     const rows = await this.db.select().from(this.jobsTable).where(and(...conditions)).limit(1)
     return rows[0] ? toStoredJob(rows[0] as Record<string, unknown>) : null
   }
 
   async getByCorrelationId(args: GetByCorrelationIdArgs): Promise<StoredJob[]> {
      const conditions = [eq(this.jobs.correlationId!, args.correlationId)]
-      conditions.push(...this.requesterFilters(args.requester))
+    conditions.push(...this.requesterFilters(args.requester))
      const rows = await this.db.select().from(this.jobsTable).where(and(...conditions)).orderBy(desc(this.jobs.createdAt!)).limit(5).offset(0)
     return rows.map((row: unknown) => toStoredJob(row as Record<string, unknown>))
   }
 
   async getByIdempotencyKey(args: GetByIdempotencyKeyArgs): Promise<StoredJob | null> {
-     const tid = requesterTenantId(args.requester)
-      const conditions = [eq(this.jobs.idempotencyKey!, args.key), eq(this.jobs.idempotencyScope!, buildIdempotencyScope(tid, requesterJobScope(args.requester)))]
-      conditions.push(...this.requesterFilters(args.requester))
+    const conditions = [eq(this.jobs.idempotencyKey!, args.key), eq(this.jobs.idempotencyScope!, requesterIdempotencyScope(args.requester))]
+    conditions.push(...this.requesterFilters(args.requester))
     const rows = await this.db.select().from(this.jobsTable).where(and(...conditions)).limit(1)
     return rows[0] ? toStoredJob(rows[0] as Record<string, unknown>) : null
   }
@@ -515,7 +510,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
 
   async cancel(args: CancelJobArgs): Promise<JobTransitionResult> {
       const conditions = [eq(this.jobs.id!, args.jobId), ne(this.jobs.status!, "succeeded"), ne(this.jobs.status!, "cancelled"), ne(this.jobs.status!, "dead_letter"), ne(this.jobs.status!, "failed")]
-      conditions.push(...this.requesterFilters(args.requester))
+    conditions.push(...this.requesterFilters(args.requester))
        const now = new Date()
        if (this.executionHistory === "required") {
          const token = uuidv7()

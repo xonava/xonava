@@ -68,10 +68,13 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
     if (args.definition.kind === "mutation" && (!args.definition.authorization || typeof args.definition.authorization.authorize !== "function")) {
       throw new ConfigurationError(`Atomic-batch mutation ${args.definition.key} requires authorization.`)
     }
-    if (args.definition.kind === "mutation" && operation.requireMutationPlan === true) {
-      throw new ConfigurationError(`Atomic-batch mutation ${args.definition.key} cannot run with requireMutationPlan: atomic-batch mutations need adapter-bound command plans, which are not available yet.`)
+    // Strict mode (the default): atomic-batch commands are opaque, so no authorization plan can constrain them.
+    // The definition must say so explicitly; this is checked before the authorizer runs.
+    if (operation.requireMutationPlan && args.definition.unconstrainedCommands !== true) {
+      throw new ConfigurationError(`Atomic-batch mutation ${args.definition.key} cannot run under strict mutation authority (requireMutationPlan, the default) without declaring unconstrainedCommands: true. Its commands are opaque adapter values that no authorization plan can constrain; set unconstrainedCommands: true to acknowledge this, or create the operation context with requireMutationPlan: false.`)
     }
-    const authorizationPlan = await authorizeOperation({ operation: createAuthorizationOperationContext(operation), definition: args.definition, input: args.input })
+    // The strict check for atomic batches is the unconstrainedCommands gate above; a plan is refused just below.
+    const authorizationPlan = await authorizeOperation({ operation: createAuthorizationOperationContext(operation), definition: args.definition, input: args.input, requireMutationPlan: false })
     assertAtomicBatchPlanSupported(authorizationPlan, args.definition.key)
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     const input = await runBeforeHooks({ operation: createPreparationOperationContext(operation), input: args.input, ...(args.definition.before !== undefined ? { hooks: args.definition.before } : {}) })

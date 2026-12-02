@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { getTableColumns } from "drizzle-orm"
 import { integer, pgTable, text, timestamp } from "drizzle-orm/pg-core"
-import { ConfigurationError, ConflictError, PersistenceError } from "@xonava/core/domain"
+import { ConfigurationError, ConflictError, PersistenceError, encodeExecutionScopeId } from "@xonava/core/domain"
 import { buildJobFingerprintInput, CorruptJobMetadataError, fingerprintJob, JobIdempotencyConflictError } from "@xonava/core/execution"
 import { createDrizzleJobStore, LEASE_EXPIRED_ON_FINAL_ATTEMPT } from "../drizzleJobStore"
 import { createScriptedDb, type ScriptedHandler, type ScriptedOp } from "../../__tests__/support/scriptedDb"
@@ -23,6 +23,10 @@ const maps = (withScopeKey = true) => {
 }
 
 const RUN_AT = new Date("2026-01-01T00:00:00.000Z")
+
+const tenantScopeId = (tenantId: string): string => encodeExecutionScopeId({ kind: "tenant", tenantId })
+const SYSTEM_SCOPE_ID = encodeExecutionScopeId({ kind: "system", systemKey: "framework" })
+const PLATFORM_SCOPE_ID = encodeExecutionScopeId({ kind: "platform", platformKey: "default" })
 const system = { scope: "system" } as never
 const tenant = (tenantId: string) => ({ scope: "tenant", tenantId, actorId: "u" }) as never
 const baseJob = { jobType: "mail", jobVersion: 1, payload: { a: 1 }, executionScope: { kind: "system", systemKey: "framework" }, maxAttempts: 3, runAt: RUN_AT } as never
@@ -61,7 +65,7 @@ describe("PostgreSQL job store: enqueue", () => {
     const job = await store.enqueue({ job: { ...(baseJob as object), correlationId: "c", partitionKey: "p", metadata: { m: 1 }, priority: 3 } as never, requester: system })
     expect(job).toMatchObject({ id: "j1", metadata: { m: 1 } })
     expect(ops.map(kindOf)).toEqual(["insert", "select"])
-    expect(ops[0]!.values).toMatchObject({ jobType: "mail", scope: "system", status: "pending", priority: 3, attempts: 0, correlationId: "c", partitionKey: "p", idempotencyKey: null, idempotencyScope: "system" })
+    expect(ops[0]!.values).toMatchObject({ jobType: "mail", scope: "system", status: "pending", priority: 3, attempts: 0, correlationId: "c", partitionKey: "p", idempotencyKey: null, idempotencyScope: SYSTEM_SCOPE_ID })
     const missing = build((op) => (op.kind === "select" ? [] : affected(1)))
     await expect(missing.store.enqueue({ job: baseJob, requester: system })).rejects.toThrow("Failed to read back enqueued job")
   })
@@ -110,9 +114,9 @@ describe("PostgreSQL job store: lookups and row decoding", () => {
     expect(await store.getByCorrelationId({ correlationId: "c", requester: system })).toHaveLength(1)
     expect(ops[2]).toMatchObject({ limit: 5, offset: 0 })
     await store.getByIdempotencyKey({ key: "k", requester: tenant("t1") })
-    expect(ops[3]!.where!.params).toContain("tenant:t1")
+    expect(ops[3]!.where!.params).toContain(tenantScopeId("t1"))
     await store.getByIdempotencyKey({ key: "k", requester: system })
-    expect(ops[4]!.where!.params).toContain("system")
+    expect(ops[4]!.where!.params).toContain(SYSTEM_SCOPE_ID)
     await store.getLatestPriorScheduleExecution({ scheduleId: "s1", beforeOccurrence: RUN_AT, requester: system } as never)
     expect(ops[5]).toMatchObject({ limit: 1, offset: 0 })
     expect(ops[5]!.where!.params.some((param) => String(param).includes("s1"))).toBe(true)

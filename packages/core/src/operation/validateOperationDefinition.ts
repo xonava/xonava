@@ -6,6 +6,7 @@ import { defineOperationDataAccess } from "./operationResources"
 import { resolveTransactionRetry } from "./transactionRetry"
 
 const AUDIT_GUARANTEES = new Set(["atomic", "durable", "best-effort"])
+const READ_EXPOSURES = ["internal", "protected", "public"] as const
 const RUNTIME_CAPABILITIES = new Set<RuntimeCapability>(["deferredExecution", "objectStore", "cache"])
 
 export function validateOperationDefinition<TInput, TResult, TCommand>(
@@ -18,6 +19,8 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
     throw new ValidationError("Operation definition key must be non-empty.")
   }
 
+  assertExecutionModeNotRemoved(definition)
+  assertUnconstrainedCommandsFlag(definition)
   const kind = (definition as unknown as { kind?: unknown }).kind
   if (kind !== "read" && kind !== "mutation") {
     throw new ValidationError(`Invalid operation kind for operation ${definition.key}.`)
@@ -33,6 +36,7 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
       throw new ConfigurationError(`Mutation operation ${definition.key} requires required atomicity.`)
     }
   }
+  validateReadExposure(definition)
   if (definition.securitySensitive && (definition.kind !== "mutation" || !definition.authorization || !hasRequiredAtomicity(definition.atomicity))) {
     throw new ConfigurationError(`Security-sensitive operation ${definition.key} requires mutation authorization and required atomicity.`)
   }
@@ -43,6 +47,7 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
   if ("atomicBatch" in definition && definition.atomicBatch !== undefined) {
     if (definition.kind !== "mutation" || definition.atomicity?.kind !== "standard" || definition.execution !== undefined) throw new ConfigurationError("Atomic-batch fallback cannot replace an explicit execution mode.")
     if (!definition.atomicBatch || typeof definition.atomicBatch.prepare !== "function") throw new ValidationError("Atomic-batch fallback requires prepare.")
+    if ("unconstrainedCommands" in definition.atomicBatch && (definition.atomicBatch as { unconstrainedCommands?: unknown }).unconstrainedCommands !== true) throw new ConfigurationError(`unconstrainedCommands must be the boolean true for the atomic-batch fallback of operation ${definition.key}.`)
     if (definition.atomicity.transactionOptions !== undefined) throw new ConfigurationError("Atomic-batch fallback cannot enforce interactive transaction options.")
     if (definition.audit?.auditGuarantee === "durable") throw new ConfigurationError("Atomic-batch fallback cannot enforce durable standard audit delivery.")
   }
@@ -84,7 +89,6 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
     if (atomicity.retry !== undefined) {
       resolveTransactionRetry(atomicity.retry, definition.key)
       if (atomicity.mode !== "required") throw new ConfigurationError(`Transaction retry requires required atomicity for operation ${definition.key}.`)
-      if (definition.execution?.kind === "retryable-transaction") throw new ConfigurationError(`Transaction retry cannot be combined with retryable-transaction execution for operation ${definition.key}.`)
       if ("atomicBatch" in definition && definition.atomicBatch !== undefined) throw new ConfigurationError(`Transaction retry cannot be combined with an atomic-batch fallback for operation ${definition.key}: atomic batches have no interactive transaction to replay.`)
     }
     validateExecution(definition.execution, definition.key, atomicity.mode)
@@ -118,6 +122,34 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
   return cloneAndFreezeDefinition(definition)
 }
 
+/**
+ * `execution: { kind: "retryable-transaction" }` was removed in 0.5.0. A definition that still declares it is refused (a runtime
+ * check for JavaScript callers; the type is gone for TypeScript ones) with the replacement named, before any other validation.
+ */
+function assertExecutionModeNotRemoved(definition: { readonly key: string }): void {
+  const execution = (definition as { execution?: unknown }).execution
+  if (typeof execution !== "object" || execution === null || (execution as { kind?: unknown }).kind !== "retryable-transaction") return
+  throw new ConfigurationError(`Operation ${definition.key} uses execution { kind: "retryable-transaction" }, which was removed in 0.5.0. Declare atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } } instead.`)
+}
+
+/**
+ * 0.5.0: a read declares how far it may be reached, so a missing authorizer can no longer silently mean "public".
+ * A mutation never declares an exposure (it always requires authorization).
+ */
+function validateReadExposure(definition: { readonly key: string; readonly kind: "read" | "mutation"; readonly authorization?: { readonly authorize?: unknown } }): void {
+  const exposure = (definition as { exposure?: unknown }).exposure
+  if (definition.kind === "mutation") {
+    if ("exposure" in definition) throw new ConfigurationError(`Mutation operation ${definition.key} must not declare exposure: a mutation always requires authorization.`)
+    return
+  }
+  if (typeof exposure !== "string" || !(READ_EXPOSURES as readonly string[]).includes(exposure)) {
+    throw new ConfigurationError(`Read operation ${definition.key} must declare exposure as one of ${READ_EXPOSURES.map(value => JSON.stringify(value)).join(", ")}.`)
+  }
+  if (exposure === "protected" && (!definition.authorization || typeof definition.authorization.authorize !== "function")) {
+    throw new ConfigurationError(`Read operation ${definition.key} declares exposure "protected" and requires authorization.`)
+  }
+}
+
 function validateExecution(execution: unknown, operationKey: string, mode: string): void {
   if (execution === undefined) return
   if (typeof execution !== "object" || execution === null) throw new ValidationError(`Invalid execution configuration for operation ${operationKey}.`)
@@ -127,14 +159,9 @@ function validateExecution(execution: unknown, operationKey: string, mode: strin
     if (mode === "none") throw new ConfigurationError(`Transaction execution requires transactional atomicity for operation ${operationKey}.`)
     return
   }
-  if (candidate.kind !== "retryable-transaction") throw new ValidationError(`Invalid execution kind for operation ${operationKey}.`)
-  assertExactKeys(candidate, ["kind", "maxAttempts", "delay", "backoff", "maxDelay"], `execution for operation ${operationKey}`)
-  if (mode !== "required") throw new ConfigurationError(`Retryable transaction execution requires required atomicity for operation ${operationKey}.`)
-  if (!Number.isInteger(candidate.maxAttempts) || (candidate.maxAttempts as number) < 1 || (candidate.maxAttempts as number) > 5) throw new ValidationError(`Execution maxAttempts must be an integer from 1 through 5 for operation ${operationKey}.`)
-  if (!Number.isFinite(candidate.delay) || (candidate.delay as number) < 0) throw new ValidationError(`Execution delay must be finite and non-negative for operation ${operationKey}.`)
-  if (!Number.isFinite(candidate.backoff) || (candidate.backoff as number) < 1) throw new ValidationError(`Execution backoff must be finite and at least 1 for operation ${operationKey}.`)
-  if (!Number.isFinite(candidate.maxDelay) || (candidate.maxDelay as number) < (candidate.delay as number)) throw new ValidationError(`Execution maxDelay must be finite, non-negative, and at least delay for operation ${operationKey}.`)
+  throw new ValidationError(`Invalid execution kind for operation ${operationKey}.`)
 }
+
 function validateAuditAndOutbox<TInput, TResult, TCommand>(
   definition: OperationDefinition<TInput, TResult, TCommand>,
   atomicity: "none" | "preferred" | "required" | "atomic-batch",
@@ -220,4 +247,18 @@ function assertFunction(name: string, value: unknown): asserts value is (...args
 
 function nonEmpty(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0
+}
+
+/**
+ * `unconstrainedCommands` is the atomic-batch mutation acknowledgement for strict mutation authority. It must be
+ * the boolean `true`, and it means nothing anywhere else, so it is refused rather than silently ignored.
+ */
+function assertUnconstrainedCommandsFlag(definition: { readonly key: string; readonly kind?: unknown; readonly atomicity?: unknown }): void {
+  if (!("unconstrainedCommands" in definition)) return
+  const value = (definition as { unconstrainedCommands?: unknown }).unconstrainedCommands
+  if (value !== true) throw new ConfigurationError(`unconstrainedCommands must be the boolean true for operation ${definition.key}.`)
+  const atomicity = definition.atomicity as { kind?: unknown } | undefined
+  if (definition.kind !== "mutation" || atomicity?.kind !== "atomic-batch") {
+    throw new ConfigurationError(`unconstrainedCommands is only allowed on atomic-batch mutation operations (operation ${definition.key}).`)
+  }
 }

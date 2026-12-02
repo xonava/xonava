@@ -54,7 +54,6 @@ describe("operation public API", () => {
       "createOperationContext",
       "createOperationInvoker",
       "createOperationServices",
-      "defineInfrastructureRawDataAccess",
       "defineOperationDataAccess",
       "issueRawDataAccessGrant",
       "openRawDataAccess",

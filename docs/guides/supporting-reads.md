@@ -375,9 +375,14 @@ The business action is the only thing that changes data. The id the user picked 
 ```ts
 const tenantSession: OperationAuthorizationPort<unknown> = {
   async authorize({ operation }) {
-    return operation.request?.scope.kind === "tenant"
-      ? { allowed: true }
-      : { allowed: false, reason: "A tenant-scoped session is required" }
+    const request = operation.request
+    if (request?.scope.kind !== "tenant") return { allowed: false, reason: "A tenant-scoped session is required" }
+    // Mutations need an authorization plan by default. This one is deliberately not row-constrained (every query
+    // below is tenant-scoped already), so say so with an explicit unrestricted plan limited to the written fields.
+    return {
+      allowed: true,
+      plan: createUnrestrictedMutationPlan({ identity: request.identity, scope: request.scope, writableFields: new Set(Object.keys(orderEntity.fields)) }),
+    }
   },
 }
 

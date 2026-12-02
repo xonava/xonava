@@ -12,6 +12,7 @@ import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
 import type { SerializedResponse } from "../idempotency"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../../server"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
+import { allowUnrestricted } from "./allowUnrestricted"
 
 export const MODULE = "test.module"
 
@@ -100,7 +101,7 @@ export function makeWrite(
       key: `${MODULE}.create`,
       kind: "mutation",
       atomicity: { kind: "standard", mode: "required" },
-      authorization: { authorize: async () => ({ allowed: true }) },
+      authorization: allowUnrestricted,
       execute,
       ...options.definition,
     } as never,

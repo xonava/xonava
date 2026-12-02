@@ -52,7 +52,7 @@ describe.each([["PG", createDrizzlePgInboxStore], ["D1", createDrizzleD1InboxSto
     const dead = await store.scheduleRetry(key, claim!.claim!.token, "MAX", 100, 2); expect(dead.state).toBe("dead_lettered"); expect(dead.history).toHaveLength(1)
     const replayed = await store.replay(key, { requestedBy: requester, reason: "operator approved", grant: grantFor(key), validateReplayEligibility: () => {} }); expect(replayed).toMatchObject({ state: "pending", attempt: 0, replayGeneration: 1 }); expect(replayed.history).toHaveLength(1)
   })
-  it("replay accepts only the issued grant for the same key; the deprecated boolean still works; neither fails closed", async () => {
+  it("replay accepts only the issued grant for the same key; the removed boolean is refused; neither fails closed", async () => {
     const dead = async () => {
       const store = factory(new MemoryBackend<InboxKey, InboxRecord>()); await store.observe(record)
       const claim = await store.claim(key, "a", 1000); await store.deadLetter(key, claim!.claim!.token, "FATAL"); return store
@@ -61,13 +61,15 @@ describe.each([["PG", createDrizzlePgInboxStore], ["D1", createDrizzleD1InboxSto
     const base = { requestedBy: requester, reason: "r", validateReplayEligibility: () => { checked.push("x") } }
     const store = await dead()
     const forged: unknown[] = [{ ...grant }, JSON.parse(JSON.stringify(grant)), Object.create(grant), { kind: grant.kind, key, plan: grant.plan }, Object.freeze({ ...grant }), grantFor({ ...key, messageId: "other" })]
-    for (const bad of forged) { expect(() => store.replay(key, { ...base, grant: bad as never })).toThrow(ForbiddenError); expect(() => store.replay(key, { ...base, grant: bad as never, authorized: true })).toThrow(ForbiddenError) }
-    expect(() => store.replay(key, base)).toThrow(ConfigurationError)
+    for (const bad of forged) { expect(() => store.replay(key, { ...base, grant: bad as never })).toThrow(ForbiddenError); expect(() => store.replay(key, { ...base, grant: bad as never, authorized: true } as never)).toThrow(ForbiddenError) }
+    // The removed boolean is not honoured: with no grant the request is refused, whatever else it carries.
+    expect(() => store.replay(key, base as never)).toThrow(ConfigurationError)
+    expect(() => store.replay(key, { ...base, authorized: true } as never)).toThrow(ConfigurationError)
     expect(checked).toEqual([]); expect((await store.get(key))!.state).toBe("dead_lettered")
     expect(await store.replay(key, { ...base, grant })).toMatchObject({ state: "pending", replayGeneration: 1 })
     // The grant authorized that one replay; presenting it again is refused before any storage access.
     expect(() => store.replay(key, { ...base, grant })).toThrow(ForbiddenError)
-    expect(await (await dead()).replay(key, { ...base, authorized: true })).toMatchObject({ state: "pending", replayGeneration: 1 })
+    expect(await (await dead()).replay(key, { ...base, grant: grantFor(key) })).toMatchObject({ state: "pending", replayGeneration: 1 })
   })
 })
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { runOperation } from "../operationPipeline"
-import { createOperationContext } from "../operationContext"
+import { createOperationContext as createStrictOperationContext } from "../operationContext"
 import { createExecutionDeadline } from "../deadline"
 import { ConfigurationError, ConflictError, FrameworkCoreError, PersistenceError, RetryablePersistenceError, TimeoutError, TransactionRolledBackError, type PersistenceFailureClassification } from "../../domain/errors"
 import type { InteractiveTransactionProvider, PersistenceProvider } from "../../persistence/provider"
@@ -9,6 +9,10 @@ import type { TransactionRetryConfig } from "../transactionRetry"
 import type { TimerClock } from "../../kernel/clock"
 import type { CommitMarkerEntry } from "../operationEffectCollector"
 import { createOperationInvoker } from "../operationInvoker"
+
+// These tests exercise pipeline mechanics, not mutation authority: their authorizers allow without a plan, so
+// they opt out of the strict default (strict authority is covered by mutationAuthorityPlan.test.ts).
+const createOperationContext: typeof createStrictOperationContext = (args) => createStrictOperationContext({ requireMutationPlan: false, ...args })
 
 const capabilities = { interactiveTransactions: true, atomicBatch: false, returningInsert: true, readSessions: false, jsonQueries: true, exactDecimal: true, persistentConnection: true }
 const runtimeCapabilities = { deferredExecution: true } as never
@@ -120,7 +124,7 @@ describe("whole-operation retry", () => {
     const { root } = fakeProvider()
     let calls = 0
     const definition: StandardReadOperationDefinition<unknown, number> = {
-      key: "retry-read", kind: "read", atomicity: atomicity(),
+      key: "retry-read", kind: "read", exposure: "public", atomicity: atomicity(),
       execute: async () => { calls++; if (calls < 2) throw new RetryablePersistenceError("ser", undefined, "serialization_failure"); return calls },
     }
     await expect(runOperation({ operation: environment(root), definition, input: {} })).resolves.toBe(2)
@@ -465,10 +469,10 @@ describe("transaction retry configuration", () => {
     await expect(run(define({ maxAttempts: 1, on: ["deadlock"], backoff: { initialMs: 1_000, jitter: "none" } }))).resolves.toBe("ok")
   })
 
-  it("requires required atomicity on a read, and rejects the legacy execution mode, atomic batches and atomic-batch atomicity", async () => {
-    const readDefinition = { key: "read-preferred", kind: "read", atomicity: { kind: "standard", mode: "preferred", retry: retry() }, execute: async () => 1 } as never
+  it("requires required atomicity on a read, and rejects the removed execution mode, atomic batches and atomic-batch atomicity", async () => {
+    const readDefinition = { key: "read-preferred", kind: "read", exposure: "public", atomicity: { kind: "standard", mode: "preferred", retry: retry() }, execute: async () => 1 } as never
     await expect(run(readDefinition)).rejects.toThrow(/requires required atomicity/)
-    await expect(run(define(retry(), { execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 1, maxDelay: 0 } }))).rejects.toThrow(/cannot be combined with retryable-transaction/)
+    await expect(run(define(retry(), { execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 1, maxDelay: 0 } }))).rejects.toThrow(/retryable-transaction.*removed in 0\.5\.0.*atomicity: \{ kind: "standard", mode: "required", retry/)
     await expect(run(define(retry(), { atomicBatch: { prepare: async () => ({ commands: [], result: "ok" }) } }))).rejects.toThrow(/atomic-batch fallback/)
     const batch = { key: "batch", kind: "mutation", authorization: allow, atomicity: { kind: "atomic-batch", retry: retry() }, prepare: async () => ({ commands: [], result: 1 }) } as never
     await expect(run(batch)).rejects.toThrow(/not supported for atomic-batch/)

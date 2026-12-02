@@ -185,6 +185,8 @@ export function createListHandler<
       > = {
         key: `${options.moduleKey}.list`,
         kind: "read",
+        // The handler authorizes (enforceReadAccess) before this runs, and it is invoked only by the handler: never bound to a route.
+        exposure: "internal",
         atomicity: { kind: "standard", mode: "none" },
         execute: async ({ operation, input }) => {
           // Mandatory scopes (structural + ABAC read scope) are trusted: they
@@ -398,6 +400,8 @@ export function createListHandler<
             definition: {
               key: `${options.moduleKey}.list`,
               kind: "read",
+              // The handler authorizes (enforceReadAccess) before this runs, and it is invoked only by the handler: never bound to a route.
+              exposure: "internal",
               atomicity: { kind: "standard", mode: "none" },
               execute: async ({ operation, input }) => {
                   const hookResult = await options.crud!.list!.transformQuery!({

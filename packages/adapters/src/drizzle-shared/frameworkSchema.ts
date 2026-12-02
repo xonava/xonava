@@ -43,12 +43,12 @@ export interface FrameworkSchemaVersionOptions {
   readonly columns?: boolean
   /**
    * The datasource this check covers. The check then satisfies `framework-schema-version:<datasourceKey>` in readiness and no other
-   * datasource. Without it the check keeps the legacy key, which satisfies only a plan that declares exactly one datasource.
+   * datasource. Without it the check carries the bare `framework-schema-version` key, which satisfies no readiness requirement.
    */
   readonly datasourceKey?: string
 }
 
-/** The readiness key of a schema check: per datasource when named, otherwise the legacy aggregate key. */
+/** The readiness key of a schema check: per datasource when named, otherwise the bare prefix (which satisfies nothing). */
 export function schemaCheckKey(datasourceKey: string | undefined): string {
   return datasourceKey === undefined ? FRAMEWORK_SCHEMA_VERSION_CHECK_KEY : frameworkSchemaCheckKey(datasourceKey)
 }

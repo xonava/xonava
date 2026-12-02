@@ -3,6 +3,7 @@ import { BusinessRuleError, encodeExecutionScopeId } from "@xonava/core/domain"
 import type { AuditSinkFactory, OutboxRecord, OutboxSinkFactory } from "@xonava/core/events"
 import { createOperationContext, runOperation, type StandardMutationOperationDefinition } from "@xonava/core/operation"
 import type { PersistenceProvider, UnversionedEntityDescriptor } from "@xonava/core/persistence"
+import { allowUnrestricted } from "./allowUnrestricted.js"
 
 export interface NestedItem { id: string; name: string }
 export const nestedItemEntity: UnversionedEntityDescriptor<NestedItem> = { name: "nestedItem", primaryKey: "id", fields: { id: { type: "string" }, name: { type: "string" } } }
@@ -20,7 +21,7 @@ export interface NestedDurableEffectsHarness {
 
 export const scope = { kind: "platform", platformKey: "nested" } as const
 const actor = { id: "nested-user", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2026-09-10T00:00:00.000Z" } }
-export const allow = { authorize: async () => ({ allowed: true }) }
+export const allow = allowUnrestricted("id", "name")
 
 /**
  * A joined child writes a row, registers a durable outbox effect and has

@@ -7,6 +7,8 @@ import { createJobRegistry, dispatchDueJobs, type JobExecutionContext } from "@x
 import { openD1Fixture, type D1Fixture } from "./database.js"
 import { applyD1Migration } from "../../fixtures/d1/bootstrap.js"
 import { assertOperationEnqueuesWithItsOwnAuthority } from "../shared/executionAuthorityOperation.js"
+import { encodeDurableExecutionAuthority } from "@xonava/core/security"
+import { authorityFor } from "../shared/executionAuthority.js"
 import { runAuthorityScenarios, tenantRequester, type AuthorityBackend } from "../shared/executionAuthorityScenarios.js"
 
 // Own Miniflare instance. The fixture bootstrap already ran 0009, but the deployment-owned `jobs` and `schedules` tables do not exist
@@ -26,7 +28,7 @@ const schedules = sqliteTable("schedules", {
   id: text("id").primaryKey(), jobType: text("job_type"), jobVersion: integer("job_version"), tenantId: text("tenant_id"), scope: text("scope"), scopeKey: text("scope_key"), payload: text("payload"),
   cronExpression: text("cron_expression"), timezone: text("timezone"), enabled: integer("enabled", { mode: "boolean" }), paused: integer("paused", { mode: "boolean" }),
   overlapPolicy: text("overlap_policy"), misfirePolicy: text("misfire_policy"), nextRunAt: ts("next_run_at"), lastRunAt: ts("last_run_at"), lastStatus: text("last_status"),
-  lastError: text("last_error"), leaseOwner: text("lease_owner"), leaseExpiresAt: integer("lease_expires_at"), claimToken: text("claim_token"), failureCount: integer("failure_count"),
+  lastError: text("last_error"), leaseOwner: text("lease_owner"), leaseExpiresAt: integer("lease_expires_at"), claimToken: text("claim_token"), failureCount: integer("failure_count"), quarantinedAt: integer("quarantined_at", { mode: "timestamp_ms" }), quarantineReason: text("quarantine_reason"),
   authority: text("authority"),
 })
 const PRE_0009 = [
@@ -36,7 +38,7 @@ const PRE_0009 = [
   "CREATE TABLE jobs (id TEXT PRIMARY KEY, job_type TEXT, job_version INTEGER, tenant_id TEXT, scope TEXT, scope_key TEXT, payload TEXT, status TEXT, priority INTEGER, attempts INTEGER NOT NULL, max_attempts INTEGER NOT NULL, run_at INTEGER, next_attempt_at INTEGER, lease_owner TEXT, lease_expires_at INTEGER, claim_token TEXT, idempotency_key TEXT, idempotency_scope TEXT, fingerprint TEXT, correlation_id TEXT, last_error TEXT, result_payload TEXT, metadata TEXT, created_at INTEGER, started_at INTEGER, completed_at INTEGER, partition_key TEXT)",
   "CREATE UNIQUE INDEX jobs_idem ON jobs (idempotency_scope, idempotency_key)",
   "CREATE TABLE job_executions (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, attempt INTEGER, worker_id TEXT, status TEXT, error_message TEXT, started_at INTEGER, finished_at INTEGER)",
-  "CREATE TABLE schedules (id TEXT PRIMARY KEY, job_type TEXT NOT NULL, job_version INTEGER NOT NULL, tenant_id TEXT, scope TEXT NOT NULL, scope_key TEXT, payload TEXT NOT NULL, cron_expression TEXT NOT NULL, timezone TEXT NOT NULL, enabled INTEGER NOT NULL, paused INTEGER NOT NULL DEFAULT 0, overlap_policy TEXT NOT NULL, misfire_policy TEXT NOT NULL, next_run_at INTEGER, last_run_at INTEGER, last_status TEXT, last_error TEXT, lease_owner TEXT, lease_expires_at INTEGER, claim_token TEXT, failure_count INTEGER NOT NULL DEFAULT 0)",
+  "CREATE TABLE schedules (id TEXT PRIMARY KEY, job_type TEXT NOT NULL, job_version INTEGER NOT NULL, tenant_id TEXT, scope TEXT NOT NULL, scope_key TEXT, payload TEXT NOT NULL, cron_expression TEXT NOT NULL, timezone TEXT NOT NULL, enabled INTEGER NOT NULL, paused INTEGER NOT NULL DEFAULT 0, overlap_policy TEXT NOT NULL, misfire_policy TEXT NOT NULL, next_run_at INTEGER, last_run_at INTEGER, last_status TEXT, last_error TEXT, lease_owner TEXT, lease_expires_at INTEGER, claim_token TEXT, failure_count INTEGER NOT NULL DEFAULT 0, quarantined_at INTEGER, quarantine_reason TEXT)",
 ]
 const LEGACY_TENANT = "pre-0009-tenant"
 
@@ -77,7 +79,7 @@ describe("D1 durable execution authority (migration 0009)", () => {
     expect(await all("SELECT migration_id FROM xonava_schema_version WHERE migration_id = '0009_durable_execution_authority'")).toHaveLength(1)
   })
 
-  it("leaves a pre-existing job untouched, and runs it only under the named legacy opt-in", async () => {
+  it("leaves a pre-existing job untouched, ignores the removed legacy option, and runs it only once its authority is backfilled", async () => {
     const requester = tenantRequester(LEGACY_TENANT)
     expect((await jobStore.getById({ id: "pre-job", requester }))!.authority ?? null).toBeNull()
     const seen: JobExecutionContext[] = []
@@ -88,8 +90,14 @@ describe("D1 durable execution authority (migration 0009)", () => {
     expect(seen).toHaveLength(0)
     expect(await jobStore.getById({ id: "pre-job", requester })).toMatchObject({ status: "pending", currentAttempt: 0, lastError: null })
     expect(await jobStore.countWithoutAuthority!({ requester })).toBe(1)
-    expect(await dispatch({ legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })).toMatchObject({ succeeded: 1 })
-    expect(seen[0]!.authority).toMatchObject({ source: "legacy-system", identity: { actor: { id: "migration-bot" } }, scope: { kind: "tenant", tenantId: LEGACY_TENANT } })
+    // The removed legacyAuthority option has no effect: the row is still not claimed, run or consumed.
+    expect(await dispatch({ legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })).toMatchObject({ claimed: 0, succeeded: 0, deadLettered: 0 })
+    expect(seen).toHaveLength(0)
+    expect(await jobStore.countWithoutAuthority!({ requester })).toBe(1)
+    // Backfilling the column from a trusted source is the migration path: the job then runs as that stored authority.
+    await run("UPDATE jobs SET authority = ? WHERE id = ?", encodeDurableExecutionAuthority(authorityFor({ kind: "tenant", tenantId: LEGACY_TENANT })), "pre-job")
+    expect(await dispatch({})).toMatchObject({ succeeded: 1 })
+    expect(seen[0]!.authority).toMatchObject({ source: "stored", identity: { actor: { id: "integration-actor" } }, scope: { kind: "tenant", tenantId: LEGACY_TENANT } })
   })
 
   it("reads a pre-existing workflow instance as having no authority", async () => {

@@ -11,7 +11,7 @@ import type { SoakAdapter, SoakConfig } from "./config.js"
 import { EXECUTION_TERMINAL, JOB_TERMINAL, MINUTE, WORKFLOW_TERMINAL, expectedOccurrences, historyViolations, jobConsistencyViolations, leftInFlight, nonTerminalJobs, nonTerminalWorkflows, recordedViolations, scheduleViolations, signalViolations, type HistoryRow, type JobRow, type RunRow, type ScheduleObservation, type ViolationRow } from "./invariants.js"
 import { createSoakRng, type SoakRng } from "./rng.js"
 import { JOB_TYPE, SIGNAL_NAME, WORKFLOW_TYPE, type JobScript, type SoakJobPayload } from "./workload.js"
-import { authorityFor } from "../integration/shared/executionAuthority.js"
+import { authorityFor, scheduleAuthorityFor } from "../integration/shared/executionAuthority.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SIGNALS_PER_WORKFLOW = 3
@@ -125,6 +125,9 @@ async function execute(adapter: SoakAdapter, config: SoakConfig, rng: SoakRng, l
       jobType: JOB_TYPE, payload: JSON.stringify({ script: "ok", ms: 20 }), cronExpression: "* * * * *", misfirePolicy: "queue_all",
       overlapPolicy: index % 2 === 0 ? "allow" : "queue", nextRunAt: firstRun,
     }))
+    // A schedule written by the host carries the authority its jobs run under; one without it materializes jobs that are never run.
+    const { param, table } = connection.scheduleDriver.dialect
+    await connection.scheduleDriver.run(`UPDATE ${table} SET authority = ${param(1)} WHERE id = ${param(2)}`, [scheduleAuthorityFor(SYSTEM_SCOPE, { actorId: "soak-producer" }), id])
   }
 
   // --- producers -----------------------------------------------------------------------------------------------------

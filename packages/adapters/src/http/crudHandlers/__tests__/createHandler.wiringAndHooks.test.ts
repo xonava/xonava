@@ -314,15 +314,15 @@ describe("create authorization and commit hooks", () => {
     const enforce = vi.fn()
     const { capture, context, persistence } = await ready()
     const operation = mutationOperation(context, persistence, { enforceAbac: { enforce } })
-    expect(await capture.definition.authorization.authorize({ operation, input: input({ name: "n" }) } as never)).toEqual({ allowed: true })
+    expect(await capture.definition.authorization.authorize({ operation, input: input({ name: "n" }) } as never)).toMatchObject({ allowed: true })
     expect(enforce).toHaveBeenCalledWith("create", { name: "n", id: "w1", tenantId: "tenant-1", version: 1 }, ["name"])
   })
 
   it("skips enforcement without an enforcer or without a request context", async () => {
     const { capture, context, persistence } = await ready()
     const enforce = vi.fn()
-    expect(await capture.definition.authorization.authorize({ operation: { ...mutationOperation(context, persistence), enforceAbac: undefined }, input: input() } as never)).toEqual({ allowed: true })
-    expect(await capture.definition.authorization.authorize({ operation: { enforceAbac: { enforce } }, input: input() } as never)).toEqual({ allowed: true })
+    expect(await capture.definition.authorization.authorize({ operation: { ...mutationOperation(context, persistence), enforceAbac: undefined }, input: input() } as never)).toMatchObject({ allowed: true })
+    expect(await capture.definition.authorization.authorize({ operation: { enforceAbac: { enforce } }, input: input() } as never)).toMatchObject({ allowed: true })
     expect(enforce).not.toHaveBeenCalled()
   })
 

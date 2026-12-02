@@ -10,6 +10,8 @@ import { readPostgresMigration } from "../../fixtures/postgres/bootstrap.js"
 import { POSTGRES_FIXTURE_MIGRATIONS } from "../../fixtures/postgres/schema.js"
 import { createDrizzlePersistenceProvider } from "@xonava/adapters/drizzle-pg"
 import { assertOperationEnqueuesWithItsOwnAuthority } from "../shared/executionAuthorityOperation.js"
+import { encodeDurableExecutionAuthority } from "@xonava/core/security"
+import { authorityFor } from "../shared/executionAuthority.js"
 import { runAuthorityScenarios, tenantRequester, type AuthorityBackend } from "../shared/executionAuthorityScenarios.js"
 
 // Own schema: other suites share this server. The deployment-owned tables (jobs, schedules) are created in their pre-0009 shape,
@@ -33,12 +35,12 @@ const schedules = s.table("schedules", {
   id: text("id").primaryKey(), jobType: text("job_type"), jobVersion: integer("job_version"), tenantId: text("tenant_id"), scope: text("scope"), payload: text("payload"),
   cronExpression: text("cron_expression"), timezone: text("timezone"), enabled: boolean("enabled"), paused: boolean("paused"), overlapPolicy: text("overlap_policy"),
   misfirePolicy: text("misfire_policy"), nextRunAt: ts("next_run_at"), lastRunAt: ts("last_run_at"), lastStatus: text("last_status"), lastError: text("last_error"),
-  leaseOwner: text("lease_owner"), leaseExpiresAt: ts("lease_expires_at"), claimToken: text("claim_token"), failureCount: integer("failure_count"), authority: text("authority"),
+  leaseOwner: text("lease_owner"), leaseExpiresAt: ts("lease_expires_at"), claimToken: text("claim_token"), failureCount: integer("failure_count"), quarantinedAt: ts("quarantined_at"), quarantineReason: text("quarantine_reason"), authority: text("authority"),
 })
 const PRE_0009 = `
 CREATE TABLE ${SCHEMA}.jobs(id text primary key, job_type text, job_version int, tenant_id text, scope text, payload text, status text, priority int, attempts int, max_attempts int, run_at timestamptz, next_attempt_at timestamptz, lease_owner text, lease_expires_at timestamptz, claim_token text, idempotency_key text, idempotency_scope text, fingerprint text, correlation_id text, last_error text, result_payload text, metadata text, created_at timestamptz, started_at timestamptz, completed_at timestamptz, partition_key text, UNIQUE(idempotency_scope, idempotency_key));
 CREATE TABLE ${SCHEMA}.job_executions(id text primary key, job_id text not null, attempt int not null, worker_id text not null, status text not null, error_message text, started_at timestamptz not null, finished_at timestamptz not null);
-CREATE TABLE ${SCHEMA}.schedules(id text primary key, job_type text, job_version int, tenant_id text, scope text, payload text, cron_expression text, timezone text, enabled boolean, paused boolean, overlap_policy text, misfire_policy text, next_run_at timestamptz, last_run_at timestamptz, last_status text, last_error text, lease_owner text, lease_expires_at timestamptz, claim_token text, failure_count int NOT NULL DEFAULT 0);`
+CREATE TABLE ${SCHEMA}.schedules(id text primary key, job_type text, job_version int, tenant_id text, scope text, payload text, cron_expression text, timezone text, enabled boolean, paused boolean, overlap_policy text, misfire_policy text, next_run_at timestamptz, last_run_at timestamptz, last_status text, last_error text, lease_owner text, lease_expires_at timestamptz, claim_token text, failure_count int NOT NULL DEFAULT 0, quarantined_at timestamptz, quarantine_reason text);`
 const LEGACY_TENANT = "pre-0009-tenant"
 
 describe("PostgreSQL durable execution authority (migration 0009)", () => {
@@ -77,7 +79,7 @@ describe("PostgreSQL durable execution authority (migration 0009)", () => {
     expect(await q(`SELECT migration_id FROM ${SCHEMA}.xonava_schema_version WHERE migration_id = '0009_durable_execution_authority'`)).toHaveLength(1)
   })
 
-  it("leaves a pre-existing job untouched, and runs it only under the named legacy opt-in", async () => {
+  it("leaves a pre-existing job untouched, ignores the removed legacy option, and runs it only once its authority is backfilled", async () => {
     const requester = tenantRequester(LEGACY_TENANT)
     const stored = await jobStore.getById({ id: "pre-job", requester })
     expect(stored).toMatchObject({ id: "pre-job" })
@@ -90,11 +92,17 @@ describe("PostgreSQL durable execution authority (migration 0009)", () => {
     expect(seen).toHaveLength(0)
     expect(await jobStore.getById({ id: "pre-job", requester })).toMatchObject({ status: "pending", currentAttempt: 0, lastError: null })
     expect(await jobStore.countWithoutAuthority!({ requester })).toBe(1)
-    expect(await run({ legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })).toMatchObject({ succeeded: 1 })
-    expect(seen[0]!.authority).toMatchObject({ source: "legacy-system", identity: { actor: { id: "migration-bot" } }, scope: { kind: "tenant", tenantId: LEGACY_TENANT } })
+    // The removed legacyAuthority option has no effect: the row is still not claimed, run or consumed.
+    expect(await run({ legacyAuthority: { mode: "system-identity", identityId: "migration-bot" } })).toMatchObject({ claimed: 0, succeeded: 0, deadLettered: 0 })
+    expect(seen).toHaveLength(0)
+    expect(await jobStore.countWithoutAuthority!({ requester })).toBe(1)
+    // Backfilling the column from a trusted source is the migration path: the job then runs as that stored authority.
+    await q(`UPDATE ${SCHEMA}.jobs SET authority = $2 WHERE id = $1`, ["pre-job", encodeDurableExecutionAuthority(authorityFor({ kind: "tenant", tenantId: LEGACY_TENANT }))])
+    expect(await run({})).toMatchObject({ succeeded: 1 })
+    expect(seen[0]!.authority).toMatchObject({ source: "stored", identity: { actor: { id: "integration-actor" } }, scope: { kind: "tenant", tenantId: LEGACY_TENANT } })
   })
 
-  it("leaves a pre-existing workflow instance untouched until the opt-in", async () => {
+  it("leaves a pre-existing workflow instance untouched until its authority is backfilled", async () => {
     const instance = await workflowStore.get("pre-workflow")
     expect(instance!.authority ?? null).toBeNull()
   })

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest"
 import { integer, pgTable, text } from "drizzle-orm/pg-core"
 import { PgDialect } from "drizzle-orm/pg-core/dialect"
 import type { SQL } from "drizzle-orm/sql/sql"
-import { ConfigurationError } from "@xonava/core/domain"
+import { ConfigurationError, encodeExecutionScopeId } from "@xonava/core/domain"
 import { JobIdempotencyConflictError, buildJobFingerprintInput, fingerprintJob } from "@xonava/core/execution"
 import { canonicalizeValue } from "@xonava/core/serialization"
 import { createDrizzleJobStore, type DrizzleSessionLike } from "@xonava/adapters/drizzle-pg"
@@ -104,6 +104,10 @@ function createStore(options: { affectedRows?: number; historyRequired?: boolean
   }), getWhere: () => whereClause, getOrderBy: () => orderByClause, insert, update }
 }
 
+
+const tenantScopeId = (tenantId: string): string => encodeExecutionScopeId({ kind: "tenant", tenantId })
+const SYSTEM_SCOPE_ID = encodeExecutionScopeId({ kind: "system", systemKey: "framework" })
+const PLATFORM_SCOPE_ID = encodeExecutionScopeId({ kind: "platform", platformKey: "default" })
 describe("PostgreSQL job-store idempotency lookup", () => {
   it("rejects an existing job with no fingerprint", async () => {
     const db = {
@@ -193,9 +197,9 @@ describe("PostgreSQL job-store idempotency lookup", () => {
   )
 
   it.each([
-    [{ scope: "system" as const }, "system"],
-    [{ scope: "platform" as const, actorId: "platform-user" }, "platform"],
-    [{ scope: "tenant" as const, tenantId: "tenant-a", actorId: "tenant-user" }, "tenant:tenant-a"],
+    [{ scope: "system" as const }, SYSTEM_SCOPE_ID],
+    [{ scope: "platform" as const, actorId: "platform-user" }, PLATFORM_SCOPE_ID],
+    [{ scope: "tenant" as const, tenantId: "tenant-a", actorId: "tenant-user" }, tenantScopeId("tenant-a")],
   ])("includes the %s idempotency scope", async (requester, scope) => {
     const { store, getWhere } = createStore()
 

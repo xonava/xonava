@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest"
 import { ConfigurationError, ValidationError } from "../../domain"
 import { validateOperationDefinition } from "../validateOperationDefinition"
 import {
-  defineInfrastructureRawDataAccess,
   defineOperationDataAccess,
+  issueRawDataAccessGrant,
 } from "../operationResources"
 
 const execute = async () => undefined
@@ -12,7 +12,7 @@ const authorization = { authorize: async () => ({ allowed: true }) }
 const resolveResourceId = () => "id"
 
 function read(extra: Record<string, unknown> = {}): never {
-  return { key: "op", kind: "read", execute, ...extra } as never
+  return { key: "op", kind: "read", exposure: "public", execute, ...extra } as never
 }
 
 function mutation(extra: Record<string, unknown> = {}): never {
@@ -39,9 +39,9 @@ describe("operation definition shape", () => {
   it("rejects non-objects, blank keys and unknown kinds", () => {
     expect(() => validateOperationDefinition(null as never)).toThrow(new ValidationError("Operation definition must be an object."))
     expect(() => validateOperationDefinition("op" as never)).toThrow("Operation definition must be an object.")
-    expect(() => validateOperationDefinition({ key: "", kind: "read", execute } as never)).toThrow("Operation definition key must be non-empty.")
-    expect(() => validateOperationDefinition({ key: "   ", kind: "read", execute } as never)).toThrow("Operation definition key must be non-empty.")
-    expect(() => validateOperationDefinition({ key: 5, kind: "read", execute } as never)).toThrow("Operation definition key must be non-empty.")
+    expect(() => validateOperationDefinition({ key: "", kind: "read", exposure: "public", execute } as never)).toThrow("Operation definition key must be non-empty.")
+    expect(() => validateOperationDefinition({ key: "   ", kind: "read", exposure: "public", execute } as never)).toThrow("Operation definition key must be non-empty.")
+    expect(() => validateOperationDefinition({ key: 5, kind: "read", exposure: "public", execute } as never)).toThrow("Operation definition key must be non-empty.")
     expect(() => validateOperationDefinition({ key: "op", kind: "write", execute } as never)).toThrow("Invalid operation kind for operation op.")
     expect(() => validateOperationDefinition({ key: "op", execute } as never)).toThrow("Invalid operation kind for operation op.")
   })
@@ -86,7 +86,7 @@ describe("operation definition shape", () => {
 
   it("accepts a valid definition and returns a frozen snapshot", () => {
     const result = validateOperationDefinition(read())
-    expect(result).toMatchObject({ key: "op", kind: "read" })
+    expect(result).toMatchObject({ key: "op", kind: "read", exposure: "public" })
     expect(Object.isFrozen(result)).toBe(true)
   })
 
@@ -128,7 +128,7 @@ describe("standard atomicity", () => {
   })
 
   it("requires every before, after and afterCommit hook to be a function", () => {
-    const base = { key: "op", kind: "read", execute: async () => 1 }
+    const base = { key: "op", kind: "read", exposure: "public", execute: async () => 1 }
     for (const name of ["before", "after", "afterCommit"]) {
       expect(() => validateOperationDefinition({ ...base, [name]: "not a function" } as never)).toThrow(`Operation ${name} hook must be a function.`)
       expect(() => validateOperationDefinition({ ...base, [name]: [() => undefined, null] } as never)).toThrow(`Operation ${name} hook must be a function.`)
@@ -138,8 +138,8 @@ describe("standard atomicity", () => {
   })
 
   it("requires execute to be a function", () => {
-    expect(() => validateOperationDefinition({ key: "op", kind: "read" } as never)).toThrow("Operation execute must be a function.")
-    expect(() => validateOperationDefinition({ key: "op", kind: "read", atomicity: { kind: "standard", mode: "none" } } as never)).toThrow(
+    expect(() => validateOperationDefinition({ key: "op", kind: "read", exposure: "public" } as never)).toThrow("Operation execute must be a function.")
+    expect(() => validateOperationDefinition({ key: "op", kind: "read", exposure: "public", atomicity: { kind: "standard", mode: "none" } } as never)).toThrow(
       "Operation execute must be a function.",
     )
   })
@@ -179,35 +179,33 @@ describe("standard atomicity", () => {
     expect(validateOperationDefinition(read({ atomicity: { kind: "standard", mode: "preferred" }, execution: { kind: "transaction" } })).key).toBe("op")
   })
 
-  it("validates retryable transaction execution", () => {
-    const retry = (overrides: Record<string, unknown> = {}) => mutation({
-      execution: { kind: "retryable-transaction", maxAttempts: 3, delay: 10, backoff: 2, maxDelay: 100, ...overrides },
-    })
-    expect(validateOperationDefinition(retry()).key).toBe("m")
-    expect(() => validateOperationDefinition(read({ atomicity: { kind: "standard", mode: "preferred" }, execution: { kind: "retryable-transaction", maxAttempts: 1, delay: 0, backoff: 1, maxDelay: 0 } }))).toThrow(
-      "Retryable transaction execution requires required atomicity for operation op.",
-    )
-    expect(() => validateOperationDefinition(retry({ extra: 1 }))).toThrow(
-      'Unknown property "extra" in execution for operation m.',
-    )
-    expect(() => validateOperationDefinition(retry({ maxAttempts: 0 }))).toThrow(
-      "Execution maxAttempts must be an integer from 1 through 5 for operation m.",
-    )
-    expect(() => validateOperationDefinition(retry({ maxAttempts: 6 }))).toThrow("Execution maxAttempts must be an integer from 1 through 5 for operation m.")
-    expect(() => validateOperationDefinition(retry({ maxAttempts: 1.5 }))).toThrow("Execution maxAttempts must be an integer from 1 through 5")
-    expect(validateOperationDefinition(retry({ maxAttempts: 1 })).key).toBe("m")
-    expect(validateOperationDefinition(retry({ maxAttempts: 5 })).key).toBe("m")
-    expect(() => validateOperationDefinition(retry({ delay: -1 }))).toThrow(
-      "Execution delay must be finite and non-negative for operation m.",
-    )
-    expect(() => validateOperationDefinition(retry({ delay: Number.POSITIVE_INFINITY }))).toThrow("Execution delay must be finite and non-negative")
-    expect(() => validateOperationDefinition(retry({ backoff: 0.5 }))).toThrow(
-      "Execution backoff must be finite and at least 1 for operation m.",
-    )
-    expect(() => validateOperationDefinition(retry({ maxDelay: 5, delay: 10 }))).toThrow(
-      "Execution maxDelay must be finite, non-negative, and at least delay for operation m.",
-    )
-    expect(validateOperationDefinition(retry({ maxDelay: 10, delay: 10, backoff: 1 })).key).toBe("m")
+  it("refuses the removed retryable-transaction execution mode and names the replacement", () => {
+    const REPLACEMENT = 'Declare atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } } instead.'
+    const removed = (overrides: Record<string, unknown> = {}) => ({ kind: "retryable-transaction", maxAttempts: 3, delay: 10, backoff: 2, maxDelay: 100, ...overrides })
+    const failure = (definition: never): ConfigurationError => {
+      try { validateOperationDefinition(definition) } catch (error) { return error as ConfigurationError }
+      throw new Error("expected the removed execution mode to be refused")
+    }
+    for (const definition of [
+      mutation({ execution: removed() }),
+      mutation({ execution: removed({ maxAttempts: 99, extra: 1 }) }),
+      read({ atomicity: { kind: "standard", mode: "preferred" }, execution: removed() }),
+      read({ execution: removed() }),
+      mutation({ atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["deadlock"] } }, execution: removed() }),
+      batch({ execution: removed() }),
+    ]) {
+      const error = failure(definition)
+      expect(error).toBeInstanceOf(ConfigurationError)
+      expect(error.message).toContain('execution { kind: "retryable-transaction" }, which was removed in 0.5.0.')
+      expect(error.message).toContain(REPLACEMENT)
+    }
+    expect(failure(mutation({ execution: removed() })).message).toBe(`Operation m uses execution { kind: "retryable-transaction" }, which was removed in 0.5.0. ${REPLACEMENT}`)
+    expect(failure(read({ execution: removed() })).message).toContain("Operation op uses")
+  })
+
+  it("keeps validating the transaction execution kind that remains", () => {
+    expect(() => validateOperationDefinition(mutation({ execution: { kind: "retryable" } }))).toThrow("Invalid execution kind for operation m.")
+    expect(validateOperationDefinition(mutation({ execution: { kind: "transaction" } })).key).toBe("m")
   })
 })
 
@@ -228,7 +226,7 @@ describe("atomic-batch atomicity", () => {
     expect(() => validateOperationDefinition(batch({ atomicity: { kind: "atomic-batch", extra: 1 } }))).toThrow(
       'Unknown property "extra" in atomic-batch atomicity for operation m.',
     )
-    expect(() => validateOperationDefinition(batch({ kind: "read" }))).toThrow("Atomic-batch operation m must be a mutation.")
+    expect(() => validateOperationDefinition(batch({ kind: "read", exposure: "public" }))).toThrow("Atomic-batch operation m must be a mutation.")
     // Mutation kind is checked for authorization before the atomic-batch branch.
     expect(() => validateOperationDefinition(batch({ authorization: undefined }))).toThrow(
       new ConfigurationError("Mutation operation m requires authorization."),
@@ -385,20 +383,20 @@ describe("infrastructure raw data access", () => {
   const capability = { kind: "infrastructure-raw", datasourceKey: "ds", justification: "migration", reviewKey: "REV-1" } as const
 
   it("validates every field", () => {
-    expect(() => defineInfrastructureRawDataAccess({ ...capability, kind: "declared" } as never)).toThrow(
+    expect(() => issueRawDataAccessGrant({ ...capability, kind: "declared" } as never)).toThrow(
       new ConfigurationError("Infrastructure raw access kind is invalid."),
     )
-    expect(() => defineInfrastructureRawDataAccess({ ...capability, datasourceKey: "" })).toThrow("Infrastructure datasource key must be non-empty.")
-    expect(() => defineInfrastructureRawDataAccess({ ...capability, justification: " " })).toThrow(
+    expect(() => issueRawDataAccessGrant({ ...capability, datasourceKey: "" })).toThrow("Infrastructure datasource key must be non-empty.")
+    expect(() => issueRawDataAccessGrant({ ...capability, justification: " " })).toThrow(
       "Infrastructure raw-access justification must be non-empty.",
     )
-    expect(() => defineInfrastructureRawDataAccess({ ...capability, reviewKey: "" })).toThrow(
+    expect(() => issueRawDataAccessGrant({ ...capability, reviewKey: "" })).toThrow(
       "Infrastructure raw-access review key must be non-empty.",
     )
   })
 
   it("returns a frozen copy of a valid capability", () => {
-    const result = defineInfrastructureRawDataAccess({ ...capability })
+    const result = issueRawDataAccessGrant({ ...capability })
     expect(result).toEqual(capability)
     expect(Object.isFrozen(result)).toBe(true)
     expect(result).not.toBe(capability)

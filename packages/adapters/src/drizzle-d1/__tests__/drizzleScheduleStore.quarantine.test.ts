@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { getTableColumns } from "drizzle-orm"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { ConfigurationError, ValidationError } from "@xonava/core/domain"
-import { createDrizzleScheduleStore } from "../drizzleScheduleStore"
+import { createDrizzleScheduleStore, type DrizzleScheduleStoreConfig } from "../drizzleScheduleStore"
 import { createScriptedDb, renderSql, type ScriptedHandler, type ScriptedOp } from "../../__tests__/support/scriptedDb"
 
 const NOW = new Date("2026-03-01T10:00:00.000Z")
@@ -66,14 +66,22 @@ describe("D1 schedule quarantine", () => {
     await expect(store.claimDueSchedules({ ...claimArgs, onQuarantined: () => { throw new Error("observer down") } })).resolves.toHaveLength(1)
   })
 
-  it("keeps failing the claim for a corrupt row that is not a scope problem, and for a table without quarantine columns", async () => {
+  it("keeps failing the claim for a corrupt row that is not a scope problem", async () => {
     await expect(build(responder([scheduleRow({ failureCount: -1 })])).store.claimDueSchedules(claimArgs)).rejects.toThrow("missing or invalid failure_count")
-    const { store, ops } = build(responder([scheduleRow({ id: "sx", scope: "bogus" })]), withoutQuarantine())
-    const error = await store.claimDueSchedules(claimArgs).then(() => undefined, (caught: unknown) => caught)
-    expect(error).toBeInstanceOf(ValidationError)
-    expect((error as Error).message).toBe("Schedule sx has a missing or invalid scope")
-    expect(ops.filter(isQuarantine)).toEqual([])
-    expect(norm(ops[0]!.where!.sql)).not.toContain("quarantined_at")
+  })
+
+  it("refuses at construction a column map without the quarantine columns (required since 0.5.0)", () => {
+    expect(() => build(() => changes(1), withoutQuarantine())).toThrow(new ConfigurationError("Schedule store is missing the required 'quarantinedAt' column in its column map"))
+    for (const key of ["quarantinedAt", "quarantineReason"]) {
+      const partial = Object.fromEntries(Object.entries(allColumns).filter(([name]) => name !== key))
+      expect(() => build(() => changes(1), partial), key).toThrow(new ConfigurationError(`Schedule store is missing the required '${key}' column in its column map`))
+    }
+  })
+
+  it("types the quarantine columns as required in the column map", () => {
+    // @ts-expect-error a column map without quarantinedAt and quarantineReason is no longer a valid schedule column map
+    const withoutColumns: DrizzleScheduleStoreConfig["columnMap"] = { schedules: {} }
+    expect(withoutColumns.schedules).toEqual({})
   })
 
   it("clears a quarantine, reporting whether a quarantined row was found", async () => {
@@ -82,11 +90,5 @@ describe("D1 schedule quarantine", () => {
     expect(ops[0]!.set).toEqual({ quarantinedAt: null, quarantineReason: null })
     expect(norm(ops[0]!.where!.sql)).toBe('("schedules"."id" = ? and "schedules"."quarantined_at" is not null)')
     await expect(build(() => changes(0)).store.clearScheduleQuarantine("ok")).resolves.toBe(false)
-    await expect(build(() => changes(1), withoutQuarantine()).store.clearScheduleQuarantine("bad")).rejects.toThrow(new ConfigurationError("Schedule store is missing the 'quarantinedAt' and 'quarantineReason' columns in its column map"))
-    // Either column missing is enough to refuse.
-    for (const key of ["quarantinedAt", "quarantineReason"]) {
-      const partial = Object.fromEntries(Object.entries(allColumns).filter(([name]) => name !== key))
-      await expect(build(() => changes(1), partial).store.clearScheduleQuarantine("bad"), key).rejects.toThrow(ConfigurationError)
-    }
   })
 })

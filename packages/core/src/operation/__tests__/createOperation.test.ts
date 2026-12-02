@@ -14,16 +14,16 @@ function operationContext() {
 
 describe("createOperation", () => {
   it("rejects invalid definitions before creating a runner", () => {
-    expect(() => createOperation({ key: "", kind: "read", execute: async () => "done" })).toThrow(/key must be non-empty/i)
+    expect(() => createOperation({ key: "", kind: "read", exposure: "public", execute: async () => "done" })).toThrow(/key must be non-empty/i)
   })
 
   it("freezes the definition exposed by the runner", () => {
-    const runner = createOperation({ key: "frozen", kind: "read", execute: async () => "done" })
+    const runner = createOperation({ key: "frozen", kind: "read", exposure: "public", execute: async () => "done" })
     expect(Object.isFrozen(runner.definition)).toBe(true)
   })
 
   it("runs both public runner methods", async () => {
-    const runner = createOperation({ key: "run", kind: "read", execute: async ({ input }) => ({ input }) })
+    const runner = createOperation({ key: "run", kind: "read", exposure: "public", execute: async ({ input }) => ({ input }) })
     await expect(runner.run({ operation: operationContext(), input: "value" })).resolves.toEqual({ input: "value" })
     await expect(runner.runDetailed({ operation: operationContext(), input: "value" })).resolves.toMatchObject({ result: { input: "value" } })
   })

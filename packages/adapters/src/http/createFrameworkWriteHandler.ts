@@ -13,7 +13,7 @@ import type { OperationDefinition } from "@xonava/core/operation"
 import { runOperation } from "@xonava/core/operation"
 import type { CapabilityCheckConfig } from "@xonava/core/entity"
 import type { AtomicBatchItem, PersistenceProvider } from "@xonava/core/persistence"
-import { createTenantScopedIdempotencyPort, createTenantScopedPersistenceProvider, encodeTenantIdempotencyScope } from "@xonava/core/persistence"
+import { createTenantScopedIdempotencyPort, createTenantScopedPersistenceProvider } from "@xonava/core/persistence"
 import type { RuntimeCapabilities } from "@xonava/core/bootstrap"
 import { CacheBackedRateLimitStore } from "../cache"
 import { CacheService } from "@xonava/core/cache"
@@ -397,9 +397,9 @@ export function createFrameworkWriteHandler<
           const securityContext = buildIdempotencySecurityContext(requestContext)
           const scopeIdentity = buildIdempotencyScopeIdentity(requestContext)
            const tenantId = tenantIdFromContext(requestContext)
-           const scope = tenantId
-             ? `${encodeTenantIdempotencyScope(tenantId)}:${args.moduleKey}:${args.action}:principal:${scopeIdentity}`
-             : `${requestContext.scopeId}:${args.moduleKey}:${args.action}:principal:${scopeIdentity}`
+           // Rooted in the request's execution scope id for every scope kind. For a tenant request this is exactly the id
+           // the tenant-scoped idempotency port requires as the scope prefix.
+           const scope = `${requestContext.scopeId}:${args.moduleKey}:${args.action}:principal:${scopeIdentity}`
            const fingerprintMaterial = {
               moduleKey: args.moduleKey,
               action: args.action,

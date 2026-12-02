@@ -5,9 +5,9 @@ import type { FrameworkAdapterDeps } from "../../server"
 import type { IdempotencyPort } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { bindAbacSecurityDigest, encodeExecutionScopeId } from "@xonava/core/domain"
-import { encodeTenantIdempotencyScope } from "@xonava/core/persistence"
 import { canonicalJsonString } from "@xonava/core/serialization"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
+import { allowUnrestricted } from "./allowUnrestricted"
 
 const persistence = {
   dialect: "test",
@@ -46,7 +46,7 @@ function createHandler(deps: FrameworkAdapterDeps, execute: ReturnType<typeof vi
     runtimeCapabilities: { deferredExecution: true, cache: true },
     createPersistence: () => persistence,
     resolveResourceIdentity: () => ({ entity: "test.module", id: "resource-1" }),
-    definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute } as never,
+    definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute } as never,
     resolveInput: vi.fn(async () => ({})),
     recoverCommittedResponse: vi.fn(async () => ({ id: "recovered" })),
     ...(toResponse ? { toResponse } : {}),
@@ -78,7 +78,7 @@ describe("idempotency fingerprint version", () => {
 })
 
 describe("framework write handler idempotency", () => {
-  it("uses an exact length-prefixed tenant scope for delimiter-sharing tenant IDs", async () => {
+  it("uses the exact tenant scope id for delimiter-sharing tenant IDs", async () => {
     const acquire = vi.fn<SerializedResponseIdempotencyPort["acquire"]>(async () => ({ outcome: "acquired", token: "token" }))
     const port = createPort(acquire)
     const handler = createHandler(createDeps(port, "a:b"), vi.fn(async () => ({ id: "created" })), { required: true }, undefined, "tenant")
@@ -87,7 +87,7 @@ describe("framework write handler idempotency", () => {
       method: "POST", body: "{}", headers: { "content-type": "application/json", "Idempotency-Key": "key-1" },
     }))
 
-    expect(acquire.mock.calls[0]?.[0].scope).toBe(`${encodeTenantIdempotencyScope("a:b")}:test.module:create:principal:${encodeExecutionScopeId({ kind: "tenant", tenantId: "a:b" })}:human:actor-1:human:actor-1`)
+    expect(acquire.mock.calls[0]?.[0].scope).toBe(`${encodeExecutionScopeId({ kind: "tenant", tenantId: "a:b" })}:test.module:create:principal:${encodeExecutionScopeId({ kind: "tenant", tenantId: "a:b" })}:human:actor-1:human:actor-1`)
   })
 
   it("leaves requests without a key unchanged when idempotency is optional", async () => {
@@ -145,7 +145,7 @@ describe("framework write handler idempotency", () => {
       runtimeCapabilities: { deferredExecution: true, cache: true },
       createPersistence: () => persistence,
       resolveResourceIdentity: () => ({ entity: "test.module", id: "row-1", version: 1 }),
-      definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute: async () => ({ id: "created" }) } as never,
+      definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute: async () => ({ id: "created" }) } as never,
       validation: {
         params: { parse: (value: unknown) => value, parseAsync: async (value: unknown) => value },
         body: { parse: (value: unknown) => value, parseAsync: async (value: unknown) => value },

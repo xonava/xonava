@@ -7,6 +7,93 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and deployment requirements.
 
+## [0.5.0] — 2026-12-02
+
+Breaking changes only: the opt-ins and deprecations of 0.4.x become the defaults or are removed.
+
+### Upgrade order
+
+1. **Back up, then backfill execution authority.** Job, workflow instance and schedule rows written before 0.4.3 with a `NULL` `authority` column are never run from 0.5.0. Backfill them from a trusted source before upgrading (see "Durable execution" below and [Jobs and schedules](docs/KNOWN-LIMITATIONS.md#jobs-and-schedules)).
+2. **MySQL: apply migration `0013_idempotency_scope_width.sql`** before the new version writes.
+3. **Deploy, then run `migrateLegacyIdempotencyScopes`** for each datasource and resolve the conflicts it reports. The runtime is not READY while a `tenant:`-encoded idempotency scope remains (see "Idempotency scopes" below).
+4. **Update code** for the defaults and removals below: authorization plans for mutations (or `requireMutationPlan: false`), `exposure` on every read operation, `YYYY-MM-DD` strings for ABAC `date` fields (or `strictDate: false`), replay grants, and the removed APIs.
+
+### Breaking changes
+
+#### Durable execution: compatibility paths removed
+
+Remove the durable-execution and operation compatibility paths that 0.4.x deprecated.
+
+**Before upgrading, backfill execution authority for every job, workflow instance and schedule row written before 0.4.3 (rows whose `authority` column is `NULL`): from 0.5.0 they are never run. See [Jobs and schedules](docs/KNOWN-LIMITATIONS.md#jobs-and-schedules) in the known limitations for how to count and drain them.** Dispatchers keep leaving such rows pending and untouched and report their count on every dispatch, so nothing is lost, but nothing runs until the column is backfilled from a trusted source or the work is re-enqueued from a trusted operation.
+
+- `JobStore.start` and `JobStore.capabilities` (`@xonava/core/execution`) are required, and `JobStoreCapabilities.reserveStart` is always `true`. A store that counts the attempt at claim time is no longer supported: `dispatchDueJobs` refuses a store without `start`, or without `capabilities.reserveStart: true`, with a `ConfigurationError` before it claims anything. Implement `start` as the reserve/start port describes (`claimDue` returns `reserved: true` jobs and `start` counts the attempt); the shipped PostgreSQL, MySQL and D1 stores already do. `runJobStoreConcurrencyContractTests` (`@xonava/testing`) now requires a store that reserves on claim, and the dispatcher never runs a claimed job without `reserved: true`: it reports it in `DispatchResult.errors` (action `store_contract_violation`, error `STORE_CONTRACT_VIOLATION: ...`) and leaves its lease to lapse.
+- `legacyAuthority` on `dispatchDueJobs` and `dispatchWorkflows`, `LegacyExecutionAuthorityOptIn` (`@xonava/core/security`) and the `legacy-system` authority source are removed, and `resolveRunAuthority` no longer takes `legacy` or `now`. A record without stored authority is never claimed or run; one that reaches a worker anyway is dead-lettered (jobs) or failed (workflows) with `AUTHORITY_MISSING` and reported in the dispatch result. Backfill the `authority` column (or re-enqueue the work) instead of opting in.
+- `execution: { kind: "retryable-transaction" }` is removed, together with `RetryableTransactionExecution`, `RetryableMutationOperationDefinition` and `RetryableOperationContext` (`@xonava/core/operation`). A definition that still declares it fails validation with a `ConfigurationError` naming the replacement: declare `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } }` instead. Unlike the removed mode, `retry` replays only failures whose `classification` is listed in `on` (`deadlock`, `serialization_failure`, `lock_timeout`); an unclassified `RetryablePersistenceError` is no longer retried, and `execute` receives the full mutation context.
+
+#### Idempotency scopes: one `fscope:v1:` encoding
+
+Remove the `tenant:` idempotency scope encoding. Every idempotency scope is now rooted in the execution scope id (`fscope:v1:<base64url canonical JSON>`) and the runtime understands nothing else. Stored rows in the old encoding must be rewritten once before the runtime becomes ready.
+
+- **One encoding.** The HTTP write handler uses `${requestContext.scopeId}:<moduleKey>:<action>:principal:<identity>` for every scope kind, tenants included. The tenant-scoped idempotency port and the tenant-scoped atomic batch accept a scope only when it equals the tenant's execution scope id or starts with that id followed by `:` (an exact prefix comparison against the encoded id, not a parse). Another tenant's id, an id with no `:` boundary and the old `tenant:<len>:<id>` form throw `TenantScopeViolationError`.
+- **Removed from `@xonava/core/persistence`:** `encodeTenantIdempotencyScope` (the decoder was never exported). `assertTenantIdempotencyScope`, `encodeTenantCacheTag` and `assertTenantCacheTag` stay with the new semantics. Use `encodeExecutionScopeId({ kind: "tenant", tenantId })` where you built the old prefix.
+- **Cache tags** move to the same root: `encodeTenantCacheTag(tenantId, tag)` is `<fscope id>:<tag>`, and explicit entity cache tags must not start with `fscope:v1:` (was `tenant:`). Cache entries are ephemeral and need no migration; entries written under the old tags are never read again, so tenant caches go cold once after the upgrade, and the old `tag_generations` rows are unused.
+- **Job stores.** `idempotency_scope` of a job is the job's execution scope id (the old values were `tenant:<tenant id>` and the bare `platform` / `system`, which also ignored a platform or system key). `getByIdempotencyKey` looks in the requester's scope id: a tenant requester finds its tenant's jobs, a platform or system requester finds jobs under the framework default key.
+- **New startup check, fail closed.** `compileFramework` adds the readiness requirement `framework-idempotency-scopes:<datasource key>` for every datasource (`frameworkIdempotencyScopesCheckKey`, `FRAMEWORK_IDEMPOTENCY_SCOPES_CHECK_KEY`, `isFrameworkIdempotencyScopesCheckKey` in `@xonava/core/bootstrap`). It is satisfied only by a passed startup check, cannot be declared by a definition or claimed in `satisfiedReadiness`, and the adapters provide the check: `createPgLegacyIdempotencyScopeCheck`, `createMySqlLegacyIdempotencyScopeCheck`, `createD1LegacyIdempotencyScopeCheck` (all with `datasourceKey`; also `assertNoLegacyIdempotencyScopes`). While any idempotency or job row has a `tenant:` scope (or a bare `platform` / `system` job scope), readiness fails with an error that names `migrateLegacyIdempotencyScopes`.
+- **New data migration helper** in each of `@xonava/adapters/drizzle-pg`, `drizzle-mysql` and `drizzle-d1`: `migrateLegacyIdempotencyScopes(client, options?)` returns `{ rewritten, conflicts, conflictSamples }`. It rewrites in bounded batches (`batchSize`, default 500) every idempotency row whose scope is `tenant:<len>:<id>[:rest]` and every job whose `idempotency_scope` is `tenant:<tenant_id>`, `platform` or `system`, keeping the `:rest` suffix. A job's tenant comes from its `tenant_id` column and a row where the two disagree is refused with a `ConfigurationError`. It is idempotent and never deletes: when the rewritten `(scope, key)` already exists, does not fit the column or the legacy scope cannot be parsed, the legacy row stays and is counted as a conflict.
+- **SQL migration (MySQL only).** `0013_idempotency_scope_width.sql` widens the three scope columns (see Upgrade, step 0). PostgreSQL and D1 need no schema change (`text`). `scope LIKE 'tenant:%'` is index-assisted on MySQL and on PostgreSQL databases using the C collation; elsewhere the startup check reads each table once, stopping at the first match.
+
+**Upgrade.**
+
+0. **MySQL operators: run migration `0013_idempotency_scope_width.sql`** (shipped in `@xonava/adapters/migrations/mysql`) before the new workers write. It widens `idempotency.scope`, `jobs.idempotency_scope` and `outbox.idempotency_scope` to `VARCHAR(512)` and rebuilds their `(scope, key)` keys in place; the schema version check lists it, so a MySQL database without it fails readiness.
+1. Deploy 0.5.0. The runtime stays `SEALED` until the new check passes: add the adapter's legacy scope check next to the schema check in `readyAfterStartupChecks` (`createPgLegacyIdempotencyScopeCheck(pool, { datasourceKey })`, and so on).
+2. During the maintenance window, before readiness, run `migrateLegacyIdempotencyScopes(pool, options?)` once per database that holds framework tables. Pass `schema` (PostgreSQL) or `database` (MySQL) and `tables: { idempotency, jobs }` when they are not the defaults, and `additionalIdempotencyTables` for custom idempotency tables.
+3. Resolve the conflicts it reports (a request that already ran under the new scope: keep the row you trust and delete the other; an unparseable scope: fix or delete it), then run it again until `conflicts` is `0`. Start the application.
+
+Known bound: a tenant HTTP write scope holds the tenant's scope id twice. On MySQL the scope must be at most 512 characters; a longer one fails the write loudly (data too long) and is never truncated. Sizing: a UUID tenant is a 100-character scope id, so with a UUID actor and subject and `orders.write` / `create` the scope is about 330 characters. PostgreSQL and D1 use unbounded `text`. See [Known limitations](docs/KNOWN-LIMITATIONS.md#upgrading-to-050-idempotency-scopes).
+
+#### Strict mutation authority by default
+
+Strict mutation authority is now the default.
+
+- `createOperationContext` resolves `requireMutationPlan` to `true` unless you pass `requireMutationPlan: false`. A mutation whose authorizer allows it without an authorization plan (`{ allowed: true }`) now fails with `ForbiddenError` before it runs, and nested operations inherit the setting. Return a restricted plan, or `createUnrestrictedMutationPlan({ identity, scope, writableFields })` (`@xonava/core/security`) where full row authority is intended. To keep the previous lenient behaviour for an environment, set `requireMutationPlan: false` explicitly. Reads are unaffected.
+- Atomic-batch mutations are refused under strict mode with a `ConfigurationError` that names `unconstrainedCommands`, before the authorizer runs, unless the definition declares `unconstrainedCommands: true`: an explicit acknowledgement that its opaque commands are not constrained by any authorization plan. A flagged batch runs only if its authorizer allows it without a plan; any mutation plan is still rejected for an atomic batch. The flag must be the boolean `true` and is accepted only on atomic-batch mutation definitions, and in the `atomicBatch` fallback of a standard mutation; anywhere else `validateOperationDefinition` throws a `ConfigurationError`. With `requireMutationPlan: false` the flag is not needed.
+- The generic CRUD handlers (`create`, `update`, `delete`) now return an explicit unrestricted plan limited to the entity's declared fields on providers with interactive transactions, so they keep working under the new default; their atomic-batch (D1) fallback declares `unconstrainedCommands: true`. The decision is otherwise unchanged: ABAC is still enforced by the handlers.
+
+#### Read operations declare `exposure`
+
+Read operations must declare `exposure`.
+
+- Every operation definition with `kind: "read"` now requires `exposure: "internal" | "protected" | "public"` (`ReadOperationExposure`, exported from `@xonava/core/operation`); a missing or other value is a `ConfigurationError` naming the operation and the allowed values. `protected` requires an authorizer. `public` is deliberately open: an authorizer is optional, and one that is present still runs. `internal` operations are callable only from server code and nested operations, and may not be bound to a route. A read that used to rely on a missing authorizer must now declare `exposure: "public"` (or `"internal"`), and a read with an authorizer declares `"protected"`.
+- A mutation must not declare `exposure` (a `ConfigurationError`): mutations always require authorization.
+- `compileFramework` checks each route against the operation it binds. Register operations with the new `operationRegistration(definition, { definitionVersion })` (`@xonava/core/bootstrap`), or set `operationKind` and `readExposure` on the registry entry. Binding an `internal` read to any route, binding a `protected` read or a mutation to a public route, allowing mutations on a public route, or binding an operation whose registry entry does not declare its `operationKind` is a `ConfigurationError` naming the route and the operation.
+- The CRUD list and detail handlers in `@xonava/adapters` run their reads as `internal` operations (the handler authorizes before it runs them). Their behaviour does not change.
+
+#### Strict ABAC `date` fields by default
+
+ABAC `date` fields are now strictly validated by default: only a real `YYYY-MM-DD` string is accepted, and a `Date`, number or other type is refused with a `ValidationError` before authorization. Set `strictDate: false` in a field's catalog entry to keep the previous lenient behaviour.
+
+#### Inbox replay requires a core-issued grant
+
+`InboxPort.replay()` accepts only a core-issued grant. The deprecated `authorized: true` boolean is removed and is never honoured, so a replay without a grant is refused. To migrate, issue a grant with `issueReplayGrant(plan, key)` from `@xonava/core/events` (where `plan` is a mutation `AuthorizedExecutionPlan`) and pass it as `grant`. Each grant authorizes one replay; issue a new one to replay again.
+
+#### Bootstrap and persistence compatibility paths removed
+
+Remove the bootstrap and persistence compatibility paths that 0.4.x deprecated.
+
+- `CapabilityClaim.evidence` and `requireProvenPersistenceCapability` (`@xonava/core/persistence`) are removed, and the shipped PostgreSQL, MySQL and D1 providers no longer declare evidence strings. A provider's `execution` status is its declaration only; to prove a guarantee, verify a certificate set with `verifyCertificateSet` and gate on `assertCertifiedOperations` (`@xonava/core/bootstrap`), or compare `status === "proven"` yourself when you only need the declaration.
+- The bare `FRAMEWORK_SCHEMA_VERSION_CHECK_KEY` no longer satisfies the per-datasource readiness requirement of a plan with one datasource. The constant stays exported as the prefix of the per-datasource keys. Create the adapter check or schema guard with `datasourceKey` (`createPgFrameworkSchemaCheck(pool, { datasourceKey })`, key `frameworkSchemaCheckKey(datasourceKey)`).
+- The PostgreSQL and D1 schedule stores require `quarantinedAt` and `quarantineReason` in the schedule column map (a type error, and a `ConfigurationError` at construction), and a row with an unreadable scope is always quarantined instead of failing the claim. Map both columns (the Drizzle schema exports already do) and apply migration `0011` first.
+- `compileFramework` no longer accepts `certifications` or `evidenceArtifactDigests`. Pass `certificateSets` built with `verifyCertificateSet`; their evidence binds to the framework revision, not your application `sourceRevision`.
+
+#### Deprecated aliases removed
+
+Remove the deprecated APIs that 0.4.x kept for one minor version.
+
+- `NewOutboxRecord` (`@xonava/core/events`) is removed: use `ClassifiedNewOutboxRecord`, or `NewDurableOutboxRecord` (provenance required) or `NewInternalOutboxRecord` (`kind: "internal"`).
+- `defineInfrastructureRawDataAccess` (`@xonava/core/operation`) is removed: use `issueRawDataAccessGrant` and `openRawDataAccess`.
+- `assertMySqlUtcSession` (`@xonava/adapters/drizzle-mysql`) is removed: no replacement is needed, because the framework no longer depends on the MySQL session time zone; only your own SQL that compares `TIMESTAMP` columns with session-zone literals still needs a UTC session.
+- `jobFences` and `xonavaJobFences` (`@xonava/adapters/drizzle-d1/schema`) are removed: use `jobProgress` and `xonavaJobProgress` (`job_progress`); the fixture table `framework_j1_jobs` is no longer declared by the schema.
+
 ## [0.4.1] — 2026-11-24
 
 ### Patch changes

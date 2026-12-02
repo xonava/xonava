@@ -5,7 +5,7 @@ import { createPgLeaseStore, PG_LEASE_TABLES, PgAtomicLeaseBackend } from "../dr
 import { PgAtomicRecordBackend } from "../drizzle-pg/pgAtomicRecordBackend"
 import { getAffectedRows as pgAffectedRows, pgDate } from "../drizzle-pg/pgUtils"
 import { createMySqlInboxStore, createMySqlLeaseStore, createMySqlOutboxStore, MySqlAtomicLeaseBackend, MySqlAtomicRecordBackend, MYSQL_ATOMIC_RECORD_TABLES, MYSQL_LEASE_TABLES } from "../drizzle-mysql/mysqlAtomicBackends"
-import { assertMySqlBinaryCollation, assertMySqlUtcSession, compileDrizzlePredicate as compileMySqlPredicate } from "../drizzle-mysql/mysqlPredicate"
+import { assertMySqlBinaryCollation, compileDrizzlePredicate as compileMySqlPredicate } from "../drizzle-mysql/mysqlPredicate"
 import { d1ColumnInputValue, d1ColumnKey, d1DriverValue, getAffectedRows as d1AffectedRows } from "../drizzle-d1/d1Utils"
 import { renderSql } from "./support/scriptedDb"
 import { createScriptedMySqlPool, createScriptedPgPool, type PoolCall } from "./support/scriptedPool"
@@ -206,14 +206,6 @@ describe("MySQL collation and session assertions", () => {
     await expect(assertMySqlBinaryCollation(collations([]), "t", ["missing"])).rejects.toThrow("does not exist")
     await expect(assertMySqlBinaryCollation(collations([]), "t; DROP", ["a"])).rejects.toBeInstanceOf(ConfigurationError)
     await expect(assertMySqlBinaryCollation(collations([]), "t", ["a b"])).rejects.toBeInstanceOf(ConfigurationError)
-  })
-
-  it("accepts only a UTC session across both daylight-saving instants", async () => {
-    const session = (winter: unknown, summer: unknown) => ({ query: async () => [[{ winter, summer }], undefined] as [unknown, unknown] })
-    await expect(assertMySqlUtcSession(session(1704067200, 1719792000))).resolves.toBeUndefined()
-    await expect(assertMySqlUtcSession(session("1704067200", "1719792000"))).resolves.toBeUndefined()
-    await expect(assertMySqlUtcSession(session(1704067200, 1719788400))).rejects.toThrow("not UTC")
-    await expect(assertMySqlUtcSession({ query: async () => [[], undefined] as [unknown, unknown] })).rejects.toThrow("not UTC")
   })
 
   it("compiles predicates for MySQL by default and lets options override", () => {

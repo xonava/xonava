@@ -33,7 +33,7 @@ import {
   type PersistenceProvider,
   type UnversionedEntityDescriptor,
 } from "@xonava/core/persistence"
-import { createVerifiedScopeResolution, type AbacPolicyProvider, type ScopeResolver } from "@xonava/core/security"
+import { createUnrestrictedMutationPlan, createVerifiedScopeResolution, type AbacPolicyProvider, type ScopeResolver } from "@xonava/core/security"
 
 // --8<-- model
 export const ORDERS = "shop.orders"
@@ -350,9 +350,14 @@ export function createWarehouseOptionsHandler(args: {
 // --8<-- save
 const tenantSession: OperationAuthorizationPort<unknown> = {
   async authorize({ operation }) {
-    return operation.request?.scope.kind === "tenant"
-      ? { allowed: true }
-      : { allowed: false, reason: "A tenant-scoped session is required" }
+    const request = operation.request
+    if (request?.scope.kind !== "tenant") return { allowed: false, reason: "A tenant-scoped session is required" }
+    // Mutations need an authorization plan by default. This one is deliberately not row-constrained (every query
+    // below is tenant-scoped already), so say so with an explicit unrestricted plan limited to the written fields.
+    return {
+      allowed: true,
+      plan: createUnrestrictedMutationPlan({ identity: request.identity, scope: request.scope, writableFields: new Set(Object.keys(orderEntity.fields)) }),
+    }
   },
 }
 

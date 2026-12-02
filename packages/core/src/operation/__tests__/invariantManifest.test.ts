@@ -17,12 +17,12 @@ const allow = { authorize: async () => ({ allowed: true }) }
 function operations(): OperationRunner<any, any>[] {
   const getOrder = createOperation<string, { id: string }>({
     key: "get-order",
-    kind: "read",
+    kind: "read", exposure: "public",
     execute: async ({ input }) => ({ id: input }),
   })
   const listOrders = createOperation<void, { ids: string[] }>({
     key: "list-orders",
-    kind: "read",
+    kind: "read", exposure: "public",
     atomicity: { kind: "standard", mode: "preferred" },
     execute: async () => ({ ids: [] }),
   })
@@ -59,10 +59,10 @@ function fixture(options: { readonly runners?: readonly OperationRunner<any, any
   const registry = new FrameworkDefinitionRegistry()
   registry.register({ kind: "policy", key: "orders.write", definitionVersion: 1, config: { action: "write" } })
   registry.register({ kind: "scopeResolver", key: "host-tenant", definitionVersion: 1, allowedTargetKinds: ["tenant"] })
-  registry.register({ kind: "operation", key: "get-order", definitionVersion: 1 })
-  registry.register({ kind: "operation", key: "list-orders", definitionVersion: 1 })
-  registry.register({ kind: "operation", key: "create-order", definitionVersion: 1, policyKey: "orders.write", requiredCapabilities: ["transactions"] })
-  registry.register({ kind: "operation", key: "archive-order", definitionVersion: 1 })
+  registry.register({ kind: "operation", key: "get-order", definitionVersion: 1, operationKind: "read", readExposure: "public" })
+  registry.register({ kind: "operation", key: "list-orders", definitionVersion: 1, operationKind: "read", readExposure: "public" })
+  registry.register({ kind: "operation", key: "create-order", definitionVersion: 1, operationKind: "mutation", policyKey: "orders.write", requiredCapabilities: ["transactions"] })
+  registry.register({ kind: "operation", key: "archive-order", definitionVersion: 1, operationKind: "mutation" })
   registry.register({ kind: "route", key: "create-order-route", definitionVersion: 1, method: "post", path: "/orders", operationKey: "create-order", exposure: "authenticated", scopeResolution: { kind: "resolver", resolverKey: "host-tenant", allowedTargetKinds: ["tenant"] }, authorizationPlanKey: "orders.write", mutation: { allowed: true, idempotencyRequirement: "required" } })
   registry.register({ kind: "route", key: "get-order-route", definitionVersion: 1, method: "get", path: "/orders/:id", operationKey: "get-order", exposure: "authenticated", scopeResolution: { kind: "fixed", scope: { kind: "application", applicationKey: "orders-app" } }, authorizationPlanKey: "orders.write", mutation: { allowed: false } })
   const resolver = { key: "host-tenant", resolve: async () => createVerifiedScopeResolution("host-tenant", { kind: "tenant", tenantId: "one" }) }
@@ -212,7 +212,7 @@ describe("compileInvariantManifest", () => {
 
   it("fails closed when a runner's key is absent from the compiled plan", () => {
     const { plan, runners } = fixture()
-    const ghost = createOperation<void, void>({ key: "ghost-op", kind: "read", execute: async () => undefined })
+    const ghost = createOperation<void, void>({ key: "ghost-op", kind: "read", exposure: "public", execute: async () => undefined })
     expect(() => compileInvariantManifest({ plan, operations: [...runners, ghost] })).toThrow(/is not in the compiled plan/)
   })
 
@@ -353,7 +353,7 @@ describe("assertInvariantManifest", () => {
 /** A plan with only the given operations registered (no routes), for unbound-entry cases. */
 function planWithOperations(keys: readonly string[]) {
   const registry = new FrameworkDefinitionRegistry()
-  for (const key of keys) registry.register({ kind: "operation", key, definitionVersion: 1 })
+  for (const key of keys) registry.register({ kind: "operation", key, definitionVersion: 1, operationKind: "read", readExposure: "public" })
   return compileFramework(registry, { frameworkVersion: "0.4.4", sourceRevision: "test", compiledAt: "2026-11-19T00:00:00.000Z" })
 }
 
@@ -383,7 +383,7 @@ describe("compileInvariantManifest edge cases", () => {
   it("sorts a large unbound set into exact id order, exercising the merge phase of the sort", () => {
     const keys = Array.from({ length: 40 }, (_, index) => `op-${String((index * 17) % 40).padStart(2, "0")}`)
     const plan = planWithOperations(keys)
-    const operations = keys.map(key => createOperation<void, void>({ key, kind: "read", execute: async () => undefined }))
+    const operations = keys.map(key => createOperation<void, void>({ key, kind: "read", exposure: "public", execute: async () => undefined }))
     const ids = compileInvariantManifest({ plan, operations }).entries.map(entry => entry.id)
     // The expectation is sorted independently of the code under test, never by sorting the actual ids.
     expect(ids).toEqual(keys.map(key => `operation:${key}`).sort())

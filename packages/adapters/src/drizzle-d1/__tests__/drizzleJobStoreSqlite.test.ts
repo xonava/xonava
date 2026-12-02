@@ -71,7 +71,7 @@ describe("D1 job store on a real SQLite engine: enqueue and lookups", () => {
   it("looks jobs up by id, correlation id, idempotency key and prior schedule occurrence within the requester scope", async () => {
     const { db } = await setup()
     const store = jobStore(db)
-    const a = await store.enqueue({ job: newJob({ correlationId: "c1", idempotencyKey: "ik" }), requester })
+    const a = await store.enqueue({ job: newJob({ correlationId: "c1", idempotencyKey: "ik", executionScope: { kind: "system", systemKey: "framework" } }), requester })
     const tenantOwned = await store.enqueue({ job: tenantJob("t1", { correlationId: "c1" }), requester: tenantRequester("t1") })
     expect((await store.getById({ id: a.id, requester }))?.id).toBe(a.id)
     expect(await store.getById({ id: a.id, requester: tenantRequester("t1") })).toBeNull()

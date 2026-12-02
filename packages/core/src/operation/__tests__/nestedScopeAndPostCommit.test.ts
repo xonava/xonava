@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it } from "vitest"
 import { scaledMs } from "../../__tests__/timing"
 import { runOperation } from "../operationPipeline"
-import { createOperationContext } from "../operationContext"
+import { createOperationContext as createStrictOperationContext } from "../operationContext"
 import { createOperationInvoker } from "../operationInvoker"
 import { OperationEffectCollector } from "../operationEffectCollector"
 import { OperationContextInactiveError } from "../../domain/errors"
 import type { OperationDefinition, StandardMutationOperationDefinition, StandardReadOperationDefinition } from "../operationDefinition"
 import type { AtomicBatchProvider, InteractiveTransactionProvider, PersistenceProvider, UnversionedEntityDescriptor } from "../../persistence/provider"
+
+// These tests exercise pipeline mechanics, not mutation authority: their authorizers allow without a plan, so
+// they opt out of the strict default (strict authority is covered by mutationAuthorityPlan.test.ts).
+const createOperationContext: typeof createStrictOperationContext = (args) => createStrictOperationContext({ requireMutationPlan: false, ...args })
 
 const capabilities = { interactiveTransactions: true, atomicBatch: false, returningInsert: true, readSessions: false, jsonQueries: true, exactDecimal: true, persistentConnection: true }
 const deferred = { deferredExecution: true, cache: false }
@@ -135,8 +139,8 @@ describe("joined siblings after the parent fails", () => {
 
   it("bounds the wait for a sibling that ignores cancellation by the run deadline", async () => {
     const { root, log } = recordingProvider()
-    const hung = read<null, string>({ key: "hung", kind: "read", execute: () => new Promise<string>(() => undefined) })
-    const failing = read<null, string>({ key: "failing", kind: "read", execute: async () => { await Promise.resolve(); throw new Error("sibling failed") } })
+    const hung = read<null, string>({ key: "hung", kind: "read", exposure: "public", execute: () => new Promise<string>(() => undefined) })
+    const failing = read<null, string>({ key: "failing", kind: "read", exposure: "public", execute: async () => { await Promise.resolve(); throw new Error("sibling failed") } })
     const startedAt = Date.now()
     await expect(runOperation({
       operation: createOperationContext({ persistence: root, runtimeCapabilities: deferred, executionBudget: { maxNestingDepth: 4, maxDurationMs: 50 } }),
@@ -258,7 +262,7 @@ describe("reusable operation environments", () => {
     const environment = createOperationContext({ persistence: root, runtimeCapabilities: deferred, clock: { now: () => new Date(now) }, executionBudget: { maxNestingDepth: 4, maxDurationMs: 1_000 } })
     expect(environment.deadline).toBeUndefined()
     now += 5_000
-    await expect(runOperation({ operation: environment, definition: read({ key: "later", kind: "read", execute: () => "ok" }), input: null })).resolves.toBe("ok")
+    await expect(runOperation({ operation: environment, definition: read({ key: "later", kind: "read", exposure: "public", execute: () => "ok" }), input: null })).resolves.toBe("ok")
   })
 })
 
@@ -310,11 +314,11 @@ describe("run context disposal without AbortSignal.any", () => {
     const baseline = () => [environmentSignal.listeners, requestSignal.listeners]
 
     // A run that fails a pre-start check.
-    await expect(runOperation({ operation: environment, definition: read({ key: "needs-store", kind: "read", requiredRuntimeCapabilities: ["objectStore"], execute: () => "never" }), input: null })).rejects.toThrow()
+    await expect(runOperation({ operation: environment, definition: read({ key: "needs-store", kind: "read", exposure: "public", requiredRuntimeCapabilities: ["objectStore"], execute: () => "never" }), input: null })).rejects.toThrow()
     expect(baseline()).toEqual([0, 0])
 
-    // A retryable-transaction run (outer and attempt contexts).
-    await expect(runOperation({ operation: environment, definition: { key: "retryable", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required" }, execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 2, maxDelay: 0 }, execute: async () => "ok" }, input: {} })).resolves.toBe("ok")
+    // A whole-operation retry run (outer and attempt contexts).
+    await expect(runOperation({ operation: environment, definition: { key: "retryable", kind: "mutation", authorization: allow, atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["deadlock"] } }, execute: async () => "ok" }, input: {} })).resolves.toBe("ok")
     expect(baseline()).toEqual([0, 0])
 
     // A joined child whose parent rolls back.

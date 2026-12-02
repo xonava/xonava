@@ -4,7 +4,7 @@ import { encodeExecutionScopeId } from "../../../domain/executionScope"
 import type { DurableAuthorityProvenanceV1 } from "../../../domain"
 import {
   assertOutboxRecordClassified, createDurableOutboxRecord, createEnvelopeFromOutboxRecord, createInternalOutboxRecord, isInternalOutboxRecord,
-  normalizeOutboxRecord, type NewDurableOutboxRecord, type NewInternalOutboxRecord, type NewOutboxRecord, type OutboxRecord,
+  normalizeOutboxRecord, type NewDurableOutboxRecord, type NewInternalOutboxRecord, type ClassifiedNewOutboxRecord, type OutboxRecord,
 } from "../outbox"
 
 const scope = { kind: "tenant", tenantId: "t1" } as const
@@ -23,8 +23,8 @@ describe("outbox record types", () => {
   it("does not type-check a durable record without provenance", () => {
     // @ts-expect-error a durable outbox record requires provenance
     const missing: NewDurableOutboxRecord = { ...common }
-    // @ts-expect-error an unclassified record (no provenance, no kind) is not a NewOutboxRecord
-    const unclassified: NewOutboxRecord = { ...common }
+    // @ts-expect-error an unclassified record (no provenance, no kind) is not a ClassifiedNewOutboxRecord
+    const unclassified: ClassifiedNewOutboxRecord = { ...common }
     // @ts-expect-error an internal record cannot carry provenance
     const mixed: NewInternalOutboxRecord = { ...common, kind: "internal", provenance: durableProvenance }
     // @ts-expect-error a stored OutboxRecord is classified too

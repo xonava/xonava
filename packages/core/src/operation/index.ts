@@ -9,7 +9,6 @@ export {
   type RepresentationContext,
   type OperationEnvironment,
   type PostCommitContext,
-  type RetryableOperationContext,
 } from "./operationContext"
 export type {
   AtomicBatchAtomicity,
@@ -25,16 +24,15 @@ export type {
   OperationAuditConfig,
   OperationDefinition,
   OperationKind,
+  ReadOperationExposure,
   PreparedAtomicBatch,
   StandardAtomicity,
   StandardAtomicityMode,
   StandardOperationDefinition,
   StandardReadOperationDefinition,
   StandardMutationOperationDefinition,
-  RetryableMutationOperationDefinition,
   OperationExecution,
   TransactionExecution,
-  RetryableTransactionExecution,
 } from "./operationDefinition"
 export type { TransactionRetryConfig, TransactionRetryBackoff, RetryableTransactionClassification } from "./transactionRetry"
 export { createOperation, type OperationRunner } from "./createOperation"
@@ -46,7 +44,6 @@ export { OperationCommittedEffectError } from "./atomicBatchOperationPipeline"
 export { assertExecutionActive, createExecutionDeadline, type Clock, type ExecutionDeadline } from "./deadline"
 export { DEFAULT_EXECUTION_BUDGET, validateExecutionBudget, type ExecutionBudget } from "./executionBudget"
 export {
-  defineInfrastructureRawDataAccess,
   defineOperationDataAccess,
   issueRawDataAccessGrant,
   openRawDataAccess,

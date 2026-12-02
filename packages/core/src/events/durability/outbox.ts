@@ -45,14 +45,6 @@ export interface NewInternalOutboxRecord extends OutboxRecordFields {
 /** A new outbox record that is explicitly classified as durable or internal. */
 export type ClassifiedNewOutboxRecord = NewDurableOutboxRecord | NewInternalOutboxRecord
 
-/**
- * @deprecated Since 0.4.3; removed in 0.5.0. Use `NewDurableOutboxRecord` or
- * `NewInternalOutboxRecord`. A record is now classified explicitly: one with
- * neither `provenance` nor `kind: "internal"` is rejected rather than being
- * accepted as durable.
- */
-export type NewOutboxRecord = ClassifiedNewOutboxRecord
-
 export type DurableOutboxRecord = NewDurableOutboxRecord & { id: string; occurredAt: Date }
 export type InternalOutboxRecord = NewInternalOutboxRecord & { id: string; occurredAt: Date }
 export type OutboxRecord = DurableOutboxRecord | InternalOutboxRecord

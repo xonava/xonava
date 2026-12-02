@@ -28,8 +28,8 @@ export async function authorizeOperation<TInput>(args: {
   readonly operation: AuthorizationOperationContext
   readonly definition: AuthorizedDefinition<TInput>
   readonly input: TInput
-  /** Strict mode: an allowed mutation must carry a plan (restricted or explicitly unrestricted). */
-  readonly requireMutationPlan?: boolean
+  /** Strict mode (default; only an explicit `false` opts out): an allowed mutation must carry a plan (restricted or explicitly unrestricted). */
+  readonly requireMutationPlan: boolean
 }): Promise<AuthorizedExecutionPlan | undefined> {
   const authorizer = args.definition.authorization
   if (authorizer === undefined) return undefined
@@ -42,7 +42,7 @@ export async function authorizeOperation<TInput>(args: {
     throw new ForbiddenError(validated.reason ?? `Operation is not allowed: ${args.definition.key}. Operation ${args.definition.key} is not allowed.`)
   }
   if (validated.plan === undefined) {
-    if (args.requireMutationPlan === true && args.definition.kind === "mutation") {
+    if (args.requireMutationPlan && args.definition.kind === "mutation") {
       throw new ForbiddenError(`Operation ${args.definition.key} is a mutation and its authorization allowed it without an execution plan.`)
     }
     return undefined

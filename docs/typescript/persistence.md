@@ -57,7 +57,28 @@ await runtime.readyAfterStartupChecks({
 
 Without the check, `ready()` and `readyAfterStartupChecks()` throw `framework readiness requirements missing: framework-schema-version:primary` (every datasource without a passed check is listed). A failing check names its datasource: `framework schema check failed for datasource reporting: ...`. A failing check rejects with its own error (for example `PostgreSQL framework schema is missing reference migrations: 0006_schema_version (not recorded in public.xonava_schema_version)`) and the runtime stays `SEALED`; fix the database and call `readyAfterStartupChecks` again. The key cannot be claimed through `satisfiedReadiness` (that throws), and a definition cannot declare a readiness requirement with that key: the compiler owns it. There is no opt-out. A plan without a datasource has no such requirement.
 
-A check created without `datasourceKey` is the legacy aggregate check: it satisfies a plan with exactly one datasource and nothing else (deprecated, see [Deprecations](../KNOWN-LIMITATIONS.md#deprecations)).
+A check created without `datasourceKey` carries the bare `framework-schema-version` key (the prefix `FRAMEWORK_SCHEMA_VERSION_CHECK_KEY`). It satisfies no plan: since 0.5.0 the legacy mapping of that key to the only datasource is gone, so always pass `datasourceKey`. Such a check is still useful as a plain `assert()` guard for stores and handlers.
+
+### Legacy idempotency scope check
+
+Since 0.5.0 `compileFramework` also adds `framework-idempotency-scopes:<datasource key>` (`frameworkIdempotencyScopesCheckKey(key)`) for every datasource. Pass the adapter's check next to the schema check; it fails closed, naming `migrateLegacyIdempotencyScopes`, while an idempotency or job row still has an idempotency scope in the encoding 0.4.x wrote (`tenant:...`, or the bare job scopes `platform` and `system`):
+
+```ts
+import { createPgFrameworkSchemaCheck, createPgLegacyIdempotencyScopeCheck, migrateLegacyIdempotencyScopes } from "@xonava/adapters/drizzle-pg"
+// MySQL: createMySqlLegacyIdempotencyScopeCheck(pool); D1: createD1LegacyIdempotencyScopeCheck(env.DB)
+
+// Once, in the maintenance window after deploying 0.5.0: { rewritten, conflicts, conflictSamples }
+const { rewritten, conflicts } = await migrateLegacyIdempotencyScopes(pool, { schema: "public" })
+
+await runtime.readyAfterStartupChecks({
+  startupChecks: [
+    createPgFrameworkSchemaCheck(pool, { datasourceKey: "primary" }),
+    createPgLegacyIdempotencyScopeCheck(pool, { datasourceKey: "primary" }),
+  ],
+})
+```
+
+The options name the tables when they are not the framework defaults (`tables: { idempotency, jobs }`, `null` skips one, `additionalIdempotencyTables` adds custom idempotency tables with `scope` and `key` columns) and the PostgreSQL `schema` or MySQL `database`. [Upgrading to 0.5.0: idempotency scopes](../KNOWN-LIMITATIONS.md#upgrading-to-050-idempotency-scopes) has the full procedure and what a conflict means.
 
 ### Column comparison
 

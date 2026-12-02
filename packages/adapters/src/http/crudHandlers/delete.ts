@@ -19,6 +19,7 @@ import {
   auditEmit,
   buildStructuralScope,
   loadExistingRecord,
+  allowCrudMutation,
   resolveOperationRequestContext,
   toAuditObject,
   toCrudContext,
@@ -102,6 +103,8 @@ export function createDeleteHandler<
       return { success: true as const }
     },
     atomicBatch: {
+      // Adapter-bound commands that no plan can constrain; ABAC is enforced by the authorizer and prepare.
+      unconstrainedCommands: true,
       prepare: async ({ operation, input }) => {
         const session = resolveOperationRequestContext(operation)
         const structural = buildStructuralScope(entity, session, options.entityScope)
@@ -153,7 +156,7 @@ export function createDeleteHandler<
       authorize: async ({ operation, input }: { operation: AuthorizationOperationContext; input: DeleteOperationInput<TRow> }) => {
         if (operation.enforceAbac)
           operation.enforceAbac.enforce("delete", toAuditObject(input.existing))
-        return { allowed: true }
+        return allowCrudMutation(operation, entity)
       },
     },
     ...(auditActive

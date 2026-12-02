@@ -1,6 +1,6 @@
 import { expect } from "vitest"
 import { createJobRegistry, dispatchDueJobs, JOB_MAX_ATTEMPTS_FROM_DEFINITION, materializeDueSchedules, type DispatcherClock, type JobRequester, type JobStore, type ScheduleStore } from "@xonava/core/execution"
-import { LEGACY_AUTHORITY } from "./executionAuthority.js"
+import { authorityFor } from "./executionAuthority.js"
 
 const system = { kind: "system", systemKey: "framework" } as const
 const requester: JobRequester = { scope: "system" }
@@ -12,17 +12,17 @@ const requester: JobRequester = { scope: "system" }
  */
 export async function assertDefinitionMaxAttempts(store: JobStore, readStoredMaxAttempts: (jobId: string) => Promise<number>): Promise<void> {
   const runAt = new Date(Date.now() - 1_000)
-  const implicit = await store.enqueue({ requester, job: { executionScope: system, jobType: "budget.job", jobVersion: 1, payload: {}, runAt } })
+  const implicit = await store.enqueue({ requester, job: { executionScope: system, jobType: "budget.job", jobVersion: 1, payload: {}, runAt }, authority: authorityFor(system) })
   expect(implicit.maxAttempts).toBeUndefined()
   expect(await readStoredMaxAttempts(implicit.id)).toBe(JOB_MAX_ATTEMPTS_FROM_DEFINITION)
-  const explicit = await store.enqueue({ requester, job: { executionScope: system, jobType: "budget.explicit", jobVersion: 1, payload: {}, runAt, maxAttempts: 4 } })
+  const explicit = await store.enqueue({ requester, job: { executionScope: system, jobType: "budget.explicit", jobVersion: 1, payload: {}, runAt, maxAttempts: 4 }, authority: authorityFor(system) })
   expect(explicit.maxAttempts).toBe(4)
   expect((await store.getById({ id: explicit.id, requester }))?.maxAttempts).toBe(4)
   expect(await store.cancel({ jobId: explicit.id, requester })).toMatchObject({ applied: true })
 
   const registry = createJobRegistry()
   registry.register({ type: "budget.job", version: 1, scope: "system", maxAttempts: 1, retryDelayMs: 0, retryBackoffMultiplier: 1, decodePayload: (input) => input as Record<string, unknown>, execute: async () => ({ success: false }) })
-  const result = await dispatchDueJobs({ legacyAuthority: LEGACY_AUTHORITY, store, registry, workerId: "budget-worker", leaseDurationMs: 30_000, claimLimit: 10, requester })
+  const result = await dispatchDueJobs({ store, registry, workerId: "budget-worker", leaseDurationMs: 30_000, claimLimit: 10, requester })
   expect(result).toMatchObject({ claimed: 1, deadLettered: 1, retried: 0 })
   expect((await store.getById({ id: implicit.id, requester }))?.status).toBe("dead_letter")
 }
@@ -34,11 +34,11 @@ export async function assertDefinitionMaxAttempts(store: JobStore, readStoredMax
  */
 export async function assertUnknownDefinitionDeferral(store: JobStore): Promise<void> {
   const longDue = new Date(Date.now() - 48 * 3_600_000)
-  const job = await store.enqueue({ requester, job: { executionScope: system, jobType: "retired.job", jobVersion: 1, payload: {}, runAt: longDue } })
+  const job = await store.enqueue({ requester, job: { executionScope: system, jobType: "retired.job", jobVersion: 1, payload: {}, runAt: longDue }, authority: authorityFor(system) })
   const registry = createJobRegistry()
   registry.register({ type: "other.job", version: 1, scope: "system", maxAttempts: 3, retryDelayMs: 0, retryBackoffMultiplier: 1, decodePayload: (input) => input as Record<string, unknown>, execute: async () => ({ success: true }) })
   const at = (offsetMs: number): DispatcherClock => ({ now: () => new Date(Date.now() + offsetMs), sleep: (_ms, signal) => new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true })) })
-  const dispatch = (offsetMs: number) => dispatchDueJobs({ legacyAuthority: LEGACY_AUTHORITY, store, registry, workerId: "old-worker", leaseDurationMs: 30_000, claimLimit: 10, requester, clock: at(offsetMs) })
+  const dispatch = (offsetMs: number) => dispatchDueJobs({ store, registry, workerId: "old-worker", leaseDurationMs: 30_000, claimLimit: 10, requester, clock: at(offsetMs) })
 
   await expect(dispatch(0)).resolves.toMatchObject({ claimed: 1, retried: 1, deadLettered: 0 })
   const released = await store.getById({ id: job.id, requester })

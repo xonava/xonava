@@ -24,7 +24,9 @@ import type {
   CrudMutationHookOperation,
   CrudReadHookOperation,
 } from "@xonava/core/entity"
+import { createUnrestrictedMutationPlan, type AuthorizedExecutionPlan } from "@xonava/core/security"
 import type {
+  AuthorizationOperationContext,
   PostCommitContext,
   AtomicBatchPreparationContext,
   MutationOperationContext,
@@ -415,6 +417,31 @@ export function toCrudReadContext(
     } satisfies CrudReadHookOperation,
   }
 }
+/**
+ * The authorization decision of a generic CRUD mutation. ABAC is enforced by the authorizer itself, so the
+ * handler's authority over its own entity is deliberately row-unconstrained; since 0.5.0 strict mutation
+ * authority is the default, that is stated as an explicit unrestricted plan (writes limited to the entity's
+ * declared fields) instead of the absence of one. Without a request there is nothing to bind a plan to, and the
+ * bare allow then fails closed under strict mode.
+ */
+export function allowCrudMutation(
+  operation: AuthorizationOperationContext,
+  entity: { readonly fields: Record<string, unknown> },
+): { readonly allowed: true; readonly plan?: AuthorizedExecutionPlan } {
+  const request = operation.request
+  // Atomic-batch commands are opaque and any plan is refused there, so the fallback path (no interactive
+  // transactions) allows without one and relies on the definition's `unconstrainedCommands` acknowledgement.
+  if (!request || operation.persistence.capabilities.interactiveTransactions !== true) return { allowed: true }
+  return {
+    allowed: true,
+    plan: createUnrestrictedMutationPlan({
+      identity: request.identity,
+      scope: request.scope,
+      writableFields: new Set(Object.keys(entity.fields)),
+    }),
+  }
+}
+
 export function resolveOperationRequestContext(
   operation: ReadOperationContext | MutationOperationContext | RepresentationContext | PostCommitContext | AtomicBatchPreparationContext
 ): RequestContext {

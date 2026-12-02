@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -129,7 +129,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
   const outbox = table(names.outbox, {
     id: id("id", 100).primaryKey(),
     tenantId: id("tenant_id", 100),
-    idempotencyScope: id("idempotency_scope", 255).notNull(),
+    idempotencyScope: id("idempotency_scope", 512).notNull(),
     idempotencyKey: id("idempotency_key", 255).notNull(),
     eventFingerprint: id("event_fingerprint", 128).notNull(),
     eventType: id("event_type", 100).notNull(),
@@ -148,7 +148,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
 
   const idempotency = table(names.idempotency, {
     id: id("id", 100).notNull(),
-    scope: id("scope", 255).notNull(),
+    scope: id("scope", 512).notNull(),
     key: id("key", 255).notNull(),
     fingerprint: id("fingerprint", 128).notNull(),
     token: id("token", 100).notNull(),
@@ -242,7 +242,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     leaseExpiresAt: ms("lease_expires_at"),
     claimToken: id("claim_token", 100),
     idempotencyKey: id("idempotency_key", 255),
-    idempotencyScope: id("idempotency_scope", 255).notNull(),
+    idempotencyScope: id("idempotency_scope", 512).notNull(),
     fingerprint: id("fingerprint", 128).notNull(),
     correlationId: id("correlation_id", 100),
     lastError: text("last_error"),

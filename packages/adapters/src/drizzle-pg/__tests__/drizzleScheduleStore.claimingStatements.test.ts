@@ -14,6 +14,7 @@ const schedules = pgTable("schedules", {
   leaseExpiresAt: timestamp("lease_expires_at"), claimToken: text("claim_token"), failureCount: integer("failure_count"),
   paused: boolean("paused"), effectiveFrom: timestamp("effective_from"), effectiveUntil: timestamp("effective_until"), remainingOccurrences: integer("remaining_occurrences"),
   calendarExclusionKey: text("calendar_exclusion_key"), owner: text("owner"), description: text("description"),
+  quarantinedAt: timestamp("quarantined_at"), quarantineReason: text("quarantine_reason"),
 })
 const optional = ["paused", "effectiveFrom", "effectiveUntil", "remainingOccurrences", "calendarExclusionKey", "owner", "description"] as const
 const allColumns = getTableColumns(schedules) as Record<string, unknown>
@@ -56,7 +57,7 @@ describe("schedule store claiming statements", () => {
     await store.claimDueSchedules(claimArgs)
     const scan = ops[0]!
     expect(whereOf(scan)).toEqual({
-      sql: `("schedules"."enabled" = $1 and "schedules"."next_run_at" <= $2 and "schedules"."paused" = $3 and ("schedules"."effective_from" is null or "schedules"."effective_from" <= $4) and ("schedules"."effective_until" is null or "schedules"."effective_until" > $5) and ("schedules"."remaining_occurrences" is null or "schedules"."remaining_occurrences" > $6) and ${CLAIMABLE_TAIL.replace("$N1", "$7")}`,
+      sql: `("schedules"."enabled" = $1 and "schedules"."next_run_at" <= $2 and "schedules"."quarantined_at" is null and "schedules"."paused" = $3 and ("schedules"."effective_from" is null or "schedules"."effective_from" <= $4) and ("schedules"."effective_until" is null or "schedules"."effective_until" > $5) and ("schedules"."remaining_occurrences" is null or "schedules"."remaining_occurrences" > $6) and ${CLAIMABLE_TAIL.replace("$N1", "$7")}`,
       params: [true, ISO, false, ISO, ISO, 0, ISO],
     })
     expect(norm(scan.orderBy!.sql)).toBe('"schedules"."next_run_at" asc')
@@ -68,7 +69,7 @@ describe("schedule store claiming statements", () => {
     const { store, ops } = build(claimResponder([scheduleRow()]), { columns: "base" })
     await store.claimDueSchedules(claimArgs)
     expect(whereOf(ops[0])).toEqual({
-      sql: `("schedules"."enabled" = $1 and "schedules"."next_run_at" <= $2 and ${CLAIMABLE_TAIL.replace("$N1", "$3")}`,
+      sql: `("schedules"."enabled" = $1 and "schedules"."next_run_at" <= $2 and "schedules"."quarantined_at" is null and ${CLAIMABLE_TAIL.replace("$N1", "$3")}`,
       params: [true, ISO, ISO],
     })
     expect(Object.keys(ops[0]!.fields as object)).toEqual(["id", "scope", "jobType", "jobVersion", "tenantId", "payload", "cronExpression", "timezone", "overlapPolicy", "misfirePolicy", "nextRunAt", "lastRunAt", "lastStatus"])
@@ -80,7 +81,7 @@ describe("schedule store claiming statements", () => {
     const [, claimA, claimB, reread] = ops
     const lifecycle = `"schedules"."paused" = $4 and ("schedules"."effective_from" is null or "schedules"."effective_from" <= $5) and ("schedules"."effective_until" is null or "schedules"."effective_until" > $6) and ("schedules"."remaining_occurrences" is null or "schedules"."remaining_occurrences" > $7) and ${CLAIMABLE_TAIL.replace("$N1", "$8")}`
     for (const [op, id] of [[claimA, "a"], [claimB, "b"]] as const) {
-      expect(whereOf(op)).toEqual({ sql: `("schedules"."id" = $1 and "schedules"."enabled" = $2 and "schedules"."next_run_at" <= $3 and ${lifecycle}`, params: [id, true, ISO, false, ISO, ISO, 0, ISO] })
+      expect(whereOf(op)).toEqual({ sql: `("schedules"."id" = $1 and "schedules"."enabled" = $2 and "schedules"."next_run_at" <= $3 and "schedules"."quarantined_at" is null and ${lifecycle}`, params: [id, true, ISO, false, ISO, ISO, 0, ISO] })
       expect(Object.keys(op!.set as object)).toEqual(["lastStatus", "leaseOwner", "claimToken", "leaseExpiresAt"])
       expect(op!.set).toMatchObject({ lastStatus: "running", leaseOwner: "w1", claimToken: expect.any(String) })
       expect(renderedSet(op, "leaseExpiresAt")).toEqual({ sql: "now() + ($1 * interval '1 millisecond')", params: [60_000] })
@@ -150,8 +151,10 @@ describe("schedule claim decoding and timezones", () => {
     const defaults = build(claimResponder([scheduleRow({ overlapPolicy: null, misfirePolicy: undefined, lastStatus: null })]))
     const [claim] = await defaults.store.claimDueSchedules(claimArgs)
     expect(claim).toMatchObject({ overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, lastStatus: null })
-    const bad = build(claimResponder([scheduleRow({ scope: "bogus", id: "sx" })]))
-    await expect(bad.store.claimDueSchedules(claimArgs)).rejects.toThrow(new ValidationError("Schedule sx has a missing or invalid scope"))
+    const bad = build(claimResponder([scheduleRow({ scope: "bogus", id: "sx" })], [1, 1]))
+    const reported: string[] = []
+    await expect(bad.store.claimDueSchedules({ ...claimArgs, onQuarantined: (entry) => { reported.push(entry.scheduleId) } })).resolves.toEqual([])
+    expect(reported).toEqual(["sx"])
     for (const scope of ["tenant", "platform", "system"]) {
       const ok = build(claimResponder([scheduleRow({ scope, tenantId: scope === "tenant" ? "t1" : null })]))
       expect((await ok.store.claimDueSchedules(claimArgs))[0]!.scope).toBe(scope)

@@ -17,7 +17,7 @@ describe("transaction outcome classification", () => {
       const provider = createDrizzleMySqlPersistenceProvider({ db: fixture.db, registry })
       const result = await runOperation({
         operation: createOperationContext({ persistence: provider, runtimeCapabilities: {} as never }),
-        definition: { key: "read-records", kind: "read", atomicity: { kind: "standard", mode: "required" }, execute: async ({ operation }) => (await operation.persistence.repository(entity).findMany({})).rows.length },
+        definition: { key: "read-records", kind: "read", exposure: "public", atomicity: { kind: "standard", mode: "required" }, execute: async ({ operation }) => (await operation.persistence.repository(entity).findMany({})).rows.length },
         input: {},
       })
       expect(result).toBe(0)

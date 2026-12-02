@@ -4,7 +4,7 @@ import {
   type JobExecutionScope, type JobRequester, type JobRetentionPort, type JobStore, type RetentionPrune, type ScheduleStore, type StoredJob,
 } from "@xonava/core/execution"
 import type { AuditRetentionPort } from "@xonava/core/events"
-import { LEGACY_AUTHORITY } from "./executionAuthority.js"
+import { scheduleAuthorityFor } from "./executionAuthority.js"
 
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
@@ -24,7 +24,7 @@ export interface RetentionRunnerDriver {
   insertAudit(id: string, ageMs: number): Promise<void>
   auditIds(): Promise<string[]>
   /** Inserts a system-scope schedule, due now, that fires every hour and fires once for a missed occurrence. */
-  insertSchedule(row: { id: string; jobType: string; payload: Record<string, unknown> }): Promise<void>
+  insertSchedule(row: { id: string; jobType: string; payload: Record<string, unknown>; authority: string }): Promise<void>
   readSchedule(id: string): Promise<{ lastStatus: string | null }>
 }
 
@@ -44,7 +44,7 @@ export function defineRetentionRunnerScenarios(driver: RetentionRunnerDriver): v
   }
   const status = async (job: StoredJob): Promise<string | null> => (await jobStore.getById({ id: job.id, requester: SYSTEM }))?.status ?? null
   const materialize = (workerId: string) => materializeDueSchedules({ scheduleStore: driver.scheduleStore, jobStore, workerId, limit: 10 })
-  const dispatch = (registry: ReturnType<typeof createJobRegistry>, workerId: string) => dispatchDueJobs({ legacyAuthority: LEGACY_AUTHORITY, store: jobStore, registry, workerId, leaseDurationMs: 30_000, claimLimit: 10, requester: SYSTEM })
+  const dispatch = (registry: ReturnType<typeof createJobRegistry>, workerId: string) => dispatchDueJobs({ store: jobStore, registry, workerId, leaseDurationMs: 30_000, claimLimit: 10, requester: SYSTEM })
 
   async function seed(): Promise<{ oldJobs: StoredJob[]; freshJob: StoredJob }> {
     await driver.reset()
@@ -68,7 +68,7 @@ export function defineRetentionRunnerScenarios(driver: RetentionRunnerDriver): v
     const runner = createRetentionRunner({ prunes: prunes(), maxBatchesPerPrune: 20 })
     const registry = createJobRegistry()
     registry.register(runner.definition)
-    await driver.insertSchedule({ id: `${driver.label}-retention`, jobType: runner.jobType, payload: {} })
+    await driver.insertSchedule({ id: `${driver.label}-retention`, jobType: runner.jobType, payload: {}, authority: scheduleAuthorityFor(SCOPE) })
 
     // Two workers materialize at once: the schedule lease admits one, so exactly one run is enqueued.
     const enqueued = await Promise.all([materialize("w1"), materialize("w2")])
@@ -113,7 +113,7 @@ export function defineRetentionRunnerScenarios(driver: RetentionRunnerDriver): v
     const runner = createRetentionRunner({ prunes: [failing, ...prunes()], jobType: "retention.failing" })
     const registry = createJobRegistry()
     registry.register(runner.definition)
-    await driver.insertSchedule({ id: `${driver.label}-failing`, jobType: runner.jobType, payload: {} })
+    await driver.insertSchedule({ id: `${driver.label}-failing`, jobType: runner.jobType, payload: {}, authority: scheduleAuthorityFor(SCOPE) })
     expect((await materialize("w1")).jobsEnqueued).toBe(1)
     expect(await dispatch(registry, "w1")).toMatchObject({ claimed: 1, succeeded: 0, deadLettered: 1 })
     expect(await driver.auditIds()).toEqual(["fresh-1", "fresh-2"])
@@ -125,13 +125,13 @@ export function defineRetentionRunnerScenarios(driver: RetentionRunnerDriver): v
     const runner = createRetentionRunner({ prunes: prunes(), jobType: "retention.only" })
     const registry = createJobRegistry()
     registry.register(runner.definition)
-    await driver.insertSchedule({ id: `${driver.label}-only`, jobType: runner.jobType, payload: { only: ["audit"] } })
+    await driver.insertSchedule({ id: `${driver.label}-only`, jobType: runner.jobType, payload: { only: ["audit"] }, authority: scheduleAuthorityFor(SCOPE) })
     await materialize("w1")
     expect(await dispatch(registry, "w1")).toMatchObject({ claimed: 1, succeeded: 1 })
     expect(await driver.auditIds()).toEqual(["fresh-1", "fresh-2"])
     expect(await Promise.all(oldJobs.map(status))).toEqual(["succeeded", "succeeded", "succeeded"])
 
-    await driver.insertSchedule({ id: `${driver.label}-unknown`, jobType: runner.jobType, payload: { only: ["nope"] } })
+    await driver.insertSchedule({ id: `${driver.label}-unknown`, jobType: runner.jobType, payload: { only: ["nope"] }, authority: scheduleAuthorityFor(SCOPE) })
     await materialize("w1").catch(() => undefined)
     const result = await dispatch(registry, "w1")
     expect(result.succeeded).toBe(0)

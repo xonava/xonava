@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { runOperation, runOperationDetailed } from "../operationPipeline"
-import { createOperationContext } from "../operationContext"
+import { createOperationContext as createStrictOperationContext } from "../operationContext"
 import { createExecutionDeadline } from "../deadline"
 import {
   AuditSinkMissingError,
@@ -18,6 +18,10 @@ import { TransactionRolledBackError } from "../../domain/errors"
 import type { InteractiveTransactionProvider, PersistenceProvider, TransactionOptions } from "../../persistence/provider"
 import type { RuntimeCapabilities } from "../../bootstrap/runtimeCapabilities"
 import { createAuthorizedExecutionPlan } from "../../security"
+
+// These tests exercise pipeline mechanics, not mutation authority: their authorizers allow without a plan, so
+// they opt out of the strict default (strict authority is covered by mutationAuthorityPlan.test.ts).
+const createOperationContext: typeof createStrictOperationContext = (args) => createStrictOperationContext({ requireMutationPlan: false, ...args })
 
 const baseCapabilities = {
   interactiveTransactions: true, atomicBatch: false, returningInsert: false, readSessions: false,
@@ -115,7 +119,7 @@ function mutation(extra: Record<string, unknown> = {}): never {
 }
 
 function read(extra: Record<string, unknown> = {}): never {
-  return { key: "m", kind: "read", execute: async () => ({ value: 1 }), ...extra } as never
+  return { key: "m", kind: "read", exposure: "public", execute: async () => ({ value: 1 }), ...extra } as never
 }
 
 describe("transaction support and capabilities", () => {
@@ -411,10 +415,10 @@ describe("transaction retry", () => {
     await expect(runOperation({
       operation: environment(),
       definition: mutation({
-        execution: { kind: "retryable-transaction", maxAttempts: 3, delay: 0, backoff: 1, maxDelay: 0 },
+        atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 3, on: ["deadlock"], backoff: { initialMs: 1, maxMs: 1, jitter: "none" } } },
         execute: async () => {
           attempts += 1
-          if (attempts < 3) throw new RetryablePersistenceError("busy")
+          if (attempts < 3) throw new RetryablePersistenceError("busy", undefined, "deadlock")
           return { ok: attempts }
         },
       }),
@@ -428,8 +432,8 @@ describe("transaction retry", () => {
     await expect(runOperation({
       operation: environment(),
       definition: mutation({
-        execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 1, maxDelay: 0 },
-        execute: async () => { attempts += 1; throw new RetryablePersistenceError(`busy-${attempts}`) },
+        atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 2, on: ["deadlock"], backoff: { initialMs: 1, maxMs: 1, jitter: "none" } } },
+        execute: async () => { attempts += 1; throw new RetryablePersistenceError(`busy-${attempts}`, undefined, "deadlock") },
       }),
       input: {},
     })).rejects.toThrow("busy-2")
@@ -441,7 +445,7 @@ describe("transaction retry", () => {
     await expect(runOperation({
       operation: environment(),
       definition: mutation({
-        execution: { kind: "retryable-transaction", maxAttempts: 4, delay: 0, backoff: 1, maxDelay: 0 },
+        atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 4, on: ["deadlock"] } },
         execute: async () => { attempts += 1; throw new ValidationError("bad input") },
       }),
       input: {},
@@ -449,52 +453,17 @@ describe("transaction retry", () => {
     expect(attempts).toBe(1)
   })
 
-  it("retries after a commit-time rollback report", async () => {
-    let commits = 0
-    const tx = txProvider()
-    tx.runInTransaction = async (work) => {
-      const result = await work(tx)
-      commits += 1
-      if (commits === 1) throw new TransactionRolledBackError("serialization failure at commit")
-      return result
-    }
+  it("does not retry an unclassified retryable error: only the classifications the operation lists are replayed", async () => {
+    let attempts = 0
     await expect(runOperation({
-      operation: environment({ persistence: tx }),
-      definition: mutation({ execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 1, maxDelay: 0 } }),
+      operation: environment(),
+      definition: mutation({
+        atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 4, on: ["deadlock"] } },
+        execute: async () => { attempts += 1; throw new RetryablePersistenceError("busy") },
+      }),
       input: {},
-    })).resolves.toEqual({ ok: true })
-    expect(commits).toBe(2)
-  })
-
-  it("waits the capped, exponentially growing, jittered delay between attempts", async () => {
-    vi.useFakeTimers()
-    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0)
-    try {
-      let attempts = 0
-      const run = runOperation({
-        operation: environment(),
-        definition: mutation({
-          execution: { kind: "retryable-transaction", maxAttempts: 3, delay: 100, backoff: 3, maxDelay: 120 },
-          execute: async () => { attempts += 1; if (attempts < 3) throw new RetryablePersistenceError("busy"); return { ok: attempts } },
-        }),
-        input: {},
-      })
-      await vi.advanceTimersByTimeAsync(0)
-      expect(attempts).toBe(1)
-      await vi.advanceTimersByTimeAsync(49)
-      expect(attempts).toBe(1)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(attempts).toBe(2)
-      // Second retry: min(120, 100 * 3) = 120, halved by the jitter floor at zero draw.
-      await vi.advanceTimersByTimeAsync(59)
-      expect(attempts).toBe(2)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(attempts).toBe(3)
-      await expect(run).resolves.toEqual({ ok: 3 })
-    } finally {
-      randomSpy.mockRestore()
-      vi.useRealTimers()
-    }
+    })).rejects.toThrow(RetryablePersistenceError)
+    expect(attempts).toBe(1)
   })
 })
 

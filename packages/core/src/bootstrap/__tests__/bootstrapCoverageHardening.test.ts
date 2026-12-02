@@ -121,7 +121,7 @@ describe("bootstrap boundary hardening", () => {
   it("rejects public routes whose scope is fixed at startup", () => {
     const registry = new FrameworkDefinitionRegistry()
     registry.register({ kind: "policy", key: "orders.read", definitionVersion: 1 })
-    registry.register({ kind: "operation", key: "read-orders", definitionVersion: 1, policyKey: "orders.read" })
+    registry.register({ kind: "operation", key: "read-orders", definitionVersion: 1, operationKind: "read", readExposure: "public", policyKey: "orders.read" })
     registry.register({
       kind: "route", key: "read-orders", definitionVersion: 1, method: "GET", path: "/orders",
       operationKey: "read-orders", exposure: "public", authorizationPlanKey: "orders.read",

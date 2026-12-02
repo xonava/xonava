@@ -64,7 +64,7 @@ export function defineJobReserveStartCrashTests(driver: () => JobCrashDriver): v
     await expireLease(id)
     const [reserved] = await claim("survivor")
     expect(reserved!.authority).toEqual(authority)
-    const context = resolveRunAuthority({ stored: reserved!.authority, recordScope: reserved!.executionScope, recordDefinitionVersion: reserved!.jobVersion, runDefinitionVersion: 1, now: () => new Date() })
+    const context = resolveRunAuthority({ stored: reserved!.authority, recordScope: reserved!.executionScope, recordDefinitionVersion: reserved!.jobVersion, runDefinitionVersion: 1 })
     expect(context).toMatchObject({ source: "stored", identity: { actor: { id: "enqueuing-operation" }, subject: { id: "enqueuing-operation" } }, scope: SCOPE })
     expect(await store.start!({ jobId: id, workerId: "survivor", claimToken: reserved!.claimToken! })).toMatchObject({ applied: true, job: { authority } })
     expect(await store.markSucceeded({ jobId: id, workerId: "survivor", claimToken: reserved!.claimToken!, attempt: 2 })).toMatchObject({ applied: true })

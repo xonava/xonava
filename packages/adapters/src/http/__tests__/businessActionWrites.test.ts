@@ -7,6 +7,7 @@ import type { SerializedResponse } from "../idempotency"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../../server"
 import { allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
 import { httpCrudFixture } from "./httpCrudFixture"
+import { allowUnrestricted } from "./allowUnrestricted"
 
 const MODULE = "test.invoices"
 
@@ -50,7 +51,9 @@ function transactionalStore() {
   const make = (staged?: Staged): PersistenceProvider => ({
     dialect: "test",
     capabilities: { interactiveTransactions: true, atomicBatch: false, returningInsert: false, readSessions: false, jsonQueries: false, exactDecimal: false, persistentConnection: false, maxPageSize: 100 },
-    repository: vi.fn(),
+    // Writes go through the repository so they reach the right staging area even when the run wraps this provider
+    // in a plan-constrained view (strict mutation authority is the default).
+    repository: () => ({ insert: async (row: { id: string }) => { (staged ?? committed).rows.push(row.id); return row } }),
     runInTransaction: async (work: (provider: PersistenceProvider) => Promise<unknown>) => {
       const tx: Staged = { rows: [], audit: [], outbox: [] }
       const result = await work(make(tx))
@@ -102,7 +105,7 @@ function setup(options: Options = {}) {
   const execute = vi.fn(async ({ operation }: { operation: { persistence: PersistenceProvider; request?: RequestContext; enforceAbac?: { enforce(action: string, record: Record<string, unknown>, changed?: string[]): void }; addDurableEffect(entry: { name: string; outbox: Record<string, unknown> }): void } }) => {
     const action = options.action ?? "approve"
     operation.enforceAbac?.enforce(action, options.fields?.record ?? { id: "inv-1", status: "approved" }, options.fields?.changed)
-    store.target(operation.persistence).rows.push(`${action}:inv-1`)
+    await (operation.persistence.repository({ name: "invoice", tenantField: "tenantId", fields: { id: { type: "string" }, tenantId: { type: "string" } } } as never) as unknown as { insert(row: { id: string }): Promise<unknown> }).insert({ id: `${action}:inv-1` })
     operation.addDurableEffect({ name: "invoice-approved", outbox: { kind: "internal",
       type: "invoice.approved", version: 1, tenantId: null,
       scope: operation.request!.scope, scopeId: operation.request!.scopeId,
@@ -133,7 +136,7 @@ function setup(options: Options = {}) {
       key: `${MODULE}.${options.action ?? "approve"}`,
       kind: "mutation",
       atomicity: { kind: "standard", mode: "required" },
-      authorization: { authorize: async () => ({ allowed: true }) },
+      authorization: allowUnrestricted,
       audit: { action: "invoice.approve", resourceType: "invoice", resolveResourceId: () => "inv-1" },
       execute,
     } as never,
@@ -252,7 +255,7 @@ describe("business action writes", () => {
       createPersistence: () => store.persistence,
       rateLimit: { config: { max: 5, timeWindow: "1 minute" }, consistency: "atomic" },
       getRateLimitStore: async () => rateLimitStore,
-      definition: { key: `${MODULE}.approve`, kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute: async () => ({ ok: true }) } as never,
+      definition: { key: `${MODULE}.approve`, kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute: async () => ({ ok: true }) } as never,
       validation: { body: passthrough },
       resolveInput: async () => ({}),
     })

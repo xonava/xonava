@@ -193,28 +193,33 @@ function normalizeTenantOutboxRecord(record: OutboxRecord, tenantId: string): Ou
   return normalizeTenantRecord<OutboxRecord>(record, tenantId, "outbox record")
 }
 
-/** Encodes a tenant namespace so tenant IDs containing delimiters cannot collide. */
-export function encodeTenantIdempotencyScope(tenantId: string): string {
-  return `tenant:${tenantId.length}:${tenantId}`
+/**
+ * The execution scope id of a tenant (`fscope:v1:<base64url canonical JSON>`). It is exactly what an HTTP request's
+ * `requestContext.scopeId` is for that tenant, so every idempotency scope and cache tag a tenant owns is rooted in it.
+ */
+function tenantScopeIdPrefix(tenantId: string): string {
+  return encodeExecutionScopeId({ kind: "tenant", tenantId })
 }
 
-function decodeTenantIdempotencyScope(scope: string): string | null {
-  // Canonical decimal only: "tenant:01:x" must not be a second spelling of "tenant:1:x".
-  const match = /^tenant:(0|[1-9]\d*):/.exec(scope)
-  if (!match) return null
-
-  const encodedLength = Number(match[1])
-  if (!Number.isSafeInteger(encodedLength)) return null
-  const tenantStart = match[0].length
-  const tenantEnd = tenantStart + encodedLength
-  if (scope.length !== tenantEnd && scope[tenantEnd] !== ":") return null
-  return scope.slice(tenantStart, tenantEnd)
+/**
+ * True when `value` is the tenant's scope id itself or the scope id followed by `:` and a suffix. This is an exact prefix
+ * comparison against the encoded id, never a parse: another tenant's id, a longer id that merely shares the leading
+ * characters (no `:` boundary) and any other encoding (such as the removed `tenant:<len>:<id>` form) are all refused.
+ */
+function isOwnedByTenantScope(value: unknown, tenantId: string): boolean {
+  if (typeof value !== "string") return false
+  let prefix: string
+  try {
+    prefix = tenantScopeIdPrefix(tenantId)
+  } catch {
+    // A tenant id that has no execution scope id (blank or oversized) owns nothing.
+    return false
+  }
+  return value === prefix || value.startsWith(`${prefix}:`)
 }
 
 export function assertTenantIdempotencyScope(scope: string, tenantId: string): void {
-  // Decode the scope's tenant segment and compare the complete value. This
-  // deliberately rejects the pre-length-prefixed format as unsafe to migrate.
-  if (decodeTenantIdempotencyScope(scope) !== tenantId) {
+  if (!isOwnedByTenantScope(scope, tenantId)) {
     throw new TenantScopeViolationError(
       `Cannot use idempotency scope "${scope}" for tenant "${tenantId}".`,
     )
@@ -222,17 +227,16 @@ export function assertTenantIdempotencyScope(scope: string, tenantId: string): v
 }
 
 /**
- * Encodes a cache tag in the tenant's length-prefixed namespace. Readers and
- * writers must both use this form for tenant-owned tags so a tenant-scoped
- * atomic batch can advance the generation the tenant's cache entries read.
+ * Encodes a cache tag in the tenant's execution scope namespace (`<fscope id>:<tag>`). Readers and writers must both use
+ * this form for tenant-owned tags so a tenant-scoped atomic batch can advance the generation the tenant's cache entries read.
  */
 export function encodeTenantCacheTag(tenantId: string, tag: string): string {
-  return `${encodeTenantIdempotencyScope(tenantId)}:${tag}`
+  return `${tenantScopeIdPrefix(tenantId)}:${tag}`
 }
 
 /** Rejects cache-generation tags that are global or belong to another tenant. */
 export function assertTenantCacheTag(tag: string, tenantId: string): void {
-  if (typeof tag !== "string" || decodeTenantIdempotencyScope(tag) !== tenantId) {
+  if (!isOwnedByTenantScope(tag, tenantId)) {
     throw new TenantScopeViolationError(
       `Cannot advance cache generation "${String(tag)}" for tenant "${tenantId}".`,
     )

@@ -8,6 +8,7 @@ import type { UnversionedEntityDescriptor } from "@xonava/core/persistence"
 import { pgCertificationUrl } from "./database.js"
 import { mapNestedOutboxRecord } from "../shared/nestedDurableEffects.js"
 import { assertDeadlockRetried, assertDeadlockSurfacesWithoutRetry, createBarrier, effectFor, environmentFor, type RetryRow, type WholeOperationRetryHarness } from "../shared/wholeOperationRetry.js"
+import { allowUnrestricted } from "../shared/allowUnrestricted.js"
 
 const items = pgTable("whole_retry_items", { id: text("id").primaryKey(), amount: integer("amount").notNull() })
 const outbox = pgTable("whole_retry_outbox", {
@@ -56,7 +57,7 @@ describe("PostgreSQL whole-operation retry", () => {
     const barrier = createBarrier(2)
     const attempts: Record<string, number> = { first: 0, second: 0 }
     const operation = (name: "first" | "second", read: string, write: string): StandardMutationOperationDefinition<Record<string, never>, number> => ({
-      key: `${prefix}-${name}`, kind: "mutation", authorization: { authorize: async () => ({ allowed: true }) },
+      key: `${prefix}-${name}`, kind: "mutation", authorization: allowUnrestricted("id", "amount"),
       atomicity: { kind: "standard", mode: "required", transactionOptions: { isolationLevel: "serializable" }, retry: { maxAttempts: 5, on: ["serialization_failure"], backoff: { initialMs: 10, maxMs: 100 } } },
       execute: async ({ operation: context }) => {
         attempts[name] = attempts[name]! + 1

@@ -138,7 +138,8 @@ export function viewMatches(view: ViewReq, job: { scope: string; tenantId: strin
 }
 
 function idemScopeOfView(view: ViewReq): string {
-  return view === "t1" || view === "t2" ? `tenant:${view}` : view === "sys" ? "system" : "platform"
+  // Mirrors the stores: the idempotency scope is the execution scope id; a platform or system requester addresses the default key.
+  return view === "t1" || view === "t2" ? `tenant:${view}` : view === "sys" ? "system:framework" : "platform:default"
 }
 
 export interface RefJob {
@@ -199,7 +200,7 @@ export class RefStore {
   enqueue(spec: EnqueueSpec): EnqueueOutcome {
     if (!requesterMayEnqueue(spec.req, spec.scope)) return { kind: "err", name: "TenantScopeViolationError" }
     const parts = scopeParts(spec.scope)
-    const idemScope = parts.tenantId ? `tenant:${parts.tenantId}` : parts.scope
+    const idemScope = parts.tenantId ? `tenant:${parts.tenantId}` : `${parts.scope}:${parts.scopeKey ?? (parts.scope === "system" ? "framework" : "default")}`
     if (spec.idem !== undefined) {
       const existing = this.jobs.find((job) => job.idemScope === idemScope && job.spec.idem === spec.idem)
       if (existing) {

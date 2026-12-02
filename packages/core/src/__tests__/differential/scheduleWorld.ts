@@ -1,4 +1,5 @@
 import type { JobExecutionScope, JobRequester, JobStatus, JobStore, NewJob, StoredJob, AdvanceScheduleArgs } from "../../execution/types"
+import { reserveStartFixture } from "../../execution/__tests__/jobStoreStartFixture"
 import type { FencedAdvanceScheduleArgs, FencedReleaseScheduleArgs, FencedScheduleClaim, RenewScheduleLeaseArgs, ScheduleStore } from "../../execution/scheduleStore"
 import type { ScheduleRenewalClock } from "../../execution/scheduleDispatcher"
 import { MAX_SCHEDULE_FAILURE_COUNT } from "../../execution/types"
@@ -299,6 +300,7 @@ export class ScheduleWorld {
     markFailed: NOT_USED,
     cancel: NOT_USED,
     findPending: NOT_USED,
+    ...reserveStartFixture(),
   }
 
   private store(key: string, scheduleId: string, job: NewJob): StoredJob {

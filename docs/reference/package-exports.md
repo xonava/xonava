@@ -27,13 +27,13 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/persistence` | Provider/repository, routing, scoping, bulk/streaming/capabilities |
 | `@xonava/core/query` | Plans, budgets, projection, consistency, pagination/cursors/search |
 | `@xonava/core/read-model` | Read-model definition/execution |
-| `@xonava/core/events` | Events plus audit/idempotency/inbox/outbox/lease contracts; `issueReplayGrant`, `assertReplayGrant` and `ReplayGrant` for inbox replay; `NewDurableOutboxRecord`/`createDurableOutboxRecord` (provenance required) and `NewInternalOutboxRecord`/`createInternalOutboxRecord` (`kind: "internal"`); `NewOutboxRecord` is deprecated until 0.5.0 |
+| `@xonava/core/events` | Events plus audit/idempotency/inbox/outbox/lease contracts; `issueReplayGrant`, `assertReplayGrant` and `ReplayGrant` for inbox replay; `NewDurableOutboxRecord`/`createDurableOutboxRecord` (provenance required) and `NewInternalOutboxRecord`/`createInternalOutboxRecord` (`kind: "internal"`) |
 | `@xonava/core/operation` | Operations, services, context, budgets, deadlines, execution, raw-access grants (`issueRawDataAccessGrant`, `openRawDataAccess`); `MutationOperationContext.captureExecutionAuthority` |
-| `@xonava/core/execution` | Jobs, schedules, retry, progress, dispatch; the `JobStore` port with its reserve/start transition (`StartJobArgs`, `JobStartResult`, `StoredJob.reserved`) and `JobStoreCapabilities`; `EnqueueJobArgs.authority`, `StoredJob.authority`, `JobExecutionContext.authority`, `ScheduleClaim.authority`, `encodeScheduleAuthority`; `DispatcherConfig.legacyAuthority` and `authorityRevalidator` |
-| `@xonava/core/workflow` | Workflow definitions, state machine, dispatcher, store; `StartWorkflowInput.authority`, `WorkflowInstance.authority`, `WorkflowStepContext.authority`, `WorkflowDispatchOptions.legacyAuthority` and `authorityRevalidator` |
-| `@xonava/core/security` | Scope resolution and authorized execution plans (`createAuthorizedExecutionPlan`, `createUnrestrictedMutationPlan`); durable execution authority for deferred work (`DurableExecutionAuthorityV1`, `createDurableExecutionAuthority`, `deriveDurableExecutionAuthority`, `validateDurableExecutionAuthority`, `encodeDurableExecutionAuthority`, `decodeDurableExecutionAuthority`, `resolveRunAuthority`, `ExecutionAuthorityRevalidator`, `createFactBackedAuthorityRevalidator`, `LegacyExecutionAuthorityOptIn`) |
+| `@xonava/core/execution` | Jobs, schedules, retry, progress, dispatch; the `JobStore` port with its reserve/start transition (`StartJobArgs`, `JobStartResult`, `StoredJob.reserved`) and `JobStoreCapabilities`; `EnqueueJobArgs.authority`, `StoredJob.authority`, `JobExecutionContext.authority`, `ScheduleClaim.authority`, `encodeScheduleAuthority`; `DispatcherConfig.authorityRevalidator` |
+| `@xonava/core/workflow` | Workflow definitions, state machine, dispatcher, store; `StartWorkflowInput.authority`, `WorkflowInstance.authority`, `WorkflowStepContext.authority`, `WorkflowDispatchOptions.authorityRevalidator` |
+| `@xonava/core/security` | Scope resolution and authorized execution plans (`createAuthorizedExecutionPlan`, `createUnrestrictedMutationPlan`); durable execution authority for deferred work (`DurableExecutionAuthorityV1`, `createDurableExecutionAuthority`, `deriveDurableExecutionAuthority`, `validateDurableExecutionAuthority`, `encodeDurableExecutionAuthority`, `decodeDurableExecutionAuthority`, `resolveRunAuthority`, `ExecutionAuthorityRevalidator`, `createFactBackedAuthorityRevalidator`) |
 | `@xonava/core/storage` | Attachment contract |
-| `@xonava/core/bootstrap` | Definition compilation, dependency/readiness/runtime plan, startup checks (`FrameworkStartupCheck`, `frameworkSchemaCheckKey`, `FRAMEWORK_SCHEMA_VERSION_CHECK_KEY`), schema guards (`createSchemaGuard`, `withSchemaGuard`, `SchemaGuard`) |
+| `@xonava/core/bootstrap` | Definition compilation, dependency/readiness/runtime plan, startup checks (`FrameworkStartupCheck`, `frameworkSchemaCheckKey`, `FRAMEWORK_SCHEMA_VERSION_CHECK_KEY`, the prefix of the per-datasource keys; `frameworkIdempotencyScopesCheckKey`, `isFrameworkIdempotencyScopesCheckKey`, `FRAMEWORK_IDEMPOTENCY_SCOPES_CHECK_KEY` for the legacy idempotency scope check), schema guards (`createSchemaGuard`, `withSchemaGuard`, `SchemaGuard`) |
 | `@xonava/core/serialization` | Canonical JSON, fingerprints, envelopes, codecs, versions |
 
 ## Adapters
@@ -48,9 +48,9 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/adapters/next` | Next.js App Router route handlers (no `next` dependency) |
 | `@xonava/adapters/express` | Express 5 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/server` | Server-side composition/finalization |
-| `@xonava/adapters/drizzle-pg` | PostgreSQL reference persistence/durability implementation; `defineDrizzleEntity` |
-| `@xonava/adapters/drizzle-mysql` | MySQL reference persistence/durability implementation; `defineDrizzleEntity` |
-| `@xonava/adapters/drizzle-d1` | Cloudflare D1 reference implementation; `defineDrizzleEntity` |
+| `@xonava/adapters/drizzle-pg` | PostgreSQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createPgLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration) |
+| `@xonava/adapters/drizzle-mysql` | MySQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createMySqlLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration) |
+| `@xonava/adapters/drizzle-d1` | Cloudflare D1 reference implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createD1LegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration) |
 | `@xonava/adapters/cache` | Reference cache adapters |
 | `@xonava/adapters/storage` | Reference object storage |
 

@@ -1,7 +1,7 @@
 import mysql from "mysql2/promise"
 import type { Pool } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
-import { createMySqlFrameworkSchemaCheck, createMySqlSchemaGuard } from "@xonava/adapters/drizzle-mysql"
+import { createMySqlFrameworkSchemaCheck, createMySqlLegacyIdempotencyScopeCheck, createMySqlSchemaGuard } from "@xonava/adapters/drizzle-mysql"
 import { MYSQL_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-mysql/schema"
 import { mysqlCertificationUrl } from "./database.js"
 import { applyShippedMySqlMigrations, mysqlPoolFor } from "./frameworkMigrations.js"
@@ -38,6 +38,7 @@ describe("MySQL: READY requires the framework schema version check", () => {
   defineFrameworkSchemaReadinessScenarios({
     adapter: "@xonava/adapters/drizzle-mysql",
     migrated: (datasourceKey) => createMySqlFrameworkSchemaCheck(pool(MIGRATED), { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
+    legacyScopes: (datasourceKey) => createMySqlLegacyIdempotencyScopeCheck(pool(MIGRATED), { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     missingRows: (datasourceKey) => createMySqlFrameworkSchemaCheck(pool(MISSING_ROWS), { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     missingRowsError: "MySQL framework schema is missing reference migrations: 0006_byte_exact_identifiers, 0007_schema_version (not recorded in xonava_schema_version)",
     beforeVersionTable: (datasourceKey) => createMySqlFrameworkSchemaCheck(pool(BEFORE_VERSION_TABLE), { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),

@@ -2,11 +2,12 @@ import { ConfigurationError } from "../domain/errors.js"
 import type { CompiledFrameworkPlan } from "./compiledPlan.js"
 import type { FrameworkDefinitionRegistry } from "./definitionRegistry.js"
 import { CERTIFIED_OPERATIONS_CHECK_KEY } from "./certifiedCapabilities.js"
-import { assertFrameworkReady, FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, frameworkSchemaCheckKey, isFrameworkSchemaCheckKey, runFrameworkStartupChecks, type FrameworkStartupCheck } from "./readiness.js"
+import { assertFrameworkReady, isFrameworkIdempotencyScopesCheckKey, isFrameworkSchemaCheckKey, runFrameworkStartupChecks, type FrameworkStartupCheck } from "./readiness.js"
 
 /** Rejects a caller-supplied readiness set that claims the framework schema version check without running it. */
 function assertNoClaimedFrameworkSchemaVersion(satisfied: ReadonlySet<string>): void {
   if (satisfied.has(CERTIFIED_OPERATIONS_CHECK_KEY)) throw new ConfigurationError(`readiness ${CERTIFIED_OPERATIONS_CHECK_KEY} is satisfied only by a passed startup check; pass createCertifiedOperationsStartupCheck to readyAfterStartupChecks`)
+  for (const key of satisfied) if (isFrameworkIdempotencyScopesCheckKey(key)) throw new ConfigurationError(`readiness ${key} is satisfied only by a passed startup check; pass the adapter's legacy idempotency scope check to readyAfterStartupChecks`)
   for (const key of satisfied) if (isFrameworkSchemaCheckKey(key)) throw new ConfigurationError(`readiness ${key} is satisfied only by a passed startup check; pass the adapter's framework schema check to readyAfterStartupChecks`)
 }
 
@@ -38,9 +39,7 @@ export class FrameworkRuntimeRegistry {
   async readyAfterStartupChecks(options: { readonly satisfiedReadiness?: ReadonlySet<string>; readonly startupChecks?: readonly FrameworkStartupCheck[] } = {}): Promise<void> {
     const claimed = options.satisfiedReadiness ?? new Set<string>()
     assertNoClaimedFrameworkSchemaVersion(claimed)
-    const passed = new Set(await runFrameworkStartupChecks(options.startupChecks ?? []))
-    // The legacy aggregate key can only mean the one datasource of a plan that declares exactly one.
-    if (passed.has(FRAMEWORK_SCHEMA_VERSION_CHECK_KEY) && this.plan.datasources.size === 1) passed.add(frameworkSchemaCheckKey([...this.plan.datasources.keys()][0]!))
+    const passed = await runFrameworkStartupChecks(options.startupChecks ?? [])
     this.#becomeReady(new Set([...claimed, ...passed]))
   }
   #becomeReady(satisfiedReadiness: ReadonlySet<string>): void {

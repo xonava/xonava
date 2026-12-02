@@ -3,6 +3,7 @@ import { ConfigurationError } from "../../domain/errors"
 import { createOperation, type OperationRunner } from "../../operation/createOperation"
 import { createVerifiedScopeResolution } from "../../security/scopeResolver"
 import { canonicalSha256Hex } from "../../serialization/canonicalJson"
+import { operationRegistration } from "../definition"
 import { FrameworkDefinitionRegistry } from "../definitionRegistry"
 import { compileFramework } from "../compiler"
 import { FrameworkRuntimeRegistry } from "../runtimeRegistry"
@@ -64,7 +65,7 @@ function runner(key: string, shape: Shape): OperationRunner<any, any> {
   } as never)
 }
 function read(key: string, atomicity?: "preferred"): OperationRunner<any, any> {
-  return createOperation<any, any>({ key, kind: "read", ...(atomicity ? { atomicity: { kind: "standard", mode: atomicity } } : {}), dataAccess: { kind: "declared", datasourceKey: "primary", resources: [{ kind: "entity", key: "orders", access: "read" }] }, execute: async () => ({}) } as never)
+  return createOperation<any, any>({ key, kind: "read", exposure: "public", ...(atomicity ? { atomicity: { kind: "standard", mode: atomicity } } : {}), dataAccess: { kind: "declared", datasourceKey: "primary", resources: [{ kind: "entity", key: "orders", access: "read" }] }, execute: async () => ({}) } as never)
 }
 
 interface RouteSpec { operation: string; suffix?: string; scope?: "tenant" | "application" | "fixedTenant"; idempotency?: "required" | "optional" | "forbidden" | "none" }
@@ -76,7 +77,7 @@ function fixture(runners: OperationRunner<any, any>[], options: { routes?: Route
   registry.register({ kind: "policy", key: "p", definitionVersion: 1, config: {} })
   registry.register({ kind: "scopeResolver", key: "host-tenant", definitionVersion: 1, allowedTargetKinds: ["tenant"] })
   for (const ds of options.datasources ?? [{ key: "primary", adapter: PG.packageName, adapterBuildId: PG.adapterBuildId }]) registry.register({ kind: "datasource", key: ds.key, definitionVersion: 1, adapter: ds.adapter, ...(ds.adapterBuildId ? { adapterBuildId: ds.adapterBuildId } : {}), capabilities: [] } as never)
-  for (const r of runners) registry.register({ kind: "operation", key: r.key, definitionVersion: 1 })
+  for (const r of runners) registry.register(operationRegistration(r.definition, { definitionVersion: 1 }))
   for (const route of routes) {
     const tenant = route.scope === "tenant"
     registry.register({
@@ -141,6 +142,29 @@ describe("verifyCertificateSet", () => {
     expect(message(() => verify(makeSet([]), { expectedAdapter: { packageName: "@x/other", adapterBuildId: PG.adapterBuildId } }))).toBe("certificate set for @x/other: adapter package mismatch")
     expect(message(() => verify(makeSet([]), { expectedAdapter: { packageName: PG.packageName, adapterBuildId: "other" } }))).toBe("certificate set for @x/pg: adapter build id mismatch")
     expect(message(() => verify(makeSet([]), { frameworkVersion: "0.4.5" }))).toBe("certificate set for @x/pg: framework version mismatch")
+  })
+
+  it("rejects malformed certification fields and evidence (the checks the compiler once ran on loose certifications)", () => {
+    const withCert = (over: Record<string, unknown>, evidence: Record<string, unknown> | null | undefined = undefined) => {
+      const base = cert("audit.atomic", "proven", PG, over)
+      return { ...makeSet([]), certifications: [evidence === undefined ? base : { ...base, evidence: evidence === null ? null : { ...base.evidence, ...evidence } }] }
+    }
+    const bad = (set: unknown, text: string) => expect(message(() => verify(set))).toBe(`certificate set for @x/pg: ${text}`)
+    bad(withCert({ schema: "other" }), "invalid guarantee certification schema")
+    bad(withCert({ schemaVersion: 2 }), "invalid guarantee certification schema")
+    bad(withCert({ status: "bad" }), "invalid guarantee status bad")
+    // Non-finite and unsafe integers have no canonical JSON form, so the set cannot even be digested.
+    for (const suiteVersion of [Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) expect(message(() => verify(withCert({}, { suiteVersion }), { pinnedSha256: "a".repeat(64) }))).toBe("certificate set for @x/pg: certificate digest mismatch")
+    for (const suiteVersion of [0, -1, 1.5, "1"]) bad(withCert({}, { suiteVersion }), "invalid evidence for audit.atomic")
+    for (const artifactSha256 of ["a".repeat(63), "a".repeat(65), "A".repeat(64), "g".repeat(64), "", 5, null, [("a".repeat(64))], `${"a".repeat(64)}\n`, ` ${"a".repeat(64)}`]) bad(withCert({}, { artifactSha256 }), "invalid evidence for audit.atomic")
+    bad(withCert({}, { suiteId: "  " }), "evidence.suiteId must be a non-empty string")
+    bad(withCert({}, { artifactPath: "" }), "evidence.artifactPath must be a non-empty string")
+    bad(withCert({}, { sourceRevision: "old" }), "stale evidence for audit.atomic")
+    bad(withCert({}, { executedAt: "yesterday" }), "invalid evidence timestamp for audit.atomic")
+    bad(withCert({}, { executedAt: "" }), "invalid evidence timestamp for audit.atomic")
+    for (const suiteVersion of [1, 2, Number.MAX_SAFE_INTEGER]) expect(() => verify(withCert({}, { suiteVersion }))).not.toThrow()
+    for (const state of ["not-required", "required-and-applied"]) expect(() => verify(withCert({ migration: { state, migrationIds: [] } }))).not.toThrow()
+    for (const status of ["unsupported", "experimental"]) expect(() => verify(withCert({ status, migration: { state: "required-not-applied", migrationIds: [] } }, null))).not.toThrow()
   })
 
   it("rejects stale evidence, unknown guarantee ids, a foreign certification adapter and duplicates", () => {
@@ -251,7 +275,7 @@ describe("assertCertifiedOperations", () => {
   })
 
   it("requires nothing of an operation that declares no data access", () => {
-    const f = fixture([createOperation<any, any>({ key: "pure", kind: "read", execute: async () => ({}) } as never)])
+    const f = fixture([createOperation<any, any>({ key: "pure", kind: "read", exposure: "public", execute: async () => ({}) } as never)])
     expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [] })).not.toThrow()
   })
 })
@@ -262,12 +286,12 @@ describe("production readiness", () => {
     expect(f.plan.readiness.requirements.map(r => r.key)).toContain(CERTIFIED_OPERATIONS_CHECK_KEY)
     const input = { plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [] as never[] }
     expect(() => new FrameworkRuntimeRegistry(f.plan, f.registry).ready(new Set([CERTIFIED_OPERATIONS_CHECK_KEY]))).toThrow(/satisfied only by a passed startup check/)
-    await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version", check: async () => undefined }] })).rejects.toThrow(/framework-certified-operations/)
-    await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version", check: async () => undefined }, createCertifiedOperationsStartupCheck(input)] })).rejects.toThrow(/not certified/)
+    await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version:primary", check: async () => undefined }, { key: "framework-idempotency-scopes:primary", check: async () => undefined }] })).rejects.toThrow(/framework-certified-operations/)
+    await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version:primary", check: async () => undefined }, { key: "framework-idempotency-scopes:primary", check: async () => undefined }, createCertifiedOperationsStartupCheck(input)] })).rejects.toThrow(/not certified/)
     const passing = fixture([runner("op", {})], { production: true })
     const ok = { plan: passing.plan, operations: passing.runners, entities: ENT, certificateSets: [verify(makeSet(["transaction.interactive"]))] }
     const runtime = new FrameworkRuntimeRegistry(passing.plan, passing.registry)
-    await runtime.readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version", check: async () => undefined }, createCertifiedOperationsStartupCheck(ok)] })
+    await runtime.readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version:primary", check: async () => undefined }, { key: "framework-idempotency-scopes:primary", check: async () => undefined }, createCertifiedOperationsStartupCheck(ok)] })
     expect(runtime.get).toBeDefined()
   })
 

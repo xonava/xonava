@@ -4,7 +4,7 @@
 
 An operation that relies on a guarantee (a transaction, an outbox, tenant predicates, an idempotency receipt, an atomic audit
 record) MUST NOT start on a datasource whose adapter has no verified, proven certification of that guarantee. Providers MUST NOT be
-trusted for their own claims (`execution: { status: "proven", evidence: "<path>" }` is a self-declaration and proves nothing).
+trusted for their own claims: a provider's `execution` status is a declaration only (the `evidence` string and `requireProvenPersistenceCapability` were removed in 0.5.0), and proof is a verified certificate set.
 
 ## Certificate set
 
@@ -75,7 +75,7 @@ Traceability: `packages/core/src/bootstrap/certifiedCapabilities.ts`, `@xonava/c
 `compileFramework({ certificateSets })` takes verified sets (brand-checked; each set's framework version MUST equal `frameworkVersion`)
 and they satisfy `definition.requiredGuarantees`: a definition with a `datasourceKey` needs a proven certification from the set of that
 datasource's adapter (and build, when the datasource names one); a definition without a datasource is satisfied when any set proves
-the guarantee. `options.certifications` with `evidenceArtifactDigests` is deprecated (removed in 0.5.0): it binds evidence to the
+the guarantee. The options `certifications` and `evidenceArtifactDigests` were removed in 0.5.0: they bound evidence to the
 application source revision, which a shipped certificate cannot match.
 
 ## Built-in certificates

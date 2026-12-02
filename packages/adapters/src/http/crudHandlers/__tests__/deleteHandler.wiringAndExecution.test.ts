@@ -156,9 +156,9 @@ describe("delete hooks and authorization", () => {
   it("enforces the delete rule on the existing row during authorization, when an enforcer exists", async () => {
     const h = await ready()
     const enforce = vi.fn()
-    expect(await h.capture.definition.authorization.authorize({ operation: { ...h.operation, enforceAbac: { enforce } }, input: input() } as never)).toEqual({ allowed: true })
+    expect(await h.capture.definition.authorization.authorize({ operation: { ...h.operation, enforceAbac: { enforce } }, input: input() } as never)).toMatchObject({ allowed: true })
     expect(enforce).toHaveBeenCalledWith("delete", row())
-    expect(await h.capture.definition.authorization.authorize({ operation: h.operation, input: input() } as never)).toEqual({ allowed: true })
+    expect(await h.capture.definition.authorization.authorize({ operation: h.operation, input: input() } as never)).toMatchObject({ allowed: true })
   })
 })
 

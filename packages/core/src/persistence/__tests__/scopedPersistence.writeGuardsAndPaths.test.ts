@@ -16,7 +16,6 @@ import {
   createTenantScopedInteractiveTransactionProvider,
   createTenantScopedPersistenceProvider,
   encodeTenantCacheTag,
-  encodeTenantIdempotencyScope,
 } from "../scoped"
 import type {
   AtomicBatchPlan,
@@ -25,6 +24,8 @@ import type {
   PersistenceProvider,
 } from "../provider"
 import { testRepositoryForDescriptor, type TestRepository } from "./persistenceTestSupport"
+
+const tenantScopeId = (tenantId: string): string => encodeExecutionScopeId({ kind: "tenant", tenantId })
 
 type Row = { id?: string; tenantId?: string; version?: number; createdBy?: string; name?: string }
 
@@ -408,8 +409,8 @@ describe("scoped idempotency and cache tag attenuation", () => {
       createCommitBatchItem: vi.fn(() => "item"),
     }
     const port = createTenantScopedIdempotencyPort<string, never>(base as never, "a") as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>
-    const ok = { scope: encodeTenantIdempotencyScope("a") }
-    const bad = { scope: encodeTenantIdempotencyScope("b") }
+    const ok = { scope: tenantScopeId("a") }
+    const bad = { scope: tenantScopeId("b") }
 
     await expect(port.acquire!(ok)).resolves.toBe("acquired")
     await expect(port.renew!(ok)).resolves.toBe("renewed")
@@ -475,7 +476,7 @@ describe("scoped atomic batch normalisation", () => {
   it("encodes commands and forwards cache-generation and idempotency items unchanged", async () => {
     const { run, execute } = atomic()
     const tag = encodeTenantCacheTag("tenant-a", "t")
-    const commit = { scope: encodeTenantIdempotencyScope("tenant-a"), key: "k" }
+    const commit = { scope: tenantScopeId("tenant-a"), key: "k" }
 
     await run({ kind: "command", command: "c" } as never)
     await run({ kind: "cache-generation", tag } as never)
@@ -486,10 +487,10 @@ describe("scoped atomic batch normalisation", () => {
       { kind: "idempotency", commit },
     ])
 
-    const badTag = await caught(run({ kind: "cache-generation", tag: "tenant:1:b:t" } as never))
-    expect((badTag as Error).message).toBe('Cannot advance cache generation "tenant:1:b:t" for tenant "tenant-a".')
-    const badCommit = await caught(run({ kind: "idempotency", commit: { scope: encodeTenantIdempotencyScope("b") } } as never))
-    expect((badCommit as Error).message).toContain('Cannot use idempotency scope "tenant:1:b" for tenant "tenant-a".')
+    const badTag = await caught(run({ kind: "cache-generation", tag: encodeTenantCacheTag("b", "t") } as never))
+    expect((badTag as Error).message).toBe(`Cannot advance cache generation "${encodeTenantCacheTag("b", "t")}" for tenant "tenant-a".`)
+    const badCommit = await caught(run({ kind: "idempotency", commit: { scope: tenantScopeId("b") } } as never))
+    expect((badCommit as Error).message).toContain(`Cannot use idempotency scope "${tenantScopeId("b")}" for tenant "tenant-a".`)
     expect(execute).toHaveBeenCalledTimes(3)
   })
 

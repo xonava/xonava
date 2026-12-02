@@ -4,11 +4,13 @@ import type { ExecutionScope } from "../../domain/executionScope"
 import type { ScopeResolver } from "../../security/scopeResolver"
 import { createVerifiedScopeResolution } from "../../security/scopeResolver"
 import { canonicalSha256Hex } from "../../serialization/canonicalJson"
+import { verifyCertificateSet, type VerifiedCertificateSet } from "../certifiedCapabilities"
 import { COMPILED_DURABLE_FORMAT_REGISTRY_V1, type CompiledDurableFormat, type CompiledDurableFormatRegistry } from "../../serialization/formatRegistry"
 import type { GuaranteeId } from "../../spec/guarantees"
 import { compileFramework, type CompileFrameworkOptions } from "../compiler"
 import type { GuaranteeCertificationV1 } from "../compiledPlan"
-import type { DatasourceDefinition, DelegationRuleDefinition, FrameworkDefinition, RouteDefinition, ScopeResolverDefinition } from "../definition"
+import { operationRegistration } from "../definition"
+import type { DatasourceDefinition, DelegationRuleDefinition, FrameworkDefinition, OperationRegistration, RouteDefinition, ScopeResolverDefinition } from "../definition"
 import { FrameworkDefinitionRegistry } from "../definitionRegistry"
 
 const BASE: CompileFrameworkOptions = { frameworkVersion: "2.0.0", sourceRevision: "rev", compiledAt: "2026-09-10T00:00:00.000Z" }
@@ -35,7 +37,7 @@ function resolver(key: string): ScopeResolver {
 }
 
 const policy = (key: string): FrameworkDefinition => ({ kind: "policy", key, definitionVersion: 1 })
-const operation = (key: string, extra: Partial<FrameworkDefinition> = {}): FrameworkDefinition => ({ kind: "operation", key, definitionVersion: 1, ...extra })
+const operation = (key: string, extra: Partial<OperationRegistration> = {}): OperationRegistration => ({ kind: "operation", key, definitionVersion: 1, operationKind: "read", readExposure: "protected", ...extra })
 type Loose<T> = { [K in keyof T]?: T[K] | undefined }
 function route(key: string, extra: Loose<RouteDefinition> = {}): RouteDefinition {
   return { kind: "route", key, definitionVersion: 3, method: "GET", path: `/${key}`, operationKey: "op", exposure: "authenticated", scopeResolution: { kind: "fixed", scope: TENANT }, authorizationPlanKey: "p", ...extra } as RouteDefinition
@@ -262,6 +264,42 @@ describe("scope resolver bindings", () => {
   })
 })
 
+describe("route and operation exposure", () => {
+  const SR: ScopeResolverDefinition = { kind: "scopeResolver", key: "sr", definitionVersion: 1, allowedTargetKinds: ["tenant"] }
+  const publicRoute = (extra: Loose<RouteDefinition> = {}) => route("r", { exposure: "public", scopeResolution: { kind: "resolver", resolverKey: "sr", allowedTargetKinds: ["tenant"] }, ...extra })
+  const compileWith = (op: OperationRegistration, r: RouteDefinition) => compileFramework(reg(policy("p"), SR, op, r), { ...BASE, scopeResolvers: [resolver("sr")] })
+
+  it("refuses to bind an internal read to any route", () => {
+    for (const r of [route("r"), publicRoute()]) {
+      expect(() => compileWith(operation("op", { readExposure: "internal" }), r)).toThrow('route r bound to operation op: operation op declares exposure "internal" and cannot be bound to a route')
+    }
+  })
+  it("refuses to bind a protected read or a mutation to a public route", () => {
+    expect(() => compileWith(operation("op", { readExposure: "protected" }), publicRoute())).toThrow('public route r may bind only a read with exposure "public", but operation op declares "protected"')
+    expect(() => compileWith(operation("op", { operationKind: "mutation" }), publicRoute())).toThrow("a public route cannot bind a mutation operation")
+    expect(() => compileWith(operation("op", { readExposure: "public" }), publicRoute({ mutation: { allowed: true, idempotencyRequirement: "required" } }))).toThrow("public route r cannot allow mutations")
+  })
+  it("binds a public read to a public route and protected or public reads to an authenticated route", () => {
+    expect(compileWith(operation("op", { readExposure: "public" }), publicRoute()).routes.get("r")?.exposure).toBe("public")
+    expect(compileWith(operation("op", { readExposure: "protected" }), route("r")).routes.get("r")?.exposure).toBe("authenticated")
+    expect(compileWith(operation("op", { readExposure: "public" }), route("r")).routes.get("r")?.exposure).toBe("authenticated")
+    expect(compileWith(operation("op", { operationKind: "mutation" }), route("r", { mutation: { allowed: true, idempotencyRequirement: "required" } })).routes.get("r")?.mutation.allowed).toBe(true)
+  })
+  it("fails closed for an operation that declares no kind or no read exposure", () => {
+    const bare = { kind: "operation", key: "op", definitionVersion: 1 } as OperationRegistration
+    expect(() => compileWith(bare, route("r"))).toThrow("the operation does not declare its operationKind")
+    expect(() => compileWith({ ...operation("op"), readExposure: undefined } as never, route("r"))).toThrow("does not declare a valid readExposure")
+    expect(() => compileWith(operation("op", { readExposure: "open" as never }), route("r"))).toThrow("does not declare a valid readExposure")
+  })
+  it("derives the registration from an operation definition", () => {
+    expect(operationRegistration({ key: "k", kind: "read", exposure: "internal" }, { definitionVersion: 2 })).toStrictEqual({ definitionVersion: 2, kind: "operation", key: "k", operationKind: "read", readExposure: "internal" })
+    expect(operationRegistration({ key: "m", kind: "mutation" }, { definitionVersion: 1 })).toStrictEqual({ definitionVersion: 1, kind: "operation", key: "m", operationKind: "mutation" })
+    // An undeclared read exposure is never invented, and a mutation never carries one.
+    expect(operationRegistration({ key: "u", kind: "read" }, { definitionVersion: 1 })).toStrictEqual({ definitionVersion: 1, kind: "operation", key: "u", operationKind: "read" })
+    expect(operationRegistration({ key: "x", kind: "mutation", exposure: "public" }, { definitionVersion: 1 })).toStrictEqual({ definitionVersion: 1, kind: "operation", key: "x", operationKind: "mutation" })
+  })
+})
+
 describe("route compilation", () => {
   const compileRoute = (r: RouteDefinition, extra: FrameworkDefinition[] = []) => compileFramework(reg(...routeDeps(), ...extra, r), BASE).routes.get(r.key)!
 
@@ -278,14 +316,14 @@ describe("route compilation", () => {
     const sr: ScopeResolverDefinition = { kind: "scopeResolver", key: "sr", definitionVersion: 1, allowedTargetKinds: ["tenant", "platform"] }
     const publicRoute = route("r", {
       exposure: "public", scopeResolution: { kind: "resolver", resolverKey: "sr", allowedTargetKinds: ["tenant"] },
-      inputPolicy: { maxBytes: 5 }, outputPolicy: { redact: true }, mutation: { allowed: true, idempotencyRequirement: "required" },
+      inputPolicy: { maxBytes: 5 }, outputPolicy: { redact: true }, mutation: { allowed: false },
     })
-    const plan = compileFramework(reg(...routeDeps(), sr, publicRoute), { ...BASE, scopeResolvers: [resolver("sr")] })
+    const plan = compileFramework(reg(policy("p"), operation("op", { readExposure: "public" }), sr, publicRoute), { ...BASE, scopeResolvers: [resolver("sr")] })
     expect(plan.routes.get("r")).toEqual({
       key: "r", routeKey: "r", definitionVersion: 3, transport: "http", method: "GET", pathTemplate: "/r", exposure: "public", operationKey: "op",
       scopeResolution: { kind: "resolver", resolverKey: "sr", allowedTargetKinds: ["tenant"] },
       anonymousPrincipal: { allowed: true, principal: { kind: "anonymous", id: "anonymous", authentication: { kind: "anonymous" } } },
-      inputPolicy: { maxBytes: 5 }, outputPolicy: { redact: true }, mutation: { allowed: true, idempotencyRequirement: "required" }, authorizationPlanKey: "p",
+      inputPolicy: { maxBytes: 5 }, outputPolicy: { redact: true }, mutation: { allowed: false }, authorizationPlanKey: "p",
     })
   })
 
@@ -422,105 +460,53 @@ function cert(overrides: Record<string, unknown> = {}, evidence: Record<string, 
     migration: { state: "not-required", migrationIds: [] }, ...overrides,
   } as never
 }
-const DIGESTS = { "ev/pg.json": "a".repeat(64) }
-
-describe("guarantee certifications", () => {
-  const certify = (c: GuaranteeCertificationV1, digests: Record<string, string> = DIGESTS): string => failure(reg(), { certifications: [c], evidenceArtifactDigests: digests })
-
-  it("accepts a proven certification and indexes it by package, build and guarantee", () => {
-    const input = cert()
-    const plan = compileFramework(reg(), { ...BASE, certifications: [input], evidenceArtifactDigests: DIGESTS })
-    expect([...plan.guarantees.certifications.keys()]).toEqual(["@a/pg:b1:audit.atomic"])
-    const stored = plan.guarantees.certifications.get("@a/pg:b1:audit.atomic")!
-    expect(stored).toEqual(input)
-    expect(stored).not.toBe(input)
-    expect(Object.isFrozen(stored)).toBe(true)
-    expect(Object.isFrozen(stored.evidence)).toBe(true)
+/** Verified certificate sets for `certs`: one per adapter package and build, pinned by their own digest. */
+function setsOf(...certs: GuaranteeCertificationV1[]): VerifiedCertificateSet[] {
+  const byAdapter = new Map<string, GuaranteeCertificationV1[]>()
+  for (const c of certs) { const key = `${c.adapter.packageName}:${c.adapter.adapterBuildId}`; byAdapter.set(key, [...(byAdapter.get(key) ?? []), c]) }
+  return [...byAdapter.values()].map((group) => {
+    const adapter = group[0]!.adapter
+    const set = { schema: "framework.guarantee-certificate-set", schemaVersion: 1, adapter, frameworkVersion: "2.0.0", frameworkSourceRevision: "rev", certifications: group }
+    return verifyCertificateSet(set, { pinnedSha256: canonicalSha256Hex(set), expectedAdapter: { packageName: adapter.packageName, adapterBuildId: adapter.adapterBuildId }, frameworkVersion: "2.0.0" })
   })
+}
 
-  it("rejects wrong schema, version, guarantee and status", () => {
-    expect(certify(cert({ schema: "other" }))).toBe("invalid guarantee certification schema")
-    expect(certify(cert({ schemaVersion: 2 }))).toBe("invalid guarantee certification schema")
-    expect(certify(cert({ guarantee: "nope" }))).toBe("invalid guarantee nope")
-    expect(certify(cert({ status: "bad" }))).toBe("invalid guarantee status bad")
-  })
-
-  it("requires non-blank adapter identity", () => {
-    expect(certify(cert({ adapter: undefined }))).toBe("adapter.packageName must be a non-empty string")
-    expect(certify(cert({ adapter: { packageName: "", packageVersion: "1", adapterBuildId: "b" } }))).toBe("adapter.packageName must be a non-empty string")
-    expect(certify(cert({ adapter: { packageName: "p", packageVersion: " ", adapterBuildId: "b" } }))).toBe("adapter.packageVersion must be a non-empty string")
-    expect(certify(cert({ adapter: { packageName: "p", packageVersion: "1", adapterBuildId: "" } }))).toBe("adapter.adapterBuildId must be a non-empty string")
-  })
-
-  it("requires evidence for proven certifications", () => {
-    expect(certify(cert({}, null))).toBe("proven certification audit.atomic has no evidence")
-  })
-
-  it("rejects malformed evidence", () => {
-    const bad = (evidence: Record<string, unknown>): string => certify(cert({}, evidence))
-    for (const suiteVersion of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "1", Number.MAX_SAFE_INTEGER + 1]) {
-      expect(bad({ suiteVersion })).toBe("invalid evidence for audit.atomic")
-    }
-    for (const artifactSha256 of ["a".repeat(63), "a".repeat(65), "A".repeat(64), "g".repeat(64), "", 5, null, `${"a".repeat(64)}\n`, ` ${"a".repeat(64)}`]) {
-      expect(bad({ artifactSha256 })).toBe("invalid evidence for audit.atomic")
-    }
-    expect(bad({ suiteId: "" })).toBe("evidence.suiteId must be a non-empty string")
-    expect(bad({ suiteId: "  " })).toBe("evidence.suiteId must be a non-empty string")
-    expect(bad({ artifactPath: "" })).toBe("evidence.artifactPath must be a non-empty string")
-  })
-
-  it("accepts the smallest suite version and a safe integer ceiling", () => {
-    for (const suiteVersion of [1, 2, Number.MAX_SAFE_INTEGER]) {
-      expect(compileFramework(reg(), { ...BASE, certifications: [cert({}, { suiteVersion })], evidenceArtifactDigests: DIGESTS }).guarantees.certifications.size).toBe(1)
-    }
-  })
-
-  it("rejects stale evidence on either revision or framework version", () => {
-    expect(certify(cert({}, { sourceRevision: "old" }))).toBe("stale evidence for audit.atomic")
-    expect(certify(cert({}, { frameworkVersion: "1.0.0" }))).toBe("stale evidence for audit.atomic")
-  })
-
-  it("rejects an unparsable execution timestamp", () => {
-    expect(certify(cert({}, { executedAt: "yesterday" }))).toBe("invalid evidence timestamp for audit.atomic")
-    expect(certify(cert({}, { executedAt: "" }))).toBe("invalid evidence timestamp for audit.atomic")
-  })
-
-  it("rejects missing or different artifact digests", () => {
-    expect(failure(reg(), { certifications: [cert()] })).toBe("evidence digest mismatch for audit.atomic")
-    expect(certify(cert(), {})).toBe("evidence digest mismatch for audit.atomic")
-    expect(certify(cert(), { "ev/pg.json": "b".repeat(64) })).toBe("evidence digest mismatch for audit.atomic")
-    expect(certify(cert(), { "other.json": "a".repeat(64) })).toBe("evidence digest mismatch for audit.atomic")
-  })
-
-  it("rejects unapplied required migrations only", () => {
-    expect(certify(cert({ migration: { state: "required-not-applied", migrationIds: ["m1"] } }))).toBe("required migration not applied for audit.atomic")
-    for (const state of ["not-required", "required-and-applied"]) {
-      expect(compileFramework(reg(), { ...BASE, certifications: [cert({ migration: { state, migrationIds: [] } })], evidenceArtifactDigests: DIGESTS }).guarantees.certifications.size).toBe(1)
-    }
-  })
-
-  it("skips evidence checks for unsupported and experimental certifications", () => {
-    for (const status of ["unsupported", "experimental"]) {
-      const c = cert({ status, migration: { state: "required-not-applied", migrationIds: [] } }, null)
-      expect(compileFramework(reg(), { ...BASE, certifications: [c] }).guarantees.certifications.size).toBe(1)
-    }
-  })
-
-  it("rejects duplicate certification keys and keeps different builds, packages and guarantees apart", () => {
-    expect(failure(reg(), { certifications: [cert(), cert()], evidenceArtifactDigests: DIGESTS })).toBe("duplicate guarantee certification @a/pg:b1:audit.atomic")
-    const keys = [
-      cert(), cert({ guarantee: "outbox.atomic" }), cert({ adapter: { packageName: "@a/pg", packageVersion: "2.0.0", adapterBuildId: "b2" } }),
-      cert({ adapter: { packageName: "@a/my", packageVersion: "2.0.0", adapterBuildId: "b1" } }),
-    ]
-    const plan = compileFramework(reg(), { ...BASE, certifications: keys, evidenceArtifactDigests: DIGESTS })
+describe("certificate sets in the plan", () => {
+  it("indexes each certification by package, build and guarantee, in set order, frozen", () => {
+    const certs = [cert(), cert({ guarantee: "outbox.atomic" }), cert({ adapter: { packageName: "@a/pg", packageVersion: "2.0.0", adapterBuildId: "b2" } }), cert({ adapter: { packageName: "@a/my", packageVersion: "2.0.0", adapterBuildId: "b1" } })]
+    const plan = compileFramework(reg(), { ...BASE, certificateSets: setsOf(...certs) })
     expect([...plan.guarantees.certifications.keys()]).toEqual(["@a/pg:b1:audit.atomic", "@a/pg:b1:outbox.atomic", "@a/pg:b2:audit.atomic", "@a/my:b1:audit.atomic"])
+    expect(Object.isFrozen(plan.guarantees.certifications.get("@a/pg:b1:audit.atomic"))).toBe(true)
+  })
+
+  it("keeps unsupported and experimental certifications in the index without letting them satisfy anything", () => {
+    for (const status of ["unsupported", "experimental"]) {
+      const c = cert({ status }, null)
+      expect(compileFramework(reg(), { ...BASE, certificateSets: setsOf(c) }).guarantees.certifications.size).toBe(1)
+    }
+  })
+
+  it("rejects two sets that certify the same package, build and guarantee", () => {
+    expect(failure(reg(), { certificateSets: [...setsOf(cert()), ...setsOf(cert())] })).toBe("duplicate guarantee certification @a/pg:b1:audit.atomic")
+  })
+
+  it("rejects a set that was not verified, and a set for another framework version", () => {
+    expect(failure(reg(), { certificateSets: [{ ...setsOf(cert())[0]! }] })).toBe("certificate set is not verified; pass the result of verifyCertificateSet")
+    expect(failure(reg(), { frameworkVersion: "2.0.1", certificateSets: setsOf(cert()) })).toBe("certificate set for @a/pg: framework version mismatch")
+  })
+
+  it("no longer accepts the removed `certifications` and `evidenceArtifactDigests` options: they satisfy no requirement", () => {
+    const registry = (): FrameworkDefinitionRegistry => reg({ kind: "datasource", key: "d", definitionVersion: 1, adapter: "@a/pg", capabilities: [] } as DatasourceDefinition, { kind: "entity", key: "e", definitionVersion: 1, datasourceKey: "d", requiredGuarantees: ["audit.atomic"] })
+    // @ts-expect-error removed in 0.5.0; pass certificateSets from verifyCertificateSet
+    expect(() => compileFramework(registry(), { ...BASE, certifications: [cert()], evidenceArtifactDigests: { "ev/pg.json": "a".repeat(64) } })).toThrow("missing proven certification audit.atomic required by entity:e")
+    expect(compileFramework(registry(), { ...BASE, certificateSets: setsOf(cert()) }).guarantees.requirementsByPlan.get("entity:e")).toEqual(["audit.atomic"])
   })
 })
 
 describe("required guarantees", () => {
   const ds = (extra: Partial<DatasourceDefinition> = {}): DatasourceDefinition => ({ kind: "datasource", key: "d", definitionVersion: 1, adapter: "@a/pg", capabilities: [], ...extra })
   const needy = (extra: Loose<FrameworkDefinition> = {}): FrameworkDefinition => ({ kind: "entity", key: "e", definitionVersion: 1, datasourceKey: "d", requiredGuarantees: ["audit.atomic"], ...extra } as FrameworkDefinition)
-  const opts = (...certs: GuaranteeCertificationV1[]): Partial<CompileFrameworkOptions> => ({ certifications: certs, evidenceArtifactDigests: DIGESTS })
+  const opts = (...certs: GuaranteeCertificationV1[]): Partial<CompileFrameworkOptions> => ({ certificateSets: setsOf(...certs) })
   const MISSING = "missing proven certification audit.atomic required by entity:e"
 
   it("records de-duplicated requirements per plan", () => {

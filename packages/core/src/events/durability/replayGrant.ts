@@ -59,12 +59,13 @@ export function assertReplayGrant(grant: unknown, key: InboxKey): asserts grant 
 const samePrincipal = (a: Principal | undefined, b: Principal | undefined): boolean => a !== undefined && b !== undefined && a.id === b.id && a.kind === b.kind
 
 /**
- * Shared adapter gate: a verified grant, or the deprecated `authorized: true` boolean; otherwise fails closed.
+ * Shared adapter gate: a request is accepted only with a grant issued by `issueReplayGrant`; anything else, including a
+ * request without a grant, fails closed.
  *
- * With a grant, the replay's `requestedBy` must be the identity the grant's plan was authorized for, so one operator's
- * grant cannot be recorded against another, and the grant is consumed: a second replay needs a new grant.
+ * The grant must be bound to `key`, and the replay's `requestedBy` must be the identity the grant's plan was authorized
+ * for, so one operator's grant cannot be recorded against another. The grant is consumed: a second replay needs a new grant.
  */
-export function assertReplayAuthorization(request: { readonly grant?: ReplayGrant; readonly authorized?: true; readonly requestedBy?: DurableAuthorityProvenanceV1 }, key: InboxKey): void {
+export function assertReplayAuthorization(request: { readonly grant?: ReplayGrant; readonly requestedBy?: DurableAuthorityProvenanceV1 }, key: InboxKey): void {
   if (request.grant !== undefined) {
     assertReplayGrant(request.grant, key)
     const { identity } = request.grant.plan
@@ -75,5 +76,5 @@ export function assertReplayAuthorization(request: { readonly grant?: ReplayGran
     consumedReplayGrants.add(request.grant)
     return
   }
-  if (request.authorized !== true) throw new ConfigurationError("Replay requires authorization")
+  throw new ConfigurationError("Replay requires a grant issued by issueReplayGrant")
 }

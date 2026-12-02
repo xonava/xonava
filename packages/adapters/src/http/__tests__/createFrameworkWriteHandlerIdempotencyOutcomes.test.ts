@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ConfigurationError, ConflictError, encodeExecutionScopeId } from "@xonava/core/domain"
-import { encodeTenantIdempotencyScope } from "@xonava/core/persistence"
 import type { IdempotencyCommitItem } from "@xonava/core/events"
-import type { PersistenceProvider } from "@xonava/core/persistence"
+import { assertTenantIdempotencyScope, type PersistenceProvider } from "@xonava/core/persistence"
 import { bindAbacSecurityDigest } from "@xonava/core/domain"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "./canonicalRequest"
 import { MODULE, bodyOf, idempotentConfig, makeWrite, passthroughSchema, recordingCache, scriptedPort, testPersistence } from "./writeHandlerHarness"
@@ -85,7 +84,10 @@ describe("idempotency request identity", () => {
     const h = makeWrite(idempotentConfig({ scope: { scope: "tenant", idempotency: { required: true } } }), { normalization: tenantNormalization() })
     expect((await h.send({ key: "key-9" })).status).toBe(200)
     const tenantScopeId = encodeExecutionScopeId(TENANT_SCOPE)
-    expect(acquireRequest(h).scope).toBe(`${encodeTenantIdempotencyScope("t-1")}:${MODULE}:create:principal:${tenantScopeId}:human:actor-1:human:actor-1`)
+    expect(acquireRequest(h).scope).toBe(`${tenantScopeId}:${MODULE}:create:principal:${tenantScopeId}:human:actor-1:human:actor-1`)
+    // The HTTP write scope and the tenant-scoped port's ownership check are rooted in the same scope id.
+    expect(() => assertTenantIdempotencyScope(acquireRequest(h).scope, TENANT_SCOPE.tenantId)).not.toThrow()
+    expect(() => assertTenantIdempotencyScope(acquireRequest(h).scope, `${TENANT_SCOPE.tenantId}x`)).toThrow()
     expect(h.deps.createIdempotencyPort).toBeDefined()
   })
 

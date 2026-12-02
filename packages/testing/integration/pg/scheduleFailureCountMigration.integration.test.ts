@@ -16,11 +16,11 @@ const schedules = s.table("schedules", {
   id: text("id").primaryKey(), jobType: text("job_type"), jobVersion: integer("job_version"), tenantId: text("tenant_id"), scope: text("scope"), scopeKey: text("scope_key"), payload: text("payload"),
   cronExpression: text("cron_expression"), timezone: text("timezone"), enabled: boolean("enabled"), paused: boolean("paused"), overlapPolicy: text("overlap_policy"),
   misfirePolicy: text("misfire_policy"), nextRunAt: ts("next_run_at"), lastRunAt: ts("last_run_at"), lastStatus: text("last_status"), lastError: text("last_error"),
-  leaseOwner: text("lease_owner"), leaseExpiresAt: ts("lease_expires_at"), claimToken: text("claim_token"), failureCount: integer("failure_count"),
+  leaseOwner: text("lease_owner"), leaseExpiresAt: ts("lease_expires_at"), claimToken: text("claim_token"), failureCount: integer("failure_count"), quarantinedAt: ts("quarantined_at"), quarantineReason: text("quarantine_reason"),
 })
 // The schedules table as deployments declared it before 0007 (no failure_count), with the 0006 schema version table.
 const PRE_0007 = `DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; CREATE SCHEMA ${SCHEMA}; DROP SCHEMA IF EXISTS ${EMPTY_SCHEMA} CASCADE; CREATE SCHEMA ${EMPTY_SCHEMA};
-CREATE TABLE ${SCHEMA}.schedules(id text primary key, job_type text NOT NULL, job_version int NOT NULL, tenant_id text, scope text NOT NULL, scope_key text, payload text NOT NULL, cron_expression text NOT NULL, timezone text NOT NULL, enabled boolean NOT NULL, paused boolean NOT NULL DEFAULT false, overlap_policy text NOT NULL, misfire_policy text NOT NULL, next_run_at timestamptz, last_run_at timestamptz, last_status text, last_error text, lease_owner text, lease_expires_at timestamptz, claim_token text);`
+CREATE TABLE ${SCHEMA}.schedules(id text primary key, job_type text NOT NULL, job_version int NOT NULL, tenant_id text, scope text NOT NULL, scope_key text, payload text NOT NULL, cron_expression text NOT NULL, timezone text NOT NULL, enabled boolean NOT NULL, paused boolean NOT NULL DEFAULT false, overlap_policy text NOT NULL, misfire_policy text NOT NULL, next_run_at timestamptz, last_run_at timestamptz, last_status text, last_error text, lease_owner text, lease_expires_at timestamptz, claim_token text, quarantined_at timestamptz, quarantine_reason text);`
 const insert = (id: string, extra: string) => `INSERT INTO ${SCHEMA}.schedules(id, job_type, job_version, scope, payload, cron_expression, timezone, enabled, overlap_policy, misfire_policy, next_run_at, last_status, last_error, lease_owner, lease_expires_at, claim_token) VALUES ('${id}', 'job', 1, 'system', '{}', '*/5 * * * *', 'UTC', true, 'allow', 'fire_now', ${extra})`
 
 describe("PostgreSQL migration 0007_schedule_failure_count", () => {

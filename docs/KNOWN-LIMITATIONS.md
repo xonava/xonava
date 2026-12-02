@@ -82,9 +82,10 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0010_remaining_framework_tables.sql`  | Yes (0.4.5; the schema version check lists it); creates `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `audit_records`, `outbox_events` and `tag_generations` (with every column the earlier files add), and drops the fixture key from `job_progress` to `j1_jobs`; `IF NOT EXISTS`, so tables you created yourself are left as they are; apply it after `0009` (see [Upgrading to 0.4.5](#upgrading-to-045-framework-tables-you-created-yourself)) |
 | D1         | `0010_remaining_framework_tables.sql`  | Yes (0.4.5; the schema version check lists it); creates `jobs`, `job_executions`, `schedules`, `idempotency_receipts`, `idempotency_assertions` (with its ownership-fence trigger), `audit_records`, `outbox_events` and `tag_generations`; `IF NOT EXISTS`, so tables you created yourself are left as they are; apply it after `0009` (see [Upgrading to 0.4.5](#upgrading-to-045-framework-tables-you-created-yourself)) |
 | MySQL      | `0011_utc_timestamp_defaults.sql`      | Yes (0.5.0); changes six `DATETIME(3)` column defaults from `CURRENT_TIMESTAMP(3)` to `(UTC_TIMESTAMP(3))` so a row inserted without an explicit time gets UTC in any session zone. Metadata only (no rebuild). Needs MySQL 8.0.13 or later (expression defaults); apply it after `0010` |
-| PostgreSQL | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; without them a schedule row with an unreadable scope still fails the whole claim), and `closed_at` and `closed_reason` to `workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them); apply it after `0010` |
-| D1         | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; without them a schedule row with an unreadable scope still fails the whole claim), and `closed_at_ms` and `closed_reason` to `framework_workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them), and creates `job_progress`, the table the D1 job progress store uses (copying the progress rows of jobs that exist in `jobs`); apply it after `0010` |
+| PostgreSQL | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; the schedule store requires both in its column map since 0.5.0), and `closed_at` and `closed_reason` to `workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them); apply it after `0010` |
+| D1         | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; the schedule store requires both in its column map since 0.5.0), and `closed_at_ms` and `closed_reason` to `framework_workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them), and creates `job_progress`, the table the D1 job progress store uses (copying the progress rows of jobs that exist in `jobs`); apply it after `0010` |
 | MySQL      | `0012_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules`, which the schedule store reads, and `closed_at` and `closed_reason` to `workflow_signals` with the key that excludes closed receipts (the workflow store reads them; the key swap rebuilds that index), and `created_at` to `outbox` (`DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3))`, backfilled from `occurred_at`; needs MySQL 8.0.13 or later); apply it once, after `0011` |
+| MySQL      | `0013_idempotency_scope_width.sql`     | Yes (0.5.0; the schema version check lists it); widens `idempotency.scope`, `jobs.idempotency_scope` and `outbox.idempotency_scope` from `VARCHAR(255)` to `VARCHAR(512)` (a tenant HTTP write scope holds the tenant's scope id twice). Rebuilds the `(scope, key)` keys in place (plan the window on large tables); `(512 + 255) x 4 = 3068` bytes stays within InnoDB's 3072-byte key limit. Apply it after `0012`, before 0.5.0 workers write |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -212,14 +213,51 @@ Integration tests check them against the shipped migrations on every database. L
 - **D1 text primary keys** are declared `NOT NULL` by drizzle-kit; the reference files leave them nullable
   (SQLite's legacy rule). The stores never write a `NULL` key, so both behave the same.
 
+### Upgrading to 0.5.0: idempotency scopes
+
+0.5.0 removes the `tenant:<len>:<id>` idempotency scope encoding. Every idempotency scope is now rooted in the execution scope id
+(`fscope:v1:<base64url canonical JSON>`, see [Idempotency](spec/events/idempotency.md#scope-encoding)). Stored keys cannot be
+re-encoded in SQL (base64url of canonical JSON; D1 has no base64), so the adapters ship a one-time helper and a startup check.
+
+| What | Before 0.5.0 | From 0.5.0 |
+| --- | --- | --- |
+| Tenant HTTP write scope | `tenant:<len>:<id>:<module>:<action>:principal:...` | `fscope:v1:<b64>:<module>:<action>:principal:...` |
+| Tenant idempotency port and batch check | `tenant:<len>:<id>` prefix | exact prefix `fscope:v1:<b64>` then `:` or end |
+| Job `idempotency_scope` | `tenant:<tenant id>`, `platform`, `system` | the job's execution scope id (platform and system keys included) |
+| Tenant cache tag | `tenant:<len>:<id>:<tag>` | `fscope:v1:<b64>:<tag>` |
+
+0. MySQL only: apply `0013_idempotency_scope_width.sql` (it widens the scope columns; see the table above). The job and outbox
+   `idempotency_scope` columns hold a bare scope id: at most 185 characters for a 100-character ASCII tenant id, 454 for 100
+   three-byte characters and 585 for 100 four-byte characters (the last would exceed even 512 and fails loudly).
+1. Deploy 0.5.0. The runtime stays `SEALED`: a plan with a datasource has a new readiness requirement per datasource,
+   `framework-idempotency-scopes:<datasource key>`, which only the adapter's check satisfies (`createPgLegacyIdempotencyScopeCheck`,
+   `createMySqlLegacyIdempotencyScopeCheck`, `createD1LegacyIdempotencyScopeCheck`, next to the schema check). It fails while any idempotency
+   or job row still has a `tenant:` scope (or a bare `platform` / `system` job scope), with an error that names `migrateLegacyIdempotencyScopes`.
+2. During a maintenance window, run `migrateLegacyIdempotencyScopes(client, options?)` from `@xonava/adapters/drizzle-pg`,
+   `drizzle-mysql` or `drizzle-d1`. It rewrites the idempotency receipts table (and `additionalIdempotencyTables`) and the jobs table in
+   bounded batches (`batchSize`, default 500), keeps the `:rest` suffix, takes the tenant of a job from its `tenant_id` column and
+   refuses a job row where the two disagree. It is idempotent and returns `{ rewritten, conflicts, conflictSamples }`.
+3. Resolve every conflict it reports, then run it again. A conflict is a legacy row left in place, never deleted: the rewritten
+   `(scope, key)` already exists (a request that already ran under the new scope; keep the row you trust and delete the other),
+   the scope is not a format 0.4.x wrote, or the rewritten scope does not fit the column.
+4. Start the application: the check passes and the runtime becomes `READY`.
+
+Responses stored under the old scope replay again after the migration. Cache entries and tag generations written under the old
+`tenant:` tags are not migrated: tenant cache entries simply go cold once, and the old `tag_generations` rows are never read again
+(delete them when convenient). Entities now reserve the `fscope:v1:` prefix for explicit cache tags instead of `tenant:`. Without
+the migration the new scopes would not see the old rows, so a retried request could run twice: do not skip step 2 by removing the
+startup check. `scope LIKE 'tenant:%'` is index-assisted only on MySQL and on PostgreSQL databases using the C collation; elsewhere the
+check reads each table once at startup, stopping at the first match.
+
 ### Upgrading to 0.4.5: the schema check is per datasource
 
 A plan with several datasources now has one readiness requirement per datasource, `framework-schema-version:<datasource key>`,
 and READY needs a passed check for each. Pass `datasourceKey` to the adapter's check:
 `createPgFrameworkSchemaCheck(pool, { datasourceKey: "reporting" })`. A check for one datasource never satisfies another, and a failure
-names the datasource (`framework schema check failed for datasource reporting: ...`). A plan with exactly one datasource keeps
-working with a check created without `datasourceKey`; with several datasources that check satisfies none of them and
-`readyAfterStartupChecks` throws `framework readiness requirements missing: framework-schema-version:primary, ...`. Plans with
+names the datasource (`framework schema check failed for datasource reporting: ...`). In 0.4.5 a plan with exactly one datasource
+kept working with a check created without `datasourceKey`. That legacy mapping was removed in 0.5.0: a check without `datasourceKey`
+(key `framework-schema-version`) satisfies no plan, and `readyAfterStartupChecks` throws `framework readiness requirements missing: framework-schema-version:primary, ...`
+until the check is created with `datasourceKey`. Plans with
 several datasources that ran one check against one database must now check every database that holds framework tables. A definition
 cannot declare any `framework-schema-version` or `framework-schema-version:*` requirement, and neither can `satisfiedReadiness` claim one.
 
@@ -258,9 +296,10 @@ change below names the columns it adds.
   A claim that meets a schedule row whose scope cannot be decoded (a missing or unknown `scope`, a tenant schedule without
   a tenant, a platform or system schedule that carries one) no longer throws: it marks the row, releases the lease it took,
   returns the rest of the batch and reports the row (see [schedule quarantine](typescript/events-execution-workflow.md#schedule-quarantine)).
-  The MySQL store reads both columns, so apply `0012` before you run 0.4.5 workers. On PostgreSQL and D1 the columns are optional
-  in the column map you pass to the schedule store: a table without them keeps the old behaviour (the claim throws
-  `ValidationError`), so a map that predates `0011` still works (deprecated: the columns become required in 0.5.0, see [Deprecations](#deprecations)).
+  The MySQL store reads both columns, so apply `0012` before you run 0.4.5 workers. On PostgreSQL and D1 the columns were optional
+  in the column map you pass to the schedule store in 0.4.5. Since 0.5.0 they are required, like `failureCount`: a map without
+  `quarantinedAt` or `quarantineReason` is a type error and the store throws `ConfigurationError` at construction. Map both
+  (the Drizzle schema exports already do) and apply `0011` first.
 - **Closed signal receipts.** `workflow_signals.closed_at` and `closed_reason` (nullable). The stores close the pending receipts
   of an instance in the same transaction (D1: atomic batch) as the transition that makes it terminal or cancelled, never consume
   them, and delete settled receipts through `prune` (see [workflow signal retention](typescript/events-execution-workflow.md#workflow-signal-retention)).
@@ -286,7 +325,7 @@ change below names the columns it adds.
   foreign key and copies the progress rows whose job exists in `jobs`; SQLite cannot drop the old key and a published migration never
   drops a table, so `framework_j1_jobs` and `framework_job_progress` stay, unused. Pass `jobsTable`, `progressTable`, `jobColumns` or
   `fenceColumns` to the store for tables of your own. `jobProgress` of `createD1FrameworkSchema()` is now `job_progress`; `jobFences`
-  and `xonavaJobFences` stay as deprecated exports until 0.5.0 (see [Deprecations](#deprecations)).
+  and `xonavaJobFences` were removed in 0.5.0.
 
 ### Breaking changes in 0.4.0
 
@@ -389,7 +428,7 @@ you own and not to the session: create it with `timezone: "Z"` in `mysql2` (the 
 limits: the engine's own text form of a `TIMESTAMP` (what a string-mode column hydrates, and so what a cursor value carries) is relative to the session
 zone and round-trips only within one zone, and during the repeated hour of a daylight-saving change a named session zone cannot tell
 two instants of a `TIMESTAMP` apart in its text form (use a fixed offset or UTC). A time-zone test with a named zone needs the server's
-time zone tables loaded. `assertMySqlUtcSession` is deprecated (see [Deprecations](#deprecations)).
+time zone tables loaded.
 
 ### Workflow signal identifiers are per instance
 
@@ -463,24 +502,28 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Authorization
 
-- **Strict mutation-plan mode and atomic-batch.** `requireMutationPlan` does not support atomic-batch
-  mutations yet: they cannot carry a mutation plan (their commands are opaque), so the pipeline refuses
-  them with a `ConfigurationError` before authorizing. Keep the option off for environments that run
-  atomic-batch mutations.
+- **Strict mutation authority and atomic-batch.** Strict mutation authority is the default from 0.5.0
+  (`requireMutationPlan: false` on `createOperationContext` is the opt-out). Atomic-batch commands are
+  opaque, so no mutation plan can constrain them and any plan is rejected for an atomic batch. Under strict
+  mode an atomic-batch mutation therefore runs only if its definition declares `unconstrainedCommands: true`
+  and its authorizer allows it without a plan; without the flag it is refused with a `ConfigurationError`
+  before authorizing. The flag is a reviewable acknowledgement, not a constraint: those commands are
+  authorized by the operation's decision alone until adapter-bound command plans exist. The built-in CRUD
+  handlers declare it only for their atomic-batch (D1) fallback and use an unrestricted plan on providers
+  with interactive transactions.
 - **Read allowlists in the lowest tier.** A lowest-tier allow with a read map narrows the readable
   fields even when a higher tier decides the row, because read maps are allowlists.
 - **Soft deletes.** If an ABAC policy condition references a soft-delete field, plan-constrained soft
   deletes are refused, because the update would leave the policy's scope.
-- **Date fields on write.** ABAC `date` fields accept only `YYYY-MM-DD` strings or `Date` objects. A
-  `Date` that is not UTC midnight is evaluated as that instant. If the database casts it to a calendar
-  date, a date-equality deny can be bypassed. JSON request bodies cannot produce `Date` values, so this
-  affects only server-side hooks that write `Date`s. Write `date` values as `YYYY-MM-DD` strings in those
-  hooks, or opt the field in to strict calendar dates with `strictDate: true` in its ABAC catalog entry
-  (`{ key: "dueOn", type: "date", operators: [...], strictDate: true }`). A strict field accepts only a real
-  `YYYY-MM-DD` string and rejects every `Date` (even at UTC midnight: a driver serializes a `Date` in the
-  process's local time zone, so storage could write a different day than the one authorized), number or other
-  type with a `ValidationError` before the write is authorized. Strict becomes the
-  default in 0.5.0.
+- **Date fields on write.** ABAC `date` fields are strict by default from 0.5.0: only a real `YYYY-MM-DD`
+  string is accepted, and every `Date` (even at UTC midnight: a driver serializes a `Date` in the process's
+  local time zone, so storage could write a different day than the one authorized), number or other type is
+  rejected with a `ValidationError` before the write is authorized. JSON request bodies cannot produce `Date`
+  values, so this affects only server-side hooks that wrote `Date`s; write those `date` values as
+  `YYYY-MM-DD` strings. A field can opt out with `strictDate: false` in its ABAC catalog entry
+  (`{ key: "dueOn", type: "date", operators: [...], strictDate: false }`), which accepts a `Date` as an
+  instant. A `Date` that is not UTC midnight is then evaluated as that instant, and if the database casts it
+  to a calendar date, a date-equality deny can be bypassed. Opt out only where that gap is acceptable.
 - **Trusted scopes.** Trusted ABAC and structural scopes are exempt from the caller's query budget by
   identity brand. A cloned scope loses the brand and is charged to the caller, which fails closed.
 - **Push-down recheck fails loudly.** A plan-constrained `findMany` and `findOneWhere` re-evaluate every
@@ -501,45 +544,7 @@ These differences are intentional. The differential suites accept exactly these 
 
 ## Deprecations
 
-- **`FRAMEWORK_SCHEMA_VERSION_CHECK_KEY` as a startup check key (and a check created without `datasourceKey`).** The bare key stands
-  for "the" datasource, so it satisfies only a plan that declares exactly one. Create checks with `datasourceKey`
-  (`frameworkSchemaCheckKey(datasourceKey)` is the key). The legacy mapping is removed in 0.5.0; the constant stays exported as the
-  prefix of the per-datasource keys.
-
-- **`xonavaJobFences` and `jobFences` of `createD1FrameworkSchema()` (`framework_j1_jobs`).** The D1 job progress store no longer
-  fences on this fixture table; it fences on the live claim of `jobs` and writes `job_progress` (`xonavaJobProgress`). The export and
-  the schema key stay so existing drizzle-kit setups keep matching the database, and are removed in 0.5.0.
-- **Schedule column maps without `quarantinedAt` and `quarantineReason` (PostgreSQL and D1).** A map that omits them keeps the old
-  behaviour (a schedule row with an unreadable scope fails the whole claim with `ValidationError`). That compatibility path is
-  deprecated: in 0.5.0 both columns become required, like `failureCount`. Map them now (the Drizzle schema exports already do).
-- **`compileFramework` `certifications` and `evidenceArtifactDigests`.** They bind certificate evidence to the application
-  `sourceRevision`, which shipped adapter certificates cannot match. Pass `certificateSets` (from `verifyCertificateSet`) instead;
-  both options keep working until they are removed in 0.5.0.
-- **`requireProvenPersistenceCapability` and string `execution.evidence` on providers.** A provider-declared path string is a
-  self-claim. Use `verifyCertificateSet` and `assertCertifiedOperations` from `@xonava/core/bootstrap` (see
-  [certification](spec/certification.md)); both are removed in 0.5.0.
-- **`InboxPort.replay()` `authorized: true`.** Any caller can pass this boolean. Pass `grant`, from
-  `issueReplayGrant(plan, key)` in `@xonava/core/events`, instead. The boolean is still accepted when no
-  grant is given and is removed in 0.5.0. A request with neither is refused.
-- **`defineInfrastructureRawDataAccess`.** Its structural result no longer opens raw access. Use
-  `issueRawDataAccessGrant` and `openRawDataAccess` from `@xonava/core/operation`; the function is removed
-  in 0.5.0.
-- **`execution: { kind: "retryable-transaction" }`.** It overlaps with whole-operation retry. Declare
-  `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } }` instead (see
-  [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); the execution mode is removed
-  in 0.5.0.
-- **A `JobStore` without `start`.** A store that counts the attempt at claim time is a compatibility fallback and is
-  deprecated (see [reservation and start](spec/execution.md#reservation-and-start-normative)). `JobStore.start` and
-  `JobStore.capabilities` become required in 0.5.0.
-- **`legacyAuthority` on the job and workflow dispatchers.** It claims and runs records that have no stored execution authority
-  as a named system identity during migration. It is removed in 0.5.0; from then on a record without authority is never run.
-  See [Jobs and schedules](#jobs-and-schedules).
-- **`NewOutboxRecord`.** Use `NewDurableOutboxRecord` (provenance required) or `NewInternalOutboxRecord`
-  (`kind: "internal"`) from `@xonava/core/events`; see [outbox provenance](spec/events/outbox-inbox.md#provenance).
-  The alias is the classified union, so a record without provenance and without `kind: "internal"` is now rejected at
-  registration. The alias is removed in 0.5.0.
-- **`assertMySqlUtcSession`.** The framework no longer depends on the session time zone (see
-  [MySQL session time zone](#mysql-session-time-zone)), so the check has no purpose of its own. It is removed in 0.5.0.
+None at present.
 
 ## Entities, queries, and idempotency
 
@@ -550,7 +555,20 @@ These differences are intentional. The differential suites accept exactly these 
   bounded probe before the page query. Offset responses keep `rowCount`; cursor responses omit it. A plan-constrained
   repository passes the real total through and omits it when its re-check drops a row.
 - **List cursors** do not expire unless the list handler sets the opt-in `cursorTtlMs`.
-- **Tenant idempotency scopes** have two encodings, `fscope:v1:` and `tenant:N:`. Both are recognised.
+- **Idempotency scopes have one encoding.** Since 0.5.0 every idempotency scope (HTTP writes, tenant-scoped port checks,
+  atomic-batch commits, the job stores) starts with the execution scope id, `fscope:v1:...`; the `tenant:N:` form is no
+  longer recognised and rows in it are migrated once (see [Upgrading to 0.5.0: idempotency scopes](#upgrading-to-050-idempotency-scopes)).
+  A tenant HTTP write scope holds the tenant's scope id twice, so it can be much longer than the old `tenant:` form. On MySQL
+  the scope columns are `VARCHAR(512)` since migration `0013` (see below); a scope longer than 512 characters fails the write
+  with a data-too-long error and is never truncated. A scope id is `10 + 4/3 x (31 + bytes of the tenant id)` characters, so a
+  UUID tenant is 100 and the HTTP write scope is `2 x 100 + module + action + 2 x (actor kind + 36) + about 30`, about 330
+  characters with a UUID actor and subject; that fits. Roughly 512 characters is reached with a 36-character tenant id and
+  module, action and actor/subject ids totalling more than about 250 characters, or with tenant ids of more than about 100
+  four-byte characters. PostgreSQL and D1 columns are unbounded `text`.
+- **Job idempotency lookups by requester address the default keys.** `JobStore.getByIdempotencyKey` looks in the requester's own
+  scope id. A tenant requester finds its tenant's jobs; a platform or system requester carries no scope key, so it finds jobs
+  under the framework default key (`default` / `framework`) only. Enqueueing is unaffected: the unique
+  `(idempotency_scope, idempotency_key)` index still returns the existing job for a repeated enqueue under any key.
 - **Outbox table retention.** Outbox table rows are deleted only once the delivery store reports
   their event published, so keep that retention shorter than the delivery-record retention.
 
@@ -561,8 +579,7 @@ These differences are intentional. The differential suites accept exactly these 
   earlier job in the same batch, or whose worker dies before `start`, loses its lease without spending an attempt, and
   is claimable again with its attempts unchanged. The lease of a reservation is still bounded: the dispatcher renews it
   right before `start`, so a job that waits longer than one lease duration is reported as `lease_lost` and re-claimed
-  rather than run late. A custom `JobStore` without `start` keeps counting the attempt at claim time, and its jobs can
-  still lose a lease before they start.
+  rather than run late. Every `JobStore` implements `start`: the dispatcher refuses a store without it, and a claimed job that is not a reservation (`reserved: true`) is never run: it is reported as a `store_contract_violation` error and its lease is left to lapse.
 - **Terminal job history.** Every terminal transition writes one execution-history row, including the dead-lettering of
   an exhausted expired lease inside `claimDue`. The row is atomic with the state change only for a store configured
   with `executionHistory: "required"` (the MySQL default; `store.capabilities.atomicTerminalHistory` is `true`). With
@@ -575,22 +592,20 @@ These differences are intentional. The differential suites accept exactly these 
   with U+0000 still read back, so their jobs resume; only new writes are refused.
 - **Unknown job definitions** are held for at most `unknownDefinitionMaxDeferralMs` (24 hours by default)
   from their first deferral, then dead-lettered.
-- **Rows written before 0.4.3 have no execution authority, and wait until you opt in or re-enqueue them.** Jobs, workflow
+- **Rows written before 0.4.3 have no execution authority, and are never run until you backfill them or re-enqueue them.** Jobs, workflow
   instances and schedules carry a `DurableExecutionAuthority` (see
   [durable execution authority](spec/execution.md#durable-execution-authority-normative)). Rows that predate the `authority`
-  column have `NULL`. A dispatcher without `legacyAuthority` does not claim them: the job and workflow `claimDue` filter on a
-  non-null authority, so your existing queue and in-flight workflows stay pending, untouched, rather than being dead-lettered
-  or failed. The dispatcher logs a warning with the number of waiting rows. To see them yourself:
+  column have `NULL`. The dispatchers never claim them: the job and workflow `claimDue` filter on a non-null authority, so your
+  existing queue and in-flight workflows stay pending, untouched, rather than being dead-lettered or failed. There is no opt-in
+  (the 0.4 `legacyAuthority` option was removed in 0.5.0). The dispatcher logs a warning with the number of waiting rows on every
+  dispatch. To see them yourself:
   `SELECT count(*) FROM jobs WHERE authority IS NULL AND status IN ('pending','retrying')` (and the same on the workflows table
-  for non-terminal statuses), or call `countWithoutAuthority()` on the stores. Drain them by backfilling the column from a
-  trusted source, re-enqueuing the work from a trusted operation, or opting in to the deprecated `legacyAuthority` (next
-  bullet). A job store whose column map has no `authority` column cannot claim without the opt-in (a `ConfigurationError`
-  names the migration).
-- **`legacyAuthority` (deprecated, removed in 0.5.0).** `dispatchDueJobs({ legacyAuthority: { mode: "system-identity",
-  identityId: "migration-bot" } })` and the same option on `dispatchWorkflows` claim the authority-less rows and run them as that
-  named system principal, in the row's own scope, with a warning per job. It never applies to a row that has authority, and a
-  corrupt authority column is `AUTHORITY_INVALID` (terminal), not legacy. Use it only while draining pre-migration rows. A row
-  that somehow reaches a worker without authority and without the opt-in still fails closed with `AUTHORITY_MISSING`.
+  for non-terminal statuses), or call `countWithoutAuthority()` on the stores. **Before upgrading to 0.5.0, drain them** by
+  backfilling the column from a trusted source (the text `encodeDurableExecutionAuthority` produces, issued for the row's own
+  scope and version) or by re-enqueuing the work from a trusted operation. A job store whose column map has no `authority`
+  column cannot claim at all (a `ConfigurationError` names the migration). A row that somehow reaches a worker without authority
+  fails closed with `AUTHORITY_MISSING` (dead-lettered or failed, and reported in the dispatch result), and a corrupt authority
+  column is `AUTHORITY_INVALID` (terminal), not missing.
 - **Idempotent re-enqueue keeps the first authority.** An enqueue that returns an existing job for the same idempotency key
   returns that job with its original authority; the authority is not part of the job fingerprint.
 - **Schedules have no framework create path.** The host writes the `authority` column; use `encodeScheduleAuthority` for the

@@ -31,7 +31,7 @@ describe("MySQL retention runner", () => {
     ageJob: async (id) => { await pool().query("UPDATE jobs SET completed_at = UTC_TIMESTAMP(3) - INTERVAL 3 DAY WHERE id = ? AND completed_at IS NOT NULL", [id]) },
     insertAudit: async (id, ageMs) => { await pool().query("INSERT INTO df_retention_runner_audit (id, created_at, action) VALUES (?, TIMESTAMPADD(MICROSECOND, ? * -1000, UTC_TIMESTAMP(3)), 'update')", [id, ageMs]) },
     auditIds: async () => ((await pool().query("SELECT id FROM df_retention_runner_audit ORDER BY id"))[0] as { id: string }[]).map((row) => row.id),
-    insertSchedule: async (row) => { await pool().query("INSERT INTO schedules(id,scope,job_type,job_version,tenant_id,payload,cron_expression,timezone,overlap_policy,misfire_policy,next_run_at) VALUES(?,'system',?,1,NULL,?,'0 * * * *','UTC','allow','fire_now',TIMESTAMPADD(MINUTE,-1,UTC_TIMESTAMP(3)))", [row.id, row.jobType, JSON.stringify(row.payload)]) },
+    insertSchedule: async (row) => { await pool().query("INSERT INTO schedules(id,scope,job_type,job_version,tenant_id,payload,cron_expression,timezone,overlap_policy,misfire_policy,next_run_at,authority) VALUES(?,'system',?,1,NULL,?,'0 * * * *','UTC','allow','fire_now',TIMESTAMPADD(MINUTE,-1,UTC_TIMESTAMP(3)),?)", [row.id, row.jobType, JSON.stringify(row.payload), row.authority]) },
     readSchedule: async (id) => { const [rows] = await pool().query<RowDataPacket[]>("SELECT last_status FROM schedules WHERE id=?", [id]); return { lastStatus: rows[0]!.last_status as string | null } },
   })
 })

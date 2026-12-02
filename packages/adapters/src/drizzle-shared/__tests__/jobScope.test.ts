@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { decodePersistedJobScope, encodeJobScope, readPersistedScopeKey } from "../jobScope"
+import { encodeExecutionScopeId } from "@xonava/core/domain"
+import { decodePersistedJobScope, encodeJobScope, jobIdempotencyScope, readPersistedScopeKey, requesterIdempotencyScope } from "../jobScope"
 
 describe("job scope persistence", () => {
   it("keeps the exact platform and system key", () => {
@@ -25,5 +26,19 @@ describe("job scope persistence", () => {
     expect(() => decodePersistedJobScope("platform", "t1", null)).toThrow(/tenant identity/)
     expect(() => decodePersistedJobScope("system", null, "  ")).toThrow(/blank scope key/)
     expect(() => encodeJobScope({ kind: "platform", platformKey: "k".repeat(101) })).toThrow()
+  })
+
+  it("the job idempotency scope is the execution scope id of every job scope, keys included", () => {
+    expect(jobIdempotencyScope({ kind: "tenant", tenantId: "a:b" })).toBe(encodeExecutionScopeId({ kind: "tenant", tenantId: "a:b" }))
+    expect(jobIdempotencyScope({ kind: "platform", platformKey: "ops" })).toBe(encodeExecutionScopeId({ kind: "platform", platformKey: "ops" }))
+    expect(jobIdempotencyScope({ kind: "system", systemKey: "framework" })).toBe(encodeExecutionScopeId({ kind: "system", systemKey: "framework" }))
+    expect(jobIdempotencyScope({ kind: "platform", platformKey: "ops" })).not.toBe(jobIdempotencyScope({ kind: "platform", platformKey: "default" }))
+    expect(jobIdempotencyScope({ kind: "tenant", tenantId: "t1" })).toMatch(/^fscope:v1:/)
+  })
+
+  it("a requester looks jobs up in its own scope id; platform and system requesters address the default keys", () => {
+    expect(requesterIdempotencyScope({ scope: "tenant", tenantId: "t1", actorId: "a" })).toBe(jobIdempotencyScope({ kind: "tenant", tenantId: "t1" }))
+    expect(requesterIdempotencyScope({ scope: "platform", actorId: "a" })).toBe(jobIdempotencyScope({ kind: "platform", platformKey: "default" }))
+    expect(requesterIdempotencyScope({ scope: "system" })).toBe(jobIdempotencyScope({ kind: "system", systemKey: "framework" }))
   })
 })

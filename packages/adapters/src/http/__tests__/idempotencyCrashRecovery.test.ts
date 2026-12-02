@@ -6,6 +6,7 @@ import type { FrameworkAdapterDeps } from "../../server"
 import type { IdempotencyPort, TransactionalIdempotencyPort } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization } from "./canonicalRequest"
+import { allowUnrestricted } from "./allowUnrestricted"
 
 const persistence = {
   dialect: "test",
@@ -42,7 +43,7 @@ function createHandler(deps: FrameworkAdapterDeps, execute: ReturnType<typeof vi
     skipCapabilityCheck: true,
     runtimeCapabilities: { deferredExecution: true, cache: true },
     createPersistence: () => persistence,
-    definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, execute } as never,
+    definition: { key: "test.module.create", kind: "mutation", atomicity: { kind: "standard", mode: "required" }, authorization: allowUnrestricted, execute } as never,
     resolveResourceIdentity: () => ({ entity: "test.module", id: "resource-1", ...(resourceVersion !== undefined ? { version: resourceVersion } : {}) }),
     ...(invalidations ? {
       invalidateTags: async () => invalidations,

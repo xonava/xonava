@@ -86,18 +86,6 @@ export interface MutationOperationContext {
   captureExecutionAuthority(args: CaptureExecutionAuthorityArgs): DurableExecutionAuthorityV1
 }
 
-/** Transaction context for retryable operations. It intentionally has no effect APIs. */
-export interface RetryableOperationContext {
-  readonly operationId: string
-  readonly correlationId?: string
-  readonly request?: RequestContext
-  readonly persistence: PersistenceProvider
-  readonly services: OperationServices
-  readonly signal: AbortSignal
-  readonly deadline: ExecutionDeadline
-  readonly enforceAbac?: AbacWriteEnforcer
-}
-
 export interface RepresentationContext {
   readonly operationId: string
   readonly correlationId?: string
@@ -134,7 +122,9 @@ export interface CreateOperationContextArgs {
   /**
    * Strict mutation authority: an allowed mutation whose authorizer returns no
    * plan fails closed with a ForbiddenError. Use `createUnrestrictedMutationPlan`
-   * for deliberately unconstrained mutations. Off by default.
+   * for deliberately unconstrained mutations. On by default since 0.5.0: only an
+   * explicit `false` opts out (the lenient legacy behaviour). Atomic-batch mutations
+   * then need `unconstrainedCommands: true` on their definition.
    */
   requireMutationPlan?: boolean
   /** Alerting hook for best-effort post-commit failures; see OperationEnvironment. */
@@ -186,7 +176,7 @@ export function createOperationContext<TPersistence extends PersistenceProvider>
     ...(args.outboxSinkFactory !== undefined ? { outboxSinkFactory: args.outboxSinkFactory } : {}),
     ...(args.onCommittedEffectFailure !== undefined ? { onCommittedEffectFailure: args.onCommittedEffectFailure } : {}),
     ...(args.maskingKey !== undefined ? { maskingKey: args.maskingKey } : {}),
-    ...(args.requireMutationPlan !== undefined ? { requireMutationPlan: args.requireMutationPlan } : {}),
+    requireMutationPlan: args.requireMutationPlan !== false,
     ...(args.commitMarkers !== undefined ? { commitMarkers: args.commitMarkers } : {}),
   }
 }
@@ -278,6 +268,8 @@ function createRunContext<TPersistence extends PersistenceProvider>(
 ): InternalOperationRunContext<TPersistence> {
   const context: InternalOperationRunContext<TPersistence> = {
     ...environment,
+    // Concrete boolean for every run: unset is strict, and nested runs inherit this value.
+    requireMutationPlan: environment.requireMutationPlan !== false,
     operationId,
     ...(correlationId !== undefined ? { correlationId } : {}),
     effects: collector,
@@ -410,19 +402,6 @@ export function captureOperationExecutionAuthority(operation: Pick<InternalOpera
     ...(args.revalidation !== undefined ? { revalidation: args.revalidation } : {}),
     ...(args.scope !== undefined ? { scope: args.scope } : {}),
     now: operation.services.clock.now(),
-  })
-}
-
-export function createRetryableOperationContext(operation: InternalOperationRunContext): RetryableOperationContext {
-  return Object.freeze({
-    operationId: operation.operationId,
-    ...(operation.correlationId !== undefined ? { correlationId: operation.correlationId } : {}),
-    ...(operation.request !== undefined ? { request: operation.request } : {}),
-    persistence: operation.persistence,
-    services: operation.services,
-    signal: operation.signal,
-    deadline: operation.deadline,
-    ...(operation.enforceAbac !== undefined ? { enforceAbac: operation.enforceAbac } : {}),
   })
 }
 

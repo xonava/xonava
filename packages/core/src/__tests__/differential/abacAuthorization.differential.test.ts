@@ -8,7 +8,7 @@ import {
   PROBED_CAPABILITIES, actionPolicies, capabilityScope, generateWriteCases, observeBundle, referenceRecordDecision, referenceTier,
   type WriteCase,
 } from "./abacOracle"
-import { DIFFERENTIAL_FIELDS, generatePredicate } from "./arbitraries"
+import { DIFFERENTIAL_FIELDS, differentialFieldCatalog, generatePredicate } from "./arbitraries"
 import { DEFAULT_QUERY_BUDGET, validateQueryPlan } from "../../query/queryBudget"
 import { markTrustedPredicate } from "../../domain/trustedPredicate"
 import { Predicate, type PredicateNode } from "../../domain/predicate"
@@ -230,7 +230,8 @@ describe("ABAC differential: date-field hydration", () => {
     // instant literal "…T00:00:00.000Z" never equals a string-hydrated date).
     const dateHeavy = { fields: DIFFERENTIAL_FIELDS.filter((field) => field.key === "dueOn" || field.key === "ownerId"), unconditionalRate: 0.2, min: 1 }
     await forAllAsync("abac date hydration", generateCase(dateHeavy), async ({ policies, rows }) => {
-      const bundle = await bindPolicies(policies)
+      // Date values are accepted as instants only by a catalog that opts out of the strict default.
+      const bundle = await bindPolicies(policies, { fieldCatalog: differentialFieldCatalog(DIFFERENTIAL_FIELDS, { lenientDates: true }) })
       const asStrings = observeBundle(bundle, rows, rows.map((row): WriteCase => ({ action: "create", record: row })))
       const dated = rows.map(asDateHydrated)
       const asDates = observeBundle(bundle, dated, dated.map((row): WriteCase => ({ action: "create", record: row })))
