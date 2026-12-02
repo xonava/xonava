@@ -7,5 +7,5 @@ import { fenceCovers, type FencingKind, type FencingToken } from "@xonava/core/d
  * `fence.token` against the row's owner and token columns, atomically with the write.
  */
 export function coveringFence(fence: FencingToken | null | undefined, kind: FencingKind, ...parts: readonly string[]): FencingToken | null {
-  return fence !== null && fence !== undefined && fenceCovers(fence, kind, ...parts) ? fence : null
+  return fenceCovers(fence as FencingToken, kind, ...parts) ? (fence as FencingToken) : null
 }
