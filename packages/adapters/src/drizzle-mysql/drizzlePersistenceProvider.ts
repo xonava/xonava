@@ -1,6 +1,7 @@
 import {classifyTransactionFailure,transactionTimeoutError} from "../drizzle-shared/transactionOutcome"
 import {hasMySqlErrorCode,normalizeDrizzleError} from "../drizzle-shared/errors"
 import {sql} from "drizzle-orm"
+import {mySqlSessions} from "./mysqlSessions"
 import type {AnyMySqlTable} from "drizzle-orm/mysql-core"
 import {ConfigurationError,PersistenceError} from "@xonava/core/domain"
 import type { EntityDescriptor, InteractiveTransactionProvider, PersistenceProvider, TransactionOptions, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
@@ -10,8 +11,8 @@ import type {DrizzleColumnMap} from "../drizzle-shared/predicateCompiler"
 import {CachePrefixLedger,resolveRegistration,type RegistrableEntity} from "../drizzle-shared/entityRegistration"
 import {validateMySqlConstraintMap,validateMySqlTransactionTimeout} from "./mysqlUtils"
 
-const sessionByProvider=new WeakMap<PersistenceProvider,MySqlDatabaseLike>()
-export function getDrizzleMySqlSession(provider:PersistenceProvider):MySqlDatabaseLike{const session=sessionByProvider.get(provider);if(!session)throw new ConfigurationError("No Drizzle MySQL session found for this persistence provider");return session}
+/** The session of a provider this adapter built. A tenant-scoped or plan-constrained view of it is not such a provider. */
+export function getDrizzleMySqlSession(provider:PersistenceProvider):MySqlDatabaseLike{return mySqlSessions.exact(provider)}
 
 export interface MySqlEntityMapping{readonly table:AnyMySqlTable;readonly columnMap:DrizzleColumnMap}
 /** Accepts a persistence descriptor or a compiled `defineEntity()` definition; a compiled entity's resolved cache key prefix must be unique across the registry. */
@@ -182,5 +183,5 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
         }
         throw classifyTransactionFailure(error,"mysql",callbackCompleted)
       }
-    }};sessionByProvider.set(provider,db);return provider};return build(args.db,false)
+    }};mySqlSessions.register(provider,db);return provider};return build(args.db,false)
 }
