@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { jobFence } from "./fenceFixtures"
 import type { JobPayloadUpcaster } from "../jobRegistry"
 import type { JobDefinition } from "../types"
 import { definition, fakeClock, NOW, runOnce, storedJob, type StoreMocks } from "./executionMutationHarness"
@@ -74,7 +75,7 @@ describe("deferral of a job no definition can run", () => {
   it("hands the job back once, without consuming an attempt, one lease duration ahead", async () => {
     const run = await runOnce({ ...unknown })
     const reason = `Unknown job definition: job@1${SINCE_MARKER(NOW_ISO)}`
-    expect(run.mocks.release.mock.calls).toStrictEqual([[{ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", nextAttemptAt: new Date(NOW.getTime() + 900), reason }]])
+    expect(run.mocks.release.mock.calls).toStrictEqual([[{ jobId: "job-1", fence: jobFence("job-1", "w1", "claim-secret"), nextAttemptAt: new Date(NOW.getTime() + 900), reason }]])
     expect(run.mocks.markRetrying).not.toHaveBeenCalled()
     expect(run.mocks.markFailed).not.toHaveBeenCalled()
     expect(run.result).toMatchObject({ retried: 1, deadLettered: 0 })
@@ -116,19 +117,19 @@ describe("deferral of a job no definition can run", () => {
     const beyond = await runOnce({ ...unknown, job: { currentAttempt: 2, lastError: `x${SINCE_MARKER(past)}` }, config: { unknownDefinitionMaxDeferralMs: 1000 } })
     const error = `UNKNOWN_JOB_DEFINITION: Unknown job definition: job@1; no worker could run the job within 1000ms of ${past}`
     expect(beyond.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error, action: "dead_letter" }])
-    expect(beyond.mocks.markFailed.mock.calls).toStrictEqual([[{ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", error, status: "dead_letter", attempt: 2 }]])
+    expect(beyond.mocks.markFailed.mock.calls).toStrictEqual([[{ jobId: "job-1", fence: jobFence("job-1", "w1", "claim-secret"), error, status: "dead_letter", attempt: 2 }]])
     expect(beyond.mocks.release).not.toHaveBeenCalled()
     expect(beyond.rec.find("Job dead-lettered: no runnable definition")).toEqual([{ severity: "error", message: "Job dead-lettered: no runnable definition", jobId: "job-1", jobType: "job", jobVersion: 1, maxDeferralMs: 1000 }])
   })
 
   it("reports a lost lease when the store refuses the unknown-definition dead-letter", async () => {
     const past = new Date(NOW.getTime() - 1001).toISOString()
-    const run = await runOnce({ ...unknown, job: { lastError: `x${SINCE_MARKER(past)}` }, config: { unknownDefinitionMaxDeferralMs: 1000 }, prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }) })
+    const run = await runOnce({ ...unknown, job: { lastError: `x${SINCE_MARKER(past)}` }, config: { unknownDefinitionMaxDeferralMs: 1000 }, prepare: (mocks) => mocks.markFailed.mockResolvedValue({ applied: false, reason: "fenced-out" }) })
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job lease was lost", action: "lease_lost" }])
   })
 
   it("reports a lost lease when the release is not applied, without retrying it", async () => {
-    const run = await runOnce({ ...unknown, prepare: (mocks) => mocks.release.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }) })
+    const run = await runOnce({ ...unknown, prepare: (mocks) => mocks.release.mockResolvedValue({ applied: false, reason: "fenced-out" }) })
     expect(run.mocks.release).toHaveBeenCalledOnce()
     expect(run.mocks.markRetrying).not.toHaveBeenCalled()
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job lease was lost", action: "lease_lost" }])
@@ -159,7 +160,7 @@ describe("deferral of a job no definition can run", () => {
     const clock = fakeClock({ step: 1000 })
     const run = await runOnce({ noTelemetry: true, ...unknown, config: { clock }, prepare: (mocks) => mocks.release.mockRejectedValue(new Error("release boom")) })
     const reason = `Unknown job definition: job@1${SINCE_MARKER(new Date(NOW.getTime() + 2000).toISOString())}`
-    expect(run.mocks.markRetrying.mock.calls).toStrictEqual([[{ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", nextAttemptAt: new Date(NOW.getTime() + 4000 + 900), error: reason, attempt: 1 }]])
+    expect(run.mocks.markRetrying.mock.calls).toStrictEqual([[{ jobId: "job-1", fence: jobFence("job-1", "w1", "claim-secret"), nextAttemptAt: new Date(NOW.getTime() + 4000 + 900), error: reason, attempt: 1 }]])
     expect(run.result).toMatchObject({ retried: 1 })
     expect(run.rec.find("Job deferred: unknown definition")).toEqual([])
   })
@@ -169,7 +170,7 @@ describe("deferral of a job no definition can run", () => {
     const run = await runOnce({ noTelemetry: true, ...unknown, withRelease: false, config: { clock } })
     const decision = new Date(NOW.getTime() + 2000)
     const reason = `Unknown job definition: job@1${SINCE_MARKER(decision.toISOString())}`
-    expect(run.mocks.markRetrying.mock.calls).toStrictEqual([[{ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", nextAttemptAt: new Date(decision.getTime() + 900), error: reason, attempt: 1 }]])
+    expect(run.mocks.markRetrying.mock.calls).toStrictEqual([[{ jobId: "job-1", fence: jobFence("job-1", "w1", "claim-secret"), nextAttemptAt: new Date(decision.getTime() + 900), error: reason, attempt: 1 }]])
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: reason, action: "retry" }])
   })
 
@@ -183,14 +184,14 @@ describe("deferral of a job no definition can run", () => {
     const notApplied = await runOnce({ ...unknown, withRelease: false, prepare: (mocks) => mocks.markRetrying.mockResolvedValue({ applied: false }) })
     const reason = `Unknown job definition: job@1${SINCE_MARKER(NOW_ISO)}`
     expect(notApplied.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: reason, action: "dead_letter" }])
-    expect(notApplied.mocks.markFailed.mock.calls).toStrictEqual([[{ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", error: reason, status: "dead_letter", attempt: 1 }]])
+    expect(notApplied.mocks.markFailed.mock.calls).toStrictEqual([[{ jobId: "job-1", fence: jobFence("job-1", "w1", "claim-secret"), error: reason, status: "dead_letter", attempt: 1 }]])
     expect(notApplied.rec.find("Job deferral failed")).toEqual([])
 
     const thrown = await runOnce({ ...unknown, withRelease: false, prepare: (mocks) => mocks.markRetrying.mockRejectedValue(new Error("retry boom")) })
     expect(thrown.rec.find("Job deferral failed")).toEqual([{ severity: "warn", message: "Job deferral failed", jobId: "job-1", error: "retry boom" }])
     expect(thrown.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: reason, action: "dead_letter" }])
 
-    const lost = await runOnce({ ...unknown, withRelease: false, prepare: (mocks: StoreMocks) => { mocks.markRetrying.mockResolvedValue({ applied: false }); mocks.markFailed.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }) } })
+    const lost = await runOnce({ ...unknown, withRelease: false, prepare: (mocks: StoreMocks) => { mocks.markRetrying.mockResolvedValue({ applied: false }); mocks.markFailed.mockResolvedValue({ applied: false, reason: "fenced-out" }) } })
     expect(lost.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error: "Job lease was lost", action: "lease_lost" }])
   })
 
@@ -210,7 +211,7 @@ describe("a claimed job whose execution setup fails", () => {
     const run = await runOnce({ definition: { execute }, config: failingIds() })
     const error = "Job execution failed before the handler ran: id boom"
     expect(execute).not.toHaveBeenCalled()
-    expect(run.mocks.release.mock.calls).toStrictEqual([[{ jobId: "job-1", workerId: "w1", claimToken: "claim-secret", nextAttemptAt: new Date(NOW.getTime() + 900), reason: error }]])
+    expect(run.mocks.release.mock.calls).toStrictEqual([[{ jobId: "job-1", fence: jobFence("job-1", "w1", "claim-secret"), nextAttemptAt: new Date(NOW.getTime() + 900), reason: error }]])
     expect(run.result).toMatchObject({ retried: 1 })
     expect(run.result.errors).toEqual([{ jobId: "job-1", jobType: "job", error, action: "retry" }])
     expect(run.rec.find("Job execution setup failed")).toEqual([{ severity: "error", message: "Job execution setup failed", jobId: "job-1", jobType: "job", error: "id boom" }])
@@ -241,7 +242,7 @@ describe("a claimed job whose execution setup fails", () => {
   })
 
   it("reports a lost lease when the release is not applied", async () => {
-    const run = await runOnce({ config: failingIds(), prepare: (mocks) => mocks.release.mockResolvedValue({ applied: false, reason: "LEASE_LOST" }) })
+    const run = await runOnce({ config: failingIds(), prepare: (mocks) => mocks.release.mockResolvedValue({ applied: false, reason: "fenced-out" }) })
     expect(run.result).toMatchObject({ leaseLost: 1, retried: 0 })
     expect(run.rec.find("Job released: setup failed")).toEqual([])
   })

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { workflowFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { createDrizzleScheduleStore, type DrizzleScheduleStoreConfig } from "../drizzleScheduleStore"
 import { DrizzleD1WorkflowStore } from "../drizzleWorkflowStore"
@@ -14,7 +15,7 @@ const config = { schedulesTable, columnMap: { schedules: { id: schedulesTable.id
 const untouchable = (what: string): never => new Proxy({}, { get: (_target, property) => { throw new Error(`${what}.${String(property)} must not be reached for invalid input`) } }) as never
 const BAD_LIMITS = [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 2]
 const BAD_DURATIONS = [-1, Number.NaN, Number.POSITIVE_INFINITY]
-const fence = { instanceId: "i", workerId: "w", claimToken: "t", revision: 1 }
+const fence = { instanceId: "i", fence: workflowFence("i", "w", "t"), revision: 1 }
 
 describe("D1 workflow and schedule store input guards", () => {
   const workflows = new DrizzleD1WorkflowStore(untouchable("db"))

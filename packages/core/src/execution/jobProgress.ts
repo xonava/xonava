@@ -1,10 +1,11 @@
 import type { IoContext } from "../operation/deadline"
-import { ConfigurationError, StaleClaimError } from "../domain"
+import { ConfigurationError, FencedOutError, fencingTokensEqual, type FencingToken } from "../domain"
 import { canonicalJsonString } from "../serialization/canonicalJson"
 
 export const MAX_JOB_CHECKPOINT_BYTES = 64 * 1024
 export interface JobProgress { readonly jobId: string; readonly attempt: number; readonly sequence: number; readonly percent?: number; readonly checkpoint?: Record<string, unknown>; readonly updatedAt: string }
-export interface JobProgressFence { readonly jobId: string; readonly workerId: string; readonly claimToken: string; readonly attempt: number }
+/** The live claim of a job attempt: the job, the attempt number and the job's fence (`StoredJob.fence`). */
+export interface JobProgressFence { readonly jobId: string; readonly attempt: number; readonly fence: FencingToken }
 export interface JobProgressPort { read(jobId: string, io?: IoContext): Promise<JobProgress | null>; write(fence: JobProgressFence, expectedSequence: number, progress: { percent?: number; checkpoint?: Record<string, unknown> }, io?: IoContext): Promise<JobProgress> }
 
 export function validateJobProgress(progress: { percent?: number; checkpoint?: Record<string, unknown> }): void {
@@ -56,4 +57,4 @@ export function decodeStoredJobCheckpoint(raw: unknown): Record<string, unknown>
   assertCheckpointWithinBounds(decoded as Record<string, unknown>)
   return decoded as Record<string, unknown>
 }
-export function assertJobProgressFence(current: JobProgressFence, supplied: JobProgressFence): void { if (current.jobId !== supplied.jobId || current.workerId !== supplied.workerId || current.claimToken !== supplied.claimToken || current.attempt !== supplied.attempt) throw new StaleClaimError("Job progress ownership was lost") }
+export function assertJobProgressFence(current: JobProgressFence, supplied: JobProgressFence): void { if (current.jobId !== supplied.jobId || current.attempt !== supplied.attempt || !fencingTokensEqual(current.fence, supplied.fence)) throw new FencedOutError("Job progress ownership was lost", supplied.fence.resource) }

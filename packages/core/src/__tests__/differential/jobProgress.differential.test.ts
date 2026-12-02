@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { jobFence } from "../../execution/__tests__/fenceFixtures"
 import { forAll, type Rng } from "./harness"
 import { ConfigurationError, StaleClaimError } from "../../domain"
 import { MAX_JOB_CHECKPOINT_BYTES, assertJobProgressFence, decodeStoredJobCheckpoint, validateJobProgress, type JobProgressFence } from "../../execution/jobProgress"
@@ -69,14 +70,15 @@ describe("job progress properties", () => {
     }, { runs: 100 })
   })
 
-  it("rejects a progress fence unless job, worker, claim token and attempt all match", () => {
-    const base: JobProgressFence = { jobId: "j1", workerId: "w1", claimToken: "tok-1", attempt: 2 }
+  it("rejects a progress fence unless job, resource, owner, token and attempt all match", () => {
+    const base: JobProgressFence = { jobId: "j1", fence: jobFence("j1", "w1", "tok-1"), attempt: 2 }
     forAll("job progress: fence compares every field", (rng) => {
-      const field = rng.pick(["jobId", "workerId", "claimToken", "attempt", "none"] as const)
+      const field = rng.pick(["jobId", "workerId", "claimToken", "resource", "attempt", "none"] as const)
       const supplied: JobProgressFence = { ...base }
       if (field === "jobId") Object.assign(supplied, { jobId: rng.pick(["j2", "J1", "j1 ", ""]) })
-      if (field === "workerId") Object.assign(supplied, { workerId: rng.pick(["w2", "W1", ""]) })
-      if (field === "claimToken") Object.assign(supplied, { claimToken: rng.pick(["tok-2", "", "TOK-1"]) })
+      if (field === "workerId") Object.assign(supplied, { fence: { ...base.fence, owner: rng.pick(["w2", "W1", ""]) } })
+      if (field === "claimToken") Object.assign(supplied, { fence: { ...base.fence, token: rng.pick(["tok-2", "", "TOK-1"]) } })
+      if (field === "resource") Object.assign(supplied, { fence: { ...base.fence, resource: rng.pick([jobFence("j2").resource, "job:j1 ", "workflow:j1", ""]) } })
       if (field === "attempt") Object.assign(supplied, { attempt: rng.pick([1, 3, 0, -2, Number.NaN]) })
       return { field, supplied }
     }, ({ field, supplied }) => {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { jobFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { getTableColumns } from "drizzle-orm"
 import { integer, pgTable, text, timestamp } from "drizzle-orm/pg-core"
 import { ConfigurationError, ConflictError, encodeExecutionScopeId } from "@xonava/core/domain"
@@ -76,7 +77,7 @@ describe("job store construction messages", () => {
       jobsTable: jobs, executionsTable: dupExec,
       columnMap: { jobs: jobColumns as never, executions: { ...cols, workerId: cols.second } as never },
     })
-    await store.markSucceeded({ jobId: "j", workerId: "w", claimToken: "t", attempt: 1 })
+    await store.markSucceeded({ jobId: "j", fence: jobFence("j", "w", "t"), attempt: 1 })
     expect(scripted.ops[1]!.values).toMatchObject({ second: "w" })
     expect(scripted.ops[1]!.values).not.toHaveProperty("first")
     expect(scripted.ops[1]!.values).not.toHaveProperty("workerId")
@@ -84,7 +85,7 @@ describe("job store construction messages", () => {
     // A column object that is not the table's own is matched by physical name.
     const lookalike = pgTable("lookalike", { id: text("id"), jobId: text("job_id") })
     const byName = build(() => affected(1), { execMap: { ...execColumns, id: lookalike.id, jobId: lookalike.jobId } })
-    await byName.store.markSucceeded({ jobId: "j", workerId: "w", claimToken: "t", attempt: 1 })
+    await byName.store.markSucceeded({ jobId: "j", fence: jobFence("j", "w", "t"), attempt: 1 })
     expect(byName.ops[1]!.values).toMatchObject({ id: expect.any(String), jobId: "j" })
   })
 })
@@ -354,21 +355,21 @@ describe("job store claim ordering and partition SQL without a scope-key column"
 describe("job store lease renewal and release", () => {
   it("renewal only extends a live, owned, running claim and never shortens the lease", async () => {
     const f = build(() => affected(1))
-    expect(await f.store.renewLease({ jobId: "j", workerId: "w", claimToken: "t", extendByMs: 100 })).toBe(true)
+    expect(await f.store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: 100 })).toBe(true)
     expect(whereOf(f.ops[0])).toEqual({
       sql: `(${J}"id" = $1 and ${J}"lease_owner" = $2 and ${J}"claim_token" = $3 and ${J}"status" = $4 and ${J}"lease_expires_at" > now())`,
       params: ["j", "w", "t", "running"],
     })
     expect(Object.keys(f.ops[0]!.set as object)).toEqual(["leaseExpiresAt"])
     expect(sqlOf((f.ops[0]!.set as { leaseExpiresAt: unknown }).leaseExpiresAt)).toEqual({ sql: `GREATEST(${J}"lease_expires_at", now() + ($1 * interval '1 millisecond'))`, params: [100] })
-    expect(await f.store.renewLease({ jobId: "j", workerId: "w", claimToken: "t", extendByMs: 0 })).toBe(false)
-    expect(await f.store.renewLease({ jobId: "j", workerId: "w", claimToken: "t", extendByMs: Number.POSITIVE_INFINITY })).toBe(false)
+    expect(await f.store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: 0 })).toBe(false)
+    expect(await f.store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: Number.POSITIVE_INFINITY })).toBe(false)
     expect(f.ops).toHaveLength(1)
   })
 
   it("release is fenced, restores the attempt and truncates the reason to 512 characters", async () => {
     const f = build(() => affected(1))
-    expect(await f.store.release({ jobId: "j", workerId: "w", claimToken: "t", nextAttemptAt: RUN_AT, reason: "r".repeat(600) })).toEqual({ applied: true })
+    expect(await f.store.release({ jobId: "j", fence: jobFence("j", "w", "t"), nextAttemptAt: RUN_AT, reason: "r".repeat(600) })).toEqual({ applied: true })
     expect(whereOf(f.ops[0])).toEqual({
       sql: `(${J}"id" = $1 and ${J}"lease_owner" = $2 and ${J}"claim_token" = $3 and ${J}"status" = $4 and ${J}"lease_expires_at" > now())`,
       params: ["j", "w", "t", "running"],
@@ -382,7 +383,7 @@ describe("job store lease renewal and release", () => {
 })
 
 describe("job store best-effort transitions write exact fences, values and history", () => {
-  const args = { jobId: "j", workerId: "w", claimToken: "t", attempt: 2 }
+  const args = { jobId: "j", fence: jobFence("j", "w", "t"), attempt: 2 }
   // Completing, retrying and failing need a started attempt (a reservation has no started_at).
   const fence = `${J}"id" = $1 and ${J}"lease_owner" = $2 and ${J}"claim_token" = $3 and ${J}"attempts" = $4 and ${J}"started_at" is not null`
 
@@ -483,7 +484,7 @@ describe("job store cancel", () => {
 })
 
 describe("job store required-history transitions", () => {
-  const args = { jobId: "j", workerId: "w", claimToken: "t", attempt: 2 }
+  const args = { jobId: "j", fence: jobFence("j", "w", "t"), attempt: 2 }
   // Completing, retrying and failing need a started attempt (a reservation has no started_at).
   const fence = `${J}"id" = $1 and ${J}"lease_owner" = $2 and ${J}"claim_token" = $3 and ${J}"attempts" = $4 and ${J}"started_at" is not null`
 
@@ -518,10 +519,10 @@ describe("job store required-history transitions", () => {
     expect(f.ops).toEqual([])
   })
 
-  it("an unapplied atomic transition is LEASE_LOST and an atomic failure is a coded HISTORY_FAILED", async () => {
+  it("an unapplied atomic transition is fenced-out and an atomic failure is a coded HISTORY_FAILED", async () => {
     const unapplied = build(() => [], { history: "required", atomic: () => ({ applied: false, historyId: "x" }) })
-    expect(await unapplied.store.markRetrying({ ...args, error: "e", nextAttemptAt: RUN_AT })).toEqual({ applied: false, reason: "LEASE_LOST" })
-    expect(await unapplied.store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await unapplied.store.markRetrying({ ...args, error: "e", nextAttemptAt: RUN_AT })).toEqual({ applied: false, reason: "fenced-out" })
+    expect(await unapplied.store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "fenced-out" })
     const failing = build(() => [], { history: "required", atomic: () => { throw Object.assign(new Error("secret"), { code: "40001" }) } })
     for (const result of [
       await failing.store.markSucceeded(args),

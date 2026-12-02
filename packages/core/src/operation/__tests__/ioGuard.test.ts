@@ -105,7 +105,7 @@ describe("the I/O port inventory", () => {
       eventPublisher: { publish: 2 },
       deliveryRetention: { prune: 1 },
       inbox: { observe: 1, get: 1, claim: 4, renew: 3, acknowledge: 3, scheduleRetry: 5, deadLetter: 3, replay: 2 },
-      lease: { acquire: 3, renew: 2, release: 1, assertCurrent: 1 },
+      lease: { acquire: 3, renew: 3, release: 2, assertCurrent: 2 },
       jobStore: Object.fromEntries(["enqueue", "getById", "getByCorrelationId", "getLatestPriorScheduleExecution", "getByIdempotencyKey", "claimDue", "start", "renewLease", "markSucceeded", "markRetrying", "markFailed", "release", "cancel", "findPending", "countWithoutAuthority"].map((method) => [method, { field: 0 }])),
       jobRetention: { prune: 1 },
       jobProgress: { read: 1, write: 3 },

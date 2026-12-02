@@ -1,4 +1,5 @@
 import { expect, it } from "vitest"
+import { jobFence } from "../../src/fence-fixtures"
 import type { JobStore, StoredJob } from "@xonava/core/execution"
 import type { ReserveStartFixture } from "./reserveStartFixture.js"
 
@@ -24,7 +25,7 @@ export function defineReserveStartRaces(name: string, fixture: () => ReserveStar
     return ids
   }
   const claim = (workerId: string, limit = 1, leaseDurationMs = HOUR): Promise<StoredJob[]> => store().claimDue({ requester: SYSTEM, workerId, leaseDurationMs, limit, now: NOW })
-  const start = (job: StoredJob, workerId: string) => store().start!({ jobId: job.id, workerId, claimToken: job.claimToken!, now: NOW })
+  const start = (job: StoredJob, workerId: string) => store().start!({ jobId: job.id, fence: jobFence(job.id, workerId, job.claimToken!), now: NOW })
   const label = (): string => name
 
   it(`concurrent claimers reserve every job at most once and count no attempt (${label()})`, async () => {
@@ -41,7 +42,7 @@ export function defineReserveStartRaces(name: string, fixture: () => ReserveStar
       if (claimed.some((job) => job.id === id)) expect(row, id).toMatchObject({ status: "running", startedAt: null })
     }
     // Nothing was started, so nothing may complete.
-    for (const job of claimed) expect(await store().markSucceeded({ jobId: job.id, workerId: job.leaseOwner!, claimToken: job.claimToken!, attempt: 0 })).toMatchObject({ applied: false, reason: "LEASE_LOST" })
+    for (const job of claimed) expect(await store().markSucceeded({ jobId: job.id, fence: job.fence!, attempt: 0 })).toMatchObject({ applied: false, reason: "fenced-out" })
   })
 
   it(`concurrent starts of one reservation count exactly one attempt (${label()})`, async () => {
@@ -67,7 +68,7 @@ export function defineReserveStartRaces(name: string, fixture: () => ReserveStar
         applied++
         expect(row.attempts, "an applied start counts one attempt").toBe(1)
       } else {
-        expect(result.reason).toBe("LEASE_LOST")
+        expect(result.reason).toBe("fenced-out")
         expect(row.attempts, "a refused start spends nothing").toBe(0)
       }
       // Either way the job can be taken over: lapse it, claim it again, and the counter matches the starts so far.
@@ -103,14 +104,14 @@ export function defineReserveStartRaces(name: string, fixture: () => ReserveStar
       const [reserved] = await claim(`w${round}`)
       expect(reserved, `reservation ${round}`).toMatchObject({ id, reserved: true, currentAttempt: 0 })
       await fixture().expireLease(id!)
-      expect(await start(reserved!, `w${round}`)).toEqual({ applied: false, reason: "LEASE_LOST" })
+      expect(await start(reserved!, `w${round}`)).toEqual({ applied: false, reason: "fenced-out" })
     }
     expect(await fixture().row(id!)).toMatchObject({ status: "running", attempts: 0 })
     expect(await fixture().history(id!)).toEqual([])
     const [final] = await claim("final")
     const started = await start(final!, "final")
     expect(started).toMatchObject({ applied: true, job: { currentAttempt: 1 } })
-    expect(await store().markSucceeded({ jobId: id!, workerId: "final", claimToken: final!.claimToken!, attempt: 1 })).toMatchObject({ applied: true })
+    expect(await store().markSucceeded({ jobId: id!, fence: { ...final!.fence!, owner: "final" }, attempt: 1 })).toMatchObject({ applied: true })
     expect(await fixture().history(id!)).toEqual([{ attempt: 1, workerId: "final", status: "succeeded" }])
   })
 
@@ -157,14 +158,14 @@ export function defineReserveStartRaces(name: string, fixture: () => ReserveStar
 
     // A live legacy claim is a started attempt: it renews and completes with the attempt it already counted.
     expect(await store().getById({ id: active!, requester: SYSTEM })).toMatchObject({ status: "running", reserved: false, currentAttempt: 1, attemptsCompleted: 0 })
-    expect(await store().renewLease({ jobId: active!, workerId: "w-old", claimToken: "legacy-active", extendByMs: 1_000 })).toBe(true)
-    expect(await store().markSucceeded({ jobId: active!, workerId: "w-old", claimToken: "legacy-active", attempt: 1 })).toMatchObject({ applied: true })
+    expect(await store().renewLease({ jobId: active!, fence: jobFence(active!, "w-old", "legacy-active"), extendByMs: 1_000 })).toBe(true)
+    expect(await store().markSucceeded({ jobId: active!, fence: jobFence(active!, "w-old", "legacy-active"), attempt: 1 })).toMatchObject({ applied: true })
     expect(await fixture().history(active!)).toEqual([{ attempt: 1, workerId: "w-old", status: "succeeded" }])
 
     // It cannot be started again (that would count the attempt twice).
-    expect(await store().start!({ jobId: handedBack!, workerId: "w-old", claimToken: "legacy-handed-back" })).toEqual({ applied: false, reason: "INVALID_STATE" })
+    expect(await store().start!({ jobId: handedBack!, fence: jobFence(handedBack!, "w-old", "legacy-handed-back")})).toEqual({ applied: false, reason: "INVALID_STATE" })
     // Handing it back returns the attempt it counted.
-    expect(await store().release!({ jobId: handedBack!, workerId: "w-old", claimToken: "legacy-handed-back", nextAttemptAt: new Date(0), reason: "handed back" })).toMatchObject({ applied: true })
+    expect(await store().release!({ jobId: handedBack!, fence: jobFence(handedBack!, "w-old", "legacy-handed-back"), nextAttemptAt: new Date(0), reason: "handed back" })).toMatchObject({ applied: true })
     expect(await fixture().row(handedBack!)).toMatchObject({ status: "retrying", attempts: 0 })
 
     // A lapsed legacy claim already spent its attempt: the reclaim reserves the next one.

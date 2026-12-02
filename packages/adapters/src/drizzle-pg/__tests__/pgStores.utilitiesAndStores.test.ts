@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { ConfigurationError, ConflictError, StaleClaimError } from "@xonava/core/domain"
+import { jobFence } from "../../drizzle-shared/__tests__/fenceFixtures"
+import { ConfigurationError, ConflictError, FencedOutError, StaleClaimError } from "@xonava/core/domain"
 import { DrizzlePgJobProgressStore } from "../drizzleJobProgressStore"
 import { DrizzlePgSequenceStore, postgresSequenceSchemaSql, POSTGRES_SEQUENCE_SCHEMA_SQL } from "../drizzleSequenceStore"
 import { DrizzlePgTemporalHistoryStore, postgresTemporalSchemaSql, POSTGRES_TEMPORAL_SCHEMA_SQL } from "../drizzleTemporalHistoryStore"
@@ -115,7 +116,7 @@ describe("temporal history store", () => {
 })
 
 describe("job progress store", () => {
-  const fence = { jobId: "j1", workerId: "w1", claimToken: "tok", attempt: 2 }
+  const fence = { jobId: "j1", fence: jobFence("j1", "w1", "tok"), attempt: 2 }
   const progressRow = (overrides: Record<string, unknown> = {}) => ({ job_id: "j1", attempt: 2, sequence: "1", percent: "10", checkpoint: { step: 1 }, updated_at: at(5), ...overrides })
   const FENCE_SQL = `"id"=$1 AND "worker_id"=$2 AND "claim_token"=$3 AND "attempt"=$4 AND "lease_expires_at" > clock_timestamp()`
 
@@ -154,7 +155,7 @@ describe("job progress store", () => {
     expect(norm(owned.calls[1]!.sql)).toBe(`SELECT 1 FROM app.platform_jobs WHERE ${FENCE_SQL}`)
     expect(owned.calls[1]!.params).toEqual(["j1", "w1", "tok", 2])
     const lost = createScriptedPgPool(() => ({ rows: [], rowCount: 0 }))
-    await expect(new DrizzlePgJobProgressStore(lost.pool).write(fence, 1, { percent: 5 })).rejects.toThrow(new StaleClaimError("Job progress ownership was lost"))
+    await expect(new DrizzlePgJobProgressStore(lost.pool).write(fence, 1, { percent: 5 })).rejects.toThrow(new FencedOutError("Job progress ownership was lost", "job:j1"))
   })
 
   it("names the fence column that is unsafe or missing", () => {

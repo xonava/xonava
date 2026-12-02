@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { scheduleFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { SQLiteSyncDialect, sqliteTable, text, integer } from "drizzle-orm/sqlite-core"
 import type { SQL } from "drizzle-orm/sql/sql"
 import { createDrizzleScheduleStore, type DrizzleScheduleStoreConfig } from "../drizzleScheduleStore"
@@ -108,7 +109,7 @@ describe("D1 schedule store timezone resolution", () => {
     const claims = await createStore([schedule("platform-1", null, "Asia/Kolkata")]).claimDueSchedules(claimArgs)
 
     expect(claims[0]?.timezone).toBe("Asia/Kolkata")
-    expect(claims[0]?.claimToken).toEqual(expect.any(String))
+    expect(claims[0]?.fence.token).toEqual(expect.any(String))
   })
 
   it("uses the configured platform timezone only when the stored timezone is absent", async () => {
@@ -149,7 +150,7 @@ describe("D1 schedule store timezone resolution", () => {
     const now = new Date("2026-08-11T12:00:00.000Z")
 
     await expect(store.renewScheduleLease({
-      scheduleId: "platform-1", workerId: "worker-1", claimToken: "token", now,
+      scheduleId: "platform-1", fence: scheduleFence("platform-1", "worker-1", "token"), now,
       extendByMs: 0,
     })).resolves.toBe(false)
   })
@@ -160,13 +161,13 @@ describe("D1 schedule store timezone resolution", () => {
     const first = (await store.claimDueSchedules({ ...claimArgs, now }))[0]!
     const second = (await store.claimDueSchedules({ ...claimArgs, workerId: "worker-2", now: new Date(now.getTime() + 60_001) }))[0]!
 
-    expect(second.claimToken).not.toBe(first.claimToken)
+    expect(second.fence.token).not.toBe(first.fence.token)
     await expect(store.renewScheduleLease({
-      scheduleId: first.scheduleId, workerId: "worker-1", claimToken: first.claimToken,
+      scheduleId: first.scheduleId, fence: first.fence!,
       now: new Date(now.getTime() + 60_001), extendByMs: 60_000,
     })).resolves.toBe(false)
     await expect(store.advanceSchedule({
-      scheduleId: first.scheduleId, workerId: "worker-1", claimToken: first.claimToken,
+      scheduleId: first.scheduleId, fence: first.fence!,
       nextRunAt: new Date(now.getTime() + 180_000), lastRunAt: now, lastStatus: "succeeded",
     })).resolves.toBe(false)
   })
@@ -198,7 +199,7 @@ describe("D1 schedule store timezone resolution", () => {
     expect(first.length + second.length).toBe(1)
     const winner = first[0] ?? second[0]
     expect(row.leaseOwner).toBe(winner?.scheduleId === first[0]?.scheduleId ? "worker-1" : "worker-2")
-    expect(row.claimToken).toBe(winner?.claimToken)
+    expect(row.claimToken).toBe(winner?.fence.token)
   })
 
   it("recovers a partial claim after the claiming worker fails", async () => {
@@ -222,7 +223,7 @@ describe("D1 schedule store timezone resolution", () => {
     })
 
     expect(recovered).toHaveLength(2)
-    expect(recovered[0]?.claimToken).not.toBe("persisted-platform-1")
+    expect(recovered[0]?.fence.token).not.toBe("persisted-platform-1")
   })
 
   it("reclaims an expired lease at its exact expiry and repairs a missing expiry", async () => {
@@ -237,7 +238,7 @@ describe("D1 schedule store timezone resolution", () => {
     const claims = await store.claimDueSchedules({ ...claimArgs, workerId: "worker-2", now })
 
     expect(claims).toHaveLength(1)
-    expect(claims[0]?.claimToken).not.toBe("persisted-platform-1")
+    expect(claims[0]?.fence.token).not.toBe("persisted-platform-1")
 
     row.lastStatus = "running"
     row.leaseExpiresAt = null
@@ -246,7 +247,7 @@ describe("D1 schedule store timezone resolution", () => {
 
   it("uses numeric epoch milliseconds for lease expiry in claimDueSchedules (SQLite compatibility)", async () => {
     let capturedSet: Record<string, unknown> | undefined
-    const eligibleRow = { id: "sched-1", scope: "platform", jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "* * * * *", timezone: "UTC", overlapPolicy: "allow", misfirePolicy: "fire_now", nextRunAt: Date.now(), lastRunAt: null, lastStatus: null, enabled: true, failureCount: 0 }
+    const eligibleRow = { id: "sched-1", scope: "platform", jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "* * * * *", timezone: "UTC", overlapPolicy: "allow", misfirePolicy: "fire_now", nextRunAt: Date.now(), lastRunAt: null, lastStatus: null, enabled: true, failureCount: 0, claimToken: "tok" }
     const db = {
       select: vi.fn(() => ({
         from: vi.fn(() => ({
@@ -285,7 +286,7 @@ describe("D1 schedule store timezone resolution", () => {
     [1001, 1],
   ])("uses the exact %dms duration in schedule lease expiry SQL", async (ms) => {
     let capturedSet: Record<string, unknown> | undefined
-    const eligibleRow = { id: "sched-edge-1", scope: "platform", jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "* * * * *", timezone: "UTC", overlapPolicy: "allow", misfirePolicy: "fire_now", nextRunAt: Date.now(), lastRunAt: null, lastStatus: null, enabled: true, failureCount: 0 }
+    const eligibleRow = { id: "sched-edge-1", scope: "platform", jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "* * * * *", timezone: "UTC", overlapPolicy: "allow", misfirePolicy: "fire_now", nextRunAt: Date.now(), lastRunAt: null, lastStatus: null, enabled: true, failureCount: 0, claimToken: "tok" }
     const db = {
       select: vi.fn(() => ({
         from: vi.fn(() => ({
@@ -342,7 +343,7 @@ describe("D1 schedule store timezone resolution", () => {
     const store = createDrizzleScheduleStore(db, { ...config }, "UTC")
     const now = new Date("2026-08-11T12:00:00.000Z")
     await store.renewScheduleLease({
-      scheduleId: "sched-1", workerId: "worker-1", claimToken: "token", now, extendByMs: 90_000,
+      scheduleId: "sched-1", fence: scheduleFence("sched-1", "worker-1", "token"), now, extendByMs: 90_000,
     })
 
     expect(capturedSet).toBeDefined()
@@ -355,7 +356,7 @@ describe("D1 schedule store timezone resolution", () => {
     let capturedSet: Record<string, unknown> | undefined
     const db = { update: () => ({ set: (values: Record<string, unknown>) => { capturedSet = values; return { where: async () => ({ changes: 1 }) } } }) } as unknown as DrizzleSessionLike
     const store = createDrizzleScheduleStore(db, { ...config }, "UTC")
-    await store.renewScheduleLease({ scheduleId: "sched-1", workerId: "worker-1", claimToken: "token", now: new Date(), extendByMs: 1_000 })
+    await store.renewScheduleLease({ scheduleId: "sched-1", fence: scheduleFence("sched-1", "worker-1", "token"), now: new Date(), extendByMs: 1_000 })
     const rendered = new SQLiteSyncDialect().sqlToQuery(capturedSet!.leaseExpiresAt as SQL<unknown>)
     expect(rendered.sql.toLowerCase()).toMatch(/max\(.*lease_expires_at.*julianday/)
   })

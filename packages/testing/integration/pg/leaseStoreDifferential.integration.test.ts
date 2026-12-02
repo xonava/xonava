@@ -1,11 +1,13 @@
 import pg from "pg"
 import { afterAll, beforeAll, describe } from "vitest"
-import type { FencedLease } from "@xonava/core/events"
+import type {  } from "@xonava/core/events"
+import type { StoredLeaseView } from "../shared/leaseStoreDifferentialModel.js"
 import { createPgLeaseStore } from "@xonava/adapters/drizzle-pg"
 import { pgCertificationUrl } from "./database.js"
 import { defineLeaseConcurrency } from "../shared/leaseStoreDifferentialConcurrency.js"
 import { defineLeaseDifferential, defineLeaseRegressions, printCoverage, shiftTimestamps, type LeaseDriver } from "../shared/leaseStoreDifferential.js"
 import { keyOf } from "../shared/leaseStoreDifferentialModel.js"
+import { defineLeaseFencing } from "../shared/fencingContracts.js"
 
 const SCHEMA = "df_lease"
 const DDL = `DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; CREATE SCHEMA ${SCHEMA};
@@ -26,7 +28,7 @@ describe("PostgreSQL lease store differential", () => {
     },
     peek: async (resource) => {
       const result = await pool.query(`SELECT (SELECT lease FROM ${SCHEMA}.lease_records WHERE resource_key = $1) AS lease, floor(extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now_ms`, [keyOf(resource)])
-      const row = result.rows[0] as { lease: FencedLease | null; now_ms: number }
+      const row = result.rows[0] as { lease: StoredLeaseView | null; now_ms: number }
       return { lease: row.lease ?? null, nowMs: Number(row.now_ms) }
     },
   }
@@ -34,6 +36,7 @@ describe("PostgreSQL lease store differential", () => {
   beforeAll(async () => { await pool.query(DDL) })
   afterAll(async () => { printCoverage("pg"); await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
 
+  defineLeaseFencing("postgres", driver)
   defineLeaseRegressions(driver)
   defineLeaseDifferential(driver)
   defineLeaseConcurrency(driver)

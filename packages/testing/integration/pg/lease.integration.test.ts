@@ -17,12 +17,12 @@ describe("PostgreSQL fenced lease backend", () => {
     expect([first, second].filter(Boolean)).toHaveLength(1)
     const lease = (first ?? second)!
     expect(lease.fencingToken).toBe(1)
-    await leases.assertCurrent(lease)
-    const renewed = await leases.renew(lease, 120_000)
+    await leases.assertCurrent(lease.resource, lease.fence)
+    const renewed = await leases.renew(lease.resource, lease.fence, 120_000)
     expect(Date.parse(renewed.expiresAt)).toBeGreaterThan(Date.parse(lease.expiresAt))
-    await leases.release(lease)
-    await expect(leases.assertCurrent(lease)).rejects.toMatchObject({ code: "STALE_CLAIM" })
-    await expect(leases.release(lease)).rejects.toMatchObject({ code: "STALE_CLAIM" })
+    await leases.release(lease.resource, lease.fence)
+    await expect(leases.assertCurrent(lease.resource, lease.fence)).rejects.toMatchObject({ code: "STALE_CLAIM" })
+    await expect(leases.release(lease.resource, lease.fence)).rejects.toMatchObject({ code: "STALE_CLAIM" })
   })
 
   it("takes over an expired lease with a higher fencing token and a fresh claim token", async () => {
@@ -32,10 +32,10 @@ describe("PostgreSQL fenced lease backend", () => {
     await new Promise(resolve => setTimeout(resolve, 10))
     const second = (await leases.acquire(resource, "second", 60_000))!
     expect(second.fencingToken).toBe(first.fencingToken + 1)
-    expect(second.claimToken).not.toBe(first.claimToken)
-    await expect(leases.assertCurrent(first)).rejects.toMatchObject({ code: "STALE_CLAIM" })
-    await expect(leases.renew(first, 1000)).rejects.toMatchObject({ code: "STALE_CLAIM" })
-    await leases.assertCurrent(second)
+    expect(second.fence.token).not.toBe(first.fence.token)
+    await expect(leases.assertCurrent(first.resource, first.fence)).rejects.toMatchObject({ code: "STALE_CLAIM" })
+    await expect(leases.renew(first.resource, first.fence, 1000)).rejects.toMatchObject({ code: "STALE_CLAIM" })
+    await leases.assertCurrent(second.resource, second.fence)
   })
 
   it("reads backend time from the database and rejects unsafe table names", async () => {
@@ -56,8 +56,8 @@ describe("PostgreSQL fenced lease backend", () => {
     try {
       const leases = createPgLeaseStore(pool, { schema, tables: { leases: "alt_leases" } })
       const lease = await leases.acquire({ scopeId, namespace: "jobs", resourceId: "alt" }, "worker", 60_000)
-      await leases.assertCurrent(lease!)
-      await leases.release(lease!)
+      await leases.assertCurrent(lease!.resource, lease!.fence)
+      await leases.release(lease!.resource, lease!.fence)
       expect((await pool.query(`SELECT count(*)::int AS n FROM ${schema}.alt_leases`)).rows[0].n).toBe(1)
     } finally { await pool.query(`DROP SCHEMA ${schema} CASCADE`) }
   })

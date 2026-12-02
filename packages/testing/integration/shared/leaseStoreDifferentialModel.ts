@@ -1,4 +1,4 @@
-import { StaleClaimError } from "@xonava/core/domain"
+import { FencedOutError, createFencingToken, fencingResource, fencingTokensEqual, type FencingToken } from "@xonava/core/domain"
 import type { FencedLease, LeasePort, LeaseResourceKey } from "@xonava/core/events"
 import type { Rng } from "../../../core/src/__tests__/differential/harness.js"
 
@@ -36,7 +36,11 @@ export const CELLS: readonly LeaseResourceKey[] = [
 ]
 export const keyOf = (resource: LeaseResourceKey): string => `${resource.scopeId}:${resource.namespace}:${resource.resourceId}`
 
-export type Ref = "latest" | "previous" | "renewed" | "wrongToken" | "wrongFence" | "wrongOwner" | "forgedExpiry" | "unissued"
+/** The lease as a store persists it (the shape of the stored row). The public `FencedLease` carries the derived `fence` instead of `claimToken`. */
+export interface StoredLeaseView { readonly resource: LeaseResourceKey; readonly owner: string; readonly claimToken: string; readonly fencingToken: number; readonly acquiredAt: string; readonly expiresAt: string }
+export const leaseFenceFor = (resource: LeaseResourceKey, owner: string, token: string): FencingToken => createFencingToken(fencingResource("lease", resource.scopeId, resource.namespace, resource.resourceId), owner, token)
+
+export type Ref = "latest" | "previous" | "renewed" | "wrongToken" | "wrongResource" | "wrongOwner" | "forgedExpiry" | "unissued"
 export type Op =
   | { t: "acquire"; cell: number; owner: string; durationMs: number }
   | { t: "renew"; cell: number; ref: Ref; durationMs: number }
@@ -50,25 +54,28 @@ export interface LeaseSide {
   /** Moves the clock forward by shifting every stored timestamp ms into the past. */
   advance(ms: number): Promise<void>
   /** The stored lease of a resource (SQL, independent of the adapter) and the database clock in ms, read together. */
-  peek(resource: LeaseResourceKey): Promise<{ lease: FencedLease | null; nowMs: number }>
+  peek(resource: LeaseResourceKey): Promise<{ lease: StoredLeaseView | null; nowMs: number }>
 }
 
 const validDuration = (value: number): boolean => Number.isFinite(value) && value >= 1 && value <= DAY
 
 export class ModelLease implements LeaseSide {
   readonly store: LeasePort = this
-  private readonly rows = new Map<string, FencedLease>()
-  /** Highest fencing token ever granted per resource: survives release and expiry. */
+  private readonly rows = new Map<string, StoredLeaseView>()
+  /** Highest fencing counter ever granted per resource: survives release and expiry. */
   private readonly floor = new Map<string, number>()
   private tokens = 0
 
-  private live(resource: LeaseResourceKey): FencedLease | null {
+  private live(resource: LeaseResourceKey): StoredLeaseView | null {
     const lease = this.rows.get(keyOf(resource))
     return lease !== undefined && T0 < Date.parse(lease.expiresAt) ? lease : null
   }
-  private matches(resource: LeaseResourceKey, lease: FencedLease): FencedLease | null {
+  private matches(resource: LeaseResourceKey, fence: FencingToken): StoredLeaseView | null {
     const current = this.live(resource)
-    return current !== null && current.claimToken === lease.claimToken && current.fencingToken === lease.fencingToken && current.owner === lease.owner ? current : null
+    return current !== null && fencingTokensEqual(fence, leaseFenceFor(resource, current.owner, current.claimToken)) ? current : null
+  }
+  private publish(lease: StoredLeaseView): FencedLease {
+    return { resource: lease.resource, owner: lease.owner, fence: leaseFenceFor(lease.resource, lease.owner, lease.claimToken), fencingToken: lease.fencingToken, acquiredAt: lease.acquiredAt, expiresAt: lease.expiresAt }
   }
 
   async acquire(resource: LeaseResourceKey, owner: string, durationMs: number): Promise<FencedLease | null> {
@@ -78,29 +85,29 @@ export class ModelLease implements LeaseSide {
     const key = keyOf(resource)
     const fencingToken = (this.floor.get(key) ?? 0) + 1
     this.floor.set(key, fencingToken)
-    const lease: FencedLease = { resource, owner, claimToken: `m-${++this.tokens}`, fencingToken, acquiredAt: new Date(T0).toISOString(), expiresAt: new Date(T0 + durationMs).toISOString() }
+    const lease: StoredLeaseView = { resource, owner, claimToken: `m-${++this.tokens}`, fencingToken, acquiredAt: new Date(T0).toISOString(), expiresAt: new Date(T0 + durationMs).toISOString() }
     this.rows.set(key, lease)
-    return lease
+    return this.publish(lease)
   }
-  async renew(lease: FencedLease, durationMs: number): Promise<FencedLease> {
+  async renew(resource: LeaseResourceKey, fence: FencingToken, durationMs: number): Promise<FencedLease> {
     if (!validDuration(durationMs)) throw new Error("duration")
-    const current = this.matches(lease.resource, lease)
-    if (current === null) throw new StaleClaimError()
+    const current = this.matches(resource, fence)
+    if (current === null) throw new FencedOutError()
     const next = { ...current, expiresAt: new Date(T0 + durationMs).toISOString() }
-    this.rows.set(keyOf(lease.resource), next)
-    return next
+    this.rows.set(keyOf(resource), next)
+    return this.publish(next)
   }
-  async release(lease: FencedLease): Promise<void> {
-    if (this.matches(lease.resource, lease) === null) throw new StaleClaimError()
-    this.rows.delete(keyOf(lease.resource))
+  async release(resource: LeaseResourceKey, fence: FencingToken): Promise<void> {
+    if (this.matches(resource, fence) === null) throw new FencedOutError()
+    this.rows.delete(keyOf(resource))
   }
-  async assertCurrent(lease: FencedLease): Promise<void> {
-    if (this.matches(lease.resource, lease) === null) throw new StaleClaimError()
+  async assertCurrent(resource: LeaseResourceKey, fence: FencingToken): Promise<void> {
+    if (this.matches(resource, fence) === null) throw new FencedOutError()
   }
   async advance(ms: number): Promise<void> {
     for (const [key, lease] of this.rows) this.rows.set(key, { ...lease, acquiredAt: new Date(Date.parse(lease.acquiredAt) - ms).toISOString(), expiresAt: new Date(Date.parse(lease.expiresAt) - ms).toISOString() })
   }
-  async peek(resource: LeaseResourceKey): Promise<{ lease: FencedLease | null; nowMs: number }> {
+  async peek(resource: LeaseResourceKey): Promise<{ lease: StoredLeaseView | null; nowMs: number }> {
     return { lease: this.rows.get(keyOf(resource)) ?? null, nowMs: T0 }
   }
 }
@@ -108,13 +115,13 @@ export class ModelLease implements LeaseSide {
 const minutes = (ms: number): number => Math.round(ms / MINUTE)
 
 /** Driver-independent view of a lease: tokens by order of issue, times in whole minutes relative to the database clock. */
-export function leaseView(lease: FencedLease | null, tokenIndex: (token: string) => number, nowMs: number): unknown {
+export function leaseView(lease: StoredLeaseView | null, tokenIndex: (token: string) => number, nowMs: number): unknown {
   if (lease === null) return null
   return { owner: lease.owner, fence: lease.fencingToken, token: tokenIndex(lease.claimToken), acquiredMin: minutes(Date.parse(lease.acquiredAt) - nowMs), expiresMin: minutes(Date.parse(lease.expiresAt) - nowMs) }
 }
 
 /** What an observer sees of the stored row: only a lease that has not lapsed counts as held. */
-export function heldView(lease: FencedLease | null, tokenIndex: (token: string) => number, nowMs: number): unknown {
+export function heldView(lease: StoredLeaseView | null, tokenIndex: (token: string) => number, nowMs: number): unknown {
   return lease !== null && nowMs < Date.parse(lease.expiresAt) ? leaseView(lease, tokenIndex, nowMs) : null
 }
 
@@ -123,7 +130,7 @@ export function heldView(lease: FencedLease | null, tokenIndex: (token: string) 
 export function generateOp(rng: Rng): Op {
   const cell = rng.int(CELLS.length)
   const roll = rng.int(100)
-  const ref = (): Ref => rng.pick<Ref>(["latest", "latest", "latest", "latest", "previous", "renewed", "wrongToken", "wrongFence", "wrongOwner", "forgedExpiry", "unissued"])
+  const ref = (): Ref => rng.pick<Ref>(["latest", "latest", "latest", "latest", "previous", "renewed", "wrongToken", "wrongResource", "wrongOwner", "forgedExpiry", "unissued"])
   if (roll < 30) {
     const owner = rng.bool(0.04) ? "" : rng.pick(OWNERS)
     const durationMs = rng.bool(0.06) ? rng.pick([0, -5, DAY + 1]) : rng.pick(DURATIONS)

@@ -1,4 +1,5 @@
 import { expect, it } from "vitest"
+import { workflowFence } from "../../src/fence-fixtures"
 import { applyWorkflowStep, cancelWorkflow, scheduleWorkflowRetry, type WorkflowInstance, type WorkflowStore } from "@xonava/core/workflow"
 import type { ExecutionScope } from "@xonava/core/domain"
 import { createRng, hashSeed, scaledRuns } from "../../../core/src/__tests__/differential/harness.js"
@@ -43,7 +44,7 @@ export async function claim(store: WorkflowStore, id: string, workerId = "signal
   const claims = await store.claimDue({ workerId, limit: 1000, leaseDurationMs: 60_000 })
   const found = claims.find((entry) => entry.instance.id === id)
   expect(found, `claim ${id}`).toBeDefined()
-  return { claim: found!, fence: { instanceId: id, workerId, claimToken: found!.claimToken, revision: found!.instance.revision } }
+  return { claim: found!, fence: { instanceId: id, fence: workflowFence(id, workerId, found!.fence.token), revision: found!.instance.revision } }
 }
 
 const waitFor = (instance: WorkflowInstance, signal: string): WorkflowInstance => applyWorkflowStep(instance, { kind: "wait", signal }, new Date())
@@ -67,7 +68,7 @@ export function registerWorkflowSignalBufferingTests(getHarness: () => SignalBuf
     // The signal arrives while the step is still running: stored pending, nothing else changes (the running claim stays valid).
     expect(await store.deliverSignal({ id: `${id}-sig`, instanceId: id, name: "go", payload: { n: 1 } })).toEqual({ delivered: true, duplicate: false })
     const during = await store.get(id)
-    expect(during).toMatchObject({ status: "pending", revision: running.instance.revision, leaseOwner: "signals", claimToken: fence.claimToken })
+    expect(during).toMatchObject({ status: "pending", revision: running.instance.revision, leaseOwner: "signals", claimToken: fence.fence.token })
     expect(await store.assertLease(fence)).toBe(true)
 
     expect(await store.commit(fence, waitFor(running.instance, "go"))).toBe(true)
@@ -155,7 +156,7 @@ export function registerWorkflowSignalBufferingTests(getHarness: () => SignalBuf
     for (const id of [a, b, other]) {
       const running = claims.find((entry) => entry.instance.id === id)!
       expect(running, `claim ${id}`).toBeDefined()
-      const fence = { instanceId: id, workerId: `${prefix}-scope`, claimToken: running.claimToken, revision: running.instance.revision }
+      const fence = { instanceId: id, fence: workflowFence(id, `${prefix}-scope`, running.fence.token), revision: running.instance.revision }
       expect(await store.commit(fence, waitFor(running.instance, "go"))).toBe(true)
       expect(await store.get(id)).toMatchObject({ status: "pending", resumeSignalId: shared })
     }
@@ -170,7 +171,7 @@ export function registerWorkflowSignalBufferingTests(getHarness: () => SignalBuf
     for (const id of [c, d]) {
       const running = waits.find((entry) => entry.instance.id === id)!
       expect(running, `claim ${id}`).toBeDefined()
-      const fence = { instanceId: id, workerId: `${prefix}-scope-wait`, claimToken: running.claimToken, revision: running.instance.revision }
+      const fence = { instanceId: id, fence: workflowFence(id, `${prefix}-scope-wait`, running.fence.token), revision: running.instance.revision }
       expect(await store.commit(fence, waitFor(running.instance, "go"))).toBe(true)
     }
     expect(await store.deliverSignal({ id: shared, instanceId: c, name: "go", payload: {} })).toEqual({ delivered: true, duplicate: false })
@@ -310,7 +311,7 @@ export function registerWorkflowSignalBufferingTests(getHarness: () => SignalBuf
     const { claim: running, fence } = await claim(store, id)
     await store.deliverSignal({ id: `${id}-sig`, instanceId: id, name: "go", payload: {} })
     const before = await store.get(id)
-    expect(await store.commit({ ...fence, claimToken: "someone-else" }, waitFor(running.instance, "go"))).toBe(false)
+    expect(await store.commit({ ...fence, fence: { ...fence.fence, token: "someone-else" } }, waitFor(running.instance, "go"))).toBe(false)
     expect(await store.commit({ ...fence, revision: fence.revision - 1 }, waitFor(running.instance, "go"))).toBe(false)
     expect(await store.get(id)).toEqual(before)
     expect((await harness.receipts([id]))[0]).toMatchObject({ consumed: false, consumedRevision: null })

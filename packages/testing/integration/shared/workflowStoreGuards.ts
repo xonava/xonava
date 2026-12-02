@@ -5,7 +5,7 @@ async function claimOne(store: WorkflowStore, id: string) {
   const claims = await store.claimDue({ workerId: "guards", limit: 10, leaseDurationMs: 60_000 })
   const claim = claims.find((entry) => entry.instance.id === id)
   expect(claim, `claim ${id}`).toBeDefined()
-  return { claim: claim!, fence: { instanceId: id, workerId: "guards", claimToken: claim!.claimToken, revision: claim!.instance.revision } }
+  return { claim: claim!, fence: { instanceId: id, fence: claim!.fence!, revision: claim!.instance.revision } }
 }
 
 /**

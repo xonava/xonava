@@ -1,4 +1,5 @@
 import { expect, it } from "vitest"
+import { jobFence } from "../../src/fence-fixtures"
 import type { JobProgress, JobProgressPort } from "@xonava/core/execution"
 import { forAllAsync, scaledRuns, type Rng } from "../../../core/src/__tests__/differential/harness.js"
 import { TIMING_SCALE } from "../../../core/src/__tests__/timing.js"
@@ -31,7 +32,7 @@ export interface JobProgressStoreDifferentialDriver {
 
 export const PROPERTY_TIMEOUT_MS = Math.ceil(300_000 * Math.max(1, scaledRuns(100) / 100) * TIMING_SCALE)
 
-const ERRORS = ["ConfigurationError", "StaleClaimError", "ConflictError"] as const
+const ERRORS = ["ConfigurationError", "FencedOutError", "ConflictError"] as const
 
 function errorOutcome(error: unknown): Outcome {
   const name = error instanceof Error ? error.name : ""
@@ -48,7 +49,7 @@ function view(progress: JobProgress | null): Outcome {
 
 async function write(store: JobProgressPort, job: string, fence: Fence, expected: number, progress: ProgressSpec): Promise<{ outcome: Outcome; updatedAt?: string }> {
   try {
-    const result = await store.write({ jobId: job, workerId: fence.worker, claimToken: fence.token, attempt: fence.attempt }, expected, progress)
+    const result = await store.write({ jobId: job, fence: jobFence(job, fence.worker, fence.token), attempt: fence.attempt }, expected, progress)
     return { outcome: view(result), updatedAt: result.updatedAt }
   } catch (error) {
     return { outcome: errorOutcome(error) }
@@ -116,7 +117,7 @@ interface ReportersCase { reporters: number; rounds: number; intruders: number; 
  * `rounds` writes (a ConflictError means another reporter advanced first). Nothing may be lost: the landed writes
  * hold exactly the sequences 1..n with no duplicate, the stored row is the write holding sequence n, and percent never
  * regresses along the sequence. Readers running alongside see non-decreasing sequences and whole rows only. Intruders
- * hold a wrong claim token and must always lose with a StaleClaimError without disturbing anything.
+ * hold a wrong claim token and must always lose with a FencedOutError without disturbing anything.
  */
 export function defineConcurrentReporters(driver: JobProgressStoreDifferentialDriver): void {
   it(`concurrent reporters lose no progress and never regress it (${driver.label})`, async () => {
@@ -148,7 +149,7 @@ export function defineConcurrentReporters(driver: JobProgressStoreDifferentialDr
       const intruder = async (id: number): Promise<void> => {
         for (let i = 0; i < c.rounds; i++) {
           const { outcome } = await write(driver.store, JOB, { ...FENCE, token: `intruder-${id}` }, (await driver.store.read(JOB))?.sequence ?? 0, { percent: 100, checkpoint: { intruder: id } })
-          expect(outcome, `intruder ${id}`).toEqual({ error: "StaleClaimError" })
+          expect(outcome, `intruder ${id}`).toEqual({ error: "FencedOutError" })
         }
       }
       const reader = async (id: number): Promise<void> => {
@@ -187,7 +188,7 @@ interface RaceCase { writers: number; start: number; stale: number; withRow: boo
 
 /**
  * Every writer names the same expected sequence at once: exactly one wins with the next sequence and the rest lose
- * with a ConflictError (compare-and-set), writers with a stale claim lose with a StaleClaimError, and the row holds
+ * with a ConflictError (compare-and-set), writers with a stale claim lose with a FencedOutError, and the row holds
  * exactly the winner's progress. Covers both the first write (no row yet) and an update.
  */
 export function defineSequenceRace(driver: JobProgressStoreDifferentialDriver): void {
@@ -206,7 +207,7 @@ export function defineSequenceRace(driver: JobProgressStoreDifferentialDriver): 
       const winners = results.slice(0, c.writers).flatMap((result, id) => ("ok" in result.outcome ? [{ id, ok: result.outcome.ok! }] : []))
       expect(winners, "exactly one winner").toHaveLength(1)
       for (const result of results.slice(0, c.writers)) if ("error" in result.outcome) expect(result.outcome).toEqual({ error: "ConflictError" })
-      for (const result of results.slice(c.writers)) expect(result.outcome).toEqual({ error: "StaleClaimError" })
+      for (const result of results.slice(c.writers)) expect(result.outcome).toEqual({ error: "FencedOutError" })
       const winner = winners[0]!
       expect(winner.ok.sequence).toBe(c.start + 1)
       expect(await driver.dump()).toEqual([{ jobId: JOB, attempt: FENCE.attempt, sequence: c.start + 1, percent: 10 + winner.id, checkpoint: { writer: winner.id } }])
@@ -276,7 +277,7 @@ export function defineJobProgressRegressions(driver: JobProgressStoreDifferentia
     await write(driver.store, JOB, FENCE, 0, { percent: 10, checkpoint: { cursor: 1 } })
     const next: Fence = { worker: "w2", token: "tok-2", attempt: 3 }
     await driver.claim(JOB, { ...next, live: true })
-    expect((await write(driver.store, JOB, FENCE, 1, { percent: 20 })).outcome).toEqual({ error: "StaleClaimError" })
+    expect((await write(driver.store, JOB, FENCE, 1, { percent: 20 })).outcome).toEqual({ error: "FencedOutError" })
     expect((await write(driver.store, JOB, next, 1, { percent: 30 })).outcome).toMatchObject({ ok: { sequence: 2, attempt: 3, percent: 30 } })
     expect(await driver.dump()).toEqual([{ jobId: JOB, attempt: 3, sequence: 2, percent: 30, checkpoint: null }])
   })
@@ -284,7 +285,7 @@ export function defineJobProgressRegressions(driver: JobProgressStoreDifferentia
   it(`an expired lease is stale even for the claim holder, and the claim works again once renewed (${driver.label})`, async () => {
     await setup()
     await driver.setLease(JOB, false)
-    expect((await write(driver.store, JOB, FENCE, 0, { percent: 10 })).outcome).toEqual({ error: "StaleClaimError" })
+    expect((await write(driver.store, JOB, FENCE, 0, { percent: 10 })).outcome).toEqual({ error: "FencedOutError" })
     expect(await driver.dump()).toEqual([])
     await driver.setLease(JOB, true)
     expect((await write(driver.store, JOB, FENCE, 0, { percent: 10 })).outcome).toMatchObject({ ok: { sequence: 1 } })
@@ -293,8 +294,8 @@ export function defineJobProgressRegressions(driver: JobProgressStoreDifferentia
   it(`the stale claim wins over a sequence conflict, and unknown jobs are stale (${driver.label})`, async () => {
     await setup()
     await write(driver.store, JOB, FENCE, 0, { percent: 10 })
-    expect((await write(driver.store, JOB, { ...FENCE, token: "other" }, 0, { percent: 20 })).outcome).toEqual({ error: "StaleClaimError" })
-    expect((await write(driver.store, "no-such-job", FENCE, 0, { percent: 20 })).outcome).toEqual({ error: "StaleClaimError" })
+    expect((await write(driver.store, JOB, { ...FENCE, token: "other" }, 0, { percent: 20 })).outcome).toEqual({ error: "FencedOutError" })
+    expect((await write(driver.store, "no-such-job", FENCE, 0, { percent: 20 })).outcome).toEqual({ error: "FencedOutError" })
     expect(await driver.store.read("no-such-job")).toBeNull()
   })
 
@@ -302,9 +303,9 @@ export function defineJobProgressRegressions(driver: JobProgressStoreDifferentia
     await driver.reset()
     await driver.claim("job-a", { worker: "w1", token: "tok-1", attempt: 1, live: true })
     for (const fence of [{ worker: "W1", token: "tok-1" }, { worker: "w1 ", token: "tok-1" }, { worker: "w1", token: "TOK-1" }, { worker: "w1", token: "tok-1 " }, { worker: "wé", token: "tok-1" }]) {
-      expect((await write(driver.store, "job-a", { ...fence, attempt: 1 }, 0, { percent: 1 })).outcome, JSON.stringify(fence)).toEqual({ error: "StaleClaimError" })
+      expect((await write(driver.store, "job-a", { ...fence, attempt: 1 }, 0, { percent: 1 })).outcome, JSON.stringify(fence)).toEqual({ error: "FencedOutError" })
     }
-    for (const job of ["Job-a", "job-a ", "jöb"]) expect((await write(driver.store, job, { worker: "w1", token: "tok-1", attempt: 1 }, 0, { percent: 1 })).outcome, JSON.stringify(job)).toEqual({ error: "StaleClaimError" })
+    for (const job of ["Job-a", "job-a ", "jöb"]) expect((await write(driver.store, job, { worker: "w1", token: "tok-1", attempt: 1 }, 0, { percent: 1 })).outcome, JSON.stringify(job)).toEqual({ error: "FencedOutError" })
     expect(await driver.dump()).toEqual([])
     await driver.claim("Job-a", { worker: "w1", token: "tok-1", attempt: 1, live: true })
     await driver.claim("job-a ", { worker: "w1", token: "tok-1", attempt: 1, live: true })

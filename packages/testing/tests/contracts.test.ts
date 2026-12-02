@@ -1,4 +1,6 @@
-import { OptimisticConcurrencyError } from "@xonava/core/domain"
+import { OptimisticConcurrencyError, fencingTokensEqual, type FencingToken } from "@xonava/core/domain"
+import { scheduleFence } from "../src/fence-fixtures"
+import { createMemoryJobStore, createReservingMemoryJobStore } from "./memoryJobStores"
 import type { AtomicBatchPlan, EntityDescriptor, PersistenceProvider, UnversionedRepository } from "@xonava/core/persistence"
 import { pageInMemoryRows } from "./inMemoryPaging"
 import {
@@ -138,170 +140,16 @@ function createTenantProvider(provider: PersistenceProvider, tenantId: string): 
   return createTenantScopedPersistenceProvider(provider, tenantId)
 }
 
-function createMemoryJobStore(): Omit<JobStore, "start" | "capabilities"> {
-  const jobs = new Map<string, StoredJob>()
-  let nextId = 0
-  let nextToken = 0
-  const requesterTenant = (requester: { scope: string; tenantId?: string }) => requester.scope === "tenant" ? requester.tenantId ?? null : null
-  const store: Omit<JobStore, "start" | "capabilities"> = {
-    enqueue: async ({ requester, job }: Parameters<JobStore["enqueue"]>[0]) => {
-      const id = `job-${++nextId}`
-      const stored: StoredJob = {
-        id, jobType: job.jobType, jobVersion: job.jobVersion,
-        tenantId: job.executionScope.kind === "tenant" ? job.executionScope.tenantId : null,
-        scope: job.executionScope.kind, executionScope: job.executionScope,
-        payload: JSON.stringify(job.payload), status: "pending",
-        priority: job.priority ?? 0, attemptsCompleted: 0, currentAttempt: 0, maxAttempts: job.maxAttempts ?? 3, runAt: job.runAt ?? new Date(0), nextAttemptAt: null,
-        partitionKey: job.partitionKey ?? null,
-        leaseOwner: null, leaseExpiresAt: null, claimToken: null, idempotencyKey: job.idempotencyKey ?? null, fingerprint: "memory-contract-v1", correlationId: job.correlationId ?? null,
-        lastError: null, resultPayload: null, metadata: job.metadata ?? null, createdAt: new Date(), startedAt: null, completedAt: null,
-      }
-      if (requesterTenant(requester) !== null && requesterTenant(requester) !== stored.tenantId) throw new Error("tenant mismatch")
-      jobs.set(id, stored)
-      return stored
-    },
-    getById: async ({ id }) => jobs.get(id) ?? null,
-    getByCorrelationId: async ({ correlationId }) => [...jobs.values()].filter((job) => job.correlationId === correlationId),
-    getLatestPriorScheduleExecution: async ({ scheduleId, beforeOccurrence, requester }) => {
-      const correlationId = `sched:${scheduleId}`
-      const requesterTenant = (r: { scope: string; tenantId?: string }) => r.scope === "tenant" ? r.tenantId ?? null : null
-      const scope = requester.scope
-      const tenantId = requesterTenant(requester)
-      const prior = [...jobs.values()]
-        .filter((job) => job.correlationId === correlationId && job.scope === scope && (tenantId === null || job.tenantId === tenantId) && job.runAt.getTime() < beforeOccurrence.getTime())
-        .sort((a, b) => b.runAt.getTime() - a.runAt.getTime())[0]
-      return prior ?? null
-    },
-    getByIdempotencyKey: async ({ key }) => [...jobs.values()].find((job) => job.idempotencyKey === key) ?? null,
-    claimDue: async ({ workerId, leaseDurationMs, now = new Date() }) => {
-      const job = [...jobs.values()].find((candidate) => (candidate.status === "pending" || candidate.status === "retrying" || (candidate.status === "running" && (candidate.leaseExpiresAt?.getTime() ?? 0) <= now.getTime())))
-      if (!job) return []
-      job.status = "running"
-      job.currentAttempt += 1
-      job.leaseOwner = workerId
-      job.claimToken = `claim-${++nextToken}`
-      job.leaseExpiresAt = new Date(now.getTime() + leaseDurationMs)
-      return [{ ...job }]
-    },
-    renewLease: async ({ jobId, workerId, claimToken, extendByMs }) => {
-      const job = jobs.get(jobId)
-      if (!job || job.status !== "running" || job.leaseOwner !== workerId || job.claimToken !== claimToken) return false
-      job.leaseExpiresAt = new Date(Date.now() + extendByMs)
-      return true
-    },
-    markSucceeded: async ({ jobId, workerId, claimToken, attempt, result }) => {
-      const job = jobs.get(jobId)
-      if (!job || job.status !== "running" || job.leaseOwner !== workerId || job.claimToken !== claimToken || job.currentAttempt !== attempt) return { applied: false, reason: "LEASE_LOST" as const }
-      job.status = "succeeded"
-      job.resultPayload = result ? JSON.stringify(result) : null
-      return { applied: true }
-    },
-    markRetrying: async () => ({ applied: false, reason: "LEASE_LOST" as const }),
-    markFailed: async () => ({ applied: false, reason: "LEASE_LOST" as const }),
-    cancel: async () => ({ applied: false, reason: "LEASE_LOST" as const }),
-    findPending: async () => [],
-  }
-  return store
-}
-
-/** A caller-clocked in-memory store that follows the reserve/start port: claimDue reserves, start counts the attempt. */
-function createReservingMemoryJobStore(): JobStore {
-  const jobs = new Map<string, StoredJob>()
-  let nextId = 0
-  let nextToken = 0
-  let clock = 0
-  const view = (job: StoredJob): StoredJob => {
-    const reserved = job.status === "running" && job.startedAt === null
-    return { ...job, reserved, attemptsCompleted: reserved ? job.currentAttempt : Math.max(0, job.currentAttempt - 1) }
-  }
-  const live = (job: StoredJob | undefined, workerId: string, claimToken: string): job is StoredJob =>
-    job !== undefined && job.status === "running" && job.leaseOwner === workerId && job.claimToken === claimToken && (job.leaseExpiresAt?.getTime() ?? 0) > clock
-  const finish = (job: StoredJob, status: StoredJob["status"]): void => {
-    Object.assign(job, { status, leaseOwner: null, claimToken: null, leaseExpiresAt: null, completedAt: status === "retrying" ? null : new Date(clock) })
-  }
-  const store: JobStore = {
-    ...createMemoryJobStore(),
-    capabilities: { reserveStart: true, atomicTerminalHistory: false },
-    enqueue: async ({ job }) => {
-      const id = `job-${++nextId}`
-      const stored: StoredJob = {
-        id, jobType: job.jobType, jobVersion: job.jobVersion, tenantId: null, scope: job.executionScope.kind, executionScope: job.executionScope, payload: JSON.stringify(job.payload), status: "pending",
-        priority: 0, attemptsCompleted: 0, currentAttempt: 0, maxAttempts: job.maxAttempts ?? 3, runAt: job.runAt ?? new Date(0), nextAttemptAt: job.runAt ?? new Date(0), partitionKey: null,
-        leaseOwner: null, leaseExpiresAt: null, claimToken: null, idempotencyKey: null, fingerprint: "memory-reserve-v1", correlationId: null,
-        lastError: null, resultPayload: null, metadata: null, createdAt: new Date(0), startedAt: null, completedAt: null,
-      }
-      jobs.set(id, stored)
-      return view(stored)
-    },
-    getById: async ({ id }) => (jobs.has(id) ? view(jobs.get(id)!) : null),
-    claimDue: async ({ workerId, leaseDurationMs, now = new Date() }) => {
-      clock = Math.max(clock, now.getTime())
-      const job = [...jobs.values()].find((candidate) => candidate.currentAttempt < (candidate.maxAttempts ?? 3) && (
-        ((candidate.status === "pending" || candidate.status === "retrying") && (candidate.nextAttemptAt?.getTime() ?? 0) <= now.getTime())
-        || (candidate.status === "running" && (candidate.leaseExpiresAt?.getTime() ?? 0) <= now.getTime())))
-      if (!job) return []
-      Object.assign(job, { status: "running", leaseOwner: workerId, claimToken: `claim-${++nextToken}`, leaseExpiresAt: new Date(now.getTime() + leaseDurationMs), startedAt: null, nextAttemptAt: null })
-      return [view(job)]
-    },
-    start: async ({ jobId, workerId, claimToken, now }) => {
-      const job = jobs.get(jobId)
-      if (!live(job, workerId, claimToken)) return { applied: false, reason: "LEASE_LOST" }
-      if (job.startedAt !== null) return { applied: false, reason: "INVALID_STATE" }
-      Object.assign(job, { currentAttempt: job.currentAttempt + 1, startedAt: now ?? new Date(clock) })
-      return { applied: true, job: view(job) }
-    },
-    renewLease: async ({ jobId, workerId, claimToken, extendByMs }) => {
-      const job = jobs.get(jobId)
-      if (!live(job, workerId, claimToken)) return false
-      job.leaseExpiresAt = new Date(clock + extendByMs)
-      return true
-    },
-    markSucceeded: async ({ jobId, workerId, claimToken, attempt }) => {
-      const job = jobs.get(jobId)
-      if (!live(job, workerId, claimToken) || job.startedAt === null || job.currentAttempt !== attempt) return { applied: false, reason: "LEASE_LOST" as const }
-      finish(job, "succeeded")
-      return { applied: true }
-    },
-    markRetrying: async ({ jobId, workerId, claimToken, attempt, nextAttemptAt, error }) => {
-      const job = jobs.get(jobId)
-      if (!live(job, workerId, claimToken) || job.startedAt === null || job.currentAttempt !== attempt || attempt >= (job.maxAttempts ?? 3)) return { applied: false, reason: "LEASE_LOST" as const }
-      Object.assign(job, { nextAttemptAt, lastError: error })
-      finish(job, "retrying")
-      return { applied: true }
-    },
-    markFailed: async ({ jobId, workerId, claimToken, attempt, status, error }) => {
-      const job = jobs.get(jobId)
-      if (!live(job, workerId, claimToken) || job.startedAt === null || job.currentAttempt !== attempt) return { applied: false, reason: "LEASE_LOST" as const }
-      job.lastError = error
-      finish(job, status)
-      return { applied: true }
-    },
-    release: async ({ jobId, workerId, claimToken, nextAttemptAt, reason }) => {
-      const job = jobs.get(jobId)
-      if (!live(job, workerId, claimToken)) return { applied: false, reason: "LEASE_LOST" as const }
-      Object.assign(job, { currentAttempt: job.startedAt !== null ? Math.max(0, job.currentAttempt - 1) : job.currentAttempt, nextAttemptAt, lastError: reason })
-      finish(job, "retrying")
-      return { applied: true }
-    },
-    cancel: async ({ jobId }) => {
-      const job = jobs.get(jobId)
-      if (!job || ["succeeded", "failed", "dead_letter", "cancelled"].includes(job.status)) return { applied: false, reason: "INVALID_STATE" as const }
-      finish(job, "cancelled")
-      return { applied: true }
-    },
-  }
-  return store
-}
-
 function createMemoryScheduleStore(): ScheduleStore {
   const now = new Date("2026-08-10T12:00:00.000Z")
   let claimToken = ""
   let leaseExpiresAt = 0
   let owner = ""
   let nextToken = 0
+  const held = (fence: { resource: string; owner: string; token: string }): boolean => fencingTokensEqual(fence, scheduleFence("schedule-1", owner, claimToken))
   const claim = (token: string): FencedScheduleClaim => ({
     scheduleId: "schedule-1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "contract.job", jobVersion: 1, tenantId: null, payload: "{}", cronExpression: "* * * * *", timezone: "UTC",
-    overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: now, lastRunAt: null, lastStatus: "running", consecutiveFailures: 0, claimToken: token,
+    overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: now, lastRunAt: null, lastStatus: "running", consecutiveFailures: 0, fence: scheduleFence("schedule-1", owner, token),
   })
   return {
     claimDueSchedules: async ({ workerId, leaseDurationMs, now: requestedNow = now }) => {
@@ -311,14 +159,14 @@ function createMemoryScheduleStore(): ScheduleStore {
       leaseExpiresAt = requestedNow.getTime() + leaseDurationMs
       return [claim(claimToken)]
     },
-    renewScheduleLease: async ({ workerId, claimToken: token, now: requestedNow, extendByMs }) => {
-      if (owner !== workerId || claimToken !== token || leaseExpiresAt <= requestedNow.getTime()) return false
+    renewScheduleLease: async ({ fence, now: requestedNow, extendByMs }) => {
+      if (!held(fence) || leaseExpiresAt <= requestedNow.getTime()) return false
       leaseExpiresAt = requestedNow.getTime() + extendByMs
       return true
     },
-    advanceSchedule: async ({ workerId, claimToken: token }) => owner === workerId && claimToken === token,
-    releaseSchedule: async ({ workerId, claimToken: token }) => {
-      const applied = owner === workerId && claimToken === token
+    advanceSchedule: async ({ fence }) => held(fence),
+    releaseSchedule: async ({ fence }) => {
+      const applied = held(fence)
       if (applied) leaseExpiresAt = 0
       return applied
     },

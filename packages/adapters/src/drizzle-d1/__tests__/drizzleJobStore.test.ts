@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { jobFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { SQLiteSyncDialect, integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import type { SQL } from "drizzle-orm/sql/sql"
 import { ConfigurationError, encodeExecutionScopeId } from "@xonava/core/domain"
@@ -189,12 +190,12 @@ describe("D1 job-store idempotency lookup", () => {
     async (method) => {
       const { store, getWhere } = createStore()
       const args = method === "markSucceeded"
-         ? { jobId: "job-1", workerId: "worker-1", claimToken: "claim-1", attempt: 2, result: { ok: true } }
+         ? { jobId: "job-1", fence: jobFence("job-1", "worker-1", "claim-1"), attempt: 2, result: { ok: true } }
         : method === "markRetrying"
-           ? { jobId: "job-1", workerId: "worker-1", claimToken: "claim-1", attempt: 2, nextAttemptAt: new Date(), error: "retry" }
-           : { jobId: "job-1", workerId: "worker-1", claimToken: "claim-1", attempt: 2, status: "failed" as const, error: "failed" }
+           ? { jobId: "job-1", fence: jobFence("job-1", "worker-1", "claim-1"), attempt: 2, nextAttemptAt: new Date(), error: "retry" }
+           : { jobId: "job-1", fence: jobFence("job-1", "worker-1", "claim-1"), attempt: 2, status: "failed" as const, error: "failed" }
 
-      await expect(store[method](args as never)).resolves.toEqual({ applied: false, reason: "LEASE_LOST" })
+      await expect(store[method](args as never)).resolves.toEqual({ applied: false, reason: "fenced-out" })
 
       const query = new SQLiteSyncDialect().sqlToQuery(getWhere() as SQL<unknown>)
       expect(query.sql).toContain('"platform_jobs"."attempts" = ?')
@@ -221,7 +222,7 @@ describe("D1 job-store idempotency lookup", () => {
 
   it("does not apply a required transition when execution history fails", async () => {
     const { store, update } = createStore({ affectedRows: 1, historyRequired: true, historyFails: true })
-    await expect(store.markSucceeded({ jobId: "job-1", workerId: "worker-1", claimToken: "claim-1", attempt: 1 })).resolves.toMatchObject({
+    await expect(store.markSucceeded({ jobId: "job-1", fence: jobFence("job-1", "worker-1", "claim-1"), attempt: 1 })).resolves.toMatchObject({
       applied: false,
       reason: "HISTORY_FAILED",
       historyError: "Execution history persistence failed (PERSISTENCE_ERROR)",
@@ -344,8 +345,7 @@ describe("D1 job-store idempotency lookup", () => {
     const store = createDrizzleJobStore(db, { jobsTable, executionsTable, columnMap })
     await store.renewLease({
       jobId: "job-1",
-      workerId: "worker-1",
-      claimToken: "claim-1",
+      fence: jobFence("job-1", "worker-1", "claim-1"),
       extendByMs: 60_000,
     })
 
@@ -359,7 +359,7 @@ describe("D1 job-store idempotency lookup", () => {
 describe("job release without consuming an attempt", () => {
   it("fences on worker, token, running status, and live lease, and gives the attempt back", async () => {
     const { store, getWhere, update } = createStore({ affectedRows: 1 })
-    await expect(store.release({ jobId: "j1", workerId: "w", claimToken: "t", nextAttemptAt: new Date("2026-01-01T00:00:00.000Z"), reason: "Unknown job definition: x@2" })).resolves.toEqual({ applied: true })
+    await expect(store.release({ jobId: "j1", fence: jobFence("j1", "w", "t"), nextAttemptAt: new Date("2026-01-01T00:00:00.000Z"), reason: "Unknown job definition: x@2" })).resolves.toEqual({ applied: true })
     expect(update).toHaveBeenCalledOnce()
     const where = new SQLiteSyncDialect().sqlToQuery(getWhere()!).sql
     for (const fragment of ["id", "lease_owner", "claim_token", "status", "lease_expires_at"]) expect(where).toContain(fragment)
@@ -367,7 +367,7 @@ describe("job release without consuming an attempt", () => {
 
   it("reports a lost lease when the fenced update matches nothing", async () => {
     const { store } = createStore({ affectedRows: 0 })
-    await expect(store.release({ jobId: "j1", workerId: "w", claimToken: "stale", nextAttemptAt: new Date(), reason: "x" })).resolves.toEqual({ applied: false, reason: "LEASE_LOST" })
+    await expect(store.release({ jobId: "j1", fence: jobFence("j1", "w", "stale"), nextAttemptAt: new Date(), reason: "x" })).resolves.toEqual({ applied: false, reason: "fenced-out" })
   })
 })
 
@@ -389,7 +389,7 @@ describe("job store guards found by the real-database differential", () => {
     let captured: Record<string, unknown> | undefined
     const db = { insert: vi.fn(), update: vi.fn(() => ({ set: (values: Record<string, unknown>) => { captured = values; return { where: async () => ({ rowsAffected: 1 }) } } })) } as unknown as DrizzleSessionLike
     const store = createDrizzleJobStore(db, { jobsTable, executionsTable, columnMap })
-    await store.renewLease({ jobId: "j", workerId: "w", claimToken: "t", extendByMs: 1_000 })
+    await store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: 1_000 })
     expect(new SQLiteSyncDialect().sqlToQuery(captured!.leaseExpiresAt as SQL<unknown>).sql).toMatch(/MAX\(/)
   })
 })

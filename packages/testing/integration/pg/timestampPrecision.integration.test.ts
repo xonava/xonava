@@ -28,7 +28,7 @@ describe("PostgreSQL timestamp precision", () => {
     const id = "ts-wf"
     await store.start({ id, workflowType: "t", workflowVersion: 1, executionScope: scope, initialStep: "a", variables: {} })
     const [claim] = await store.claimDue({ workerId: "w", limit: 1, leaseDurationMs: 60_000 })
-    const fence = { instanceId: id, workerId: "w", claimToken: claim!.claimToken, revision: claim!.instance.revision }
+    const fence = { instanceId: id, fence: claim!.fence!, revision: claim!.instance.revision }
     // A lease expiry, created_at and updated_at written by the database with sub-second parts; the raw rows are the oracle.
     const raw = (await pool.query(`SELECT wake_at, lease_expires_at, created_at, updated_at FROM ${SCHEMA}.workflows WHERE id = $1`, [id])).rows[0]
     const running = await store.get(id)

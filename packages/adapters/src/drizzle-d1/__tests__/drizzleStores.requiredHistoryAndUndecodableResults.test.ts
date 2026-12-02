@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { jobFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { drizzle } from "drizzle-orm/d1"
 import { getTableColumns } from "drizzle-orm"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
@@ -26,7 +27,7 @@ describe("d1 job store required-history failure text", () => {
       jobsTable: jobs, executionsTable: executions, executionHistory: "required",
       columnMap: { jobs: getTableColumns(jobs) as never, executions: getTableColumns(executions) as never },
     })
-    const result = await store.markSucceeded({ jobId: "j", workerId: "w", claimToken: "t", attempt: 1 })
+    const result = await store.markSucceeded({ jobId: "j", fence: jobFence("j", "w", "t"), attempt: 1 })
     expect(result).toMatchObject({ applied: false, reason: "HISTORY_FAILED" })
     const message = (result as { historyError: string }).historyError
     expect(message).toMatch(/^Execution history persistence failed \((?!PERSISTENCE_ERROR)[A-Z_]+\)$/)

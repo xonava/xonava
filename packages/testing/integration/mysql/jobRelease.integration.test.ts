@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { jobFence } from "../../src/fence-fixtures"
 import { DrizzleMySqlJobStore } from "@xonava/adapters/drizzle-mysql"
 import { createJobRegistry, dispatchDueJobs } from "@xonava/core/execution"
 import { openMySqlFixture } from "./database.js"
@@ -31,8 +32,8 @@ describe("job release", () => {
       const store = new DrizzleMySqlJobStore(fixture.pool)
       await store.enqueue({ requester, job: { executionScope: { kind: "tenant", tenantId: "t1" }, jobType: "email", jobVersion: 1, payload: {}, idempotencyKey: "release-2", runAt: new Date(Date.now() - 1_000) } })
       const [claimed] = await store.claimDue({ requester, workerId: "w", limit: 1, leaseDurationMs: 60_000 })
-      await expect(store.release({ jobId: claimed!.id, workerId: "w", claimToken: "stale", nextAttemptAt: new Date(), reason: "x" })).resolves.toEqual({ applied: false, reason: "LEASE_LOST" })
-      await expect(store.release({ jobId: claimed!.id, workerId: "w", claimToken: claimed!.claimToken!, nextAttemptAt: new Date(), reason: "x" })).resolves.toEqual({ applied: true })
+      await expect(store.release({ jobId: claimed!.id, fence: jobFence(claimed!.id, "w", "stale"), nextAttemptAt: new Date(), reason: "x" })).resolves.toEqual({ applied: false, reason: "fenced-out" })
+      await expect(store.release({ jobId: claimed!.id, fence: claimed!.fence!, nextAttemptAt: new Date(), reason: "x" })).resolves.toEqual({ applied: true })
     } finally {
       await fixture.pool.end()
     }

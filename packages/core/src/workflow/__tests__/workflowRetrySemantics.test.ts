@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { workflowFence } from "../../execution/__tests__/fenceFixtures"
 import { defineWorkflow } from "../workflowDefinition"
 import { dispatchWorkflows, type WorkflowDispatcherClock, type WorkflowDispatchOptions } from "../workflowDispatcher"
 import { createWorkflowRegistry } from "../workflowRegistry"
@@ -45,12 +46,12 @@ class MemoryWorkflowStore implements WorkflowStore {
       const claimToken = `token-${++this.#token}`
       const claimed: WorkflowInstance = { ...row, status: row.status === "waiting" ? "pending" : row.status, leaseOwner: args.workerId, claimToken, leaseExpiresAt: new Date(now + args.leaseDurationMs), stepAttempt: row.stepAttempt + 1, revision: row.revision + 1 }
       this.rows.set(row.id, claimed)
-      return { instance: claimed, workerId: args.workerId, claimToken }
+      return { instance: claimed, fence: workflowFence(claimed.id, args.workerId, claimToken) }
     })
   }
   #current(fence: WorkflowFence): WorkflowInstance | undefined {
     const row = this.rows.get(fence.instanceId)
-    return row && row.leaseOwner === fence.workerId && row.claimToken === fence.claimToken && row.revision === fence.revision && row.leaseExpiresAt !== null && row.leaseExpiresAt.getTime() > this.clock.current ? row : undefined
+    return row && row.leaseOwner === fence.fence.owner && row.claimToken === fence.fence.token && fence.fence.resource === workflowFence(row.id).resource && row.revision === fence.revision && row.leaseExpiresAt !== null && row.leaseExpiresAt.getTime() > this.clock.current ? row : undefined
   }
   async assertLease(fence: WorkflowFence) { return this.#current(fence) !== undefined }
   async renewLease(fence: WorkflowFence, extendByMs: number) {

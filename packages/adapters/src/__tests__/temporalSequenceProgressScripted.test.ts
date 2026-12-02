@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { jobFence } from "../drizzle-shared/__tests__/fenceFixtures"
 import { ConfigurationError, ConflictError, StaleClaimError } from "@xonava/core/domain"
 import { DrizzlePgTemporalHistoryStore, postgresTemporalSchemaSql, POSTGRES_TEMPORAL_SCHEMA_SQL } from "../drizzle-pg/drizzleTemporalHistoryStore"
 import { DrizzlePgSequenceStore, postgresSequenceSchemaSql, POSTGRES_SEQUENCE_SCHEMA_SQL } from "../drizzle-pg/drizzleSequenceStore"
@@ -84,7 +85,7 @@ describe("PostgreSQL sequence store", () => {
 })
 
 describe("PostgreSQL job progress store", () => {
-  const fence = { jobId: "j1", workerId: "w1", claimToken: "tok", attempt: 2 }
+  const fence = { jobId: "j1", fence: jobFence("j1", "w1", "tok"), attempt: 2 }
   const progressRow = (overrides: Record<string, unknown> = {}) => ({ job_id: "j1", attempt: 2, sequence: "1", percent: "10", checkpoint: { step: 1 }, updated_at: at(5), ...overrides })
 
   it("reads stored progress, omitting null percent and checkpoint", async () => {
@@ -214,7 +215,7 @@ describe("MySQL sequence store", () => {
 })
 
 describe("MySQL job progress store", () => {
-  const fence = { jobId: "j1", workerId: "w1", claimToken: "tok", attempt: 2 }
+  const fence = { jobId: "j1", fence: jobFence("j1", "w1", "tok"), attempt: 2 }
   const stored = (overrides: Record<string, unknown> = {}) => ({ job_id: "j1", attempt: "2", sequence: "1", percent: "10", checkpoint: { step: 1 }, updated_at: at(5), ...overrides })
 
   it("reads progress, omitting null percent and checkpoint", async () => {

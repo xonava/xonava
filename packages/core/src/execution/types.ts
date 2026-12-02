@@ -1,6 +1,7 @@
 import type { Clock } from "../kernel/clock"
 import type { IoContext } from "../operation/deadline"
 import { ConfigurationError, TenantScopeViolationError } from "../domain/errors"
+import type { FencedOutReason, FencingToken } from "../domain/fencing"
 import { executionScopesEqual, validateExecutionScope, type ExecutionScope } from "../domain/executionScope"
 import { assertIssuedDurableExecutionAuthority, encodeDurableExecutionAuthority, type DurableExecutionAuthorityV1, type ExecutionAuthorityContext } from "../security/durableExecutionAuthority"
 
@@ -80,6 +81,8 @@ export interface StoredJob {
   leaseOwner: string | null
   leaseExpiresAt: Date | null
   claimToken: string | null
+  /** The fence of the live claim (resource `job:<id>`, the lease owner and claim token); null while no claim is held. Created by the store that granted the claim. */
+  fence: FencingToken | null
   idempotencyKey: string | null
   fingerprint: string
   correlationId: string | null
@@ -196,8 +199,8 @@ export interface ClaimDueJobsArgs extends IoArgs {
 
 export interface RenewLeaseArgs extends IoArgs {
   jobId: string
-  workerId: string
-  claimToken: string
+  /** Proves ownership of the claim: the fence `claimDue` returned on the job. A stale, foreign or expired fence is not applied (`fenced-out`). */
+  fence: FencingToken
   /** Duration in milliseconds to extend the lease. The DB computes the absolute expiry. */
   extendByMs: number
 }
@@ -212,16 +215,16 @@ export class CorruptJobMetadataError extends PermanentJobError {
 /** Begins the attempt of a reserved job: counts it and records the start, fenced on the reservation's token. */
 export interface StartJobArgs extends IoArgs {
   jobId: string
-  workerId: string
-  claimToken: string
+  /** Proves ownership of the claim: the fence `claimDue` returned on the job. A stale, foreign or expired fence is not applied (`fenced-out`). */
+  fence: FencingToken
   /** Recorded as `startedAt`; the store's clock when omitted. */
   now?: Date
 }
 
 export interface JobStartResult {
   applied: boolean
-  /** LEASE_LOST: stale token, wrong worker or expired lease. INVALID_STATE: the job is not a pending reservation. */
-  reason?: "LEASE_LOST" | "INVALID_STATE"
+  /** fenced-out: stale token, another owner's or resource's token, or an expired lease. INVALID_STATE: the job is not a pending reservation. */
+  reason?: FencedOutReason | "INVALID_STATE"
   /** The started job: same claim token, `currentAttempt` incremented, `reserved` false. Present when applied. */
   job?: StoredJob
 }
@@ -240,8 +243,8 @@ export interface JobStoreCapabilities {
 
 export interface CompleteJobArgs extends IoArgs {
   jobId: string
-  workerId: string
-  claimToken: string
+  /** Proves ownership of the claim: the fence `claimDue` returned on the job. A stale, foreign or expired fence is not applied (`fenced-out`). */
+  fence: FencingToken
   attempt: number
   result?: Record<string, unknown>
 }
@@ -343,7 +346,7 @@ function assertJsonObject(value: unknown, label: string, budget: JsonObjectBudge
 
 export interface JobTransitionResult {
   applied: boolean
-  reason?: "LEASE_LOST" | "INVALID_STATE" | "HISTORY_FAILED"
+  reason?: FencedOutReason | "INVALID_STATE" | "HISTORY_FAILED"
   /** Present when the transition was applied and can be used by post-transition hooks. */
   transitionToken?: string
   /** Set when required execution history could not be persisted. */
@@ -371,8 +374,8 @@ export interface CronTimezoneAdapter {
 
 export interface RetryJobArgs extends IoArgs {
   jobId: string
-  workerId: string
-  claimToken: string
+  /** Proves ownership of the claim: the fence `claimDue` returned on the job. A stale, foreign or expired fence is not applied (`fenced-out`). */
+  fence: FencingToken
   nextAttemptAt: Date
   error: string
   attempt: number
@@ -381,8 +384,8 @@ export interface RetryJobArgs extends IoArgs {
 /** Hands a claimed job back without consuming an attempt (e.g. this worker lacks its definition). */
 export interface ReleaseJobArgs extends IoArgs {
   jobId: string
-  workerId: string
-  claimToken: string
+  /** Proves ownership of the claim: the fence `claimDue` returned on the job. A stale, foreign or expired fence is not applied (`fenced-out`). */
+  fence: FencingToken
   /** Earliest time another worker may claim it. */
   nextAttemptAt: Date
   /** Stable reason recorded as the job's last error. */
@@ -391,8 +394,8 @@ export interface ReleaseJobArgs extends IoArgs {
 
 export interface FailJobArgs extends IoArgs {
   jobId: string
-  workerId: string
-  claimToken: string
+  /** Proves ownership of the claim: the fence `claimDue` returned on the job. A stale, foreign or expired fence is not applied (`fenced-out`). */
+  fence: FencingToken
   error: string
   status: "failed" | "dead_letter" | "cancelled"
   attempt: number
@@ -762,7 +765,8 @@ export interface ClaimDueSchedulesArgs extends IoArgs {
 
 export interface AdvanceScheduleArgs extends IoArgs {
   scheduleId: string
-  workerId: string
+  /** The fence `claimDueSchedules` returned on the claim. */
+  fence: FencingToken
   nextRunAt: Date | null
   lastRunAt: Date
   lastStatus: string
@@ -802,7 +806,8 @@ export function scheduleOccurrencesConsumed(args: Pick<AdvanceScheduleArgs, "las
 
 export interface ReleaseScheduleArgs extends IoArgs {
   scheduleId: string
-  workerId: string
+  /** The fence `claimDueSchedules` returned on the claim. */
+  fence: FencingToken
 }
 
 export function requesterTenantId(requester: JobRequester): string | null {

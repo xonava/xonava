@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { jobFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { getTableColumns } from "drizzle-orm"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { createDrizzleJobStore } from "../drizzleJobStore"
@@ -76,7 +77,7 @@ describe("D1 job store: start", () => {
   it("counts the attempt and stamps startedAt in one UPDATE ... RETURNING when the session offers it", async () => {
     const seen: { data: Record<string, unknown>; where: unknown }[] = []
     const f = build(() => [], { returning: (_table, data, where) => { seen.push({ data: data as Record<string, unknown>, where }); return [startedRow] } })
-    const result = await f.store.start!({ jobId: "j1", workerId: "w", claimToken: "t", now: STARTED_AT })
+    const result = await f.store.start!({ jobId: "j1", fence: jobFence("j1", "w", "t"), now: STARTED_AT })
     expect(result).toMatchObject({ applied: true, job: { id: "j1", reserved: false, currentAttempt: 1, attemptsCompleted: 0, claimToken: "t", startedAt: STARTED_AT } })
     expect(f.ops).toEqual([])
     expect(Object.keys(seen[0]!.data)).toEqual(["attempts", "startedAt"])
@@ -89,7 +90,7 @@ describe("D1 job store: start", () => {
     const seen: Record<string, unknown>[] = []
     const f = build(() => [], { returning: (_table, data) => { seen.push(data as Record<string, unknown>); return [startedRow] } })
     const before = Date.now()
-    await f.store.start!({ jobId: "j1", workerId: "w", claimToken: "t" })
+    await f.store.start!({ jobId: "j1", fence: jobFence("j1", "w", "t")})
     const stamp = (seen[0]!.startedAt as Date).getTime()
     expect(stamp).toBeGreaterThanOrEqual(before)
     expect(stamp).toBeLessThanOrEqual(Date.now())
@@ -97,7 +98,7 @@ describe("D1 job store: start", () => {
 
   it("without RETURNING it updates, then reads the row back by its unchanged claim", async () => {
     const f = build((op) => (op.kind === "select" ? [startedRow] : changes(1)))
-    const result = await f.store.start!({ jobId: "j1", workerId: "w", claimToken: "t", now: STARTED_AT })
+    const result = await f.store.start!({ jobId: "j1", fence: jobFence("j1", "w", "t"), now: STARTED_AT })
     expect(result).toMatchObject({ applied: true, job: { id: "j1", reserved: false, currentAttempt: 1 } })
     expect(f.ops.map((op) => op.kind)).toEqual(["update", "select"])
     expect(whereOf(f.ops[0])).toEqual({ sql: `(${UNSTARTED})`, params: ["j1", "w", "t", "running"] })
@@ -108,23 +109,23 @@ describe("D1 job store: start", () => {
 
   it("a cancel that lands between the update and the read-back hides the job: INVALID_STATE", async () => {
     const f = build((op) => (op.kind === "select" ? [] : changes(1)))
-    expect(await f.store.start!({ jobId: "j1", workerId: "w", claimToken: "t" })).toEqual({ applied: false, reason: "INVALID_STATE" })
+    expect(await f.store.start!({ jobId: "j1", fence: jobFence("j1", "w", "t")})).toEqual({ applied: false, reason: "INVALID_STATE" })
   })
 
-  it("a current claim that is already started is INVALID_STATE, a stale one LEASE_LOST", async () => {
+  it("a current claim that is already started is INVALID_STATE, a stale one fenced-out", async () => {
     const started = build((op) => (op.kind === "select" ? [startedRow] : changes(0)))
-    expect(await started.store.start!({ jobId: "j1", workerId: "w", claimToken: "t" })).toEqual({ applied: false, reason: "INVALID_STATE" })
+    expect(await started.store.start!({ jobId: "j1", fence: jobFence("j1", "w", "t")})).toEqual({ applied: false, reason: "INVALID_STATE" })
     expect(started.ops.map((op) => op.kind)).toEqual(["update", "select"])
     expect(whereOf(started.ops[1])).toEqual({ sql: `(${OWNED} and ${J}"lease_expires_at" > ${CUR})`, params: ["j1", "w", "t", "running"] })
     const stale = build((op) => (op.kind === "select" ? [] : changes(0)))
-    expect(await stale.store.start!({ jobId: "j1", workerId: "w", claimToken: "stale" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await stale.store.start!({ jobId: "j1", fence: jobFence("j1", "w", "stale")})).toEqual({ applied: false, reason: "fenced-out" })
     const noRows = build(() => [], { returning: () => [] })
-    expect(await noRows.store.start!({ jobId: "j1", workerId: "w", claimToken: "stale" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await noRows.store.start!({ jobId: "j1", fence: jobFence("j1", "w", "stale")})).toEqual({ applied: false, reason: "fenced-out" })
   })
 
   it("validates the worker id before touching the database", async () => {
     const f = build(() => [])
-    await expect(f.store.start!({ jobId: "j1", workerId: "w".repeat(101), claimToken: "t" })).rejects.toThrow("workerId exceeds the maximum of 100 bytes")
+    await expect(f.store.start!({ jobId: "j1", fence: jobFence("j1", "w".repeat(101), "t")})).rejects.toThrow("workerId exceeds the maximum of 100 bytes")
     expect(f.ops).toEqual([])
   })
 })
@@ -200,7 +201,7 @@ describe("D1 job store: started-attempt fence", () => {
   it("completing, retrying and failing are fenced on a started attempt in every history mode", async () => {
     const requests: Record<string, unknown>[] = []
     const atomic = (request: Record<string, unknown>) => { requests.push(request); return { applied: true, historyId: (request.historyValues as { id: string }).id } }
-    const args = { jobId: "j", workerId: "w", claimToken: "t", attempt: 1 }
+    const args = { jobId: "j", fence: jobFence("j", "w", "t"), attempt: 1 }
     const best = build(() => changes(1))
     await best.store.markSucceeded(args)
     await best.store.markRetrying({ ...args, error: "e", nextAttemptAt: RUN_AT })

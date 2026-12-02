@@ -1,4 +1,5 @@
 export * from "./errors"
+export * from "./fencing"
 export * from "./schemaValidation"
 export * from "./requestContext"
 export * from "./predicate"

@@ -24,7 +24,7 @@ export function reserveStartFixture(): { start: (args: StartJobArgs) => Promise<
   return {
     start: async (args) => {
       const reserved = reservations.get(args.jobId)
-      if (!reserved) return { applied: false, reason: "LEASE_LOST" }
+      if (!reserved) return { applied: false, reason: "fenced-out" }
       return { applied: true, job: { ...reserved, reserved: false, currentAttempt: reserved.currentAttempt + 1, startedAt: args.now ?? new Date(0) } }
     },
     capabilities: CAPABILITIES,

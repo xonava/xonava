@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { jobFence } from "../fence-fixtures"
 import type { JobStore, StoredJob } from "@xonava/core/execution"
 
 export interface JobStoreReserveStartContractOptions {
@@ -37,7 +38,7 @@ export function runJobStoreReserveStartContractTests(label: string, options: Job
       const reserved = await claim(store, "worker-1")
       expect(reserved).toMatchObject({ id, status: "running", reserved: true, currentAttempt: 0, attemptsCompleted: 0, startedAt: null, leaseOwner: "worker-1" })
       expect(reserved.claimToken).toEqual(expect.any(String))
-      const started = await start({ jobId: id, workerId: "worker-1", claimToken: reserved.claimToken!, now: at(5) })
+      const started = await start({ jobId: id, fence: reserved.fence!, now: at(5) })
       expect(started.applied).toBe(true)
       expect(started.job).toMatchObject({ id, status: "running", reserved: false, currentAttempt: 1, claimToken: reserved.claimToken, leaseOwner: "worker-1" })
       expect(started.job?.startedAt).toEqual(at(5))
@@ -47,13 +48,13 @@ export function runJobStoreReserveStartContractTests(label: string, options: Job
     it("completing, retrying or failing needs a started attempt", async () => {
       const { store, start, id } = await seed()
       const reserved = await claim(store, "worker-1")
-      const base = { jobId: id, workerId: "worker-1", claimToken: reserved.claimToken! }
+      const base = { jobId: id, fence: reserved.fence! }
       for (const attempt of [0, 1]) {
-        await expect(store.markSucceeded({ ...base, attempt })).resolves.toMatchObject({ applied: false, reason: "LEASE_LOST" })
-        await expect(store.markRetrying({ ...base, attempt, error: "x", nextAttemptAt: at(10) })).resolves.toMatchObject({ applied: false, reason: "LEASE_LOST" })
-        await expect(store.markFailed({ ...base, attempt, error: "x", status: "failed" })).resolves.toMatchObject({ applied: false, reason: "LEASE_LOST" })
+        await expect(store.markSucceeded({ ...base, attempt })).resolves.toMatchObject({ applied: false, reason: "fenced-out" })
+        await expect(store.markRetrying({ ...base, attempt, error: "x", nextAttemptAt: at(10) })).resolves.toMatchObject({ applied: false, reason: "fenced-out" })
+        await expect(store.markFailed({ ...base, attempt, error: "x", status: "failed" })).resolves.toMatchObject({ applied: false, reason: "fenced-out" })
       }
-      await start({ jobId: id, workerId: "worker-1", claimToken: reserved.claimToken! })
+      await start({ jobId: id, fence: reserved.fence! })
       await expect(store.markSucceeded({ ...base, attempt: 1 })).resolves.toMatchObject({ applied: true })
     })
 
@@ -64,25 +65,25 @@ export function runJobStoreReserveStartContractTests(label: string, options: Job
       const second = await claim(store, "worker-2", 1_001)
       expect(second).toMatchObject({ id, reserved: true, currentAttempt: 0, leaseOwner: "worker-2" })
       expect(second.claimToken).not.toBe(first.claimToken)
-      await expect(start({ jobId: id, workerId: "worker-1", claimToken: first.claimToken! })).resolves.toMatchObject({ applied: false, reason: "LEASE_LOST" })
+      await expect(start({ jobId: id, fence: first.fence! })).resolves.toMatchObject({ applied: false, reason: "fenced-out" })
       await expect(store.getById({ id, requester })).resolves.toMatchObject({ currentAttempt: 0, reserved: true })
-      const started = await start({ jobId: id, workerId: "worker-2", claimToken: second.claimToken!, now: at(1_002) })
+      const started = await start({ jobId: id, fence: { ...second.fence!, owner: "worker-2" }, now: at(1_002) })
       expect(started.job?.currentAttempt).toBe(1)
     })
 
     it("start is fenced on the token and the worker", async () => {
       const { store, start, id } = await seed()
       const reserved = await claim(store, "worker-1")
-      await expect(start({ jobId: id, workerId: "worker-1", claimToken: "not-the-token" })).resolves.toMatchObject({ applied: false, reason: "LEASE_LOST" })
-      await expect(start({ jobId: id, workerId: "worker-2", claimToken: reserved.claimToken! })).resolves.toMatchObject({ applied: false, reason: "LEASE_LOST" })
-      await expect(start({ jobId: "no-such-job", workerId: "worker-1", claimToken: reserved.claimToken! })).resolves.toMatchObject({ applied: false, reason: "LEASE_LOST" })
+      await expect(start({ jobId: id, fence: jobFence(id, "worker-1", "not-the-token")})).resolves.toMatchObject({ applied: false, reason: "fenced-out" })
+      await expect(start({ jobId: id, fence: { ...reserved.fence!, owner: "worker-2" } })).resolves.toMatchObject({ applied: false, reason: "fenced-out" })
+      await expect(start({ jobId: "no-such-job", fence: reserved.fence! })).resolves.toMatchObject({ applied: false, reason: "fenced-out" })
       await expect(store.getById({ id, requester })).resolves.toMatchObject({ currentAttempt: 0, reserved: true })
     })
 
     it("an attempt counts once per start: a second start of the same claim is refused", async () => {
       const { store, start, id } = await seed()
       const reserved = await claim(store, "worker-1")
-      const args = { jobId: id, workerId: "worker-1", claimToken: reserved.claimToken! }
+      const args = { jobId: id, fence: reserved.fence! }
       await expect(start(args)).resolves.toMatchObject({ applied: true })
       await expect(start(args)).resolves.toMatchObject({ applied: false, reason: "INVALID_STATE" })
       await expect(store.getById({ id, requester })).resolves.toMatchObject({ currentAttempt: 1 })
@@ -90,7 +91,7 @@ export function runJobStoreReserveStartContractTests(label: string, options: Job
       await store.markRetrying({ ...args, attempt: 1, error: "again", nextAttemptAt: at(0) })
       const next = await claim(store, "worker-1")
       expect(next).toMatchObject({ reserved: true, currentAttempt: 1 })
-      await expect(start({ jobId: id, workerId: "worker-1", claimToken: next.claimToken! })).resolves.toMatchObject({ applied: true, job: { currentAttempt: 2 } })
+      await expect(start({ jobId: id, fence: next.fence! })).resolves.toMatchObject({ applied: true, job: { currentAttempt: 2 } })
     })
 
     it("release gives back a started attempt but a reservation never had one", async () => {
@@ -100,8 +101,8 @@ export function runJobStoreReserveStartContractTests(label: string, options: Job
         const job = await store.enqueue({ requester, job: { executionScope, jobType: "contract.release", jobVersion: 1, payload: {}, runAt: at() } })
         const reserved = await claim(store, "worker-1")
         expect(reserved.id).toBe(job.id)
-        if (begin) await store.start({ jobId: job.id, workerId: "worker-1", claimToken: reserved.claimToken! })
-        await expect(store.release({ jobId: job.id, workerId: "worker-1", claimToken: reserved.claimToken!, nextAttemptAt: at(60_000), reason: "handed back" })).resolves.toMatchObject({ applied: true })
+        if (begin) await store.start({ jobId: job.id, fence: reserved.fence! })
+        await expect(store.release({ jobId: job.id, fence: reserved.fence!, nextAttemptAt: at(60_000), reason: "handed back" })).resolves.toMatchObject({ applied: true })
         await expect(store.getById({ id: job.id, requester })).resolves.toMatchObject({ status: "retrying", currentAttempt: 0 })
         await store.cancel({ jobId: job.id, requester })
       }

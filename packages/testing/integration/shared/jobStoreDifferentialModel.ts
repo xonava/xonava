@@ -169,7 +169,7 @@ export interface RefJob {
 }
 
 export type EnqueueOutcome = { kind: "ok"; slot: number; created: boolean } | { kind: "err"; name: string }
-export interface TransitionOutcome { applied: boolean; reason?: "LEASE_LOST" | "INVALID_STATE" }
+export interface TransitionOutcome { applied: boolean; reason?: "fenced-out" | "INVALID_STATE" }
 
 const TERMINAL: ReadonlySet<string> = new Set(["succeeded", "failed", "dead_letter", "cancelled"])
 
@@ -300,7 +300,7 @@ export class RefStore {
   /** Counts the attempt of a reservation: fenced like every transition; INVALID_STATE for a live claim that is already started. */
   start(slot: number | undefined, worker: string, token: string, now: number): TransitionOutcome {
     const job = slot === undefined ? undefined : this.jobs[slot]
-    if (!this.fenced(job, worker, token)) return { applied: false, reason: "LEASE_LOST" }
+    if (!this.fenced(job, worker, token)) return { applied: false, reason: "fenced-out" }
     if (!job.reserved || job.attempts >= job.storedMax) return { applied: false, reason: "INVALID_STATE" }
     job.attempts += 1; job.reserved = false; job.startedAt = now
     return { applied: true }
@@ -314,28 +314,28 @@ export class RefStore {
 
   succeed(slot: number | undefined, worker: string, token: string, attempt: number, result: Record<string, unknown> | undefined): TransitionOutcome {
     const job = slot === undefined ? undefined : this.jobs[slot]
-    if (!this.fenced(job, worker, token) || job.reserved || job.attempts !== attempt) return { applied: false, reason: "LEASE_LOST" }
+    if (!this.fenced(job, worker, token) || job.reserved || job.attempts !== attempt) return { applied: false, reason: "fenced-out" }
     job.status = "succeeded"; job.result = result ? result : null; this.clearLease(job); job.completed = true
     return { applied: true }
   }
 
   retry(slot: number | undefined, worker: string, token: string, attempt: number, nextAttemptAt: number, error: string): TransitionOutcome {
     const job = slot === undefined ? undefined : this.jobs[slot]
-    if (!this.fenced(job, worker, token) || job.reserved || job.attempts !== attempt || job.attempts >= job.storedMax) return { applied: false, reason: "LEASE_LOST" }
+    if (!this.fenced(job, worker, token) || job.reserved || job.attempts !== attempt || job.attempts >= job.storedMax) return { applied: false, reason: "fenced-out" }
     job.status = "retrying"; job.nextAttemptAt = nextAttemptAt; job.lastError = error; this.clearLease(job)
     return { applied: true }
   }
 
   fail(slot: number | undefined, worker: string, token: string, attempt: number, status: FailStatus, error: string): TransitionOutcome {
     const job = slot === undefined ? undefined : this.jobs[slot]
-    if (!this.fenced(job, worker, token) || job.reserved || job.attempts !== attempt) return { applied: false, reason: "LEASE_LOST" }
+    if (!this.fenced(job, worker, token) || job.reserved || job.attempts !== attempt) return { applied: false, reason: "fenced-out" }
     job.status = status; job.lastError = error; this.clearLease(job); job.completed = true
     return { applied: true }
   }
 
   release(slot: number | undefined, worker: string, token: string, nextAttemptAt: number, reason: string): TransitionOutcome {
     const job = slot === undefined ? undefined : this.jobs[slot]
-    if (!this.fenced(job, worker, token)) return { applied: false, reason: "LEASE_LOST" }
+    if (!this.fenced(job, worker, token)) return { applied: false, reason: "fenced-out" }
     // A started claim gives its attempt back; a reservation never counted one.
     job.status = "retrying"; job.attempts = job.reserved ? job.attempts : Math.max(0, job.attempts - 1); job.nextAttemptAt = nextAttemptAt
     job.lastError = reason.slice(0, 512); this.clearLease(job)

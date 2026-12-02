@@ -1,7 +1,7 @@
 import type { Pool } from "pg"
 import { uuidv7 } from "uuidv7"
-import type { FencedLease, LeaseResourceKey } from "@xonava/core/events"
-import { FencedLeaseStore, type AtomicLeaseBackend } from "../drizzle-shared/fencedLeaseStore"
+import type { LeaseResourceKey } from "@xonava/core/events"
+import { FencedLeaseStore, type AtomicLeaseBackend, type StoredLease } from "../drizzle-shared/fencedLeaseStore"
 import { pgSchemaName } from "./pgSchemaName"
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/
@@ -31,7 +31,7 @@ export class PgAtomicLeaseBackend implements AtomicLeaseBackend {
     try {
       await client.query("BEGIN")
       await client.query(`INSERT INTO ${this.table} (resource_key, lease, revision) VALUES ($1, NULL, 0) ON CONFLICT DO NOTHING`, [key])
-      const current = await client.query<{ lease: FencedLease | null }>(`SELECT lease FROM ${this.table} WHERE resource_key = $1 FOR UPDATE`, [key])
+      const current = await client.query<{ lease: StoredLease | null }>(`SELECT lease FROM ${this.table} WHERE resource_key = $1 FOR UPDATE`, [key])
       const time = await client.query<{ now: Date }>("SELECT clock_timestamp() AS now")
       const outcome = change(current.rows[0]?.lease ?? null, new Date(time.rows[0]!.now), uuidv7)
       await client.query(`UPDATE ${this.table} SET lease = $2::jsonb, revision = revision + 1 WHERE resource_key = $1`, [key, outcome.lease === null ? null : JSON.stringify(outcome.lease)])
@@ -43,10 +43,10 @@ export class PgAtomicLeaseBackend implements AtomicLeaseBackend {
     } finally { client.release() }
   }
 
-  async read(resource: LeaseResourceKey): Promise<{ lease: FencedLease | null; backendNow: Date }> {
+  async read(resource: LeaseResourceKey): Promise<{ lease: StoredLease | null; backendNow: Date }> {
     const client = await this.pool.connect()
     try {
-      const result = await client.query<{ lease: FencedLease | null; now: Date }>(`SELECT (SELECT lease FROM ${this.table} WHERE resource_key = $1) AS lease, clock_timestamp() AS now`, [this.key(resource)])
+      const result = await client.query<{ lease: StoredLease | null; now: Date }>(`SELECT (SELECT lease FROM ${this.table} WHERE resource_key = $1) AS lease, clock_timestamp() AS now`, [this.key(resource)])
       const row = result.rows[0]!
       return { lease: row.lease ?? null, backendNow: new Date(row.now) }
     } finally { client.release() }

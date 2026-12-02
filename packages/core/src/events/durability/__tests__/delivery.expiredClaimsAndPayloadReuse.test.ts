@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { inboxFence, outboxFence } from "./fenceHelpers"
 import { appendOutboxDelivery, claimInboxRecord, claimOutboxDelivery, markOutboxDeliveryPublished, observeInboxRecord, recordOutboxDeliveryFailure } from "../delivery"
 import { createInboxRecord, deliverOutboxMessage } from "../deliveryRunner"
 import type { InboxRecord } from "../inbox"
@@ -42,7 +43,7 @@ describe("delivery claims enforce maxAttempts", () => {
       get: async (key: OutboxDeliveryKey) => rows.get(key.messageId) ?? null,
       claim: async (key, owner, leaseMs, maxAttempts) => { const next = claimOutboxDelivery(rows.get(key.messageId)!, { owner, token: `t${++token}`, leaseMs, now: new Date(now), ...(maxAttempts !== undefined ? { maxAttempts } : {}) }); if (next) rows.set(key.messageId, next); return next },
       markPublished: async (key, tok) => markOutboxDeliveryPublished(rows.get(key.messageId)!, tok, new Date(now)),
-      recordFailure: async (key, tok, code, delayMs, maxAttempts) => recordOutboxDeliveryFailure(rows.get(key.messageId)!, { token: tok, code, delayMs, maxAttempts, now: new Date(now) }),
+      recordFailure: async (key, tok, code, delayMs, maxAttempts) => recordOutboxDeliveryFailure(rows.get(key.messageId)!, { fence: tok, code, delayMs, maxAttempts, now: new Date(now) }),
     }
     // Simulate a worker that claimed the final attempt and crashed.
     rows.set("m1", { ...outbox(), state: "claimed", attempt: 3, claim: { token: "dead", owner: "crashed", claimedAt: t0.toISOString(), leaseExpiresAt: at(100).toISOString() } })

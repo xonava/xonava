@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest"
+import type { FencingToken } from "../../../domain/fencing"
+import { inboxFence, outboxFence } from "./fenceHelpers"
 import {
-  acknowledgeInboxRecord, appendOutboxDelivery, assertDeliveryClaimAlive, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord,
+  acknowledgeInboxRecord, appendOutboxDelivery, assertOutboxClaimAlive, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord,
   isDeliveryClaimable, markOutboxDeliveryPublished, normalizeDeliveryFailureCode, observeInboxRecord, recordOutboxDeliveryFailure,
   renewInboxClaim, replayInboxRecord, scheduleInboxRetry,
 } from "../delivery"
@@ -25,21 +27,21 @@ describe("outbox delivery state machine", () => {
     const claimed = claimOutboxDelivery(outbox(), { owner: "relay", token: "tok-1", leaseMs: 1000, now: t0 })!
     expect(claimed).toMatchObject({ state: "claimed", attempt: 1, claim: { token: "tok-1", leaseExpiresAt: at(1000).toISOString() } })
     expect(claimOutboxDelivery(claimed, { owner: "other", token: "tok-2", leaseMs: 1000, now: at(999) })).toBeNull()
-    expect(() => markOutboxDeliveryPublished(claimed, "wrong", at(10))).toThrow(StaleClaimError)
-    expect(() => markOutboxDeliveryPublished(claimed, "tok-1", at(1000))).toThrow(StaleClaimError)
-    expect(markOutboxDeliveryPublished(claimed, "tok-1", at(10))).toMatchObject({ state: "published", claim: null, publishedAt: at(10).toISOString() })
+    expect(() => markOutboxDeliveryPublished(claimed, outboxFence(claimed, "wrong"), at(10))).toThrow(StaleClaimError)
+    expect(() => markOutboxDeliveryPublished(claimed, outboxFence(claimed, "tok-1"), at(1000))).toThrow(StaleClaimError)
+    expect(markOutboxDeliveryPublished(claimed, outboxFence(claimed, "tok-1"), at(10))).toMatchObject({ state: "published", claim: null, publishedAt: at(10).toISOString() })
     const takeover = claimOutboxDelivery(claimed, { owner: "other", token: "tok-2", leaseMs: 1000, now: at(1000) })!
     expect(takeover.attempt).toBe(2)
   })
 
   it("schedules retries then dead-letters at maxAttempts, with bounded failure codes", () => {
     let record = claimOutboxDelivery(outbox(), { owner: "r", token: "a", leaseMs: 1000, now: t0 })!
-    record = recordOutboxDeliveryFailure(record, { token: "a", code: "BROKER_DOWN", delayMs: 500, maxAttempts: 2, now: at(1) })
+    record = recordOutboxDeliveryFailure(record, { fence: outboxFence(record, "a"), code: "BROKER_DOWN", delayMs: 500, maxAttempts: 2, now: at(1) })
     expect(record).toMatchObject({ state: "retry_scheduled", nextAttemptAt: at(501).toISOString(), lastFailure: { code: "BROKER_DOWN" } })
     expect(isDeliveryClaimable(record, at(500))).toBe(false)
     record = claimOutboxDelivery(record, { owner: "r", token: "b", leaseMs: 1000, now: at(501) })!
     expect(record).not.toHaveProperty("nextAttemptAt")
-    record = recordOutboxDeliveryFailure(record, { token: "b", code: "free text with alice@example.com", delayMs: 500, maxAttempts: 2, now: at(600) })
+    record = recordOutboxDeliveryFailure(record, { fence: outboxFence(record, "b"), code: "free text with alice@example.com", delayMs: 500, maxAttempts: 2, now: at(600) })
     expect(record).toMatchObject({ state: "dead_lettered", lastFailure: { code: "DELIVERY_FAILED" } })
     expect(isDeliveryClaimable(record, at(10_000_000))).toBe(false)
   })
@@ -58,9 +60,9 @@ describe("outbox delivery state machine", () => {
     expect(() => claimOutboxDelivery(outbox(), { owner: "r", token: "", leaseMs: 10, now: t0 })).toThrow(ConfigurationError)
     expect(() => claimOutboxDelivery(outbox(), { owner: "r", token: "a", leaseMs: 10, now: new Date("x") })).toThrow(ConfigurationError)
     const claimed = claimOutboxDelivery(outbox(), { owner: "r", token: "a", leaseMs: 10, now: t0 })!
-    expect(() => recordOutboxDeliveryFailure(claimed, { token: "a", code: "X", delayMs: -1, maxAttempts: 3, now: t0 })).toThrow(ConfigurationError)
-    expect(() => recordOutboxDeliveryFailure(claimed, { token: "a", code: "X", delayMs: 1, maxAttempts: 0, now: t0 })).toThrow(ConfigurationError)
-    expect(() => assertDeliveryClaimAlive({ state: "pending", claim: null }, "a", t0)).toThrow(StaleClaimError)
+    expect(() => recordOutboxDeliveryFailure(claimed, { fence: outboxFence(claimed, "a"), code: "X", delayMs: -1, maxAttempts: 3, now: t0 })).toThrow(ConfigurationError)
+    expect(() => recordOutboxDeliveryFailure(claimed, { fence: outboxFence(claimed, "a"), code: "X", delayMs: 1, maxAttempts: 0, now: t0 })).toThrow(ConfigurationError)
+    expect(() => assertOutboxClaimAlive(outbox(), outboxFence(claimed, "a"), t0)).toThrow(StaleClaimError)
     expect(normalizeDeliveryFailureCode("OK_CODE-1:x")).toBe("OK_CODE-1:x")
     expect(normalizeDeliveryFailureCode(42)).toBe("DELIVERY_FAILED")
   })
@@ -75,25 +77,25 @@ describe("inbox delivery state machine", () => {
     const observed = observeInboxRecord(null, base(), t0)
     expect(observeInboxRecord(observed, { ...base(), consumerDefinitionVersion: 9 }, at(5))).toBe(observed)
     const claimed = claimInboxRecord(observed, { owner: "w", token: "c1", leaseMs: 100, now: t0 })!
-    const renewed = renewInboxClaim(claimed, { token: "c1", leaseMs: 1000, now: at(50) })
+    const renewed = renewInboxClaim(claimed, { fence: inboxFence(claimed, "c1"), leaseMs: 1000, now: at(50) })
     expect(renewed.claim!.leaseExpiresAt).toBe(at(1050).toISOString())
-    const processed = acknowledgeInboxRecord(renewed, "c1", at(60))
+    const processed = acknowledgeInboxRecord(renewed, inboxFence(renewed, "c1"), at(60))
     expect(processed).toMatchObject({ state: "processed", claim: null, history: [{ terminalState: "processed", generation: 0 }] })
     expect(claimInboxRecord(processed, { owner: "w", token: "c2", leaseMs: 100, now: at(10_000) })).toBeNull()
   })
 
   it("retries, dead-letters at the limit, and replays under a new generation", () => {
     let record = claimInboxRecord(base(), { owner: "w", token: "c1", leaseMs: 100, now: t0 })!
-    record = scheduleInboxRetry(record, { token: "c1", code: "TEMP", delayMs: 10, maxAttempts: 2, now: at(1) })
+    record = scheduleInboxRetry(record, { fence: inboxFence(record, "c1"), code: "TEMP", delayMs: 10, maxAttempts: 2, now: at(1) })
     expect(record).toMatchObject({ state: "retry_scheduled", lastFailure: { retryable: true } })
     record = claimInboxRecord(record, { owner: "w", token: "c2", leaseMs: 100, now: at(11) })!
-    record = scheduleInboxRetry(record, { token: "c2", code: "TEMP", delayMs: 10, maxAttempts: 2, now: at(12) })
+    record = scheduleInboxRetry(record, { fence: inboxFence(record, "c2"), code: "TEMP", delayMs: 10, maxAttempts: 2, now: at(12) })
     expect(record).toMatchObject({ state: "dead_lettered", lastFailure: { retryable: false }, history: [{ terminalState: "dead_lettered" }] })
     expect(() => replayInboxRecord(record, { requestedBy: provenance, reason: " ", now: at(20) })).toThrow(ConfigurationError)
     const replayed = replayInboxRecord(record, { requestedBy: provenance, reason: "operator fix", now: at(20) })
     expect(replayed).toMatchObject({ state: "pending", attempt: 0, replayGeneration: 1, history: [{ terminalState: "dead_lettered" }] })
     expect(() => replayInboxRecord(replayed, { requestedBy: provenance, reason: "again", now: at(21) })).toThrow(ConflictError)
-    const direct = deadLetterInboxRecord(claimInboxRecord(base(), { owner: "w", token: "c3", leaseMs: 100, now: t0 })!, { token: "c3", code: "POISON", now: at(1) })
+    const direct = deadLetterInboxRecord(claimInboxRecord(base(), { owner: "w", token: "c3", leaseMs: 100, now: t0 })!, { fence: inboxFence(claimInboxRecord(base(), { owner: "w", token: "c3", leaseMs: 100, now: t0 })!, "c3"), code: "POISON", now: at(1) })
     expect(direct.lastFailure).toMatchObject({ code: "POISON", retryable: false })
   })
 })
@@ -106,8 +108,8 @@ class MemoryOutbox implements OutboxStore {
   async append(record: OutboxDeliveryRecord) { const next = appendOutboxDelivery(this.rows.get(record.envelope.messageId) ?? null, record); this.rows.set(record.envelope.messageId, next); return next }
   async get(key: OutboxDeliveryKey) { return this.rows.get(key.messageId) ?? null }
   async claim(key: OutboxDeliveryKey, owner: string, leaseMs: number, maxAttempts?: number) { const next = claimOutboxDelivery(this.rows.get(key.messageId)!, { owner, token: `t${++this.#token}`, leaseMs, now: this.clock.date(), ...(maxAttempts !== undefined ? { maxAttempts } : {}) }); if (next) this.rows.set(key.messageId, next); return next }
-  async markPublished(key: OutboxDeliveryKey, token: string) { const next = markOutboxDeliveryPublished(this.rows.get(key.messageId)!, token, this.clock.date()); this.rows.set(key.messageId, next); return next }
-  async recordFailure(key: OutboxDeliveryKey, token: string, code: string, delayMs: number, maxAttempts: number) { const next = recordOutboxDeliveryFailure(this.rows.get(key.messageId)!, { token, code, delayMs, maxAttempts, now: this.clock.date() }); this.rows.set(key.messageId, next); return next }
+  async markPublished(key: OutboxDeliveryKey, fence: FencingToken) { const next = markOutboxDeliveryPublished(this.rows.get(key.messageId)!, fence, this.clock.date()); this.rows.set(key.messageId, next); return next }
+  async recordFailure(key: OutboxDeliveryKey, fence: FencingToken, code: string, delayMs: number, maxAttempts: number) { const next = recordOutboxDeliveryFailure(this.rows.get(key.messageId)!, { fence: fence, code, delayMs, maxAttempts, now: this.clock.date() }); this.rows.set(key.messageId, next); return next }
 }
 
 describe("outbox delivery runner", () => {
@@ -162,10 +164,10 @@ class MemoryInbox implements InboxPort {
   async observe(record: InboxRecord) { return this.#set(record, observeInboxRecord(this.rows.get(this.#id(record)) ?? null, record, this.clock.date())) }
   async get(key: InboxKey) { return this.rows.get(this.#id(key)) ?? null }
   async claim(key: InboxKey, owner: string, leaseMs: number, maxAttempts?: number) { const next = claimInboxRecord(this.rows.get(this.#id(key))!, { owner, token: `c${++this.#token}`, leaseMs, now: this.clock.date(), ...(maxAttempts !== undefined ? { maxAttempts } : {}) }); return next ? this.#set(key, next) : null }
-  async renew(key: InboxKey, token: string, leaseMs: number) { return this.#set(key, renewInboxClaim(this.rows.get(this.#id(key))!, { token, leaseMs, now: this.clock.date() })) }
-  async acknowledge<T>(key: InboxKey, token: string, mutation: (transaction?: unknown) => Promise<T>) { const next = acknowledgeInboxRecord(this.rows.get(this.#id(key))!, token, this.clock.date()); const result = await mutation("tx"); this.committed.push(result); return { record: this.#set(key, next), result } }
-  async scheduleRetry(key: InboxKey, token: string, code: string, delayMs: number, maxAttempts: number) { return this.#set(key, scheduleInboxRetry(this.rows.get(this.#id(key))!, { token, code, delayMs, maxAttempts, now: this.clock.date() })) }
-  async deadLetter(key: InboxKey, token: string, code: string) { return this.#set(key, deadLetterInboxRecord(this.rows.get(this.#id(key))!, { token, code, now: this.clock.date() })) }
+  async renew(key: InboxKey, fence: FencingToken, leaseMs: number) { return this.#set(key, renewInboxClaim(this.rows.get(this.#id(key))!, { fence: fence, leaseMs, now: this.clock.date() })) }
+  async acknowledge<T>(key: InboxKey, fence: FencingToken, mutation: (transaction?: unknown) => Promise<T>) { const next = acknowledgeInboxRecord(this.rows.get(this.#id(key))!, fence, this.clock.date()); const result = await mutation("tx"); this.committed.push(result); return { record: this.#set(key, next), result } }
+  async scheduleRetry(key: InboxKey, fence: FencingToken, code: string, delayMs: number, maxAttempts: number) { return this.#set(key, scheduleInboxRetry(this.rows.get(this.#id(key))!, { fence: fence, code, delayMs, maxAttempts, now: this.clock.date() })) }
+  async deadLetter(key: InboxKey, fence: FencingToken, code: string) { return this.#set(key, deadLetterInboxRecord(this.rows.get(this.#id(key))!, { fence: fence, code, now: this.clock.date() })) }
   async replay(): Promise<InboxRecord> { throw new Error("unused") }
 }
 

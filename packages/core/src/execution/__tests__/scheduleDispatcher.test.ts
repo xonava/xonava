@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { jobFence, scheduleFence } from "./fenceFixtures"
 import { materializeDueSchedules, type ScheduleRenewalClock } from "../scheduleDispatcher"
 import type { JobStore } from "../types"
 import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
@@ -23,7 +24,7 @@ function makeClaim(overrides: Partial<FencedScheduleClaim> = {}): FencedSchedule
     lastRunAt: null,
     lastStatus: null,
     consecutiveFailures: 0,
-    claimToken: "claim-1",
+    fence: scheduleFence("schedule-1", "worker-1", "claim-1"),
     ...overrides,
   }
 }
@@ -44,7 +45,7 @@ function makeStores(claims: FencedScheduleClaim[]) {
     enqueued.push(args)
     const existing = args.job.idempotencyKey ? storedByIdempotencyKey.get(args.job.idempotencyKey) : undefined
     if (existing) return existing
-    const stored = { id: `job-${enqueued.length}`, ...args.job, scope: args.job.executionScope.kind, tenantId: args.job.executionScope.kind === "tenant" ? args.job.executionScope.tenantId : null, payload: JSON.stringify(args.job.payload), status: "pending" as const, priority: 0, attemptsCompleted: 0, currentAttempt: 1, maxAttempts: 3, runAt: args.job.runAt ?? new Date(), nextAttemptAt: null, partitionKey: args.job.partitionKey ?? null, leaseOwner: null, leaseExpiresAt: null, claimToken: null, idempotencyKey: args.job.idempotencyKey ?? null, fingerprint: "fp", correlationId: args.job.correlationId ?? null, lastError: null, resultPayload: null, metadata: null, createdAt: new Date(), startedAt: null, completedAt: null }
+    const stored = { id: `job-${enqueued.length}`, ...args.job, scope: args.job.executionScope.kind, tenantId: args.job.executionScope.kind === "tenant" ? args.job.executionScope.tenantId : null, payload: JSON.stringify(args.job.payload), status: "pending" as const, priority: 0, attemptsCompleted: 0, currentAttempt: 1, maxAttempts: 3, runAt: args.job.runAt ?? new Date(), nextAttemptAt: null, partitionKey: args.job.partitionKey ?? null, leaseOwner: null, leaseExpiresAt: null, claimToken: null, fence: null, idempotencyKey: args.job.idempotencyKey ?? null, fingerprint: "fp", correlationId: args.job.correlationId ?? null, lastError: null, resultPayload: null, metadata: null, createdAt: new Date(), startedAt: null, completedAt: null }
     if (args.job.idempotencyKey) storedByIdempotencyKey.set(args.job.idempotencyKey, stored)
     return stored
   })
@@ -251,7 +252,7 @@ describe("schedule dispatcher", () => {
   it("propagates a claim token and renews a fenced claim while processing", async () => {
     vi.useFakeTimers()
     try {
-      const stores = makeStores([makeClaim({ claimToken: "claim-1" })])
+      const stores = makeStores([makeClaim({ fence: scheduleFence("schedule-1", "worker-1", "claim-1") })])
       const renewScheduleLease = vi.fn(async () => true)
       stores.scheduleStore.renewScheduleLease = renewScheduleLease
       let releaseLookup: (() => void) | undefined
@@ -269,8 +270,8 @@ describe("schedule dispatcher", () => {
       releaseLookup?.()
       await work
 
-      expect(renewScheduleLease).toHaveBeenCalledWith(expect.objectContaining({ scheduleId: "schedule-1", workerId: "worker-1", claimToken: "claim-1" }))
-      expect(stores.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ claimToken: "claim-1" }))
+      expect(renewScheduleLease).toHaveBeenCalledWith(expect.objectContaining({ scheduleId: "schedule-1", fence: scheduleFence("schedule-1", "worker-1", "claim-1") }))
+      expect(stores.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ fence: scheduleFence("schedule-1", "worker-1", "claim-1") }))
     } finally {
       vi.useRealTimers()
     }
@@ -399,7 +400,7 @@ describe("schedule dispatcher", () => {
       id: "prior-job", jobType: "test.job", jobVersion: 1, tenantId: null, scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, payload: "{}",
       status: "running", priority: 0, attemptsCompleted: 0, currentAttempt: 1, maxAttempts: 3,
       runAt: new Date("2026-08-01T09:00:00Z"), nextAttemptAt: null, partitionKey: null, leaseOwner: "worker-2", leaseExpiresAt: null,
-      claimToken: "job-claim", idempotencyKey: "schedule:schedule-1:2026-08-01T09:00:00.000Z", fingerprint: "fp",
+      claimToken: "job-claim", fence: jobFence("prior-job", "worker-1", "job-claim"), idempotencyKey: "schedule:schedule-1:2026-08-01T09:00:00.000Z", fingerprint: "fp",
       correlationId: "sched:schedule-1", lastError: null, resultPayload: null, metadata: null, createdAt: new Date(), startedAt: null, completedAt: null,
     })
 
@@ -410,7 +411,7 @@ describe("schedule dispatcher", () => {
     })
 
     expect(result.jobsEnqueued).toBe(expectedJobs)
-    expect(stores.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ claimToken: "claim-1" }))
+    expect(stores.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ fence: scheduleFence("schedule-1", "worker-1", "claim-1") }))
   })
 
   it("sets a schedule partition key for queue-overlap occurrences", async () => {
@@ -431,12 +432,12 @@ describe("schedule dispatcher", () => {
       id: "prior-job", jobType: "test.job", jobVersion: 1, tenantId: null, scope: "platform" as const, executionScope: { kind: "platform" as const, platformKey: "default" }, payload: "{}",
       status: "pending" as const, priority: 0, attemptsCompleted: 0, currentAttempt: 1, maxAttempts: 3,
       runAt: new Date("2026-08-01T10:00:00Z"), nextAttemptAt: null, partitionKey: null, leaseOwner: null, leaseExpiresAt: null,
-      claimToken: null, idempotencyKey: "schedule:schedule-1:2026-08-01T10:00:00.000Z", fingerprint: "fp",
+      claimToken: null, fence: null, idempotencyKey: "schedule:schedule-1:2026-08-01T10:00:00.000Z", fingerprint: "fp",
       correlationId: "sched:schedule-1", lastError: null, resultPayload: null, metadata: null,
       createdAt: new Date(), startedAt: null, completedAt: null,
     }
-    const worker1 = makeStores([makeClaim({ claimToken: "claim-1", lastStatus: "running", overlapPolicy: { type: "skip" } })])
-    const worker2 = makeStores([makeClaim({ claimToken: "claim-2", lastStatus: "running", overlapPolicy: { type: "skip" } })])
+    const worker1 = makeStores([makeClaim({ fence: scheduleFence("schedule-1", "worker-1", "claim-1"), lastStatus: "running", overlapPolicy: { type: "skip" } })])
+    const worker2 = makeStores([makeClaim({ fence: scheduleFence("schedule-1", "worker-1", "claim-2"), lastStatus: "running", overlapPolicy: { type: "skip" } })])
     worker1.getLatestPriorScheduleExecution.mockResolvedValue(prior)
     worker2.getLatestPriorScheduleExecution.mockResolvedValue(prior)
 
@@ -446,8 +447,8 @@ describe("schedule dispatcher", () => {
     ])
 
     expect(first.jobsEnqueued + second.jobsEnqueued).toBe(0)
-    expect(worker1.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ claimToken: "claim-1" }))
-    expect(worker2.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ claimToken: "claim-2" }))
+    expect(worker1.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ fence: scheduleFence("schedule-1", "worker-1", "claim-1") }))
+    expect(worker2.advanceSchedule).toHaveBeenCalledWith(expect.objectContaining({ fence: scheduleFence("schedule-1", "worker-1", "claim-2") }))
   })
 
   it("uses the true prior occurrence even when five newer correlation jobs exist", async () => {
@@ -458,7 +459,7 @@ describe("schedule dispatcher", () => {
       id: "prior-job", jobType: "test.job", jobVersion: 1, tenantId: null, scope: "platform" as const, executionScope: { kind: "platform" as const, platformKey: "default" }, payload: "{}",
       status: "running" as const, priority: 0, attemptsCompleted: 0, currentAttempt: 1, maxAttempts: 3,
       runAt: new Date("2026-08-01T09:00:00Z"), nextAttemptAt: null, partitionKey: null, leaseOwner: "worker-2", leaseExpiresAt: null,
-      claimToken: "job-claim", idempotencyKey: "schedule:schedule-1:2026-08-01T09:00:00.000Z", fingerprint: "fp",
+      claimToken: "job-claim", fence: jobFence("prior-job", "worker-1", "job-claim"), idempotencyKey: "schedule:schedule-1:2026-08-01T09:00:00.000Z", fingerprint: "fp",
       correlationId: "sched:schedule-1", lastError: null, resultPayload: null, metadata: null,
       createdAt: new Date(), startedAt: null, completedAt: null,
     }

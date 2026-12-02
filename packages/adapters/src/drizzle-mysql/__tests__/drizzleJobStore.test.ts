@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { jobFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { DrizzleMySqlJobStore } from "../drizzleJobStore"
 
 type Query = { sql: string; params: unknown[] }
@@ -25,7 +26,7 @@ describe("MySQL job store guards found by the real-database differential", () =>
   it("renewLease keeps the later of the current and the renewed expiry, so a renewal never shortens a lease", async () => {
     const { pool, queries } = createPool()
     const store = new DrizzleMySqlJobStore(pool, { executionHistory: "best_effort" })
-    await store.renewLease({ jobId: "j", workerId: "w", claimToken: "t", extendByMs: 1_000 })
+    await store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: 1_000 })
     expect(queries[0]!.sql).toContain("GREATEST(lease_expires_at,")
   })
 

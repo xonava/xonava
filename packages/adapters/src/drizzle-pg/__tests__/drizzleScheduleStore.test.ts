@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { scheduleFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { PgDialect, pgTable, text, integer, boolean, timestamp } from "drizzle-orm/pg-core"
 import type { SQL } from "drizzle-orm/sql/sql"
 import { createDrizzleScheduleStore, type DrizzleScheduleStoreConfig } from "../drizzleScheduleStore"
@@ -69,7 +70,7 @@ function createStore(rows: Record<string, unknown>[], resolveTenantTimezones?: D
 function schedule(id: string, tenantId: string | null, timezone: string | null, scope: string = tenantId ? "tenant" : "platform"): Record<string, unknown> {
   return {
     id, jobType: "test.job", jobVersion: 1, tenantId, scope, payload: "{}", cronExpression: "* * * * *", timezone,
-    overlapPolicy: "allow", misfirePolicy: "fire_now", nextRunAt: new Date(), lastRunAt: null, lastStatus: null, failureCount: 0,
+    overlapPolicy: "allow", misfirePolicy: "fire_now", nextRunAt: new Date(), lastRunAt: null, lastStatus: null, failureCount: 0, claimToken: `persisted-${id}`,
   }
 }
 
@@ -105,8 +106,8 @@ describe("PostgreSQL schedule store timezone resolution", () => {
     const claims = await store.claimDueSchedules(claimArgs)
 
     expect(claims[0]?.timezone).toBe("Asia/Kolkata")
-    expect(claims[0]?.claimToken).toEqual(expect.any(String))
-    expect(updates[0]?.claimToken).toBe(claims[0]?.claimToken)
+    expect(claims[0]?.fence.token).toEqual(expect.any(String))
+    expect(updates[0]?.claimToken).toBe(claims[0]?.fence.token)
   })
 
   it("uses the configured platform timezone only when the stored timezone is absent", async () => {
@@ -147,7 +148,7 @@ describe("PostgreSQL schedule store timezone resolution", () => {
     const now = new Date("2026-08-11T12:00:00.000Z")
 
     await expect(store.renewScheduleLease({
-      scheduleId: "platform-1", workerId: "worker-1", claimToken: "token", now,
+      scheduleId: "platform-1", fence: scheduleFence("platform-1", "worker-1", "token"), now,
       extendByMs: 0,
     })).resolves.toBe(false)
   })
@@ -158,20 +159,20 @@ describe("PostgreSQL schedule store timezone resolution", () => {
     const first = (await store.claimDueSchedules({ ...claimArgs, now }))[0]!
     const second = (await store.claimDueSchedules({ ...claimArgs, workerId: "worker-2", now: new Date(now.getTime() + 60_001) }))[0]!
 
-    expect(second.claimToken).not.toBe(first.claimToken)
+    expect(second.fence.token).not.toBe(first.fence.token)
     await expect(store.renewScheduleLease({
-      scheduleId: first.scheduleId, workerId: "worker-1", claimToken: first.claimToken,
+      scheduleId: first.scheduleId, fence: first.fence!,
       now: new Date(now.getTime() + 60_001), extendByMs: 60_000,
     })).resolves.toBe(false)
     await expect(store.advanceSchedule({
-      scheduleId: first.scheduleId, workerId: "worker-1", claimToken: first.claimToken,
+      scheduleId: first.scheduleId, fence: first.fence!,
       nextRunAt: new Date(now.getTime() + 180_000), lastRunAt: now, lastStatus: "succeeded",
     })).resolves.toBe(false)
   })
 
   it("renews to the later of the current and the requested expiry, so a smaller extension never shortens a lease", async () => {
     const { store, updates } = createStore([schedule("platform-1", null, "UTC")])
-    await expect(store.renewScheduleLease({ scheduleId: "platform-1", workerId: "worker-1", claimToken: "token", now: new Date(), extendByMs: 1_000 })).resolves.toBe(true)
+    await expect(store.renewScheduleLease({ scheduleId: "platform-1", fence: scheduleFence("platform-1", "worker-1", "token"), now: new Date(), extendByMs: 1_000 })).resolves.toBe(true)
     const rendered = new PgDialect().sqlToQuery(updates[0]!.leaseExpiresAt as SQL)
     expect(rendered.sql.toLowerCase()).toMatch(/greatest\(.*lease_expires_at.*now\(\)/)
     expect(rendered.params).toContain(1_000)

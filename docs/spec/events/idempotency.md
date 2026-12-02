@@ -16,7 +16,7 @@ A tenant-scoped idempotency port (and a tenant-scoped atomic batch) accepts a sc
 
 ## Lost ownership
 
-Every operation that is fenced by the reservation token or by the finalizer claim token (`renew`, the commit fence `markCommittedInTransaction`, `complete`, `ackClaimedInvalidation`, `completeClaimedInvalidation`) MUST fail with `ConflictError` (`CONFLICT`) when the caller no longer owns the reservation or claim: the token is stale, the lease was taken over, or the claim expired. The error class is identical on every provider; a plain `Error` MUST NOT be used. `STALE_CLAIM` is reserved for outbox/inbox delivery claims and is not used by the idempotency store.
+Every operation that is fenced by the reservation token or by the finalizer claim token (these two tokens are bound to the request fingerprint and are not `FencingToken`s; see docs/spec/execution.md, "Fencing") (`renew`, the commit fence `markCommittedInTransaction`, `complete`, `ackClaimedInvalidation`, `completeClaimedInvalidation`) MUST fail with `ConflictError` (`CONFLICT`) when the caller no longer owns the reservation or claim: the token is stale, the lease was taken over, or the claim expired. The error class is identical on every provider; a plain `Error` MUST NOT be used. `STALE_CLAIM` is reserved for outbox/inbox delivery claims and is not used by the idempotency store.
 
 ## Retention
 

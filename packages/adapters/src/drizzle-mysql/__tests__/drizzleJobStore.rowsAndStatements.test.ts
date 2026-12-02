@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { jobFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { ConfigurationError, PersistenceError } from "@xonava/core/domain"
 import { buildJobFingerprintInput, fingerprintJob } from "@xonava/core/execution"
 import { DrizzleMySqlJobStore, MYSQL_JOB_LEASE_EXHAUSTED_REASON } from "../drizzleJobStore"
@@ -46,7 +47,7 @@ describe("MySQL job store: row decoding", () => {
     }))
     expect(job).toEqual({
       id: "j1", jobType: "mail", jobVersion: 2, tenantId: "t1", scope: "tenant", executionScope: { kind: "tenant", tenantId: "t1" }, payload: '{"a":2}', status: "running", priority: 7, currentAttempt: 3, attemptsCompleted: 2, maxAttempts: 5,
-      runAt: RUN_AT, nextAttemptAt: stamp(1), leaseOwner: "w1", leaseExpiresAt: stamp(2), claimToken: "tok", idempotencyKey: "ik", fingerprint: "v1:abc", correlationId: "corr", lastError: "boom", resultPayload: '{"r":1}',
+      runAt: RUN_AT, nextAttemptAt: stamp(1), leaseOwner: "w1", leaseExpiresAt: stamp(2), claimToken: "tok", fence: { resource: "job:j1", owner: "w1", token: "tok" }, idempotencyKey: "ik", fingerprint: "v1:abc", correlationId: "corr", lastError: "boom", resultPayload: '{"r":1}',
       metadata: { m: 1 }, partitionKey: "pk", authority: null, createdAt: RUN_AT, startedAt: stamp(3), completedAt: stamp(4), reserved: false,
     })
   })
@@ -92,7 +93,7 @@ describe("MySQL job store: configuration and history failures", () => {
   })
 
   const failingHistory = (error: unknown) => createScriptedMySqlPool((call) => { if (call.sql === HISTORY_INSERT) throw error; return header(1) })
-  const completion = { jobId: "j1", workerId: "w", claimToken: "t", attempt: 1 }
+  const completion = { jobId: "j1", fence: jobFence("j1", "w", "t"), attempt: 1 }
 
   it("reports only well-formed provider codes", async () => {
     const report = async (error: unknown) => {
@@ -296,8 +297,8 @@ describe("MySQL job store: exact statements", () => {
   it("renews and releases with exact statements", async () => {
     const scripted = createScriptedMySqlPool(() => header(1))
     const store = new DrizzleMySqlJobStore(scripted.pool as never)
-    await store.renewLease({ jobId: "j1", workerId: "w", claimToken: "t", extendByMs: 500 })
-    await store.release({ jobId: "j1", workerId: "w", claimToken: "t", nextAttemptAt: LATER, reason: "why" })
+    await store.renewLease({ jobId: "j1", fence: jobFence("j1", "w", "t"), extendByMs: 500 })
+    await store.release({ jobId: "j1", fence: jobFence("j1", "w", "t"), nextAttemptAt: LATER, reason: "why" })
     expect(scripted.calls.map((call) => [call.sql, call.params])).toEqual([
       [RENEW_UPDATE, [500, "j1", "w", "t"]],
       [RELEASE_UPDATE, [LATER, "why", "j1", "w", "t"]],
@@ -307,7 +308,7 @@ describe("MySQL job store: exact statements", () => {
   it("transitions with exact update and history statements in required mode", async () => {
     const scripted = createScriptedMySqlPool(() => header(1))
     const store = new DrizzleMySqlJobStore(scripted.pool as never)
-    const fence = { jobId: "j1", workerId: "w", claimToken: "t", attempt: 2 }
+    const fence = { jobId: "j1", fence: jobFence("j1", "w", "t"), attempt: 2 }
     const succeeded = await store.markSucceeded({ ...fence, result: { ok: true } } as never)
     await store.markSucceeded(fence as never)
     await store.markRetrying({ ...fence, error: "again", nextAttemptAt: LATER } as never)
@@ -335,7 +336,7 @@ describe("MySQL job store: exact statements", () => {
   it("transitions in best-effort mode with the same update statements", async () => {
     const scripted = createScriptedMySqlPool(() => header(1))
     const store = new DrizzleMySqlJobStore(scripted.pool as never, { executionHistory: "best_effort" })
-    const fence = { jobId: "j1", workerId: "w", claimToken: "t", attempt: 2 }
+    const fence = { jobId: "j1", fence: jobFence("j1", "w", "t"), attempt: 2 }
     await store.markRetrying({ ...fence, error: "again", nextAttemptAt: LATER } as never)
     await store.markSucceeded(fence as never)
     expect(scripted.calls.map((call) => call.sql)).toEqual([

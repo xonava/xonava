@@ -6,6 +6,7 @@ import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
 import { defineConcurrentLinearizability, defineConcurrentStorm, defineDispatcherAgainstStore } from "../shared/jobStoreDifferentialConcurrency.js"
 import { defineLifecycleDifferential, defineLifecycleRegressions, printCoverage, type JobStoreDifferentialDriver, type RawJobRow } from "../shared/jobStoreDifferential.js"
+import { defineJobFencing } from "../shared/fencingContracts.js"
 
 // The tables are the shipped ones: the reference migrations applied to a fresh database, mapped with the adapter's Drizzle schema.
 const { jobs, jobExecutions: execs } = createD1FrameworkSchema()
@@ -51,6 +52,7 @@ describe("D1 job store differential", () => {
   })
   afterAll(async () => { printCoverage("d1"); await fixture?.close() })
 
+  defineJobFencing("d1", driverFor("best_effort"))
   defineLifecycleRegressions(driverFor("best_effort"))
   defineLifecycleDifferential(driverFor("best_effort"))
   defineLifecycleDifferential(driverFor("required"))

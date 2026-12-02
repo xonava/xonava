@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { workflowFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { ConflictError, PersistenceError } from "@xonava/core/domain"
 import type { WorkflowInstance } from "@xonava/core/workflow"
 import { DrizzlePgWorkflowStore } from "../drizzleWorkflowStore"
@@ -11,7 +12,7 @@ const workflowRow = (overrides: Record<string, unknown> = {}) => ({
   waiting_signal: null, wake_at: null, outcome: null, revision: 0, resume_signal_id: null, failure: null, lease_owner: null, claim_token: null, lease_expires_at: null,
   created_at: NOW, updated_at: NOW, ...overrides,
 })
-const fence = { instanceId: "wf1", workerId: "w1", claimToken: "tok", revision: 3 }
+const fence = { instanceId: "wf1", fence: workflowFence("wf1", "w1", "tok"), revision: 3 }
 const instance = (overrides: Partial<WorkflowInstance> = {}): WorkflowInstance => ({
   id: "wf1", workflowType: "order", workflowVersion: 1, executionScope: scope as never, status: "running", currentStep: "charge", variables: { n: 2 }, stepAttempt: 1, compensationStack: ["undo"],
   waitingSignal: null, wakeAt: null, outcome: null, revision: 3, failure: null, leaseOwner: "w1", claimToken: "tok", leaseExpiresAt: NOW, createdAt: NOW, updatedAt: NOW, ...overrides,
@@ -46,7 +47,7 @@ describe("PostgreSQL workflow store: reads and claims", () => {
     const { store, calls } = build(() => [workflowRow({ claim_token: "ct", lease_owner: "w1", step_attempt: 1 })])
     const claims = await store.claimDue({ workerId: "w1", limit: 2, leaseDurationMs: 5_000 })
     expect(claims).toHaveLength(1)
-    expect(claims[0]).toMatchObject({ workerId: "w1", claimToken: "ct", instance: { stepAttempt: 1 } })
+    expect(claims[0]).toMatchObject({ fence: { owner: "w1", token: "ct" }, instance: { stepAttempt: 1 } })
     expect(calls[0]!.params).toEqual([2, "w1", 5_000])
     for (const limit of [0, -1, 1.5, Number.NaN]) expect(await store.claimDue({ workerId: "w1", limit, leaseDurationMs: 1 })).toEqual([])
     expect(await store.claimDue({ workerId: "w1", limit: 1, leaseDurationMs: -1 })).toEqual([])

@@ -37,9 +37,9 @@ export function defineRetentionRunnerScenarios(driver: RetentionRunnerDriver): v
     const queued = await enqueue()
     const claimed = (await jobStore.claimDue({ limit: 10, workerId: "seed", leaseDurationMs: HOUR, requester: SYSTEM, now: new Date() })).find((job) => job.id === queued.id)
     if (!claimed) throw new Error("seed job was not claimed")
-    const started = await jobStore.start!({ jobId: claimed.id, workerId: "seed", claimToken: claimed.claimToken! })
+    const started = await jobStore.start!({ jobId: claimed.id, fence: claimed.fence! })
     if (!started.applied || !started.job) throw new Error("seed job did not start")
-    await jobStore.markSucceeded({ jobId: claimed.id, workerId: "seed", claimToken: claimed.claimToken!, attempt: started.job.currentAttempt })
+    await jobStore.markSucceeded({ jobId: claimed.id, fence: claimed.fence!, attempt: started.job.currentAttempt })
     return started.job
   }
   const status = async (job: StoredJob): Promise<string | null> => (await jobStore.getById({ id: job.id, requester: SYSTEM }))?.status ?? null

@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest"
+import { scheduleFence } from "./fenceFixtures"
 import { ConfigurationError } from "../../domain/errors"
 import { MAX_STORED_SCHEDULE_PAYLOAD_BYTES, materializeDueSchedules } from "../scheduleDispatcher"
 import type { JobStore, StoredJob } from "../types"
 import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
 
-function claim(overrides: Partial<FencedScheduleClaim> = {}): FencedScheduleClaim { return Object.assign({ scheduleId: "s", scope: "tenant", executionScope: { kind: "tenant", tenantId: "tenant-a" }, jobType: "job", jobVersion: 1, tenantId: "tenant-a", payload: "{}", cronExpression: "0 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-05T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, claimToken: "claim-1" }, overrides) }
+function claim(overrides: Partial<FencedScheduleClaim> = {}): FencedScheduleClaim { return Object.assign({ scheduleId: "s", scope: "tenant", executionScope: { kind: "tenant", tenantId: "tenant-a" }, jobType: "job", jobVersion: 1, tenantId: "tenant-a", payload: "{}", cronExpression: "0 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-05T10:00:00Z"), lastRunAt: null, lastStatus: null, consecutiveFailures: 0, fence: scheduleFence("s", "worker-1", "claim-1") }, overrides) }
 function stores(claims: FencedScheduleClaim[]) {
   const advanceSchedule = vi.fn(async () => true)
   const scheduleStore = { claimDueSchedules: vi.fn(async () => claims), advanceSchedule, releaseSchedule: vi.fn(async () => true), renewScheduleLease: vi.fn(async () => true) } as ScheduleStore

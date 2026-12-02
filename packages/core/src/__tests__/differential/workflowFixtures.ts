@@ -4,6 +4,7 @@
  * (drizzle-pg/drizzleWorkflowStore.ts), and a driver that runs a dispatch to
  * completion by firing fake timers in order.
  */
+import { workflowFence } from "../../execution/__tests__/fenceFixtures"
 import type { TimerClock } from "../../kernel/clock"
 import type { StartWorkflowInput, WorkflowFence, WorkflowSignalDelivery, WorkflowStore } from "../../workflow/store"
 import { resolveWorkflowSignalDedupe } from "../../workflow/store"
@@ -180,13 +181,13 @@ export class MemoryWorkflowStore implements WorkflowStore {
       }
       this.rows.set(row.id, claimed)
       this.claims.push({ instanceId: row.id, claimToken, workerId: args.workerId, attempt: claimed.stepAttempt, revision: claimed.revision, resumeSignalId: claimed.resumeSignalId ?? null, consumedBefore: this.consumptions.length })
-      return { instance: claimed, workerId: args.workerId, claimToken }
+      return { instance: claimed, fence: workflowFence(row.id, args.workerId, claimToken) }
     })
   }
 
   #current(fence: WorkflowFence): WorkflowInstance | undefined {
     const row = this.rows.get(fence.instanceId)
-    return row && row.leaseOwner === fence.workerId && row.claimToken === fence.claimToken && row.revision === fence.revision && row.leaseExpiresAt !== null && row.leaseExpiresAt.getTime() > this.clock.current ? row : undefined
+    return row && row.leaseOwner === fence.fence.owner && row.claimToken === fence.fence.token && fence.fence.resource === workflowFence(row.id).resource && row.revision === fence.revision && row.leaseExpiresAt !== null && row.leaseExpiresAt.getTime() > this.clock.current ? row : undefined
   }
   async assertLease(fence: WorkflowFence): Promise<boolean> { return this.#current(fence) !== undefined }
   async renewLease(fence: WorkflowFence, extendByMs: number): Promise<boolean> {
@@ -209,7 +210,7 @@ export class MemoryWorkflowStore implements WorkflowStore {
   }
   async commit(fence: WorkflowFence, next: WorkflowInstance): Promise<boolean> {
     const row = this.#current(fence)
-    this.commits.push({ instanceId: fence.instanceId, claimToken: fence.claimToken, workerId: fence.workerId, fenceRevision: fence.revision, accepted: row !== undefined })
+    this.commits.push({ instanceId: fence.instanceId, claimToken: fence.fence.token, workerId: fence.fence.owner, fenceRevision: fence.revision, accepted: row !== undefined })
     if (!row) return false
     const at = new Date(this.clock.current)
     // Buffering: a `wait` for a name that already has a pending receipt consumes the oldest one and leaves the instance resumed, atomically with this commit.

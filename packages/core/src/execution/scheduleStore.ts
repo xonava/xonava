@@ -1,4 +1,5 @@
 import type { IoContext } from "../operation/deadline"
+import { fenceCovers, isFencingToken, type FencingToken } from "../domain/fencing"
 import type {
   ScheduleClaim,
   ClaimDueSchedulesArgs,
@@ -6,41 +7,33 @@ import type {
   ReleaseScheduleArgs,
 } from "./types"
 
-/** An opaque value that changes for every successful schedule claim. */
-export type ScheduleClaimToken = string
-
 export type FencedScheduleClaim = ScheduleClaim & {
-  /** Fresh opaque token returned by the store that owns the schedule lease. */
-  claimToken: ScheduleClaimToken
+  /** Fresh fence (resource `schedule:<id>`) created by the store that owns the schedule lease. */
+  fence: FencingToken
 }
 
 export type RenewScheduleLeaseArgs = {
   scheduleId: string
-  workerId: string
-  claimToken: ScheduleClaimToken
+  fence: FencingToken
   now: Date
   extendByMs: number
   io?: IoContext
 }
 
-export type FencedAdvanceScheduleArgs = AdvanceScheduleArgs & {
-  claimToken: ScheduleClaimToken
-}
-
-export type FencedReleaseScheduleArgs = ReleaseScheduleArgs & {
-  claimToken: ScheduleClaimToken
-}
+/** Kept as aliases: the fence now lives on the base argument types. */
+export type FencedAdvanceScheduleArgs = AdvanceScheduleArgs
+export type FencedReleaseScheduleArgs = ReleaseScheduleArgs
 
 export interface ScheduleStore {
-  /** Atomically claims due schedules; each returned claim carries a fresh opaque claimToken fencing the lease. */
+  /** Atomically claims due schedules; each returned claim carries a fresh `fence` over the lease. */
   claimDueSchedules(args: ClaimDueSchedulesArgs): Promise<FencedScheduleClaim[]>
-  /** Advances the schedule only if the claimToken still fences the lease; returns false on lease loss. */
+  /** Advances the schedule only if the fence is still the live one; returns false (fenced out) on lease loss. */
   advanceSchedule(args: FencedAdvanceScheduleArgs): Promise<boolean>
-  /** Releases the lease without advancing; fenced by claimToken. */
+  /** Releases the lease without advancing; fenced by the claim's fence. */
   releaseSchedule(args: FencedReleaseScheduleArgs): Promise<boolean>
   /**
-   * Atomically verifies the claimToken and extends its lease, returning false
-   * on lease loss or token mismatch. The resulting expiry must move
+   * Atomically verifies the fence and extends its lease, returning false
+   * on lease loss or a stale, foreign or mismatched fence. The resulting expiry must move
    * monotonically forward: a delayed request with an older `now` must never
    * shorten the lease established by a newer request.
    */
@@ -59,9 +52,9 @@ export interface ScheduleQuarantineAdmin {
   clearScheduleQuarantine(scheduleId: string, io?: IoContext): Promise<boolean>
 }
 
-/** Validates that a fenced claim token is present and durable (P1-08). */
-export function assertFencedScheduleClaim(claimToken: string | null | undefined, scheduleId: string): asserts claimToken is string {
-  if (!claimToken || typeof claimToken !== "string" || claimToken.trim().length === 0) {
-    throw new Error(`Schedule ${scheduleId} has no claim token; lease was not fenced`)
+/** Validates that a schedule claim carries a fence for exactly that schedule (P1-08). */
+export function assertFencedScheduleClaim(fence: FencingToken | null | undefined, scheduleId: string): asserts fence is FencingToken {
+  if (!isFencingToken(fence) || !fenceCovers(fence, "schedule", scheduleId)) {
+    throw new Error(`Schedule ${scheduleId} has no fence for this schedule; lease was not fenced`)
   }
 }

@@ -681,3 +681,10 @@ None at present.
 
 - **A derived operation cannot read the existing record to build its input.** The derived key is computed before the reservation, so a write handler configured with `resolveExistingRecord` is refused with a `ConfigurationError` when `idempotency` is `derived`; declare `required` for updates and deletes that need the current row.
 - **A transport-optional key no longer exists.** A mutation is `required`, `derived` or `forbidden`. A client that sent the key only sometimes must now always send it (`required`), or never (`derived`, `forbidden`; a supplied header is refused with 400).
+
+## 0.6.0: one fencing token
+
+- **Breaking for store implementers.** The job, schedule, workflow, inbox, outbox, lease and job-progress ports take a `FencingToken` (`fence`) instead of `workerId` + `claimToken` / `leaseOwner` pairs, and `{ applied: false, reason: "LEASE_LOST" }` became `"fenced-out"`. `StoredJob`, `FencedScheduleClaim`, `WorkflowClaim` and `FencedLease` carry the `fence` the store created. See the changeset `0-6-0-unified-fencing` for the migration.
+- **Delivery and lease rows are unchanged, so the fence is derived.** The inbox, outbox and lease stores persist their claim as JSON (`token` / `owner`, `claimToken`); the fence is built from it (`inboxClaimFence`, `outboxClaimFence`, `FencedLease.fence`) rather than stored. Adapters for other databases do the same.
+- **Idempotency is not part of this abstraction.** The reservation token and the finalizer claim token bind a request fingerprint and a pending invalidation, not a lease owner, so `IdempotencyPort` and `IdempotencyFinalizationPort` keep their string tokens.
+- **Boolean ports cannot say why.** `renewLease`, `renewScheduleLease`, `advanceSchedule`, `releaseSchedule` and the workflow methods return `false` for a refused fence; callers that need to tell fencing from an expired lease or a missing row must read the row.

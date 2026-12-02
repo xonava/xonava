@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { scheduleFence } from "./fenceFixtures"
 import { dispatchDueJobs } from "../dispatcher"
 import { createJobRegistry } from "../jobRegistry"
 import { createRetentionRunner } from "../retentionRunner"
@@ -21,7 +22,7 @@ function spyJobStore(claim: (args: unknown) => StoredJob[] = () => []) {
     capabilities: { reserveStart: true as const, atomicTerminalHistory: false },
     enqueue: vi.fn(), getById: vi.fn(), getByCorrelationId: vi.fn(), getLatestPriorScheduleExecution: vi.fn(), getByIdempotencyKey: vi.fn(),
     claimDue: vi.fn(async (args: unknown) => claim(args)),
-    start: vi.fn(async () => ({ applied: false as const, reason: "LEASE_LOST" as const })),
+    start: vi.fn(async () => ({ applied: false as const, reason: "fenced-out" as const })),
     renewLease: vi.fn(async () => true),
     markSucceeded: vi.fn(), markRetrying: vi.fn(), markFailed: vi.fn(), release: vi.fn(), cancel: vi.fn(), findPending: vi.fn(),
     countWithoutAuthority: vi.fn(async () => 0),
@@ -71,7 +72,7 @@ describe("job dispatcher stop signal", () => {
 const scheduleClaim = (): FencedScheduleClaim => ({
   scheduleId: "schedule-1", scope: "platform", executionScope: { kind: "platform", platformKey: "default" }, jobType: "test.job", jobVersion: 1, tenantId: null, payload: "{}",
   cronExpression: "0 * * * *", timezone: "UTC", overlapPolicy: { type: "allow" }, misfirePolicy: { type: "fire_now" }, nextRunAt: new Date("2026-08-01T10:00:00Z"),
-  lastRunAt: null, lastStatus: null, consecutiveFailures: 0, claimToken: "claim-1",
+  lastRunAt: null, lastStatus: null, consecutiveFailures: 0, fence: scheduleFence("schedule-1", "worker-1", "claim-1"),
 })
 const manualClock: ScheduleRenewalClock = { now: () => T0, setTimeout: () => 1, clearTimeout: () => undefined }
 
