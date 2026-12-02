@@ -10,6 +10,7 @@ import { isTenantScopedPersistenceProvider, supportsAtomicBatch, supportsTenantS
 import { auditCommand, cacheGenerationCommand, idempotencyCommitCommand, normalizeAtomicBatchCommand, outboxCommand, supportsSemanticAtomicBatch, type AtomicBatchCommand, type AtomicBatchCommandResult, type SemanticAtomicBatchProvider } from "../persistence/atomicBatchCommands"
 import { AuditActorMissingError, ConfigurationError } from "../domain"
 import { assertExecutionActive } from "./deadline"
+import { ioBindingOf } from "./ioGuard"
 import { applyAuthorizationPlanToResult, assertAtomicBatchPlanSupported, authorizeOperation, constrainSemanticCommands } from "./authorizationPlanEnforcement"
 import { reportCommittedEffectFailure } from "./committedEffectFailure"
 import { injectTraceContext } from "../telemetry/tracing"
@@ -161,20 +162,22 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     let commandResults: unknown[]
     let itemResults: unknown
+    // The batch is the one I/O call that writes, so it carries the run's signal and deadline: an expired or aborted run never sends it.
+    const io = ioBindingOf(operation).io
     if (semantic) {
       // Final count: prepared commands, audit, outbox and commit markers. Checked before the provider is called.
       const maximum = provider.capabilities.maxBatchItems
       if (maximum !== undefined && semanticCommands.length > maximum) {
         throw new ConfigurationError(`Atomic batch exceeds maxBatchItems: ${semanticCommands.length} > ${maximum}`, { limit: "maxBatchItems", actual: semanticCommands.length, maximum })
       }
-      itemResults = await (provider as SemanticAtomicBatchProvider).executeSemanticAtomicBatch(Object.freeze(semanticCommands))
+      itemResults = await (provider as SemanticAtomicBatchProvider).executeSemanticAtomicBatch(Object.freeze(semanticCommands), io)
     } else {
       const plan: AtomicBatchPlan<TCommand> = { items }
       itemResults = tenantScoped
         ? await (provider as TenantScopedAtomicBatchProvider<TCommand>).executeAtomicBatch({
           ...plan,
-        } satisfies TenantScopedAtomicBatchPlan<TCommand>)
-        : await (provider as AtomicBatchProvider<TCommand>).executeAtomicBatch(plan)
+        } satisfies TenantScopedAtomicBatchPlan<TCommand>, io)
+        : await (provider as AtomicBatchProvider<TCommand>).executeAtomicBatch(plan, io)
     }
     try {
       commandResults = semantic

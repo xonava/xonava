@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { ConfigurationError, ForbiddenError, ValidationError, ConflictError, encodeExecutionScopeId, type Principal, type RequestContext } from "../../domain"
+import { ConfigurationError, ForbiddenError, ValidationError, ConflictError, TimeoutError, encodeExecutionScopeId, type Principal, type RequestContext } from "../../domain"
 import { Predicate, type PredicateNode } from "../../domain/predicate"
 import type { AtomicBatchProvider, AtomicBatchResult } from "../../persistence"
 import {
@@ -529,5 +529,37 @@ describe("semantic atomic batch: markers, outbox and results", () => {
       await expect(exec(2)).resolves.toBe(1)
       await expect(exec(1)).rejects.toThrow("2 > 1")
     })
+  })
+})
+
+describe("semantic atomic batch: io", () => {
+  it("hands the run's signal and deadline to the batch call", async () => {
+    const provider = createSemanticTestProvider(seedRows())
+    const spy = vi.spyOn(provider, "executeSemanticAtomicBatch")
+    const t = setup({ decision: { allowed: true, plan: unrestricted() }, commands: () => [updateCommand({ entity, id: "1", values: { title: "x" } })], provider })
+    await t.run()
+    const io = spy.mock.calls[0]![1] as { signal?: AbortSignal; deadline?: { expiresAt: Date } }
+    expect(io.signal).toBeInstanceOf(AbortSignal)
+    expect(io.deadline?.expiresAt).toBeInstanceOf(Date)
+  })
+
+  it("makes no batch call when the deadline passes while the batch is being prepared", async () => {
+    let now = Date.parse("2030-01-01T00:00:00.000Z")
+    const clock = { now: () => new Date(now) }
+    const provider = createSemanticTestProvider(seedRows())
+    const spy = vi.spyOn(provider, "executeSemanticAtomicBatch")
+    const authorize = vi.fn(async () => ({ allowed: true as const, plan: unrestricted() }))
+    const prepare = vi.fn(async () => {
+      now += 365 * 24 * 60 * 60 * 1000
+      return { commands: [updateCommand({ entity, id: "1", values: { title: "x" } })], result: { ok: true } }
+    })
+    await expect(runOperation({
+      operation: createOperationContext({ persistence: provider, runtimeCapabilities, request: request("semantic"), clock }),
+      definition: { key: "semantic", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, commands: "semantic", authorization: { authorize }, prepare } as never,
+      input: {},
+    })).rejects.toBeInstanceOf(TimeoutError)
+    expect(prepare).toHaveBeenCalledTimes(1)
+    expect(spy).not.toHaveBeenCalled()
+    expect(provider.received).toEqual([])
   })
 })
