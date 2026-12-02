@@ -1,6 +1,7 @@
 import { pgSchemaName } from "./pgSchemaName"
 import type { Pool } from "pg"
-import { ConfigurationError, ConflictError, StaleClaimError } from "@xonava/core/domain"
+import { ConfigurationError, ConflictError, FencedOutError } from "@xonava/core/domain"
+import { coveringFence } from "../drizzle-shared/fencing"
 import type { DrizzleColumnMap } from "../drizzle-shared/predicateCompiler"
 import { decodeStoredJobCheckpoint, validateJobProgress, validateJobProgressPrune, type JobProgress, type JobProgressFence, type JobProgressPort, type JobProgressPruneRequest, type JobProgressRetentionPort, type JobPruneResult } from "@xonava/core/execution"
 
@@ -74,11 +75,13 @@ export class DrizzlePgJobProgressStore implements JobProgressPort, JobProgressRe
   }
   async write(fence: JobProgressFence, expectedSequence: number, progress: { percent?: number; checkpoint?: Record<string, unknown> }): Promise<JobProgress> {
     validateJobProgress(progress)
-    const result = await this.pool.query(`INSERT INTO ${this.schema}.job_progress(job_id,attempt,sequence,percent,checkpoint,updated_at) SELECT ${this.fence.id},${this.fence.attempt},$5,$6,$7::jsonb,clock_timestamp() FROM ${this.schema}.${this.jobsTable} WHERE ${this.fenceWhere()} AND ($8::bigint=0 OR EXISTS(SELECT 1 FROM ${this.schema}.job_progress WHERE job_id=$1)) ON CONFLICT(job_id) DO UPDATE SET attempt=EXCLUDED.attempt,sequence=EXCLUDED.sequence,percent=EXCLUDED.percent,checkpoint=EXCLUDED.checkpoint,updated_at=EXCLUDED.updated_at WHERE ${this.schema}.job_progress.sequence=$8 RETURNING job_id,attempt,sequence,percent,checkpoint,updated_at`, [fence.jobId, fence.workerId, fence.claimToken, fence.attempt, expectedSequence + 1, progress.percent ?? null, progress.checkpoint === undefined ? null : JSON.stringify(progress.checkpoint), expectedSequence])
+    const claim = coveringFence(fence.fence, "job", fence.jobId)
+    if (!claim) throw new FencedOutError("Job progress ownership was lost")
+    const result = await this.pool.query(`INSERT INTO ${this.schema}.job_progress(job_id,attempt,sequence,percent,checkpoint,updated_at) SELECT ${this.fence.id},${this.fence.attempt},$5,$6,$7::jsonb,clock_timestamp() FROM ${this.schema}.${this.jobsTable} WHERE ${this.fenceWhere()} AND ($8::bigint=0 OR EXISTS(SELECT 1 FROM ${this.schema}.job_progress WHERE job_id=$1)) ON CONFLICT(job_id) DO UPDATE SET attempt=EXCLUDED.attempt,sequence=EXCLUDED.sequence,percent=EXCLUDED.percent,checkpoint=EXCLUDED.checkpoint,updated_at=EXCLUDED.updated_at WHERE ${this.schema}.job_progress.sequence=$8 RETURNING job_id,attempt,sequence,percent,checkpoint,updated_at`, [fence.jobId, claim.owner, claim.token, fence.attempt, expectedSequence + 1, progress.percent ?? null, progress.checkpoint === undefined ? null : JSON.stringify(progress.checkpoint), expectedSequence])
     const row = result.rows[0]
     if (!row) {
-      const owner = (await this.pool.query(`SELECT 1 FROM ${this.schema}.${this.jobsTable} WHERE ${this.fenceWhere()}`, [fence.jobId, fence.workerId, fence.claimToken, fence.attempt])).rowCount
-      if (!owner) throw new StaleClaimError("Job progress ownership was lost")
+      const owner = (await this.pool.query(`SELECT 1 FROM ${this.schema}.${this.jobsTable} WHERE ${this.fenceWhere()}`, [fence.jobId, claim.owner, claim.token, fence.attempt])).rowCount
+      if (!owner) throw new FencedOutError("Job progress ownership was lost", claim.resource)
       throw new ConflictError("Job progress sequence conflict")
     }
     return { jobId: row.job_id, attempt: row.attempt, sequence: Number(row.sequence), ...(row.percent === null ? {} : { percent: Number(row.percent) }), ...(row.checkpoint === null ? {} : { checkpoint: row.checkpoint }), updatedAt: new Date(row.updated_at).toISOString() }

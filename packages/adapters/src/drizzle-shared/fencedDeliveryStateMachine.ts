@@ -1,4 +1,4 @@
-import { ConfigurationError, ConflictError, type DurableAuthorityProvenanceV1 } from "@xonava/core/domain"
+import { ConfigurationError, ConflictError, type DurableAuthorityProvenanceV1, type FencingToken } from "@xonava/core/domain"
 import type { DeliveryPruneResult, InboxKey, InboxPort, InboxReplayRequest, InboxPruneRequest, InboxRecord, InboxRetentionPort, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxPruneRequest, OutboxRetentionPort, OutboxStore } from "@xonava/core/events"
 import {
   acknowledgeInboxRecord, appendOutboxDelivery, assertReplayAuthorization, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord, markOutboxDeliveryPublished,
@@ -65,24 +65,24 @@ export class FencedInboxStore implements InboxPort, InboxRetentionPort {
       return { record: next ?? record, result: next }
     })
   }
-  renew(key: InboxKey, token: string, leaseMs: number): Promise<InboxRecord> {
-    return this.backend.transact(key, (current, now) => { const next = renewInboxClaim(existing(current), { token, leaseMs, now }); return { record: next, result: next } })
+  renew(key: InboxKey, fence: FencingToken, leaseMs: number): Promise<InboxRecord> {
+    return this.backend.transact(key, (current, now) => { const next = renewInboxClaim(existing(current), { fence, leaseMs, now }); return { record: next, result: next } })
   }
-  acknowledge<T>(key: InboxKey, token: string, localMutation: (transaction?: unknown) => Promise<T>): Promise<{ record: InboxRecord; result: T }> {
+  acknowledge<T>(key: InboxKey, fence: FencingToken, localMutation: (transaction?: unknown) => Promise<T>): Promise<{ record: InboxRecord; result: T }> {
     if (!this.backend.transactional) throw new ConfigurationError("Transactional inbox acknowledgement is unsupported by this backend")
     return this.backend.transact(key, async (current, now, _freshToken, transaction) => {
       const record = existing(current)
       // Fence before running the mutation, then transition in the same transaction.
-      const next = acknowledgeInboxRecord(record, token, now)
+      const next = acknowledgeInboxRecord(record, fence, now)
       const result = await localMutation(transaction)
       return { record: next, result: { record: next, result } }
     })
   }
-  scheduleRetry(key: InboxKey, token: string, failureCode: string, delayMs: number, maxAttempts: number): Promise<InboxRecord> {
-    return this.backend.transact<InboxRecord>(key, (current, now) => { const next = scheduleInboxRetry(existing(current), { token, code: failureCode, delayMs, maxAttempts, now }); return { record: next, result: next } })
+  scheduleRetry(key: InboxKey, fence: FencingToken, failureCode: string, delayMs: number, maxAttempts: number): Promise<InboxRecord> {
+    return this.backend.transact<InboxRecord>(key, (current, now) => { const next = scheduleInboxRetry(existing(current), { fence, code: failureCode, delayMs, maxAttempts, now }); return { record: next, result: next } })
   }
-  deadLetter(key: InboxKey, token: string, failureCode: string): Promise<InboxRecord> {
-    return this.backend.transact(key, (current, now) => { const next = deadLetterInboxRecord(existing(current), { token, code: failureCode, now }); return { record: next, result: next } })
+  deadLetter(key: InboxKey, fence: FencingToken, failureCode: string): Promise<InboxRecord> {
+    return this.backend.transact(key, (current, now) => { const next = deadLetterInboxRecord(existing(current), { fence, code: failureCode, now }); return { record: next, result: next } })
   }
   replay(key: InboxKey, request: InboxReplayRequest): Promise<InboxRecord> {
     assertReplayAuthorization(request, key)
@@ -112,10 +112,10 @@ export class FencedOutboxStore implements OutboxStore, OutboxRetentionPort {
       return { record: next ?? record, result: next }
     })
   }
-  markPublished(key: OutboxDeliveryKey, token: string): Promise<OutboxDeliveryRecord> {
-    return this.backend.transact(key, (current, now) => { const next = markOutboxDeliveryPublished(existing(current), token, now); return { record: next, result: next } })
+  markPublished(key: OutboxDeliveryKey, fence: FencingToken): Promise<OutboxDeliveryRecord> {
+    return this.backend.transact(key, (current, now) => { const next = markOutboxDeliveryPublished(existing(current), fence, now); return { record: next, result: next } })
   }
-  recordFailure(key: OutboxDeliveryKey, token: string, code: string, delayMs: number, maxAttempts: number): Promise<OutboxDeliveryRecord> {
-    return this.backend.transact(key, (current, now) => { const next = recordOutboxDeliveryFailure(existing(current), { token, code, delayMs, maxAttempts, now }); return { record: next, result: next } })
+  recordFailure(key: OutboxDeliveryKey, fence: FencingToken, code: string, delayMs: number, maxAttempts: number): Promise<OutboxDeliveryRecord> {
+    return this.backend.transact(key, (current, now) => { const next = recordOutboxDeliveryFailure(existing(current), { fence, code, delayMs, maxAttempts, now }); return { record: next, result: next } })
   }
 }

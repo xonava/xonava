@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { scheduleFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { ValidationError } from "@xonava/core/domain"
 import { DrizzleMySqlScheduleStore, MYSQL_SCHEDULE_STORE_TABLES } from "../drizzleScheduleStore"
 import { createScriptedMySqlPool, type PoolCall, type PoolResponder } from "../../__tests__/support/scriptedPool"
@@ -24,7 +25,7 @@ describe("MySQL schedule store", () => {
     expect(claims.map((claim) => claim.scheduleId)).toEqual(["a", "b"])
     expect(claims[0]).toMatchObject({ lastStatus: "fired", payload: '{"a":1}', timezone: "Europe/Berlin", overlapPolicy: { type: "skip" }, misfirePolicy: { type: "fire_now" }, executionScope: { kind: "system", systemKey: "framework" } })
     expect(claims[1]).toMatchObject({ timezone: "UTC", lastStatus: null })
-    expect(claims[0]!.claimToken).not.toBe(claims[1]!.claimToken)
+    expect(claims[0]!.fence.token).not.toBe(claims[1]!.fence.token)
     expect(events).toEqual(["begin", "commit", "release"])
     expect(calls[0]!.sql).toContain("FOR UPDATE SKIP LOCKED")
     expect(calls[0]!.params).toEqual([NOW, NOW, NOW, NOW, 5])
@@ -56,7 +57,7 @@ describe("MySQL schedule store", () => {
 
   it("advances, releases and renews under the claim fence", async () => {
     const { store, calls } = build(() => header(1))
-    const advance = { scheduleId: "s1", workerId: "w1", claimToken: "ct", nextRunAt: new Date(NOW.getTime() + 1_000), lastRunAt: NOW, lastStatus: "idle" }
+    const advance = { scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), nextRunAt: new Date(NOW.getTime() + 1_000), lastRunAt: NOW, lastStatus: "idle" }
     expect(await store.advanceSchedule(advance as never)).toBe(true)
     expect(calls[0]!.params).toEqual([advance.nextRunAt, NOW, "idle", null, 0, null, "s1", "w1", "ct"])
     await store.advanceSchedule({ ...advance, lastStatus: "fired", occurrencesFired: 2 } as never)
@@ -66,21 +67,21 @@ describe("MySQL schedule store", () => {
     expect(calls[2]!.params.slice(3, 6)).toEqual(["boom", 0, retryAt])
     await store.advanceSchedule({ ...advance, lastStatus: "idle", retryAt } as never)
     expect(calls[3]!.params[5]).toBeNull()
-    expect(await store.advanceSchedule({ ...advance, claimToken: "" } as never)).toBe(false)
+    expect(await store.advanceSchedule({ ...advance, fence: { ...advance.fence, token: "" } } as never)).toBe(false)
     expect(await build(() => header(0)).store.advanceSchedule(advance as never)).toBe(false)
-    expect(await store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "ct" })).toBe(true)
-    expect(await store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "" })).toBe(false)
-    expect(await build(() => header(0)).store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "ct" })).toBe(false)
-    expect(await store.renewScheduleLease({ now: new Date(), scheduleId: "s1", workerId: "w1", claimToken: "ct", extendByMs: 500 })).toBe(true)
-    expect(await store.renewScheduleLease({ now: new Date(), scheduleId: "s1", workerId: "w1", claimToken: "ct", extendByMs: 0 })).toBe(false)
-    expect(await store.renewScheduleLease({ now: new Date(), scheduleId: "s1", workerId: "w1", claimToken: "ct", extendByMs: Number.POSITIVE_INFINITY })).toBe(false)
-    await expect(store.renewScheduleLease({ now: new Date(), scheduleId: "s1", workerId: "w".repeat(101), claimToken: "ct", extendByMs: 1 })).rejects.toThrow("workerId exceeds")
-    expect(await build(() => header(0)).store.renewScheduleLease({ now: new Date(), scheduleId: "s1", workerId: "w1", claimToken: "ct", extendByMs: 500 })).toBe(false)
+    expect(await store.releaseSchedule({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct")})).toBe(true)
+    expect(await store.releaseSchedule({ scheduleId: "s1", fence: { ...scheduleFence("s1", "w1", "x"), token: "" }})).toBe(false)
+    expect(await build(() => header(0)).store.releaseSchedule({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct")})).toBe(false)
+    expect(await store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), extendByMs: 500 })).toBe(true)
+    expect(await store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), extendByMs: 0 })).toBe(false)
+    expect(await store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), extendByMs: Number.POSITIVE_INFINITY })).toBe(false)
+    await expect(store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w".repeat(101), "ct"), extendByMs: 1 })).rejects.toThrow("workerId exceeds")
+    expect(await build(() => header(0)).store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), extendByMs: 500 })).toBe(false)
   })
 
   it("honours table overrides", async () => {
     const { store, calls } = build(() => header(1), { database: "app", tables: { schedules: "app_schedules" } })
-    await store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "ct" })
+    await store.releaseSchedule({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct")})
     expect(calls[0]!.sql).toContain("`app`.`app_schedules`")
     expect(MYSQL_SCHEDULE_STORE_TABLES).toEqual({ schedules: "schedules" })
   })
@@ -88,7 +89,7 @@ describe("MySQL schedule store", () => {
 
 describe("MySQL schedule consecutive-failure counter", () => {
   const FENCE = "WHERE id=? AND worker_id=? AND claim_token=? AND last_status='running' AND lease_expires_at>UTC_TIMESTAMP(3)"
-  const advance = { scheduleId: "s1", workerId: "w1", claimToken: "ct", nextRunAt: new Date(NOW.getTime() + 1_000), lastRunAt: NOW }
+  const advance = { scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), nextRunAt: new Date(NOW.getTime() + 1_000), lastRunAt: NOW }
 
   it("a failed advance increments the counter, clamped before the addition, in the fenced write that records the failure", async () => {
     const { store, calls } = build(() => header(1))
@@ -106,8 +107,8 @@ describe("MySQL schedule consecutive-failure counter", () => {
 
   it("release and renew leave the counter alone", async () => {
     const { store, calls } = build(() => header(1))
-    await store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "ct" })
-    await store.renewScheduleLease({ scheduleId: "s1", workerId: "w1", claimToken: "ct", now: NOW, extendByMs: 1_000 })
+    await store.releaseSchedule({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct")})
+    await store.renewScheduleLease({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), now: NOW, extendByMs: 1_000 })
     for (const call of calls) expect(call.sql).not.toContain("failure_count")
   })
 

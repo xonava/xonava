@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { scheduleFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import type { Pool } from "mysql2/promise"
 import { DrizzleMySqlScheduleStore } from "../drizzleScheduleStore"
 
@@ -7,7 +8,7 @@ describe("MySQL schedule store retirement", () => {
     const calls: Array<{ sql: string; params: unknown[] }> = []
     const pool = { query: async (sql: string, params: unknown[]) => { calls.push({ sql, params }); return [{ affectedRows: 1 }] } } as unknown as Pool
     const store = new DrizzleMySqlScheduleStore(pool)
-    await expect(store.advanceSchedule({ scheduleId: "s", workerId: "w", claimToken: "t", nextRunAt: null, lastRunAt: new Date(0), lastStatus: "skipped" })).resolves.toBe(true)
+    await expect(store.advanceSchedule({ scheduleId: "s", fence: scheduleFence("s", "w", "t"), nextRunAt: null, lastRunAt: new Date(0), lastStatus: "skipped" })).resolves.toBe(true)
     expect(calls[0]!.sql).toMatch(/SET next_run_at=\?,/)
     expect(calls[0]!.params[0]).toBeNull()
   })

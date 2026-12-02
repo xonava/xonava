@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { jobFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { DrizzleMySqlJobStore } from "../drizzleJobStore"
 import { createScriptedMySqlPool, type PoolCall } from "../../__tests__/support/scriptedPool"
 
@@ -20,7 +21,7 @@ const OWNED = "id=? AND worker_id=? AND claim_token=? AND status='running'"
 const START_UPDATE = `UPDATE \`jobs\` SET attempt=attempt+1,started_at=COALESCE(?,UTC_TIMESTAMP(3)) WHERE ${OWNED} AND started_at IS NULL AND attempt<max_attempts AND lease_expires_at>UTC_TIMESTAMP(3)`
 const START_READ = `SELECT * FROM \`jobs\` WHERE ${OWNED}`
 const START_CLASSIFY = `SELECT id FROM \`jobs\` WHERE ${OWNED} AND lease_expires_at>UTC_TIMESTAMP(3)`
-const args = { jobId: "j1", workerId: "w", claimToken: "t" }
+const args = { jobId: "j1", fence: jobFence("j1", "w", "t")}
 
 describe("MySQL job store: capabilities", () => {
   it("always reserves and starts, and writes terminal history atomically exactly in required mode (the default)", () => {
@@ -74,7 +75,7 @@ describe("MySQL job store: start", () => {
     expect(await new DrizzleMySqlJobStore(scripted.pool as never).start!(args)).toEqual({ applied: false, reason: "INVALID_STATE" })
   })
 
-  it("a current claim that is already started is INVALID_STATE, a stale or lapsed one LEASE_LOST", async () => {
+  it("a current claim that is already started is INVALID_STATE, a stale or lapsed one fenced-out", async () => {
     const started = createScriptedMySqlPool((call) => (isSelect(call) ? [{ id: "j1" }] : header(0)))
     expect(await new DrizzleMySqlJobStore(started.pool as never).start!(args)).toEqual({ applied: false, reason: "INVALID_STATE" })
     expect(started.calls.map((call) => [call.sql, call.params])).toEqual([
@@ -82,7 +83,7 @@ describe("MySQL job store: start", () => {
       [START_CLASSIFY, ["j1", "w", "t"]],
     ])
     const stale = createScriptedMySqlPool((call) => (isSelect(call) ? [] : header(0)))
-    expect(await new DrizzleMySqlJobStore(stale.pool as never).start!({ ...args, claimToken: "stale" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await new DrizzleMySqlJobStore(stale.pool as never).start!({ ...args, fence: { ...args.fence, token: "stale" } })).toEqual({ applied: false, reason: "fenced-out" })
   })
 
   it("repeats the UPDATE after up to five deadlocks and gives up after the sixth", async () => {
@@ -103,7 +104,7 @@ describe("MySQL job store: start", () => {
 
   it("validates the worker id before touching the database", async () => {
     const scripted = createScriptedMySqlPool(() => [])
-    await expect(new DrizzleMySqlJobStore(scripted.pool as never).start!({ ...args, workerId: "w".repeat(101) })).rejects.toThrow("workerId exceeds the maximum of 100 bytes")
+    await expect(new DrizzleMySqlJobStore(scripted.pool as never).start!({ ...args, fence: { ...args.fence, owner: "w".repeat(101) } })).rejects.toThrow("workerId exceeds the maximum of 100 bytes")
     expect(scripted.calls).toEqual([])
   })
 })

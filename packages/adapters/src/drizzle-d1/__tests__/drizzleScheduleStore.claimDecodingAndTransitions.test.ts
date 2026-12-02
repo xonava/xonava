@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { scheduleFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { ConfigurationError, ValidationError } from "@xonava/core/domain"
 import { createDrizzleScheduleStore, type DrizzleScheduleStoreConfig } from "../drizzleScheduleStore"
@@ -37,7 +38,7 @@ const changes = (n: number) => ({ meta: { changes: n } })
 const claimHandler = (rows: Record<string, unknown>[]): ScriptedHandler => (op) => (op.kind === "update" ? changes(1) : op.fields ? rows : rows)
 const claimArgs = { workerId: "w", limit: 5, leaseDurationMs: 1_000, now: NOW }
 const norm = (sql: string | undefined) => (sql ?? "").replace(/\s+/g, " ")
-const fenceArgs = { scheduleId: "s1", workerId: "w1", claimToken: "tok", nextRunAt: new Date(5_000), lastRunAt: NOW, lastStatus: "succeeded" } as never
+const fenceArgs = { scheduleId: "s1", fence: scheduleFence("s1", "w1", "tok"), nextRunAt: new Date(5_000), lastRunAt: NOW, lastStatus: "succeeded" } as never
 
 describe("d1 schedule store claim row decoding", () => {
   it("decodes lifecycle fields, keeping zero remaining occurrences and omitting absent ones", async () => {
@@ -97,7 +98,7 @@ describe("d1 schedule store claim row decoding", () => {
 describe("d1 schedule store fenced transitions", () => {
   it("advance needs a claim token and writes the next run under the live lease", async () => {
     const none = build(() => changes(1))
-    expect(await none.store.advanceSchedule({ ...(fenceArgs as object), claimToken: "" } as never)).toBe(false)
+    expect(await none.store.advanceSchedule({ ...(fenceArgs as object), fence: { ...scheduleFence("s1", "w1", "x"), token: "" } } as never)).toBe(false)
     expect(none.ops).toEqual([])
     const f = build(() => changes(1))
     expect(await f.store.advanceSchedule({ ...(fenceArgs as object), lastError: "e" } as never)).toBe(true)
@@ -140,13 +141,13 @@ describe("d1 schedule store fenced transitions", () => {
 
   it("release needs a claim token and returns the schedule to idle under the live lease", async () => {
     const none = build(() => changes(1))
-    expect(await none.store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "" } as never)).toBe(false)
+    expect(await none.store.releaseSchedule({ scheduleId: "s1", fence: { ...scheduleFence("s1", "w1", "x"), token: "" }} as never)).toBe(false)
     expect(none.ops).toEqual([])
     const f = build(() => changes(1))
-    expect(await f.store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "tok" } as never)).toBe(true)
+    expect(await f.store.releaseSchedule({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "tok")} as never)).toBe(true)
     expect(f.ops[0]!.set).toEqual({ lastStatus: "idle", leaseOwner: null, leaseExpiresAt: null, claimToken: null })
     expect(f.ops[0]!.where!.params).toEqual(["s1", "w1", "tok", "running"])
-    expect(await build(() => changes(0)).store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "tok" } as never)).toBe(false)
+    expect(await build(() => changes(0)).store.releaseSchedule({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "tok")} as never)).toBe(false)
   })
 })
 
@@ -171,8 +172,8 @@ describe("d1 schedule consecutive-failure counter", () => {
 
   it("release and renew leave the counter alone", async () => {
     const f = build(() => changes(1))
-    await f.store.releaseSchedule({ scheduleId: "s1", workerId: "w1", claimToken: "tok" })
-    await f.store.renewScheduleLease({ scheduleId: "s1", workerId: "w1", claimToken: "tok", now: NOW, extendByMs: 1_000 })
+    await f.store.releaseSchedule({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "tok")})
+    await f.store.renewScheduleLease({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "tok"), now: NOW, extendByMs: 1_000 })
     expect(f.ops.map((op) => Object.keys(op.set as object))).toEqual([["lastStatus", "leaseOwner", "leaseExpiresAt", "claimToken"], ["leaseExpiresAt"]])
   })
 

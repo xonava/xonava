@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { jobFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { getTableColumns } from "drizzle-orm"
 import { integer, pgTable, text, timestamp } from "drizzle-orm/pg-core"
 import { ConfigurationError, ConflictError, PersistenceError, encodeExecutionScopeId } from "@xonava/core/domain"
@@ -182,25 +183,25 @@ describe("PostgreSQL job store: claiming and leases", () => {
 
   it("renews leases only for positive finite extensions and live owners", async () => {
     const { store, ops } = build(() => affected(1))
-    expect(await store.renewLease({ jobId: "j", workerId: "w", claimToken: "t", extendByMs: 100 })).toBe(true)
+    expect(await store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: 100 })).toBe(true)
     expect(ops[0]!.set).toBeDefined()
-    expect(await store.renewLease({ jobId: "j", workerId: "w", claimToken: "t", extendByMs: -1 })).toBe(false)
-    expect(await store.renewLease({ jobId: "j", workerId: "w", claimToken: "t", extendByMs: Number.NaN })).toBe(false)
-    await expect(store.renewLease({ jobId: "j", workerId: "x".repeat(101), claimToken: "t", extendByMs: 1 })).rejects.toThrow("workerId exceeds")
+    expect(await store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: -1 })).toBe(false)
+    expect(await store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: Number.NaN })).toBe(false)
+    await expect(store.renewLease({ jobId: "j", fence: jobFence("j", "x".repeat(101), "t"), extendByMs: 1 })).rejects.toThrow("workerId exceeds")
     expect(ops).toHaveLength(1)
-    expect(await build(() => affected(0)).store.renewLease({ jobId: "j", workerId: "w", claimToken: "t", extendByMs: 100 })).toBe(false)
+    expect(await build(() => affected(0)).store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: 100 })).toBe(false)
   })
 
   it("releases a claim without consuming the attempt and strips NUL characters", async () => {
     const { store, ops } = build(() => affected(1))
-    expect(await store.release({ jobId: "j", workerId: "w", claimToken: "t", nextAttemptAt: RUN_AT, reason: "bad\u0000reason" })).toEqual({ applied: true })
+    expect(await store.release({ jobId: "j", fence: jobFence("j", "w", "t"), nextAttemptAt: RUN_AT, reason: "bad\u0000reason" })).toEqual({ applied: true })
     expect((ops[0]!.set as Record<string, unknown>).lastError).toBe("bad�reason")
-    expect(await build(() => affected(0)).store.release({ jobId: "j", workerId: "w", claimToken: "t", nextAttemptAt: RUN_AT, reason: "x" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await build(() => affected(0)).store.release({ jobId: "j", fence: jobFence("j", "w", "t"), nextAttemptAt: RUN_AT, reason: "x" })).toEqual({ applied: false, reason: "fenced-out" })
   })
 })
 
 describe("PostgreSQL job store: best-effort transitions", () => {
-  const args = { jobId: "j", workerId: "w", claimToken: "t", attempt: 1 }
+  const args = { jobId: "j", fence: jobFence("j", "w", "t"), attempt: 1 }
 
   it("updates under the fence and then records history", async () => {
     const { store, ops } = build(() => affected(1))
@@ -214,11 +215,11 @@ describe("PostgreSQL job store: best-effort transitions", () => {
     expect(ops[4]!.set).toMatchObject({ status: "dead_letter", lastError: "fatal" })
   })
 
-  it("reports LEASE_LOST when the fence matches nothing and tolerates a failing history insert", async () => {
+  it("reports fenced-out when the fence matches nothing and tolerates a failing history insert", async () => {
     const lost = build(() => affected(0))
-    expect(await lost.store.markSucceeded(args)).toEqual({ applied: false, reason: "LEASE_LOST" })
-    expect(await lost.store.markRetrying({ ...args, error: "e", nextAttemptAt: RUN_AT })).toEqual({ applied: false, reason: "LEASE_LOST" })
-    expect(await lost.store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await lost.store.markSucceeded(args)).toEqual({ applied: false, reason: "fenced-out" })
+    expect(await lost.store.markRetrying({ ...args, error: "e", nextAttemptAt: RUN_AT })).toEqual({ applied: false, reason: "fenced-out" })
+    expect(await lost.store.markFailed({ ...args, status: "failed", error: "e" })).toEqual({ applied: false, reason: "fenced-out" })
     expect(lost.ops.every((op) => op.kind === "update")).toBe(true)
     const degraded = build((op) => { if (op.kind === "insert") throw new Error("history down"); return affected(1) })
     expect(await degraded.store.markSucceeded(args)).toMatchObject({ applied: true })
@@ -244,7 +245,7 @@ describe("PostgreSQL job store: best-effort transitions", () => {
 })
 
 describe("PostgreSQL job store: required history", () => {
-  const args = { jobId: "j", workerId: "w", claimToken: "t", attempt: 1 }
+  const args = { jobId: "j", fence: jobFence("j", "w", "t"), attempt: 1 }
   const atomicOk = (request: Record<string, unknown>) => ({ applied: true, historyId: (request.historyValues as Record<string, unknown>).id })
 
   it("hands the update and history to the atomic transition and returns its token", async () => {
@@ -260,9 +261,9 @@ describe("PostgreSQL job store: required history", () => {
     expect(requests.map((request) => (request.updateSet as { status: string }).status)).toEqual(["succeeded", "retrying", "failed"])
   })
 
-  it("reports LEASE_LOST for unapplied transitions and a coded HISTORY_FAILED for failures", async () => {
+  it("reports fenced-out for unapplied transitions and a coded HISTORY_FAILED for failures", async () => {
     const unapplied = build(() => [], { history: "required", atomic: () => ({ applied: false, historyId: "x" }) })
-    expect(await unapplied.store.markSucceeded(args)).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await unapplied.store.markSucceeded(args)).toEqual({ applied: false, reason: "fenced-out" })
     const failing = build(() => [], { history: "required", atomic: () => { throw Object.assign(new Error("secret table text"), { code: "23505" }) } })
     const result = await failing.store.markFailed({ ...args, status: "failed", error: "x" })
     expect(result).toMatchObject({ applied: false, reason: "HISTORY_FAILED", historyError: "Execution history persistence failed (CONFLICT)" })

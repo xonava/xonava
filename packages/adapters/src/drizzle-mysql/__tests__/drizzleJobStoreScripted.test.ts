@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { jobFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { ConfigurationError, encodeExecutionScopeId } from "@xonava/core/domain"
 import { buildJobFingerprintInput, fingerprintJob, JobIdempotencyConflictError } from "@xonava/core/execution"
 import { DrizzleMySqlJobStore, MYSQL_JOB_LEASE_EXHAUSTED_REASON, MYSQL_JOB_STORE_TABLES } from "../drizzleJobStore"
@@ -205,7 +206,7 @@ describe("MySQL job store: claiming", () => {
 })
 
 describe("MySQL job store: transitions", () => {
-  const completion = { jobId: "j1", workerId: "w", claimToken: "t", attempt: 1 }
+  const completion = { jobId: "j1", fence: jobFence("j1", "w", "t"), attempt: 1 }
 
   it("best-effort transitions update first and then report history failures without failing", async () => {
     const ok = createScriptedMySqlPool(() => header(1))
@@ -215,7 +216,7 @@ describe("MySQL job store: transitions", () => {
     expect(ok.calls[0]!.params[0]).toBe('{"ok":true}')
     expect(ok.calls[1]!.sql).toContain("INSERT INTO `job_executions`")
     const lost = createScriptedMySqlPool(() => header(0))
-    expect(await new DrizzleMySqlJobStore(lost.pool as never, { executionHistory: "best_effort" }).markFailed({ ...completion, status: "failed", error: "x" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await new DrizzleMySqlJobStore(lost.pool as never, { executionHistory: "best_effort" }).markFailed({ ...completion, status: "failed", error: "x" })).toEqual({ applied: false, reason: "fenced-out" })
     const noHistory = createScriptedMySqlPool((call) => { if (call.sql.startsWith("INSERT INTO `job_executions`")) throw Object.assign(new Error("secret table text"), { code: "ER_NO_SUCH_TABLE", errno: 1146 }); return header(1) })
     const degraded = await new DrizzleMySqlJobStore(noHistory.pool as never, { executionHistory: "best_effort" }).markRetrying({ ...completion, error: "e", nextAttemptAt: RUN_AT })
     expect(degraded).toMatchObject({ applied: true, historyError: "Execution history persistence failed (provider code ER_NO_SUCH_TABLE)" })
@@ -237,9 +238,9 @@ describe("MySQL job store: transitions", () => {
     expect(scripted.calls.find((call) => call.sql.includes("status='retrying'"))!.sql).toContain("attempt<max_attempts")
   })
 
-  it("required transitions roll back and report LEASE_LOST or a sanitized HISTORY_FAILED", async () => {
+  it("required transitions roll back and report fenced-out or a sanitized HISTORY_FAILED", async () => {
     const lost = createScriptedMySqlPool(() => header(0))
-    expect(await new DrizzleMySqlJobStore(lost.pool as never).markSucceeded(completion)).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await new DrizzleMySqlJobStore(lost.pool as never).markSucceeded(completion)).toEqual({ applied: false, reason: "fenced-out" })
     expect(lost.events).toEqual(["begin", "rollback", "release"])
     const failing = createScriptedMySqlPool((call) => { if (call.sql.startsWith("INSERT INTO `job_executions`")) throw Object.assign(new Error("secret"), { errno: 1146 }); return header(1) })
     const result = await new DrizzleMySqlJobStore(failing.pool as never).markSucceeded(completion)
@@ -251,22 +252,22 @@ describe("MySQL job store: transitions", () => {
   it("renews a lease only for positive finite extensions", async () => {
     const scripted = createScriptedMySqlPool(() => header(1))
     const store = new DrizzleMySqlJobStore(scripted.pool as never)
-    expect(await store.renewLease({ jobId: "j1", workerId: "w", claimToken: "t", extendByMs: 500 })).toBe(true)
-    expect(await store.renewLease({ jobId: "j1", workerId: "w", claimToken: "t", extendByMs: 0 })).toBe(false)
-    expect(await store.renewLease({ jobId: "j1", workerId: "w", claimToken: "t", extendByMs: Number.POSITIVE_INFINITY })).toBe(false)
-    await expect(store.renewLease({ jobId: "j1", workerId: "x".repeat(101), claimToken: "t", extendByMs: 1 })).rejects.toThrow("workerId exceeds")
+    expect(await store.renewLease({ jobId: "j1", fence: jobFence("j1", "w", "t"), extendByMs: 500 })).toBe(true)
+    expect(await store.renewLease({ jobId: "j1", fence: jobFence("j1", "w", "t"), extendByMs: 0 })).toBe(false)
+    expect(await store.renewLease({ jobId: "j1", fence: jobFence("j1", "w", "t"), extendByMs: Number.POSITIVE_INFINITY })).toBe(false)
+    await expect(store.renewLease({ jobId: "j1", fence: jobFence("j1", "x".repeat(101), "t"), extendByMs: 1 })).rejects.toThrow("workerId exceeds")
     expect(scripted.calls).toHaveLength(1)
     const lost = new DrizzleMySqlJobStore(createScriptedMySqlPool(() => header(0)).pool as never)
-    expect(await lost.renewLease({ jobId: "j1", workerId: "w", claimToken: "t", extendByMs: 500 })).toBe(false)
+    expect(await lost.renewLease({ jobId: "j1", fence: jobFence("j1", "w", "t"), extendByMs: 500 })).toBe(false)
   })
 
   it("releases a live claim, truncating the reason", async () => {
     const scripted = createScriptedMySqlPool(() => header(1))
     const store = new DrizzleMySqlJobStore(scripted.pool as never)
-    expect(await store.release({ jobId: "j1", workerId: "w", claimToken: "t", nextAttemptAt: RUN_AT, reason: "r".repeat(600) })).toEqual({ applied: true })
+    expect(await store.release({ jobId: "j1", fence: jobFence("j1", "w", "t"), nextAttemptAt: RUN_AT, reason: "r".repeat(600) })).toEqual({ applied: true })
     expect((scripted.calls[0]!.params[1] as string).length).toBe(512)
     const lost = new DrizzleMySqlJobStore(createScriptedMySqlPool(() => header(0)).pool as never)
-    expect(await lost.release({ jobId: "j1", workerId: "w", claimToken: "t", nextAttemptAt: RUN_AT, reason: "x" })).toEqual({ applied: false, reason: "LEASE_LOST" })
+    expect(await lost.release({ jobId: "j1", fence: jobFence("j1", "w", "t"), nextAttemptAt: RUN_AT, reason: "x" })).toEqual({ applied: false, reason: "fenced-out" })
   })
 })
 
@@ -298,7 +299,7 @@ describe("MySQL job store: cancel", () => {
 })
 
 describe("MySQL job store: deadlock retries", () => {
-  const completion = { jobId: "j1", workerId: "w", claimToken: "t", attempt: 1 }
+  const completion = { jobId: "j1", fence: jobFence("j1", "w", "t"), attempt: 1 }
   /** Fails the first `times` statements that `matches` selects with an InnoDB deadlock, then answers with `answer`. */
   const deadlocking = (times: number, matches: (call: PoolCall) => boolean, answer: (call: PoolCall) => unknown) => {
     let left = times

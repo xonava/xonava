@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { workflowFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import type { WorkflowInstance } from "@xonava/core/workflow"
 import { DrizzleMySqlWorkflowStore, MYSQL_WORKFLOW_STORE_TABLES } from "../drizzleWorkflowStore"
 import { createScriptedMySqlPool, type PoolCall, type PoolResponder } from "../../__tests__/support/scriptedPool"
@@ -9,7 +10,7 @@ const row = (overrides: Record<string, unknown> = {}) => ({
   id: "wf1", workflow_type: "order", workflow_version: 1, execution_scope: JSON.stringify(scope), status: "pending", current_step: "reserve", variables: '{"n":1}', step_attempt: 0, compensation_stack: "[]",
   waiting_signal: null, wake_at: null, outcome: null, revision: 0, resume_signal_id: null, failure: null, lease_owner: null, claim_token: null, lease_expires_at: null, created_at: NOW, updated_at: NOW, ...overrides,
 })
-const fence = { instanceId: "wf1", workerId: "w1", claimToken: "tok", revision: 3 }
+const fence = { instanceId: "wf1", fence: workflowFence("wf1", "w1", "tok"), revision: 3 }
 const instance = (overrides: Partial<WorkflowInstance> = {}): WorkflowInstance => ({
   id: "wf1", workflowType: "order", workflowVersion: 1, executionScope: scope as never, status: "running", currentStep: "charge", variables: { n: 2 }, stepAttempt: 1, compensationStack: ["undo"],
   waitingSignal: null, wakeAt: null, outcome: null, revision: 3, failure: null, leaseOwner: "w1", claimToken: "tok", leaseExpiresAt: NOW, createdAt: NOW, updatedAt: NOW, ...overrides,
@@ -49,7 +50,7 @@ describe("MySQL workflow store: reads and claims", () => {
     })
     const claims = await store.claimDue({ workerId: "w1", limit: 2, leaseDurationMs: 5_000 })
     expect(claims.map((claim) => claim.instance.id)).toEqual(["a", "b"])
-    expect(claims.every((claim) => claim.workerId === "w1" && claim.claimToken.length > 0)).toBe(true)
+    expect(claims.every((claim) => claim.fence.owner === "w1" && claim.fence.token.length > 0)).toBe(true)
     expect(events).toEqual(["begin", "commit", "release"])
     expect(calls[0]!.params).toEqual([2])
   })

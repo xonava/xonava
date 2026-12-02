@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
-import type { FencedLease, LeaseResourceKey } from "@xonava/core/events"
+import type { LeaseResourceKey } from "@xonava/core/events"
+import type { StoredLease } from "../../drizzle-shared/fencedLeaseStore"
 import { createPgLeaseStore, PgAtomicLeaseBackend } from "../pgAtomicLeaseBackend"
 import { PgAtomicRecordBackend } from "../pgAtomicRecordBackend"
 import { pgSchemaName } from "../pgSchemaName"
@@ -12,7 +13,7 @@ const squash = (sql: string) => sql.replace(/\s+/g, " ").trim()
 
 describe("PgAtomicLeaseBackend statements", () => {
   it("runs the exact locked transaction and persists the new lease as JSON", async () => {
-    const stored: FencedLease = { resource, owner: "o", fencingToken: 7, expiresAt: "2026-01-01T00:01:00.000Z" } as never
+    const stored: StoredLease = { resource, owner: "o", fencingToken: 7, expiresAt: "2026-01-01T00:01:00.000Z" } as never
     const scripted = createScriptedPgPool((call: PoolCall) => {
       if (call.sql.startsWith("SELECT lease FROM")) return [{ lease: stored }]
       if (call.sql.startsWith("SELECT clock_timestamp()")) return [{ now: NOW }]
