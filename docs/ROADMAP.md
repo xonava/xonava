@@ -114,7 +114,7 @@ and `public` must be declared rather than implied by a missing authorizer. The o
 encoding is removed; only `fscope:v1:` remains, with `migrateLegacyIdempotencyScopes` for stored keys and a startup check that refuses readiness until it has run. Per-instance signal ids are already
 the default since 0.4.3, so 0.5.0 changes nothing for them.
 
-Merged into `dev`, awaiting release.
+**Shipped** in 0.5.0 (2026-12-02); 0.5.1 fixed tenant-scoped CRUD writes against the real idempotency store on PostgreSQL and MySQL.
 
 ## Rules for every release
 
@@ -136,6 +136,8 @@ Merged into `dev`, awaiting release.
 Four themes (atomic batch with authorization, composition, OpenTelemetry, and OpenAPI with a typed client) change
 the same ports and the same execution path, so they are done together and the port interfaces change once.
 Composition takes two rows below: deadlines and cancellation, then idempotency policy and fencing.
+
+**Shipped** in 0.6.0 (2026-12-02). Idempotency stays outside the fencing abstraction: its tokens bind a request fingerprint, not a lease owner.
 
 | Theme | Today | 0.6.0 |
 |---|---|---|
