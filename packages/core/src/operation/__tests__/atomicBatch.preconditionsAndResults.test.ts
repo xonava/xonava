@@ -2,10 +2,11 @@ import { describe, expect, it, vi } from "vitest"
 import { runOperation, runOperationDetailed } from "../operationPipeline"
 import { createOperationContext as createStrictOperationContext } from "../operationContext"
 import { OperationCommittedEffectError } from "../atomicBatchOperationPipeline"
-import { ConfigurationError, createAnonymousPrincipal, encodeExecutionScopeId, type Principal, type RequestContext } from "../../domain"
+import { ConfigurationError, TimeoutError, createAnonymousPrincipal, encodeExecutionScopeId, type Principal, type RequestContext } from "../../domain"
 import type { AtomicBatchPlan, PersistenceProvider } from "../../persistence/provider"
 import type { RuntimeCapabilities } from "../../bootstrap/runtimeCapabilities"
 import { createAuthorizedExecutionPlan } from "../../security"
+import { createExecutionDeadline } from "../deadline"
 
 // These tests exercise pipeline mechanics, not mutation authority: their authorizers allow without a plan, so
 // they opt out of the strict default (strict authority is covered by mutationAuthorityPlan.test.ts).
@@ -391,5 +392,40 @@ describe("atomic-batch post-commit", () => {
     } as never)
     expect(result).toEqual({ ok: true })
     expect(failures).toEqual(expect.arrayContaining(["onBusinessResult:business-result", "bestEffort:flaky"]))
+  })
+})
+
+describe("atomic-batch io", () => {
+  const spyBatchProvider = () => {
+    const executeAtomicBatch = vi.fn(async (plan: AtomicBatchPlan<unknown>, _io?: unknown) => plan.items.map((item) => ({ kind: item.kind, result: item.kind === "command" ? item.command : item })))
+    const provider = { dialect: "memory", capabilities: baseCapabilities as PersistenceProvider["capabilities"], repository: () => { throw new Error("not used") }, executeAtomicBatch } as unknown as PersistenceProvider
+    return { provider, executeAtomicBatch }
+  }
+
+  it("hands the batch call the run's own signal and deadline, by identity", async () => {
+    const { provider, executeAtomicBatch } = spyBatchProvider()
+    const controller = new AbortController()
+    const deadline = createExecutionDeadline(new Date("2031-01-01T00:00:00.000Z"))
+    const operation = environment({ request: { ...requestContext("user-1"), signal: controller.signal }, deadline }, provider)
+    await runOperation({ operation, definition: batch(), input: {} })
+    const io = executeAtomicBatch.mock.calls[0]![1] as { signal?: AbortSignal; deadline?: { expiresAt: Date } }
+    // The run derives its signal from the request's, so the batch's signal is the run's: aborting the request aborts it.
+    expect(io.signal).toBeInstanceOf(AbortSignal)
+    expect(io.signal!.aborted).toBe(false)
+    controller.abort()
+    expect(io.signal!.aborted).toBe(true)
+    expect(io.deadline!.expiresAt.getTime()).toBe(deadline.expiresAt.getTime())
+  })
+
+  it("makes no batch call when the deadline passes after the last check before the batch", async () => {
+    let now = fixedNow.getTime()
+    const { provider, executeAtomicBatch } = spyBatchProvider()
+    const operation = createOperationContext({
+      persistence: provider, runtimeCapabilities, request: requestContext("user-1"), clock: { now: () => new Date(now) }, idGenerator: () => "id-1",
+      // The fence runs after the pipeline's last check before the batch and before the one that guards the call.
+      commitMarkers: [{ name: "late", fence: async () => { now += 365 * 24 * 60 * 60 * 1000 } }],
+    } as never)
+    await expect(runOperation({ operation, definition: batch(), input: {} })).rejects.toBeInstanceOf(TimeoutError)
+    expect(executeAtomicBatch).not.toHaveBeenCalled()
   })
 })

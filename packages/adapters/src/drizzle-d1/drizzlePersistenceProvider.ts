@@ -4,6 +4,8 @@ import type { RunnableQuery } from "drizzle-orm/runnable-query"
 import type { DrizzleD1Database } from "drizzle-orm/d1"
 import { assertEntityVersionCanIncrement, type EntityVersion } from "@xonava/core/serialization"
 import type { PersistenceCapabilities } from "@xonava/core/persistence"
+import type { IoContext } from "@xonava/core/operation"
+import { assertTransactionIoActive } from "../drizzle-shared/transactionOutcome"
 import type { AtomicBatchCommand, AtomicBatchCommandResult, AtomicBatchPlan, AtomicBatchProvider, AtomicBatchResult, EntityDescriptor, PersistenceProvider, TenantScopedAtomicBatchCommandEncoder, TenantScopedWriteCommand, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
 import type { AuditRecord, OutboxRecord } from "@xonava/core/events"
 import type { DrizzleD1Adapter } from "./d1Session"
@@ -448,8 +450,8 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
 
   interface D1RuntimeProvider extends PersistenceProvider {
     createTenantScopedCommandEncoder?: (tenantId: string) => TenantScopedAtomicBatchCommandEncoder<DrizzleD1Command>
-    executeAtomicBatch?: (plan: AtomicBatchPlan<DrizzleD1Command>) => Promise<AtomicBatchResult>
-    executeSemanticAtomicBatch?: (items: readonly AtomicBatchCommand[]) => Promise<readonly AtomicBatchCommandResult[]>
+    executeAtomicBatch?: (plan: AtomicBatchPlan<DrizzleD1Command>, io?: IoContext) => Promise<AtomicBatchResult>
+    executeSemanticAtomicBatch?: (items: readonly AtomicBatchCommand[], io?: IoContext) => Promise<readonly AtomicBatchCommandResult[]>
   }
   const provider: D1RuntimeProvider = {
     dialect: "cloudflare-d1",
@@ -478,7 +480,9 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
       return idempotencyFenceVerification
     }
     provider.createTenantScopedCommandEncoder = (tenantId) => createTenantCommandEncoder(adapter, args.registry, tenantId)
-    provider.executeAtomicBatch = async (plan: AtomicBatchPlan<DrizzleD1Command>): Promise<AtomicBatchResult> => {
+    // D1 has no in-flight cancellation (its binding takes no signal): io is checked before the first read or write, then the batch runs to completion.
+    provider.executeAtomicBatch = async (plan: AtomicBatchPlan<DrizzleD1Command>, io?: IoContext): Promise<AtomicBatchResult> => {
+      assertTransactionIoActive(io)
       const fingerprints = new Map<string, string>()
       const outboxFingerprints = new Map<OutboxRecord, string>()
       const verifiedIdempotentNoOps = new Set<OutboxRecord>()
@@ -750,12 +754,12 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
      * affected-row count, so the guard insert fails its CHECK constraint on a miss and D1 rolls the whole batch back,
      * which surfaces as ConflictError.
      */
-    provider.executeSemanticAtomicBatch = async (items: readonly AtomicBatchCommand[]): Promise<readonly AtomicBatchCommandResult[]> => {
+    provider.executeSemanticAtomicBatch = async (items: readonly AtomicBatchCommand[], io?: IoContext): Promise<readonly AtomicBatchCommandResult[]> => {
       const commands = validateSemanticCommands(items)
       const plan: AtomicBatchPlan<DrizzleD1Command> = {
         items: toD1SemanticItems(commands, adapter, (entity) => args.registry.get(entity.name, entity.namespace), args.mutationAssertionTable !== undefined),
       }
-      return toD1SemanticResults(commands, await provider.executeAtomicBatch!(plan))
+      return toD1SemanticResults(commands, await provider.executeAtomicBatch!(plan, io))
     }
   }
 

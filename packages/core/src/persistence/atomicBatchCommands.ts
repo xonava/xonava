@@ -6,6 +6,7 @@ import type { OutboxRecord } from "../events/durability/outbox"
 import { isEntityVersion, type EntityVersion } from "../serialization/version"
 import type { PersistenceCapabilities } from "./capabilities"
 import type { PersistenceProvider } from "./provider"
+import type { IoContext } from "../operation/deadline"
 
 /** The wire version of every semantic atomic-batch command. A change to any command shape bumps it. */
 export const ATOMIC_BATCH_COMMAND_VERSION = 1 as const
@@ -104,11 +105,12 @@ export interface AtomicBatchCommandResult {
  * Optional adapter capability: executes an already authorized, validated and constrained command list atomically
  * (all or nothing). A conditional update or delete whose condition or version does not match the stored row MUST
  * fail the whole batch and roll everything back; it MUST NOT report success with zero affected rows.
- * Results are positional: one result per command, of the same kind.
+ * Results are positional: one result per command, of the same kind. `io` (see `IoContext`) is checked before the batch is
+ * sent; an adapter that can cancel in flight also honours its signal and deadline.
  */
 export interface SemanticAtomicBatchProvider extends PersistenceProvider {
   readonly capabilities: PersistenceCapabilities & { semanticAtomicBatch: true }
-  executeSemanticAtomicBatch(items: readonly AtomicBatchCommand[]): Promise<readonly AtomicBatchCommandResult[]>
+  executeSemanticAtomicBatch(items: readonly AtomicBatchCommand[], io?: IoContext): Promise<readonly AtomicBatchCommandResult[]>
 }
 
 export function supportsSemanticAtomicBatch(provider: PersistenceProvider): provider is SemanticAtomicBatchProvider {
