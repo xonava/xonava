@@ -5,13 +5,17 @@ import { FENCED_OUT, FENCING_KINDS, FencedOutError, createFencingToken, fenceCov
 const fence = createFencingToken(fencingResource("job", "j1"), "w1", "tok-1")
 
 describe("fencing resources", () => {
+  it("names exactly the six component kinds", () => {
+    expect([...FENCING_KINDS]).toEqual(["job", "workflow", "schedule", "inbox", "outbox", "lease"])
+  })
+
   it("prefixes the kind and percent-encodes every part, so parts cannot forge another resource", () => {
     expect(fencingResource("job", "j1")).toBe("job:j1")
     expect(fencingResource("inbox", "s", "c", "m")).toBe("inbox:s:c:m")
     expect(fencingResource("job", "a:b")).not.toBe(fencingResource("job", "a", "b"))
     expect(fencingResource("job", "a:b")).toBe("job:a%3Ab")
     expect(fencingResource("workflow", "j1")).not.toBe(fencingResource("job", "j1"))
-    expect(() => fencingResource("job")).toThrow(ConfigurationError)
+    expect(() => fencingResource("job")).toThrow("A fencing resource needs at least one identifying part")
   })
 
   it("names the kind of a resource and nothing for a foreign string", () => {
@@ -26,7 +30,9 @@ describe("createFencingToken and isFencingToken", () => {
   it("creates a frozen token and refuses empty, non-string and oversized fields", () => {
     expect(fence).toEqual({ resource: "job:j1", owner: "w1", token: "tok-1" })
     expect(Object.isFrozen(fence)).toBe(true)
-    expect(() => createFencingToken("", "w", "t")).toThrow(ConfigurationError)
+    expect(() => createFencingToken("", "w", "t")).toThrow("Fencing token resource must be a string of 1 to 2048 characters")
+    expect(() => createFencingToken("r", "", "t")).toThrow("Fencing token owner must be a string of 1 to 2048 characters")
+    expect(() => createFencingToken("r", "w", "")).toThrow("Fencing token token must be a string of 1 to 2048 characters")
     expect(() => createFencingToken("r", "", "t")).toThrow(ConfigurationError)
     expect(() => createFencingToken("r", "w", "")).toThrow(ConfigurationError)
     expect(() => createFencingToken("r", "w", 5 as never)).toThrow(ConfigurationError)
@@ -71,6 +77,7 @@ describe("FencedOutError", () => {
     expect(error).toBeInstanceOf(StaleClaimError)
     expect(error.code).toBe("STALE_CLAIM")
     expect(error.name).toBe("FencedOutError")
+    expect(error.message).toBe("Fencing token is stale, belongs to another owner or resource, or its lease has expired")
     expect(error.resource).toBe("job:j1")
     expect(error.details).toEqual({ resource: "job:j1" })
     expect(new FencedOutError("x").resource).toBeUndefined()
