@@ -33,7 +33,7 @@ describe("PostgreSQL session resolution for framework stores", () => {
 
   it("resolves through the views of a transaction the tenant-scoped provider opened itself", async () => {
     const tenant = createTenantScopedPersistenceProvider(provider(), "tenant-1")
-    await tenant.runInTransaction!(async (inner: PersistenceProvider) => {
+    await (tenant as unknown as InteractiveTransactionProvider).runInTransaction(async (inner: PersistenceProvider) => {
       expect(pgSessions.resolve(inner)).toBeTruthy()
       expect(pgSessions.resolve(inner)).not.toBe(pgSessions.resolve(tenant))
     })
