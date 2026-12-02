@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { CancelledError, TimeoutError } from "../../domain/errors"
-import { createTenantScopedPersistenceProvider, isTenantScopedPersistenceProvider, type UnversionedEntityDescriptor, type InteractiveTransactionProvider, type PersistenceProvider, type TransactionOptions, type UnversionedRepository } from "../../persistence"
+import { createTenantScopedPersistenceProvider, isTenantScopedPersistenceProvider, type UnversionedEntityDescriptor, type InteractiveTransactionProvider, type PersistenceProvider, type SemanticAtomicBatchProvider, type TransactionOptions, type UnversionedRepository } from "../../persistence"
 import { createExecutionDeadline } from "../deadline"
 import { createOperationContext as createStrictOperationContext } from "../operationContext"
 import { runOperation } from "../operationPipeline"
@@ -139,6 +139,58 @@ describe("guardPersistenceIo", () => {
     repository.findOneWhere.mockResolvedValueOnce({ id: "1", tenantId: "t" } as never)
     await guardPersistenceIo(tenant, { clock, io: live }).repository(entity).findById("1")
     expect(repository.findOneWhere).toHaveBeenCalledWith(expect.anything(), live)
+  })
+
+  describe("atomic-batch execution methods", () => {
+    const batchProvider = () => {
+      const executeAtomicBatch = vi.fn(async () => [])
+      const executeSemanticAtomicBatch = vi.fn(async () => [])
+      const provider = {
+        dialect: "spy",
+        capabilities: { atomicBatch: true, semanticAtomicBatch: true, interactiveTransactions: true },
+        repository: () => { throw new Error("not used") },
+        executeAtomicBatch,
+        executeSemanticAtomicBatch,
+      } as unknown as PersistenceProvider & SemanticAtomicBatchProvider
+      return { provider, executeAtomicBatch, executeSemanticAtomicBatch }
+    }
+    const batchCalls: [string, (provider: PersistenceProvider & SemanticAtomicBatchProvider, io?: unknown) => Promise<unknown>][] = [
+      ["executeAtomicBatch", (provider, io) => (provider as unknown as { executeAtomicBatch: (plan: unknown, io?: unknown) => Promise<unknown> }).executeAtomicBatch({ items: [] }, io)],
+      ["executeSemanticAtomicBatch", (provider, io) => provider.executeSemanticAtomicBatch([], io as never)],
+    ]
+
+    it.each(batchCalls)("fails %s before the adapter once the deadline has passed or the signal aborted, bound or per call", async (_method, call) => {
+      for (const io of [expired, { signal: abortedSignal() }]) {
+        const { provider, executeAtomicBatch, executeSemanticAtomicBatch } = batchProvider()
+        const guarded = guardPersistenceIo(provider, { clock, io })
+        await expect(call(guarded, undefined)).rejects.toBeInstanceOf(io === expired ? TimeoutError : CancelledError)
+        expect(executeAtomicBatch).not.toHaveBeenCalled()
+        expect(executeSemanticAtomicBatch).not.toHaveBeenCalled()
+      }
+      for (const perCall of [expired, { signal: abortedSignal() }]) {
+        const { provider, executeAtomicBatch, executeSemanticAtomicBatch } = batchProvider()
+        const guarded = guardPersistenceIo(provider, { clock, io: live })
+        await expect(call(guarded, perCall)).rejects.toBeInstanceOf(perCall === expired ? TimeoutError : CancelledError)
+        expect(executeAtomicBatch).not.toHaveBeenCalled()
+        expect(executeSemanticAtomicBatch).not.toHaveBeenCalled()
+      }
+    })
+
+    it.each(batchCalls)("passes the merged io to %s at its trailing position while the run is live", async (_method, call) => {
+      const { provider, executeAtomicBatch, executeSemanticAtomicBatch } = batchProvider()
+      await call(guardPersistenceIo(provider, { clock, io: live }), undefined)
+      const spy = (executeAtomicBatch.mock.calls.length > 0 ? executeAtomicBatch : executeSemanticAtomicBatch) as ReturnType<typeof vi.fn>
+      expect(spy.mock.calls[0]!.at(-1)).toEqual(live)
+    })
+
+    it("forwards io through the tenant-scoped wrapper only when it is given", async () => {
+      const { provider, executeSemanticAtomicBatch } = batchProvider()
+      const tenant = createTenantScopedPersistenceProvider(provider, "t") as unknown as SemanticAtomicBatchProvider
+      await tenant.executeSemanticAtomicBatch([])
+      expect(executeSemanticAtomicBatch.mock.calls[0]).toHaveLength(1)
+      await tenant.executeSemanticAtomicBatch([], live)
+      expect(executeSemanticAtomicBatch.mock.calls[1]!.at(-1)).toEqual(live)
+    })
   })
 
   it("passes every other provider member through", () => {

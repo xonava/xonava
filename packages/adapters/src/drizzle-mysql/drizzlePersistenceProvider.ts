@@ -3,6 +3,7 @@ import {hasMySqlErrorCode,normalizeDrizzleError} from "../drizzle-shared/errors"
 import {sql} from "drizzle-orm"
 import type {AnyMySqlTable} from "drizzle-orm/mysql-core"
 import {ConfigurationError,PersistenceError} from "@xonava/core/domain"
+import type {IoContext} from "@xonava/core/operation"
 import type { AtomicBatchCommand, EntityDescriptor, InteractiveTransactionProvider, PersistenceProvider, SemanticAtomicBatchProvider, TransactionOptions, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
 import type { PersistenceCapabilities } from "@xonava/core/persistence"
 import {createDrizzleMySqlRepository,type MySqlDatabaseLike} from "./drizzleRepository"
@@ -209,5 +210,5 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
         }
         throw classifyTransactionFailure(error,"mysql",callbackCompleted)
       }
-    }};if(!nested){(provider as InteractiveTransactionProvider&{executeSemanticAtomicBatch?:SemanticAtomicBatchProvider["executeSemanticAtomicBatch"]}).executeSemanticAtomicBatch=async(items:readonly AtomicBatchCommand[])=>{const commands=validateSemanticCommands(items);return provider.runInTransaction(scoped=>applySemanticCommands(commands,createMySqlSemanticDialect({resolve:(name,namespace)=>args.registry.get(name,namespace),...(constraintMap!==undefined?{constraintMap}:{}),tables:args,session:getDrizzleMySqlSession(scoped),persistence:scoped}),"mysql"))}};sessionByProvider.set(provider,db);return provider};return build(args.db,false)
+    }};if(!nested){(provider as InteractiveTransactionProvider&{executeSemanticAtomicBatch?:SemanticAtomicBatchProvider["executeSemanticAtomicBatch"]}).executeSemanticAtomicBatch=async(items:readonly AtomicBatchCommand[],io?:IoContext)=>{const commands=validateSemanticCommands(items);return provider.runInTransaction(scoped=>applySemanticCommands(commands,createMySqlSemanticDialect({resolve:(name,namespace)=>args.registry.get(name,namespace),...(constraintMap!==undefined?{constraintMap}:{}),tables:args,session:getDrizzleMySqlSession(scoped),persistence:scoped}),"mysql"),io===undefined?undefined:{io})}};sessionByProvider.set(provider,db);return provider};return build(args.db,false)
 }

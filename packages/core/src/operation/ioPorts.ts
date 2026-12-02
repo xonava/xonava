@@ -1,5 +1,7 @@
 import type { CacheAdapter } from "../cache/cache"
 import type { AuditRetentionPort, AuditSink } from "../events/durability/audit"
+import type { AtomicBatchProvider } from "../persistence/provider"
+import type { SemanticAtomicBatchProvider } from "../persistence/atomicBatchCommands"
 import type { IdempotencyFinalizationPort, IdempotencyPort, IdempotencyRetentionPort, TransactionalIdempotencyPort } from "../events/durability/idempotency"
 import type { InboxRetentionPort, OutboxRetentionPort, OutboxTableRetentionPort } from "../events/durability/deliveryRetention"
 import type { InboxPort } from "../events/durability/inbox"
@@ -47,6 +49,11 @@ export const REPOSITORY_IO: IoSpec<UnversionedRepository<unknown> & PessimisticL
   findByIdForUpdate: 1,
   updateVersionedBatch: 2,
   deleteVersionedBatch: 2,
+})
+
+/** The atomic-batch execution methods of a provider: `executeAtomicBatch(plan, io?)` and `executeSemanticAtomicBatch(items, io?)`. */
+export const ATOMIC_BATCH_IO: IoSpec<AtomicBatchProvider & SemanticAtomicBatchProvider> = Object.freeze({
+  executeAtomicBatch: 1, executeSemanticAtomicBatch: 1,
 })
 
 export const CACHE_ADAPTER_IO: IoSpec<CacheAdapter> = Object.freeze({
@@ -100,6 +107,7 @@ export const TEMPORAL_HISTORY_IO: IoSpec<TemporalHistoryStore> = Object.freeze({
 /** Every port's `io` slots by name, for adapters and conformance suites that guard or test a port they hold. */
 export const IO_PORT_SPECS = Object.freeze({
   repository: REPOSITORY_IO,
+  atomicBatch: ATOMIC_BATCH_IO,
   cache: CACHE_ADAPTER_IO,
   rateLimitStore: RATE_LIMIT_STORE_IO,
   idempotency: IDEMPOTENCY_IO,
