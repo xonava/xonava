@@ -7,6 +7,12 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and deployment requirements.
 
+## [0.5.1] — 2026-12-02
+
+### Patch changes
+
+- Fix a 500 on PostgreSQL and MySQL when a `CRUD()` write on a tenant-scoped entity runs against the real Drizzle idempotency store. The store (and the audit sink, outbox sink and MySQL tag generation store) found its Drizzle session by the exact provider object the adapter built. Inside the operation's transaction it receives the tenant-scoped or plan-constrained view of that provider, which the lookup did not know, so `markCommittedInTransaction` threw `No Drizzle session found for this persistence provider` and the request answered 500. Platform-scoped entities were not affected (their provider is the one the adapter built); no suite covered either path because the CRUD integration suites used no real idempotency store. `@xonava/core/persistence` exports `persistenceRoot(provider)`, which returns an opaque, frozen root key shared by an adapter provider and every view the framework derives from it (tenant-scoped, plan-constrained), plus whether the argument is such a view. The key names no provider and exposes no session; the read-only view is deliberately not linked. The PostgreSQL, MySQL and D1 adapters keep one `root key -> session` map that the framework stores resolve through, so they work with the operation's views. `getDrizzleSession` and `getDrizzleMySqlSession` stay exact: they still refuse a view, so user code holding the tenant-scoped provider cannot obtain the raw session and bypass the tenant scope. The CRUD committed-read integration suites now run the real idempotency store on PostgreSQL and MySQL, and a new suite proves create, update and delete replay (same key, same response, one write).
+
 ## [0.5.0] — 2026-12-02
 
 Breaking changes only: the opt-ins and deprecations of 0.4.x become the defaults or are removed.
