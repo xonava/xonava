@@ -5,7 +5,7 @@ import type { PersistenceProvider } from "@xonava/core/persistence"
 import { ConflictError } from "@xonava/core/domain"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import { getAffectedRows } from "./pgUtils"
-import { getDrizzleSession } from "./drizzlePersistenceProvider"
+import { pgSessions } from "./pgSessions"
 import { parseInvalidations, serializeInvalidations, encodeResourceVersion, resolveExistingIdempotency } from "../drizzle-shared/idempotency"
 import { validateLeaseDuration, validateLeaseOwner, resolveLeaseLimit } from "../drizzle-shared/lease"
 
@@ -126,7 +126,7 @@ export class DrizzlePgIdempotencyStore<TResult>
   }
 
   async markCommittedInTransaction(completion: IdempotencyCommitItem, persistence: PersistenceProvider): Promise<void> {
-    const session = getDrizzleSession(persistence)
+    const session = pgSessions.resolve(persistence)
     // The committed marker stores only the receipt (identity + obligations),
     // never a replayable response. The safe response is written by complete().
     const updated = await session.update(this.table).set({

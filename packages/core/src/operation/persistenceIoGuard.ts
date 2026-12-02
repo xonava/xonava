@@ -1,5 +1,6 @@
 import { isTenantScopedPersistenceProvider, type EntityDescriptor, type PersistenceProvider, type TransactionOptions } from "../persistence/provider"
 import { registerTenantScopedProvider } from "../persistence/tenantScopeBrand"
+import { registerDerivedPersistenceProvider } from "../persistence/persistenceRoot"
 import { assertIoActive, type IoContext } from "./deadline"
 import { createReadThroughView, guardIo, mergeIoContext, type IoGuardBinding } from "./ioGuard"
 import { REPOSITORY_IO } from "./ioPorts"
@@ -52,6 +53,7 @@ export function guardPersistenceIo<T extends PersistenceProvider>(persistence: T
   }
   const guarded = createReadThroughView(persistence, read)
   if (isTenantScopedPersistenceProvider(persistence)) registerTenantScopedProvider(guarded)
+  registerDerivedPersistenceProvider(guarded, persistence)
   guardedBy.set(guarded, bound)
   return guarded
 }

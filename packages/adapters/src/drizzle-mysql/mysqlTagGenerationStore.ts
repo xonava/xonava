@@ -4,7 +4,7 @@ import { CacheAdapterError } from "@xonava/core/cache"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import type {TagGenerationStore} from "../cache/dbTagGenerationStore"
 import {resolveMySqlTables,type MySqlTableOptions} from "./mysqlIdentifiers"
-import {getDrizzleMySqlSession} from "./drizzlePersistenceProvider"
+import {mySqlSessions} from "./mysqlSessions"
 import type {MySqlDatabaseLike} from "./drizzleRepository"
 
 /** Production table name for cache tag generations. */
@@ -32,7 +32,7 @@ export class MySqlTagGenerationStore implements TagGenerationStore{
    * own, so an advance commits with the mutations it invalidates and is undone by their rollback. This is the MySQL
    * counterpart of PostgreSQL's `createDbTagGenerationStore({ db: tx })`.
    */
-  joinTransaction(persistence:PersistenceProvider):TagGenerationStore{return new JoinedMySqlTagGenerationStore(getDrizzleMySqlSession(persistence),this.table)}
+  joinTransaction(persistence:PersistenceProvider):TagGenerationStore{return new JoinedMySqlTagGenerationStore(mySqlSessions.resolve(persistence),this.table)}
 }
 
 /** Runs on a business transaction's session. Errors propagate: the caller's transaction then rolls back. */
