@@ -58,7 +58,7 @@ describe("persistenceRoot", () => {
     const provider = adapterProvider()
     const outside = persistenceRoot(provider).key
     const tenant = createTenantScopedPersistenceProvider(provider, "tenant-1")
-    await tenant.runInTransaction!(async (inner: PersistenceProvider) => {
+    await (tenant as unknown as InteractiveTransactionProvider).runInTransaction(async (inner: PersistenceProvider) => {
       const view = persistenceRoot(inner)
       expect(view.derived).toBe(true)
       expect(view.key).not.toBe(outside)
@@ -72,7 +72,7 @@ describe("persistenceRoot", () => {
 
   it("does not link the read-only view, which must never reach a writable session", () => {
     const provider = adapterProvider()
-    const readOnly = createReadOnlyPersistenceProvider(provider)
+    const readOnly = createReadOnlyPersistenceProvider(provider) as unknown as PersistenceProvider
     expect(persistenceRoot(readOnly).key).not.toBe(persistenceRoot(provider).key)
     expect(persistenceRoot(readOnly).derived).toBe(false)
   })
