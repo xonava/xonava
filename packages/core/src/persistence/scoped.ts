@@ -6,6 +6,7 @@ import { ioArgs, type IoContext } from "../operation/deadline"
 import type { EntityDescriptor } from "./provider"
 import { isTenantScopedPersistenceProvider, supportsInteractiveTransactions } from "./provider"
 import { registerTenantScopedProvider } from "./tenantScopeBrand"
+import { registerDerivedPersistenceProvider } from "./persistenceRoot"
 import type {
   AtomicBatchPlan,
   AtomicBatchProvider,
@@ -620,6 +621,7 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
   // The provider's identity and attenuation surface must not be rewritable
   // after it has been recognized as tenant-scoped.
   registerTenantScopedProvider(scoped)
+  registerDerivedPersistenceProvider(scoped, base)
   return Object.freeze(scoped)
 }
 

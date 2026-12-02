@@ -24,12 +24,12 @@ const SQLITE_PREDICATES: PredicateCompilerOptions = Object.freeze({ dialect: "sq
 import { assertD1BatchLimits, estimateD1Statement } from "./d1BatchLimits"
 import { d1CurrentEpochMilliseconds, getAffectedRows } from "./d1Utils"
 import { assertOutboxFingerprintMatches, assertOutboxProtectedFields, fingerprintOutboxRecord, outboxProvenanceColumn } from "../drizzle-shared/outbox"
+import { d1Sessions } from "./d1Sessions"
 import { validateD1AtomicOutboxColumns } from "./d1OutboxSchema"
 import { serializeInvalidations } from "../drizzle-shared/idempotency"
 import { validateSemanticCommands } from "../drizzle-shared/semanticBatch"
 import { toD1SemanticItems, toD1SemanticResults } from "./d1SemanticBatch"
 
-const sessionByProvider = new WeakMap<PersistenceProvider, DrizzleSessionLike>()
 
 export const PLATFORM_IDEMPOTENCY_SCOPE = "__platform__"
 
@@ -93,10 +93,9 @@ async function verifyD1IdempotencyOwnershipFence(
 
 export { fingerprintOutboxRecord }
 
+/** The session of a provider this adapter built. A tenant-scoped, plan-constrained or deadline-guarded view of it is not such a provider. */
 export function getDrizzleSession(provider: PersistenceProvider): DrizzleSessionLike {
-  const session = sessionByProvider.get(provider)
-  if (!session) throw new ConfigurationError("No Drizzle session found for this persistence provider")
-  return session
+  return d1Sessions.exact(provider)
 }
 
 export interface EntityMapping {
@@ -764,7 +763,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
     }
   }
 
-  sessionByProvider.set(provider, repositoryDb)
+  d1Sessions.register(provider, repositoryDb)
   return provider
 }
 
