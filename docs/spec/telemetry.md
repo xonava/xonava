@@ -24,6 +24,7 @@ Events carry only primitive attributes. Attribute values never include payloads,
 | `execution.dispatch` | job dispatcher | `message` plus structured fields (`jobId`, `jobType`, `attempt`, `error`, ...) |
 | `execution.schedule` | schedule materializer | `message` plus structured fields |
 | `cache.operation.failure` | cache service | `operation`, `hasKey`, `errorType` |
+| `feature_flag.evaluated` | `createGuardedFeatureFlagProvider`, the OpenFeature bridge and `createOpenFeatureTelemetryHook` | `flagKey`, `outcome` (`success`, `error`), `source` (`native`, `openfeature`), `valueType`?, `variant`?, `reason`?, `errorCode`?, `durationMs`? (severity `debug` on success, `warn` on error; the flag value and the evaluation context are never emitted) |
 
 Structured log fields are bounded: at most 32 attributes, strings truncated to 1024 UTF-8 bytes on a code-point boundary, non-primitive values dropped. Emission never throws and never changes framework behaviour.
 

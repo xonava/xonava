@@ -19,6 +19,8 @@ export type FrameworkCoreErrorCode =
   | "EFFECT_REGISTRATION_CLOSED"
   | "EFFECT_COLLECTOR_DISPOSED"
   | "EFFECTS_ALREADY_DRAINED"
+  | "UNTYPED_EFFECT"
+  | "EFFECT_NOT_DEFERRABLE"
   | "STALE_CLAIM"
   | "PERSISTENCE_ERROR"
   | "TIMEOUT"
@@ -65,6 +67,8 @@ const ERROR_DEFAULTS: Readonly<Record<FrameworkCoreErrorCode, ErrorDefaults>> = 
   EFFECT_REGISTRATION_CLOSED: internalState,
   EFFECT_COLLECTOR_DISPOSED: internalState,
   EFFECTS_ALREADY_DRAINED: internalState,
+  UNTYPED_EFFECT: internalConfiguration,
+  EFFECT_NOT_DEFERRABLE: internalConfiguration,
 })
 
 /**
@@ -388,5 +392,23 @@ export class EffectCollectorDisposedError extends FrameworkCoreError {
 export class EffectCollectorDrainedError extends FrameworkCoreError {
   constructor(message = "Deferred effects have already been drained", details?: unknown) {
     super(message, "EFFECTS_ALREADY_DRAINED", details)
+  }
+}
+
+/**
+ * An effect was refused because it carries no core-issued kind: it is an untyped
+ * registration under `strictEffectTyping`, or a descriptor not issued by `retrySafeEffect` / `commitOnlyEffect`
+ * (a literal, spread copy, JSON round trip or cast).
+ */
+export class UntypedEffectError extends FrameworkCoreError {
+  constructor(message = "Effect has no core-issued kind", details?: unknown) {
+    super(message, "UNTYPED_EFFECT", details)
+  }
+}
+
+/** A commit-only effect cannot be deferred to commit in this run, so it is refused instead of running early or twice. */
+export class EffectNotDeferrableError extends FrameworkCoreError {
+  constructor(message = "Commit-only effect cannot be deferred to commit", details?: unknown) {
+    super(message, "EFFECT_NOT_DEFERRABLE", details)
   }
 }

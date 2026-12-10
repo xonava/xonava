@@ -170,6 +170,7 @@ export interface AtomicBatchPreparationContext<TCommand = unknown> {
   addOutboxRecord: (record: import("../events/durability/outbox").ClassifiedNewOutboxRecord) => void
   addDurableEffect: MutationOperationContext["addDurableEffect"]
   addBestEffortEffect: (name: string, execute: (operation?: PostCommitContext) => Promise<void>) => void
+  addEffect: MutationOperationContext["addEffect"]
   /** Captures deferred-work authority from this operation's request (see `MutationOperationContext.captureExecutionAuthority`). */
   captureExecutionAuthority: MutationOperationContext["captureExecutionAuthority"]
 }

@@ -86,7 +86,7 @@ describe("the I/O port inventory", () => {
     expect(ports.map(([name]) => name)).toEqual([
       "repository", "atomicBatch", "cache", "rateLimitStore", "idempotency", "outboxSink", "auditSink", "auditRetention", "outboxStore", "eventPublisher",
       "deliveryRetention", "inbox", "lease", "jobStore", "jobRetention", "jobAdmin", "workflowAdmin", "outboxAdmin", "jobProgress", "scheduleStore", "workflowStore", "workflowSignalRetention",
-      "sequenceStore", "temporalHistory",
+      "sequenceStore", "temporalHistory", "sourceLag",
     ])
     expect(methods.length).toBeGreaterThanOrEqual(90)
   })
@@ -117,6 +117,7 @@ describe("the I/O port inventory", () => {
       workflowSignalRetention: { prune: 1 },
       sequenceStore: { next: 3 },
       temporalHistory: { append: 1, saveSnapshot: 1, latestSnapshot: 2, revisions: 2 },
+      sourceLag: { readLag: 0 },
     })
   })
 
