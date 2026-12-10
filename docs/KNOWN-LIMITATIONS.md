@@ -688,3 +688,16 @@ None at present.
 - **Delivery and lease rows are unchanged, so the fence is derived.** The inbox, outbox and lease stores persist their claim as JSON (`token` / `owner`, `claimToken`); the fence is built from it (`inboxClaimFence`, `outboxClaimFence`, `FencedLease.fence`) rather than stored. Adapters for other databases do the same.
 - **Idempotency is not part of this abstraction.** The reservation token and the finalizer claim token bind a request fingerprint and a pending invalidation, not a lease owner, so `IdempotencyPort` and `IdempotencyFinalizationPort` keep their string tokens.
 - **Boolean ports cannot say why.** `renewLease`, `renewScheduleLease`, `advanceSchedule`, `releaseSchedule` and the workflow methods return `false` for a refused fence; callers that need to tell fencing from an expired lease or a missing row must read the row.
+
+## Operations CLI
+
+The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec](spec/admin.md)) have these limits:
+
+- **The change and its audit record are separate commits.** The store call uses the store's own connection, not the operation's transaction. If a change was applied and the audit write then fails, the run reports a committed-effect failure (exit 8) and the result; the audit record may be missing.
+- **Denied actions are not audited** by the operation pipeline; only actions that run are.
+- **Job retry** applies to `failed` and `dead_letter` jobs only, and resets the attempt count. A job that is `running`, `pending` or `retrying` is never touched.
+- **Workflow retry** reopens compensation of a `compensation_failed` instance only. A `failed` workflow (its steps exhausted) cannot be restarted; start a new instance.
+- **Outbox retry** requeues a `dead_lettered` delivery only. There is no outbox cancel: a pending delivery is published or dead-lettered by the delivery runner.
+- **Listing order** is by id (jobs newest first, workflow instances and outbox deliveries ascending), not by creation time of the work; a row inserted behind the cursor while paging is not shown in that listing.
+- **Cancelling a job with a live lease** requires `--force` and fences the worker out; work the worker already did is not undone.
+- The CLI is not a daemon and keeps no state: scripts must read the exit code (and `--json`) of each command.

@@ -54,7 +54,7 @@ function text(record: Record<string, unknown>, key: string, max = 512): string {
   const value = record[key]
   // eslint-disable-next-line no-control-regex
   if (typeof value !== "string" || value.length === 0 || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) invalid(`${key} must be a non-empty string of at most ${max} characters without control characters`)
-  return value as string
+  return value
 }
 
 function flag(record: Record<string, unknown>, key: string): void {
@@ -67,7 +67,7 @@ function integer(record: Record<string, unknown>, key: string, min: number, max:
 }
 
 function oneOf(record: Record<string, unknown>, key: string, values: readonly string[]): void {
-  if (typeof record[key] !== "string" || !values.includes(record[key] as string)) invalid(`${key} must be one of ${values.join(", ")}`)
+  if (typeof record[key] !== "string" || !values.includes(record[key])) invalid(`${key} must be one of ${values.join(", ")}`)
 }
 
 function jobScope(value: unknown): AdminJobScope {

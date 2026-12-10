@@ -1,0 +1,45 @@
+# Operator actions
+
+> Status: normative for the operator-action surface added in 0.7.0. It extends [execution](execution.md), [workflow](workflow.md), [events](events.md) and [operations](operations.md); it adds no new persistence format.
+
+An operator action lists, inspects, retries, cancels or prunes jobs, workflow instances and outbox deliveries on behalf of a human or a tool (the `xonava` CLI is one). Operator actions are operations: they use the application's own ports, authorization and audit trail, and have no path of their own to the data.
+
+## Actions
+
+| Group | Reads | Changes (need confirmation) |
+|---|---|---|
+| jobs | `jobs.list`, `jobs.get` | `jobs.retry`, `jobs.cancel`, `jobs.prune`, `jobs.prune-progress` |
+| workflows | `workflows.list`, `workflows.get` | `workflows.retry`, `workflows.cancel`, `workflows.prune-signals` |
+| outbox | `outbox.list`, `outbox.get` | `outbox.retry`, `outbox.prune`, `outbox.prune-table` |
+
+An action is a plain object with an `action` name and the fields of that action. An implementation MUST validate it before anything runs and MUST refuse, with a validation failure, an unknown action, an unknown or missing field, a malformed value, and a changing action whose `confirm` is not exactly `true`. Confirmation is part of the action, not of a front end: a caller that omits it is refused whatever tool it is.
+
+## Authorization and identity
+
+1. Every action runs as an operation under an operator identity that the application resolves (a complete request context bound to the operation key `xonava.admin.<action>`). The tool MUST NOT invent an identity.
+2. The application's authorizer decides for each action. A changing action is a mutation: the authorizer MUST return a strict mutation authority plan, and a forged, copied or serialized plan is refused like any other. A read MAY return a read plan, which projects the returned fields.
+3. A denied action MUST NOT reach a store. The pipeline's own failure (forbidden, unauthorized) is what the caller sees.
+4. A tenant operator reaches only its own tenant: jobs of another tenant, and workflow instances and outbox deliveries of another scope, are not found, and a list that asks for another scope is forbidden. A platform or application operator names the scope it administers.
+
+## Semantics of the changes
+
+| Action | Applies to | Effect | Otherwise |
+|---|---|---|---|
+| `jobs.retry` | `failed`, `dead_letter` | `pending`, attempts reset, due now, lease and result cleared; the stored last error and the stored execution authority are kept (never the operator's) | not applied (`INVALID_STATE`) |
+| `jobs.cancel` | any job that has not finished | `cancelled`, lease and claim cleared | not applied |
+| `workflows.retry` | `compensation_failed` with compensation left | `compensating`, attempt budget reset, no timer, no lease; failure and stack kept | not applied |
+| `workflows.cancel` | a workflow the store can cancel | the store's `cancel` | not applied |
+| `outbox.retry` | `dead_lettered` | `pending`, attempt reset, claim cleared; last failure kept | not applied, or conflict when the delivery is unknown |
+
+- **Fencing.** A job change is one compare-and-set on status and scope. A requeue never touches a job a worker holds. Cancelling a job whose lease is live requires `force` and, when applied, clears the lease and claim token, so the former owner's fenced writes lose; work the owner already did is not undone. A workflow reopen is a compare-and-set on the revision the store read; a terminal instance holds no lease, so no worker is raced. An outbox requeue is one atomic transition against the current record.
+- **Not applied** is a result, not an error: `{ applied: false, reason, status? }` carries the stable reason and the status that refused the change; nothing changed.
+- **Pruning** goes through the retention ports and the retention runner with the same validation of windows as scheduled retention, bounded by the action's deadline and `maxBatches`, and stops between batches when cancelled.
+- **Listing** is ordered and cursor-paged: jobs newest first by id, workflow instances and outbox deliveries ascending by key. A page is at most 200 rows. Payloads, workflow variables and delivery payloads are returned only when asked for; claim tokens and stored authority are never returned.
+
+## Audit and failure
+
+A changing action writes an audit record (`admin.<action>`) atomically with the operation; a read audits best effort when a sink exists. The store call uses the store's own connection, so the change and the audit record are separate commits. When a change was applied and the run then failed (for example the audit write), the failure is reported as a committed-effect failure that carries the result; a caller MUST NOT retry it blindly. A denied action is not audited by the operation pipeline.
+
+## Deadlines and cancellation
+
+Each action has a deadline (the configuration default or the caller's) and an abort signal. Both are checked before the store is called, between prune batches, and by drivers that honour them. A run cut short before a change leaves nothing changed; a prune that is cut short reports how far it got (`stoppedBy`).
