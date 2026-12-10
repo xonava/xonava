@@ -1,5 +1,5 @@
 import { ConfigurationError } from "@xonava/core/domain"
-import { isCompiledEntityDefinition } from "@xonava/core/entity"
+import { isCompiledEntityDefinition, resolveIncludeAllowlist, type IncludeRoute, type RelationTargetDefinition } from "@xonava/core/entity"
 import { MAX_IDEMPOTENCY_KEY_LENGTH } from "../http/idempotency"
 import { MAX_LIST_PAGE } from "../http/crudHandlers/types"
 import { DEFAULT_MAX_QUERY_JSON_BYTES, DEFAULT_MAX_SORT_KEYS } from "../http/filterInterop"
@@ -42,10 +42,57 @@ function writableFields(resource: OpenApiCrudResource, action: "create" | "updat
   return Object.keys(entity.fields).filter((field) => !reserved.has(field)).sort()
 }
 
-function recordSchema(resource: OpenApiCrudResource): OpenApiJsonObject {
-  const { entity } = resource.definition
+function recordProperties(definition: RelationTargetDefinition): Mutable {
+  const { entity } = definition
   const properties: Mutable = {}
   for (const field of Object.keys(entity.fields).sort()) properties[field] = fieldSchema(entity.name, field, entity.fields[field]!)
+  return properties
+}
+
+/**
+ * The schemas of a route's include tree. Included rows are read through their own entity's authorization, so a field the
+ * caller may not read is left out of them as well; every relation is optional because it is present only when asked for.
+ * The root schema is a superset of the plain record, so it also describes a response without `include`. Each allowlisted
+ * path gets a schema named after the root schema and the path (`UserDetailWithIncludes.posts.author`).
+ */
+function includeSchemas(resource: OpenApiCrudResource, route: IncludeRoute, rootName: string, schemas: Record<string, OpenApiJsonObject>): void {
+  const { definition } = resource
+  const allowlist = resolveIncludeAllowlist(definition, route)
+  const build = (owner: RelationTargetDefinition, prefix: string | undefined, name: string, description: string): void => {
+    const properties = recordProperties(owner)
+    for (const [path, step] of [...allowlist.steps].sort(([left], [right]) => (left < right ? -1 : 1))) {
+      const parent = path.includes(".") ? path.slice(0, path.lastIndexOf(".")) : undefined
+      if (parent !== prefix) continue
+      const childName = `${rootName}.${path}`
+      const child: OpenApiJsonObject = ref(childName)
+      properties[step.name] = step.kind === "one-to-many"
+        ? { type: "array", items: child }
+        : { oneOf: [child, { type: "null" }] }
+      build(step.target, path, childName, `The ${step.target.entity.name} rows of the relation "${path}", each as its own read authorization exposes it.`)
+    }
+    schemas[name] = { type: "object", description, properties, additionalProperties: false }
+  }
+  build(definition, undefined, rootName, "A record as the handlers return it, with the relations asked for through `include`. A field the caller may not read is left out or masked, and no property is required.")
+}
+
+function includePaths(resource: OpenApiCrudResource, route: IncludeRoute): string[] {
+  return [...(resource.definition.includes?.[route] ?? [])].sort()
+}
+
+function includeParameter(resource: OpenApiCrudResource, route: IncludeRoute): OpenApiJsonObject {
+  const budget = resource.definition.includeLimits ?? {}
+  return {
+    name: "include", in: "query", required: false,
+    description: "Comma-separated relation paths to include. Each included entity is read through its own read authorization: rows the caller may not read are omitted (a missing to-one relation is null, a to-many relation an empty array) and fields it may not read are left out. A caller who may not read an included entity at all is refused with 403.",
+    style: "form", explode: false,
+    schema: { type: "array", items: { type: "string", enum: includePaths(resource, route) }, uniqueItems: true },
+    ...(Object.keys(budget).length === 0 ? {} : { "x-xonava-include-limits": Object.fromEntries(Object.keys(budget).sort().map((key) => [key, (budget as Record<string, number>)[key]!])) }),
+  }
+}
+
+function recordSchema(resource: OpenApiCrudResource): OpenApiJsonObject {
+  const { entity } = resource.definition
+  const properties = recordProperties(resource.definition)
   return {
     type: "object",
     description: "A record as the handlers return it. A field the caller may not read is left out or masked, and `fields` narrows the list to the fields asked for, so no property is required.",
@@ -208,6 +255,7 @@ function buildOperation(planned: PlannedOperation, security: readonly OpenApiJso
   const parameters: OpenApiJson[] = []
   if (action === "detail" || action === "update" || action === "delete") parameters.push(idParameter(resource))
   if (action === "list") parameters.push(...listQueryParameters(resource))
+  if ((action === "list" || action === "detail") && includePaths(resource, action).length > 0) parameters.push(includeParameter(resource, action))
   if (action === "create" || action === "update" || action === "delete") parameters.push(idempotencyParameter(idempotency))
   if (action === "update" && versionField !== undefined) parameters.push(ifMatchParameter())
   if (action === "delete" && versionField !== undefined) parameters.push(ifMatchParameter())
@@ -219,7 +267,7 @@ function buildOperation(planned: PlannedOperation, security: readonly OpenApiJso
 
   const success: Record<CrudAction, { status: string; description: string; schema: OpenApiJsonObject }> = {
     list: { status: "200", description: "One page of records.", schema: ref(`${name}List`) },
-    detail: { status: "200", description: "The record.", schema: ref(name) },
+    detail: { status: "200", description: "The record.", schema: ref(includePaths(resource, "detail").length > 0 ? `${name}DetailWithIncludes` : name) },
     create: { status: "201", description: "The created record, or `CREATED_OUTSIDE_READ_SCOPE` when the caller may not read it back.", schema: { oneOf: [ref(name), ref("CreatedOutsideReadScope")] } },
     update: { status: "200", description: "The updated record, or `UPDATED_OUTSIDE_READ_SCOPE` when the caller may not read it back.", schema: { oneOf: [ref(name), ref("UpdatedOutsideReadScope")] } },
     delete: { status: "200", description: "The record is deleted.", schema: ref("Deleted") },
@@ -304,11 +352,17 @@ export function generateOpenApiDocument(compiled: OpenApiCompiledInput, options:
       if (RESERVED_SCHEMA_NAMES.has(schemaName) || Object.hasOwn(schemas, schemaName)) fail(`Entity "${name}" needs the schema name "${schemaName}", which is already taken.`)
     }
     schemas[name] = recordSchema(resource)
+    for (const route of ["list", "detail"] as const) {
+      if (includePaths(resource, route).length === 0) continue
+      const rootName = `${name}${route === "list" ? "List" : "Detail"}WithIncludes`
+      if (RESERVED_SCHEMA_NAMES.has(rootName) || [...Object.keys(schemas)].some((existing) => existing === rootName || existing.startsWith(`${rootName}.`))) fail(`Entity "${name}" needs the schema name "${rootName}", which is already taken.`)
+      includeSchemas(resource, route, rootName, schemas)
+    }
     schemas[`${name}List`] = {
       type: "object",
       description: "One page of records.",
       properties: {
-        rows: { type: "array", items: ref(name) },
+        rows: { type: "array", items: ref(includePaths(resource, "list").length > 0 ? `${name}ListWithIncludes` : name) },
         rowCount: { type: "integer", minimum: 0, description: "The total number of matching rows." },
         page: { type: "integer", minimum: 1 },
         pageSize: { type: "integer", minimum: 1 },

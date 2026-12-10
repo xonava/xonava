@@ -24,6 +24,7 @@ import {
   frameworkJson,
   createFrameworkErrorHandler,
 } from "../handleFrameworkCoreError"
+import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
 import { defaultListQuerySchema, type CrudShared, type ReadQuery, type SelectableRow } from "./types"
 import { assertCursorBinding, assertStableCursorSort, compileQueryBudget, decodeCursor, encodeCursor, validateQueryPlan, type CursorPageInfo, type CursorPayloadV1, type ProjectionSpec } from "@xonava/core/query"
 import {
@@ -153,6 +154,10 @@ export function createListHandler<
       const effectiveSortableColumns = effectiveAllowlist(options.sortableColumns, queryDenials?.sort)
       const defaultSortFields = (shared.resolveDefaultSort() ?? []).map((item) => item.field)
       const rawQuery = parseUniqueQueryParameters(request)
+      // `include` is not a list-query field: it is read here, validated against the route's allowlist, and kept out of
+      // the (possibly strict) list-query schema.
+      const includePlan = resolveRequestedIncludes(options.includes, "list", Object.hasOwn(rawQuery, "include") ? [rawQuery.include!] : [])
+      delete rawQuery.include
       const listQuerySchema = options.validation?.listQuery ?? defaultListQuerySchema
       const parsed = listQuerySchema.parse(rawQuery) as Partial<ReadQuery>
       assertHttpPaginationParameters(rawQuery, options.pagination?.strategy ?? "offset")
@@ -167,7 +172,15 @@ export function createListHandler<
         ...(parsed.fields !== undefined ? { fields: parsed.fields } : {}),
         ...(parsed.consistency !== undefined ? { consistency: parsed.consistency } : {}),
       }
+      if (includePlan && query.fields !== undefined) {
+        // A relation is keyed by a field of this row; a projection that drops the key would silently drop the relation.
+        const projected = new Set(query.fields.split(",").map((field) => field.trim()))
+        const missing = includePlan.nodes.filter((node) => !projected.has(node.localKey))
+        if (missing.length > 0) throw new ValidationError("fields must contain the key field of every included relation")
+      }
       const basePersistence = options.createPersistence(requestContext)
+      // Every included entity is authorized by its own read policy before the root rows are read.
+      const includes = includePlan ? await prepareRequestedIncludes({ config: options.includes!, plan: includePlan, request, context: requestContext, persistence: basePersistence }) : undefined
       const persistence = entity.tenantField
         ? withScopedPersistence(requestContext, basePersistence)
         : basePersistence
@@ -509,7 +522,11 @@ export function createListHandler<
           // Best-effort read audit: a sink or hashing failure must not fail the read.
         }
       }
-      return withReadMetadata(frameworkJson(result), requestMetadata)
+      // Included rows are never cached with the page: they depend on other entities' policies and data.
+      const body = includes
+        ? { ...result, rows: await attachRequestedIncludes({ shared, prepared: includes.prepared, reader: includes.reader, request, context: requestContext, rows: result.rows }) }
+        : result
+      return withReadMetadata(frameworkJson(body), requestMetadata)
     } catch (error) {
       if (error instanceof StaleCursorError) {
         const response = frameworkJson({ error: STALE_CURSOR_MESSAGE, code: "VALIDATION_ERROR" }, { status: 400 })

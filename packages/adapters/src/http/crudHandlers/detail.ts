@@ -17,6 +17,7 @@ import {
   createFrameworkErrorHandler,
 } from "../handleFrameworkCoreError"
 import { resolveRequestMetadata } from "../requestBody"
+import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
 import { listCacheScope } from "./list"
 import type { CrudShared, SelectableRow } from "./types"
 import {
@@ -53,6 +54,8 @@ export function createDetailHandler<
         options.validation?.idParams ??
         (await import("./types")).defaultIdParams
       ).parse(params) as { id: string }
+      // Validated before anything is read: a path outside the allowlist or over the include budget fails the request.
+      const includePlan = resolveRequestedIncludes(options.includes, "detail", new URL(request.url).searchParams.getAll("include"))
       const requestContext = await normalizeCrudRequest({
         request,
         routeKey: "detail",
@@ -71,6 +74,8 @@ export function createDetailHandler<
         requestContext
       )
       const basePersistence = options.createPersistence(requestContext)
+      // Every included entity is authorized by its own read policy before the root row is read.
+      const includes = includePlan ? await prepareRequestedIncludes({ config: options.includes!, plan: includePlan, request, context: requestContext, persistence: basePersistence }) : undefined
       const persistence = entity.tenantField
         ? withScopedPersistence(requestContext, basePersistence)
         : basePersistence
@@ -194,7 +199,11 @@ export function createDetailHandler<
             },
           })
         )
-      return withReadMetadata(frameworkJson(result), requestMetadata)
+      // Included rows are never cached with the root: they depend on other entities' policies and data.
+      const body = includes
+        ? (await attachRequestedIncludes({ shared, prepared: includes.prepared, reader: includes.reader, request, context: requestContext, rows: [result] }))[0]
+        : result
+      return withReadMetadata(frameworkJson(body), requestMetadata)
     } catch (error) {
       return frameworkErrorHandler(error, requestMetadata)
     }
