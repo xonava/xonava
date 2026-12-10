@@ -30,6 +30,30 @@ export interface EntityRelationInput<TRow = Record<string, unknown>> {
 
 export type EntityRelations<TRow = Record<string, unknown>> = Readonly<Record<string, EntityRelationInput<TRow>>>
 
+/**
+ * A relation as the definition's type states it: kind and lazy target. Use it to name a relation in an interface when two
+ * definitions refer to each other and the target cannot be inferred (TypeScript cannot infer a cycle through explicit type arguments):
+ * `interface UserRelations { readonly posts: RelationTo<"one-to-many", PostDefinition> }`.
+ */
+export interface RelationTo<TKind extends RelationKind, TTarget extends RelationTargetDefinition = RelationTargetDefinition, TLocalKey extends string = string> {
+  readonly kind: TKind
+  readonly target: () => TTarget
+  readonly localKey: TLocalKey
+  readonly targetKey: string
+}
+
+/** Key of the type-level carrier of a definition's relation and include types; the property never exists at runtime. */
+export declare const RELATION_TYPES: unique symbol
+
+/**
+ * The relations a definition carries in its type when none are inferred: none. A definition created with explicit type
+ * arguments (`defineEntity<Row, Create>(...)`) cannot infer them, since TypeScript has no partial inference; its relations
+ * are then untyped (see the typed client's `TRelations` override).
+ */
+export type NoRelations = Readonly<Record<never, never>>
+/** The include allowlists a definition carries in its type when none are inferred: none. */
+export type NoIncludes = Readonly<Record<never, never>>
+
 /** Include paths a read route accepts. Every ancestor of a path must be listed too. */
 export interface EntityIncludeAllowlist {
   readonly list?: readonly string[]

@@ -15,6 +15,8 @@ export type {
   CrudFailure,
   CrudFilterCondition,
   CrudGetResult,
+  CrudIncludedRelations,
+  CrudIncludePaths,
   CrudListArgs,
   CrudListResult,
   CrudPage,
