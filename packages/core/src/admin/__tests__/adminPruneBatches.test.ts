@@ -11,14 +11,14 @@ const DAY = 86_400_000
 const confirm = { confirm: true } as const
 
 /** A prune whose port reports the deleted counts it is scripted with, in an environment whose audit sink and clock the test controls. */
-function pruning(options: { counts: number[]; failAuditAt?: number; clock?: () => Date; transactions?: string[] }) {
+function pruning(options: { counts: number[]; failAuditAt?: number; clock?: () => Date; transactions?: string[]; afterCommit?: () => void }) {
   const base = harness({ auditSink: false })
   const audits: AuditRecord[] = []
   const batches: number[] = []
   const counts = [...options.counts]
-  const persistence = options.transactions === undefined ? transactionProvider() : (() => {
+  const persistence = options.transactions === undefined && options.afterCommit === undefined ? transactionProvider() : (() => {
     const inner = transactionProvider()
-    const tracked: PersistenceProvider = { ...inner, runInTransaction: async (work: never) => { options.transactions!.push("begin"); try { const out = await (inner as never as { runInTransaction(w: unknown): Promise<unknown> }).runInTransaction(work); options.transactions!.push("commit"); return out } catch (error) { options.transactions!.push("rollback"); throw error } } } as never
+    const tracked: PersistenceProvider = { ...inner, runInTransaction: async (work: never) => { options.transactions?.push("begin"); try { const out = await (inner as never as { runInTransaction(w: unknown): Promise<unknown> }).runInTransaction(work); options.transactions?.push("commit"); options.afterCommit?.(); return out } catch (error) { options.transactions?.push("rollback"); throw error } } } as never
     return tracked as never
   })()
   const environment = createOperationContext({
@@ -77,7 +77,16 @@ describe("a prune runs one batch per operation", () => {
     expect(p.batches).toHaveLength(1)
   })
 
-  it("stops between batches when cancelled, reporting the committed batches", async () => {
+  it("stops between batches when cancelled after a commit, reporting the committed batches", async () => {
+    const controller = new AbortController()
+    const p = pruning({ counts: [2, 2, 2], afterCommit: () => controller.abort() })
+    const result = await p.runner.run({ action: "jobs.prune", olderThanMs: DAY, limit: 2, ...confirm }, { signal: controller.signal }) as AdminPruneResult
+    expect(result).toEqual({ target: "jobs", deleted: 2, batches: 1, moreRemaining: true, stoppedBy: "aborted" })
+    expect(p.batches).toHaveLength(1)
+    expect(p.audits).toHaveLength(1)
+  })
+
+  it("reports a batch cancelled in flight as aborted, keeping the batches before it", async () => {
     const controller = new AbortController()
     const p = pruning({ counts: [2, 2, 2] })
     const original = p.config.jobs!
@@ -95,15 +104,14 @@ describe("a prune runs one batch per operation", () => {
     expect(p.batches).toEqual([])
   })
 
-  it("stops between batches at the deadline", async () => {
-    let now = T0.getTime()
-    const p = pruning({ counts: [2, 2, 2], clock: () => new Date(now) })
-    const original = p.config.jobs!
-    const slow = defineOperationsConfig({ ...p.config, jobs: patched(original, { retention: { prune: async () => { p.batches.push(1); now += 600; return { deleted: 2 } } } as never }) })
-    const result = await createAdminRunner(slow).run({ action: "jobs.prune", olderThanMs: DAY, limit: 2, ...confirm }, { timeoutMs: 1000 }) as AdminPruneResult
-    expect(result).toMatchObject({ stoppedBy: "time", moreRemaining: true })
-    expect(result.batches).toBeGreaterThanOrEqual(1)
-    expect(result.batches).toBeLessThan(3)
+  it("stops between batches exactly at the deadline, and not a millisecond before", async () => {
+    for (const [advance, stoppedBy] of [[1000, "time"], [999, "batches"]] as const) {
+      let now = T0.getTime()
+      const p = pruning({ counts: [2, 2], clock: () => new Date(now), afterCommit: () => { now += advance } })
+      const result = await p.runner.run({ action: "jobs.prune", olderThanMs: DAY, limit: 2, maxBatches: 2, ...confirm }, { timeoutMs: 1000 }) as AdminPruneResult
+      expect(result.stoppedBy, `advance ${advance}`).toBe(stoppedBy)
+      expect(result).toMatchObject({ moreRemaining: true, deleted: advance === 1000 ? 2 : 4, batches: advance === 1000 ? 1 : 2 })
+    }
   })
 
   it("adds up what an outbox table prune left undelivered", async () => {
