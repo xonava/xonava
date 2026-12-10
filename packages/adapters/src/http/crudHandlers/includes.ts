@@ -13,6 +13,7 @@ import {
 import {
   includeTargets,
   parseIncludeParameter,
+  resolveReadConsistencyRoute,
   prepareIncludes,
   resolveIncludePlan,
   structuralScopeFor,
@@ -20,12 +21,14 @@ import {
   type CompiledEntityDefinition,
   type IncludePlan,
   type IncludeReadRequest,
+  type IncludeNode,
   type IncludeRoute,
   type PreparedIncludes,
   type RelationTargetDefinition,
 } from "@xonava/core/entity"
 import { guardPersistenceIo } from "@xonava/core/operation"
 import { requestIo, systemIoClock } from "../requestIo"
+import type { ReadConsistencyDeclaration } from "@xonava/core/query"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { internalRepositoryForDescriptor } from "../../repository/dynamicRepository"
 import type { AbacBundle } from "../../server"
@@ -121,6 +124,8 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
     private readonly request: Request,
     private readonly context: RequestContext,
     private readonly base: PersistenceProvider,
+    /** The class the root read declared. Included rows are read under it, through the same persistence as the root. */
+    private readonly consistency?: ReadConsistencyDeclaration,
   ) {}
 
   async authorize(target: RelationTargetDefinition): Promise<void> {
@@ -157,6 +162,7 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
       filter,
       sort: [{ field: entity.primaryKey ?? "id", direction: "asc" }],
       pagination: { kind: "offset", page: request.page, pageSize: request.pageSize },
+      ...(this.consistency !== undefined ? { consistency: this.consistency } : {}),
     }, request.io)
     const entries = result.rows.map((durable) => ({
       key: (durable as Record<string, unknown>)[request.node.targetKey],
@@ -202,15 +208,40 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
   }
 }
 
+/**
+ * An included relation is read from the same source as the root, so the class the root declared must also be one the
+ * target's own read route accepts (a to-one relation reads like a detail, a to-many like a list), with a bound no tighter
+ * than that route's floor. Otherwise the request is refused (400) instead of reading that relation from a different source.
+ */
+function assertIncludesAcceptConsistency(config: CrudIncludeConfig, nodes: readonly IncludeNode[], declaration: ReadConsistencyDeclaration): void {
+  const requested = typeof declaration === "string" ? declaration : declaration.class
+  for (const node of nodes) {
+    const options = config.targets.get(node.target)
+    if (!options) throw new ConfigurationError(`Entity "${node.target.entity.name}" is not an include target of this route.`)
+    const route = resolveReadConsistencyRoute(options.readConsistency, node.kind === "one-to-many" ? "list" : "detail")
+    if (!(route.allow as readonly string[]).includes(requested)) {
+      throw new ValidationError(`include ${node.path} is read from the same source as the root, but entity "${node.target.entity.name}" does not accept consistency=${requested}`)
+    }
+    if (typeof declaration !== "string" && declaration.class === "bounded-stale" && declaration.maxLagMs < (route.minLagMs ?? 0)) {
+      throw new ValidationError(`include ${node.path} is read from the same source as the root, but entity "${node.target.entity.name}" requires maxLagMs of at least ${route.minLagMs}`)
+    }
+    assertIncludesAcceptConsistency(config, node.children, declaration)
+  }
+}
+
 /** Authorizes every include target before the root is read. A denied target fails the whole request. */
 export async function prepareRequestedIncludes(args: {
   readonly config: CrudIncludeConfig
   readonly plan: IncludePlan
   readonly request: Request
   readonly context: RequestContext
+  /** The persistence the root is read through; included rows are read through the same one, so a response comes from one source. */
   readonly persistence: PersistenceProvider
+  /** The class the root read declared, if any. */
+  readonly consistency?: ReadConsistencyDeclaration
 }): Promise<{ readonly prepared: PreparedIncludes; readonly reader: CrudIncludeReader }> {
-  const reader = new CrudIncludeReader(args.config, args.request, args.context, args.persistence)
+  if (args.consistency !== undefined) assertIncludesAcceptConsistency(args.config, args.plan.nodes, args.consistency)
+  const reader = new CrudIncludeReader(args.config, args.request, args.context, args.persistence, args.consistency)
   const prepared = await prepareIncludes({ plan: args.plan, reader })
   return { prepared, reader }
 }

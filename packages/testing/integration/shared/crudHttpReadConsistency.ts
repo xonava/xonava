@@ -13,7 +13,13 @@ export const rcDescriptor: EntityDescriptor<RcRow> = {
   name: "rcwidget", primaryKey: "id", tenantField: "tenantId", versionField: "version",
   fields: { id: { type: "uuid" }, tenantId: { type: "string" }, name: { type: "string" }, version: { type: "number" } },
 }
+export type RcNoteRow = { id: string; tenantId: string; widgetId: string; body: string; version: number }
+export const rcNoteDescriptor: EntityDescriptor<RcNoteRow> = {
+  name: "rcnote", primaryKey: "id", tenantField: "tenantId", versionField: "version",
+  fields: { id: { type: "uuid" }, tenantId: { type: "string" }, widgetId: { type: "uuid" }, body: { type: "string" }, version: { type: "number" } },
+}
 const ROW_ID = "11111111-1111-4111-8111-111111111111"
+const NOTE_ID = "22222222-2222-4222-8222-222222222222"
 
 export interface CrudHttpReadConsistencyDriver {
   /** A provider on the real database whose repositories prove what `readSource` says (the dialect's default when omitted). */
@@ -32,19 +38,50 @@ const READ_CONFIG = {
   detail: { allow: ["strong", "bounded-stale"], minLagMs: 500, fallbackToPrimary: true },
 } as const
 
+const NOTE_CONFIG = { list: { allow: ["strong", "eventual", "bounded-stale"], minLagMs: 1000 } } as const
+
+/** Records, per source label, every entity a `findMany` ran against, so a test can say which source served which read. */
+function recording(inner: PersistenceProvider, label: string, log: string[]): PersistenceProvider {
+  return new Proxy(inner, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver) as unknown
+      if (property !== "repository" || typeof value !== "function") return typeof value === "function" ? value.bind(target) : value
+      return (entity: EntityDescriptor<unknown>) => {
+        const repository = (value as (entity: EntityDescriptor<unknown>) => object).call(target, entity)
+        return new Proxy(repository, {
+          get(repo, name, repoReceiver) {
+            const member = Reflect.get(repo, name, repoReceiver) as unknown
+            if (typeof member !== "function") return member
+            if (name !== "findMany") return member.bind(repo)
+            return (...args: unknown[]) => { log.push(`${label}:${entity.name}`); return (member as (...a: unknown[]) => unknown).apply(repo, args) }
+          },
+        })
+      }
+    },
+  })
+}
+
 /** A scoped view of a provider, as a router binding must hand out. */
 function scoped(provider: PersistenceProvider, scope: ExecutionScope): PersistenceProvider {
   return Object.create(provider, { scope: { value: scope }, scopeId: { value: JSON.stringify(scope) } }) as PersistenceProvider
 }
 
-function buildApp(createPersistence: () => PersistenceProvider, resolveReadPersistence?: Parameters<typeof CRUD>[1]["resolveReadPersistence"]) {
+function buildApp(createPersistence: () => PersistenceProvider, resolveReadPersistence?: Parameters<typeof CRUD>[1]["resolveReadPersistence"], noteReadConsistency: unknown = NOTE_CONFIG) {
   const moduleKey = "rc.widgets"
   const routeBindings = Object.freeze({
     list: binding(moduleKey, "rcw", "list", "/rcw", "authenticated"),
     detail: binding(moduleKey, "rcw", "detail", "/rcw", "authenticated"),
   })
+  const note: ReturnType<typeof defineEntity> = defineEntity({
+    moduleKey: "rc.notes", entity: rcNoteDescriptor, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false, audit: false,
+    routes: { create: false, update: false, delete: false },
+    listDefaults: { sortColumn: "id" }, sortableColumns: ["id"],
+    readConsistency: noteReadConsistency as never,
+  } as never)
   const widget = defineEntity<RcRow, never, never>({
-    moduleKey, entity: rcDescriptor, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false, audit: false,
+    moduleKey, entity: rcDescriptor,
+    relations: { notes: { kind: "one-to-many", target: () => note, localKey: "id", targetKey: "widgetId" } },
+    includes: { list: ["notes"], detail: ["notes"] }, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false, audit: false,
     routes: { create: false, update: false, delete: false },
     filterableColumns: ["name"], sortableColumns: ["name"], listDefaults: { sortColumn: "name" },
     readConsistency: READ_CONFIG as never,
@@ -76,7 +113,11 @@ export function defineCrudHttpReadConsistencySuite(label: string, driver: CrudHt
   // Seeded by the first test, once the table exists.
   let seeded: Promise<unknown> | undefined
   const ready = async () => {
-    seeded ??= driver.provider(primaryReadSource()).repository<RcRow>(rcDescriptor as never).insert({ id: ROW_ID, tenantId: TENANT, name: "seeded", version: 1 } as never)
+    seeded ??= (async () => {
+      const provider = driver.provider(primaryReadSource())
+      await provider.repository<RcRow>(rcDescriptor as never).insert({ id: ROW_ID, tenantId: TENANT, name: "seeded", version: 1 } as never)
+      await provider.repository<RcNoteRow>(rcNoteDescriptor as never).insert({ id: NOTE_ID, tenantId: TENANT, widgetId: ROW_ID, body: "first note", version: 1 } as never)
+    })()
     await seeded
   }
   const rowsOf = async (response: Response) => ((await response.json()) as { rows: { id: string }[] }).rows.map((row) => row.id)
@@ -161,15 +202,15 @@ export function defineCrudHttpReadConsistencySuite(label: string, driver: CrudHt
           primary: { readConsistency: ["strong", "session", "eventual", "bounded-stale"], topology: "primary", writable: true, localTransactions: false },
           replica: { readConsistency: ["eventual", "bounded-stale"], topology: "replica", writable: false, localTransactions: false },
         } as const
-        const routedApp = (lag: Lag) => {
+        const routedApp = (lag: Lag, log: string[] = [], noteConfig: unknown = NOTE_CONFIG) => {
           const router = new TrustedPersistenceRouter({
-            primary: { capabilities: caps.primary as never, resolve: ({ scope }) => scoped(driver.provider(primaryReadSource()), scope) as never },
-            replica: { capabilities: caps.replica as never, lag: lagPort(lag), resolve: ({ scope }) => scoped(driver.provider(replicaReadSource(lagPort(lag))), scope) as never },
+            primary: { capabilities: caps.primary as never, resolve: ({ scope }) => scoped(recording(driver.provider(primaryReadSource()), "primary", log), scope) as never },
+            replica: { capabilities: caps.replica as never, lag: lagPort(lag), resolve: ({ scope }) => scoped(recording(driver.provider(replicaReadSource(lagPort(lag))), "replica", log), scope) as never },
           })
-          return buildApp(() => driver.provider(primaryReadSource()), async ({ context, declaration }) => {
+          return buildApp(() => recording(driver.provider(primaryReadSource()), "primary", log), async ({ context, declaration }) => {
             const routed = await router.resolveRead({ scope: context.scope, sources: ["replica", "primary"] as never, consistency: declaration })
             return { persistence: routed.provider, selection: routed.selection }
-          })
+          }, noteConfig)
         }
 
         it("serves from the replica while it is within the bound", async () => {
@@ -194,6 +235,55 @@ export function defineCrudHttpReadConsistencySuite(label: string, driver: CrudHt
             expect(source(detail)).toEqual(["primary", "primary"])
             expect(lagHeader(detail)).toBe(0)
           }
+        })
+
+        it("reads included relations from the same replica as the root, in one response with one report", async () => {
+          await ready()
+          const log: string[] = []
+          const app = routedApp({ reading: known(50), calls: 0 }, log)
+          const list = await app.list(`${BOUNDED}&maxLagMs=1000&include=notes`)
+          expect(list.status).toBe(200)
+          const body = (await list.json()) as { rows: { id: string; notes: { id: string; body: string }[] }[] }
+          expect(body.rows[0]!.notes.map((n) => n.body)).toEqual(["first note"])
+          expect(source(list)).toEqual(["replica", null])
+          expect(log).toEqual(["replica:rcwidget", "replica:rcnote"])
+          log.length = 0
+          const detail = await app.detail(`${BOUNDED}&maxLagMs=1000&include=notes`)
+          expect(detail.status).toBe(200)
+          expect(((await detail.json()) as { notes: unknown[] }).notes).toHaveLength(1)
+          expect(log).toEqual(["replica:rcwidget", "replica:rcnote"])
+          // An undeclared read keeps the route's default source for both.
+          log.length = 0
+          expect((await app.list("include=notes")).status).toBe(200)
+          expect(log).toEqual(["primary:rcwidget", "primary:rcnote"])
+        })
+
+        it("reads included relations from the primary when the root fell back to it", async () => {
+          await ready()
+          const log: string[] = []
+          const app = routedApp({ reading: known(60_000), calls: 0 }, log, { list: { allow: ["strong", "eventual", "bounded-stale"], minLagMs: 500 } })
+          const detail = await app.detail(`${BOUNDED}&maxLagMs=500&include=notes`)
+          expect(detail.status).toBe(200)
+          expect(source(detail)).toEqual(["primary", "primary"])
+          expect(log).toEqual(["primary:rcwidget", "primary:rcnote"])
+        })
+
+        it("refuses with 400, reading nothing, when an included entity does not accept the declared class or bound", async () => {
+          await ready()
+          const log: string[] = []
+          const strictNote = { list: { allow: ["strong"] } }
+          const app = routedApp({ reading: known(0), calls: 0 }, log, strictNote)
+          for (const response of [await app.list(`${BOUNDED}&maxLagMs=1000&include=notes`), await app.list("consistency=eventual&include=notes"), await app.detail(`${BOUNDED}&maxLagMs=500&include=notes`)]) {
+            expect(response.status).toBe(400)
+            expect(((await response.json()) as { code: string }).code).toBe("VALIDATION_ERROR")
+          }
+          expect(log).toEqual([])
+          // The same include with a class the target accepts is served.
+          expect((await app.list("consistency=strong&include=notes")).status).toBe(200)
+          // A bound below the target's own floor is refused too, even where the root accepts it.
+          const floored = routedApp({ reading: known(0), calls: 0 }, log, { list: { allow: ["bounded-stale"], minLagMs: 5000 } })
+          expect((await floored.detail(`${BOUNDED}&maxLagMs=500&include=notes`)).status).toBe(400)
+          expect((await floored.detail(`${BOUNDED}&maxLagMs=5000&include=notes`)).status).toBe(200)
         })
 
         it("routes the class a caller asked for: strong goes to the primary", async () => {
@@ -225,6 +315,14 @@ export function defineCrudHttpReadConsistencySuite(label: string, driver: CrudHt
         expect(detail.status).toBe(200)
         expect(source(detail)).toEqual(["primary", null])
         expect((await routed.list("consistency=transaction")).status).toBe(400)
+        // An included relation is read through the same single source, under the same class.
+        const included = await primaryApp().list(`${BOUNDED}&maxLagMs=1000&include=notes`)
+        expect(included.status).toBe(200)
+        expect(((await included.json()) as { rows: { notes: { body: string }[] }[] }).rows[0]!.notes.map((n) => n.body)).toEqual(["first note"])
+        expect(source(included)).toEqual(["primary", null])
+        // The include's own route policy is enforced even on one source.
+        const strict = buildApp(() => driver.provider(primaryReadSource()), undefined, { list: { allow: ["strong"] } })
+        expect((await strict.list(`${BOUNDED}&maxLagMs=1000&include=notes`)).status).toBe(400)
       })
     }
   })

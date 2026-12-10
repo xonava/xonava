@@ -80,15 +80,16 @@ export function createDetailHandler<
         requestContext
       )
       const basePersistence = options.createPersistence(requestContext)
-      // Every included entity is authorized by its own read policy before the root row is read.
-      const includes = includePlan ? await prepareRequestedIncludes({ config: options.includes!, plan: includePlan, request, context: requestContext, persistence: basePersistence }) : undefined
       // A read that declares a class is routed to the source that proves it, when the application configured a router; the
-      // selection must be one core issued. Included rows are read through the route's default source, not this one.
+      // selection must be one core issued.
       const routed = declaredConsistency !== undefined && options.resolveReadPersistence
         ? await options.resolveReadPersistence({ context: requestContext, declaration: declaredConsistency })
         : undefined
       if (routed) assertReadSourceSelection(routed.selection)
       const readPersistence = routed?.persistence ?? basePersistence
+      // Every included entity is authorized by its own read policy before the root is read, and is read through the same
+      // persistence and under the same declared class as the root, so the whole response comes from one source.
+      const includes = includePlan ? await prepareRequestedIncludes({ config: options.includes!, plan: includePlan, request, context: requestContext, persistence: readPersistence, ...(declaredConsistency !== undefined ? { consistency: declaredConsistency } : {}) }) : undefined
       const persistence = entity.tenantField
         ? withScopedPersistence(requestContext, readPersistence)
         : readPersistence
