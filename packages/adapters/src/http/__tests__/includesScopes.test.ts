@@ -16,6 +16,7 @@ interface Variant {
   readonly itemScope: "tenant" | "application"
   readonly softDelete?: boolean
   readonly itemPolicy?: Record<string, unknown>
+  readonly audit?: unknown[]
 }
 
 /** A box with items, each side in the scope the variant names, optionally soft-deleting the items. */
@@ -23,7 +24,7 @@ function build(variant: Variant, scope: ExecutionScope) {
   const scopeFields = (kind: "tenant" | "application") => kind === "tenant" ? { tenantField: "tenantId", entityScope: { kind: "tenant" } } : { entityScope: { kind: "application", field: "appId" } }
   const fieldsOf = (kind: "tenant" | "application", extra: Record<string, unknown>) => ({ id: { type: "string" }, [kind === "tenant" ? "tenantId" : "appId"]: { type: "string" }, ...extra })
   const item: Def = defineEntity({
-    moduleKey: "scopes.item", ...readOnly, ...(variant.itemPolicy ? { policy: variant.itemPolicy } : {}),
+    moduleKey: "scopes.item", ...readOnly, ...(variant.audit ? { audit: { resource: "item", readAudit: true, emitOn: [] } } : {}), ...(variant.itemPolicy ? { policy: variant.itemPolicy } : {}),
     entity: { name: "item", versionField: "version", ...(variant.itemScope === "tenant" ? { tenantField: "tenantId" } : {}), fields: fieldsOf(variant.itemScope, { boxId: { type: "string" }, label: { type: "string" }, deletedAt: { type: "datetime", nullable: true }, version: { type: "number" } }) },
     entityScope: scopeFields(variant.itemScope).entityScope,
     ...(variant.softDelete ? { lifecycle: { kind: "soft-delete", deletedAtField: "deletedAt" } } : {}),
@@ -54,6 +55,7 @@ function build(variant: Variant, scope: ExecutionScope) {
     scope: { scope: scope.kind === "application" ? "application" : "tenant" },
     createPersistence: () => store.persistence,
     getCacheAdapter: () => Promise.resolve(new InMemoryCacheAdapter()),
+    ...(variant.audit ? { auditSinkFactory: () => ({ write: (record: unknown) => { variant.audit!.push(record); return Promise.resolve() } }) } : {}),
     resources: [box, item],
     runtimeCapabilities: { deferredExecution: false, cache: true },
   } as never)
@@ -113,6 +115,22 @@ describe("include across scope kinds", () => {
     expect(result.status).toBe(403)
     expect(JSON.stringify(result.body)).not.toContain("live")
     expect(h.store.calls.filter((call) => call.entity === "box")).toEqual([])
+  })
+})
+
+describe("read audit of an included entity records the caller's scope", () => {
+  it("names the tenant for a tenant-scoped entity", async () => {
+    const records: any[] = []
+    await build({ rootScope: "tenant", itemScope: "tenant", audit: records }, { kind: "tenant", tenantId: "t1" }).detail()
+    expect(records).toHaveLength(1)
+    expect(records[0]).toMatchObject({ action: "item.readList", tenantId: "t1", metadata: { via: "include", resultCount: 2 } })
+  })
+
+  it("records no tenant for an application-scoped entity", async () => {
+    const records: any[] = []
+    await build({ rootScope: "application", itemScope: "application", audit: records }, { kind: "application", applicationKey: "app-a" }).detail()
+    expect(records).toHaveLength(1)
+    expect(records[0].tenantId).toBeNull()
   })
 })
 

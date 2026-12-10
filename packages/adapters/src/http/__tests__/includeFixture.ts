@@ -74,12 +74,14 @@ export function memoryPersistence(tables: Record<string, Row[]>, options: { read
 const idParams = z.object({ id: z.string() })
 const none = { routes: { create: false, update: false, delete: false }, cache: false, audit: false, validation: { idParams } } as const
 
-export function entities(options: { readonly limits?: Partial<IncludeBudget>; readonly userIncludes?: { list?: string[]; detail?: string[] }; readonly cache?: boolean; readonly readAudit?: boolean; readonly orgHook?: boolean; readonly orgDetailDisabled?: boolean; readonly postListDisabled?: boolean } = {}) {
+export function entities(options: { readonly limits?: Partial<IncludeBudget>; readonly userIncludes?: { list?: string[]; detail?: string[] }; readonly cache?: boolean; readonly readAudit?: boolean; readonly orgHook?: boolean; readonly orgDetailDisabled?: boolean; readonly orgListHook?: boolean; readonly orgAudit?: "no-read"; readonly postListDisabled?: boolean } = {}) {
   const organization: Def = defineEntity({
     moduleKey: "inc.organization", ...none,
     entity: { name: "organization", tenantField: "tenantId", fields: { id: { type: "string" }, tenantId: { type: "string" }, name: { type: "string" }, secretCode: { type: "string" } } },
     entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true },
     ...(options.readAudit ? { audit: { resource: "organization", readAudit: true, emitOn: [] } } : {}),
+    ...(options.orgAudit === "no-read" ? { audit: { resource: "organization", emitOn: [] } } : {}),
+    ...(options.orgListHook ? { crud: { list: { projectResult: ({ rows }: { rows: Row[] }) => Promise.resolve(rows) } } } : {}),
     ...(options.orgDetailDisabled ? { routes: { detail: false, create: false, update: false, delete: false } } : {}),
     ...(options.orgHook ? { crud: { detail: { projectResult: ({ row }: { row: Row }) => Promise.resolve(row) } } } : {}),
   } as never)

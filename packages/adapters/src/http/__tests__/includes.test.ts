@@ -245,6 +245,15 @@ describe("construction fails closed", () => {
     expect(() => harness({ entityOptions: { orgHook: true } })).toThrow(/representation hook/)
   })
 
+  it("refuses a representation hook on the list handler too", () => {
+    expect(() => harness({ entityOptions: { orgListHook: true } })).toThrow(/representation hook/)
+  })
+
+  it("builds when only one route has an allowlist and when an audited target has a sink", () => {
+    expect(() => harness({ entityOptions: { userIncludes: { detail: ["org"] } } })).not.toThrow()
+    expect(() => harness({ entityOptions: { readAudit: true }, auditRecords: [] })).not.toThrow()
+  })
+
   it("refuses to include an entity whose detail route is disabled, for a to-one relation", () => {
     expect(() => harness({ entityOptions: { orgDetailDisabled: true } })).toThrow(/detail route is disabled/)
   })
@@ -276,6 +285,13 @@ describe("read audit", () => {
     const h = harness({ auditRecords: records })
     await detail(h, "u1", "?include=org,posts")
     expect(records.filter((record) => String(record.action).endsWith(".readList"))).toEqual([])
+  })
+
+  it.each([["no-read"]] as const)("writes no read audit for a target whose audit is %s", async (orgAudit) => {
+    const records: any[] = []
+    const h = harness({ entityOptions: { orgAudit }, auditRecords: records })
+    await detail(h, "u1", "?include=org")
+    expect(records).toEqual([])
   })
 
   it("counts the rows read for each audited target", async () => {
