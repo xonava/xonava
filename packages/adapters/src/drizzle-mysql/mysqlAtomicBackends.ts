@@ -1,7 +1,7 @@
 import type {Pool,PoolConnection} from "mysql2/promise"
 import {uuidv7} from "uuidv7"
 import type { InboxKey, InboxRecord, LeaseResourceKey, OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
-import {FencedInboxStore,FencedOutboxStore,assertDeliveryPruneSpec,deliveryPruneCutoff,type AtomicRecordBackend,type DeliveryPruneSpec} from "../drizzle-shared/fencedDeliveryStateMachine"
+import {FencedInboxStore,FencedOutboxStore,assertDeliveryPruneSpec,deliveryPruneCutoff,type AtomicRecordBackend,type DeliveryListSpec,type DeliveryPruneSpec} from "../drizzle-shared/fencedDeliveryStateMachine"
 import {FencedLeaseStore,type AtomicLeaseBackend,type StoredLease} from "../drizzle-shared/fencedLeaseStore"
 import {mysqlQualifiedTable,resolveMySqlTableNames,type MySqlTableOptions} from "./mysqlIdentifiers"
 
@@ -30,6 +30,18 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
   /** @param options.database optional database (MySQL schema) qualifier for `table`. */
   constructor(private readonly pool:Pick<Pool,"getConnection">,table:string,private readonly encodeKey:(key:TKey)=>string,options:{database?:string}={}){this.table=mysqlQualifiedTable(table,options.database)}
   async read(key:TKey):Promise<TRecord|null>{const connection=await this.pool.getConnection();try{const [rows]=await connection.query(`SELECT record FROM ${this.table} WHERE record_key=?`,[this.encodeKey(key)]);return parsed<TRecord>((rows as {record:unknown}[])[0]?.record)}finally{connection.release()}}
+  async list(spec:DeliveryListSpec):Promise<readonly {readonly key:string;readonly record:TRecord}[]>{
+    const where=["record IS NOT NULL"];const values:unknown[]=[]
+    if(spec.state!==undefined){where.push("JSON_UNQUOTE(JSON_EXTRACT(record,'$.state'))=?");values.push(spec.state)}
+    if(spec.scopeId!==undefined){where.push("JSON_UNQUOTE(JSON_EXTRACT(record,'$.scopeId'))=?");values.push(spec.scopeId)}
+    if(spec.after!==undefined){where.push("record_key>?");values.push(spec.after)}
+    const connection=await this.pool.getConnection()
+    try{
+      // The limit is a validated integer (inlined for prepared statements).
+      const [rows]=await connection.query(`SELECT record_key,record FROM ${this.table} WHERE ${where.join(" AND ")} ORDER BY record_key LIMIT ${Math.trunc(spec.limit)}`,values)
+      return (rows as {record_key:string;record:unknown}[]).map(row=>({key:String(row.record_key),record:parsed<TRecord>(row.record) as TRecord}))
+    }finally{connection.release()}
+  }
   async transact<TResult>(key:TKey,transition:Parameters<AtomicRecordBackend<TKey,TRecord>["transact"]>[1]):Promise<TResult>{
     const recordKey=this.encodeKey(key)
     return withTransactionRetry(this.pool,async connection=>{

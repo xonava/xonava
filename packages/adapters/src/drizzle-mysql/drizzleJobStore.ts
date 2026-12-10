@@ -4,6 +4,8 @@ import type {CancelJobArgs,ClaimDueJobsArgs,CompleteJobArgs,EnqueueJobArgs,FailJ
 import {assertDurableIdentifier,assertDurableJob,assertJobScopeCanEnqueue,assertRequesterCanEnqueueScope,buildJobFingerprintInput,decodeStoredJobMaxAttempts,encodeStoredJobMaxAttempts,fingerprintJob,jobFingerprintMatches,JobIdempotencyConflictError,requesterJobScope,requesterTenantId,scheduleCorrelationId} from "@xonava/core/execution"
 import {ConfigurationError,FENCED_OUT,createFencingToken,fencingResource,type FencingToken} from "@xonava/core/domain"
 import {coveringFence} from "../drizzle-shared/fencing"
+import {REQUEUEABLE_JOB_STATUSES,validateJobList,type JobAdminPort,type JobPage,type ListJobsArgs,type RequeueJobArgs} from "@xonava/core/execution"
+import {pageFromRows} from "@xonava/core/domain"
 import {TERMINAL_JOB_STATUSES,validateJobPrune,type JobPruneRequest,type JobPruneResult,type JobRetentionPort} from "@xonava/core/execution"
 import {isMySqlDeadlock,retryOnMySqlDeadlock} from "./mysqlUtils"
 import {normalizeDrizzleError} from "../drizzle-shared/errors"
@@ -44,7 +46,7 @@ const PRUNE_DEADLOCK_RETRIES=5
 const LOCK_CONFLICT_RETRIES=5
 const TERMINAL_STATUS_LIST=TERMINAL_JOB_STATUSES.map((status)=>`'${status}'`).join(",")
 
-export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort{
+export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminPort{
   private readonly t:Readonly<Record<MySqlJobStoreTable,string>>
   private readonly executionHistory:"best_effort"|"required"
   /** Reserve/start is always on; terminal history is atomic exactly when `executionHistory` is "required". */
@@ -191,5 +193,9 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort{
       finally{connection.release()}
     }
   }
+  /** Newest first by job id (uuid v7, time-ordered), inside the requester's scope; see JobAdminPort. */
+  async list(args:ListJobsArgs):Promise<JobPage>{const page=validateJobList(args);const auth=requester(args.requester);const params:unknown[]=[...auth.params];let filter="";if(page.status!==undefined){filter+=" AND status=?";params.push(page.status)}if(page.jobType!==undefined){filter+=" AND job_type=?";params.push(page.jobType)}if(page.cursor!==undefined){filter+=" AND id<?";params.push(page.cursor)}params.push(page.limit+1);const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE ${auth.sql}${filter} ORDER BY id DESC LIMIT ?`,params);const {items,nextCursor}=pageFromRows(rows.map(decode),page.limit,(job)=>job.id);return {jobs:items,nextCursor}}
+  /** One compare-and-set on status and scope: a job a worker holds (running) or any non-failed job is never touched. See JobAdminPort. */
+  async requeue(args:RequeueJobArgs):Promise<JobTransitionResult>{const auth=requester(args.requester);const statuses=REQUEUEABLE_JOB_STATUSES.map((status)=>`'${status}'`).join(",");const [changed]=await this.pool.query<ResultSetHeader>(`UPDATE ${this.t.jobs} SET status='pending',attempt=0,next_attempt_at=UTC_TIMESTAMP(3),started_at=NULL,completed_at=NULL,result_payload=NULL,worker_id=NULL,claim_token=NULL,lease_expires_at=NULL WHERE id=? AND ${auth.sql} AND status IN (${statuses})`,[args.jobId,...auth.params]);return changed.affectedRows>0?{applied:true}:{applied:false,reason:"INVALID_STATE"}}
   async findPending(args:FindPendingArgs){const auth=requester(args.requester);const params:unknown[]=[...auth.params];let filter="";if(args.jobType){filter=" AND job_type=?";params.push(args.jobType)}params.push(args.limit??100);const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE status IN ('pending','retrying') AND ${auth.sql}${filter} ORDER BY priority,created_at LIMIT ?`,params);return rows.map(decode)}
 }

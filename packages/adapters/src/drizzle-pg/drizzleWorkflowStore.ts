@@ -1,3 +1,5 @@
+import { validateWorkflowList, retryWorkflowCompensation, WorkflowStateError, type ListWorkflowsArgs, type WorkflowAdminPort, type WorkflowPage } from "@xonava/core/workflow"
+import { pageFromRows } from "@xonava/core/domain"
 import type { StartWorkflowInput, WorkflowFence, WorkflowStore } from "@xonava/core/workflow"
 import { createFencingToken, fencingResource } from "@xonava/core/domain"
 import { coveringFence } from "../drizzle-shared/fencing"
@@ -29,7 +31,7 @@ function decodeSignal(row: Record<string, unknown> | undefined): WorkflowSignal 
   return { id: String(row.id), instanceId: String(row.instance_id), name: String(row.name), payload: payload as Record<string, unknown>, deliveredAt: pgDate(row.delivered_at) }
 }
 
-export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowSignalRetentionPort {
+export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowSignalRetentionPort, WorkflowAdminPort {
   private readonly schema: string
   /** @param options.schema PostgreSQL schema holding `workflows` and `workflow_signals` (default `public`). */
   constructor(private readonly pool: PgPool, options: { schema?: string } = {}) { this.schema = pgSchemaName(options.schema ?? "public") }
@@ -141,6 +143,28 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowSignalRete
     const closed = (await this.pool.query(statement("closed_at", () => ""), [olderThanMs, limit])).rowCount ?? 0
     const consumed = closed >= limit ? 0 : (await this.pool.query(statement("consumed_at", (alias) => ` AND ${unreferenced(alias)}`), [olderThanMs, limit - closed])).rowCount ?? 0
     return { deleted: closed + consumed }
+  }
+  /** Ascending instance id inside the optional status, type and exact execution scope filters; see WorkflowAdminPort. */
+  async list(args: ListWorkflowsArgs): Promise<WorkflowPage> {
+    const page = validateWorkflowList(args)
+    const where: string[] = []; const values: unknown[] = []
+    const bind = (value: unknown) => { values.push(value); return `$${values.length}` }
+    if (page.status !== undefined) where.push(`status=${bind(page.status)}`)
+    if (page.workflowType !== undefined) where.push(`workflow_type=${bind(page.workflowType)}`)
+    if (page.scope !== undefined) where.push(`execution_scope->>'kind'=${bind(page.scope.kind)} AND execution_scope->>'${page.scope.field}'=${bind(page.scope.value)}`)
+    if (page.cursor !== undefined) where.push(`id>${bind(page.cursor)}`)
+    const result = await this.pool.query(`SELECT * FROM ${this.schema}.workflows${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id LIMIT ${bind(page.limit + 1)}`, values)
+    const { items, nextCursor } = pageFromRows(result.rows.map(decode), page.limit, (instance) => instance.id)
+    return { instances: items, nextCursor }
+  }
+  /** Compare-and-set on the status and revision read: a concurrent change makes it not applied. A terminal instance holds no lease. */
+  async reopenCompensation(instanceId: string, now: Date = new Date()): Promise<boolean> {
+    const current = await this.get(instanceId)
+    if (!current) return false
+    let next: WorkflowInstance
+    try { next = retryWorkflowCompensation(current, now) } catch (error) { if (error instanceof WorkflowStateError) return false; throw error }
+    const result = await this.pool.query(`UPDATE ${this.schema}.workflows SET status=$1,outcome=$2,step_attempt=$3,wake_at=$4,revision=$5,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id=$6 AND status='compensation_failed' AND revision=$7`, [next.status, next.outcome, next.stepAttempt, next.wakeAt, next.revision, instanceId, current.revision])
+    return result.rowCount === 1
   }
   /** The latest receipt of this name by delivery order, pending or consumed (name-based lookup; see `getSignalById`). */
   async getSignal(instanceId: string, name: string): Promise<WorkflowSignal | null> { const result = await this.pool.query(`SELECT ${SIGNAL_COLUMNS} FROM ${this.schema}.workflow_signals WHERE instance_id=$1 AND name=$2 ORDER BY seq DESC LIMIT 1`, [instanceId, name]); return decodeSignal(result.rows[0]) }
