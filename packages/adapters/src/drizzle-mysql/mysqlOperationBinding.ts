@@ -1,5 +1,6 @@
 import { sql, type SQL } from "drizzle-orm"
 import type { AdminPortsBinding } from "@xonava/core/admin"
+import { ConfigurationError } from "@xonava/core/domain"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { MySqlDatabaseLike } from "./drizzleRepository"
 import { mySqlSessions, mySqlTransactionScopes } from "./mysqlSessions"
@@ -39,26 +40,52 @@ function toSql(text: string, values: readonly unknown[] = []): SQL {
 
 let savepoints = 0
 
+function stripLeadingNoise(text: string): string {
+  let rest = text
+  for (;;) {
+    const next = rest.replace(/^\s+/, "").replace(/^\/\*[\s\S]*?\*\//, "").replace(/^(--\s|#)[^\n]*(\n|$)/, "")
+    if (next === rest) return next
+    rest = next
+  }
+}
+
+const CONTROL_START = /^(BEGIN|START|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|XA|LOCK|UNLOCK)\b|^SET\s+(GLOBAL\s+|SESSION\s+|LOCAL\s+)?(TRANSACTION|AUTOCOMMIT|@@(session\.|global\.)?(autocommit|transaction_isolation|tx_isolation))/i
+
+/**
+ * Throws for a transaction-control statement sent as text: the connection's own methods are the only supported way to
+ * begin, commit or roll back, and running one raw could end the operation's transaction or change its isolation.
+ */
+function refuseControlText(text: string): void {
+  const body = stripLeadingNoise(text)
+  const fragments = /^(CREATE|ALTER)\b/i.test(body) ? [body] : body.split(";").map(stripLeadingNoise)
+  if (fragments.some((fragment) => CONTROL_START.test(fragment))) {
+    throw new ConfigurationError("A store issued a transaction-control statement as text; the operation binding only maps the connection's beginTransaction, commit and rollback, so it was not run: " + body.slice(0, 60))
+  }
+}
+
 /**
  * A pool-shaped view of one Drizzle database or transaction. Its connections run on the same connection; `beginTransaction`,
  * `commit` and `rollback` become a savepoint, its release and a rollback to it, so a store that keeps its own transaction commits
- * with the operation's and an error rolls both back. Outside a transaction (the read path) the three are no-ops and every
- * statement commits by itself: only reads run there.
+ * with the operation's and an error rolls both back. Outside a transaction (the read path) they throw, so a write cannot silently run statement by statement. A
+ * transaction-control statement sent as text is refused.
  */
 export function mySqlPoolOverDatabase(db: Executor, inTransaction: boolean): MySqlOperationPool {
   const run = async (text: string, values?: unknown[]) => (await db.execute(toSql(text, values))) as [never, unknown]
   const connection = (): MySqlOperationConnection => {
     const name = `xonava_op_${++savepoints}`
-    const control = async (statement: string) => { if (inTransaction) await run(statement) }
+    const control = async (statement: string) => {
+      if (!inTransaction) throw new ConfigurationError("A store tried to open or end a transaction outside the operation's transaction (the read binding); only reads may run there")
+      await run(statement)
+    }
     return {
-      query: (text, values) => run(text, values),
+      query: async (text, values) => { refuseControlText(text); return run(text, values) },
       beginTransaction: () => control(`SAVEPOINT ${name}`),
       commit: () => control(`RELEASE SAVEPOINT ${name}`),
       rollback: async () => { await control(`ROLLBACK TO SAVEPOINT ${name}`); await control(`RELEASE SAVEPOINT ${name}`) },
       release() { /* the operation owns the connection */ },
     }
   }
-  return { query: (text, values) => run(text, values), getConnection: async () => connection() }
+  return { query: async (text, values) => { refuseControlText(text); return run(text, values) }, getConnection: async () => connection() }
 }
 
 /**

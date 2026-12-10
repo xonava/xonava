@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { ConfigurationError } from "@xonava/core/domain"
 import { PgDialect } from "drizzle-orm/pg-core"
 import type { SQL } from "drizzle-orm"
 import { bindPgAdminPorts, pgPoolOverDatabase } from "../pgOperationBinding"
@@ -46,13 +47,44 @@ describe("pgPoolOverDatabase", () => {
     expect(calls[2]!.sql).toBe("SELECT 'BEGIN'")
   })
 
-  it("issues no transaction control outside a transaction", async () => {
+  it("refuses transaction control outside a transaction, so a write cannot run statement by statement", async () => {
     const { calls, db } = recorder()
     const client = await pgPoolOverDatabase(db, false).connect()
-    const control = await client.query("BEGIN")
-    expect(control).toEqual({ rows: [], rowCount: null })
-    await client.query("SELECT 1"); await client.query("COMMIT"); await client.query("ROLLBACK")
+    for (const text of ["BEGIN", "COMMIT", "ROLLBACK"]) await expect(client.query(text)).rejects.toThrow("outside the operation's transaction")
+    await expect(client.query("BEGIN")).rejects.toBeInstanceOf(ConfigurationError)
+    await client.query("SELECT 1")
     expect(calls.map((call) => call.sql)).toEqual(["SELECT 1"])
+  })
+
+  it("maps the plain spellings, in any case and behind comments", async () => {
+    const { calls, db } = recorder()
+    const client = await pgPoolOverDatabase(db, true).connect()
+    const texts = ["BEGIN WORK", "start transaction", "/* x */ -- y\n COMMIT TRANSACTION;", "End", "abort work", "  Rollback  "]
+    for (const text of texts) await client.query(text)
+    expect(calls.map((call) => call.sql.replace(/xonava_op_\d+/, "N"))).toEqual([
+      "SAVEPOINT N", "SAVEPOINT N", "RELEASE SAVEPOINT N", "RELEASE SAVEPOINT N",
+      "ROLLBACK TO SAVEPOINT N", "RELEASE SAVEPOINT N", "ROLLBACK TO SAVEPOINT N", "RELEASE SAVEPOINT N",
+    ])
+  })
+
+  it.each([
+    "BEGIN ISOLATION LEVEL SERIALIZABLE", "BEGIN READ ONLY", "START TRANSACTION ISOLATION LEVEL REPEATABLE READ", "COMMIT AND CHAIN", "COMMIT PREPARED 'x'",
+    "ROLLBACK TO SAVEPOINT a", "ROLLBACK TO a", "SAVEPOINT a", "RELEASE SAVEPOINT a", "RELEASE a", "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+    "set local transaction read only", "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY", "PREPARE TRANSACTION 'x'", "ABORT AND CHAIN",
+    "/* c */ begin isolation level serializable", "-- c\nSAVEPOINT a", "UPDATE t SET a = 1; COMMIT", "SELECT 1;\n  /* c */ ROLLBACK",
+  ])("refuses the transaction-control statement %j rather than running it raw", async (text) => {
+    const { calls, db } = recorder()
+    const pool = pgPoolOverDatabase(db, true)
+    await expect((await pool.connect()).query(text)).rejects.toBeInstanceOf(ConfigurationError)
+    await expect(pool.query(text)).rejects.toBeInstanceOf(ConfigurationError)
+    expect(calls).toEqual([])
+  })
+
+  it("does not take a statement that only mentions a control word for control", async () => {
+    const { calls, db } = recorder()
+    const pool = pgPoolOverDatabase(db, true)
+    for (const text of ["SELECT 'commit'", "UPDATE begin_log SET a = 1", "DO $$ BEGIN PERFORM 1; END $$", "SELECT * FROM t -- COMMIT", "SELECT release_lock FROM t"]) await pool.query(text)
+    expect(calls).toHaveLength(5)
   })
 })
 

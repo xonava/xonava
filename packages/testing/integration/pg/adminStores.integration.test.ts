@@ -1,5 +1,6 @@
 import pg from "pg"
-import { afterAll, beforeAll, describe } from "vitest"
+import type { InteractiveTransactionProvider } from "@xonava/core/persistence"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/node-postgres"
 import { pgSchema, text, timestamp } from "drizzle-orm/pg-core"
@@ -46,4 +47,30 @@ describe("PostgreSQL operator actions on the real stores", () => {
   defineWorkflowAdminScenarios(workflowsDriver)
   defineOutboxAdminScenarios(outboxDriver)
   defineAdminAtomicityScenarios({ label: "postgres", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
+  describe("the pool shim", () => {
+    const root = () => env.persistence as InteractiveTransactionProvider
+    const probe = bindPgAdminPorts(({ pool: joined }) => ({ pool: joined }))
+    const rows = async () => Number((await pool.query(`SELECT count(*) AS n FROM ${SCHEMA}.shim_probe`)).rows[0].n)
+    beforeAll(async () => { await pool.query(`CREATE TABLE ${SCHEMA}.shim_probe (id int PRIMARY KEY)`) })
+    it("keeps the operation's transaction alive across a store's own BEGIN and COMMIT, and rolls both back together", async () => {
+      await expect(root().runInTransaction(async (scoped) => {
+        const client = await probe.bind(scoped).pool.connect()
+        await client.query("BEGIN"); await client.query(`INSERT INTO ${SCHEMA}.shim_probe VALUES (1)`); await client.query("COMMIT")
+        await probe.bind(scoped).pool.query(`INSERT INTO ${SCHEMA}.shim_probe VALUES (2)`)
+        throw new Error("operation failed after the store committed")
+      })).rejects.toThrow()
+      expect(await rows()).toBe(0)
+      await root().runInTransaction(async (scoped) => {
+        const client = await probe.bind(scoped).pool.connect()
+        await client.query("BEGIN"); await client.query(`INSERT INTO ${SCHEMA}.shim_probe VALUES (1)`); await client.query("ROLLBACK")
+        await client.query("BEGIN"); await client.query(`INSERT INTO ${SCHEMA}.shim_probe VALUES (2)`); await client.query("COMMIT")
+      })
+      expect(await rows()).toBe(1)
+    })
+    it("refuses to begin a transaction on the read binding", async () => {
+      const client = await probe.bind(root()).pool.connect()
+      await expect(client.query("BEGIN")).rejects.toThrow("outside the operation's transaction")
+      await expect((await probe.bind(root()).pool.connect()).query("BEGIN ISOLATION LEVEL SERIALIZABLE")).rejects.toThrow()
+    })
+  })
 })

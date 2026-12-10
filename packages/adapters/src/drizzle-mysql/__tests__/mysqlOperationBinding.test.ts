@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { ConfigurationError } from "@xonava/core/domain"
 import { MySqlDialect } from "drizzle-orm/mysql-core"
 import type { SQL } from "drizzle-orm"
 import { mySqlPoolOverDatabase, bindMySqlAdminPorts } from "../mysqlOperationBinding"
@@ -46,11 +47,35 @@ describe("mySqlPoolOverDatabase", () => {
     expect(calls[0]!.sql).not.toBe(calls[1]!.sql)
   })
 
-  it("issues no transaction control outside a transaction", async () => {
+  it("refuses transaction control outside a transaction, so a write cannot run statement by statement", async () => {
     const { calls, db } = recorder()
     const connection = await mySqlPoolOverDatabase(db, false).getConnection()
-    await connection.beginTransaction(); await connection.query("SELECT 1"); await connection.commit(); await connection.rollback()
+    for (const act of [() => connection.beginTransaction(), () => connection.commit(), () => connection.rollback()]) {
+      await expect(act()).rejects.toBeInstanceOf(ConfigurationError)
+      await expect(act()).rejects.toThrow("outside the operation's transaction")
+    }
+    await connection.query("SELECT 1")
     expect(calls.map((call) => call.sql)).toEqual(["SELECT 1"])
+  })
+
+  it.each([
+    "BEGIN", "begin work", "START TRANSACTION", "START TRANSACTION READ ONLY", "COMMIT", "COMMIT WORK", "ROLLBACK", "ROLLBACK TO SAVEPOINT a",
+    "SAVEPOINT a", "RELEASE SAVEPOINT a", "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", "SET SESSION TRANSACTION READ ONLY", "SET autocommit = 0",
+    "SET @@autocommit = 0", "SET @@session.transaction_isolation = 'SERIALIZABLE'", "XA START 'x'", "LOCK TABLES t WRITE", "UNLOCK TABLES",
+    "/* c */ commit", "-- c\nBEGIN", "# c\nrollback", "UPDATE t SET a = 1; COMMIT",
+  ])("refuses the transaction-control text %j rather than running it raw", async (text) => {
+    const { calls, db } = recorder()
+    const pool = mySqlPoolOverDatabase(db, true)
+    await expect((await pool.getConnection()).query(text)).rejects.toBeInstanceOf(ConfigurationError)
+    await expect(pool.query(text)).rejects.toBeInstanceOf(ConfigurationError)
+    expect(calls).toEqual([])
+  })
+
+  it("does not take a statement that only mentions a control word for control", async () => {
+    const { calls, db } = recorder()
+    const pool = mySqlPoolOverDatabase(db, true)
+    for (const text of ["SELECT 'commit'", "UPDATE begin_log SET a = 1", "SELECT RELEASE_LOCK('a')", "SELECT * FROM t -- COMMIT", "SET @a = 1"]) await pool.query(text)
+    expect(calls).toHaveLength(5)
   })
 })
 
@@ -67,13 +92,13 @@ describe("bindMySqlAdminPorts", () => {
     expect(typeof bound.pool.getConnection).toBe("function")
   })
 
-  it("treats a root session as not in a transaction", async () => {
+  it("treats a root session as not in a transaction and refuses transaction control on it", async () => {
     const { calls, db } = recorder()
     const persistence = {} as never
     mySqlSessions.register(persistence, db as never)
     const { pool } = bindMySqlAdminPorts(({ pool: p }) => ({ pool: p })).bind(persistence)
     const connection = await pool.getConnection()
-    await connection.beginTransaction()
+    await expect(connection.beginTransaction()).rejects.toBeInstanceOf(ConfigurationError)
     expect(calls).toEqual([])
   })
 })

@@ -1,5 +1,6 @@
 import { sql, type SQL } from "drizzle-orm"
 import type { AdminPortsBinding } from "@xonava/core/admin"
+import { ConfigurationError } from "@xonava/core/domain"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import { pgRawDatabases, pgSessions } from "./pgSessions"
@@ -37,11 +38,38 @@ function toSql(text: string, values: readonly unknown[] = []): SQL {
 
 let savepoints = 0
 
+function stripLeadingNoise(text: string): string {
+  let rest = text
+  for (;;) {
+    const next = rest.replace(/^\s+/, "").replace(/^\/\*[\s\S]*?\*\//, "").replace(/^--[^\n]*(\n|$)/, "")
+    if (next === rest) return next
+    rest = next
+  }
+}
+
+const CONTROL_START = /^(BEGIN|START|COMMIT|END|ROLLBACK|ABORT|SAVEPOINT|RELEASE)\b|^PREPARE\s+TRANSACTION\b|^SET\s+(LOCAL\s+|SESSION\s+)?(TRANSACTION|SESSION\s+CHARACTERISTICS)\b/i
+const PLAIN_CONTROL = /^(?:(BEGIN|COMMIT|END|ROLLBACK|ABORT)(?:\s+(?:WORK|TRANSACTION))?|(START)\s+TRANSACTION)\s*;?\s*$/i
+
+/**
+ * Classifies one SQL text: `undefined` when it is not transaction control, else the plain form it maps to. Any other
+ * transaction-control statement (isolation levels, savepoints, `ROLLBACK TO`, `SET TRANSACTION`, ...) throws: running it raw
+ * could end the operation's transaction or change its isolation.
+ */
+function classifyPgControl(text: string): "begin" | "commit" | "rollback" | undefined {
+  const body = stripLeadingNoise(text)
+  const fragments = /^(DO|CREATE|ALTER)\b/i.test(body) ? [body] : body.split(";").map(stripLeadingNoise)
+  if (!fragments.some((fragment) => CONTROL_START.test(fragment))) return undefined
+  const plain = PLAIN_CONTROL.exec(body)
+  if (plain === null) throw new ConfigurationError("A store issued a transaction-control statement the operation binding cannot map to a savepoint, so it was not run: " + body.slice(0, 60))
+  const word = (plain[1] ?? plain[2])!.toUpperCase()
+  return word === "BEGIN" || word === "START" ? "begin" : word === "ROLLBACK" || word === "ABORT" ? "rollback" : "commit"
+}
+
 /**
  * A pool-shaped view of one Drizzle database or transaction. Its `connect()` clients run on the same connection; their
  * `BEGIN`, `COMMIT` and `ROLLBACK` become a savepoint, its release and a rollback to it. Inside the operation's transaction, a
  * store that keeps its own transaction therefore commits with the operation's, and an error rolls both back. Outside a
- * transaction (the read path) the three statements are no-ops and every statement commits by itself: only reads run there.
+ * transaction (the read path) a transaction-control statement throws, so a write cannot silently run statement by statement.
  */
 export function pgPoolOverDatabase(db: Executor, inTransaction: boolean): PgOperationPool {
   const run = async (text: string, values?: unknown[]) => (await db.execute(toSql(text, values))) as { rows: never[]; rowCount: number | null }
@@ -49,19 +77,19 @@ export function pgPoolOverDatabase(db: Executor, inTransaction: boolean): PgOper
     const name = `xonava_op_${++savepoints}`
     return {
       async query(text, values) {
-        const control = /^\s*(BEGIN|COMMIT|ROLLBACK)\s*;?\s*$/i.exec(text)
-        if (control === null) return run(text, values)
-        if (!inTransaction) return { rows: [], rowCount: null }
-        switch (control[1]!.toUpperCase()) {
-          case "BEGIN": return run(`SAVEPOINT ${name}`)
-          case "COMMIT": return run(`RELEASE SAVEPOINT ${name}`)
+        const kind = classifyPgControl(text)
+        if (kind === undefined) return run(text, values)
+        if (!inTransaction) throw new ConfigurationError("A store tried to open or end a transaction outside the operation's transaction (the read binding); only reads may run there")
+        switch (kind) {
+          case "begin": return run(`SAVEPOINT ${name}`)
+          case "commit": return run(`RELEASE SAVEPOINT ${name}`)
           default: await run(`ROLLBACK TO SAVEPOINT ${name}`); return run(`RELEASE SAVEPOINT ${name}`)
         }
       },
       release() { /* the operation owns the connection */ },
     }
   }
-  return { query: (text, values) => run(text, values), connect: async () => client() }
+  return { query: async (text, values) => { if (classifyPgControl(text) !== undefined) throw new ConfigurationError("Transaction control must go through a client from connect(); it was not run"); return run(text, values) }, connect: async () => client() }
 }
 
 /**

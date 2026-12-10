@@ -1,6 +1,7 @@
 import mysql from "mysql2/promise"
 import type { Pool } from "mysql2/promise"
-import { afterAll, beforeAll, describe } from "vitest"
+import type { InteractiveTransactionProvider } from "@xonava/core/persistence"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { drizzle } from "drizzle-orm/mysql2"
 import { datetime, json, mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import { DrizzleMySqlEntityRegistry, DrizzleMySqlJobProgressStore, DrizzleMySqlJobStore, DrizzleMySqlWorkflowStore, bindMySqlAdminPorts, createDrizzleMySqlAuditSinkFactory, createDrizzleMySqlPersistenceProvider, createMySqlOutboxStore } from "@xonava/adapters/drizzle-mysql"
@@ -50,4 +51,30 @@ describe("MySQL operator actions on the real stores", () => {
   defineWorkflowAdminScenarios(workflowsDriver)
   defineOutboxAdminScenarios(outboxDriver)
   defineAdminAtomicityScenarios({ label: "mysql", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
+  describe("the pool shim", () => {
+    const root = () => env.persistence as InteractiveTransactionProvider
+    const probe = bindMySqlAdminPorts(({ pool: joined }) => ({ pool: joined }))
+    const rows = async () => Number(((await pool.query("SELECT COUNT(*) AS n FROM shim_probe"))[0] as { n: number }[])[0]!.n)
+    beforeAll(async () => { await pool.query("CREATE TABLE shim_probe (id INT PRIMARY KEY)") })
+    it("keeps the operation's transaction alive across a store's own begin and commit, and rolls both back together", async () => {
+      await expect(root().runInTransaction(async (scoped) => {
+        const connection = await probe.bind(scoped).pool.getConnection()
+        await connection.beginTransaction(); await connection.query("INSERT INTO shim_probe VALUES (1)"); await connection.commit()
+        await probe.bind(scoped).pool.query("INSERT INTO shim_probe VALUES (2)")
+        throw new Error("operation failed after the store committed")
+      })).rejects.toThrow()
+      expect(await rows()).toBe(0)
+      await root().runInTransaction(async (scoped) => {
+        const connection = await probe.bind(scoped).pool.getConnection()
+        await connection.beginTransaction(); await connection.query("INSERT INTO shim_probe VALUES (1)"); await connection.rollback()
+        await connection.beginTransaction(); await connection.query("INSERT INTO shim_probe VALUES (2)"); await connection.commit()
+      })
+      expect(await rows()).toBe(1)
+    })
+    it("refuses to begin a transaction on the read binding", async () => {
+      const connection = await probe.bind(root()).pool.getConnection()
+      await expect(connection.beginTransaction()).rejects.toThrow("outside the operation's transaction")
+      await expect(connection.query("START TRANSACTION ISOLATION LEVEL SERIALIZABLE")).rejects.toThrow()
+    })
+  })
 })
