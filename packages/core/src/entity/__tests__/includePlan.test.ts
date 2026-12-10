@@ -108,3 +108,59 @@ describe("cyclic relations", () => {
     expect(includeTargets(user, "detail")).toHaveLength(3)
   })
 })
+
+describe("messages and grammar boundaries", () => {
+  it.each([
+    ["", /must not be empty/], [undefined, /must not be empty/], ["a,a", /twice/], ["a,", /comma-separated list of relation paths/], ["A", /comma-separated list of relation paths/],
+  ])("says why %j is refused", (raw, message) => {
+    expect(() => parseIncludeParameter(raw as never)).toThrow(message)
+  })
+
+  it("accepts exactly the maximum byte length and names of 64 characters, and refuses 65", () => {
+    const name = `a${"b".repeat(63)}`
+    expect(parseIncludeParameter(name)).toEqual([name])
+    expect(() => parseIncludeParameter(`${name}b`)).toThrow(/comma-separated/)
+    expect(parseIncludeParameter(`${name}.${name}`)).toEqual([`${name}.${name}`])
+    expect(() => parseIncludeParameter(`${name}.${name}b`)).toThrow(/comma-separated/)
+    expect(() => parseIncludeParameter(`${name}b.${name}`)).toThrow(/comma-separated/)
+    const exact = Array.from({ length: 16 }, (_, index) => `${"a".repeat(28)}${String(index).padStart(2, "0")}`).join(",")
+    expect(exact.length).toBe(16 * 30 + 15)
+    expect(parseIncludeParameter(exact)).toHaveLength(16)
+  })
+
+  it("accepts a path of 512 bytes exactly and refuses 513", () => {
+    const segment = `a${"b".repeat(63)}`
+    const path = (count: number) => Array.from({ length: count }, () => segment).join(".")
+    // Eight segments of 64 characters and seven dots are 519 bytes: split into paths of at most 512 bytes in total.
+    const raw = `${path(4)},${path(3)}`
+    expect(new TextEncoder().encode(raw).byteLength).toBe(4 * 64 + 3 + 1 + 3 * 64 + 2)
+    expect(parseIncludeParameter(raw)).toHaveLength(2)
+    const exactly = `${path(4)},${path(3)}.${"c".repeat(MAX_INCLUDE_PARAMETER_BYTES - (4 * 64 + 3 + 1 + 3 * 64 + 2) - 1)}`
+    expect(new TextEncoder().encode(exactly).byteLength).toBe(MAX_INCLUDE_PARAMETER_BYTES)
+    expect(parseIncludeParameter(exactly)).toHaveLength(2)
+    expect(() => parseIncludeParameter(`${exactly}c`)).toThrow(/maximum length/)
+  })
+
+  it("explains an unavailable relation and plans the same tree whatever order the allowlist lists its paths in", () => {
+    const { user } = includeGraph({ userIncludes: ["posts.author", "posts", "org"] })
+    expect(() => resolveIncludePlan(user, "list", ["nope"])).toThrow(/not available on this route/)
+    const plan = resolveIncludePlan(user, "list", ["posts.author", "org"])
+    expect(plan.paths).toEqual(["org", "posts", "posts.author"])
+    expect(plan.nodes.map((node) => node.path)).toEqual(["org", "posts"])
+    expect(plan.nodes[1]!.children.map((node) => node.path)).toEqual(["posts.author"])
+    expect(resolveIncludePlan(user, "list", ["org", "posts.author"]).paths).toEqual(plan.paths)
+  })
+
+  it("reports the relation budget with its own message", () => {
+    const { user } = includeGraph({ limits: { maxRelations: 1 } })
+    expect(() => resolveIncludePlan(user, "list", ["org", "posts"])).toThrow(/maximum number of relations/)
+    expect(resolveIncludePlan(user, "list", ["org"]).relationCount).toBe(1)
+  })
+
+  it("does not nest a deeper node under a shallower sibling that merely shares a prefix", () => {
+    const { user } = includeGraph()
+    const plan = resolveIncludePlan(user, "list", ["org", "posts", "posts.author"])
+    expect(plan.nodes.find((node) => node.path === "org")!.children).toEqual([])
+    expect(plan.nodes).toHaveLength(2)
+  })
+})

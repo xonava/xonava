@@ -139,4 +139,43 @@ describe("createPlanIncludeReader", () => {
       await expect(reader.authorize(includeGraph().organization)).rejects.toThrow(TenantScopeViolationError)
     })
   })
+
+  describe("scope matching and query shape", () => {
+    const platform = () => createAuthorizedExecutionPlan({ identity, scope: { kind: "platform", platformKey: "p" }, action: "read", operationKind: "read", readableFields: new Set(["id"]), writableFields: new Set(), obligations: [], dynamicFacts: [], policy: { key: "policy", version: 1, digest: "a".repeat(64) } } as never)
+
+    it("accepts a platform plan over persistence that is not tenant-scoped", async () => {
+      const reader = createPlanIncludeReader({ persistence: memoryProvider(data).provider, planFor: () => platform() })
+      await expect(reader.authorize(includeGraph().organization)).resolves.toBeUndefined()
+    })
+
+    it("accepts a tenant plan over the matching tenant-scoped persistence", async () => {
+      const reader = createPlanIncludeReader({ persistence: createTenantScopedPersistenceProvider(memoryProvider(data).provider, "t1"), planFor: () => orgPlan })
+      await expect(reader.authorize(includeGraph().organization)).resolves.toBeUndefined()
+    })
+
+    it("explains each refusal", async () => {
+      const tenantPersistence = createTenantScopedPersistenceProvider(memoryProvider(data).provider, "t1")
+      await expect(createPlanIncludeReader({ persistence: tenantPersistence, planFor: () => readPlan({ tenantId: "t2", fields: ["id"] }) }).authorize(includeGraph().organization)).rejects.toThrow(/Include target "organization" plan scope does not match the request persistence/)
+      await expect(createPlanIncludeReader({ persistence: tenantPersistence, planFor: () => platform() }).authorize(includeGraph().organization)).rejects.toThrow(/Include target "organization" plan scope does not match the request persistence/)
+      const reader = createPlanIncludeReader({ persistence: tenantPersistence, planFor: () => orgPlan })
+      const node = resolveIncludePlan(includeGraph().user, "list", ["org"]).nodes[0]!
+      await expect(reader.readPage({ node, keys: ["o1"], page: 1, pageSize: 10 })).rejects.toThrow(/Include target "organization" was read before it was authorized/)
+    })
+
+    it("asks the repository for one offset page of the requested keys, sorted by the primary key ascending", async () => {
+      const queries: Array<{ filter?: PredicateNode; sort?: unknown; pagination?: unknown }> = []
+      const base = memoryProvider(data).provider
+      const recording = { ...base, repository: (entity: EntityDescriptor<Row>) => { const repo = base.repository(entity as never) as { findMany: (query?: never) => Promise<unknown> }; return { ...repo, findMany: (query?: never) => { queries.push(query as never); return repo.findMany(query) } } } } as unknown as PersistenceProvider
+      const reader = createPlanIncludeReader({ persistence: createTenantScopedPersistenceProvider(recording, "t1"), planFor: () => orgPlan })
+      const graph = includeGraph()
+      await reader.authorize(graph.organization)
+      const node = resolveIncludePlan(graph.user, "list", ["org"]).nodes[0]!
+      const page = await reader.readPage({ node, keys: ["o1", "o3"], page: 2, pageSize: 7 })
+      expect(page.pageSize).toBe(7)
+      expect(queries).toHaveLength(1)
+      expect(queries[0]!.sort).toEqual([{ field: "id", direction: "asc" }])
+      expect(queries[0]!.pagination).toEqual({ kind: "offset", page: 2, pageSize: 7 })
+      expect(JSON.stringify(queries[0]!.filter)).toContain("o3")
+    })
+  })
 })
