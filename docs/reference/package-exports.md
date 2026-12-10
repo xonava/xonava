@@ -22,7 +22,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/object-store` | Object-store contract |
 | `@xonava/core/health` | Health contracts |
 | `@xonava/core/secrets` | Opaque secret contract |
-| `@xonava/core/feature-flags` | Trusted feature facts |
+| `@xonava/core/feature-flags` | Trusted feature facts; `validateFeatureFlagContext`, `featureFlagContextFromOperation`, `toFlatFeatureFlagContext` / `fromFlatFeatureFlagContext` (the documented flat evaluation-context mapping); `createGuardedFeatureFlagProvider` (validation, stale-fact re-evaluation and telemetry for any provider); `emitFeatureFlagEvaluation` and the `feature_flag.evaluated` event |
 | `@xonava/core/business-calendar` | Business-calendar contract |
 | `@xonava/core/persistence` | Provider/repository, routing, scoping, bulk/streaming/capabilities |
 | `@xonava/core/query` | Plans, budgets, projection, consistency, pagination/cursors/search |
@@ -56,6 +56,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/adapters/cache` | Reference cache adapters |
 | `@xonava/adapters/storage` | Reference object storage |
 | `@xonava/adapters/opentelemetry` | `createOpenTelemetryTracing(tracer, propagator?)`: the core `TracingPort` over `@opentelemetry/api` (optional peer dependency, loaded only by this subpath); `createW3CTraceContextPropagator` |
+| `@xonava/adapters/openfeature` | `createOpenFeatureFlagProvider({ client, flags, ... })`: a Xonava `FeatureFlagProvider` backed by an OpenFeature client; `createXonavaOpenFeatureProvider({ provider })`: an OpenFeature server `Provider` backed by a Xonava provider; `createOpenFeatureTelemetryHook({ telemetry })` (`@openfeature/server-sdk` is an optional peer dependency, loaded only by this subpath; core has no OpenFeature dependency) |
 
 ## Testing
 

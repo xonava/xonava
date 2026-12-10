@@ -528,6 +528,17 @@ existing `signal` and numeric `deadline` options. The atomic-batch execution met
 - **Handlers are not run inside the span.** The bridge does not make a framework span the active OpenTelemetry context, so spans created by a handler's own instrumentation (for example a database client) are siblings, not children, unless you pass the context yourself.
 - **No metrics, no span links.** A consumer span is a child of the producer's append span; fan-out and batching links are not modelled.
 
+### OpenFeature
+
+- **Scalar flags only.** Xonava facts are boolean, string or finite number. An OpenFeature object flag cannot be bridged in either direction (`resolveObjectEvaluation` is `TYPE_MISMATCH`; `createOpenFeatureFlagProvider` declares only the three scalar types).
+- **Flags are declared up front.** OpenFeature needs the value type and a default per evaluation, and a Xonava provider is asked by key alone, so `createOpenFeatureFlagProvider` serves only the flags listed in `flags`. There is no discovery of a vendor's flags.
+- **The vendor call is not cancelled.** A deadline (default 2000 ms) fails the evaluation with `TimeoutError`, but the OpenFeature client call keeps running to completion in the background. `FeatureFlagContext` carries no `AbortSignal` or deadline of its own.
+- **No caching or change events.** Every evaluation calls the vendor; the bridge does not cache, subscribe to OpenFeature provider events or invalidate facts. `ttlMs` only stamps `expiresAt` so a caller that caches knows when to re-evaluate. OpenFeature's `track()` API is not bridged.
+- **Only core's context mapping reaches the vendor.** Evaluation context is the flat mapping in `docs/spec/feature-flags.md`; OpenFeature client, transaction and invocation contexts are merged by the SDK before the provider sees them, and the Xonava-side provider refuses any value that is not a scalar (a `Date` or object in the API context makes the evaluation `INVALID_CONTEXT`).
+- **The flat context is trusted server input.** `createXonavaOpenFeatureProvider` rebuilds the scope from `xonava.scope.id`; an OpenFeature caller that can set that key chooses the scope. Build the context from the operation (`featureFlagContextFromOperation`), never from request input. Feature facts are not authorization.
+- **Telemetry.** The hook and the bridge both emit `feature_flag.evaluated`; registering the hook on a client that is already bridged with the same telemetry port reports each evaluation twice. Logging goes through the telemetry port only.
+- **Tested against `@openfeature/server-sdk` 1.23.** The peer range is `^1.23.0`; the web SDK is not supported.
+
 ## Authorization
 
 - **Strict mutation authority and atomic-batch.** Strict mutation authority is the default from 0.5.0

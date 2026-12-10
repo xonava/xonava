@@ -55,6 +55,7 @@
       "./mysql-certificate",
       "./next",
       "./openapi",
+      "./openfeature",
       "./opentelemetry",
       "./pg-certificate",
       "./server",

@@ -1,7 +1,7 @@
 {
   "name": "@xonava/adapters",
   "version": "0.6.0",
-  "description": "Adapters for the server framework: PostgreSQL, MySQL, and Cloudflare D1 persistence via Drizzle, Express, Fastify, and Hono HTTP bindings, cache and storage adapters, and an OpenTelemetry tracing bridge.",
+  "description": "Adapters for the server framework: PostgreSQL, MySQL, and Cloudflare D1 persistence via Drizzle, Express, Fastify, and Hono HTTP bindings, cache and storage adapters, an OpenTelemetry tracing bridge, and an OpenFeature bridge.",
   "keywords": [
     "server",
     "framework",
@@ -15,7 +15,8 @@
     "hono",
     "cache",
     "storage",
-    "opentelemetry"
+    "opentelemetry",
+    "openfeature"
   ],
   "homepage": "https://github.com/xonava/xonava#readme",
   "bugs": {
@@ -129,6 +130,10 @@
       "types": "./dist/opentelemetry/index.d.ts",
       "default": "./dist/opentelemetry/index.js"
     },
+    "./openfeature": {
+      "types": "./dist/openfeature/index.d.ts",
+      "default": "./dist/openfeature/index.js"
+    },
     "./drizzle-pg-build": {
       "types": "./dist/drizzle-pg/buildId.d.ts",
       "default": "./dist/drizzle-pg/buildId.js"
@@ -155,6 +160,7 @@
     }
   },
   "peerDependencies": {
+    "@openfeature/server-sdk": "^1.23.0",
     "@opentelemetry/api": "^1.9.0",
     "@types/express": "^5.0.0",
     "@types/pg": "^8.15.5",
@@ -166,6 +172,9 @@
     "pg": "^8.16.3"
   },
   "peerDependenciesMeta": {
+    "@openfeature/server-sdk": {
+      "optional": true
+    },
     "fastify": {
       "optional": true
     },
@@ -197,6 +206,8 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@openfeature/core": "1.12.0",
+    "@openfeature/server-sdk": "1.23.0",
     "@opentelemetry/api": "1.10.0",
     "@opentelemetry/sdk-trace-base": "2.12.0",
     "@types/express": "^5.0.6",
