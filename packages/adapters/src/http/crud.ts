@@ -7,6 +7,8 @@ import { withSchemaGuard, type RuntimeCapabilities, type SchemaGuard } from "@xo
 import type { RequestContext } from "@xonava/core/domain"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
 import { createCrudHandlersInternal, type CrudOptions } from "./createCrudHandlers"
+import type { ResolveReadPersistence } from "./crudHandlers/types"
+export type { ResolveReadPersistence, ResolvedReadPersistence } from "./crudHandlers/types"
 import { buildCrudIncludeConfig } from "./crudHandlers/includes"
 import type { CrudScopeConfig } from "./createFrameworkWriteHandler"
 
@@ -18,6 +20,13 @@ export interface CrudRuntime {
   scope: CrudScopeConfig
   createPersistence: (context: RequestContext) => PersistenceProvider
   getCacheAdapter: () => Promise<CacheAdapter>
+  /**
+   * Routes a list or detail read that declares a consistency class to the source that proves it. Implement it with
+   * `TrustedPersistenceRouter.resolveRead` and return its `provider` and `selection`; `fallbackToPrimary` in the declaration
+   * is the route's decision (`readConsistency` of the entity), never the caller's. Without it every read goes through
+   * `createPersistence`, whose repositories prove the class against their own source (and cannot fall back).
+   */
+  resolveReadPersistence?: ResolveReadPersistence
   auditSinkFactory?: (context: RequestContext, persistence?: PersistenceProvider) => AuditSink
   outboxSinkFactory?: (context: RequestContext, persistence?: PersistenceProvider) => OutboxSink
   runtimeCapabilities?: RuntimeCapabilities
@@ -148,6 +157,8 @@ function crudOptionsFor(
      sortableColumns: [...compiled.compiledQuery.sortableFields],
       ...(compiled.filterFieldMeta ? { filterFieldMeta: compiled.filterFieldMeta } : {}),
       ...(compiled.listDefaults ? { listDefaults: compiled.listDefaults } : {}),
+      ...(compiled.readConsistency ? { readConsistency: compiled.readConsistency } : {}),
+      ...(runtime.resolveReadPersistence ? { resolveReadPersistence: runtime.resolveReadPersistence } : {}),
       ...(compiled.optimisticConcurrency ? { optimisticConcurrency: compiled.optimisticConcurrency } : {}),
       ...(protectedFields !== undefined ? { update: { protectedFields: [...protectedFields] } } : {}),
   }

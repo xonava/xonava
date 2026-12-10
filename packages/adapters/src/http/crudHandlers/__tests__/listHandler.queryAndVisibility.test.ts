@@ -395,10 +395,10 @@ describe("filters and sorting", () => {
     expect((await get(ok.handler, q({ sorting }))).status).toBe(200)
   })
 
-  it("rejects a plan with an invalid consistency from a custom query schema", async () => {
-    const { handler } = setup({ options: { validation: { listQuery: { parse: (value: unknown) => ({ ...(value as object), consistency: "bogus" }) } } } })
-    expect((await get(handler)).status).toBe(400)
-    expect(lastError()).toEqual(new ValidationError("query consistency is invalid"))
+  it("never takes a consistency from a custom query schema: the route policy decides", async () => {
+    const { handler, repo } = setup({ options: { validation: { listQuery: { parse: (value: unknown) => ({ ...(value as object), consistency: "bogus" }) } } } })
+    expect((await get(handler)).status).toBe(200)
+    expect(JSON.stringify(repo.findMany.mock.calls)).not.toContain("consistency")
   })
 
   it("keeps every query member through the hook's normalization", async () => {

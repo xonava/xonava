@@ -3,6 +3,7 @@ export * from "./entityScope"
 export * from "./lifecycle"
 export * from "./scalars/index"
 export * from "./readModelDefinition"
+export * from "./readConsistencyPolicy"
 export type {
   CrudMutationHookContext,
   CrudMutationHookOperation,

@@ -647,8 +647,9 @@ None at present.
   scope id. A tenant requester finds its tenant's jobs; a platform or system requester carries no scope key, so it finds jobs
   under the framework default key (`default` / `framework`) only. Enqueueing is unaffected: the unique
   `(idempotency_scope, idempotency_key)` index still returns the existing job for a repeated enqueue under any key.
-- **Read consistency classes** ([spec](spec/query.md#read-consistency-classes)). `bounded-stale` and `transaction` are declared in code,
-  not over HTTP: the list route still accepts `strong`, `session` and `eventual`. A repository proves `strong` only until its
+- **Read consistency classes** ([spec](spec/query.md#read-consistency-classes)). `transaction` is declared in code only: over HTTP it
+  is refused with 400, because a single list or detail read runs outside an operation transaction. `bounded-stale` is requested
+  over HTTP only on a route that allows it, and a read that declares a class is never served from the response cache. A repository proves `strong` only until its
   provider is given a `readSource`; opting in with `primaryReadSource()` also proves `session`, `eventual` and `bounded-stale`
   (lag zero), and a transaction-scoped repository serves every class from the transaction. D1 has one source and no
   interactive transaction: `d1ReadSource()` proves everything but `transaction`, which is always refused. `session` is

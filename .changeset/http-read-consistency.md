@@ -1,0 +1,7 @@
+---
+"@xonava/core": patch
+"@xonava/adapters": patch
+"@xonava/testing": patch
+---
+
+HTTP reads can ask for `bounded-stale`. The list and detail routes take `consistency=bounded-stale&maxLagMs=<ms>` next to the existing `strong`, `session` and `eventual`. Each route declares what it accepts in the entity's new `readConsistency` (`list` and `detail`: `allow`, `minLagMs`, `fallbackToPrimary`): a class outside `allow`, a bound below `minLagMs`, a malformed or negative bound, `transaction` and any `fallbackToPrimary` from the caller are 400, and the fallback is the route's alone. A bound no replica can prove is a retryable 503 (`READ_LAG_EXCEEDED`, `READ_LAG_UNKNOWN`, with `Retry-After`). A read that declared a class reports what served it in `x-xonava-read-source`, `x-xonava-read-lag-ms` and `x-xonava-read-fallback` (and `ListResult.readSource` / `ReadSourceReport` in core), is never served from the response cache, and the detail route now honors the class too. `CRUD()` takes an optional `resolveReadPersistence` to route a declared read through `TrustedPersistenceRouter.resolveRead`. OpenAPI documents the parameter with the route's enum and bounds, the headers and the 503 codes; the typed client takes `consistency` as a read option (moved out of the list query; it is checked against the route's policy before sending) and returns `readSource`. Additive and opt-in: a route that declares nothing accepts exactly the three classes it did before.

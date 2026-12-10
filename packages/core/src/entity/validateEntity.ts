@@ -6,6 +6,7 @@ import { assertCapabilityConfigValid, resolveCapabilityKey } from "./capabilityC
 import { entityFieldClassifications, queryableFieldFilter } from "./queryableFields"
 import { DEFAULT_QUERY_BUDGET } from "../query/queryBudget"
 import { validateRelationDeclarations } from "./relations"
+import { assertEntityReadConsistency } from "./readConsistencyPolicy"
 
 /** Every key an entity may declare in `queryLimits`; anything else is a configuration error. */
 const ENTITY_QUERY_LIMIT_KEYS: ReadonlySet<string> = new Set([
@@ -181,6 +182,15 @@ export function validateEntity<
     }
     if (input.listDefaults.sortDesc !== undefined && typeof input.listDefaults.sortDesc !== "boolean") {
       throw new ConfigurationError(`Entity "${entityName}" has an invalid default sort direction.`)
+    }
+  }
+
+  assertEntityReadConsistency(entityName, input.readConsistency)
+  if (input.readConsistency) {
+    for (const route of ["list", "detail"] as const) {
+      if (input.readConsistency[route] !== undefined && !routeRequires(route, routes)) {
+        throw new ConfigurationError(`Entity "${entityName}" declares readConsistency for the disabled ${route} route.`)
+      }
     }
   }
 

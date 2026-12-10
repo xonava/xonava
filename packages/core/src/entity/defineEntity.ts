@@ -16,6 +16,7 @@ import { EXECUTION_SCOPE_ID_PREFIX } from "../spec/authority"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 import { compileEntity, defaultEntityNamespace, type CompiledEntityDefinition } from "./compileEntity"
 import type { EntityLifecyclePolicy } from "./lifecycle"
+import type { EntityReadConsistencyConfig } from "./readConsistencyPolicy"
 import type { FieldDataClassifications } from "../domain/dataClassification"
 import type { DurableCodecRegistry } from "../serialization/durableCodec"
 import { ENTITY_DEFINITION_BRAND, registerEntityDefinition } from "./brands"
@@ -251,6 +252,12 @@ moduleKey: string
   filterFieldMeta?: Record<string, FilterFieldMeta>
   listDefaults?: EntityListDefaults
   /**
+   * The read consistency classes each HTTP read route accepts through the `consistency` query parameter, the floor on a
+   * `bounded-stale` request's `maxLagMs`, and whether a bounded-stale read may fall back to the primary. Additive: a route
+   * left undeclared accepts `strong`, `session` and `eventual`, as before.
+   */
+  readConsistency?: EntityReadConsistencyConfig
+  /**
    * Optimistic concurrency. Required when `update` or `delete` routes are
    * enabled (see {@link EntityRouteConfig}); the effective concurrency field
    * must be a declared numeric field.
@@ -295,6 +302,7 @@ export interface EntityDefinition<
   sortableColumns: string[]
   filterFieldMeta?: Record<string, FilterFieldMeta>
   listDefaults?: EntityListDefaults
+  readConsistency?: EntityReadConsistencyConfig
   optimisticConcurrency?: EntityOptimisticConcurrencyConfig<TRow>
   lifecycle: EntityLifecyclePolicy<TRow>
   dataClassification: FieldDataClassifications<TRow>
@@ -449,6 +457,7 @@ export function defineEntity<
     sortableColumns: input.sortableColumns ? [...input.sortableColumns] : [],
     ...(input.filterFieldMeta !== undefined ? { filterFieldMeta: cloneAndFreezeDefinition(input.filterFieldMeta) } : {}),
     ...(input.listDefaults !== undefined ? { listDefaults: cloneAndFreezeDefinition(input.listDefaults) } : {}),
+    ...(input.readConsistency !== undefined ? { readConsistency: cloneAndFreezeDefinition(input.readConsistency) } : {}),
     ...(input.optimisticConcurrency !== undefined ? { optimisticConcurrency: cloneAndFreezeDefinition(input.optimisticConcurrency) } : {}),
     lifecycle: cloneAndFreezeDefinition(input.lifecycle ?? { kind: "hard-delete" }),
     dataClassification: cloneAndFreezeDefinition(input.dataClassification ?? {}) as FieldDataClassifications<TRow>,
