@@ -33,8 +33,8 @@ export interface AdminEnvironmentDriver {
   auditRows(action: string): Promise<number>
 }
 
-/** Set to make the next audit write fail after the action has written to its store, inside the same transaction. */
-export const auditFault = { armed: false, hits: 0 }
+/** Set to make an audit write fail after the action has written to its store, inside the same transaction. `passes` audit writes succeed first (a prune writes one record per batch). */
+export const auditFault = { armed: false, hits: 0, passes: 0 }
 
 export function adminHarness(ports: Pick<OperationsConfig, "jobs" | "workflows" | "outbox">, options: { scope?: ExecutionScope; authorize?: OperationsConfig["authorize"]; env?: AdminEnvironmentDriver } = {}): AdminHarness {
   const audits: { action: string }[] = []
@@ -47,7 +47,8 @@ export function adminHarness(ports: Pick<OperationsConfig, "jobs" | "workflows" 
       create: (persistence: never) => {
         const sink = real?.create(persistence)
         return { write: async (record: { action: string }) => {
-          if (auditFault.armed) { auditFault.hits += 1; throw new Error("injected audit failure") }
+          if (auditFault.armed && auditFault.passes > 0) auditFault.passes -= 1
+          else if (auditFault.armed) { auditFault.hits += 1; throw new Error("injected audit failure") }
           if (sink !== undefined) await sink.write(record as never)
           audits.push(record)
         } }
@@ -340,7 +341,7 @@ export function defineAdminAtomicityScenarios(d: { readonly label: string; reado
   const outboxRun = lazyHarness(() => adminHarness({ outbox: d.outbox.ports }, { scope: PLATFORM, ...withEnv(d.outbox.env) }))
   /** Runs the action with its audit write failing; returns the rejection, and proves the failure came from that audit write (the provider reports it as an opaque persistence error). */
   const faulted = async <T>(work: () => Promise<T>): Promise<Error> => {
-    auditFault.armed = true; auditFault.hits = 0
+    auditFault.armed = true; auditFault.hits = 0; auditFault.passes = 0
     try {
       const error = await work().then(() => undefined, (caught: unknown) => caught as Error)
       expect(error).toBeInstanceOf(Error)
@@ -377,14 +378,32 @@ export function defineAdminAtomicityScenarios(d: { readonly label: string; reado
     expect((await jobs.getById({ id: dead.id, requester }))?.status).toBe("cancelled")
     expect(await d.jobs.env!.auditRows("admin.jobs.cancel")).toBe(1)
 
+    const other = await run((await enqueue()).id)
+    await jobs.markFailed({ jobId: other.id, fence: other.fence!, attempt: other.currentAttempt, error: "boom", status: "dead_letter" })
     await d.jobs.ageFinishedJobs!(3)
-    const pruneFailure = await faulted(() => jobsRun.run({ action: "jobs.prune", olderThanMs: 86_400_000, confirm: true }))
+    const prune = { action: "jobs.prune", olderThanMs: 86_400_000, limit: 1, maxBatches: 5, confirm: true } as const
+    const remaining = async () => (await Promise.all([dead.id, other.id].map(async (id) => (await jobs.getById({ id, requester })) !== null))).filter(Boolean).length
+
+    // The first batch's audit write fails: nothing was deleted, nothing is reported as pruned.
+    const pruneFailure = await faulted(() => jobsRun.run(prune))
     expect(pruneFailure.message).toMatch(/injected audit failure|Persistence operation failed/)
-    expect(await jobs.getById({ id: dead.id, requester })).not.toBeNull()
+    expect(await remaining()).toBe(2)
     expect(await d.jobs.env!.auditRows("admin.jobs.prune")).toBe(0)
-    expect(await jobsRun.run({ action: "jobs.prune", olderThanMs: 86_400_000, confirm: true })).toMatchObject({ target: "jobs", deleted: 1 })
-    expect(await jobs.getById({ id: dead.id, requester })).toBeNull()
+
+    // The second batch's audit write fails: the first batch stays deleted and audited, the second changed nothing, and the run says where it stopped.
+    auditFault.armed = true; auditFault.hits = 0; auditFault.passes = 1
+    let stopped: unknown
+    try { stopped = await jobsRun.run(prune) } finally { auditFault.armed = false }
+    expect(auditFault.hits).toBe(1)
+    expect(stopped).toMatchObject({ target: "jobs", deleted: 1, batches: 1, stoppedBy: "error", moreRemaining: false })
+    expect((stopped as { error: string }).error).toMatch(/injected audit failure|Persistence operation failed/)
+    expect(await remaining()).toBe(1)
     expect(await d.jobs.env!.auditRows("admin.jobs.prune")).toBe(1)
+
+    // Run again: the remaining job goes in the next batch, the empty batch after it ends the run, and each batch is audited.
+    expect(await jobsRun.run(prune)).toMatchObject({ target: "jobs", deleted: 1, batches: 2, stoppedBy: "drained" })
+    expect(await remaining()).toBe(0)
+    expect(await d.jobs.env!.auditRows("admin.jobs.prune")).toBe(3)
   })
 
   const workflows = d.workflows.store

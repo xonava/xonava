@@ -13,6 +13,7 @@ import type { PersistenceProvider } from "../persistence"
 import { DEFAULT_ADMIN_TIMEOUT_MS, MAX_ADMIN_TIMEOUT_MS, checkJobPorts, checkOutboxPorts, checkWorkflowPorts, type AdminJobPorts, type AdminOutboxPorts, type AdminWorkflowPorts, type OperationsConfig } from "./config"
 import type { AdminAction, AdminActionName, AdminChangeResult, AdminJobScope, AdminPage, AdminPruneResult, AdminResult, JobView, OutboxView, WorkflowView } from "./types"
 import { DESTRUCTIVE_ADMIN_ACTIONS, isDestructiveAdminAction, parseAdminAction } from "./validate"
+import { PRUNE_ADMIN_ACTIONS, runPruneInBatches } from "./pruneBatches"
 import { jobView, outboxView, workflowView } from "./views"
 
 /** The operation key an action runs as: the operator's route and the audit trail name it. */
@@ -305,7 +306,9 @@ export function createAdminRunner(config: OperationsConfig): AdminRunner {
         requestId: services.idGenerator(), correlationId: services.idGenerator(), signal, deadline: deadline.expiresAt.toISOString(),
       }), services.clock.now())
       const operation = createOperation(definitionFor(action.action, config))
-      return operation.run({ operation: { ...config.environment, request, signal, deadline }, input: action })
+      const runOne = (input: AdminAction): Promise<AdminResult> => operation.run({ operation: { ...config.environment, request, signal, deadline }, input })
+      // A prune is a sequence of one-batch operations, each with its own transaction and audit record (see pruneBatches.ts).
+      return PRUNE_ADMIN_ACTIONS.has(action.action) ? runPruneInBatches({ action, runBatch: runOne, signal, deadline, now: () => services.clock.now() }) : runOne(action)
     },
   })
 }

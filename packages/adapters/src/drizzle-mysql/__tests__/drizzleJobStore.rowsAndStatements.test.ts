@@ -29,6 +29,7 @@ const ENQUEUE_INSERT = "INSERT INTO `jobs`(id,job_type,job_version,tenant_id,sco
 const CLAIM_SELECT = "SELECT j.* FROM `jobs` j WHERE scope=? AND tenant_id IS NULL AND ((status IN ('pending','retrying') AND attempt<max_attempts AND COALESCE(next_attempt_at,run_at)<=?) OR (status='running' AND attempt<max_attempts AND lease_expires_at<UTC_TIMESTAMP(3))) AND (partition_key IS NULL OR (NOT EXISTS(SELECT 1 FROM `jobs` sibling WHERE sibling.partition_key=j.partition_key AND sibling.scope=j.scope AND sibling.tenant_id<=>j.tenant_id AND sibling.scope_key<=>j.scope_key AND sibling.status='running' AND sibling.lease_expires_at>UTC_TIMESTAMP(3) AND sibling.id<>j.id) AND NOT EXISTS(SELECT 1 FROM `jobs` ahead WHERE ahead.partition_key=j.partition_key AND ahead.scope=j.scope AND ahead.tenant_id<=>j.tenant_id AND ahead.scope_key<=>j.scope_key AND ahead.id<>j.id AND ((ahead.status IN ('pending','retrying') AND ahead.attempt<ahead.max_attempts AND COALESCE(ahead.next_attempt_at,ahead.run_at)<=?) OR (ahead.status='running' AND ahead.attempt<ahead.max_attempts AND ahead.lease_expires_at<UTC_TIMESTAMP(3))) AND ((ahead.status='running')>(j.status='running') OR ((ahead.status='running')=(j.status='running') AND (ahead.priority,ahead.run_at,ahead.id)<(j.priority,j.run_at,j.id)))))) ORDER BY priority,run_at,id LIMIT ? FOR UPDATE SKIP LOCKED"
 const CLAIM_UPDATE = "UPDATE `jobs` SET status='running',worker_id=?,claim_token=?,lease_expires_at=TIMESTAMPADD(MICROSECOND,?*1000,UTC_TIMESTAMP(3)),started_at=NULL,next_attempt_at=NULL WHERE id=? AND (status<>'running' OR lease_expires_at<UTC_TIMESTAMP(3))"
 const SWEEP_SELECT = "SELECT id,attempt,worker_id FROM `jobs` WHERE scope=? AND tenant_id IS NULL AND status='running' AND attempt>=max_attempts AND lease_expires_at<UTC_TIMESTAMP(3) LIMIT ? FOR UPDATE SKIP LOCKED"
+const DEAD_LETTER_HISTORY = "INSERT INTO `job_executions`(id,job_id,attempt,worker_id,status,error_message,started_at,finished_at) SELECT ?,id,attempt,COALESCE(worker_id,'lease-expiry'),'dead_letter',?,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3) FROM `jobs` WHERE id=? AND status='running' AND attempt>=max_attempts AND lease_expires_at<UTC_TIMESTAMP(3)"
 const DEAD_LETTER_UPDATE = "UPDATE `jobs` SET status='dead_letter',last_error=?,completed_at=UTC_TIMESTAMP(3),worker_id=NULL,claim_token=NULL,lease_expires_at=NULL WHERE id=? AND status='running' AND attempt>=max_attempts AND lease_expires_at<UTC_TIMESTAMP(3)"
 const RENEW_UPDATE = "UPDATE `jobs` SET lease_expires_at=GREATEST(lease_expires_at,TIMESTAMPADD(MICROSECOND,?*1000,UTC_TIMESTAMP(3))) WHERE id=? AND worker_id=? AND claim_token=? AND status='running' AND lease_expires_at>UTC_TIMESTAMP(3)"
 const RELEASE_UPDATE = "UPDATE `jobs` SET status='retrying',attempt=IF(started_at IS NOT NULL,GREATEST(attempt-1,0),attempt),next_attempt_at=?,last_error=?,worker_id=NULL,claim_token=NULL,lease_expires_at=NULL WHERE id=? AND worker_id=? AND claim_token=? AND status='running' AND lease_expires_at>UTC_TIMESTAMP(3)"
@@ -258,19 +259,18 @@ describe("MySQL job store: exact statements", () => {
     expect(scripted.events).toEqual(["begin", "commit", "release"])
   })
 
-  it("sweeps expired final attempts: only rows the update changed get history, with the right worker", async () => {
+  it("sweeps expired final attempts: history is written first from the locked row, then the update, with the right worker", async () => {
     const respond = (changed: (id: unknown) => number) => (call: PoolCall) => {
       if (call.sql.startsWith("SELECT id,attempt,worker_id")) return [{ id: "dead", attempt: 3, worker_id: null }, { id: "dead2", attempt: 4, worker_id: "w9" }]
       if (call.sql.startsWith("SELECT j.*")) return []
+      if (call.sql === DEAD_LETTER_HISTORY) return header(changed(call.params[2]))
       if (call.sql === DEAD_LETTER_UPDATE) return header(changed(call.params[1]))
       return header(1)
     }
     const required = createScriptedMySqlPool(respond((id) => (id === "dead" ? 0 : 1)))
     await new DrizzleMySqlJobStore(required.pool as never).claimDue({ workerId: "w", leaseDurationMs: 1_000, limit: 5, requester: system })
-    const requiredHistory = required.calls.filter((call) => call.sql === HISTORY_INSERT)
-    expect(requiredHistory.map((call) => call.params.slice(1))).toEqual([["dead2", 4, "w9", "dead_letter", MYSQL_JOB_LEASE_EXHAUSTED_REASON]])
-    expect(required.calls.filter((call) => call.sql === "RELEASE SAVEPOINT framework_dead_letter")).toHaveLength(2)
-    expect(required.calls.filter((call) => call.sql === DEAD_LETTER_UPDATE).map((call) => call.params)).toEqual([[MYSQL_JOB_LEASE_EXHAUSTED_REASON, "dead"], [MYSQL_JOB_LEASE_EXHAUSTED_REASON, "dead2"]])
+    expect(required.calls.filter((call) => call.sql === DEAD_LETTER_HISTORY).map((call) => call.params.slice(1))).toEqual([[MYSQL_JOB_LEASE_EXHAUSTED_REASON, "dead"], [MYSQL_JOB_LEASE_EXHAUSTED_REASON, "dead2"]])
+    expect(required.calls.filter((call) => call.sql === DEAD_LETTER_UPDATE).map((call) => call.params)).toEqual([[MYSQL_JOB_LEASE_EXHAUSTED_REASON, "dead2"]])
     const bestEffort = createScriptedMySqlPool(respond((id) => (id === "dead" ? 0 : 1)))
     await new DrizzleMySqlJobStore(bestEffort.pool as never, { executionHistory: "best_effort" }).claimDue({ workerId: "w", leaseDurationMs: 1_000, limit: 5, requester: system })
     expect(bestEffort.calls.filter((call) => call.sql === HISTORY_INSERT).map((call) => call.params.slice(1))).toEqual([["dead2", 4, "w9", "dead_letter", MYSQL_JOB_LEASE_EXHAUSTED_REASON]])
@@ -279,17 +279,17 @@ describe("MySQL job store: exact statements", () => {
     expect(nullWorker.calls.filter((call) => call.sql === HISTORY_INSERT).map((call) => call.params[3])).toEqual(["lease-expiry", "w9"])
   })
 
-  it.each([1205, 1213])("propagates lock conflict %i from the dead-letter savepoint but swallows other failures", async (errno) => {
+  it.each([1205, 1213])("propagates lock conflict %i from the dead-letter history write but swallows other failures", async (errno) => {
     const respond = (error: unknown) => (call: PoolCall) => {
       if (call.sql.startsWith("SELECT id,attempt,worker_id")) return [{ id: "dead", attempt: 3, worker_id: "w" }]
       if (call.sql.startsWith("SELECT j.*")) return []
-      if (call.sql === HISTORY_INSERT) throw error
+      if (call.sql === DEAD_LETTER_HISTORY) throw error
       return header(1)
     }
     await expect(new DrizzleMySqlJobStore(createScriptedMySqlPool(respond(lockError(errno))).pool as never).claimDue({ workerId: "w", leaseDurationMs: 1, limit: 1, requester: system })).rejects.toMatchObject({ errno })
     const other = createScriptedMySqlPool(respond(lockError(1064)))
     await expect(new DrizzleMySqlJobStore(other.pool as never).claimDue({ workerId: "w", leaseDurationMs: 1, limit: 1, requester: system })).resolves.toEqual([])
-    expect(other.calls.some((call) => call.sql === "ROLLBACK TO SAVEPOINT framework_dead_letter")).toBe(true)
+    expect(other.calls.some((call) => call.sql === DEAD_LETTER_UPDATE)).toBe(false)
     const noCode = createScriptedMySqlPool(respond(new Error("plain")))
     await expect(new DrizzleMySqlJobStore(noCode.pool as never).claimDue({ workerId: "w", leaseDurationMs: 1, limit: 1, requester: system })).resolves.toEqual([])
   })

@@ -146,7 +146,8 @@ describe("prune", () => {
     h.outbox.retention.prune.mockResolvedValueOnce({ deleted: 2 }).mockRejectedValueOnce(new Error("connection lost"))
     const result = await run(h, { action: "outbox.prune", publishedTtlMs: 86_400_000, limit: 2, confirm: true }) as AdminPruneResult
     expect(result).toMatchObject({ target: "outbox", deleted: 2, stoppedBy: "error", error: "connection lost" })
-    expect(h.audits[0]!.newValue).toMatchObject({ deleted: 2, stoppedBy: "error" })
+    // Each batch is its own operation with its own audit record: the first committed, the second failed after it.
+    expect(h.audits.map((record) => record.newValue)).toMatchObject([{ deleted: 2, stoppedBy: "batches" }, { deleted: 0, stoppedBy: "error" }])
   })
 
   it("does not audit a prune that deleted nothing as a change but still records the run", async () => {

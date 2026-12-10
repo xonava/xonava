@@ -70,4 +70,4 @@ TypeScript infers type parameters all or none: when `defineEntity` is called wit
 
 ## Evidence
 
-Unit tests cover declaration, allowlist, plan, executor and plan reader. HTTP tests cover authorization, tenant scope, cycles, budgets and cache. A differential test proves an include returns exactly what separate authorized reads return across policy variants and tenants. Integration suites on PostgreSQL, MySQL and D1 prove tenant scope, batching and the same differential on real databases.
+Unit tests cover declaration, allowlist, plan, executor and plan reader. HTTP tests cover authorization, tenant scope, cycles, budgets and cache. Integration tests on PostgreSQL, MySQL and D1 cover tenant-scoped and application-scoped includes (an application caller's own rows only, batched lookups, another application's rows absent) and the cross-scope 403 in both directions. A differential test proves an include returns exactly what separate authorized reads return across policy variants and tenants. Integration suites on PostgreSQL, MySQL and D1 prove tenant scope, batching and the same differential on real databases.
