@@ -1,6 +1,7 @@
 import type { AnyPgTable, PgTransactionConfig } from "drizzle-orm/pg-core"
 import type { InteractiveTransactionProvider, TransactionOptions, PersistenceProvider, SemanticAtomicBatchProvider, AtomicBatchCommand } from "@xonava/core/persistence"
-import type { PersistenceCapabilities } from "@xonava/core/persistence"
+import type { PersistenceCapabilities, RepositoryReadSource } from "@xonava/core/persistence"
+import { assertRepositoryReadSource } from "@xonava/core/persistence"
 import type { EntityDescriptor, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import { createDrizzleRepository } from "./drizzleRepository"
@@ -93,6 +94,12 @@ interface PgProviderArgs extends PgSemanticBatchTables {
   registry: PgEntityRegistry
   constraintMap?: Record<string, string>
   limits?: { maxPageSize?: number }
+  /**
+   * What the connection behind `db` proves for a declared read consistency (`primaryReadSource()` or `replicaReadSource(lag)`
+   * from `@xonava/core/persistence`). Omitted: a repository proves `strong` only, as before. Inside `runInTransaction` a primary
+   * serves every class from the transaction; a replica refuses them.
+   */
+  readSource?: RepositoryReadSource
 }
 
 function validatePgConfiguredLimit(name: "maxPageSize", value: number | undefined): number | undefined {
@@ -104,6 +111,7 @@ function validatePgConfiguredLimit(name: "maxPageSize", value: number | undefine
 
 export function createDrizzlePersistenceProvider(args: PgProviderArgs): InteractiveTransactionProvider {
   const maxPageSize = validatePgConfiguredLimit("maxPageSize", args.limits?.maxPageSize)
+  const readSource = assertRepositoryReadSource(args.readSource)
   const baseCapabilities: PersistenceCapabilities = {
     interactiveTransactions: true,
     atomicBatch: false,
@@ -147,6 +155,8 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
         columnMap: mapping.columnMap,
         ...(capabilities.maxPageSize !== undefined ? { maxPageSize: capabilities.maxPageSize } : {}),
         ...(args.constraintMap !== undefined ? { constraintMap: args.constraintMap } : {}),
+        readSource,
+        inTransaction,
       }) as VersionedRepository<T, TId> | UnversionedRepository<T, TId>
     }
     const provider: InteractiveTransactionProvider = {

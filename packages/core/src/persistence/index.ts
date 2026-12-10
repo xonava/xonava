@@ -1,4 +1,5 @@
 export * from "./datasource.js"
+export * from "./readSource.js"
 export * from "./persistenceRouter.js"
 export * from "./provider"
 export * from "./atomicBatchCommands"

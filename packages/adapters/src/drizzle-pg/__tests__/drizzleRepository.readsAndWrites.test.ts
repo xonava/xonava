@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { integer, pgTable, text } from "drizzle-orm/pg-core"
 import { BusinessRuleError, ConfigurationError, ConflictError, NotFoundError, OptimisticConcurrencyError, Predicate, ValidationError } from "@xonava/core/domain"
 import type { PredicateNode } from "@xonava/core/domain"
+import { primaryReadSource, replicaReadSource } from "@xonava/core/persistence"
 import { createDrizzleRepository } from "../drizzleRepository"
 import { createScriptedDb, renderSql, type ScriptedHandler, type ScriptedOp } from "../../__tests__/support/scriptedDb"
 
@@ -495,5 +496,37 @@ describe("delete and deleteWhere", () => {
     await expect(note.repo.deleteWhere!(Predicate.eq("body", "x"), oc(1))).rejects.toThrow(new ConfigurationError('Optimistic concurrency for "note" requires a mapped version field'))
     const unique = build(() => { throw providerError("23505", { constraint: "widgets_name_key" }) }, { constraintMap: { widgets_name_key: "name" } })
     expect(((await unique.repo.deleteWhere!(filter, oc(3)).catch((e: unknown) => e)) as ConflictError).details).toMatchObject({ field: "name" })
+  })
+})
+
+describe("repository read consistency (opt-in read source)", () => {
+  const findWith = (extra: Record<string, unknown>, consistency: unknown) => build(countThen([row()]), extra).repo.findMany!({ consistency } as never)
+  const lag = (lagMs: number) => ({ readLag: async () => ({ kind: "lag" as const, lagMs, observedAtMs: Date.now() }) })
+  it("serves the classes a primary read source proves, and refuses transaction outside a transaction", async () => {
+    const readSource = primaryReadSource()
+    for (const consistency of ["strong", "session", "eventual", { class: "bounded-stale", maxLagMs: 0 }]) await expect(findWith({ readSource }, consistency)).resolves.toBeDefined()
+    await expect(findWith({ readSource }, "transaction")).rejects.toMatchObject({ reason: "no-transaction" })
+  })
+  it("a repository bound to a transaction serves every class from it, even with the default read source", async () => {
+    for (const consistency of ["transaction", "strong", "session", "eventual", { class: "bounded-stale", maxLagMs: 0 }]) await expect(findWith({ inTransaction: true }, consistency)).resolves.toBeDefined()
+    await expect(findWith({ inTransaction: false }, "transaction")).rejects.toMatchObject({ reason: "no-transaction" })
+    await expect(findWith({ inTransaction: "yes" }, "transaction")).rejects.toMatchObject({ reason: "no-transaction" })
+  })
+  it("a replica repository proves eventual and a bounded lag, never strong or anything inside a transaction", async () => {
+    const readSource = replicaReadSource(lag(50))
+    await expect(findWith({ readSource }, "eventual")).resolves.toBeDefined()
+    await expect(findWith({ readSource }, { class: "bounded-stale", maxLagMs: 100 })).resolves.toBeDefined()
+    await expect(findWith({ readSource }, { class: "bounded-stale", maxLagMs: 10 })).rejects.toMatchObject({ reason: "lag-exceeded" })
+    await expect(findWith({ readSource }, "strong")).rejects.toMatchObject({ reason: "source-not-proven" })
+    await expect(findWith({ readSource, inTransaction: true }, "eventual")).rejects.toMatchObject({ reason: "transaction-source-unavailable" })
+  })
+  it("refuses before touching the database", async () => {
+    const f = build(countThen([row()]), { readSource: primaryReadSource() })
+    await expect(f.repo.findMany!({ consistency: "transaction" } as never)).rejects.toBeInstanceOf(ConfigurationError)
+    expect(f.ops).toEqual([])
+  })
+  it("validates its read source when it is created", () => {
+    expect(() => build(countThen([]), { readSource: { topology: "primary", proves: ["transaction"] } })).toThrow(/transaction proves it/)
+    expect(() => build(countThen([]), { readSource: { topology: "replica", proves: ["strong"] } })).toThrow(/replica cannot prove strong/)
   })
 })

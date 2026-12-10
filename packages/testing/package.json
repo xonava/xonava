@@ -72,6 +72,10 @@
       "types": "./dist/contracts/io-deadline.d.ts",
       "default": "./dist/contracts/io-deadline.js"
     },
+    "./contracts/read-consistency": {
+      "types": "./dist/contracts/read-consistency.d.ts",
+      "default": "./dist/contracts/read-consistency.js"
+    },
     "./contracts/object-store": {
       "types": "./dist/contracts/object-store/index.d.ts",
       "default": "./dist/contracts/object-store/index.js"

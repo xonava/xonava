@@ -6,7 +6,8 @@ import type {AnyMySqlTable} from "drizzle-orm/mysql-core"
 import {ConfigurationError,PersistenceError} from "@xonava/core/domain"
 import type {IoContext} from "@xonava/core/operation"
 import type { AtomicBatchCommand, EntityDescriptor, InteractiveTransactionProvider, PersistenceProvider, SemanticAtomicBatchProvider, TransactionOptions, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
-import type { PersistenceCapabilities } from "@xonava/core/persistence"
+import type { PersistenceCapabilities, RepositoryReadSource } from "@xonava/core/persistence"
+import { assertRepositoryReadSource } from "@xonava/core/persistence"
 import {createDrizzleMySqlRepository,type MySqlDatabaseLike} from "./drizzleRepository"
 import type {DrizzleColumnMap} from "../drizzle-shared/predicateCompiler"
 import {CachePrefixLedger,resolveRegistration,type RegistrableEntity} from "../drizzle-shared/entityRegistration"
@@ -147,11 +148,14 @@ export interface DrizzleMySqlPersistenceProviderArgs extends MySqlSemanticBatchT
   readonly maxPageSize?:number
   /** Unique index name ("index" or "table.index") → entity field, reported as ConflictError details.field. */
   readonly constraintMap?:Record<string,string>
+  /** What the connection behind `db` proves for a declared read consistency (`primaryReadSource()` or `replicaReadSource(lag)`). Omitted: `strong` only, as before. */
+  readonly readSource?:RepositoryReadSource
 }
 
 export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersistenceProviderArgs):InteractiveTransactionProvider{
   const maxPageSize=validateMySqlMaxPageSize(args.maxPageSize)
   const constraintMap=validateMySqlConstraintMap(args.constraintMap)
+  const readSource=assertRepositoryReadSource(args.readSource)
   const killPool=resolveKillPool(args.db)
   // conditionalAbacUpdate: updateOneWhere ANDs the compiled predicate into the single UPDATE statement.
   // transactionTimeouts: session max_execution_time/innodb_lock_wait_timeout plus a KILL QUERY watchdog,
@@ -163,7 +167,7 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
   const build=(db:MySqlDatabaseLike,nested:boolean):InteractiveTransactionProvider=>{
     function repository<T,TId=string>(entity:VersionedEntityDescriptor<T>):VersionedRepository<T,TId>
     function repository<T,TId=string>(entity:UnversionedEntityDescriptor<T>):UnversionedRepository<T,TId>
-    function repository<T,TId=string>(entity:EntityDescriptor<T>):VersionedRepository<T,TId>|UnversionedRepository<T,TId>{const mapping=args.registry.get(entity.name,entity.namespace);if(!mapping)throw new ConfigurationError(`Entity ${entity.name} is not registered in the MySQL registry`);return createDrizzleMySqlRepository({db,table:mapping.table,entity:entity as never,columnMap:mapping.columnMap,...(capabilities.maxPageSize!==undefined?{maxPageSize:capabilities.maxPageSize}:{}),...(constraintMap!==undefined?{constraintMap}:{})}) as VersionedRepository<T,TId>|UnversionedRepository<T,TId>}
+    function repository<T,TId=string>(entity:EntityDescriptor<T>):VersionedRepository<T,TId>|UnversionedRepository<T,TId>{const mapping=args.registry.get(entity.name,entity.namespace);if(!mapping)throw new ConfigurationError(`Entity ${entity.name} is not registered in the MySQL registry`);return createDrizzleMySqlRepository({db,table:mapping.table,entity:entity as never,columnMap:mapping.columnMap,...(capabilities.maxPageSize!==undefined?{maxPageSize:capabilities.maxPageSize}:{}),...(constraintMap!==undefined?{constraintMap}:{}),readSource,inTransaction:nested}) as VersionedRepository<T,TId>|UnversionedRepository<T,TId>}
     const provider:InteractiveTransactionProvider={dialect:"mysql",capabilities:(nested?capabilities:rootCapabilities) as PersistenceCapabilities&{interactiveTransactions:true},repository,async runInTransaction<TResult>(work:(scoped:InteractiveTransactionProvider)=>Promise<TResult>,options?:TransactionOptions):Promise<TResult>{
       if(nested)throw new ConfigurationError("Nested MySQL transactions are not supported")
       // An aborted or expired io never opens a transaction. In flight, io.deadline joins the timeout and io.signal triggers the
