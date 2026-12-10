@@ -8,6 +8,7 @@ const client = createCrudClient({ orders: orderResource() }, { baseUrl: "https:/
 const custom = createCrudClient({ orders: customResource() }, { baseUrl: "https://api.test", fetch: noFetch.fetch })
 
 const getOrder = () => client.orders.get(ID)
+const listOrders = () => client.orders.list()
 
 // Compile-time contract: nothing here runs a request. `@ts-expect-error` lines fail typecheck if the call becomes legal.
 function typeContract(): void {
@@ -50,12 +51,12 @@ describe("typed client", () => {
   })
 
   it("returns a discriminated union that never throws for HTTP errors", () => {
-    expectTypeOf(client.orders.get(ID)).resolves.toEqualTypeOf<CrudGetResult<OrderRow>>()
+    expectTypeOf<Awaited<ReturnType<typeof getOrder>>>().toEqualTypeOf<CrudGetResult<OrderRow>>()
     type Get = Awaited<ReturnType<typeof getOrder>>
     expectTypeOf<Extract<Get, { ok: false }>>().toEqualTypeOf<CrudFailure>()
     expectTypeOf<Extract<Get, { ok: false }>["error"]>().toEqualTypeOf<{ readonly code: string; readonly message: string; readonly details: unknown }>()
     expectTypeOf<Extract<Get, { ok: true }>["outcome"]>().toEqualTypeOf<"record">()
-    expectTypeOf(client.orders.list()).resolves.toEqualTypeOf<CrudListResult<OrderRow>>()
+    expectTypeOf<Awaited<ReturnType<typeof listOrders>>>().toEqualTypeOf<CrudListResult<OrderRow>>()
   })
 
   it("models the outside-read-scope outcome as a union member of create and update and carries the key", () => {
