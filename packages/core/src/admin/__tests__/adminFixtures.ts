@@ -18,11 +18,11 @@ import { createSemanticTestProvider } from "../../operation/__tests__/semanticBa
 
 export const T0 = new Date("2030-01-01T00:00:00.000Z")
 
-export function principal(id = "operator-1"): Principal {
-  return { id, kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2029-12-31T00:00:00.000Z" } }
+export function principal(id = "operator-1", authenticatedAt = "2029-12-31T00:00:00.000Z"): Principal {
+  return { id, kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt } }
 }
 
-export function requestFor(operator: OperatorRequest, scope: ExecutionScope = { kind: "platform", platformKey: "default" }, actor = principal()): RequestContext {
+export function requestFor(operator: OperatorRequest, scope: ExecutionScope = { kind: "platform", platformKey: "default" }, issuedAt = "2029-12-31T00:00:00.000Z", actor = principal("operator-1", issuedAt)): RequestContext {
   const identity = { actor, subject: actor }
   const scopeId = encodeExecutionScopeId(scope)
   return {
@@ -31,8 +31,8 @@ export function requestFor(operator: OperatorRequest, scope: ExecutionScope = { 
       identity, correlationId: operator.correlationId,
       grant: {
         grantId: "grant-1", source: { kind: "route", routeKey: operator.route.routeKey }, target: { scope, scopeId }, purpose: "operations", reason: "operator cli",
-        issuedAt: "2029-12-31T00:00:00.000Z",
-        policy: { policyKey: "test", policyVersion: 1, policyDigest: "test", evaluatedAt: "2029-12-31T00:00:00.000Z", authorizationModel: "snapshot" },
+        issuedAt,
+        policy: { policyKey: "test", policyVersion: 1, policyDigest: "test", evaluatedAt: issuedAt, authorizationModel: "snapshot" },
         delegationChain: [], impersonation: { kind: "none" },
       },
     },
@@ -175,7 +175,7 @@ export function harness(options: { scope?: ExecutionScope; authorize?: AdminAuth
     ...(options.auditSink === false ? {} : { auditSinkFactory: { create: () => ({ write: async (record: AuditRecord) => { audits.push(record) } }) } }),
   })
   const config = defineOperationsConfig({
-    environment, operator: (request) => { operators.push(request); return requestFor(request, options.scope, options.actor) }, authorize: options.authorize ?? allowAll,
+    environment, operator: (request) => { operators.push(request); return requestFor(request, options.scope, undefined, options.actor) }, authorize: options.authorize ?? allowAll,
     jobs: { store: jobs.store, admin: jobs.admin, retention: jobs.retention, progressRetention: jobs.progressRetention },
     workflows: { store: workflows.store, admin: workflows.admin, signalRetention: workflows.signalRetention },
     outbox: { store: outbox.store, admin: outbox.admin, retention: outbox.retention, tableRetention: outbox.tableRetention },

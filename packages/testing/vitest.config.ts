@@ -27,6 +27,7 @@ export default defineConfig({
     "@xonava/core/storage": path.resolve(import.meta.dirname, "../core/src/storage/index.ts"),
     "@xonava/core/serialization": path.resolve(import.meta.dirname, "../core/src/serialization/index.ts"),
     "@xonava/core/workflow": path.resolve(import.meta.dirname, "../core/src/workflow/index.ts"),
+    "@xonava/core/admin": path.resolve(import.meta.dirname, "../core/src/admin/index.ts"),
     "@xonava/core": path.resolve(import.meta.dirname, "../core/src/index.ts"),
     "@xonava/adapters/http": path.resolve(import.meta.dirname, "../adapters/src/http/index.ts"),
     "@xonava/adapters/server": path.resolve(import.meta.dirname, "../adapters/src/server/index.ts"),
