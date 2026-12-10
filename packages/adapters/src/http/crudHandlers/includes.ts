@@ -11,9 +11,9 @@ import {
   type RequestContext,
 } from "@xonava/core/domain"
 import {
-  includeTargets,
   parseIncludeParameter,
   prepareIncludes,
+  resolveIncludeAllowlist,
   resolveIncludePlan,
   structuralScopeFor,
   type AuthorizedIncludeReader,
@@ -43,9 +43,10 @@ export interface CrudIncludeConfig {
 
 /**
  * Resolves both allowlists of `compiled` at construction (so a bad relation fails at startup, not on the first request)
- * and checks every entity they read can be read through an include: the read route the relation needs is enabled and
- * the entity has no representation hook (a hook's output cannot be reproduced for a row read as a relation, so such an
- * entity is refused instead of being included without it). Returns undefined for an entity without include allowlists.
+ * and checks every entity they read can be read through an include: the read route the relation needs is enabled
+ * (a to-one relation reads like a detail, a to-many like a list) and the entity has no representation hook (a hook's
+ * output cannot be reproduced for a row read as a relation, so such an entity is refused instead of being included
+ * without it). Returns undefined for an entity without include allowlists.
  */
 export function buildCrudIncludeConfig(
   compiled: AnyCompiled,
@@ -53,14 +54,17 @@ export function buildCrudIncludeConfig(
   optionsFor: (target: AnyCompiled) => AnyOptions,
 ): CrudIncludeConfig | undefined {
   const routes: IncludeRoute[] = ["list", "detail"]
-  const wanted = routes.filter((route) => (compiled.includes?.[route]?.length ?? 0) > 0)
-  if (wanted.length === 0) return undefined
   const targets = new Map<RelationTargetDefinition, AnyOptions>()
-  for (const route of wanted) {
-    for (const target of includeTargets(compiled, route)) {
+  for (const route of routes) {
+    for (const step of resolveIncludeAllowlist(compiled, route).steps.values()) {
+      const target = step.target as AnyCompiled
+      const needed = step.kind === "one-to-many" ? "list" : "detail"
+      if (target.routes[needed] === false) {
+        throw new ConfigurationError(`Entity "${compiled.entity.name}" include path "${step.path}" reads entity "${target.entity.name}", whose ${needed} route is disabled.`)
+      }
       if (targets.has(target)) continue
       const name = target.entity.name
-      if (typeof target.crud?.detail?.projectResult === "function" || typeof target.crud?.list?.projectResult === "function") {
+      if (typeof target.crud.detail?.projectResult === "function" || typeof target.crud.list?.projectResult === "function") {
         throw new ConfigurationError(`Entity "${compiled.entity.name}" includes entity "${name}", which declares a representation hook (projectResult); an included row cannot reproduce it. Remove the hook or the include.`)
       }
       if (target.audit !== false && target.audit.readAudit === true && !runtime.auditSinkFactory) {
@@ -69,28 +73,7 @@ export function buildCrudIncludeConfig(
       targets.set(target, optionsFor(target))
     }
   }
-  // The read route each relation needs must be enabled on its target: a to-one relation reads like a detail, a to-many like a list.
-  assertTargetRoutes(compiled, wanted)
-  return Object.freeze({ root: compiled, targets })
-}
-
-function assertTargetRoutes(compiled: AnyCompiled, routes: readonly IncludeRoute[]): void {
-  for (const route of routes) {
-    for (const path of compiled.includes?.[route] ?? []) {
-      const segments = path.split(".")
-      let owner: AnyCompiled = compiled
-      for (const segment of segments) {
-        const relation = owner.relations?.[segment]
-        if (!relation) break
-        const target = relation.target() as AnyCompiled
-        const needed = relation.kind === "one-to-many" ? "list" : "detail"
-        if (target.routes[needed] === false) {
-          throw new ConfigurationError(`Entity "${compiled.entity.name}" include path "${path}" reads entity "${target.entity.name}", whose ${needed} route is disabled.`)
-        }
-        owner = target
-      }
-    }
-  }
+  return targets.size === 0 ? undefined : Object.freeze({ root: compiled, targets })
 }
 
 /** The `include` query parameter of a request, parsed and validated against the route's allowlist. `undefined` when absent. */
@@ -114,7 +97,7 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
     readonly readScopeFilter: PredicateNode | undefined
     readonly structural: PredicateNode | undefined
   }>()
-  private readonly read = new Map<RelationTargetDefinition, { rows: number; paths: Set<string> }>()
+  private readonly read = new Map<RelationTargetDefinition, number>()
 
   constructor(
     private readonly config: CrudIncludeConfig,
@@ -124,7 +107,6 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
   ) {}
 
   async authorize(target: RelationTargetDefinition): Promise<void> {
-    if (this.access.has(target)) return
     const options = this.config.targets.get(target)
     if (!options) throw new ConfigurationError(`Entity "${target.entity.name}" is not an include target of this route.`)
     const routes = crudRoutesOf(options)
@@ -166,19 +148,17 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
         ...(bundle ? { overrides: resolveFieldReadOverrides({ policies: bundle.policies, moduleKey: options.moduleKey, record: durable as Record<string, unknown> }) } : {}),
       }) as Readonly<Record<string, unknown>>,
     }))
-    const tally = this.read.get(target) ?? { rows: 0, paths: new Set<string>() }
-    tally.rows += entries.length
-    tally.paths.add(request.node.path)
-    this.read.set(target, tally)
+    this.read.set(target, (this.read.get(target) ?? 0) + entries.length)
     return { entries, pageSize: result.pageSize }
   }
 
   /** Writes the read-audit records of every included entity that audits reads, as the entity's own list handler would. */
   async audit(runtime: AnyOptions, request: Request, shared: CrudShared<any, any, any, any, any>): Promise<void> {
     if (this.context.identity.actor.kind === "anonymous" || !runtime.auditSinkFactory) return
-    for (const [target, tally] of this.read) {
-      const options = this.config.targets.get(target)
-      if (!options?.audit?.readAudit || options.audit.enabled === false) continue
+    for (const [target, rows] of this.read) {
+      // Only a target that was authorized is ever read, and every authorized target is one of the config's.
+      const options = this.config.targets.get(target)!
+      if (!options.audit?.readAudit || options.audit.enabled === false) continue
       try {
         await runtime.auditSinkFactory(this.context).write(buildAuditRecord({
           id: crypto.randomUUID(),
@@ -192,7 +172,7 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
             ipAddress: getRequestIp(request, shared.deps.resolveClientIp, shared.deps.resolveHttpMetadata),
             scopeId: this.context.scopeId,
             via: "include",
-            resultCount: tally.rows,
+            resultCount: rows,
           },
         }))
       } catch {
