@@ -149,6 +149,8 @@ export interface CrudOptions<
    * with ForbiddenError.
    */
   update?: { protectedFields?: readonly string[] }
+  /** The entities this entity's `include` allowlists read; present only when an allowlist is non-empty. */
+  includes?: import("./includes").CrudIncludeConfig
 }
 
 /** Upper bound on the offset page number accepted from callers. */

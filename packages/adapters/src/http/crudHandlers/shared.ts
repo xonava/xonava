@@ -2,7 +2,7 @@ import { requestIo } from "../requestIo"
 import { enforceRateLimit, type RateLimitConfig, type RateLimitPolicy, type RateLimitStore } from "@xonava/core/rate-limit"
 import type { EntityVersion } from "@xonava/core/serialization"
 import { internalRepositoryForDescriptor } from "../../repository/dynamicRepository"
-import type { EntityRateLimitSetting } from "@xonava/core/entity"
+import { structuralScopeFor, type EntityRateLimitSetting } from "@xonava/core/entity"
 import {
   assertFrameworkAuthorization,
   ConfigurationError,
@@ -228,19 +228,8 @@ export function buildStructuralScope<TRow extends SelectableRow>(
   context: RequestContext,
   entityScope: CrudOptions<TRow>["entityScope"]
 ): PredicateNode | undefined {
-  assertEntityScopeContext(entityScope, context)
-  let scope: PredicateNode | undefined =
-    entityScope?.kind === "tenant" && context.scope.kind === "tenant" && (entityScope.field ?? entity.tenantField)
-      ? Predicate.eq((entityScope.field ?? entity.tenantField)!, context.scope.tenantId)
-      : entityScope?.kind === "application" && context.scope.kind === "application"
-        ? Predicate.eq(entityScope.field, context.scope.applicationKey)
-      : undefined
-  if ((entityScope?.kind === "platform" || entityScope?.kind === "system") && entityScope.scopeFilter)
-    scope = scope
-      ? Predicate.and(scope, entityScope.scopeFilter)
-      : entityScope.scopeFilter
-  if (entity.activeRowFilter) scope = scope ? Predicate.and(scope, entity.activeRowFilter) : entity.activeRowFilter
-  return scope
+  // One implementation, shared with included relations (core `structuralScopeFor`).
+  return structuralScopeFor(entity, context.scope, entityScope)
 }
 
 export function getProtectedMutationFields<TRow extends SelectableRow>(

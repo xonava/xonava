@@ -56,6 +56,7 @@ describe("operation public API", () => {
       "createOperationContext",
       "createOperationInvoker",
       "createOperationServices",
+      "createPlanIncludeReader",
       "defineOperationDataAccess",
       "guardIo",
       "guardPersistenceIo",
