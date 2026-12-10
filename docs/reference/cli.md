@@ -32,7 +32,7 @@ export async function close() { await app.shutdown() }
 - `operator` is called once per action with the operation key (`xonava.admin.<action>`), the route to bind, a request id, the run's abort signal and its deadline. Return a complete, valid request context; it is never cached.
 - `authorize` decides every action. A command that changes data is a mutation, so it must return a mutation authority plan (`createUnrestrictedMutationPlan` or your own); a read may return a read plan. A denied command exits 3 and the store is never called.
 - The PostgreSQL, MySQL and D1 job, workflow and outbox stores implement the admin ports; a port a command needs but the config omits makes that command fail with a configuration error.
-- `bindPgAdminPorts` and `bindMySqlAdminPorts` build the stores over the operation's transaction, so commands that change data are atomic with their audit record. D1 has no interactive transactions: give its ports with `staticAdminPorts(...)` and its list and get commands work, while every command that changes data is refused (exit 6) before anything is touched. A binding must be cheap and free of side effects.
+- `bindPgAdminPorts` and `bindMySqlAdminPorts` build the stores over the operation's transaction, so commands that change data are atomic with their audit record. D1 has no interactive transactions: give its ports with `atomicBatchAdminPorts({ store, admin, ..., batch: createD1JobAdminBatch(...) })` and the retry, cancel (jobs) and prune commands for jobs and outbox records run as one atomic D1 batch with their audit record (your authorization plan must list `D1_ADMIN_WRITABLE_FIELDS` as writable; a D1 prune changes at most 49 rows per run). `workflows cancel`, `jobs prune-progress`, `workflows prune-signals` and `outbox prune-table` stay refused on D1 (exit 6) before anything is touched, as does every change through `staticAdminPorts(...)`, which serves list and get only. A binding must be cheap and free of side effects.
 
 Point the CLI at the module with `--config <path>` or `XONAVA_CONFIG`.
 
@@ -92,4 +92,4 @@ Text output is a table or `key: value` lines. With `--json` exactly one JSON doc
 - Retrying a job keeps the execution authority stored when it was enqueued; the operator's authority is never attached to it.
 - Cancelling a leased job fences its worker out (its later writes are rejected) but does not undo what the worker already did.
 - The change and its audit record commit in one transaction on PostgreSQL and MySQL: if the audit write fails, the change is rolled back and the command fails (exit 1). A denied command is not audited, as for every operation of the core pipeline.
-- A prune runs in one transaction, bounded by `--limit` and `--max-batches`.
+- A prune runs in one transaction, bounded by `--limit` and `--max-batches`. On D1 it is one atomic batch of at most 49 rows.
