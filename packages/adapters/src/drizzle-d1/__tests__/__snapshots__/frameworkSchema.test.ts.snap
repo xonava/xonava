@@ -24,6 +24,7 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column token text [SQLiteText]",
     "column expected_affected_rows integer [SQLiteInteger]",
     "column actual_affected_rows integer [SQLiteInteger]",
+    "column created_at_ms integer [SQLiteInteger]",
     "check idempotency_assertions_check expected_affected_rows IS NULL OR expected_affected_rows = actual_affected_rows",
   ],
   "idempotencyReceipts": [

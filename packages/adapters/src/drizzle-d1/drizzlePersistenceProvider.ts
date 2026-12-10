@@ -645,6 +645,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
             key: item.commit.key,
             fingerprint: item.commit.fingerprint,
             token: item.commit.token,
+            createdAtMs: d1CurrentEpochMilliseconds(),
           }) as unknown as RunnableQuery<unknown, "sqlite">
           // Durable commit receipt: proves the mutation committed and records
           // stable identity + obligations. It never stores a replayable result.
@@ -823,5 +824,6 @@ function createMutationAssertion(
     token: "",
     expectedAffectedRows,
     actualAffectedRows: sql`changes()`,
+    createdAtMs: d1CurrentEpochMilliseconds(),
   })
 }
