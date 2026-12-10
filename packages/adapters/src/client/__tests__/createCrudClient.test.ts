@@ -482,14 +482,14 @@ describe("include", () => {
 
   it("sends the allowlisted paths comma-separated on a list and a detail read", async () => {
     const { client, requests } = withIncludes()
-    await client.orders.list({ page: 1 }, { include: ["twin"] })
+    await client.orders.list<{ twin: CrudRelationOne<OrderRow> }>({ page: 1 }, { include: ["twin"] })
     await client.orders.get<{ twin: CrudRelationOne<OrderRow> }>(ID, { include: ["twin", "twin"] })
     expect(new URL(requests[0]!.url).searchParams.get("include")).toBe("twin")
     expect(new URL(requests[0]!.url).searchParams.get("page")).toBe("1")
     expect(new URL(requests[1]!.url).searchParams.get("include")).toBe("twin")
   })
 
-  it("types the relations it is told about", async () => {
+  it("types the relations it is told about when the definition cannot carry them", async () => {
     const { client } = withIncludes()
     await client.orders.list()
     const result = await client.orders.get<{ twin: CrudRelationOne<OrderRow> }>(ID, { include: ["twin"] })
@@ -504,13 +504,15 @@ describe("include", () => {
 
   it.each([[["nope"]], [[]], [["twin", "twin.twin"]]])("refuses %j before sending", async (include) => {
     const { client, requests } = withIncludes()
-    await expect(client.orders.get(ID, { include })).rejects.toBeInstanceOf(CrudClientMisuseError)
-    await expect(client.orders.list(undefined, { include })).rejects.toBeInstanceOf(CrudClientMisuseError)
+    // The paths are refused at runtime too: a cast or an untyped caller still reaches the client.
+    await expect(client.orders.get(ID, { include: include as never })).rejects.toBeInstanceOf(CrudClientMisuseError)
+    await expect(client.orders.list(undefined, { include: include as never })).rejects.toBeInstanceOf(CrudClientMisuseError)
     expect(requests).toHaveLength(0)
   })
 
   it("refuses include on an entity that allowlists nothing", async () => {
     const { client, requests } = setup(json(record))
+    // @ts-expect-error the definition carries no allowlist, so no path compiles
     await expect(client.orders.get(ID, { include: ["twin"] })).rejects.toBeInstanceOf(CrudClientMisuseError)
     expect(requests).toHaveLength(0)
   })
@@ -549,7 +551,7 @@ describe("read consistency", () => {
   it("composes with include and the list query", async () => {
     const fake = fakeFetch(json({ rows: [], page: 1, pageSize: 10 }))
     const client = createCrudClient({ orders: orderResource({ readConsistency: bounded as never, includes: { list: ["twin"] } }) }, { baseUrl: BASE, fetch: fake.fetch })
-    await client.orders.list({ page: 2 }, { include: ["twin"], consistency: { class: "bounded-stale", maxLagMs: 1000 } })
+    await client.orders.list({ page: 2 }, { include: ["twin"], consistency: { class: "bounded-stale", maxLagMs: 1000 } } as never)
     expect(sent(fake.requests)).toEqual({ page: "2", include: "twin", consistency: "bounded-stale", maxLagMs: "1000" })
   })
 

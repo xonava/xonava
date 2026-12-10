@@ -172,22 +172,26 @@ describe("MySQL job store: claiming", () => {
     return header(1)
   }
 
-  it("dead-letters final-attempt expiries with a history row on a savepoint in required mode", async () => {
+  it("dead-letters final-attempt expiries with the history row written first, without transaction-control text", async () => {
     const scripted = createScriptedMySqlPool(exhausted)
     await new DrizzleMySqlJobStore(scripted.pool as never).claimDue({ workerId: "w", leaseDurationMs: 1_000, limit: 5, requester: system })
     const sqls = scripted.calls.map((call) => call.sql)
-    expect(sqls.filter((sql) => sql === "SAVEPOINT framework_dead_letter")).toHaveLength(2)
-    expect(sqls.filter((sql) => sql === "RELEASE SAVEPOINT framework_dead_letter")).toHaveLength(2)
-    const deadLetter = scripted.calls.find((call) => call.sql.includes("SET status='dead_letter'"))!
-    expect(deadLetter.params[0]).toBe(MYSQL_JOB_LEASE_EXHAUSTED_REASON)
-    const history = scripted.calls.find((call) => call.sql.startsWith("INSERT INTO `job_executions`"))!
-    expect(history.params.slice(1)).toEqual(["dead", 3, "lease-expiry", "dead_letter", MYSQL_JOB_LEASE_EXHAUSTED_REASON])
+    expect(sqls.filter((sql) => /SAVEPOINT|^\s*(BEGIN|COMMIT|ROLLBACK)/i.test(sql))).toEqual([])
+    const history = scripted.calls.filter((call) => call.sql.startsWith("INSERT INTO `job_executions`"))
+    expect(history.map((call) => call.params.slice(1))).toEqual([[MYSQL_JOB_LEASE_EXHAUSTED_REASON, "dead"], [MYSQL_JOB_LEASE_EXHAUSTED_REASON, "dead2"]])
+    const deadLetters = scripted.calls.filter((call) => call.sql.includes("SET status='dead_letter'"))
+    expect(deadLetters.map((call) => call.params)).toEqual([[MYSQL_JOB_LEASE_EXHAUSTED_REASON, "dead"], [MYSQL_JOB_LEASE_EXHAUSTED_REASON, "dead2"]])
+    const order = scripted.calls.map((call) => (call.sql.startsWith("INSERT INTO `job_executions`") ? "history" : call.sql.includes("SET status='dead_letter'") ? "update" : "other"))
+    expect(order.filter((kind) => kind !== "other")).toEqual(["history", "update", "history", "update"])
   })
 
-  it("rolls the savepoint back when the history write fails, but propagates lock conflicts", async () => {
+  it("leaves a job swept-pending when its history write fails or selects no row, but propagates lock conflicts", async () => {
     const failingHistory = createScriptedMySqlPool((call) => { if (call.sql.startsWith("INSERT INTO `job_executions`")) throw new Error("history down"); return exhausted(call) })
     await new DrizzleMySqlJobStore(failingHistory.pool as never).claimDue({ workerId: "w", leaseDurationMs: 1_000, limit: 5, requester: system })
-    expect(failingHistory.calls.filter((call) => call.sql === "ROLLBACK TO SAVEPOINT framework_dead_letter")).toHaveLength(2)
+    expect(failingHistory.calls.filter((call) => call.sql.includes("SET status='dead_letter'"))).toEqual([])
+    const noRow = createScriptedMySqlPool((call) => (call.sql.startsWith("INSERT INTO `job_executions`") ? header(0) : exhausted(call)))
+    await new DrizzleMySqlJobStore(noRow.pool as never).claimDue({ workerId: "w", leaseDurationMs: 1_000, limit: 5, requester: system })
+    expect(noRow.calls.filter((call) => call.sql.includes("SET status='dead_letter'"))).toEqual([])
     const locked = createScriptedMySqlPool((call) => { if (call.sql.startsWith("INSERT INTO `job_executions`")) throw lockError(1213); return exhausted(call) })
     await expect(new DrizzleMySqlJobStore(locked.pool as never).claimDue({ workerId: "w", leaseDurationMs: 1_000, limit: 5, requester: system })).rejects.toMatchObject({ errno: 1213 })
   })

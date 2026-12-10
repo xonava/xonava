@@ -2,9 +2,13 @@ import { describe, expect, expectTypeOf, it } from "vitest"
 import { createCrudClient, type CrudCreateResult, type CrudDefaultListQuery, type CrudFailure, type CrudGetResult, type CrudListResult, type CrudUpdateResult } from "../index"
 import { customResource, fakeFetch, json, orderResource, type OrderRow } from "./clientFixtures"
 
+const ID = "00000000-0000-4000-8000-000000000001"
 const noFetch = fakeFetch(json({}))
 const client = createCrudClient({ orders: orderResource() }, { baseUrl: "https://api.test", fetch: noFetch.fetch })
 const custom = createCrudClient({ orders: customResource() }, { baseUrl: "https://api.test", fetch: noFetch.fetch })
+
+const getOrder = () => client.orders.get(ID)
+const listOrders = () => client.orders.list()
 
 // Compile-time contract: nothing here runs a request. `@ts-expect-error` lines fail typecheck if the call becomes legal.
 function typeContract(): void {
@@ -38,7 +42,7 @@ void typeContract
 
 describe("typed client", () => {
   it("types record fields as optional and masked values as strings", () => {
-    type Record = Extract<Awaited<ReturnType<typeof client.orders.get>>, { ok: true }>["data"]
+    type Record = Extract<Awaited<ReturnType<typeof getOrder>>, { ok: true }>["data"]
     expectTypeOf<Record>().toHaveProperty("name")
     expectTypeOf<{}>().toExtend<Record>()
     expectTypeOf<Record["name"]>().toEqualTypeOf<string | undefined>()
@@ -47,12 +51,12 @@ describe("typed client", () => {
   })
 
   it("returns a discriminated union that never throws for HTTP errors", () => {
-    expectTypeOf(client.orders.get).returns.toEqualTypeOf<Promise<CrudGetResult<OrderRow>>>()
-    type Get = Awaited<ReturnType<typeof client.orders.get>>
+    expectTypeOf<Awaited<ReturnType<typeof getOrder>>>().toEqualTypeOf<CrudGetResult<OrderRow>>()
+    type Get = Awaited<ReturnType<typeof getOrder>>
     expectTypeOf<Extract<Get, { ok: false }>>().toEqualTypeOf<CrudFailure>()
     expectTypeOf<Extract<Get, { ok: false }>["error"]>().toEqualTypeOf<{ readonly code: string; readonly message: string; readonly details: unknown }>()
     expectTypeOf<Extract<Get, { ok: true }>["outcome"]>().toEqualTypeOf<"record">()
-    expectTypeOf(client.orders.list).returns.toEqualTypeOf<Promise<CrudListResult<OrderRow>>>()
+    expectTypeOf<Awaited<ReturnType<typeof listOrders>>>().toEqualTypeOf<CrudListResult<OrderRow>>()
   })
 
   it("models the outside-read-scope outcome as a union member of create and update and carries the key", () => {

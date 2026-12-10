@@ -71,6 +71,25 @@ describe("MySQL operator actions on the real stores", () => {
       })
       expect(await rows()).toBe(1)
     })
+    it("runs the job store's lease-expiry dead-lettering through the shim, committing and rolling back with the operation", async () => {
+      const system = { scope: "system" as const }
+      const seed = new DrizzleMySqlJobStore(pool, { executionHistory: "required" })
+      const stale = async () => {
+        const job = await seed.enqueue({ requester: system, job: { jobType: "shim.probe", jobVersion: 1, payload: {}, executionScope: { kind: "system", systemKey: "shim" }, maxAttempts: 1 } } as never)
+        await pool.query("UPDATE jobs SET status='running', attempt=1, worker_id='w-gone', claim_token='t', lease_expires_at=TIMESTAMPADD(SECOND,-60,UTC_TIMESTAMP(3)) WHERE id=?", [job.id])
+        return job.id
+      }
+      const state = async (id: string) => ({
+        status: ((await pool.query("SELECT status FROM jobs WHERE id=?", [id]))[0] as { status: string }[])[0]!.status,
+        history: Number(((await pool.query("SELECT COUNT(*) AS n FROM job_executions WHERE job_id=? AND status='dead_letter'", [id]))[0] as { n: number }[])[0]!.n),
+      })
+      const sweep = (scoped: unknown) => bindMySqlAdminPorts(({ pool: joined }) => new DrizzleMySqlJobStore(joined as never, { executionHistory: "required" })).bind(scoped as never).claimDue({ workerId: "w-sweep", limit: 5, leaseDurationMs: 1_000, requester: system })
+      const rolledBack = await stale()
+      await expect(root().runInTransaction(async (scoped) => { await sweep(scoped); throw new Error("operation failed after the sweep") })).rejects.toThrow("operation failed")
+      expect(await state(rolledBack)).toEqual({ status: "running", history: 0 })
+      await root().runInTransaction(async (scoped) => { await sweep(scoped) })
+      expect(await state(rolledBack)).toEqual({ status: "dead_letter", history: 1 })
+    })
     it("refuses to begin a transaction on the read binding", async () => {
       const connection = await probe.bind(root()).pool.getConnection()
       await expect(connection.beginTransaction()).rejects.toThrow("outside the operation's transaction")

@@ -20,7 +20,7 @@ import type { EntityReadConsistencyConfig } from "./readConsistencyPolicy"
 import type { FieldDataClassifications } from "../domain/dataClassification"
 import type { DurableCodecRegistry } from "../serialization/durableCodec"
 import { ENTITY_DEFINITION_BRAND, registerEntityDefinition } from "./brands"
-import type { EntityIncludeAllowlist, EntityRelations, IncludeBudget } from "./relations"
+import type { EntityIncludeAllowlist, EntityRelations, IncludeBudget, NoIncludes, NoRelations } from "./relations"
 
 export type CrudRouteKey = "list" | "detail" | "create" | "update" | "delete"
 
@@ -232,6 +232,8 @@ export interface EntityDefinitionInput<
   TDetailRow = TRow,
   TIdParams = unknown,
   TListQuery = unknown,
+  TRelations extends EntityRelations<TRow> = NoRelations,
+  TIncludes extends EntityIncludeAllowlist = NoIncludes,
 > {
 moduleKey: string
   entity: EntityDescriptor<TRow>
@@ -267,10 +269,16 @@ moduleKey: string
   dataClassification?: FieldDataClassifications<TRow>
   durableCodecs?: DurableCodecRegistry
   persistenceSource?: string
-  /** Relations to other entities, by key. See {@link EntityRelationInput}. Additive: an entity without relations behaves as before. */
-  relations?: EntityRelations<TRow>
-  /** The include paths each read route accepts through the `include` query parameter. A route without a list accepts none. */
-  includes?: EntityIncludeAllowlist
+  /**
+   * Relations to other entities, by key. See {@link EntityRelationInput}. Additive: an entity without relations behaves as before.
+   * Names, kinds and target types are carried in the definition's type (`CompiledEntityDefinition`'s `TRelations`).
+   */
+  relations?: TRelations
+  /**
+   * The include paths each read route accepts through the `include` query parameter. A route without a list accepts none.
+   * The literal paths are carried in the definition's type (`TIncludes`), so the typed client accepts only these.
+   */
+  includes?: TIncludes
   /** Per-entity include budget (depth, relations, lookups, fan-out, rows), counted across the whole include tree. */
   includeLimits?: Partial<IncludeBudget>
 }
@@ -394,9 +402,11 @@ export function defineEntity<
   TDetailRow = TRow,
   TIdParams = unknown,
   TListQuery = unknown,
+  const TRelations extends EntityRelations<TRow> = NoRelations,
+  const TIncludes extends EntityIncludeAllowlist = NoIncludes,
 >(
-  input: EntityDefinitionInput<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery>,
-): CompiledEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery> {
+  input: EntityDefinitionInput<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery, TRelations, TIncludes>,
+): CompiledEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery, TRelations, TIncludes> {
   if (input.audit && Object.hasOwn(input.audit, "enabled")) throw new ConfigurationError(`Entity "${input.entity.name}" audit must use false or a configuration object without enabled.`)
   assertKnownKeys(input.entity.name, "audit", input.audit, AUDIT_KEYS)
   assertKnownKeys(input.entity.name, "routes", input.routes, ROUTE_KEYS)
@@ -470,5 +480,6 @@ export function defineEntity<
 
   Object.defineProperty(normalized, ENTITY_DEFINITION_BRAND, { value: true, enumerable: false })
   registerEntityDefinition(normalized)
-  return compileEntity(normalized as BrandedEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery>)
+  // The relation and include types are carried by the type only: the compiled value is the one `compileEntity` returns.
+  return compileEntity(normalized as BrandedEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery>) as CompiledEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery, TRelations, TIncludes>
 }
