@@ -22,6 +22,18 @@ describe("mySqlPoolOverDatabase", () => {
     expect(calls[1]).toEqual({ sql: "SELECT 1", params: [] })
   })
 
+  it("binds an array value as a list, as mysql2 does, so `IN (?)` keeps one pair of parentheses (and a nested array becomes a row list)", async () => {
+    const { calls, db } = recorder()
+    await mySqlPoolOverDatabase(db, true).query("DELETE FROM t WHERE id IN (?) AND a=?", [["x", "y", "z"], 1])
+    await mySqlPoolOverDatabase(db, true).query("INSERT INTO t VALUES ?", [[[1, "a"], [2, "b"]]])
+    await mySqlPoolOverDatabase(db, true).query("SELECT ?", [["only"]])
+    expect(calls).toEqual([
+      { sql: "DELETE FROM t WHERE id IN (?, ?, ?) AND a=?", params: ["x", "y", "z", 1] },
+      { sql: "INSERT INTO t VALUES (?, ?), (?, ?)", params: [1, "a", 2, "b"] },
+      { sql: "SELECT ?", params: ["only"] },
+    ])
+  })
+
   it("refuses a statement whose placeholders and values disagree", async () => {
     const { db } = recorder()
     await expect(mySqlPoolOverDatabase(db, true).query("SELECT ?", [])).rejects.toThrow("1 placeholders for 0 values")

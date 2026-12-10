@@ -31,18 +31,40 @@ export interface AdminEnvironmentDriver {
   readonly auditSinkFactory: { create(persistence: never): { write(record: never): Promise<void> } }
   /** Number of audit rows the database holds for `action`. */
   auditRows(action: string): Promise<number>
+  /**
+   * Makes the database refuse the next audit insert while armed. A batch writes its audit record itself (the harness's sink is never
+   * called), so a dialect that commits through a batch fails the write inside the database. Without it the harness's sink fails.
+   */
+  setAuditFault?(armed: boolean): Promise<void>
+  /** The application's authorizer for the dialect, when the allow-all default does not fit (D1 constrains a batch's commands by the plan's writable fields). */
+  readonly authorize?: OperationsConfig["authorize"]
+}
+
+/** A binding whose changes can commit with their audit record: through the operation's transaction, or as a planned atomic batch. */
+const commitsWithAudit = (binding: AdminPortsBinding<unknown>): boolean => binding.joinsOperationTransaction || binding.atomicBatch === true
+async function auditSeen(harness: AdminHarness, env: AdminEnvironmentDriver | undefined, action: string): Promise<boolean> {
+  return harness.audits.some((record) => record.action === action) || (env !== undefined && await env.auditRows(action) > 0)
+}
+/** Audit records of a transaction are written through the harness's sink; those of a batch by the database, and counted there. */
+async function auditedAction(harness: AdminHarness, env: AdminEnvironmentDriver | undefined, action: string, run: () => Promise<unknown>): Promise<boolean> {
+  const rows = env === undefined ? 0 : await env.auditRows(action)
+  const sinkRows = harness.audits.filter((record) => record.action === action).length
+  await run()
+  const after = env === undefined ? 0 : await env.auditRows(action)
+  return harness.audits.filter((record) => record.action === action).length - sinkRows === 1 || after - rows === 1
 }
 
 /** Set to make an audit write fail after the action has written to its store, inside the same transaction. `passes` audit writes succeed first (a prune writes one record per batch). */
 export const auditFault = { armed: false, hits: 0, passes: 0 }
 
+let harnessIds = 0
+
 export function adminHarness(ports: Pick<OperationsConfig, "jobs" | "workflows" | "outbox">, options: { scope?: ExecutionScope; authorize?: OperationsConfig["authorize"]; env?: AdminEnvironmentDriver } = {}): AdminHarness {
   const audits: { action: string }[] = []
-  let counter = 0
   const real = options.env?.auditSinkFactory
   const environment = createOperationContext({
     persistence: (options.env?.persistence ?? transactionProvider()) as never, runtimeCapabilities: { deferredExecution: false, cache: false },
-    clock: { now: () => new Date() }, idGenerator: () => `admin-${++counter}`,
+    clock: { now: () => new Date() }, idGenerator: () => `admin-${++harnessIds}`,
     auditSinkFactory: {
       create: (persistence: never) => {
         const sink = real?.create(persistence)
@@ -55,7 +77,7 @@ export function adminHarness(ports: Pick<OperationsConfig, "jobs" | "workflows" 
       },
     },
   } as never)
-  const config = defineOperationsConfig({ environment, operator: (request) => requestFor(request, options.scope, "2020-01-01T00:00:00.000Z"), authorize: options.authorize ?? allowAll, ...ports })
+  const config = defineOperationsConfig({ environment, operator: (request) => requestFor(request, options.scope, "2020-01-01T00:00:00.000Z"), authorize: options.authorize ?? options.env?.authorize ?? allowAll, ...ports })
   const runner: AdminRunner = createAdminRunner(config)
   return { run: (action) => runner.run(action), audits }
 }
@@ -82,7 +104,7 @@ export interface JobAdminDriver {
 
 export function defineJobAdminScenarios(driver: JobAdminDriver): void {
   const { store } = driver
-  const joins = driver.ports.joinsOperationTransaction
+  const joins = commitsWithAudit(driver.ports)
   const SYSTEM = requesterOf("sys")
   const enqueue = (requester: ReturnType<typeof requesterOf>, scope: Parameters<typeof executionScopeOf>[0], jobType = "admin.job"): Promise<StoredJob> =>
     store.enqueue({ requester, job: { executionScope: executionScopeOf(scope), jobType, jobVersion: 1, payload: { n: 1 }, runAt: new Date(0), maxAttempts: 3 } })
@@ -161,9 +183,7 @@ export function defineJobAdminScenarios(driver: JobAdminDriver): void {
     await expect(denied.run({ action: "jobs.retry", jobId: job.id, confirm: true })).rejects.toMatchObject({ code: "FORBIDDEN" })
     await expect(denied.run({ action: "jobs.list" })).rejects.toMatchObject({ code: "FORBIDDEN" })
     expect((await store.getById({ id: job.id, requester: requesterOf("t1") }))?.status).toBe("failed")
-    const before = tenant.audits.length
-    await tenant.run({ action: "jobs.retry", jobId: job.id, confirm: true })
-    expect(tenant.audits.slice(before).map((record) => record.action)).toEqual(["admin.jobs.retry"])
+    expect(await auditedAction(tenant, driver.env, "admin.jobs.retry", () => tenant.run({ action: "jobs.retry", jobId: job.id, confirm: true }))).toBe(true)
   })
 }
 
@@ -177,7 +197,7 @@ export interface WorkflowAdminDriver {
 
 export function defineWorkflowAdminScenarios(driver: WorkflowAdminDriver): void {
   const { store } = driver
-  const joins = driver.ports.joinsOperationTransaction
+  const joins = commitsWithAudit(driver.ports)
   const TENANT: ExecutionScope = { kind: "tenant", tenantId: "t1" }
   const OTHER: ExecutionScope = { kind: "tenant", tenantId: "t2" }
   const PLATFORM: ExecutionScope = { kind: "platform", platformKey: "default" }
@@ -242,7 +262,7 @@ export function defineWorkflowAdminScenarios(driver: WorkflowAdminDriver): void 
     expect(await store.reopenCompensation("unknown")).toBe(false)
   })
 
-  it.runIf(joins)(`workflows cancel and actions are policy-gated and audited (${driver.label})`, async () => {
+  it.runIf(driver.ports.joinsOperationTransaction)(`workflows cancel and actions are policy-gated and audited (${driver.label})`, async () => {
     await driver.reset()
     await start("wf-x", TENANT)
     const denied = adminHarness({ workflows: driver.ports }, { scope: TENANT, authorize: DENY, ...(driver.env === undefined ? {} : { env: driver.env }) })
@@ -250,7 +270,7 @@ export function defineWorkflowAdminScenarios(driver: WorkflowAdminDriver): void 
     expect((await store.get("wf-x"))!.status).not.toBe("cancelled")
     expect(await tenant.run({ action: "workflows.cancel", instanceId: "wf-x", confirm: true })).toEqual({ applied: true })
     expect((await store.get("wf-x"))!.status).toBe("cancelled")
-    expect(tenant.audits.map((record) => record.action)).toContain("admin.workflows.cancel")
+    expect(await auditSeen(tenant, driver.env, "admin.workflows.cancel")).toBe(true)
   })
 }
 
@@ -264,7 +284,7 @@ export interface OutboxAdminDriver {
 
 export function defineOutboxAdminScenarios(driver: OutboxAdminDriver): void {
   const { store } = driver
-  const joins = driver.ports.joinsOperationTransaction
+  const joins = commitsWithAudit(driver.ports)
   const SCOPE_A = OUTBOX_KEYS[0]!.scopeId
   const SCOPE_B = OUTBOX_KEYS[2]!.scopeId
   const operator = lazyHarness(() => adminHarness({ outbox: driver.ports }, { scope: { kind: "platform", platformKey: "default" }, ...(driver.env === undefined ? {} : { env: driver.env }) }))
@@ -314,7 +334,7 @@ export function defineOutboxAdminScenarios(driver: OutboxAdminDriver): void {
     expect(await store.get(key(1))).toMatchObject({ state: "pending" })
     // The requeued delivery is claimable like any pending one.
     expect(await store.claim(key(0), "w2", 60_000)).toMatchObject({ state: "claimed", attempt: 1 })
-    expect(operator.audits.map((record) => record.action)).toContain("admin.outbox.retry")
+    expect(await auditSeen(operator, driver.env, "admin.outbox.retry")).toBe(true)
   })
 
   it.runIf(joins)(`outbox retry is policy-gated (${driver.label})`, async () => {
@@ -332,7 +352,8 @@ export function defineOutboxAdminScenarios(driver: OutboxAdminDriver): void {
  * (D1), the action is refused before it touches anything.
  */
 export function defineAdminAtomicityScenarios(d: { readonly label: string; readonly jobs: JobAdminDriver; readonly workflows: WorkflowAdminDriver; readonly outbox: OutboxAdminDriver }): void {
-  const joins = d.jobs.ports.joinsOperationTransaction
+  const joins = commitsWithAudit(d.jobs.ports)
+  const transactional = d.jobs.ports.joinsOperationTransaction
   const TENANT: ExecutionScope = { kind: "tenant", tenantId: "t1" }
   const PLATFORM: ExecutionScope = { kind: "platform", platformKey: "default" }
   const withEnv = (env: AdminEnvironmentDriver | undefined) => (env === undefined ? {} : { env })
@@ -341,13 +362,19 @@ export function defineAdminAtomicityScenarios(d: { readonly label: string; reado
   const outboxRun = lazyHarness(() => adminHarness({ outbox: d.outbox.ports }, { scope: PLATFORM, ...withEnv(d.outbox.env) }))
   /** Runs the action with its audit write failing; returns the rejection, and proves the failure came from that audit write (the provider reports it as an opaque persistence error). */
   const faulted = async <T>(work: () => Promise<T>): Promise<Error> => {
-    auditFault.armed = true; auditFault.hits = 0; auditFault.passes = 0
+    const env = d.jobs.env
+    if (env?.setAuditFault !== undefined) await env.setAuditFault(true)
+    else { auditFault.armed = true; auditFault.hits = 0; auditFault.passes = 0 }
     try {
       const error = await work().then(() => undefined, (caught: unknown) => caught as Error)
       expect(error).toBeInstanceOf(Error)
-      expect(auditFault.hits).toBe(1)
+      // A sink that fails in the harness is counted; a batch's audit insert fails inside the database, which has nothing to count.
+      if (env?.setAuditFault === undefined) expect(auditFault.hits).toBe(1)
       return error!
-    } finally { auditFault.armed = false }
+    } finally {
+      if (env?.setAuditFault !== undefined) await env.setAuditFault(false)
+      auditFault.armed = false
+    }
   }
 
   const jobs = d.jobs.store
@@ -390,6 +417,18 @@ export function defineAdminAtomicityScenarios(d: { readonly label: string; reado
     expect(await remaining()).toBe(2)
     expect(await d.jobs.env!.auditRows("admin.jobs.prune")).toBe(0)
 
+    if (!transactional) {
+      // An atomic-batch provider prunes one batch per run: it reports that more remains, and each run is audited once.
+      expect(await jobsRun.run(prune)).toMatchObject({ target: "jobs", deleted: 1, batches: 1, stoppedBy: "batches", moreRemaining: true })
+      expect(await remaining()).toBe(1)
+      // A batch that deleted a full `limit` cannot tell whether more remains, so it says so; the next run finds nothing and is drained.
+      expect(await jobsRun.run(prune)).toMatchObject({ target: "jobs", deleted: 1, batches: 1, stoppedBy: "batches", moreRemaining: true })
+      expect(await remaining()).toBe(0)
+      expect(await jobsRun.run(prune)).toMatchObject({ target: "jobs", deleted: 0, batches: 1, stoppedBy: "drained", moreRemaining: false })
+      expect(await d.jobs.env!.auditRows("admin.jobs.prune")).toBe(3)
+      return
+    }
+
     // The second batch's audit write fails: the first batch stays deleted and audited, the second changed nothing, and the run says where it stopped.
     auditFault.armed = true; auditFault.hits = 0; auditFault.passes = 1
     let stopped: unknown
@@ -426,6 +465,7 @@ export function defineAdminAtomicityScenarios(d: { readonly label: string; reado
     expect((await workflows.get("wf-atomic"))!.status).toBe("compensating")
     expect(await d.workflows.env!.auditRows("admin.workflows.retry")).toBe(1)
 
+    if (!transactional) return
     await workflows.start({ id: "wf-live", workflowType: "order", workflowVersion: 1, executionScope: TENANT, initialStep: "pay", variables: {} })
     const cancelFailure = await faulted(() => workflowsRun.run({ action: "workflows.cancel", instanceId: "wf-live", confirm: true }))
     expect(cancelFailure.message).toMatch(/injected audit failure|Persistence operation failed/)
@@ -471,5 +511,143 @@ export function defineAdminAtomicityScenarios(d: { readonly label: string; reado
     // Reads still work through the same ports.
     expect(await jobsRun.run({ action: "jobs.get", jobId: dead.id })).toMatchObject({ id: dead.id, status: "dead_letter" })
     expect(await workflowsRun.run({ action: "workflows.get", instanceId: "wf-live" })).toMatchObject({ id: "wf-live" })
+  })
+}
+
+/** Runs `fire` once, after (or before) the first call of `method`: a competing change that lands between an action's read and its write. */
+export function interleave<T extends object>(target: T, method: string, when: "before" | "after", fire: () => Promise<unknown>): T {
+  let fired = false
+  const once = async () => { if (!fired) { fired = true; await fire() } }
+  return new Proxy(target, {
+    get(object, property) {
+      const value: unknown = Reflect.get(object, property)
+      if (typeof value !== "function") return value
+      const call = value as (...args: unknown[]) => Promise<unknown>
+      if (property !== method) return (...args: unknown[]) => call.apply(object, args)
+      return async (...args: unknown[]) => {
+        if (when === "before") await once()
+        const result = await call.apply(object, args)
+        if (when === "after") await once()
+        return result
+      }
+    },
+  })
+}
+
+/**
+ * A competing change lands between what an action read and what it wrote. On a transaction the write is a compare-and-set on the row
+ * (it matches nothing); on a D1 batch the planner's commands are pinned to what it read (the batch aborts, the runner plans again from
+ * the new state). Either way the action must report "not applied" exactly as the competitor left the row, change nothing else, and
+ * leave one audit record.
+ */
+export function defineAdminConcurrencyScenarios(d: { readonly label: string; readonly jobs: JobAdminDriver; readonly workflows: WorkflowAdminDriver; readonly outbox: OutboxAdminDriver }): void {
+  const TENANT: ExecutionScope = { kind: "tenant", tenantId: "t1" }
+  const PLATFORM: ExecutionScope = { kind: "platform", platformKey: "default" }
+  const requester = requesterOf("t1")
+  const withEnv = (env: AdminEnvironmentDriver | undefined) => (env === undefined ? {} : { env })
+  const rows = async (env: AdminEnvironmentDriver | undefined, action: string) => (env === undefined ? 1 : await env.auditRows(action))
+  /** The patched ports are made once per underlying ports: a planned action binds again for each attempt, and a competitor fires once. */
+  const raced = <T extends object>(binding: AdminPortsBinding<T>, patch: (ports: T) => T): AdminPortsBinding<T> => {
+    const made = new WeakMap<T, T>()
+    return { ...binding, bind: (persistence) => { const ports = binding.bind(persistence); if (!made.has(ports)) made.set(ports, patch(ports)); return made.get(ports)! } }
+  }
+
+  const jobs = d.jobs.store
+  const enqueue = (): Promise<StoredJob> => jobs.enqueue({ requester, job: { executionScope: executionScopeOf("t1"), jobType: "admin.race", jobVersion: 1, payload: { n: 1 }, runAt: new Date(0), maxAttempts: 3 } })
+  const started = async (id: string): Promise<StoredJob> => {
+    const claimed = (await jobs.claimDue({ limit: 50, workerId: "w1", leaseDurationMs: 3_600_000, requester, now: new Date() })).find((job) => job.id === id)!
+    return (await jobs.start!({ jobId: claimed.id, fence: claimed.fence! })).job!
+  }
+  const deadLetter = async (): Promise<StoredJob> => {
+    const job = await started((await enqueue()).id)
+    await jobs.markFailed({ jobId: job.id, fence: job.fence!, attempt: job.currentAttempt, error: "boom", status: "dead_letter" })
+    return job
+  }
+
+  it.runIf(commitsWithAudit(d.jobs.ports))(`jobs retry loses a race with another retry: not applied, one audit record (${d.label})`, async () => {
+    await d.jobs.reset()
+    const job = await deadLetter()
+    const harness = adminHarness({ jobs: raced(d.jobs.ports, (ports) => ({ ...ports, store: interleave(ports.store, "getById", "after", () => jobs.requeue({ jobId: job.id, requester })) })) }, { scope: TENANT, ...withEnv(d.jobs.env) })
+    expect(await harness.run({ action: "jobs.retry", jobId: job.id, confirm: true })).toMatchObject({ applied: false, reason: "INVALID_STATE" })
+    expect(await jobs.getById({ id: job.id, requester })).toMatchObject({ status: "pending", currentAttempt: 0 })
+    expect(await rows(d.jobs.env, "admin.jobs.retry")).toBe(1)
+  })
+
+  it.runIf(commitsWithAudit(d.jobs.ports))(`jobs cancel loses a race with another cancel: not applied, the job is cancelled once (${d.label})`, async () => {
+    await d.jobs.reset()
+    const job = await enqueue()
+    const harness = adminHarness({ jobs: raced(d.jobs.ports, (ports) => ({ ...ports, store: interleave(ports.store, "getById", "after", () => jobs.cancel({ jobId: job.id, requester, reason: "other operator" })) })) }, { scope: TENANT, ...withEnv(d.jobs.env) })
+    expect(await harness.run({ action: "jobs.cancel", jobId: job.id, confirm: true, reason: "this operator" })).toMatchObject({ applied: false, reason: "INVALID_STATE" })
+    expect(await jobs.getById({ id: job.id, requester })).toMatchObject({ status: "cancelled", lastError: "other operator" })
+    expect(await rows(d.jobs.env, "admin.jobs.cancel")).toBe(1)
+  })
+
+  it.runIf(commitsWithAudit(d.jobs.ports))(`jobs prune never deletes a job that stopped being prunable after the candidates were read (${d.label})`, async () => {
+    await d.jobs.reset()
+    const ids = [(await deadLetter()).id, (await deadLetter()).id, (await deadLetter()).id].sort()
+    await d.jobs.ageFinishedJobs!(3)
+    const planned = d.jobs.ports.atomicBatch === true
+    const harness = adminHarness({
+      jobs: raced(d.jobs.ports, (ports) => ({
+        ...ports,
+        // A batch plans (reads the candidates) and then commits: the competitor lands in between. A transaction reads and deletes inside one
+        // call, so the competitor lands before it and the delete's own re-check is what keeps the job.
+        ...(planned ? { batch: interleave(ports.batch!, "prune", "after", () => jobs.requeue({ jobId: ids[0]!, requester })) } : { retention: interleave(ports.retention!, "prune", "before", () => jobs.requeue({ jobId: ids[0]!, requester })) }),
+      })),
+    }, { scope: TENANT, ...withEnv(d.jobs.env) })
+    const pruned = await harness.run({ action: "jobs.prune", olderThanMs: 86_400_000, confirm: true })
+    expect(pruned).toMatchObject({ target: "jobs", deleted: 2 })
+    expect(await jobs.getById({ id: ids[0]!, requester })).toMatchObject({ status: "pending" })
+    expect(await jobs.getById({ id: ids[1]!, requester })).toBeNull()
+    expect(await jobs.getById({ id: ids[2]!, requester })).toBeNull()
+    expect(await rows(d.jobs.env, "admin.jobs.prune")).toBe(1)
+  })
+
+  const workflows = d.workflows.store
+  it.runIf(commitsWithAudit(d.workflows.ports))(`workflows retry loses a race with another reopen: not applied, reopened once (${d.label})`, async () => {
+    await d.workflows.reset()
+    await workflows.start({ id: "wf-race", workflowType: "order", workflowVersion: 1, executionScope: TENANT, initialStep: "pay", variables: {} })
+    const [claim] = (await workflows.claimDue({ workerId: "w1", limit: 100, leaseDurationMs: 60_000 })).filter((candidate) => candidate.instance.id === "wf-race")
+    const now = new Date()
+    const failed = failCompensation({ ...claim!.instance, status: "compensating", compensationStack: ["undo"] }, createWorkflowFailure({ code: "UNDO_FAILED", message: "undo failed", step: "undo", phase: "compensate", attempt: 3, at: now }), now)
+    expect(await workflows.commit({ instanceId: "wf-race", revision: claim!.instance.revision, fence: claim!.fence }, failed)).toBe(true)
+    const harness = adminHarness({ workflows: raced(d.workflows.ports, (ports) => ({ ...ports, store: interleave(ports.store, "get", "after", () => workflows.reopenCompensation("wf-race")) })) }, { scope: TENANT, ...withEnv(d.workflows.env) })
+    expect(await harness.run({ action: "workflows.retry", instanceId: "wf-race", confirm: true })).toMatchObject({ applied: false, reason: "INVALID_STATE" })
+    expect(await workflows.get("wf-race")).toMatchObject({ status: "compensating", revision: failed.revision + 1 })
+    expect(await rows(d.workflows.env, "admin.workflows.retry")).toBe(1)
+  })
+
+  const outbox = d.outbox.store
+  const key = OUTBOX_KEYS[0]!
+  async function deadLettered(): Promise<void> {
+    await outbox.append(outboxRecordFor(0))
+    const claimed = await outbox.claim(key, "w1", 60_000)
+    await outbox.recordFailure(key, outboxClaimFence(claimed!)!, "BROKER_DOWN", 0, 1)
+  }
+  it.runIf(commitsWithAudit(d.outbox.ports))(`outbox retry loses a race with another requeue: not applied, requeued once (${d.label})`, async () => {
+    await d.outbox.reset()
+    await deadLettered()
+    const harness = adminHarness({ outbox: raced(d.outbox.ports, (ports) => ({ ...ports, store: interleave(ports.store, "get", "after", () => outbox.requeue(key)) })) }, { scope: PLATFORM, ...withEnv(d.outbox.env) })
+    expect(await harness.run({ action: "outbox.retry", messageId: "o1", scopeId: key.scopeId, confirm: true })).toMatchObject({ applied: false, reason: "INVALID_STATE" })
+    expect(await outbox.get(key)).toMatchObject({ state: "pending", attempt: 0, claim: null })
+    expect(await rows(d.outbox.env, "admin.outbox.retry")).toBe(1)
+  })
+
+  it.runIf(commitsWithAudit(d.outbox.ports))(`outbox prune deletes the published deliveries past the window and keeps the rest (${d.label})`, async () => {
+    await d.outbox.reset()
+    for (const cell of [0, 1, 3]) {
+      await outbox.append(outboxRecordFor(cell))
+      if (cell === 3) continue
+      const claimed = await outbox.claim(OUTBOX_KEYS[cell]!, "w1", 60_000)
+      await outbox.markPublished(OUTBOX_KEYS[cell]!, outboxClaimFence(claimed!)!)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const harness = adminHarness({ outbox: d.outbox.ports }, { scope: PLATFORM, ...withEnv(d.outbox.env) })
+    const pruned = await harness.run({ action: "outbox.prune", publishedTtlMs: 10, confirm: true })
+    expect(pruned).toMatchObject({ target: "outbox", deleted: 2 })
+    expect(await outbox.get(OUTBOX_KEYS[0]!)).toBeNull()
+    expect(await outbox.get(OUTBOX_KEYS[1]!)).toBeNull()
+    expect(await outbox.get(OUTBOX_KEYS[3]!)).toMatchObject({ state: "pending" })
+    expect(await rows(d.outbox.env, "admin.outbox.prune")).toBe(1)
   })
 }

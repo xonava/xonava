@@ -23,6 +23,7 @@ import type { TemporalHistoryStore } from "../temporal/types"
 import type { WorkflowStore } from "../workflow/store"
 import type { WorkflowSignalRetentionPort } from "../workflow/signalRetention"
 import type { WorkflowAdminPort } from "../workflow/workflowAdmin"
+import type { AdminJobBatchPlans, AdminOutboxBatchPlans, AdminWorkflowBatchPlans } from "../admin/config"
 import type { IoSpec } from "./ioGuard"
 
 /*
@@ -97,6 +98,10 @@ export const JOB_STORE_IO: IoSpec<JobStore> = Object.freeze({
 export const JOB_ADMIN_IO: IoSpec<JobAdminPort> = Object.freeze({ list: ARGS, requeue: ARGS })
 export const WORKFLOW_ADMIN_IO: IoSpec<WorkflowAdminPort> = Object.freeze({ list: 1, reopenCompensation: 2 })
 export const OUTBOX_ADMIN_IO: IoSpec<OutboxAdminPort> = Object.freeze({ list: 1, requeue: 1 })
+/** The atomic-batch planners of an operator tool's ports (`atomicBatchAdminPorts`): every call takes one arguments object. */
+export const JOB_ADMIN_BATCH_IO: IoSpec<AdminJobBatchPlans> = Object.freeze({ requeue: ARGS, cancel: ARGS, prune: ARGS })
+export const WORKFLOW_ADMIN_BATCH_IO: IoSpec<AdminWorkflowBatchPlans> = Object.freeze({ reopenCompensation: ARGS })
+export const OUTBOX_ADMIN_BATCH_IO: IoSpec<AdminOutboxBatchPlans> = Object.freeze({ requeue: ARGS, prune: ARGS })
 export const JOB_RETENTION_IO: IoSpec<JobRetentionPort & JobProgressRetentionPort> = Object.freeze({ prune: 1 })
 export const JOB_PROGRESS_IO: IoSpec<JobProgressPort> = Object.freeze({ read: 1, write: 3 })
 
@@ -135,6 +140,9 @@ export const IO_PORT_SPECS = Object.freeze({
   jobAdmin: JOB_ADMIN_IO,
   workflowAdmin: WORKFLOW_ADMIN_IO,
   outboxAdmin: OUTBOX_ADMIN_IO,
+  jobAdminBatch: JOB_ADMIN_BATCH_IO,
+  workflowAdminBatch: WORKFLOW_ADMIN_BATCH_IO,
+  outboxAdminBatch: OUTBOX_ADMIN_BATCH_IO,
   jobProgress: JOB_PROGRESS_IO,
   scheduleStore: SCHEDULE_STORE_IO,
   workflowStore: WORKFLOW_STORE_IO,

@@ -21,6 +21,13 @@ describe("pgPoolOverDatabase", () => {
     expect(calls[1]).toEqual({ sql: "SELECT 1", params: [] })
   })
 
+  it("hands timestamptz columns back as Date, as the pg pool does, and leaves every other value alone", async () => {
+    const db = { execute: async () => ({ rows: [{ now: "2030-01-02 03:04:05.678+00", label: "2030-01-02", other: "2030-01-02 03:04:05+00", gone: null }], rowCount: 1, fields: [{ name: "now", dataTypeID: 1184 }, { name: "label", dataTypeID: 25 }, { name: "other", dataTypeID: 1114 }, { name: "gone", dataTypeID: 1184 }] }) }
+    const { rows } = await pgPoolOverDatabase(db, true).query<{ now: Date; label: string; other: string; gone: null }>("SELECT clock_timestamp() AS now")
+    expect(rows[0]!.now).toEqual(new Date("2030-01-02T03:04:05.678Z"))
+    expect(rows[0]).toMatchObject({ label: "2030-01-02", other: "2030-01-02 03:04:05+00", gone: null })
+  })
+
   it("refuses a placeholder that has no value", async () => {
     const { db } = recorder()
     await expect(pgPoolOverDatabase(db, true).query("SELECT $2", ["a"])).rejects.toThrow("Placeholder $2 has no value")
