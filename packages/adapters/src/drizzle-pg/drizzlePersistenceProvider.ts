@@ -10,7 +10,7 @@ import { CachePrefixLedger, resolveRegistration, type RegistrableEntity } from "
 import { ConfigurationError } from "@xonava/core/domain"
 import type { IoContext } from "@xonava/core/operation"
 import { sql } from "drizzle-orm"
-import { pgSessions } from "./pgSessions"
+import { pgRawDatabases, pgSessions } from "./pgSessions"
 import { assertTransactionIoActive, classifyTransactionFailure, effectiveTransactionTimeoutMs, statementTimeoutMs } from "../drizzle-shared/transactionOutcome"
 import { createPgSession, type PgDatabaseLike } from "./pgSession"
 import { applySemanticCommands, validateSemanticCommands } from "../drizzle-shared/semanticBatch"
@@ -207,6 +207,7 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
       }
     }
     pgSessions.register(provider, session)
+    pgRawDatabases.register(provider, { db: txDb, inTransaction })
     return provider
   }
 

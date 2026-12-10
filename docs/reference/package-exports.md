@@ -7,6 +7,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | Subpath | Purpose / major surface |
 |---|---|
 | `@xonava/core` | Small entity compilation and operation execution surface |
+| `@xonava/core/admin` | Operator actions behind the `xonava` CLI: `defineOperationsConfig`, `createAdminRunner`, `parseAdminAction`, `AdminPortsBinding`, `staticAdminPorts`; the optional `JobAdminPort`, `WorkflowAdminPort` and `OutboxAdminPort` are exported from `execution`, `workflow` and `events` ([operator actions](../spec/admin.md)) |
 | `@xonava/core/aggregate` | Named consistency boundaries and transactional cross-entity invariants |
 | `@xonava/core/kernel` | Validation and definition integrity |
 | `@xonava/core/domain` | Errors, principals, authority, predicates, ABAC/domain primitives |
@@ -48,10 +49,11 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/adapters/next` | Next.js App Router route handlers (no `next` dependency) |
 | `@xonava/adapters/express` | Express 5 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/openapi` | `generateOpenApiDocument`: an OpenAPI 3.1 document for the CRUD routes of compiled entity definitions |
+| `@xonava/adapters/cli` | The `xonava` command: `runCli`, `parseCommandLine`, `loadConfigModule`, `EXIT` codes; the package `bin` is `xonava` ([CLI reference](cli.md)) |
 | `@xonava/adapters/client` | `createCrudClient`: a typed Fetch client for the CRUD routes of compiled entity definitions, with automatic idempotency keys and `If-Match` versions |
 | `@xonava/adapters/server` | Server-side composition/finalization; `TrustedPersistenceRouter` (`resolve`, `resolveRead`, `resolveSelected`) |
-| `@xonava/adapters/drizzle-pg` | PostgreSQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createPgLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `createPgReplicationLagPort`, `pgDatasourceCapabilities`, provider `readSource` |
-| `@xonava/adapters/drizzle-mysql` | MySQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createMySqlLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `createMySqlReplicationLagPort`, `mySqlDatasourceCapabilities`, provider `readSource` |
+| `@xonava/adapters/drizzle-pg` | PostgreSQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createPgLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `createPgReplicationLagPort`, `pgDatasourceCapabilities`, provider `readSource`; `bindPgAdminPorts` (operator-CLI ports over the operation's transaction) |
+| `@xonava/adapters/drizzle-mysql` | MySQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createMySqlLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `createMySqlReplicationLagPort`, `mySqlDatasourceCapabilities`, provider `readSource`; `bindMySqlAdminPorts` (operator-CLI ports over the operation's transaction) |
 | `@xonava/adapters/drizzle-d1` | Cloudflare D1 reference implementation; `defineDrizzleEntity`; `createDrizzleD1AssertionRetention` (the prune of the D1 guard table `idempotency_assertions`); `migrateLegacyIdempotencyScopes`, `createD1LegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `d1ReadSource`, `d1DatasourceCapabilities`, provider `readSource` |
 | `@xonava/adapters/cache` | Reference cache adapters |
 | `@xonava/adapters/storage` | Reference object storage |

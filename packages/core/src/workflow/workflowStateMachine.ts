@@ -252,3 +252,15 @@ export function completeCompensation(instance: WorkflowInstance, now: Date): Wor
     revision: instance.revision + 1, updatedAt: now,
   })
 }
+
+/**
+ * Retries the compensation of an instance whose compensation exhausted its policy (`compensation_failed`): it becomes `compensating`
+ * again with a fresh attempt budget, no timer and no lease, keeping its remaining compensation stack, outcome cleared and the failure
+ * that stopped it (so an operator and the next failure both see it). Any other status is refused: a succeeded, failed or cancelled
+ * instance is final, and a live one has nothing to retry.
+ */
+export function retryWorkflowCompensation(instance: WorkflowInstance, now: Date): WorkflowInstance {
+  if (instance.status !== "compensation_failed") throw new WorkflowStateError("Only a workflow whose compensation failed can retry compensation")
+  if (instance.compensationStack.length === 0) throw new WorkflowStateError("Workflow has no compensation left to retry")
+  return seal({ ...instance, ...released, status: "compensating", outcome: null, stepAttempt: 0, wakeAt: null, revision: instance.revision + 1, updatedAt: now })
+}

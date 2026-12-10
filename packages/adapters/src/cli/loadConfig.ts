@@ -1,0 +1,20 @@
+import { resolve } from "node:path"
+import { pathToFileURL } from "node:url"
+import { ConfigurationError } from "@xonava/core/domain"
+import type { OperationsConfig } from "@xonava/core/admin"
+import type { LoadedOperations } from "./run"
+
+/**
+ * Imports the operations config module. Its default export is the config (`defineOperationsConfig({...})`), or a function
+ * returning it (sync or async) so a module can open its connections only when the CLI runs. A named `close` export is called when
+ * the command ends, so pools do not keep the process alive.
+ */
+export async function loadConfigModule(path: string): Promise<LoadedOperations> {
+  let module: Record<string, unknown>
+  try { module = await import(pathToFileURL(resolve(path)).href) as Record<string, unknown> } catch (error) { throw new ConfigurationError(`Cannot load the operations config module "${path}"`, error) }
+  const exported = module.default
+  const config = typeof exported === "function" ? await (exported as () => unknown)() : exported
+  if (typeof config !== "object" || config === null) throw new ConfigurationError(`The operations config module "${path}" must default-export the result of defineOperationsConfig(...) or a function returning it`)
+  const close = module.close
+  return { config: config as OperationsConfig, ...(typeof close === "function" ? { close: close as () => Promise<void> | void } : {}) }
+}

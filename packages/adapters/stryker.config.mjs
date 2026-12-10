@@ -20,7 +20,8 @@ const gate = Number(process.env.XONAVA_MUTATION_BREAK ?? "70")
 export default {
   testRunner: "vitest",
   vitest: { configFile: "vitest.config.ts" },
-  mutate: ["src/**/*.ts", "!src/**/*.test.ts", "!src/**/__tests__/**", "!src/**/*.d.ts"],
+  // src/cli/bin.ts is one line (`process.exit(await main(process))`); everything it calls is mutated and tested in src/cli/main.ts.
+  mutate: ["src/**/*.ts", "!src/**/*.test.ts", "!src/**/__tests__/**", "!src/**/*.d.ts", "!src/cli/bin.ts"],
   coverageAnalysis: "perTest",
   incremental: true,
   incrementalFile: ".stryker-tmp/incremental.json",

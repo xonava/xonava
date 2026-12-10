@@ -170,6 +170,8 @@ async function auditPackageOrphans(packageDirectory, manifest) {
     for (const next of dependencyGraph.get(node) ?? []) mark(next)
   }
   for (const entry of Object.values(manifest.exports)) mark(resolve(sourceRoot, entry.default.replace(/^\.\/dist\//, "").replace(/\.js$/, ".ts")))
+  // A `bin` entry is a public entry point too (the CLI process wrapper imports nothing that exports it).
+  for (const target of Object.values(manifest.bin ?? {})) mark(resolve(sourceRoot, String(target).replace(/^\.\/dist\//, "").replace(/\.js$/, ".ts")))
   const packageTests = await files(resolve(packageDirectory), path => (path.endsWith(".test.ts") || path.includes(`${join("__tests__", "")}`)) && !path.includes(`${join("node_modules", "")}`))
   for (const testPath of packageTests) {
     const parsed = ts.createSourceFile(testPath, await readFile(testPath, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)

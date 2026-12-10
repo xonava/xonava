@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg"
 import { uuidv7 } from "uuidv7"
-import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
+import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryListSpec, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
 
 /** Insert-then-lock rounds tried when a prune removes the row in between. */
 const LOCK_ATTEMPTS = 3
@@ -27,6 +27,20 @@ export class PgAtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     try {
       const result = await client.query<{ record: TRecord }>(`SELECT record FROM ${this.table} WHERE record_key = $1`, [this.config.encodeKey(key)])
       return result.rows[0]?.record ?? null
+    } finally { client.release() }
+  }
+
+  async list(spec: DeliveryListSpec): Promise<readonly { readonly key: string; readonly record: TRecord }[]> {
+    const where = ["record->>'state' IS NOT NULL"]; const values: unknown[] = []
+    const bind = (value: unknown) => { values.push(value); return `$${values.length}::text` }
+    if (spec.state !== undefined) where.push(`record->>'state' = ${bind(spec.state)}`)
+    if (spec.scopeId !== undefined) where.push(`record->>'scopeId' = ${bind(spec.scopeId)}`)
+    if (spec.after !== undefined) where.push(`record_key > ${bind(spec.after)}`)
+    values.push(spec.limit)
+    const client = await this.config.pool.connect()
+    try {
+      const result = await client.query<{ record_key: string; record: TRecord }>(`SELECT record_key, record FROM ${this.table} WHERE ${where.join(" AND ")} ORDER BY record_key LIMIT $${values.length}`, values)
+      return result.rows.map((row) => ({ key: row.record_key, record: row.record }))
     } finally { client.release() }
   }
 

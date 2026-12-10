@@ -1,9 +1,9 @@
 import { uuidv7 } from "uuidv7"
-import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
+import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryListSpec, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/
 export interface D1Result { readonly meta?: { readonly changes?: number } }
-export interface D1Statement { bind(...values: unknown[]): D1Statement; first<T>(): Promise<T | null>; run(): Promise<D1Result> }
+export interface D1Statement { bind(...values: unknown[]): D1Statement; first<T>(): Promise<T | null>; all?<T>(): Promise<{ readonly results?: readonly T[] }>; run(): Promise<D1Result> }
 export interface D1AtomicDatabase { prepare(sql: string): D1Statement; batch<T = D1Result>(statements: readonly D1Statement[]): Promise<T[]> }
 
 export interface D1AtomicRecordBackendConfig<TKey> {
@@ -25,6 +25,18 @@ export class D1AtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     const row = await this.config.database.prepare(`SELECT record FROM ${this.table} WHERE record_key = ?`).bind(this.config.encodeKey(key)).first<{ record: string }>()
     return row ? JSON.parse(row.record) as TRecord : null
   }
+  async list(spec: DeliveryListSpec): Promise<readonly { readonly key: string; readonly record: TRecord }[]> {
+    const where = ["json_extract(record, '$.state') IS NOT NULL"]; const values: unknown[] = []
+    if (spec.state !== undefined) { where.push("json_extract(record, '$.state') = ?"); values.push(spec.state) }
+    if (spec.scopeId !== undefined) { where.push("json_extract(record, '$.scopeId') = ?"); values.push(spec.scopeId) }
+    if (spec.after !== undefined) { where.push("record_key > ?"); values.push(spec.after) }
+    values.push(spec.limit)
+    const statement = this.config.database.prepare(`SELECT record_key, record FROM ${this.table} WHERE ${where.join(" AND ")} ORDER BY record_key LIMIT ?`).bind(...values)
+    if (typeof statement.all !== "function") throw new Error("This D1 statement cannot list rows")
+    const result = await statement.all<{ record_key: string; record: string }>()
+    return (result.results ?? []).map((row) => ({ key: row.record_key, record: JSON.parse(row.record) as TRecord }))
+  }
+
   /**
    * Deletes up to `spec.limit` records in `spec.state` whose `spec.timeField` is older than `spec.ttlMs` by the database
    * clock. SQLite runs the statement alone and re-checks the condition on each row; a concurrent compare-and-swap whose

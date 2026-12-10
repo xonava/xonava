@@ -1,4 +1,7 @@
 import { ConfigurationError, ConflictError, type DurableAuthorityProvenanceV1, type FencingToken } from "@xonava/core/domain"
+import type { OutboxAdminPort, OutboxDeliveryPage, ListOutboxDeliveriesArgs } from "@xonava/core/events"
+import { requeueOutboxDelivery, validateOutboxList } from "@xonava/core/events"
+import { pageFromRows } from "@xonava/core/domain"
 import type { DeliveryPruneResult, InboxKey, InboxPort, InboxReplayRequest, InboxPruneRequest, InboxRecord, InboxRetentionPort, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxPruneRequest, OutboxRetentionPort, OutboxStore } from "@xonava/core/events"
 import {
   acknowledgeInboxRecord, appendOutboxDelivery, assertReplayAuthorization, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord, markOutboxDeliveryPublished,
@@ -21,8 +24,18 @@ export function deliveryPruneCutoff(backendNow: Date, ttlMs: number): string {
   return new Date(backendNow.getTime() - ttlMs).toISOString()
 }
 
+/** A page of records for an operator listing: ascending `record_key`, strictly after `after`, at most `limit` rows. */
+export interface DeliveryListSpec {
+  readonly state?: string
+  readonly scopeId?: string
+  readonly after?: string
+  readonly limit: number
+}
+
 export interface AtomicRecordBackend<TKey, TRecord> {
   readonly transactional: boolean
+  /** Lists stored records (never the placeholder of a row that was locked but not yet written) with their encoded keys. Optional: stores refuse to list without it. */
+  list?(spec: DeliveryListSpec): Promise<readonly { readonly key: string; readonly record: TRecord }[]>
   /**
    * Deletes up to `spec.limit` records in `spec.state` whose `spec.timeField` is older than `spec.ttlMs` by the backend's
    * clock, re-checking the condition as it deletes. Returns the number deleted. Optional: stores refuse to prune without it.
@@ -94,12 +107,24 @@ export class FencedInboxStore implements InboxPort, InboxRetentionPort {
   }
 }
 
-export class FencedOutboxStore implements OutboxStore, OutboxRetentionPort {
+export class FencedOutboxStore implements OutboxStore, OutboxRetentionPort, OutboxAdminPort {
   constructor(private readonly backend: AtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>) {}
   /** Deletes published delivery records older than `publishedTtlMs`; see OutboxPruneRequest. */
   async prune(request: OutboxPruneRequest): Promise<DeliveryPruneResult> {
     const { ttlMs, limit } = validateOutboxPrune(request)
     return pruneWith(this.backend, { state: "published", timeField: "publishedAt", ttlMs, limit })
+  }
+  /** Ascending store key inside the optional state and scope filters; see OutboxAdminPort. */
+  async list(args: ListOutboxDeliveriesArgs): Promise<OutboxDeliveryPage> {
+    const page = validateOutboxList(args)
+    if (typeof this.backend.list !== "function") throw new ConfigurationError("This delivery record backend cannot list")
+    const rows = await this.backend.list({ ...(page.state === undefined ? {} : { state: page.state }), ...(page.scopeId === undefined ? {} : { scopeId: page.scopeId }), ...(page.cursor === undefined ? {} : { after: page.cursor }), limit: page.limit + 1 })
+    const { items, nextCursor } = pageFromRows(rows, page.limit, (row) => row.key)
+    return { records: items.map((row) => row.record), nextCursor }
+  }
+  /** Moves a dead-lettered delivery back to pending in one atomic transition against the current record. */
+  requeue(key: OutboxDeliveryKey): Promise<OutboxDeliveryRecord> {
+    return this.backend.transact(key, (current) => { const next = requeueOutboxDelivery(existing(current, "Outbox delivery not found")); return { record: next, result: next } })
   }
   append(record: OutboxDeliveryRecord): Promise<OutboxDeliveryRecord> {
     return this.backend.transact({ messageId: record.envelope.messageId, scopeId: record.scopeId }, (current) => { const next = appendOutboxDelivery(current, record); return { record: next, result: next } })

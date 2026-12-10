@@ -8,10 +8,12 @@ import type { InboxPort } from "../events/durability/inbox"
 import type { LeasePort } from "../events/durability/lease"
 import type { OutboxSink } from "../events/durability/outbox"
 import type { EventPublisher, OutboxStore } from "../events/durability/outboxStore"
+import type { OutboxAdminPort } from "../events/durability/outboxAdmin"
 import type { JobProgressPort } from "../execution/jobProgress"
 import type { JobProgressRetentionPort, JobRetentionPort } from "../execution/jobRetention"
 import type { ScheduleQuarantineAdmin, ScheduleStore } from "../execution/scheduleStore"
 import type { JobStore } from "../execution/types"
+import type { JobAdminPort } from "../execution/jobAdmin"
 import type { VersionedBulkPersistence } from "../persistence/bulk"
 import type { PessimisticLockingRepository, UnversionedRepository } from "../persistence/provider"
 import type { AtomicRateLimitStore } from "../rate-limit/rateLimit"
@@ -20,6 +22,7 @@ import type { SequenceStore } from "../sequence/types"
 import type { TemporalHistoryStore } from "../temporal/types"
 import type { WorkflowStore } from "../workflow/store"
 import type { WorkflowSignalRetentionPort } from "../workflow/signalRetention"
+import type { WorkflowAdminPort } from "../workflow/workflowAdmin"
 import type { IoSpec } from "./ioGuard"
 
 /*
@@ -90,6 +93,10 @@ export const JOB_STORE_IO: IoSpec<JobStore> = Object.freeze({
   claimDue: ARGS, start: ARGS, renewLease: ARGS, markSucceeded: ARGS, markRetrying: ARGS, markFailed: ARGS, release: ARGS,
   cancel: ARGS, findPending: ARGS, countWithoutAuthority: ARGS,
 })
+/** The operator ports: a job store's listing and requeue (args style, like the job store), a workflow store's listing and reopen, an outbox store's listing and requeue. */
+export const JOB_ADMIN_IO: IoSpec<JobAdminPort> = Object.freeze({ list: ARGS, requeue: ARGS })
+export const WORKFLOW_ADMIN_IO: IoSpec<WorkflowAdminPort> = Object.freeze({ list: 1, reopenCompensation: 2 })
+export const OUTBOX_ADMIN_IO: IoSpec<OutboxAdminPort> = Object.freeze({ list: 1, requeue: 1 })
 export const JOB_RETENTION_IO: IoSpec<JobRetentionPort & JobProgressRetentionPort> = Object.freeze({ prune: 1 })
 export const JOB_PROGRESS_IO: IoSpec<JobProgressPort> = Object.freeze({ read: 1, write: 3 })
 
@@ -125,6 +132,9 @@ export const IO_PORT_SPECS = Object.freeze({
   lease: LEASE_IO,
   jobStore: JOB_STORE_IO,
   jobRetention: JOB_RETENTION_IO,
+  jobAdmin: JOB_ADMIN_IO,
+  workflowAdmin: WORKFLOW_ADMIN_IO,
+  outboxAdmin: OUTBOX_ADMIN_IO,
   jobProgress: JOB_PROGRESS_IO,
   scheduleStore: SCHEDULE_STORE_IO,
   workflowStore: WORKFLOW_STORE_IO,
