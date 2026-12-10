@@ -29,6 +29,9 @@
     "directory": "packages/adapters"
   },
   "type": "module",
+  "bin": {
+    "xonava": "./dist/cli/bin.js"
+  },
   "files": [
     "dist",
     "migrations",
@@ -152,6 +155,10 @@
     "./d1-certificate": {
       "types": "./dist/certificates/d1.d.ts",
       "default": "./dist/certificates/d1.json"
+    },
+    "./cli": {
+      "types": "./dist/cli/index.d.ts",
+      "default": "./dist/cli/index.js"
     }
   },
   "peerDependencies": {
