@@ -6,6 +6,9 @@ import { auditCommand, deleteCommand, insertCommand, updateCommand, type AtomicB
 import { DrizzleEntityRegistry, createDrizzlePersistenceProvider } from "@xonava/adapters/drizzle-d1"
 import { xonavaAuditRecords, xonavaIdempotencyAssertions, xonavaIdempotencyReceipts, xonavaOutboxEvents, xonavaTagGenerations } from "@xonava/adapters/drizzle-d1/schema"
 import { SEMANTIC_BATCH_CONTRACT_ENTITY, SEMANTIC_BATCH_TYPED_ENTITY, runSemanticAtomicBatchContractTests, runSemanticAtomicBatchTypedTests } from "../../src/index.js"
+import { commitOnlyEffect, retrySafeEffect, runOperation, type MutationOperationContext } from "@xonava/core/operation"
+import { allowUnrestricted } from "../shared/allowUnrestricted.js"
+import { environmentFor, type WholeOperationRetryHarness } from "../shared/wholeOperationRetry.js"
 import { mapNestedOutboxRecord } from "../shared/nestedDurableEffects.js"
 import { readThroughRepository, semanticContractDescriptor, semanticTypedDescriptor } from "../shared/semanticBatchEntities.js"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
@@ -147,5 +150,38 @@ describe("D1 semantic atomic batch: limits", () => {
     const updates = Array.from({ length: 60 }, (_, index) => updateCommand({ entity, id: `r${index}`, values: { status: "x" } }))
     await expect(provider.executeSemanticAtomicBatch(updates)).rejects.toMatchObject({ code: "D1_BATCH_LIMIT_EXCEEDED", details: { limit: "maxBatchItems", actual: 120, maximum: 100 } })
     expect(await all("SELECT id FROM semantic_batch_contract_rows WHERE status = 'x'")).toEqual([])
+  })
+})
+
+describe("D1 effect typing on a semantic atomic batch", () => {
+  const entity = SEMANTIC_BATCH_CONTRACT_ENTITY
+  const harness = (): WholeOperationRetryHarness => ({ persistence: provider, outboxSinkFactory: { create: () => { throw new Error("unused: the batch carries the outbox records") } }, entity: entity as never, rows: async () => ({}), outboxCount: async () => 0 })
+  const definition = (key: string, commands: () => AtomicBatchCommand[], observed: string[]): Parameters<typeof runOperation>[0]["definition"] => ({
+    key, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allowUnrestricted("id", "status", "ownerId", "version"), atomicity: { kind: "atomic-batch" }, commands: "semantic",
+    prepare: async ({ operation }: { operation: { addEffect: MutationOperationContext["addEffect"] } }) => {
+      await operation.addEffect(retrySafeEffect({ name: "warm", run: async () => { observed.push("retry-safe") } }))
+      await operation.addEffect(commitOnlyEffect({ name: "notify", run: async () => { observed.push(`commit-only:${(await all<{ n: number }>("SELECT count(*) AS n FROM semantic_batch_contract_rows WHERE id = 'fx'"))[0]!.n}`) } }))
+      return { commands: commands(), result: { ok: true } }
+    },
+  } as never)
+  const seed = async () => { await run("DELETE FROM semantic_batch_contract_rows"); await run("DELETE FROM audit_records"); await run("INSERT INTO semantic_batch_contract_rows (id, status, owner_id, version) VALUES ('a', 'open', 'u1', 1)") }
+
+  it("runs the commit-only effect once, after the batch commits and sees the committed row; the retry-safe effect runs while preparing", async () => {
+    await seed()
+    const observed: string[] = []
+    await runOperation({ operation: environmentFor(harness(), "d1-fx-ok", { strictEffectTyping: true, deferredExecution: true }), definition: definition("d1-fx-ok", () => [insertCommand({ entity, values: { id: "fx", status: "new", ownerId: "u1", version: 1 } })], observed), input: {} })
+    expect(observed).toEqual(["retry-safe", "commit-only:1"])
+  })
+
+  it("never runs the commit-only effect when the batch rolls back", async () => {
+    await seed()
+    const observed: string[] = []
+    await expect(runOperation({
+      operation: environmentFor(harness(), "d1-fx-fail", { strictEffectTyping: true, deferredExecution: true }),
+      definition: definition("d1-fx-fail", () => [insertCommand({ entity, values: { id: "fx", status: "new", ownerId: "u1", version: 1 } }), updateCommand({ entity, id: "a", expectedVersion: 9, values: { status: "stale" } })], observed),
+      input: {},
+    })).rejects.toBeInstanceOf(ConflictError)
+    expect(observed).toEqual(["retry-safe"])
+    expect(await all("SELECT id FROM semantic_batch_contract_rows WHERE id = 'fx'")).toEqual([])
   })
 })

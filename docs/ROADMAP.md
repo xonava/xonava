@@ -147,22 +147,24 @@ Composition takes two rows below: deadlines and cancellation, then idempotency p
 | **OpenTelemetry bridge** | Logs only. | An optional bridge emitting operation, transaction, authorization, outbox, job and workflow spans with low-cardinality attributes; W3C trace context is carried through outbox messages; there is no hard OpenTelemetry dependency in core. |
 | **OpenAPI and typed client** | None. | OpenAPI generated from `CRUD()` and checked against handler behaviour by tests; a typed Fetch client that sends versions and idempotency keys according to the operation's policy. |
 
-## 0.7.0
+## 0.7.0 — Composition and operability
+
+Five themes, each additive behind an opt-in in a `0.6.x` patch where it can be, with the defaults flipped in 0.7.0.
 
 | Theme | Today | 0.7.0 |
 |---|---|---|
-| **Relations with authorized includes** | Reads return one entity; related rows need separate calls. | Entities declare relations by key and reads accept an allowlisted `include`; every included entity is read through its own authorization and tenant scope, the include tree shares one bounded budget, lookups are batched, and OpenAPI and the typed client describe the included shapes ([spec](spec/relations.md)). |
+| **Read consistency classes** | Read models declare `strong` or a source list; an operation cannot state what staleness it accepts, and nothing checks that a replica read is inside a bound. | Reads declare `strong`, `transaction`, `bounded-stale` (with a maximum lag) or `eventual`; core picks the source and fails closed when no source can prove the class. |
+| **Retry-safe versus commit-only effects** | Effects are collected per attempt; whether an effect may run again on a transaction retry is a convention. | Each effect is typed `retry-safe` or `commit-only`; a commit-only effect issued inside a retryable attempt is deferred to commit or refused, never run twice. Ships in a 0.6.x patch as the opt-in `strictEffectTyping`; 0.7.0 turns it on. |
+| **Relations with authorized includes** | Reads return one entity; related rows need a second operation with its own authorization. | Declared relations and `include` on reads; each included entity is authorized by its own policy and plan, with query budgets counted across the include tree ([spec](spec/relations.md)). |
+| **Operations CLI** | Jobs, workflows and the outbox are inspected with SQL. | A `xonava` CLI that lists, inspects, retries, cancels and prunes jobs, workflows and outbox messages through the same ports and authorization as the application. |
+| **OpenFeature alignment** | Feature flags have their own provider interface. | An OpenFeature provider bridge in adapters, evaluation context derived from the operation context, and no OpenFeature dependency in core. |
 
-## After 0.6
+## After 0.7
 
 Ordered by value once the hardening is done:
 
-- **Composition.** Read consistency classes (`strong`, `transaction`, `bounded-stale`, `eventual`); retry-safe versus
-  commit-only effect typing.
-- **API surface.** Relations with authorized includes (shipped in 0.7.0, see [spec](spec/relations.md)).
-- **Interoperability.** OpenFeature alignment for feature flags.
-- **Durability.** Opt-in savepoints, persistence codecs, child workflows, workflow definition pinning on top of the
-  existing state upcasters, and an operations CLI for jobs, workflows and the outbox.
+- **Durability.** Opt-in savepoints, persistence codecs, child workflows, and workflow definition pinning on top of the
+  existing state upcasters.
 - **Differentiators.** Authorized live queries fed by the outbox, PostgreSQL row-level security generated from ABAC
   policies, a libSQL adapter, compiled predicates and indexed policy bundles with published benchmarks.
 - **1.0.** Frozen persistence schemas and wire formats, API reports in CI, an external review of the ABAC compiler,

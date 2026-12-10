@@ -53,7 +53,7 @@ export const CANONICAL_TERMS = [
   },
   {
     term: "ReadConsistency",
-    definition: "Required read guarantee",
+    definition: "Required read guarantee: strong, session, transaction, bounded-stale (with a maximum lag) or eventual",
     securityAuthority: false,
     durable: true,
   },

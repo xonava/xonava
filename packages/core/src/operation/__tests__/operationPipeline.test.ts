@@ -710,7 +710,7 @@ describe("operationPipeline", () => {
       result: { transformed: true },
     }))
     expect(Object.keys(afterCommit.mock.calls[0]?.[0].operation ?? {}).sort()).toEqual([
-      "addBestEffortEffect", "correlationId", "deadline", "metadata", "operationId", "request", "services", "signal",
+      "addBestEffortEffect", "addEffect", "correlationId", "deadline", "metadata", "operationId", "request", "services", "signal",
     ])
     expect(afterCommit.mock.calls[0]?.[0].operation.metadata).toBe(metadata)
     const restrictedOperation = afterCommit.mock.calls[0]?.[0].operation

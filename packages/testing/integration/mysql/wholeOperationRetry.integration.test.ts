@@ -10,7 +10,7 @@ import { allocateSequence } from "@xonava/core/sequence"
 import type { InteractiveTransactionProvider, PersistenceProvider, UnversionedEntityDescriptor } from "@xonava/core/persistence"
 import { mysqlCertificationUrl } from "./database.js"
 import { mapNestedOutboxRecord } from "../shared/nestedDurableEffects.js"
-import { assertDeadlockRetried, assertDeadlockSurfacesWithoutRetry, environmentFor, effectFor, sleep, type RetryRow, type WholeOperationRetryHarness } from "../shared/wholeOperationRetry.js"
+import { assertDeadlockRetried, assertEffectTypingUnderDeadlockRetry, assertDeadlockSurfacesWithoutRetry, environmentFor, effectFor, sleep, type RetryRow, type WholeOperationRetryHarness } from "../shared/wholeOperationRetry.js"
 
 const items = mysqlTable("whole_retry_items", { id: varchar("id", { length: 100 }).primaryKey(), amount: bigint("amount", { mode: "number" }).notNull() })
 const outbox = mysqlTable("whole_retry_outbox", {
@@ -56,6 +56,10 @@ describe("MySQL whole-operation retry", () => {
   it("a real deadlock between two operations is retried as a whole: both succeed with one outbox record each", async () => {
     const { attempts } = await assertDeadlockRetried(harness, `my-deadlock-${Date.now()}`, { maxAttempts: 5, on: ["deadlock"], backoff: { initialMs: 10, maxMs: 100 } })
     expect(attempts.first! + attempts.second!).toBeGreaterThanOrEqual(3)
+  }, 30_000)
+
+  it("under a real deadlock retry a retry-safe effect runs once per attempt and a commit-only effect exactly once, after commit", async () => {
+    await assertEffectTypingUnderDeadlockRetry(harness, `my-effects-${Date.now()}`, { maxAttempts: 5, on: ["deadlock"], backoff: { initialMs: 10, maxMs: 100 } })
   }, 30_000)
 })
 

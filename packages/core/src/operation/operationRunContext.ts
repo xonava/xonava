@@ -7,6 +7,7 @@ import type { PostCommitContext } from "./operationContext"
 import type { OperationEffectCollector } from "./operationEffectCollector"
 import type { ExecutionBudget } from "./executionBudget"
 import type { ExecutionDeadline } from "./deadline"
+import type { CommitOnlyEffect, OperationEffect } from "./operationEffect"
 import type { SpanHandle } from "../telemetry/tracing"
 
 export interface OperationEnvironment<TPersistence extends PersistenceProvider = PersistenceProvider> {
@@ -36,6 +37,12 @@ export interface OperationEnvironment<TPersistence extends PersistenceProvider =
    * mutation without an authorization plan fails closed. Only an explicit `false` on the environment opts out.
    */
   readonly requireMutationPlan: boolean
+  /**
+   * Strict effect typing, resolved to a concrete boolean when the run context is built: an untyped
+   * `addBestEffortEffect` fails closed with `UntypedEffectError`; only effects issued by `retrySafeEffect` and
+   * `commitOnlyEffect` (registered with `addEffect`) are accepted. Opt-in in 0.6.x: only an explicit `true` enables it.
+   */
+  readonly strictEffectTyping?: boolean
   /** Internal: this run's `xonava.operation` span (absent when untraced); parent of its transaction, authorization and outbox spans. */
   readonly traceSpan?: SpanHandle
   readonly onCommittedEffectFailure?: import("./committedEffectFailure").CommittedEffectFailureHandler
@@ -53,7 +60,17 @@ export interface OperationRunContext<TPersistence extends PersistenceProvider = 
    * Unlike best-effort effects, this work is never lost.
    */
   addDurableEffect(entry: { name: string; outbox: ClassifiedNewOutboxRecord }): void
+  /**
+   * Untyped post-commit effect: behaves as a `commit-only` effect. Refused with `UntypedEffectError` under
+   * `strictEffectTyping`; prefer `addEffect(commitOnlyEffect(...))`.
+   */
   addBestEffortEffect(name: string, execute: (operation?: PostCommitContext) => Promise<void>): void
+  /**
+   * Registers an effect issued by `retrySafeEffect` (runs now, inside this attempt) or `commitOnlyEffect` (deferred to
+   * commit, discarded if the attempt is rolled back or retried). Rejects with `UntypedEffectError` for anything else and
+   * with `EffectNotDeferrableError` for a commit-only effect that cannot be deferred. Await it.
+   */
+  addEffect(effect: OperationEffect): Promise<void>
   withPersistence(persistence: TPersistence): OperationRunContext<TPersistence>
 }
 
@@ -68,6 +85,8 @@ export interface InternalOperationRunContext<TPersistence extends PersistencePro
   readonly bestEffortEffects: import("./operationEffectCollector").BestEffortEffectEntry[]
   readonly commitMarkers: import("./operationEffectCollector").CommitMarkerEntry[]
   readonly effectFailures: Array<{ phase: string; effectName: string; error: unknown }>
+  /** Core-internal commit-only registration (audit): bypasses `strictEffectTyping` because core issued the effect. */
+  addCoreEffect(effect: CommitOnlyEffect): void
   takePreCommitEffects(): ReturnType<OperationEffectCollector["takePreCommitEffects"]>
   takeDeferredEffects(): ReturnType<OperationEffectCollector["takeDeferredEffects"]>
   dispose(): void

@@ -3,6 +3,7 @@ import { MAX_PREDICATE_EVALUATION_DEPTH } from "../domain/evaluatePredicate.js"
 import { isTrustedPredicate } from "../domain/trustedPredicate.js"
 import type { PredicateOp } from "../domain/predicate.js"
 import type { QueryPlan } from "./queryPlan.js"
+import { isReadConsistencyDeclaration } from "./readConsistency.js"
 
 export interface QueryBudget { readonly maxPredicateDepth: number; readonly maxPredicateNodes: number; readonly maxOrBranches: number; readonly maxInValues: number; readonly maxSortFields: number; readonly maxProjectionFields: number; readonly maxSearchBytes: number }
 
@@ -299,7 +300,7 @@ export function validateQueryPlan(plan: QueryPlan, budget: QueryBudget = DEFAULT
         unique.add(field)
       }
     }
-    if (own(root, "consistency") && root.consistency !== "strong" && root.consistency !== "session" && root.consistency !== "eventual") fail("query consistency is invalid")
+    if (own(root, "consistency") && !isReadConsistencyDeclaration(root.consistency)) fail("query consistency is invalid")
     if (own(root, "search")) {
       const search = dataRecord(root.search, "query search", ["text"])
       const text = required(search, "text", "query search")

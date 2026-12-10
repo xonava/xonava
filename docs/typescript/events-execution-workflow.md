@@ -55,6 +55,24 @@ await auditRetention.prune({ olderThanMs: 400 * 24 * 60 * 60 * 1000, limit: 1000
 - The table needs an `id` column and a `createdAt` column: a timestamp on PostgreSQL, a datetime or timestamp on MySQL (with the UTC session every MySQL store requires; the shipped `outbox` table has `created_at` since `0012`), and on D1 ISO-8601 UTC text as `toISOString()` writes it, epoch milliseconds, or a drizzle integer timestamp. Another column type is refused when the store is created.
 - Audit records are evidence. Choose `olderThanMs` from your compliance obligations; there is no default retention and nothing is deleted unless you call `prune`.
 
+## Guard row retention
+
+A D1 atomic batch that updates or deletes, or that commits an idempotency key, writes a guard row to `idempotency_assertions`: the batch fails and rolls back when the guard does not hold. Nothing reads a guard row afterwards, and no statement used to delete one. The D1 adapter stamps each guard with `created_at_ms` (migration `0012`), and `createDrizzleD1AssertionRetention` deletes the old ones:
+
+```ts
+import { createDrizzleD1AssertionRetention } from "@xonava/adapters/drizzle-d1"
+import { xonavaIdempotencyAssertions } from "@xonava/adapters/drizzle-d1/schema"
+
+const assertionRetention = createDrizzleD1AssertionRetention(db, xonavaIdempotencyAssertions)
+const { deleted } = await assertionRetention.prune({ olderThanMs: 24 * 60 * 60 * 1000, limit: 1000 })
+```
+
+- The retention runner calls it through `assertionRetentionPrune(assertionRetention, { olderThanMs })`, named `assertions` by default.
+- `olderThanMs` must be a positive safe integer, and `limit` is at most 10000 (default 1000), validated with the audit prune's rules when you build the prune.
+- Rows written before `0012` are NULL, and the prune treats them as expired like any old row.
+- A prune never changes the outcome of a batch in flight: the batch reads its guard only in its own statement group and the ownership fence reads `idempotency_receipts`. Integration tests prune every guard row and overlap prunes with running batches, and every batch still commits or fails as it would have.
+- The table has no primary key, so the prune addresses rows by `rowid`; use a rowid table (the shipped table is one).
+
 ## Schedule failure backoff
 
 When `materializeDueSchedules` fails to materialize a claimed schedule, it keeps the failing occurrence and records the failure with a retry time: the schedule is not claimed again before it. The delay counts consecutive failures. After the n-th failure in a row it is
@@ -159,7 +177,7 @@ Nothing in the framework deletes records on its own. `createRetentionRunner` (`@
 
 ```ts
 import {
-  auditRetentionPrune, createJobRegistry, createRetentionRunner, idempotencyRetentionPrune, jobRetentionPrune, outboxRetentionPrune, workflowSignalRetentionPrune,
+  assertionRetentionPrune, auditRetentionPrune, createJobRegistry, createRetentionRunner, idempotencyRetentionPrune, jobRetentionPrune, outboxRetentionPrune, workflowSignalRetentionPrune,
 } from "@xonava/core/execution"
 
 const DAY = 24 * 60 * 60 * 1000
@@ -169,6 +187,7 @@ const retention = createRetentionRunner({
     idempotencyRetentionPrune(idempotencyStore, { retention: { completedTtlMs: 7 * DAY, abandonedTtlMs: DAY } }),
     outboxRetentionPrune(outboxStore, { publishedTtlMs: DAY }),
     auditRetentionPrune(auditRetentionStore, { olderThanMs: 400 * DAY }),
+    assertionRetentionPrune(assertionRetention, { olderThanMs: DAY }),
     workflowSignalRetentionPrune(workflowStore, { olderThanMs: 30 * DAY }),
   ],
   maxBatchesPerPrune: 20,
@@ -178,7 +197,7 @@ registry.register(retention.definition)
 // Create a system-scope schedule for retention.jobType (default "xonava.retention") with payload {} and a cron such as "17 3 * * *".
 ```
 
-- **Windows are yours.** Each prune takes its retention window explicitly and validates it with the port's own rules when you build it (for example job retention of at least a day), so a bad window fails at startup, not at 03:17. There are no default windows. Ready-made prunes exist for the job, job-progress, idempotency, outbox, inbox, outbox-table and audit ports; any `{ name, limit, run(limit) }` object is also a prune, which is how a custom store or a prune added later plugs in. To use one port with two windows, give each prune a distinct `name`.
+- **Windows are yours.** Each prune takes its retention window explicitly and validates it with the port's own rules when you build it (for example job retention of at least a day), so a bad window fails at startup, not at 03:17. There are no default windows. Ready-made prunes exist for the job, job-progress, idempotency, outbox, inbox, outbox-table, audit, D1 guard-row and workflow signal ports; any `{ name, limit, run(limit) }` object is also a prune, which is how a custom store or a prune added later plugs in. To use one port with two windows, give each prune a distinct `name`.
 - **Bounded batches.** A prune is called with its `limit` until a batch deletes fewer than `limit`. Each prune has its own budget of `maxBatchesPerPrune` batches (default 10) and `maxDurationMsPerPrune` (default 30 seconds, checked between batches, at least one batch runs), so a large backlog is drained over several runs and cannot starve the prunes after it. The job's cancellation signal also stops a run between batches.
 - **Report.** `runner.run()` returns, and the job stores as its result data, `{ ok, complete, deleted, prunes }`; each prune reports `deleted`, `batches`, `stoppedBy` (`drained`, `batches`, `time`, `aborted` or `error`), `moreRemaining` (stopped on a budget while the last batch was full) and, for the outbox table prune, `undelivered`. A growing `moreRemaining` means the schedule is too infrequent or the budgets too small for your write rate.
 - **One failure does not stop the rest.** A prune that throws (or reports an impossible count) is reported with its `error`, the other prunes still run, and the run is marked failed: the job fails (`maxAttempts` defaults to 1, the next occurrence retries). Calls are safe to repeat.

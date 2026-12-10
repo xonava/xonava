@@ -190,6 +190,7 @@ function childEnvironment(parent: InternalOperationRunContext, nestingDepth: num
     ...(parent.outboxSinkFactory !== undefined ? { outboxSinkFactory: parent.outboxSinkFactory } : {}),
     ...(parent.maskingKey !== undefined ? { maskingKey: parent.maskingKey } : {}),
     requireMutationPlan: parent.requireMutationPlan,
+    ...(parent.strictEffectTyping !== undefined ? { strictEffectTyping: parent.strictEffectTyping } : {}),
     ...(parent.onCommittedEffectFailure !== undefined ? { onCommittedEffectFailure: parent.onCommittedEffectFailure } : {}),
   }
 }

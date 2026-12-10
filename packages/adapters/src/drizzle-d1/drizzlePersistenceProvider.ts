@@ -3,7 +3,8 @@ import { sqliteTable, text, type AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import type { RunnableQuery } from "drizzle-orm/runnable-query"
 import type { DrizzleD1Database } from "drizzle-orm/d1"
 import { assertEntityVersionCanIncrement, type EntityVersion } from "@xonava/core/serialization"
-import type { PersistenceCapabilities } from "@xonava/core/persistence"
+import type { PersistenceCapabilities, RepositoryReadSource } from "@xonava/core/persistence"
+import { assertRepositoryReadSource } from "@xonava/core/persistence"
 import type { IoContext } from "@xonava/core/operation"
 import { assertTransactionIoActive } from "../drizzle-shared/transactionOutcome"
 import type { AtomicBatchCommand, AtomicBatchCommandResult, AtomicBatchPlan, AtomicBatchProvider, AtomicBatchResult, EntityDescriptor, PersistenceProvider, TenantScopedAtomicBatchCommandEncoder, TenantScopedWriteCommand, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
@@ -164,6 +165,11 @@ function validateEntityRegistration<T>(
 }
 
 export interface DrizzlePersistenceProviderArgs {
+  /**
+   * What D1 proves for a declared read consistency. D1 has one source and no interactive transactions, so `transaction` is
+   * never provable; `d1ReadSource()` declares the rest. Omitted: `strong` only, as before.
+   */
+  readSource?: RepositoryReadSource
   db: DrizzleD1Database<Record<string, never>> | DrizzleSessionLike | DrizzleD1Adapter
   registry: DrizzleEntityRegistry
   auditTable?: AnySQLiteTable
@@ -397,6 +403,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
   const auditMapper = args.mapAuditRecord ?? mapAuditRecord
   const repositoryDb: DrizzleSessionLike = adapter?.repository ?? (args.db as DrizzleSessionLike)
   const maxPageSize = validateD1ConfiguredLimit("maxPageSize", args.limits?.maxPageSize)
+  const readSource = assertRepositoryReadSource(args.readSource)
   const maxBindParams = validateD1ConfiguredLimit("maxBindParams", args.limits?.maxBindParams)
   const maxStatementBytes = validateD1ConfiguredLimit("maxStatementBytes", args.limits?.maxStatementBytes)
   const maxBatchItems = validateD1ConfiguredLimit("maxBatchItems", args.limits?.maxBatchItems)
@@ -444,6 +451,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
       columnMap: mapping.columnMap,
       ...(capabilities.maxPageSize !== undefined ? { maxPageSize: capabilities.maxPageSize } : {}),
       ...(args.constraintMap !== undefined ? { constraintMap: args.constraintMap } : {}),
+      readSource,
     }
     return createDrizzleRepository(repositoryArgs) as VersionedRepository<T, TId> | UnversionedRepository<T, TId>
   }
@@ -645,6 +653,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
             key: item.commit.key,
             fingerprint: item.commit.fingerprint,
             token: item.commit.token,
+            createdAtMs: d1CurrentEpochMilliseconds(),
           }) as unknown as RunnableQuery<unknown, "sqlite">
           // Durable commit receipt: proves the mutation committed and records
           // stable identity + obligations. It never stores a replayable result.
@@ -823,5 +832,6 @@ function createMutationAssertion(
     token: "",
     expectedAffectedRows,
     actualAffectedRows: sql`changes()`,
+    createdAtMs: d1CurrentEpochMilliseconds(),
   })
 }

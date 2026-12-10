@@ -15,13 +15,13 @@ A mutation with `idempotency: { mode: "derived" }` takes step 2 before step 1: i
 | 3 | Transaction begin | The reservation only. |
 | 4 | Pre-image authorization (`authorization.authorize`, which yields the plan) | The reservation only. A denial rolls back and releases the reservation. |
 | 5 | `before` hooks | The reservation only. |
-| 6 | Mutation (`execute`), including joined nested operations | Nothing: writes are uncommitted inside the transaction. |
+| 6 | Mutation (`execute`), including joined nested operations and `retry-safe` effects (they run when issued, once per attempt) | Nothing: writes are uncommitted inside the transaction. |
 | 7 | Post-image check (authorization dynamic-fact revalidation), then `after` (representation) hooks | Nothing. |
 | 8 | Audit write (atomic or outbox audit) | Nothing: staged in the transaction. |
 | 9 | Outbox append (durable effects) | Nothing: staged in the transaction. |
 | 10 | Commit markers, including the idempotency commit receipt and cache generation bumps | Nothing: staged in the transaction. |
 | 11 | Commit | The mutation, audit, outbox records and the idempotency commit receipt (`business-committed`), atomically. |
-| 12 | Post-commit work: `onBusinessResult`, `afterCommit` hooks, best-effort effects | As step 11. Failures are reported, never thrown (see [post-commit outcome contract](operations.md#post-commit-outcome-contract-normative)). |
+| 12 | Post-commit work: `onBusinessResult`, `afterCommit` hooks, `commit-only` and best-effort effects | As step 11. Failures are reported, never thrown (see [post-commit outcome contract](operations.md#post-commit-outcome-contract-normative)). |
 | 13 | Response serialization and physical cache invalidation | As step 11. |
 | 14 | Idempotency finalization (`complete`) | The replayable response; the reservation is `completed`. |
 | 15 | Response returned | As step 14. |
