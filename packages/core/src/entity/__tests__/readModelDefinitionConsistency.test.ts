@@ -20,7 +20,7 @@ describe("read model read consistency declaration", () => {
   })
   it("fails closed when no source can prove the declared class", () => {
     const refuse = (definition: Parameters<typeof defineReadModelDefinition>[0]) => { try { defineReadModelDefinition(definition) } catch (error) { return error } return undefined }
-    expect(refuse({ key: "a", sources: [replica], read: "strong" })).toBeInstanceOf(ReadConsistencyUnprovableError)
+    expect(refuse({ key: "a", sources: [replica], read: "strong" })).toMatchObject({ reason: "source-not-proven", message: expect.stringContaining("no source of read model 'a' proves it") })
     expect(refuse({ key: "a", sources: [replica], read: "transaction" })).toBeInstanceOf(ReadConsistencyUnprovableError)
     expect(refuse({ key: "a", sources: [replica], read: "session" })).toBeInstanceOf(ReadConsistencyUnprovableError)
     expect(refuse({ key: "a", sources: [{ ...primary, capabilities: { ...primary.capabilities, localTransactions: false } }], read: "transaction" })).toBeInstanceOf(Error)

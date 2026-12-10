@@ -28,13 +28,13 @@ async function outcome(run: () => Promise<unknown>): Promise<string> {
 }
 
 describe("selectReadSource agrees with the repository gate for one source", () => {
-  const cases: { readonly name: string; readonly source: RepositoryReadSource; readonly lag?: SourceLagPort; readonly inTransaction: boolean }[] = []
+  const cases: { readonly name: string; readonly source: RepositoryReadSource; readonly inTransaction: boolean }[] = []
   for (const inTransaction of [false, true]) {
     for (const proves of subsets(primaryProves)) cases.push({ name: `primary [${proves}] tx=${inTransaction}`, source: { topology: "primary", proves }, inTransaction })
     for (const proves of subsets(replicaProves)) {
       for (const [label, reading] of Object.entries(readings)) {
         const lag: SourceLagPort = { readLag: async () => reading }
-        cases.push({ name: `replica [${proves}] lag=${label} tx=${inTransaction}`, source: { topology: "replica", proves, ...(proves.includes("bounded-stale") ? { lag } : {}) }, lag: proves.includes("bounded-stale") ? lag : undefined, inTransaction })
+        cases.push({ name: `replica [${proves}] lag=${label} tx=${inTransaction}`, source: { topology: "replica", proves, ...(proves.includes("bounded-stale") ? { lag } : {}) }, inTransaction })
       }
     }
   }

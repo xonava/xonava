@@ -25,12 +25,11 @@ export interface CompiledReadModelDefinition {
 }
 
 function assertProvableBySomeSource(read: NormalizedReadConsistency, sources: readonly ReadModelSource[], key: string): void {
+  // Validation refuses a replica that lists strong, session or transaction and a primary that lists transaction without local
+  // transactions, so a listed class is a proven one.
   const proves = sources.some(({ capabilities }) => {
-    const topology = assertDatasourceReadCapabilities(capabilities, undefined, true)
-    if (!capabilities.readConsistency.includes(read.class)) return false
-    if (read.class === "transaction") return topology === "primary" && capabilities.localTransactions
-    if (read.class === "strong" || read.class === "session") return topology === "primary"
-    return true
+    assertDatasourceReadCapabilities(capabilities, undefined, true)
+    return capabilities.readConsistency.includes(read.class)
   })
   if (!proves) throw new ReadConsistencyUnprovableError(read.class, "source-not-proven", `no source of read model '${key}' proves it`)
 }
