@@ -9,7 +9,7 @@ import { DrizzlePgJobProgressStore, DrizzlePgWorkflowStore, PgAtomicRecordBacken
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
 import { pgCertificationUrl } from "./database.js"
-import { defineAdminAtomicityScenarios, defineJobAdminScenarios, defineOutboxAdminScenarios, defineWorkflowAdminScenarios, type AdminEnvironmentDriver } from "../shared/adminStores.js"
+import { defineAdminAtomicityScenarios, defineAdminConcurrencyScenarios, defineJobAdminScenarios, defineOutboxAdminScenarios, defineWorkflowAdminScenarios, type AdminEnvironmentDriver } from "../shared/adminStores.js"
 
 const SCHEMA = "df_admin_stores"
 const { jobs, jobExecutions: execs } = createPgFrameworkSchema({ schema: SCHEMA })
@@ -47,6 +47,7 @@ describe("PostgreSQL operator actions on the real stores", () => {
   defineWorkflowAdminScenarios(workflowsDriver)
   defineOutboxAdminScenarios(outboxDriver)
   defineAdminAtomicityScenarios({ label: "postgres", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
+  defineAdminConcurrencyScenarios({ label: "postgres", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
   describe("the pool shim", () => {
     const root = () => env.persistence as InteractiveTransactionProvider
     const probe = bindPgAdminPorts(({ pool: joined }) => ({ pool: joined }))

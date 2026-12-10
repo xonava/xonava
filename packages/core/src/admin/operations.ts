@@ -1,6 +1,8 @@
 import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError, ValidationError, executionScopesEqual, type ExecutionScope, type RequestContext } from "../domain"
 import { freezeRequestContext } from "../domain/requestContext"
 import { validateAdminPage } from "../domain/adminPaging"
+import { validateOutboxPrune } from "../events/durability/deliveryRetention"
+import { validateJobPrune } from "../execution/jobRetention"
 import { jobProgressRetentionPrune, jobRetentionPrune, outboxRetentionPrune, outboxTableRetentionPrune, workflowSignalRetentionPrune } from "../execution/retentionPrunes"
 import { DEFAULT_RETENTION_MAX_BATCHES, createRetentionRunner, type RetentionPrune } from "../execution/retentionRunner"
 import type { JobRequester } from "../execution/types"
@@ -8,9 +10,9 @@ import { createOperation } from "../operation/createOperation"
 import { createExecutionDeadline, type ExecutionDeadline, type IoContext } from "../operation/deadline"
 import { guardIo, type IoGuardBinding } from "../operation/ioGuard"
 import { IO_PORT_SPECS } from "../operation/ioPorts"
-import type { OperationDefinition } from "../operation/operationDefinition"
-import type { PersistenceProvider } from "../persistence"
-import { DEFAULT_ADMIN_TIMEOUT_MS, MAX_ADMIN_TIMEOUT_MS, checkJobPorts, checkOutboxPorts, checkWorkflowPorts, type AdminJobPorts, type AdminOutboxPorts, type AdminWorkflowPorts, type OperationsConfig } from "./config"
+import type { AtomicBatchPreparationContext, OperationDefinition } from "../operation/operationDefinition"
+import type { AtomicBatchCommand, PersistenceProvider } from "../persistence"
+import { DEFAULT_ADMIN_TIMEOUT_MS, MAX_ADMIN_TIMEOUT_MS, checkJobPorts, checkOutboxPorts, checkWorkflowPorts, type AdminBatchPlan, type AdminJobPorts, type AdminOutboxPorts, type AdminWorkflowPorts, type OperationsConfig } from "./config"
 import type { AdminAction, AdminActionName, AdminChangeResult, AdminJobScope, AdminPage, AdminPruneResult, AdminResult, JobView, OutboxView, WorkflowView } from "./types"
 import { DESTRUCTIVE_ADMIN_ACTIONS, isDestructiveAdminAction, parseAdminAction } from "./validate"
 import { jobView, outboxView, workflowView } from "./views"
@@ -42,6 +44,27 @@ interface Run {
   readonly now: () => Date
   /** The persistence of this operation: ports are bound to it, so their writes join the operation's transaction. */
   readonly persistence: PersistenceProvider
+  /**
+   * Set when the action runs as a semantic atomic batch (a persistence provider without interactive transactions): a change is
+   * planned through the ports' `batch` planners and its commands are collected here instead of being written by the stores.
+   */
+  readonly plan?: AtomicBatchCommand[]
+}
+
+/** The commands of a planned change join the operation's batch, in order; the plan's result is what the action reports on commit. */
+function planned<T>(run: Run, plan: AdminBatchPlan<T>): T {
+  run.plan!.push(...plan.commands)
+  return plan.result
+}
+
+function batchPlanners<T>(planners: T | undefined, what: string): T {
+  if (planners === undefined) throw new ConfigurationError(`The operations config plans no ${what}; the action is unavailable`)
+  return planners
+}
+
+/** What a planned prune reports: one batch ran, it is drained when it found nothing more than it deleted. */
+function plannedPruneResult(target: string, outcome: { readonly deleted: number; readonly drained: boolean }): AdminPruneResult {
+  return { target, deleted: outcome.deleted, batches: 1, moreRemaining: !outcome.drained, stoppedBy: outcome.drained ? "drained" : "batches" }
 }
 
 function guard<T extends object>(port: T, spec: object, run: Run): T { return guardIo(port, spec as never, run.binding) }
@@ -120,7 +143,9 @@ const handlers: Handlers = {
     const job = await guard(ports.store, IO_PORT_SPECS.jobStore, run).getById({ id: action.jobId, requester })
     if (job === null) throw new NotFoundError("Job not found")
     // The store decides in one compare-and-set on status and scope; a job a worker holds is never in a requeueable status.
-    const outcome = await guard(ports.admin, IO_PORT_SPECS.jobAdmin, run).requeue({ jobId: action.jobId, requester })
+    const outcome = run.plan === undefined
+      ? await guard(ports.admin, IO_PORT_SPECS.jobAdmin, run).requeue({ jobId: action.jobId, requester })
+      : planned(run, await guard(batchPlanners(ports.batch, "job batch planners"), IO_PORT_SPECS.jobAdminBatch, run).requeue({ job, requester, now: run.now() }))
     return outcome.applied ? { applied: true } : { applied: false, reason: outcome.reason ?? "INVALID_STATE", status: job.status }
   },
   async "jobs.cancel"(action, config, run) {
@@ -134,10 +159,19 @@ const handlers: Handlers = {
     if (leaseLive(job, run.now()) && action.force !== true) {
       throw new ConflictError(`Job is held by worker "${job.leaseOwner}" until ${job.leaseExpiresAt!.toISOString()}; cancelling fences that worker out. Pass force to cancel anyway.`)
     }
-    const outcome = await store.cancel({ jobId: action.jobId, requester, ...(action.reason === undefined ? {} : { reason: action.reason }) })
+    const reason = action.reason === undefined ? {} : { reason: action.reason }
+    const outcome = run.plan === undefined
+      ? await store.cancel({ jobId: action.jobId, requester, ...reason })
+      : planned(run, await guard(batchPlanners(ports.batch, "job batch planners"), IO_PORT_SPECS.jobAdminBatch, run).cancel({ job, requester, now: run.now(), ...reason }))
     return outcome.applied ? { applied: true } : { applied: false, reason: outcome.reason ?? "INVALID_STATE", status: job.status }
   },
   async "jobs.prune"(action, config, run) {
+    if (run.plan !== undefined) {
+      const planners = batchPlanners(jobPorts(config, run).batch, "job batch planners")
+      let window: { completedTtlMs: number; limit: number }
+      try { window = validateJobPrune({ completedTtlMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }) } catch (error) { return pruneBuildFailure(error) }
+      return plannedPruneResult("jobs", planned(run, await guard(planners, IO_PORT_SPECS.jobAdminBatch, run).prune({ ...window, now: run.now() })))
+    }
     const store = (config.jobs === undefined ? undefined : jobPorts(config, run).retention) ?? noPort("job retention port")
     return runPrune("jobs", () => jobRetentionPrune(guard(store, IO_PORT_SPECS.jobRetention, run), { completedTtlMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }), action.maxBatches, run)
   },
@@ -168,7 +202,9 @@ const handlers: Handlers = {
     const instance = await guard(ports.store, IO_PORT_SPECS.workflowStore, run).get(action.instanceId)
     if (instance === null || !inReach(run.request, instance.executionScope)) throw new NotFoundError("Workflow not found")
     // Compare-and-set on the status and the revision the store read: a worker that claimed or changed it meanwhile wins.
-    const applied = await guard(ports.admin, IO_PORT_SPECS.workflowAdmin, run).reopenCompensation(action.instanceId, run.now())
+    const applied = run.plan === undefined
+      ? await guard(ports.admin, IO_PORT_SPECS.workflowAdmin, run).reopenCompensation(action.instanceId, run.now())
+      : planned(run, await guard(batchPlanners(ports.batch, "workflow batch planners"), IO_PORT_SPECS.workflowAdminBatch, run).reopenCompensation({ instance, now: run.now() }))
     return applied ? { applied: true } : { applied: false, reason: "INVALID_STATE", status: instance.status }
   },
   async "workflows.cancel"(action, config, run) {
@@ -206,6 +242,10 @@ const handlers: Handlers = {
     const key = { messageId: action.messageId, scopeId: action.scopeId }
     const record = run.request.scope.kind === "tenant" && action.scopeId !== run.request.scopeId ? null : await guard(ports.store, IO_PORT_SPECS.outboxStore, run).get(key)
     if (record === null) throw new NotFoundError("Outbox delivery not found")
+    if (run.plan !== undefined) {
+      const applied = planned(run, await guard(batchPlanners(ports.batch, "outbox batch planners"), IO_PORT_SPECS.outboxAdminBatch, run).requeue({ key }))
+      return applied ? { applied: true } : { applied: false, reason: "INVALID_STATE", status: record.state }
+    }
     try {
       await guard(ports.admin, IO_PORT_SPECS.outboxAdmin, run).requeue(key)
     } catch (error) {
@@ -216,6 +256,12 @@ const handlers: Handlers = {
     return { applied: true }
   },
   async "outbox.prune"(action, config, run) {
+    if (run.plan !== undefined) {
+      const planners = batchPlanners(outboxPorts(config, run).batch, "outbox batch planners")
+      let window: { ttlMs: number; limit: number }
+      try { window = validateOutboxPrune({ publishedTtlMs: action.publishedTtlMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }) } catch (error) { return pruneBuildFailure(error) }
+      return plannedPruneResult("outbox", planned(run, await guard(planners, IO_PORT_SPECS.outboxAdminBatch, run).prune({ limit: window.limit, publishedTtlMs: window.ttlMs, now: run.now() })))
+    }
     const store = (config.outbox === undefined ? undefined : outboxPorts(config, run).retention) ?? noPort("outbox retention port")
     return runPrune("outbox", () => outboxRetentionPrune(guard(store, IO_PORT_SPECS.deliveryRetention, run), { publishedTtlMs: action.publishedTtlMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }), action.maxBatches, run)
   },
@@ -243,10 +289,11 @@ function definitionFor(name: AdminActionName, config: OperationsConfig): Operati
   const destructive = DESTRUCTIVE_ADMIN_ACTIONS.includes(name)
   const resourceType = RESOURCE_TYPES[name.split(".")[0]!]!
   const authorization = { authorize: async ({ operation, input }: { operation: import("../operation/operationContext").AuthorizationOperationContext; input: AdminAction }) => config.authorize({ action: input, operation }) }
-  const runOf = (context: { readonly request?: RequestContext | undefined; readonly signal: AbortSignal; readonly deadline: ExecutionDeadline; readonly persistence: unknown; readonly services: { readonly clock: { now(): Date } } }): Run => {
+  const group = name.split(".")[0] as "jobs" | "workflows" | "outbox"
+  const runOf = (context: { readonly request?: RequestContext | undefined; readonly signal: AbortSignal; readonly deadline: ExecutionDeadline; readonly persistence: unknown; readonly services: { readonly clock: { now(): Date } } }, plan?: AtomicBatchCommand[]): Run => {
     if (context.request === undefined) throw new ConfigurationError("An admin action runs only under an operator request")
     const clock = context.services.clock
-    return { request: context.request, io: { signal: context.signal, deadline: context.deadline }, binding: { clock, io: { signal: context.signal, deadline: context.deadline } }, deadline: context.deadline, now: () => clock.now(), persistence: destructive ? context.persistence as PersistenceProvider : config.environment.persistence }
+    return { request: context.request, io: { signal: context.signal, deadline: context.deadline }, binding: { clock, io: { signal: context.signal, deadline: context.deadline } }, deadline: context.deadline, now: () => clock.now(), persistence: destructive && plan === undefined ? context.persistence as PersistenceProvider : config.environment.persistence, ...(plan === undefined ? {} : { plan }) }
   }
   const perform = (input: AdminAction, context: Parameters<typeof runOf>[0]): Promise<AdminResult> => (handlers[name] as Handler<AdminActionName>)(input, config, runOf(context))
   const audit = {
@@ -262,7 +309,23 @@ function definitionFor(name: AdminActionName, config: OperationsConfig): Operati
     key, kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization,
     // The transactional audit record is required: a provider without an audit sink refuses the action instead of running it unaudited.
     audit: { ...audit, auditGuarantee: "atomic" },
-    execute: ({ operation, input }) => perform(input, operation)
+    execute: ({ operation, input }) => {
+      // Ports that are not on this operation's transaction would write apart from the audit record: the batch fallback below is their only way.
+      if (!config[group]!.joinsOperationTransaction) throw new ConfigurationError(unjoinedPortsMessage(group, name))
+      return perform(input, operation)
+    },
+    ...(config[group]?.atomicBatch === true ? {
+      // A persistence provider without interactive transactions commits the planned commands and the audit record as one batch.
+      atomicBatch: {
+        commands: "semantic" as const,
+        prepare: async ({ operation, input }: { operation: AtomicBatchPreparationContext<unknown>; input: AdminAction }) => {
+          const commands: AtomicBatchCommand[] = []
+          const context = { request: operation.request, signal: operation.signal, deadline: operation.deadline, persistence: config.environment.persistence, services: operation.services }
+          const result = await (handlers[name] as Handler<AdminActionName>)(input, config, runOf(context, commands))
+          return { commands, result }
+        },
+      },
+    } : {}),
   }
 }
 
@@ -278,10 +341,37 @@ function requirePorts(config: OperationsConfig, action: AdminAction): void {
     "workflows.prune-signals": ["signalRetention", "workflow signal retention port"], "outbox.prune": ["retention", "outbox retention port"], "outbox.prune-table": ["tableRetention", "outbox table retention port"],
   }
   const needed = retention[action.action]
-  if (needed !== undefined && probe()[needed[0]] === undefined) throw new ConfigurationError(`The operations config exposes no ${needed[1]}; ${action.action} is unavailable`)
+  // A planned prune reads and deletes through its planner, not through a retention port.
+  const planned = !binding.joinsOperationTransaction && binding.atomicBatch === true && BATCH_PLANNERS[action.action] !== undefined
+  if (needed !== undefined && !planned && probe()[needed[0]] === undefined) throw new ConfigurationError(`The operations config exposes no ${needed[1]}; ${action.action} is unavailable`)
   if (isDestructiveAdminAction(action) && !binding.joinsOperationTransaction) {
-    throw new ConfigurationError(`The ${noun} ports of this operations config do not join the operation's transaction, so ${action.action} could not commit atomically with its audit record; it is refused. Bind the stores to the operation's persistence (see the adapter's operation binding).`)
+    const planner = BATCH_PLANNERS[action.action]
+    const planners = binding.atomicBatch === true && planner !== undefined ? (probe().batch as Record<string, unknown> | undefined) : undefined
+    if (typeof planners?.[planner!] !== "function") throw new ConfigurationError(unjoinedPortsMessage(group, action.action, binding.atomicBatch === true))
   }
+}
+
+/** How often a planned action is planned again after a concurrent change, before the conflict is reported. */
+export const MAX_BATCH_ATTEMPTS = 4
+
+/** The conflict a provider reports when a conditional write of an atomic batch matched no row (the whole batch was rolled back). */
+function isBatchMiss(error: unknown): boolean {
+  if (!(error instanceof ConflictError)) return false
+  const reason = (error.details as { reason?: unknown } | undefined)?.reason
+  return reason === "mutation-assertion" || reason === "semantic-batch-miss"
+}
+
+/** The planner an action's change runs through when its ports plan atomic batches. An action without one cannot be made atomic on such ports. */
+const BATCH_PLANNERS: Partial<Readonly<Record<AdminActionName, string>>> = Object.freeze({
+  "jobs.retry": "requeue", "jobs.cancel": "cancel", "jobs.prune": "prune",
+  "workflows.retry": "reopenCompensation",
+  "outbox.retry": "requeue", "outbox.prune": "prune",
+})
+
+function unjoinedPortsMessage(group: string, action: string, planning = false): string {
+  const noun = group.replace(/s$/, "")
+  if (planning) return `The ${noun} ports of this operations config plan no atomic batch for ${action}, so it could not commit atomically with its audit record; it is refused. Only an action with a planner can run on ports that are not on the operation's transaction.`
+  return `The ${noun} ports of this operations config do not join the operation's transaction, so ${action} could not commit atomically with its audit record; it is refused. Bind the stores to the operation's persistence (see the adapter's operation binding).`
 }
 
 /**
@@ -305,7 +395,16 @@ export function createAdminRunner(config: OperationsConfig): AdminRunner {
         requestId: services.idGenerator(), correlationId: services.idGenerator(), signal, deadline: deadline.expiresAt.toISOString(),
       }), services.clock.now())
       const operation = createOperation(definitionFor(action.action, config))
-      return operation.run({ operation: { ...config.environment, request, signal, deadline }, input: action })
+      const run = () => operation.run({ operation: { ...config.environment, request, signal, deadline }, input: action })
+      if (config[action.action.split(".")[0] as "jobs"]?.atomicBatch !== true || !isDestructiveAdminAction(action)) return run()
+      // A planned change is a compare-and-set on the rows as they were read. When one moved before the batch committed, the batch
+      // wrote nothing, audit record included, and the action is planned again from the rows' new state: it then reports that state
+      // (usually not applied) exactly as a transaction that read it later would have.
+      for (let attempt = 1; ; attempt += 1) {
+        try { return await run() } catch (error) {
+          if (attempt >= MAX_BATCH_ATTEMPTS || !isBatchMiss(error)) throw error
+        }
+      }
     },
   })
 }

@@ -65,6 +65,21 @@ function classifyPgControl(text: string): "begin" | "commit" | "rollback" | unde
   return word === "BEGIN" || word === "START" ? "begin" : word === "ROLLBACK" || word === "ABORT" ? "rollback" : "commit"
 }
 
+/** The OID of `timestamptz`. The Drizzle session hands timestamps back as text, the pg pool as `Date`: the stores written for the pool expect `Date`. */
+const TIMESTAMPTZ_OID = 1184
+interface PgResult { rows: never[]; rowCount: number | null; fields?: readonly { readonly name: string; readonly dataTypeID: number }[] }
+
+function withTimestamps(result: PgResult): PgResult {
+  const columns = (result.fields ?? []).filter((field) => field.dataTypeID === TIMESTAMPTZ_OID).map((field) => field.name)
+  if (columns.length === 0) return result
+  const rows = result.rows.map((row) => {
+    const copy: Record<string, unknown> = { ...(row as Record<string, unknown>) }
+    for (const column of columns) if (typeof copy[column] === "string") copy[column] = new Date(copy[column] as string)
+    return copy
+  })
+  return { ...result, rows: rows as never[] }
+}
+
 /**
  * A pool-shaped view of one Drizzle database or transaction. Its `connect()` clients run on the same connection; their
  * `BEGIN`, `COMMIT` and `ROLLBACK` become a savepoint, its release and a rollback to it. Inside the operation's transaction, a
@@ -72,7 +87,7 @@ function classifyPgControl(text: string): "begin" | "commit" | "rollback" | unde
  * transaction (the read path) a transaction-control statement throws, so a write cannot silently run statement by statement.
  */
 export function pgPoolOverDatabase(db: Executor, inTransaction: boolean): PgOperationPool {
-  const run = async (text: string, values?: unknown[]) => (await db.execute(toSql(text, values))) as { rows: never[]; rowCount: number | null }
+  const run = async (text: string, values?: unknown[]) => withTimestamps((await db.execute(toSql(text, values))) as PgResult)
   const client = (): PgOperationClient => {
     const name = `xonava_op_${++savepoints}`
     return {

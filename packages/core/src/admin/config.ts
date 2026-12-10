@@ -1,13 +1,14 @@
 import { ConfigurationError, type CompiledRouteBindingRef, type RequestContext } from "../domain"
 import type { OutboxRetentionPort, OutboxTableRetentionPort } from "../events/durability/deliveryRetention"
 import type { OutboxAdminPort } from "../events/durability/outboxAdmin"
-import type { OutboxStore } from "../events/durability/outboxStore"
+import type { OutboxDeliveryKey, OutboxStore } from "../events/durability/outboxStore"
 import type { JobAdminPort } from "../execution/jobAdmin"
 import type { JobProgressRetentionPort, JobRetentionPort } from "../execution/jobRetention"
-import type { JobStore } from "../execution/types"
-import type { PersistenceProvider } from "../persistence"
+import type { IoArgs, JobRequester, JobStore, JobTransitionResult, StoredJob } from "../execution/types"
+import type { AtomicBatchCommand, PersistenceProvider } from "../persistence"
 import type { AuthorizationDecision, AuthorizationOperationContext, OperationEnvironment } from "../operation"
 import type { WorkflowSignalRetentionPort } from "../workflow/signalRetention"
+import type { WorkflowInstance } from "../workflow/types"
 import type { WorkflowStore } from "../workflow/store"
 import type { WorkflowAdminPort } from "../workflow/workflowAdmin"
 import type { AdminAction } from "./types"
@@ -22,7 +23,49 @@ import type { AdminAction } from "./types"
  */
 export interface AdminPortsBinding<T> {
   readonly joinsOperationTransaction: boolean
+  /**
+   * True when the ports carry `batch` planners, so an action that changes data can run as one semantic atomic batch together
+   * with its audit record on a persistence provider without interactive transactions (D1). The runner uses the planners only
+   * there; a binding that neither joins the transaction nor plans its writes serves reads and refuses every change.
+   */
+  readonly atomicBatch?: boolean
   bind(persistence: PersistenceProvider): T
+}
+
+/**
+ * What one planned change contributes to the operation's atomic batch: the semantic commands to run, in order, and the result the
+ * action reports when the batch commits. A change that does not apply (a job in the wrong status, a record that moved on) plans no
+ * commands and reports its not-applied result, which is audited like any other result. Every command is a compare-and-set: the batch
+ * aborts as a whole, with no audit record and no change, when its row is not as the planner read it, and the runner then runs the
+ * action again against the row's new state.
+ */
+export interface AdminBatchPlan<TResult> {
+  readonly commands: readonly AtomicBatchCommand[]
+  readonly result: TResult
+}
+
+/** How many rows a planned prune may change in its one batch, and the clock its window is judged by. */
+export interface AdminBatchPrune extends IoArgs {
+  readonly limit: number
+  readonly now: Date
+}
+
+export interface AdminBatchPruneOutcome { readonly deleted: number; readonly drained: boolean }
+
+export interface AdminJobBatchPlans {
+  requeue(args: IoArgs & { readonly job: StoredJob; readonly requester: JobRequester; readonly now: Date }): Promise<AdminBatchPlan<JobTransitionResult>>
+  cancel(args: IoArgs & { readonly job: StoredJob; readonly requester: JobRequester; readonly now: Date; readonly reason?: string }): Promise<AdminBatchPlan<JobTransitionResult>>
+  /** Plans the deletion of at most `limit` finished jobs whose completion is older than `completedTtlMs`, with their execution history. */
+  prune(args: AdminBatchPrune & { readonly completedTtlMs: number }): Promise<AdminBatchPlan<AdminBatchPruneOutcome>>
+}
+
+export interface AdminWorkflowBatchPlans {
+  reopenCompensation(args: IoArgs & { readonly instance: WorkflowInstance; readonly now: Date }): Promise<AdminBatchPlan<boolean>>
+}
+
+export interface AdminOutboxBatchPlans {
+  requeue(args: IoArgs & { readonly key: OutboxDeliveryKey }): Promise<AdminBatchPlan<boolean>>
+  prune(args: AdminBatchPrune & { readonly publishedTtlMs: number }): Promise<AdminBatchPlan<AdminBatchPruneOutcome>>
 }
 
 /** The job ports an operator tool uses: the application's own store, its operator extension, and the prune ports it implements. */
@@ -33,6 +76,8 @@ export interface AdminJobPorts {
   readonly retention?: JobRetentionPort
   /** Needed by `jobs.prune-progress`. */
   readonly progressRetention?: JobProgressRetentionPort
+  /** The planners of an `atomicBatchAdminPorts` binding. */
+  readonly batch?: AdminJobBatchPlans
 }
 
 export interface AdminWorkflowPorts {
@@ -40,6 +85,7 @@ export interface AdminWorkflowPorts {
   readonly admin: WorkflowAdminPort
   /** Needed by `workflows.prune-signals`. */
   readonly signalRetention?: WorkflowSignalRetentionPort
+  readonly batch?: AdminWorkflowBatchPlans
 }
 
 export interface AdminOutboxPorts {
@@ -49,6 +95,7 @@ export interface AdminOutboxPorts {
   readonly retention?: OutboxRetentionPort
   /** Needed by `outbox.prune-table` (delivered rows of the transactional outbox table). */
   readonly tableRetention?: OutboxTableRetentionPort
+  readonly batch?: AdminOutboxBatchPlans
 }
 
 /**
@@ -102,6 +149,7 @@ export function checkJobPorts(ports: AdminJobPorts): AdminJobPorts {
   methods(ports.admin, ["list", "requeue"], "jobs.admin")
   optionalMethods(ports.retention, ["prune"], "jobs.retention")
   optionalMethods(ports.progressRetention, ["prune"], "jobs.progressRetention")
+  batchMethods(ports, ["requeue", "cancel", "prune"], "jobs")
   return ports
 }
 
@@ -110,6 +158,7 @@ export function checkWorkflowPorts(ports: AdminWorkflowPorts): AdminWorkflowPort
   methods(ports.store, ["get", "cancel"], "workflows.store")
   methods(ports.admin, ["list", "reopenCompensation"], "workflows.admin")
   optionalMethods(ports.signalRetention, ["prune"], "workflows.signalRetention")
+  batchMethods(ports, ["reopenCompensation"], "workflows")
   return ports
 }
 
@@ -119,7 +168,12 @@ export function checkOutboxPorts(ports: AdminOutboxPorts): AdminOutboxPorts {
   methods(ports.admin, ["list", "requeue"], "outbox.admin")
   optionalMethods(ports.retention, ["prune"], "outbox.retention")
   optionalMethods(ports.tableRetention, ["prune"], "outbox.tableRetention")
+  batchMethods(ports, ["requeue", "prune"], "outbox")
   return ports
+}
+
+function batchMethods(ports: { readonly batch?: object | undefined }, names: readonly string[], label: string): void {
+  if (ports.batch !== undefined) methods(ports.batch, names, `${label}.batch`)
 }
 
 function optionalMethods(value: unknown, names: readonly string[], label: string): void {
@@ -145,6 +199,9 @@ export function defineOperationsConfig(config: OperationsConfig): Readonly<Opera
     if (typeof binding !== "object" || binding === null || typeof (binding as { bind?: unknown }).bind !== "function" || typeof (binding as { joinsOperationTransaction?: unknown }).joinsOperationTransaction !== "boolean") {
       throw new ConfigurationError(`${group} must be an AdminPortsBinding: { joinsOperationTransaction: boolean, bind(persistence) }`)
     }
+    const atomicBatch = (binding as { atomicBatch?: unknown }).atomicBatch
+    if (atomicBatch !== undefined && typeof atomicBatch !== "boolean") throw new ConfigurationError(`${group}.atomicBatch must be a boolean`)
+    if (atomicBatch === true && (binding as { joinsOperationTransaction: boolean }).joinsOperationTransaction) throw new ConfigurationError(`${group} cannot both join the operation's transaction and plan atomic batches: bind it one way`)
   }
   return Object.freeze({ ...config })
 }
@@ -156,4 +213,15 @@ export function defineOperationsConfig(config: OperationsConfig): Readonly<Opera
  */
 export function staticAdminPorts<T extends object>(ports: T): AdminPortsBinding<T> {
   return { joinsOperationTransaction: false, bind: () => ports }
+}
+
+/**
+ * Ports whose changes run as one semantic atomic batch with the action's audit record, for a persistence provider without
+ * interactive transactions (D1). The ports carry `batch` planners that read the row an action changes and return the
+ * compare-and-set commands; reads go through the ports as usual. An action the planners do not cover is refused like any
+ * action on `staticAdminPorts`. Under a persistence provider that has interactive transactions these ports are refused for every
+ * change: the stores are not on the operation's transaction, so the batch fallback is the only way they could commit with the audit.
+ */
+export function atomicBatchAdminPorts<T extends object>(ports: T): AdminPortsBinding<T> {
+  return { joinsOperationTransaction: false, atomicBatch: true, bind: () => ports }
 }

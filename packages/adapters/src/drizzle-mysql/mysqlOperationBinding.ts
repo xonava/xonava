@@ -30,11 +30,17 @@ export interface MySqlOperationStores {
 
 interface Executor { execute(query: SQL): Promise<unknown> }
 
+/** One bound value as mysql2's `query` writes it: an array is a list (`a, b`), a nested array a parenthesized one (`(a, b), (c, d)`). Drizzle would parenthesize every array, which turns `IN (?)` into `IN ((a, b))`. */
+function toValue(value: unknown): SQL {
+  if (!Array.isArray(value)) return sql`${value}`
+  return sql.join(value.map((entry) => (Array.isArray(entry) ? sql`(${toValue(entry)})` : sql`${entry}`)), sql.raw(", "))
+}
+
 function toSql(text: string, values: readonly unknown[] = []): SQL {
   const parts = text.split("?")
   if (parts.length - 1 !== values.length) throw new RangeError(`${parts.length - 1} placeholders for ${values.length} values`)
   const chunks: SQL[] = []
-  parts.forEach((part, index) => { chunks.push(sql.raw(part)); if (index < values.length) chunks.push(sql`${values[index]}`) })
+  parts.forEach((part, index) => { chunks.push(sql.raw(part)); if (index < values.length) chunks.push(toValue(values[index])) })
   return sql.join(chunks, sql.raw(""))
 }
 
