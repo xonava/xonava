@@ -84,6 +84,7 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | MySQL      | `0011_utc_timestamp_defaults.sql`      | Yes (0.5.0); changes six `DATETIME(3)` column defaults from `CURRENT_TIMESTAMP(3)` to `(UTC_TIMESTAMP(3))` so a row inserted without an explicit time gets UTC in any session zone. Metadata only (no rebuild). Needs MySQL 8.0.13 or later (expression defaults); apply it after `0010` |
 | PostgreSQL | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; the schedule store requires both in its column map since 0.5.0), and `closed_at` and `closed_reason` to `workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them); apply it after `0010` |
 | D1         | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; the schedule store requires both in its column map since 0.5.0), and `closed_at_ms` and `closed_reason` to `framework_workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them), and creates `job_progress`, the table the D1 job progress store uses (copying the progress rows of jobs that exist in `jobs`); apply it after `0010` |
+| D1         | `0012_assertion_retention.sql`         | Yes (0.6.1; the schema version check lists it); adds `created_at_ms` to `idempotency_assertions` (map it as `createdAtMs`; the Drizzle export does), which the batches now stamp and the guard retention prune reads; apply it after `0011` (see [Upgrading to 0.6.1](#upgrading-to-061-d1-guard-row-retention)) |
 | MySQL      | `0012_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules`, which the schedule store reads, and `closed_at` and `closed_reason` to `workflow_signals` with the key that excludes closed receipts (the workflow store reads them; the key swap rebuilds that index), and `created_at` to `outbox` (`DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3))`, backfilled from `occurred_at`; needs MySQL 8.0.13 or later); apply it once, after `0011` |
 | MySQL      | `0013_idempotency_scope_width.sql`     | Yes (0.5.0; the schema version check lists it); widens `idempotency.scope`, `jobs.idempotency_scope` and `outbox.idempotency_scope` from `VARCHAR(255)` to `VARCHAR(512)` (a tenant HTTP write scope holds the tenant's scope id twice). Rebuilds the `(scope, key)` keys in place (plan the window on large tables); `(512 + 255) x 4 = 3068` bytes stays within InnoDB's 3072-byte key limit. Apply it after `0012`, before 0.5.0 workers write |
 
@@ -212,6 +213,23 @@ Integration tests check them against the shipped migrations on every database. L
   drizzle-kit migration.
 - **D1 text primary keys** are declared `NOT NULL` by drizzle-kit; the reference files leave them nullable
   (SQLite's legacy rule). The stores never write a `NULL` key, so both behave the same.
+
+### Upgrading to 0.6.1: D1 guard row retention
+
+Every D1 atomic batch that runs a conditional write (a mutation-assertion guard on update and delete) or an idempotency commit writes one
+row to `idempotency_assertions`, and no statement deleted one: the table grew with every committed update, delete and idempotent commit.
+`0012` adds `created_at_ms` (nullable, epoch milliseconds, no default, so no rows are rewritten), and the batches stamp it. The new
+`assertionRetentionPrune` (`@xonava/core/execution`) over `createDrizzleD1AssertionRetention` (`@xonava/adapters/drizzle-d1`) deletes
+guard rows older than a window you choose, at most `limit` per call, and it is opt-in: nothing is deleted until you schedule it.
+
+- **Apply `0012` before you run 0.6.1 workers.** The guard insert of 0.6.1 writes `created_at_ms`, and the schema version check with `columns: true`
+  compares the column. The statement is not re-runnable on its own (SQLite cannot guard `ADD COLUMN`): apply it once.
+- **Rows written before `0012` are NULL.** A NULL `created_at_ms` is treated as expired, so the first run after the upgrade
+  drains the backlog in bounded batches.
+- **Nothing reads a guard row.** The ownership fence checks `idempotency_receipts`, and a batch checks its own guard within the same statement group,
+  so pruning a guard row cannot change the outcome of a batch in flight (an integration test prunes every guard row and overlaps prunes with running
+  batches). Choosing the window is still your decision.
+- **Not evidence.** Unlike audit records, guard rows carry no business meaning, so there is no default window and no compliance rule attached.
 
 ### Upgrading to 0.5.0: idempotency scopes
 
@@ -559,7 +577,7 @@ existing `signal` and numeric `deadline` options. The atomic-batch execution met
   `Date` or byte array inside them is copied, not frozen). D1 caveats: every update or delete adds a guard
   statement, so a batch holds about half as many of them as `maxBatchItems` (100) suggests and is refused
   by the limit check before it runs; the guard row (`__mutation__` in the assertion table) of a committed
-  update or delete stays behind and is not pruned by the framework; update and delete need
+  update or delete is kept until you schedule `assertionRetentionPrune` (0.6.1; see [upgrading to 0.6.1](#upgrading-to-061-d1-guard-row-retention)); update and delete need
   `mutationAssertionTable` (inserts do not); D1's JSON transport carries neither integers beyond 2^53 nor
   byte arrays. MySQL counts a matched row, so an update that changes nothing is still a match. PostgreSQL
   and MySQL offer the capability outside a transaction only, and their audit, outbox, idempotency and

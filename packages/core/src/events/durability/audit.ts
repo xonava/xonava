@@ -158,6 +158,13 @@ export interface AuditRetentionPort {
   prune(request: AuditPruneRequest, io?: IoContext): Promise<AuditPruneResult>
 }
 
+/**
+ * A store that deletes the guard rows of D1 atomic batches (the mutation-assertion and idempotency-commit rows of
+ * `idempotency_assertions`). Guard rows are not evidence, so the window is an operational choice; the request, the result and
+ * the limits are the audit prune's, so the same validation and batch rules apply.
+ */
+export type AssertionRetentionPort = AuditRetentionPort
+
 export interface ValidatedAuditPrune {
   readonly olderThanMs: number
   readonly limit: number

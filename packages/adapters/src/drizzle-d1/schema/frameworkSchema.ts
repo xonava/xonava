@@ -7,7 +7,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../.
  * The D1 reference migrations (`migrations/d1/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention"])
+export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention"])
 
 /**
  * Default physical names of the D1 framework tables, as the reference migrations create them. The workflow, progress, record,
@@ -211,6 +211,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
   }, (t) => [uniqueIndex(`${names.idempotencyReceipts}_scope_key_uq`).on(t.scope, t.key)])
 
   // Carries the adapter-owned capability token: the `idempotency_assertions_ownership_fence` trigger of the reference migration is installed.
+  // Guard rows (idempotency commits and `__mutation__` guards) are written with createdAtMs (0012) and pruned by the assertion retention.
   const idempotencyAssertions = Object.assign(sqliteTable(names.idempotencyAssertions, {
     scope: text("scope"),
     key: text("key"),
@@ -218,6 +219,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     token: text("token"),
     expectedAffectedRows: number("expected_affected_rows"),
     actualAffectedRows: number("actual_affected_rows"),
+    createdAtMs: number("created_at_ms"),
   }, () => [check(`${names.idempotencyAssertions}_check`, sql.raw("expected_affected_rows IS NULL OR expected_affected_rows = actual_affected_rows"))]), { idempotencyAssertionCapability: D1_IDEMPOTENCY_ASSERTION_CAPABILITY })
 
   const auditRecords = sqliteTable(names.auditRecords, {
