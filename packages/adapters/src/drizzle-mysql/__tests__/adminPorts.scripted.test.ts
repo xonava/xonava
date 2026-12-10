@@ -117,9 +117,9 @@ describe("MySQL atomic record backend list", () => {
     const page = await store.list({ state: "dead_lettered" })
     expect(page.records).toEqual([dead])
     expect(page.nextCursor).toBeNull()
-    expect(await store.requeue({ messageId: "o1", scopeId: "s" })).toMatchObject({ state: "pending", attempt: 0 })
+    expect(await store.requeue({ messageId: "o1", scopeId: "s" as never })).toMatchObject({ state: "pending", attempt: 0 })
     const update = calls.find((call) => sql(call).startsWith("UPDATE atomic_records"))!
     expect(JSON.parse(update.params[0] as string)).toMatchObject({ state: "pending", attempt: 0, claim: null })
-    await expect(createMySqlOutboxStore(createScriptedMySqlPool((call) => (call.sql.includes("FOR UPDATE") ? [{ record: null }] : [{ now: 0 }])).pool as never).requeue({ messageId: "x", scopeId: "s" })).rejects.toBeInstanceOf(ConflictError)
+    await expect(createMySqlOutboxStore(createScriptedMySqlPool((call) => (call.sql.includes("FOR UPDATE") ? [{ record: null }] : [{ now: 0 }])).pool as never).requeue({ messageId: "x", scopeId: "s" as never })).rejects.toBeInstanceOf(ConflictError)
   })
 })

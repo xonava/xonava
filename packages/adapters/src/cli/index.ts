@@ -3,3 +3,4 @@ export { classifyFailure, EXIT, type Classified, type ExitCode } from "./exitCod
 export { loadConfigModule } from "./loadConfig"
 export { renderResult } from "./render"
 export { runCli, type CliIo, type LoadedOperations } from "./run"
+export { main, type CliProcess } from "./main"

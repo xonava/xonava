@@ -103,8 +103,8 @@ describe("D1 outbox store admin port", () => {
   const SCOPE_B = encodeExecutionScopeId({ kind: "application", applicationKey: "b" })
   const backend = () => new D1AtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ database: d1 as never, table: "outbox_records", encodeKey: (key) => `${key.scopeId}:${key.messageId}` })
   const store = () => createDrizzleD1OutboxStore(backend())
-  const record = (messageId: string, scopeId: string): OutboxDeliveryRecord => ({ envelope: { messageId, eventType: "order.placed", payloadVersion: 1, payload: { n: 1 } } as never, scopeId, idempotencyKey: `k-${messageId}`, state: "pending", attempt: 0, claim: null }) as OutboxDeliveryRecord
-  async function deadLetter(messageId: string, scopeId: string) {
+  const record = (messageId: string, scopeId: typeof SCOPE_A): OutboxDeliveryRecord => ({ envelope: { messageId, eventType: "order.placed", payloadVersion: 1, payload: { n: 1 } } as never, scopeId, idempotencyKey: `k-${messageId}`, state: "pending", attempt: 0, claim: null }) as unknown as OutboxDeliveryRecord
+  async function deadLetter(messageId: string, scopeId: typeof SCOPE_A) {
     const key = { messageId, scopeId }
     await store().append(record(messageId, scopeId))
     const claimed = await store().claim(key, "w1", 60_000)
