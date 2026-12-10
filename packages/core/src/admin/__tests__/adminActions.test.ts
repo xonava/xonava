@@ -206,7 +206,7 @@ describe("workflows", () => {
 
   it("shows variables only on request and no lease secrets", async () => {
     const h = harness({ workflowSeed: [workflow("a", { claimToken: "tok-9", leaseOwner: "w" })] })
-    const plain = await run(h, { action: "workflows.get", instanceId: "a" }) as Record<string, unknown>
+    const plain = await run(h, { action: "workflows.get", instanceId: "a" }) as unknown as Record<string, unknown>
     expect(plain).not.toHaveProperty("variables")
     expect(JSON.stringify(plain)).not.toContain("tok-9")
     expect(await run(h, { action: "workflows.get", instanceId: "a", includeVariables: true })).toMatchObject({ variables: { amount: 1 } })
@@ -416,7 +416,7 @@ describe("cancellation and deadlines", () => {
   it("passes the run's signal and deadline to every port call", async () => {
     const h = harness({ jobSeed: [job("j1", { status: "failed" })] })
     await run(h, { action: "jobs.retry", jobId: "j1", confirm: true })
-    for (const spy of [h.jobs.store.getById, h.jobs.admin.requeue]) {
+    for (const spy of [h.jobs.store.getById, h.jobs.admin.requeue] as { mock: { calls: unknown[][] } }[]) {
       const args = spy.mock.calls[0]![0] as { io?: { signal?: AbortSignal; deadline?: unknown } }
       expect(args.io?.signal).toBeInstanceOf(AbortSignal)
       expect(args.io?.deadline).toBeDefined()
