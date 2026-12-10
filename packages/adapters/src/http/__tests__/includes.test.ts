@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { ConfigurationError, Predicate } from "@xonava/core/domain"
+import { resolveRequestedIncludes } from "../crudHandlers/includes"
 import { harness, json, entities, type Row } from "./includeFixture"
 
 async function detail(h: ReturnType<typeof harness>, id: string, query = "") {
@@ -254,6 +255,7 @@ describe("construction fails closed", () => {
 
   it("refuses to include an entity that audits reads when no audit sink is configured", () => {
     expect(() => harness({ entityOptions: { readAudit: true } })).toThrow(ConfigurationError)
+    expect(() => harness({ entityOptions: { readAudit: true } })).toThrow(/which audits reads, but no auditSinkFactory was provided/)
   })
 })
 
@@ -265,6 +267,51 @@ describe("read audit", () => {
     const audit = records.filter((record) => record.action === "organization.readList")
     expect(audit).toHaveLength(1)
     expect(audit[0].metadata).toMatchObject({ via: "include", resultCount: 1 })
+    expect(audit[0]).toMatchObject({ resourceType: "organization", resourceId: "", tenantId: "t1" })
+    expect(audit[0].actor).toBeDefined()
+  })
+
+  it("writes no read audit for an included entity that does not audit reads", async () => {
+    const records: any[] = []
+    const h = harness({ auditRecords: records })
+    await detail(h, "u1", "?include=org,posts")
+    expect(records.filter((record) => String(record.action).endsWith(".readList"))).toEqual([])
+  })
+
+  it("counts the rows read for each audited target", async () => {
+    const records: any[] = []
+    const h = harness({ entityOptions: { readAudit: true }, auditRecords: records })
+    await list(h, "?include=org&pageSize=10")
+    expect(records.filter((record) => record.action === "organization.readList").map((record) => record.metadata.resultCount)).toEqual([2])
+  })
+})
+
+describe("how the included rows are queried", () => {
+  it("looks the keys up with a sorted offset page and the target's own scope", async () => {
+    const h = harness()
+    await detail(h, "u1", "?include=posts")
+    const lookup = h.store.calls.find((call) => call.entity === "post" && call.method === "findMany")!
+    expect(lookup.sort).toEqual([{ field: "id", direction: "asc" }])
+    expect(lookup.pagination).toEqual({ kind: "offset", page: 1, pageSize: 100 })
+    const text = JSON.stringify(lookup.filter)
+    expect(text).toContain("authorId")
+    expect(text).toContain("tenantId")
+    expect(text).toContain("t1")
+  })
+
+  it("applies the read policy's row predicate to the lookup, not only afterwards", async () => {
+    const h = harness({ policies: { post: { rows: Predicate.neq("title", "Two") } } })
+    await detail(h, "u1", "?include=posts")
+    const lookup = h.store.calls.find((call) => call.entity === "post" && call.method === "findMany")!
+    expect(JSON.stringify(lookup.filter)).toContain("Two")
+  })
+})
+
+describe("resolveRequestedIncludes", () => {
+  it("says why an include is refused", () => {
+    expect(resolveRequestedIncludes(undefined, "list", [])).toBeUndefined()
+    expect(() => resolveRequestedIncludes(undefined, "list", ["org", "posts"])).toThrow(/include must be given once/)
+    expect(() => resolveRequestedIncludes(undefined, "list", ["org"])).toThrow(/include is not available on this route/)
   })
 })
 

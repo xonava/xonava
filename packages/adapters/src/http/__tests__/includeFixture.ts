@@ -39,7 +39,7 @@ export async function bundle(moduleKey: string, policy: Policy = {}) {
 
 /** Plain-row persistence over named tables. It applies the filter it is given and nothing else; scoping is the framework's job. */
 export function memoryPersistence(tables: Record<string, Row[]>, options: { readonly ignoreFilter?: ReadonlySet<string> } = {}) {
-  const calls: Array<{ entity: string; method: string; filter?: PredicateNode }> = []
+  const calls: Array<{ entity: string; method: string; filter?: PredicateNode; sort?: unknown; pagination?: unknown }> = []
   const repositories = new Map<string, unknown>()
   const select = (name: string, filter?: PredicateNode) => (tables[name] ?? []).filter((row) => options.ignoreFilter?.has(name) || !filter || evaluatePredicate(row, filter))
   const repository = (entity: EntityDescriptor<Row>) => {
@@ -50,7 +50,7 @@ export function memoryPersistence(tables: Record<string, Row[]>, options: { read
       findById: vi.fn(async (id: string) => { calls.push({ entity: entity.name, method: "findById" }); return (tables[entity.name] ?? []).find((row) => row[pk] === id) ?? null }),
       findOneWhere: vi.fn(async (filter: PredicateNode) => { calls.push({ entity: entity.name, method: "findOneWhere", filter }); return select(entity.name, filter)[0] ?? null }),
       findMany: vi.fn(async (query?: { filter?: PredicateNode; sort?: Array<{ field: string; direction: string }>; pagination?: { page?: number; pageSize?: number } }) => {
-        calls.push({ entity: entity.name, method: "findMany", ...(query?.filter ? { filter: query.filter } : {}) })
+        calls.push({ entity: entity.name, method: "findMany", ...(query?.filter ? { filter: query.filter } : {}), ...(query?.sort ? { sort: query.sort } : {}), ...(query?.pagination ? { pagination: query.pagination } : {}) })
         const rows = select(entity.name, query?.filter)
         const field = query?.sort?.[0]?.field ?? pk
         const direction = query?.sort?.[0]?.direction === "desc" ? -1 : 1

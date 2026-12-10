@@ -42,6 +42,7 @@ import type {
   CrudShared,
   AuditObject,
   CrudOptions,
+  CrudRoutesConfig,
   MutationResult,
   SelectableRow,
 } from "./types"
@@ -567,6 +568,16 @@ export function buildScopeCacheTags(tag: string, context: RequestContext): strin
     : [`${tag}:${context.scopeId}`, `scope:${context.scopeId}`, tag]
   // A module tag named "scope" would otherwise repeat the scope tag.
   return [...new Set(tags)]
+}
+
+/** Whether the entity's policy asks for a capability check and under which key. */
+export function capabilityModeOf(options: Pick<CrudOptions<any, any, any, any, any>, "policy">): { enabled: boolean; key: string | undefined } {
+  return options.policy.skipCapabilityCheck === true ? { enabled: false, key: undefined } : options.policy.customCapabilityKey ? { enabled: true, key: options.policy.customCapabilityKey } : { enabled: false, key: undefined }
+}
+
+/** The CRUD routes an entity enables. */
+export function crudRoutesOf(options: Pick<CrudOptions<any, any, any, any, any>, "routes">): CrudRoutesConfig {
+  return { list: options.routes?.list !== false, detail: options.routes?.detail !== false, create: options.routes?.create !== false, update: options.routes?.update !== false, delete: options.routes?.delete !== false }
 }
 
 export function createShared<

@@ -30,7 +30,7 @@ import type { PersistenceProvider } from "@xonava/core/persistence"
 import { internalRepositoryForDescriptor } from "../../repository/dynamicRepository"
 import type { AbacBundle } from "../../server"
 import type { CrudOptions, CrudShared, SelectableRow } from "./types"
-import { withScopedPersistence, createShared, getRequestIp } from "./shared"
+import { capabilityModeOf, createShared, crudRoutesOf, getRequestIp, withScopedPersistence } from "./shared"
 
 type AnyCompiled = CompiledEntityDefinition<any, any, any, any, any, any, any>
 type AnyOptions = CrudOptions<any, any, any, any, any>
@@ -39,10 +39,6 @@ type AnyOptions = CrudOptions<any, any, any, any, any>
 export interface CrudIncludeConfig {
   readonly root: AnyCompiled
   readonly targets: ReadonlyMap<RelationTargetDefinition, AnyOptions>
-}
-
-function capabilityModeOf(options: AnyOptions): { enabled: boolean; key: string | undefined } {
-  return options.policy.skipCapabilityCheck === true ? { enabled: false, key: undefined } : options.policy.customCapabilityKey ? { enabled: true, key: options.policy.customCapabilityKey } : { enabled: false, key: undefined }
 }
 
 /**
@@ -131,7 +127,7 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
     if (this.access.has(target)) return
     const options = this.config.targets.get(target)
     if (!options) throw new ConfigurationError(`Entity "${target.entity.name}" is not an include target of this route.`)
-    const routes = { list: options.routes?.list !== false, detail: options.routes?.detail !== false, create: false, update: false, delete: false }
+    const routes = crudRoutesOf(options)
     const shared = createShared(options, routes, capabilityModeOf(options))
     const bundle = await shared.enforceReadAccess(this.request, this.context)
     const readScope = shared.buildReadScope(bundle)
