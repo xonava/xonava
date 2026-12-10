@@ -666,8 +666,10 @@ None at present.
   counted by the target's own rate limits, only by the include budget. Included rows bypass the read cache. Targets
   with `projectResult` hooks cannot be included. Index the target's `targetKey` (with the tenant column first for a
   tenant-scoped entity); the framework does not create indexes. A request with `include` to a route that has no
-  allowlist is 400, where earlier versions ignored the parameter. The typed client types relations only through its
-  type argument.
+  allowlist is 400, where earlier versions ignored the parameter. The typed client infers included relations only from
+  a definition whose relation types TypeScript can infer or that carries them as explicit type arguments; a definition
+  declared with explicit row type arguments alone needs the override type argument on the read (see
+  [typed relations](spec/relations.md#typed-relations)).
 
 ## Jobs and schedules
 

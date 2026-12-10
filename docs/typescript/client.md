@@ -50,6 +50,28 @@ const again = await client.orders.create(body, { idempotencyKey: key })
 
 A key reused with a different body is refused with 409 `CONFLICT`.
 
+## Includes and relation types
+
+`get` and `list` take `include`, the relation paths the entity allowlists for that route. A path outside the allowlist is a compile-time error, and the client refuses it again before sending. The result carries the relations asked for, typed from the definition:
+
+```ts
+const result = await client.posts.get(id, { include: ["author", "comments", "comments.author"] })
+if (result.ok) {
+  result.data.author            // CrudRecord<Author> | null   (to-one)
+  result.data.comments          // readonly CrudRecord<Comment>[]   (to-many)
+  result.data.comments[0]?.author
+}
+// client.posts.get(id, { include: ["tags"] })   // error: "tags" is not allowlisted for detail
+```
+
+Each requested relation is present (`null` or `[]` when nothing is readable); fields of the related records are optional like the root's. Relation names, cardinality, targets and the allowlist are carried in the definition's type; see [typed relations](../spec/relations.md#typed-relations). TypeScript infers them only when `defineEntity` is called without explicit type arguments; with explicit row types (`defineEntity<Row, Create, Update>`), pass `Relations` and `Includes` as the eighth and ninth type arguments, or name the relations at the call site as an override:
+
+```ts
+const result = await client.orders.get<{ twin: CrudRelationOne<Order> }>(id, { include: ["twin"] })
+```
+
+The override is a second overload: `include` is then a plain string list, checked at runtime.
+
 ## What the client needs at runtime
 
 The client reads compiled definitions and route bindings, the same objects the server mounts. Import them from a module the browser can load, or build the client on the server or in a worker. `describeCrudClient(resources)` lists the operations the client exposes (path, method, idempotency policy, version header, outcomes), which is what the agreement test compares with the document.

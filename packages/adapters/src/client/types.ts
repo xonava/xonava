@@ -1,4 +1,4 @@
-import type { CompiledEntityDefinition } from "@xonava/core/entity"
+import type { CompiledEntityDefinition, RELATION_TYPES } from "@xonava/core/entity"
 import type { CrudRouteBindings } from "../server"
 
 /** A mounted `CRUD()` module as the client reads it: the compiled entity definition and the compiled route bindings. */
@@ -30,20 +30,52 @@ export interface CrudCallOptions {
 
 /**
  * Options of a read. `include` names relation paths the entity allowlists for that route (`posts`, `posts.author`); the client
- * refuses a path the entity does not allowlist before sending. The relations that come back are typed through the optional
- * `TRelations` type argument of `get` and `list` (see {@link CrudRecordWith}), because a relation's target type is not part of
- * the entity definition's type.
+ * refuses a path the entity does not allowlist before sending. With a definition whose relation types were inferred (see
+ * {@link CrudIncludedRelations}) the paths are typed as the route's allowlist and the relations that come back are typed from
+ * them; with the `TRelations` override they are plain strings.
  */
-export interface CrudReadOptions extends CrudCallOptions {
-  readonly include?: readonly string[]
+export interface CrudReadOptions<TInclude extends readonly string[] = readonly string[]> extends CrudCallOptions {
+  readonly include?: TInclude
 }
 
-/** A to-one relation as it arrives: the related record the caller may read, or `null`. */
-export type CrudRelationOne<TTarget> = CrudRecord<TTarget> | null
+/** A to-one relation as it arrives: the related record the caller may read, with its own included relations, or `null`. */
+export type CrudRelationOne<TTarget, TRelations extends object = object> = CrudRecordWith<TTarget, TRelations> | null
 /** A to-many relation as it arrives: the related records the caller may read, possibly none. */
-export type CrudRelationMany<TTarget> = readonly CrudRecord<TTarget>[]
-/** A record with the relations that were asked for: `get<{ posts: CrudRelationMany<Post> }>(id, { include: ["posts"] })`. */
-export type CrudRecordWith<TRow, TRelations extends object = object> = CrudRecord<TRow> & { readonly [K in keyof TRelations]?: TRelations[K] }
+export type CrudRelationMany<TTarget, TRelations extends object = object> = readonly CrudRecordWith<TTarget, TRelations>[]
+/**
+ * A record with the relations that were asked for. The server attaches every requested relation (`null` or `[]` when nothing
+ * is readable), so each is present, not optional. An explicit override reads `get<{ posts: CrudRelationMany<Post> }>(id, ...)`.
+ */
+export type CrudRecordWith<TRow, TRelations extends object = object> = [keyof TRelations] extends [never] ? CrudRecord<TRow> : CrudRecord<TRow> & { readonly [K in keyof TRelations]: TRelations[K] }
+
+type RelationTypes<TDefinition> = TDefinition extends { readonly [RELATION_TYPES]?: infer TCarrier } ? NonNullable<TCarrier> : never
+type RelationsOf<TDefinition> = RelationTypes<TDefinition> extends { readonly relations: infer TRelations } ? TRelations : {}
+
+/** The include paths a definition allowlists for a route (`list` or `detail`), as the literal union; `never` when it allowlists none. */
+export type CrudIncludePaths<TDefinition, TRoute extends "list" | "detail"> =
+  RelationTypes<TDefinition> extends { readonly includes: infer TIncludes }
+    ? TIncludes extends { readonly [K in TRoute]: readonly (infer TPath)[] } ? TPath & string : never
+    : never
+
+type HeadOf<TPath extends string> = TPath extends `${infer THead}.${string}` ? THead : TPath
+type TailsOf<TPath extends string, TName extends string> = TPath extends `${TName}.${infer TRest}` ? TRest : never
+type TargetRows<TTarget> = TTarget extends CompiledEntityDefinition<any, any, any, infer TList, infer TDetail, any, any> ? { list: TList; detail: TDetail } : never
+
+type RelationShape<TRelation, TSub extends string> = TRelation extends { readonly kind: infer TKind; readonly target: () => infer TTarget }
+  ? TKind extends "one-to-many"
+    ? CrudRelationMany<TargetRows<TTarget>["list"], CrudIncludedRelations<TTarget, TSub>>
+    : CrudRelationOne<TargetRows<TTarget>["detail"], CrudIncludedRelations<TTarget, TSub>>
+  : never
+
+/**
+ * The relations an `include` of these paths attaches to a record of `TDefinition`: each first segment becomes a property, a to-one
+ * relation as the target's readable record or `null`, a to-many relation as an array of them, and the remaining segments
+ * (`posts.comments`) are typed the same way on the target. The recursion follows the path literals only, never the relation graph, so
+ * a cyclic definition costs no more than the longest path (at most four relations, the include budget's ceiling).
+ */
+export type CrudIncludedRelations<TDefinition, TPath extends string> = {
+  readonly [K in HeadOf<TPath> & keyof RelationsOf<TDefinition> & string]: RelationShape<RelationsOf<TDefinition>[K], TailsOf<TPath, K>>
+}
 
 /** Options of a write that needs an `Idempotency-Key`: pass the key of an earlier attempt to retry it. */
 export interface CrudWriteOptions extends CrudCallOptions {
@@ -132,6 +164,9 @@ export type CrudDeleteResult = (CrudSuccess<"deleted", { readonly message: "Dele
 type DefinitionParts<TResource> = TResource extends { readonly definition: CompiledEntityDefinition<infer TRow, infer TCreate, infer TUpdate, infer TList, infer TDetail, infer TId, infer TQuery> }
   ? { row: TRow; create: TCreate; update: TUpdate; list: TList; detail: TDetail; id: TId; query: TQuery }
   : never
+type DefinitionOf<TResource> = TResource extends { readonly definition: infer TDefinition } ? TDefinition : never
+/** The options of a read when the caller names the relation types itself: without an explicit `TRelations` the parameter is `never`, so a typed read never falls through to it. */
+type OverrideOptions<TRelations> = [TRelations] extends [never] ? never : CrudReadOptions
 
 /** The id argument: the `id` of the entity's own `idParams` schema when it has one, otherwise a string. */
 export type CrudIdOf<TId> = unknown extends TId ? string : TId extends { readonly id: infer TIdValue } ? TIdValue : string
@@ -139,14 +174,33 @@ export type CrudIdOf<TId> = unknown extends TId ? string : TId extends { readonl
 export type CrudListQueryOf<TQuery> = unknown extends TQuery ? CrudDefaultListQuery : TQuery
 
 /** `list(query?, options?)`; the query is required when the entity's own `listQuery` schema has a required field. */
-export type CrudListArgs<TQuery> = object extends CrudListQueryOf<TQuery>
-  ? [query?: CrudListQueryOf<TQuery>, options?: CrudReadOptions]
-  : [query: CrudListQueryOf<TQuery>, options?: CrudReadOptions]
+export type CrudListArgs<TQuery, TOptions extends CrudReadOptions<any> = CrudReadOptions> = object extends CrudListQueryOf<TQuery>
+  ? [query?: CrudListQueryOf<TQuery>, options?: TOptions]
+  : [query: CrudListQueryOf<TQuery>, options?: TOptions]
 
 /** What the client offers for one `CRUD()` module. A route the entity disables throws {@link CrudClientMisuseError} when called. */
 export interface CrudResourceClient<TResource extends CrudClientResource> {
-  list<TRelations extends object = object>(...args: CrudListArgs<DefinitionParts<TResource>["query"]>): Promise<CrudListResult<DefinitionParts<TResource>["list"], TRelations>>
-  get<TRelations extends object = object>(id: CrudIdOf<DefinitionParts<TResource>["id"]>, options?: CrudReadOptions): Promise<CrudGetResult<DefinitionParts<TResource>["detail"], TRelations>>
+  /**
+   * `include` is typed as the entity's list allowlist, and the result carries the relations asked for. A path outside the allowlist
+   * does not compile.
+   */
+  list<const TInclude extends readonly CrudIncludePaths<DefinitionOf<TResource>, "list">[] = readonly []>(
+    ...args: CrudListArgs<DefinitionParts<TResource>["query"], CrudReadOptions<TInclude>>
+  ): Promise<CrudListResult<DefinitionParts<TResource>["list"], CrudIncludedRelations<DefinitionOf<TResource>, TInclude[number]>>>
+  /** Override for a definition created with explicit type arguments, whose relation types cannot be inferred: name the relations yourself. */
+  list<TRelations extends object = never>(
+    ...args: CrudListArgs<DefinitionParts<TResource>["query"], OverrideOptions<TRelations>>
+  ): Promise<CrudListResult<DefinitionParts<TResource>["list"], TRelations>>
+  /** `include` is typed as the entity's detail allowlist, and the result carries the relations asked for. A path outside the allowlist does not compile. */
+  get<const TInclude extends readonly CrudIncludePaths<DefinitionOf<TResource>, "detail">[] = readonly []>(
+    id: CrudIdOf<DefinitionParts<TResource>["id"]>,
+    options?: CrudReadOptions<TInclude>,
+  ): Promise<CrudGetResult<DefinitionParts<TResource>["detail"], CrudIncludedRelations<DefinitionOf<TResource>, TInclude[number]>>>
+  /** Override for a definition created with explicit type arguments, whose relation types cannot be inferred: name the relations yourself. */
+  get<TRelations extends object = never>(
+    id: CrudIdOf<DefinitionParts<TResource>["id"]>,
+    options?: OverrideOptions<TRelations>,
+  ): Promise<CrudGetResult<DefinitionParts<TResource>["detail"], TRelations>>
   create(body: DefinitionParts<TResource>["create"], options?: CrudWriteOptions): Promise<CrudCreateResult<DefinitionParts<TResource>["detail"]>>
   update(id: CrudIdOf<DefinitionParts<TResource>["id"]>, patch: DefinitionParts<TResource>["update"], options: CrudVersionedWriteOptions): Promise<CrudUpdateResult<DefinitionParts<TResource>["detail"]>>
   delete(id: CrudIdOf<DefinitionParts<TResource>["id"]>, options: CrudVersionedWriteOptions): Promise<CrudDeleteResult>
