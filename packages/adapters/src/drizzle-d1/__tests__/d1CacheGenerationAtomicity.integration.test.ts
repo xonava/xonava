@@ -40,7 +40,7 @@ function createRealD1() {
     CREATE TABLE audit (id TEXT PRIMARY KEY, createdAt TEXT, tenantId TEXT, action TEXT NOT NULL, resourceType TEXT, resourceId TEXT, actorId TEXT, actorType TEXT, impersonatedByAdminId TEXT, oldValue TEXT, newValue TEXT, metadata TEXT);
      CREATE TABLE outbox (id TEXT PRIMARY KEY, type TEXT NOT NULL, payload TEXT, idempotencyScope TEXT NOT NULL, idempotencyKey TEXT NOT NULL UNIQUE, eventFingerprint TEXT NOT NULL);
     CREATE TABLE idempotency_records (id TEXT PRIMARY KEY, scope TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL, token TEXT NOT NULL, status TEXT NOT NULL, result TEXT, resourceEntity TEXT, resourceId TEXT, resourceVersion TEXT, pendingInvalidations TEXT, completedAt INTEGER, UNIQUE(scope, key));
-    CREATE TABLE idempotency_assertions (scope TEXT, key TEXT, fingerprint TEXT, token TEXT);
+    CREATE TABLE idempotency_assertions (scope TEXT, key TEXT, fingerprint TEXT, token TEXT, createdAtMs INTEGER);
     CREATE TRIGGER assert_idempotency_owner BEFORE INSERT ON idempotency_assertions
       WHEN NOT EXISTS (SELECT 1 FROM idempotency_records WHERE scope = NEW.scope AND key = NEW.key AND fingerprint = NEW.fingerprint AND token = NEW.token AND status = 'in-progress')
       BEGIN SELECT RAISE(ABORT, 'lost idempotency ownership'); END;

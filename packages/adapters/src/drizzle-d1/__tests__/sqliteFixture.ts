@@ -29,7 +29,7 @@ export const idempotency = sqliteTable("dx_idempotency", {
 })
 export const assertions = Object.assign(sqliteTable("dx_assertions", {
   scope: text("scope"), key: text("key"), fingerprint: text("fingerprint"), token: text("token"),
-  expectedAffectedRows: integer("expected_affected_rows"), actualAffectedRows: integer("actual_affected_rows"),
+  expectedAffectedRows: integer("expected_affected_rows"), actualAffectedRows: integer("actual_affected_rows"), createdAtMs: integer("created_at_ms"),
 }), { idempotencyAssertionCapability: D1_IDEMPOTENCY_ASSERTION_CAPABILITY })
 export const tagGenerations = sqliteTable("dx_tag_generations", { tag: text("tag").primaryKey(), generation: integer("generation").notNull() })
 
@@ -50,7 +50,7 @@ export const SCHEMA = [
   "CREATE TABLE dx_audit (id TEXT PRIMARY KEY, action TEXT, tenant_id TEXT)",
   "CREATE TABLE dx_outbox (id TEXT PRIMARY KEY, type TEXT, payload TEXT, idempotency_scope TEXT NOT NULL, idempotency_key TEXT NOT NULL, event_fingerprint TEXT NOT NULL, provenance TEXT, UNIQUE (idempotency_scope, idempotency_key))",
   "CREATE TABLE dx_idempotency (id TEXT PRIMARY KEY, scope TEXT, key TEXT, fingerprint TEXT, token TEXT, status TEXT, result TEXT, resource_entity TEXT, resource_id TEXT, resource_version TEXT, pending_invalidations TEXT, completed_at INTEGER, UNIQUE (scope, key))",
-  "CREATE TABLE dx_assertions (scope TEXT, key TEXT, fingerprint TEXT, token TEXT, expected_affected_rows INTEGER, actual_affected_rows INTEGER, CHECK (expected_affected_rows IS NULL OR expected_affected_rows = actual_affected_rows))",
+  "CREATE TABLE dx_assertions (scope TEXT, key TEXT, fingerprint TEXT, token TEXT, expected_affected_rows INTEGER, actual_affected_rows INTEGER, created_at_ms INTEGER, CHECK (expected_affected_rows IS NULL OR expected_affected_rows = actual_affected_rows))",
   "CREATE TABLE dx_tag_generations (tag TEXT PRIMARY KEY, generation INTEGER NOT NULL)",
   "CREATE TABLE dx_jobs (id TEXT PRIMARY KEY, job_type TEXT, job_version INTEGER, tenant_id TEXT, scope TEXT, scope_key TEXT, payload TEXT, status TEXT, priority INTEGER, attempts INTEGER, max_attempts INTEGER, run_at INTEGER, next_attempt_at INTEGER, lease_owner TEXT, lease_expires_at INTEGER, claim_token TEXT, idempotency_key TEXT, idempotency_scope TEXT, fingerprint TEXT, correlation_id TEXT, last_error TEXT, result_payload TEXT, metadata TEXT, created_at INTEGER, started_at INTEGER, completed_at INTEGER, partition_key TEXT)",
   "CREATE UNIQUE INDEX dx_jobs_idem ON dx_jobs (idempotency_scope, idempotency_key)",
