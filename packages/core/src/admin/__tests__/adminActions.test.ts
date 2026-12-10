@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import { CancelledError, ConfigurationError, ConflictError, ForbiddenError, NotFoundError, TimeoutError, ValidationError, encodeExecutionScopeId } from "../../domain"
 import { OperationCommittedEffectError } from "../../operation/atomicBatchOperationPipeline"
 import { createAdminRunner, type AdminAction, type AdminChangeResult, type AdminPage, type AdminPruneResult, type JobView } from ".."
-import { allowAll, delivery, harness, job, principal, T0, workflow } from "./adminFixtures"
+import { allowAll, bound, delivery, harness, job, patched, principal, T0, workflow } from "./adminFixtures"
 
 const tenant = { kind: "tenant", tenantId: "t1" } as const
 const run = (h: ReturnType<typeof harness>, action: Record<string, unknown>, options?: Parameters<ReturnType<typeof createAdminRunner>["run"]>[1]) => createAdminRunner(h.config).run(action, options)
@@ -166,15 +166,16 @@ describe("prune", () => {
     expect(h.workflows.signalRetention.prune).toHaveBeenCalledTimes(1)
   })
 
-  it("stops between batches when the run is cancelled", async () => {
+  it("stops between batches when the run is cancelled, and nothing it deleted is kept", async () => {
     const h = harness()
     const controller = new AbortController()
     h.jobs.retention.prune.mockImplementation(async () => { controller.abort(); return { deleted: 2 } })
-    // The batch that was running finished; the run then reports itself cancelled with what it had already deleted.
-    const error = await run(h, { action: "jobs.prune", olderThanMs: 2 * 86_400_000, limit: 2, confirm: true }, { signal: controller.signal }).catch((e: unknown) => e) as OperationCommittedEffectError
-    expect(error).toBeInstanceOf(OperationCommittedEffectError)
-    expect(error.result).toMatchObject({ deleted: 2, batches: 1, stoppedBy: "aborted", moreRemaining: true })
+    // The pipeline refuses to commit a cancelled run: its transaction rolls back with the audit record, so no half-run is reported as done.
+    const error = await run(h, { action: "jobs.prune", olderThanMs: 2 * 86_400_000, limit: 2, confirm: true }, { signal: controller.signal }).catch((e: unknown) => e)
+    expect(error).not.toBeInstanceOf(OperationCommittedEffectError)
+    expect(error).toBeInstanceOf(CancelledError)
     expect(h.jobs.retention.prune).toHaveBeenCalledTimes(1)
+    expect(h.audits).toHaveLength(0)
   })
 })
 
@@ -347,7 +348,7 @@ describe("authorization", () => {
 describe("audit", () => {
   it("refuses a mutation when the environment has no audit sink, and applies nothing", async () => {
     const h = harness({ auditSink: false, jobSeed: [job("j1", { status: "failed" })] })
-    await expect(run(h, { action: "jobs.retry", jobId: "j1", confirm: true })).rejects.toBeDefined()
+    await expect(run(h, { action: "jobs.retry", jobId: "j1", confirm: true })).rejects.toThrow("Operation xonava.admin.jobs.retry requires interactive transactions.")
     expect(h.jobs.admin.requeue).not.toHaveBeenCalled()
   })
 
@@ -356,31 +357,52 @@ describe("audit", () => {
     await expect(run(h, { action: "jobs.get", jobId: "j1" })).resolves.toMatchObject({ id: "j1" })
   })
 
-  it("reports a change whose audit write failed as committed, never as a plain failure", async () => {
+  it("fails the action when its audit record cannot be written, as a plain failure of the whole transaction", async () => {
     const h = harness({ jobSeed: [job("j1", { status: "failed" })] })
-    const environment = h.config.environment as { auditSinkFactory?: unknown }
-    const config = { ...h.config, environment: { ...h.config.environment, auditSinkFactory: { create: () => ({ write: async () => { throw new Error("audit store down") } }) } } } as typeof h.config
-    void environment
-    const error = await createAdminRunner(config).run({ action: "jobs.retry", jobId: "j1", confirm: true }).catch((e: unknown) => e) as OperationCommittedEffectError
-    expect(error).toBeInstanceOf(OperationCommittedEffectError)
-    expect(error.result).toEqual({ applied: true })
-    expect(h.jobs.jobs.get("j1")!.status).toBe("pending")
-  })
-
-  it("does not call a failure after a no-op change committed", async () => {
-    const h = harness({ jobSeed: [job("j1", { status: "running", leaseOwner: "w", leaseExpiresAt: new Date(T0.getTime() + 1000) })] })
     const config = { ...h.config, environment: { ...h.config.environment, auditSinkFactory: { create: () => ({ write: async () => { throw new Error("audit store down") } }) } } } as typeof h.config
     const error = await createAdminRunner(config).run({ action: "jobs.retry", jobId: "j1", confirm: true }).catch((e: unknown) => e)
+    // The adapters' transaction rolls the store write back with the audit write; it is never reported as a committed effect.
     expect(error).not.toBeInstanceOf(OperationCommittedEffectError)
+    expect((error as Error).message).toBe("audit store down")
   })
 
-  it("runs a mutation on a provider without interactive transactions through the semantic batch, audit included", async () => {
+  it("refuses a mutation on a provider without interactive transactions instead of running it unaudited", async () => {
     const h = harness({ semantic: true, jobSeed: [job("j1", { status: "dead_letter" })] })
-    expect(await run(h, { action: "jobs.retry", jobId: "j1", confirm: true })).toEqual({ applied: true })
-    const provider = h.config.environment.persistence as unknown as { received: { kind: string }[][] }
-    expect(provider.received).toHaveLength(1)
-    expect(provider.received[0]!.map((command) => command.kind)).toEqual(["audit"])
+    await expect(run(h, { action: "jobs.retry", jobId: "j1", confirm: true })).rejects.toThrow("Operation xonava.admin.jobs.retry requires interactive transactions.")
+    expect(h.jobs.admin.requeue).not.toHaveBeenCalled()
+    expect(h.jobs.jobs.get("j1")!.status).toBe("dead_letter")
+    expect(h.audits).toHaveLength(0)
+    // A read needs no transaction.
+    await expect(run(h, { action: "jobs.get", jobId: "j1" })).resolves.toMatchObject({ id: "j1" })
   })
+
+  it("refuses a change through ports that do not join the operation's transaction, and still serves reads", async () => {
+    const h = harness({ jobSeed: [job("j1", { status: "dead_letter" })], workflowSeed: [workflow("w1", { status: "compensation_failed", compensationStack: ["a"] as never })] })
+    const config = { ...h.config, jobs: patched(h.config.jobs, {}, false), workflows: patched(h.config.workflows, {}, false), outbox: patched(h.config.outbox, {}, false) } as typeof h.config
+    const runner = createAdminRunner(config)
+    await expect(runner.run({ action: "jobs.retry", jobId: "j1", confirm: true })).rejects.toThrow("The job ports of this operations config do not join the operation's transaction, so jobs.retry could not commit atomically with its audit record; it is refused. Bind the stores to the operation's persistence (see the adapter's operation binding).")
+    await expect(runner.run({ action: "workflows.cancel", instanceId: "w1", confirm: true })).rejects.toThrow("The workflow ports of this operations config do not join")
+    await expect(runner.run({ action: "outbox.prune", publishedTtlMs: 86_400_000, confirm: true })).rejects.toThrow("The outbox ports of this operations config do not join")
+    await expect(runner.run({ action: "jobs.retry", jobId: "j1", confirm: true })).rejects.toBeInstanceOf(ConfigurationError)
+    expect(h.jobs.admin.requeue).not.toHaveBeenCalled()
+    expect(h.audits).toHaveLength(0)
+    await expect(runner.run({ action: "jobs.get", jobId: "j1" })).resolves.toMatchObject({ id: "j1" })
+    await expect(runner.run({ action: "workflows.get", instanceId: "w1" })).resolves.toMatchObject({ id: "w1" })
+  })
+
+  it("binds the ports of a change to the operation's own persistence and those of a read to the environment's", async () => {
+    const h = harness({ jobSeed: [job("j1", { status: "dead_letter" })] })
+    const seen: unknown[] = []
+    const ports = h.config.jobs!.bind(undefined as never)
+    const config = { ...h.config, jobs: { joinsOperationTransaction: true, bind: (persistence: unknown) => { seen.push(persistence); return ports } } } as typeof h.config
+    await createAdminRunner(config).run({ action: "jobs.get", jobId: "j1" })
+    await createAdminRunner(config).run({ action: "jobs.retry", jobId: "j1", confirm: true })
+    expect(seen).toHaveLength(2)
+    expect(seen[0]).toBe(h.config.environment.persistence)
+    expect(seen[1]).not.toBe(h.config.environment.persistence)
+    expect(typeof (seen[1] as { runInTransaction?: unknown }).runInTransaction).toBe("function")
+  })
+
 })
 
 describe("cancellation and deadlines", () => {
@@ -435,7 +457,7 @@ describe("ports", () => {
 
   it("refuses a prune whose retention port is absent", async () => {
     const h = harness()
-    const config = { ...h.config, jobs: { store: h.jobs.store, admin: h.jobs.admin } } as typeof h.config
+    const config = { ...h.config, jobs: bound({ store: h.jobs.store, admin: h.jobs.admin }) } as typeof h.config
     await expect(createAdminRunner(config).run({ action: "jobs.prune", olderThanMs: 86_400_000, confirm: true })).rejects.toBeInstanceOf(ConfigurationError)
     await expect(createAdminRunner(config).run({ action: "jobs.prune-progress", confirm: true })).rejects.toBeInstanceOf(ConfigurationError)
   })

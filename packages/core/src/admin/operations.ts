@@ -5,14 +5,14 @@ import { jobProgressRetentionPrune, jobRetentionPrune, outboxRetentionPrune, out
 import { DEFAULT_RETENTION_MAX_BATCHES, createRetentionRunner, type RetentionPrune } from "../execution/retentionRunner"
 import type { JobRequester } from "../execution/types"
 import { createOperation } from "../operation/createOperation"
-import { OperationCommittedEffectError } from "../operation/atomicBatchOperationPipeline"
 import { createExecutionDeadline, type ExecutionDeadline, type IoContext } from "../operation/deadline"
 import { guardIo, type IoGuardBinding } from "../operation/ioGuard"
 import { IO_PORT_SPECS } from "../operation/ioPorts"
 import type { OperationDefinition } from "../operation/operationDefinition"
-import { DEFAULT_ADMIN_TIMEOUT_MS, MAX_ADMIN_TIMEOUT_MS, type OperationsConfig } from "./config"
+import type { PersistenceProvider } from "../persistence"
+import { DEFAULT_ADMIN_TIMEOUT_MS, MAX_ADMIN_TIMEOUT_MS, checkJobPorts, checkOutboxPorts, checkWorkflowPorts, type AdminJobPorts, type AdminOutboxPorts, type AdminWorkflowPorts, type OperationsConfig } from "./config"
 import type { AdminAction, AdminActionName, AdminChangeResult, AdminJobScope, AdminPage, AdminPruneResult, AdminResult, JobView, OutboxView, WorkflowView } from "./types"
-import { DESTRUCTIVE_ADMIN_ACTIONS, parseAdminAction } from "./validate"
+import { DESTRUCTIVE_ADMIN_ACTIONS, isDestructiveAdminAction, parseAdminAction } from "./validate"
 import { jobView, outboxView, workflowView } from "./views"
 
 /** The operation key an action runs as: the operator's route and the audit trail name it. */
@@ -28,13 +28,11 @@ export interface AdminRunOptions {
 export interface AdminRunner {
   /**
    * Validates the action, resolves the operator, and runs the action as an operation under that identity: the application's
-   * authorizer decides, the store call runs through the application's own port, and the audit record is written. A run that
-   * changed state but then failed (for example its audit write) throws `OperationCommittedEffectError`, never a plain error.
+   * authorizer decides, the store call runs through the application's own port on the operation's own transaction, and the audit
+   * record is written in that same transaction: a failed audit write rolls the store change back.
    */
   run(action: unknown, options?: AdminRunOptions): Promise<AdminResult>
 }
-
-interface Holder { effect: AdminResult | undefined }
 
 interface Run {
   readonly request: RequestContext
@@ -42,7 +40,8 @@ interface Run {
   readonly binding: IoGuardBinding
   readonly deadline: ExecutionDeadline
   readonly now: () => Date
-  readonly holder: Holder
+  /** The persistence of this operation: ports are bound to it, so their writes join the operation's transaction. */
+  readonly persistence: PersistenceProvider
 }
 
 function guard<T extends object>(port: T, spec: object, run: Run): T { return guardIo(port, spec as never, run.binding) }
@@ -82,7 +81,6 @@ async function runPrune(target: string, build: () => RetentionPrune, maxBatches:
     ...(report.undelivered === undefined ? {} : { undelivered: report.undelivered }),
     ...(report.error === undefined ? {} : { error: report.error }),
   }
-  if (report.deleted > 0) run.holder.effect = result
   return result
 }
 
@@ -96,14 +94,13 @@ function noPort(name: string): never { throw new ConfigurationError(`The operati
 type Handler<K extends AdminActionName> = (action: Extract<AdminAction, { action: K }>, config: OperationsConfig, run: Run) => Promise<AdminResult>
 type Handlers = { readonly [K in AdminActionName]: Handler<K> }
 
-function changed(run: Run, result: AdminChangeResult): AdminChangeResult {
-  if (result.applied) run.holder.effect = result
-  return result
-}
+function jobPorts(config: OperationsConfig, run: Run): AdminJobPorts { return checkJobPorts((config.jobs ?? noPorts("job")).bind(run.persistence)) }
+function workflowPorts(config: OperationsConfig, run: Run): AdminWorkflowPorts { return checkWorkflowPorts((config.workflows ?? noPorts("workflow")).bind(run.persistence)) }
+function outboxPorts(config: OperationsConfig, run: Run): AdminOutboxPorts { return checkOutboxPorts((config.outbox ?? noPorts("outbox")).bind(run.persistence)) }
 
 const handlers: Handlers = {
   async "jobs.list"(action, config, run) {
-    const ports = config.jobs ?? noPorts("job")
+    const ports = jobPorts(config, run)
     const page = validateAdminPage(action)
     const result = await guard(ports.admin, IO_PORT_SPECS.jobAdmin, run).list({
       requester: jobRequester(run.request, action.scope), limit: page.limit,
@@ -112,22 +109,22 @@ const handlers: Handlers = {
     return { rows: result.jobs.map((job) => jobView(job, { includePayload: action.includePayload === true })), pageInfo: { nextCursor: result.nextCursor, limit: page.limit } } satisfies AdminPage<JobView>
   },
   async "jobs.get"(action, config, run) {
-    const ports = config.jobs ?? noPorts("job")
+    const ports = jobPorts(config, run)
     const job = await guard(ports.store, IO_PORT_SPECS.jobStore, run).getById({ id: action.jobId, requester: jobRequester(run.request, action.scope) })
     if (job === null) throw new NotFoundError("Job not found")
     return jobView(job, { includePayload: action.includePayload === true })
   },
   async "jobs.retry"(action, config, run) {
-    const ports = config.jobs ?? noPorts("job")
+    const ports = jobPorts(config, run)
     const requester = jobRequester(run.request, action.scope)
     const job = await guard(ports.store, IO_PORT_SPECS.jobStore, run).getById({ id: action.jobId, requester })
     if (job === null) throw new NotFoundError("Job not found")
     // The store decides in one compare-and-set on status and scope; a job a worker holds is never in a requeueable status.
     const outcome = await guard(ports.admin, IO_PORT_SPECS.jobAdmin, run).requeue({ jobId: action.jobId, requester })
-    return changed(run, outcome.applied ? { applied: true } : { applied: false, reason: outcome.reason ?? "INVALID_STATE", status: job.status })
+    return outcome.applied ? { applied: true } : { applied: false, reason: outcome.reason ?? "INVALID_STATE", status: job.status }
   },
   async "jobs.cancel"(action, config, run) {
-    const ports = config.jobs ?? noPorts("job")
+    const ports = jobPorts(config, run)
     const requester = jobRequester(run.request, action.scope)
     const store = guard(ports.store, IO_PORT_SPECS.jobStore, run)
     const job = await store.getById({ id: action.jobId, requester })
@@ -138,18 +135,18 @@ const handlers: Handlers = {
       throw new ConflictError(`Job is held by worker "${job.leaseOwner}" until ${job.leaseExpiresAt!.toISOString()}; cancelling fences that worker out. Pass force to cancel anyway.`)
     }
     const outcome = await store.cancel({ jobId: action.jobId, requester, ...(action.reason === undefined ? {} : { reason: action.reason }) })
-    return changed(run, outcome.applied ? { applied: true } : { applied: false, reason: outcome.reason ?? "INVALID_STATE", status: job.status })
+    return outcome.applied ? { applied: true } : { applied: false, reason: outcome.reason ?? "INVALID_STATE", status: job.status }
   },
   async "jobs.prune"(action, config, run) {
-    const store = config.jobs?.retention ?? noPort("job retention port")
+    const store = (config.jobs === undefined ? undefined : jobPorts(config, run).retention) ?? noPort("job retention port")
     return runPrune("jobs", () => jobRetentionPrune(guard(store, IO_PORT_SPECS.jobRetention, run), { completedTtlMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }), action.maxBatches, run)
   },
   async "jobs.prune-progress"(action, config, run) {
-    const store = config.jobs?.progressRetention ?? noPort("job progress retention port")
+    const store = (config.jobs === undefined ? undefined : jobPorts(config, run).progressRetention) ?? noPort("job progress retention port")
     return runPrune("job-progress", () => jobProgressRetentionPrune(guard(store, IO_PORT_SPECS.jobRetention, run), action.limit === undefined ? {} : { limit: action.limit }), action.maxBatches, run)
   },
   async "workflows.list"(action, config, run) {
-    const ports = config.workflows ?? noPorts("workflow")
+    const ports = workflowPorts(config, run)
     const own = run.request.scope
     if (own.kind === "tenant" && action.scope !== undefined && !executionScopesEqual(own, action.scope)) throw new ForbiddenError("A tenant operator may list its own tenant's workflows only")
     const scope = own.kind === "tenant" ? own : action.scope
@@ -161,34 +158,34 @@ const handlers: Handlers = {
     return { rows: result.instances.map((instance) => workflowView(instance, { includeVariables: action.includeVariables === true })), pageInfo: { nextCursor: result.nextCursor, limit: page.limit } } satisfies AdminPage<WorkflowView>
   },
   async "workflows.get"(action, config, run) {
-    const ports = config.workflows ?? noPorts("workflow")
+    const ports = workflowPorts(config, run)
     const instance = await guard(ports.store, IO_PORT_SPECS.workflowStore, run).get(action.instanceId)
     if (instance === null || !inReach(run.request, instance.executionScope)) throw new NotFoundError("Workflow not found")
     return workflowView(instance, { includeVariables: action.includeVariables === true })
   },
   async "workflows.retry"(action, config, run) {
-    const ports = config.workflows ?? noPorts("workflow")
+    const ports = workflowPorts(config, run)
     const instance = await guard(ports.store, IO_PORT_SPECS.workflowStore, run).get(action.instanceId)
     if (instance === null || !inReach(run.request, instance.executionScope)) throw new NotFoundError("Workflow not found")
     // Compare-and-set on the status and the revision the store read: a worker that claimed or changed it meanwhile wins.
     const applied = await guard(ports.admin, IO_PORT_SPECS.workflowAdmin, run).reopenCompensation(action.instanceId, run.now())
-    return changed(run, applied ? { applied: true } : { applied: false, reason: "INVALID_STATE", status: instance.status })
+    return applied ? { applied: true } : { applied: false, reason: "INVALID_STATE", status: instance.status }
   },
   async "workflows.cancel"(action, config, run) {
-    const ports = config.workflows ?? noPorts("workflow")
+    const ports = workflowPorts(config, run)
     const store = guard(ports.store, IO_PORT_SPECS.workflowStore, run)
     const instance = await store.get(action.instanceId)
     if (instance === null || !inReach(run.request, instance.executionScope)) throw new NotFoundError("Workflow not found")
     // The store's cancel is the one transition (compensate what completed, or cancel at once) and fences a worker that holds the instance.
     const applied = await store.cancel(action.instanceId, run.now())
-    return changed(run, applied ? { applied: true } : { applied: false, reason: "INVALID_STATE", status: instance.status })
+    return applied ? { applied: true } : { applied: false, reason: "INVALID_STATE", status: instance.status }
   },
   async "workflows.prune-signals"(action, config, run) {
-    const store = config.workflows?.signalRetention ?? noPort("workflow signal retention port")
+    const store = (config.workflows === undefined ? undefined : workflowPorts(config, run).signalRetention) ?? noPort("workflow signal retention port")
     return runPrune("workflow-signals", () => workflowSignalRetentionPrune(guard(store, IO_PORT_SPECS.workflowSignalRetention, run), { olderThanMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }), action.maxBatches, run)
   },
   async "outbox.list"(action, config, run) {
-    const ports = config.outbox ?? noPorts("outbox")
+    const ports = outboxPorts(config, run)
     const own = run.request.scope
     if (own.kind === "tenant" && action.scopeId !== undefined && action.scopeId !== run.request.scopeId) throw new ForbiddenError("A tenant operator may list its own tenant's outbox deliveries only")
     const scopeId = own.kind === "tenant" ? run.request.scopeId : action.scopeId
@@ -199,13 +196,13 @@ const handlers: Handlers = {
     return { rows: result.records.map((record) => outboxView(record, { includePayload: action.includePayload === true })), pageInfo: { nextCursor: result.nextCursor, limit: page.limit } } satisfies AdminPage<OutboxView>
   },
   async "outbox.get"(action, config, run) {
-    const ports = config.outbox ?? noPorts("outbox")
+    const ports = outboxPorts(config, run)
     const record = run.request.scope.kind === "tenant" && action.scopeId !== run.request.scopeId ? null : await guard(ports.store, IO_PORT_SPECS.outboxStore, run).get({ messageId: action.messageId, scopeId: action.scopeId })
     if (record === null) throw new NotFoundError("Outbox delivery not found")
     return outboxView(record, { includePayload: action.includePayload === true })
   },
   async "outbox.retry"(action, config, run) {
-    const ports = config.outbox ?? noPorts("outbox")
+    const ports = outboxPorts(config, run)
     const key = { messageId: action.messageId, scopeId: action.scopeId }
     const record = run.request.scope.kind === "tenant" && action.scopeId !== run.request.scopeId ? null : await guard(ports.store, IO_PORT_SPECS.outboxStore, run).get(key)
     if (record === null) throw new NotFoundError("Outbox delivery not found")
@@ -216,14 +213,14 @@ const handlers: Handlers = {
       if (error instanceof ConflictError) return { applied: false, reason: "INVALID_STATE", status: record.state }
       throw error
     }
-    return changed(run, { applied: true })
+    return { applied: true }
   },
   async "outbox.prune"(action, config, run) {
-    const store = config.outbox?.retention ?? noPort("outbox retention port")
+    const store = (config.outbox === undefined ? undefined : outboxPorts(config, run).retention) ?? noPort("outbox retention port")
     return runPrune("outbox", () => outboxRetentionPrune(guard(store, IO_PORT_SPECS.deliveryRetention, run), { publishedTtlMs: action.publishedTtlMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }), action.maxBatches, run)
   },
   async "outbox.prune-table"(action, config, run) {
-    const store = config.outbox?.tableRetention ?? noPort("outbox table retention port")
+    const store = (config.outbox === undefined ? undefined : outboxPorts(config, run).tableRetention) ?? noPort("outbox table retention port")
     return runPrune("outbox-table", () => outboxTableRetentionPrune(guard(store, IO_PORT_SPECS.deliveryRetention, run), { olderThanMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }), action.maxBatches, run)
   },
 }
@@ -241,15 +238,15 @@ function auditInput(action: AdminAction): Record<string, unknown> {
   return rest
 }
 
-function definitionFor(name: AdminActionName, config: OperationsConfig, holder: Holder): OperationDefinition<AdminAction, AdminResult> {
+function definitionFor(name: AdminActionName, config: OperationsConfig): OperationDefinition<AdminAction, AdminResult> {
   const key = adminOperationKey(name)
   const destructive = DESTRUCTIVE_ADMIN_ACTIONS.includes(name)
   const resourceType = RESOURCE_TYPES[name.split(".")[0]!]!
   const authorization = { authorize: async ({ operation, input }: { operation: import("../operation/operationContext").AuthorizationOperationContext; input: AdminAction }) => config.authorize({ action: input, operation }) }
-  const runOf = (context: { readonly request?: RequestContext | undefined; readonly signal: AbortSignal; readonly deadline: ExecutionDeadline; readonly services: { readonly clock: { now(): Date } } }): Run => {
+  const runOf = (context: { readonly request?: RequestContext | undefined; readonly signal: AbortSignal; readonly deadline: ExecutionDeadline; readonly persistence: unknown; readonly services: { readonly clock: { now(): Date } } }): Run => {
     if (context.request === undefined) throw new ConfigurationError("An admin action runs only under an operator request")
     const clock = context.services.clock
-    return { request: context.request, io: { signal: context.signal, deadline: context.deadline }, binding: { clock, io: { signal: context.signal, deadline: context.deadline } }, deadline: context.deadline, now: () => clock.now(), holder }
+    return { request: context.request, io: { signal: context.signal, deadline: context.deadline }, binding: { clock, io: { signal: context.signal, deadline: context.deadline } }, deadline: context.deadline, now: () => clock.now(), persistence: destructive ? context.persistence as PersistenceProvider : config.environment.persistence }
   }
   const perform = (input: AdminAction, context: Parameters<typeof runOf>[0]): Promise<AdminResult> => (handlers[name] as Handler<AdminActionName>)(input, config, runOf(context))
   const audit = {
@@ -265,24 +262,26 @@ function definitionFor(name: AdminActionName, config: OperationsConfig, holder: 
     key, kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization,
     // The transactional audit record is required: a provider without an audit sink refuses the action instead of running it unaudited.
     audit: { ...audit, auditGuarantee: "atomic" },
-    execute: ({ operation, input }) => perform(input, operation),
-    // A provider without interactive transactions (D1) runs the same action inside the semantic batch that commits the audit record.
-    atomicBatch: { commands: "semantic", prepare: async ({ operation, input }) => ({ commands: [], result: await perform(input, operation) }) },
+    execute: ({ operation, input }) => perform(input, operation)
   }
 }
 
 function requirePorts(config: OperationsConfig, action: AdminAction): void {
-  const needs = ((): readonly [string, unknown][] => {
-    switch (action.action) {
-      case "jobs.prune": return [["job", config.jobs], ["job retention port", config.jobs?.retention]]
-      case "jobs.prune-progress": return [["job", config.jobs], ["job progress retention port", config.jobs?.progressRetention]]
-      case "workflows.prune-signals": return [["workflow", config.workflows], ["workflow signal retention port", config.workflows?.signalRetention]]
-      case "outbox.prune": return [["outbox", config.outbox], ["outbox retention port", config.outbox?.retention]]
-      case "outbox.prune-table": return [["outbox", config.outbox], ["outbox table retention port", config.outbox?.tableRetention]]
-      default: return [[action.action.split(".")[0]!.replace(/s$/, ""), config[action.action.split(".")[0] as "jobs" | "workflows" | "outbox"]]]
-    }
-  })()
-  for (const [label, port] of needs) if (port === undefined) throw new ConfigurationError(`The operations config exposes no ${label}${label.includes("port") ? "" : " ports"}; ${action.action} is unavailable`)
+  const group = action.action.split(".")[0] as "jobs" | "workflows" | "outbox"
+  const binding = config[group]
+  const noun = group.replace(/s$/, "")
+  if (binding === undefined) throw new ConfigurationError(`The operations config exposes no ${noun} ports; ${action.action} is unavailable`)
+  // The environment's own persistence only shows which optional ports exist; the action binds to its operation's persistence.
+  const probe = (): Record<string, unknown> => binding.bind(config.environment.persistence) as unknown as Record<string, unknown>
+  const retention: Partial<Record<AdminActionName, readonly [string, string]>> = {
+    "jobs.prune": ["retention", "job retention port"], "jobs.prune-progress": ["progressRetention", "job progress retention port"],
+    "workflows.prune-signals": ["signalRetention", "workflow signal retention port"], "outbox.prune": ["retention", "outbox retention port"], "outbox.prune-table": ["tableRetention", "outbox table retention port"],
+  }
+  const needed = retention[action.action]
+  if (needed !== undefined && probe()[needed[0]] === undefined) throw new ConfigurationError(`The operations config exposes no ${needed[1]}; ${action.action} is unavailable`)
+  if (isDestructiveAdminAction(action) && !binding.joinsOperationTransaction) {
+    throw new ConfigurationError(`The ${noun} ports of this operations config do not join the operation's transaction, so ${action.action} could not commit atomically with its audit record; it is refused. Bind the stores to the operation's persistence (see the adapter's operation binding).`)
+  }
 }
 
 /**
@@ -305,14 +304,8 @@ export function createAdminRunner(config: OperationsConfig): AdminRunner {
         action: action.action, operationKey: key, route: Object.freeze({ routeKey: key, operationKey: key, definitionVersion: 1 }),
         requestId: services.idGenerator(), correlationId: services.idGenerator(), signal, deadline: deadline.expiresAt.toISOString(),
       }), services.clock.now())
-      const holder: Holder = { effect: undefined }
-      const operation = createOperation(definitionFor(action.action, config, holder))
-      try {
-        return await operation.run({ operation: { ...config.environment, request, signal, deadline }, input: action })
-      } catch (error) {
-        if (holder.effect === undefined || error instanceof OperationCommittedEffectError) throw error
-        throw new OperationCommittedEffectError(`Admin action ${action.action} changed state but did not complete`, error, [error], { result: holder.effect })
-      }
+      const operation = createOperation(definitionFor(action.action, config))
+      return operation.run({ operation: { ...config.environment, request, signal, deadline }, input: action })
     },
   })
 }

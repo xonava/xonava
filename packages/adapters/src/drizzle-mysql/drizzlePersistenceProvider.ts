@@ -1,7 +1,7 @@
 import {assertTransactionIoActive,classifyTransactionFailure,effectiveTransactionTimeoutMs,transactionTimeoutError} from "../drizzle-shared/transactionOutcome"
 import {hasMySqlErrorCode,normalizeDrizzleError} from "../drizzle-shared/errors"
 import {sql} from "drizzle-orm"
-import {mySqlSessions} from "./mysqlSessions"
+import {mySqlSessions,mySqlTransactionScopes} from "./mysqlSessions"
 import type {AnyMySqlTable} from "drizzle-orm/mysql-core"
 import {ConfigurationError,PersistenceError} from "@xonava/core/domain"
 import type {IoContext} from "@xonava/core/operation"
@@ -211,5 +211,5 @@ export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersisten
         }
         throw classifyTransactionFailure(error,"mysql",callbackCompleted)
       }
-    }};if(!nested){(provider as InteractiveTransactionProvider&{executeSemanticAtomicBatch?:SemanticAtomicBatchProvider["executeSemanticAtomicBatch"]}).executeSemanticAtomicBatch=async(items:readonly AtomicBatchCommand[],io?:IoContext)=>{const commands=validateSemanticCommands(items);return provider.runInTransaction(scoped=>applySemanticCommands(commands,createMySqlSemanticDialect({resolve:(name,namespace)=>args.registry.get(name,namespace),...(constraintMap!==undefined?{constraintMap}:{}),tables:args,session:getDrizzleMySqlSession(scoped),persistence:scoped}),"mysql"),io===undefined?undefined:{io})}};mySqlSessions.register(provider,db);return provider};return build(args.db,false)
+    }};if(!nested){(provider as InteractiveTransactionProvider&{executeSemanticAtomicBatch?:SemanticAtomicBatchProvider["executeSemanticAtomicBatch"]}).executeSemanticAtomicBatch=async(items:readonly AtomicBatchCommand[],io?:IoContext)=>{const commands=validateSemanticCommands(items);return provider.runInTransaction(scoped=>applySemanticCommands(commands,createMySqlSemanticDialect({resolve:(name,namespace)=>args.registry.get(name,namespace),...(constraintMap!==undefined?{constraintMap}:{}),tables:args,session:getDrizzleMySqlSession(scoped),persistence:scoped}),"mysql"),io===undefined?undefined:{io})}};mySqlSessions.register(provider,db);if(nested)mySqlTransactionScopes.add(db);return provider};return build(args.db,false)
 }

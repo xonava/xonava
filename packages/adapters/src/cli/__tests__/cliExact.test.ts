@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { ConfigurationError, ForbiddenError, NotFoundError, TimeoutError } from "@xonava/core/domain"
-import { delivery, harness, job, workflow, type Harness } from "../../../../core/src/admin/__tests__/adminFixtures"
+import { delivery, harness, job, patched, workflow, type Harness } from "../../../../core/src/admin/__tests__/adminFixtures"
 import { classifyFailure, EXIT, parseCommandLine, parseDuration, runCli, UsageError, usage } from ".."
 import { renderResult } from "../render"
 
@@ -237,28 +237,31 @@ describe("runCli output and exit codes", () => {
 
   it("maps a prune that stopped on an error or an abort to its exit code", async () => {
     const h = harness()
-    const failing = { ...h.config, jobs: { ...h.config.jobs!, retention: { prune: async () => { throw new Error("db gone") } } } }
+    const failing = { ...h.config, jobs: patched(h.config.jobs, { retention: { prune: async () => { throw new Error("db gone") } } }) }
     const failed = await runCli(["jobs", "prune", "--older-than", "1d", "--yes"], { stdout: () => undefined, stderr: () => undefined, signal: new AbortController().signal, loadConfig: async () => ({ config: failing as never }), env: { XONAVA_CONFIG: "x" } })
     expect(failed).toBe(1)
     const controller = new AbortController()
-    const aborting = { ...h.config, jobs: { ...h.config.jobs!, retention: { prune: async () => { controller.abort(); return { deleted: 0 } } } } }
+    const aborting = { ...h.config, jobs: patched(h.config.jobs, { retention: { prune: async () => { controller.abort(); return { deleted: 0 } } } }) }
     const interrupted = await runCli(["jobs", "prune", "--older-than", "1d", "--limit", "1", "--yes"], { stdout: () => undefined, stderr: () => undefined, signal: controller.signal, loadConfig: async () => ({ config: aborting as never }), env: { XONAVA_CONFIG: "x" } })
     expect(interrupted).toBe(130)
   })
 
-  it("reports a committed-but-failed change with its result and a warning", async () => {
+  it("reports a failure that the pipeline marks committed with its result and a warning, and an audit failure as a plain failure", async () => {
     const h = harness({ jobSeed: [job("j1", { status: "failed" })] })
-    const config = { ...h.config, environment: { ...h.config.environment, auditSinkFactory: { create: () => ({ write: async () => { throw new Error("audit store down") } }) } } }
-    const out: string[] = []; const err: string[] = []
-    const code = await runCli(["--json", "jobs", "retry", "j1", "--yes"], { stdout: (t) => out.push(t), stderr: (t) => err.push(t), signal: new AbortController().signal, env: { XONAVA_CONFIG: "x" }, loadConfig: async () => ({ config: config as never }) })
+    const committed = Object.assign(new Error("post-commit step failed"), { committed: true, result: { applied: true } })
+    const config = { ...h.config, operator: () => { throw committed } }
+    const out: string[] = []
+    const code = await runCli(["--json", "jobs", "retry", "j1", "--yes"], { stdout: (t) => out.push(t), stderr: () => undefined, signal: new AbortController().signal, env: { XONAVA_CONFIG: "x" }, loadConfig: async () => ({ config: config as never }) })
     expect(code).toBe(8)
-    const body = JSON.parse(out.join(""))
-    expect(body).toMatchObject({ ok: false, exitCode: 8, error: { code: "COMMITTED_BUT_FAILED" }, result: { applied: true } })
-    const again = harness({ jobSeed: [job("j1", { status: "failed" })] })
-    const failing = { ...again.config, environment: { ...again.config.environment, auditSinkFactory: { create: () => ({ write: async () => { throw new Error("audit store down") } }) } } }
+    expect(JSON.parse(out.join(""))).toMatchObject({ ok: false, exitCode: 8, error: { code: "COMMITTED_BUT_FAILED" }, result: { applied: true } })
     const textErr: string[] = []
-    await runCli(["jobs", "retry", "j1", "--yes"], { stdout: () => undefined, stderr: (t) => textErr.push(t), signal: new AbortController().signal, env: { XONAVA_CONFIG: "x" }, loadConfig: async () => ({ config: failing as never }) })
-    expect(textErr.join("")).toMatch(/\nThe change was applied; do not retry it blindly\. Check the result and the audit trail\.\n$/)
+    await runCli(["jobs", "retry", "j1", "--yes"], { stdout: () => undefined, stderr: (t) => textErr.push(t), signal: new AbortController().signal, env: { XONAVA_CONFIG: "x" }, loadConfig: async () => ({ config: config as never }) })
+    expect(textErr.join("")).toBe("post-commit step failed\nThe change was applied; do not retry it blindly. Check the result and the audit trail.\n")
+    const failingAudit = { ...h.config, environment: { ...h.config.environment, auditSinkFactory: { create: () => ({ write: async () => { throw new Error("audit store down") } }) } } }
+    const plain: string[] = []
+    const plainCode = await runCli(["jobs", "retry", "j1", "--yes"], { stdout: () => undefined, stderr: (t) => plain.push(t), signal: new AbortController().signal, env: { XONAVA_CONFIG: "x" }, loadConfig: async () => ({ config: failingAudit as never }) })
+    expect(plainCode).toBe(1)
+    expect(plain.join("")).toBe("audit store down\n")
   })
 })
 

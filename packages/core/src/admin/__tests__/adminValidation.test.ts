@@ -198,14 +198,7 @@ describe("defineOperationsConfig", () => {
     expect(() => defineOperationsConfig({ ...base, environment: { ...base.environment, request: {} as never } })).toThrow(/must not carry a request/)
   })
 
-  it("checks the ports' methods and the timeout", () => {
-    expect(() => defineOperationsConfig({ ...base, jobs: { store: {} as never, admin: base.jobs!.admin } })).toThrow(/jobs.store.getById/)
-    expect(() => defineOperationsConfig({ ...base, jobs: { store: base.jobs!.store, admin: {} as never } })).toThrow(/jobs.admin.list/)
-    expect(() => defineOperationsConfig({ ...base, jobs: { ...base.jobs!, retention: {} as never } })).toThrow(/jobs.retention.prune/)
-    expect(() => defineOperationsConfig({ ...base, workflows: { store: {} as never, admin: base.workflows!.admin } })).toThrow(/workflows.store/)
-    expect(() => defineOperationsConfig({ ...base, workflows: { ...base.workflows!, signalRetention: {} as never } })).toThrow(/signalRetention/)
-    expect(() => defineOperationsConfig({ ...base, outbox: { store: {} as never, admin: base.outbox!.admin } })).toThrow(/outbox.store/)
-    expect(() => defineOperationsConfig({ ...base, outbox: { ...base.outbox!, tableRetention: {} as never } })).toThrow(/tableRetention/)
+  it("checks the timeout", () => {
     for (const defaultTimeoutMs of [0, -1, 1.5, 86_400_001]) expect(() => defineOperationsConfig({ ...base, defaultTimeoutMs })).toThrow(ConfigurationError)
     expect(defineOperationsConfig({ ...base, defaultTimeoutMs: 1000 }).defaultTimeoutMs).toBe(1000)
   })

@@ -13,7 +13,7 @@ import type { WorkflowInstance } from "../../workflow/types"
 import { validateWorkflowList, type WorkflowAdminPort, type WorkflowPage } from "../../workflow/workflowAdmin"
 import { validateOutboxList, type OutboxAdminPort, type OutboxDeliveryPage } from "../../events/durability/outboxAdmin"
 import type { AuditRecord } from "../../events/durability/audit"
-import { isDestructiveAdminAction, defineOperationsConfig, type AdminAuthorizer, type OperationsConfig, type OperatorRequest } from ".."
+import { isDestructiveAdminAction, defineOperationsConfig, type AdminAuthorizer, type AdminPortsBinding, type OperationsConfig, type OperatorRequest } from ".."
 import { createSemanticTestProvider } from "../../operation/__tests__/semanticBatchTestProvider"
 
 export const T0 = new Date("2030-01-01T00:00:00.000Z")
@@ -153,6 +153,14 @@ export function memoryOutbox(seed: OutboxDeliveryRecord[] = []) {
   return { records, store, admin, retention, tableRetention }
 }
 
+/** In-memory ports as a binding: they ignore the persistence they are bound to, so `joins` is whatever the test declares. */
+export function bound<T extends object>(ports: T, joins = true): AdminPortsBinding<T> {
+  return { joinsOperationTransaction: joins, bind: () => ports }
+}
+export const portsOf = <T extends object>(binding: AdminPortsBinding<T> | undefined): T => binding!.bind(undefined as never)
+/** A binding with some of its ports replaced. */
+export const patched = <T extends object>(binding: AdminPortsBinding<T> | undefined, patch: Record<string, unknown>, joins = binding?.joinsOperationTransaction ?? true): AdminPortsBinding<T> => bound({ ...portsOf(binding), ...patch } as T, joins)
+
 export interface Harness {
   readonly config: Readonly<OperationsConfig>
   readonly audits: AuditRecord[]
@@ -176,9 +184,9 @@ export function harness(options: { scope?: ExecutionScope; authorize?: AdminAuth
   })
   const config = defineOperationsConfig({
     environment, operator: (request) => { operators.push(request); return requestFor(request, options.scope, undefined, options.actor) }, authorize: options.authorize ?? allowAll,
-    jobs: { store: jobs.store, admin: jobs.admin, retention: jobs.retention, progressRetention: jobs.progressRetention },
-    workflows: { store: workflows.store, admin: workflows.admin, signalRetention: workflows.signalRetention },
-    outbox: { store: outbox.store, admin: outbox.admin, retention: outbox.retention, tableRetention: outbox.tableRetention },
+    jobs: bound({ store: jobs.store, admin: jobs.admin, retention: jobs.retention, progressRetention: jobs.progressRetention }),
+    workflows: bound({ store: workflows.store, admin: workflows.admin, signalRetention: workflows.signalRetention }),
+    outbox: bound({ store: outbox.store, admin: outbox.admin, retention: outbox.retention, tableRetention: outbox.tableRetention }),
   })
   return { config, audits, jobs, workflows, outbox, operators }
 }

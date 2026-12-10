@@ -6,7 +6,7 @@ import { validateWorkflowList } from "../../workflow/workflowAdmin"
 import { validateOutboxList } from "../../events/durability/outboxAdmin"
 import { validateAdminPage } from "../../domain/adminPaging"
 import { MAX_ADMIN_TIMEOUT_MS, createAdminRunner, defineOperationsConfig, jobView, outboxView, parseAdminAction, workflowView, type AdminChangeResult, type AdminPage, type AdminPruneResult, type OperationsConfig } from ".."
-import { delivery, harness as baseHarness, job, T0, workflow } from "./adminFixtures"
+import { bound, delivery, harness as baseHarness, job, patched, portsOf, T0, workflow } from "./adminFixtures"
 
 /** The fixture ports are `vi.fn` mocks behind their port types; these tests inspect the calls. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -14,7 +14,7 @@ const harness = (options?: Parameters<typeof baseHarness>[0]): any => baseHarnes
 
 const tenant = { kind: "tenant", tenantId: "t1" } as const
 const run = (h: any, action: Record<string, unknown>, options?: Parameters<ReturnType<typeof createAdminRunner>["run"]>[1]) => createAdminRunner(h.config).run(action, options)
-const base = () => harness().config
+const base = () => harness().config as Required<OperationsConfig>
 const withConfig = (overrides: Record<string, unknown>) => ({ ...base(), ...overrides }) as unknown as OperationsConfig
 const confirm = { confirm: true }
 const DAY = 86_400_000
@@ -36,19 +36,6 @@ describe("defineOperationsConfig refusals carry their exact reason", () => {
     ["a zero timeout", withConfig({ defaultTimeoutMs: 0 }), `defaultTimeoutMs must be an integer from 1 to ${MAX_ADMIN_TIMEOUT_MS}`],
     ["a fractional timeout", withConfig({ defaultTimeoutMs: 1.5 }), `defaultTimeoutMs must be an integer from 1 to ${MAX_ADMIN_TIMEOUT_MS}`],
     ["an excessive timeout", withConfig({ defaultTimeoutMs: MAX_ADMIN_TIMEOUT_MS + 1 }), `defaultTimeoutMs must be an integer from 1 to ${MAX_ADMIN_TIMEOUT_MS}`],
-    ["a non-object port group member", withConfig({ jobs: { ...base().jobs, store: 1 } }), "jobs.store must be an object"],
-    ["a null port", withConfig({ jobs: { ...base().jobs, admin: null } }), "jobs.admin must be an object"],
-    ["a job store without cancel", withConfig({ jobs: { ...base().jobs, store: { getById: () => null } } }), "jobs.store.cancel must be a function"],
-    ["a job admin without requeue", withConfig({ jobs: { ...base().jobs, admin: { list: () => null } } }), "jobs.admin.requeue must be a function"],
-    ["a job retention without prune", withConfig({ jobs: { ...base().jobs, retention: {} } }), "jobs.retention.prune must be a function"],
-    ["a job progress retention without prune", withConfig({ jobs: { ...base().jobs, progressRetention: {} } }), "jobs.progressRetention.prune must be a function"],
-    ["a workflow store without cancel", withConfig({ workflows: { ...base().workflows, store: { get: () => null } } }), "workflows.store.cancel must be a function"],
-    ["a workflow admin without reopenCompensation", withConfig({ workflows: { ...base().workflows, admin: { list: () => null } } }), "workflows.admin.reopenCompensation must be a function"],
-    ["a signal retention without prune", withConfig({ workflows: { ...base().workflows, signalRetention: {} } }), "workflows.signalRetention.prune must be a function"],
-    ["an outbox store without get", withConfig({ outbox: { ...base().outbox, store: {} } }), "outbox.store.get must be a function"],
-    ["an outbox admin without requeue", withConfig({ outbox: { ...base().outbox, admin: { list: () => null } } }), "outbox.admin.requeue must be a function"],
-    ["an outbox retention without prune", withConfig({ outbox: { ...base().outbox, retention: {} } }), "outbox.retention.prune must be a function"],
-    ["an outbox table retention without prune", withConfig({ outbox: { ...base().outbox, tableRetention: {} } }), "outbox.tableRetention.prune must be a function"],
   ]
   for (const [name, input, message] of cases) {
     it(`refuses ${name}`, () => {
@@ -66,11 +53,49 @@ describe("defineOperationsConfig refusals carry their exact reason", () => {
 
   it("accepts a config with only the required retention-free ports", () => {
     const minimal = withConfig({
-      jobs: { store: base().jobs!.store, admin: base().jobs!.admin },
-      workflows: { store: base().workflows!.store, admin: base().workflows!.admin },
-      outbox: { store: base().outbox!.store, admin: base().outbox!.admin },
+      jobs: bound({ store: portsOf(base().jobs!).store, admin: portsOf(base().jobs!).admin }),
+      workflows: bound({ store: portsOf(base().workflows!).store, admin: portsOf(base().workflows!).admin }),
+      outbox: bound({ store: portsOf(base().outbox!).store, admin: portsOf(base().outbox!).admin }),
     })
     expect(() => defineOperationsConfig(minimal)).not.toThrow()
+  })
+})
+
+describe("the ports a binding returns are checked on every bind, with their exact reason", () => {
+  const cases: [string, "jobs" | "workflows" | "outbox", string, unknown, string][] = [
+    ["a non-object port group member", "jobs", "store", 1, "jobs.store must be an object"],
+    ["a null port", "jobs", "admin", null, "jobs.admin must be an object"],
+    ["a job store without cancel", "jobs", "store", { getById: () => null }, "jobs.store.cancel must be a function"],
+    ["a job admin without requeue", "jobs", "admin", { list: () => null }, "jobs.admin.requeue must be a function"],
+    ["a job retention without prune", "jobs", "retention", {}, "jobs.retention.prune must be a function"],
+    ["a job progress retention without prune", "jobs", "progressRetention", {}, "jobs.progressRetention.prune must be a function"],
+    ["a workflow store without cancel", "workflows", "store", { get: () => null }, "workflows.store.cancel must be a function"],
+    ["a workflow admin without reopenCompensation", "workflows", "admin", { list: () => null }, "workflows.admin.reopenCompensation must be a function"],
+    ["a signal retention without prune", "workflows", "signalRetention", {}, "workflows.signalRetention.prune must be a function"],
+    ["an outbox store without get", "outbox", "store", {}, "outbox.store.get must be a function"],
+    ["an outbox admin without requeue", "outbox", "admin", { list: () => null }, "outbox.admin.requeue must be a function"],
+    ["an outbox retention without prune", "outbox", "retention", {}, "outbox.retention.prune must be a function"],
+    ["an outbox table retention without prune", "outbox", "tableRetention", {}, "outbox.tableRetention.prune must be a function"],
+  ]
+  const read = { jobs: "jobs.list", workflows: "workflows.list", outbox: "outbox.list" } as const
+  for (const [name, group, key, value, message] of cases) {
+    it(`refuses ${name}`, async () => {
+      const h = harness()
+      const config = { ...h.config, [group]: patched(h.config[group] as never, { [key]: value }) } as OperationsConfig
+      await expect(createAdminRunner(defineOperationsConfig(config)).run({ action: read[group] })).rejects.toThrow(ConfigurationError)
+      await expect(createAdminRunner(defineOperationsConfig(config)).run({ action: read[group] })).rejects.toThrow(message)
+    })
+  }
+
+  it("requires a binding with a bind function and an explicit joinsOperationTransaction flag", () => {
+    const text = "must be an AdminPortsBinding: { joinsOperationTransaction: boolean, bind(persistence) }"
+    for (const group of ["jobs", "workflows", "outbox"]) {
+      expect(() => defineOperationsConfig(withConfig({ [group]: {} }))).toThrow(`${group} ${text}`)
+      expect(() => defineOperationsConfig(withConfig({ [group]: null }))).toThrow(`${group} ${text}`)
+      expect(() => defineOperationsConfig(withConfig({ [group]: { bind: () => ({}) } }))).toThrow(`${group} ${text}`)
+      expect(() => defineOperationsConfig(withConfig({ [group]: { joinsOperationTransaction: true } }))).toThrow(`${group} ${text}`)
+      expect(() => defineOperationsConfig(withConfig({ [group]: { joinsOperationTransaction: "yes", bind: () => ({}) } }))).toThrow(`${group} ${text}`)
+    }
   })
 })
 
@@ -445,9 +470,9 @@ describe("prune arguments and results", () => {
     const record = (name: string) => async (...args: unknown[]) => { seen.push({ name, args }); return { deleted: 0, undelivered: 0 } }
     const config = defineOperationsConfig({
       ...h.config,
-      jobs: { ...h.config.jobs!, retention: { prune: record("jobs") } as never, progressRetention: { prune: record("progress") } as never },
-      workflows: { ...h.config.workflows!, signalRetention: { prune: record("signals") } as never },
-      outbox: { ...h.config.outbox!, retention: { prune: record("outbox") } as never, tableRetention: { prune: record("table") } as never },
+      jobs: patched(h.config.jobs, { retention: { prune: record("jobs") } as never, progressRetention: { prune: record("progress") } as never }),
+      workflows: patched(h.config.workflows, { signalRetention: { prune: record("signals") } as never }),
+      outbox: patched(h.config.outbox, { retention: { prune: record("outbox") } as never, tableRetention: { prune: record("table") } as never }),
     })
     const runner = createAdminRunner(config)
     await runner.run({ action: "jobs.prune", olderThanMs: DAY + 1, limit: 25, ...confirm })
@@ -462,7 +487,7 @@ describe("prune arguments and results", () => {
   it("keeps prune options out of the call when not given", async () => {
     const h = harness()
     const seen: unknown[][] = []
-    const config = defineOperationsConfig({ ...h.config, jobs: { ...h.config.jobs!, progressRetention: { prune: async (...args: unknown[]) => { seen.push(args); return { deleted: 0 } } } as never } })
+    const config = defineOperationsConfig({ ...h.config, jobs: patched(h.config.jobs, { progressRetention: { prune: async (...args: unknown[]) => { seen.push(args); return { deleted: 0 } } } as never }) })
     await createAdminRunner(config).run({ action: "jobs.prune-progress", limit: 25, ...confirm })
     expect(seen).toHaveLength(1)
     expect(seen[0]![0]).toStrictEqual({ limit: 25 })
@@ -473,7 +498,7 @@ describe("prune arguments and results", () => {
   it("audits and counts only a prune that deleted something, and stops at maxBatches", async () => {
     const h = harness()
     let calls = 0
-    const config = defineOperationsConfig({ ...h.config, jobs: { ...h.config.jobs!, retention: { prune: async () => ({ deleted: ++calls < 100 ? 5 : 0 }) } as never } })
+    const config = defineOperationsConfig({ ...h.config, jobs: patched(h.config.jobs, { retention: { prune: async () => ({ deleted: ++calls < 100 ? 5 : 0 }) } as never }) })
     const result = await createAdminRunner(config).run({ action: "jobs.prune", olderThanMs: DAY + 1, limit: 5, maxBatches: 2, ...confirm }) as AdminPruneResult
     expect(result.deleted).toBe(10)
     expect(result.batches).toBe(2)
@@ -487,7 +512,7 @@ describe("prune arguments and results", () => {
     const h = harness()
     const config = defineOperationsConfig({
       ...h.config,
-      outbox: { ...h.config.outbox!, tableRetention: { prune: async () => ({ deleted: 0, undelivered: 4 }) } as never, retention: { prune: async () => { throw new Error("db gone") } } as never },
+      outbox: patched(h.config.outbox, { tableRetention: { prune: async () => ({ deleted: 0, undelivered: 4 }) } as never, retention: { prune: async () => { throw new Error("db gone") } } as never }),
     })
     const table = await createAdminRunner(config).run({ action: "outbox.prune-table", olderThanMs: 5000, ...confirm }) as AdminPruneResult
     expect(table.undelivered).toBe(4)
@@ -535,7 +560,7 @@ describe("missing ports are refused before anything runs, naming what is missing
   for (const [name, args, group, key, label] of retention) {
     it(`${name} without its ${label}`, async () => {
       const h = harness()
-      const config = { ...h.config, [group]: { ...(h.config as never as Record<string, object>)[group], [key]: undefined } } as unknown as OperationsConfig
+      const config = { ...h.config, [group]: patched((h.config as never as Record<string, never>)[group], { [key]: undefined }) } as unknown as OperationsConfig
       await expect(createAdminRunner(config).run({ action: name, ...args, ...confirm })).rejects.toThrow(`The operations config exposes no ${label}; ${name} is unavailable`)
     })
   }
@@ -580,14 +605,6 @@ describe("timeouts, aborts and committed effects", () => {
     await expect(run(h, { action: "jobs.retry", jobId: "j1", ...confirm }, { signal: controller.signal })).rejects.toBeDefined()
     expect(h.jobs.admin.requeue).not.toHaveBeenCalled()
     expect(h.audits).toHaveLength(0)
-  })
-
-  it("names the action in a committed-but-failed error and carries the result", async () => {
-    const h = harness({ jobSeed: [job("j1", { status: "failed" })] })
-    const config = { ...h.config, environment: { ...h.config.environment, auditSinkFactory: { create: () => ({ write: async () => { throw new Error("audit store down") } }) } } } as unknown as OperationsConfig
-    const error = await createAdminRunner(config).run({ action: "jobs.retry", jobId: "j1", ...confirm }).catch((caught: unknown) => caught)
-    expect(error).toBeInstanceOf(OperationCommittedEffectError)
-    expect((error as Error).message).toMatch(/^Admin action jobs\.retry changed state but did not complete|audit/)
   })
 
   it("rethrows a failure of a run that changed nothing as it is", async () => {

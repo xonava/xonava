@@ -5,11 +5,25 @@ import type { OutboxStore } from "../events/durability/outboxStore"
 import type { JobAdminPort } from "../execution/jobAdmin"
 import type { JobProgressRetentionPort, JobRetentionPort } from "../execution/jobRetention"
 import type { JobStore } from "../execution/types"
+import type { PersistenceProvider } from "../persistence"
 import type { AuthorizationDecision, AuthorizationOperationContext, OperationEnvironment } from "../operation"
 import type { WorkflowSignalRetentionPort } from "../workflow/signalRetention"
 import type { WorkflowStore } from "../workflow/store"
 import type { WorkflowAdminPort } from "../workflow/workflowAdmin"
 import type { AdminAction } from "./types"
+
+/**
+ * How an application gives the operator tool its ports. A port is bound once per action, to the persistence the action's
+ * operation runs on: an adapter's `bind` builds its stores over that operation's own transaction, so a store write and the
+ * audit record of the action commit or roll back together. `joinsOperationTransaction` states that the bound stores really use the
+ * operation's transaction; the runner refuses every action that changes data through a binding that does not (it never runs an
+ * action unaudited or half-audited). Reads work with any binding. `bind` must be cheap and free of side effects: it also runs once,
+ * against the environment's own persistence, to see which ports exist.
+ */
+export interface AdminPortsBinding<T> {
+  readonly joinsOperationTransaction: boolean
+  bind(persistence: PersistenceProvider): T
+}
 
 /** The job ports an operator tool uses: the application's own store, its operator extension, and the prune ports it implements. */
 export interface AdminJobPorts {
@@ -66,9 +80,9 @@ export interface OperationsConfig {
   /** Resolves the operator for one action: a complete, valid request context (identity, scope, authority provenance, route). Called once per action, never cached. */
   readonly operator: (request: OperatorRequest) => RequestContext | Promise<RequestContext>
   readonly authorize: AdminAuthorizer
-  readonly jobs?: AdminJobPorts
-  readonly workflows?: AdminWorkflowPorts
-  readonly outbox?: AdminOutboxPorts
+  readonly jobs?: AdminPortsBinding<AdminJobPorts>
+  readonly workflows?: AdminPortsBinding<AdminWorkflowPorts>
+  readonly outbox?: AdminPortsBinding<AdminOutboxPorts>
   /** Deadline of one action in milliseconds; defaults to 60 000. A command line `--timeout` overrides it. */
   readonly defaultTimeoutMs?: number
 }
@@ -79,6 +93,33 @@ export const MAX_ADMIN_TIMEOUT_MS = 24 * 60 * 60 * 1000
 function methods(value: unknown, names: readonly string[], label: string): void {
   if (typeof value !== "object" || value === null) throw new ConfigurationError(`${label} must be an object`)
   for (const name of names) if (typeof (value as Record<string, unknown>)[name] !== "function") throw new ConfigurationError(`${label}.${name} must be a function`)
+}
+
+/** Checks the ports a binding returned. Runs for every bind, so a store built over the operation's transaction is validated like any other. */
+export function checkJobPorts(ports: AdminJobPorts): AdminJobPorts {
+  methods(ports, [], "jobs")
+  methods(ports.store, ["getById", "cancel"], "jobs.store")
+  methods(ports.admin, ["list", "requeue"], "jobs.admin")
+  optionalMethods(ports.retention, ["prune"], "jobs.retention")
+  optionalMethods(ports.progressRetention, ["prune"], "jobs.progressRetention")
+  return ports
+}
+
+export function checkWorkflowPorts(ports: AdminWorkflowPorts): AdminWorkflowPorts {
+  methods(ports, [], "workflows")
+  methods(ports.store, ["get", "cancel"], "workflows.store")
+  methods(ports.admin, ["list", "reopenCompensation"], "workflows.admin")
+  optionalMethods(ports.signalRetention, ["prune"], "workflows.signalRetention")
+  return ports
+}
+
+export function checkOutboxPorts(ports: AdminOutboxPorts): AdminOutboxPorts {
+  methods(ports, [], "outbox")
+  methods(ports.store, ["get"], "outbox.store")
+  methods(ports.admin, ["list", "requeue"], "outbox.admin")
+  optionalMethods(ports.retention, ["prune"], "outbox.retention")
+  optionalMethods(ports.tableRetention, ["prune"], "outbox.tableRetention")
+  return ports
 }
 
 function optionalMethods(value: unknown, names: readonly string[], label: string): void {
@@ -98,22 +139,21 @@ export function defineOperationsConfig(config: OperationsConfig): Readonly<Opera
   if (typeof config.operator !== "function") throw new ConfigurationError("Operations config requires an operator resolver")
   if (typeof config.authorize !== "function") throw new ConfigurationError("Operations config requires an authorizer: the CLI never decides authority itself")
   if (config.defaultTimeoutMs !== undefined && (!Number.isSafeInteger(config.defaultTimeoutMs) || config.defaultTimeoutMs < 1 || config.defaultTimeoutMs > MAX_ADMIN_TIMEOUT_MS)) throw new ConfigurationError(`defaultTimeoutMs must be an integer from 1 to ${MAX_ADMIN_TIMEOUT_MS}`)
-  if (config.jobs !== undefined) {
-    methods(config.jobs.store, ["getById", "cancel"], "jobs.store")
-    methods(config.jobs.admin, ["list", "requeue"], "jobs.admin")
-    optionalMethods(config.jobs.retention, ["prune"], "jobs.retention")
-    optionalMethods(config.jobs.progressRetention, ["prune"], "jobs.progressRetention")
-  }
-  if (config.workflows !== undefined) {
-    methods(config.workflows.store, ["get", "cancel"], "workflows.store")
-    methods(config.workflows.admin, ["list", "reopenCompensation"], "workflows.admin")
-    optionalMethods(config.workflows.signalRetention, ["prune"], "workflows.signalRetention")
-  }
-  if (config.outbox !== undefined) {
-    methods(config.outbox.store, ["get"], "outbox.store")
-    methods(config.outbox.admin, ["list", "requeue"], "outbox.admin")
-    optionalMethods(config.outbox.retention, ["prune"], "outbox.retention")
-    optionalMethods(config.outbox.tableRetention, ["prune"], "outbox.tableRetention")
+  for (const group of ["jobs", "workflows", "outbox"] as const) {
+    const binding = config[group] as unknown
+    if (binding === undefined) continue
+    if (typeof binding !== "object" || binding === null || typeof (binding as { bind?: unknown }).bind !== "function" || typeof (binding as { joinsOperationTransaction?: unknown }).joinsOperationTransaction !== "boolean") {
+      throw new ConfigurationError(`${group} must be an AdminPortsBinding: { joinsOperationTransaction: boolean, bind(persistence) }`)
+    }
   }
   return Object.freeze({ ...config })
+}
+
+/**
+ * Ports that are not on the operation's transaction, such as stores that open their own connection or a database without
+ * interactive transactions (D1). Reads work through them; every action that changes data is refused, because it could not commit
+ * atomically with its audit record.
+ */
+export function staticAdminPorts<T extends object>(ports: T): AdminPortsBinding<T> {
+  return { joinsOperationTransaction: false, bind: () => ports }
 }
