@@ -160,9 +160,9 @@ describe("a change on ports that plan atomic batches", () => {
     expect(p.provider.received).toEqual([])
     expect(p.base.workflows.store.cancel).not.toHaveBeenCalled()
     // A binding without the planner for an action it does cover is refused the same way.
-    const ports = p.config.jobs!.bind(undefined as never) as Record<string, unknown>
-    const without = { ...p.config, jobs: atomicBatchAdminPorts({ ...ports, batch: { requeue: ports.batch!.requeue, cancel: () => undefined, prune: () => undefined } }) } as unknown as OperationsConfig
-    await expect(createAdminRunner({ ...without, jobs: atomicBatchAdminPorts({ ...ports, batch: undefined }) } as OperationsConfig).run({ action: "jobs.retry", jobId: "j1", confirm: true })).rejects.toThrow("plan no atomic batch for jobs.retry")
+    const ports = p.config.jobs!.bind(undefined as never) as unknown as Record<string, unknown>
+    const without = { ...p.config, jobs: atomicBatchAdminPorts({ ...ports, batch: undefined } as never) } as unknown as OperationsConfig
+    await expect(createAdminRunner(without).run({ action: "jobs.retry", jobId: "j1", confirm: true })).rejects.toThrow("plan no atomic batch for jobs.retry")
   })
 
   it("still serves reads through the same ports", async () => {
