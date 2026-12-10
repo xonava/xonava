@@ -7,6 +7,8 @@ import type { AtomicBatchPlan, PersistenceProvider } from "../../persistence/pro
 import type { RuntimeCapabilities } from "../../bootstrap/runtimeCapabilities"
 import { createAuthorizedExecutionPlan } from "../../security"
 import { createExecutionDeadline } from "../deadline"
+import { commitOnlyEffect, retrySafeEffect } from "../operationEffect"
+import { UntypedEffectError } from "../../domain"
 
 // These tests exercise pipeline mechanics, not mutation authority: their authorizers allow without a plan, so
 // they opt out of the strict default (strict authority is covered by mutationAuthorityPlan.test.ts).
@@ -427,5 +429,47 @@ describe("atomic-batch io", () => {
     } as never)
     await expect(runOperation({ operation, definition: batch(), input: {} })).rejects.toBeInstanceOf(TimeoutError)
     expect(executeAtomicBatch).not.toHaveBeenCalled()
+  })
+})
+
+describe("atomic-batch effect typing", () => {
+  type Preparing = { operation: { addEffect: (effect: ReturnType<typeof commitOnlyEffect | typeof retrySafeEffect>) => Promise<void> } }
+
+  it("runs a retry-safe effect while preparing and a commit-only effect once, after the batch commits", async () => {
+    const calls: string[] = []
+    const { provider } = batchProvider(async (plan) => {
+      calls.push("commit")
+      return plan.items.map((item) => ({ kind: item.kind, result: item.kind === "command" ? item.command : item }))
+    })
+    const result = await runOperation({
+      operation: environment({}, provider),
+      definition: batch({
+        prepare: async ({ operation }: Preparing) => {
+          await operation.addEffect(commitOnlyEffect({ name: "notify", run: async () => { calls.push("commit-only") } }))
+          await operation.addEffect(retrySafeEffect({ name: "warm", run: async () => { calls.push("retry-safe") } }))
+          return { commands: ["c1"], result: { ok: true } }
+        },
+      }),
+      input: {},
+    } as never)
+    expect(result).toEqual({ ok: true })
+    expect(calls).toEqual(["retry-safe", "commit", "commit-only"])
+  })
+
+  it("never runs a commit-only effect when the batch fails, and refuses an untyped effect under strictEffectTyping", async () => {
+    const run = vi.fn(async () => undefined)
+    const { provider } = batchProvider(async () => { throw new Error("batch failed") })
+    await expect(runOperation({
+      operation: environment({}, provider),
+      definition: batch({ prepare: async ({ operation }: Preparing) => { await operation.addEffect(commitOnlyEffect({ name: "notify", run })); return { commands: ["c1"], result: 1 } } }),
+      input: {},
+    } as never)).rejects.toThrow("batch failed")
+    expect(run).not.toHaveBeenCalled()
+    await expect(runOperation({
+      operation: environment({ strictEffectTyping: true }),
+      definition: batch({ prepare: ({ operation }: { operation: { addBestEffortEffect: (name: string, execute: () => Promise<void>) => void } }) => { operation.addBestEffortEffect("legacy", run); return { commands: [], result: 1 } } }),
+      input: {},
+    } as never)).rejects.toBeInstanceOf(UntypedEffectError)
+    expect(run).not.toHaveBeenCalled()
   })
 })

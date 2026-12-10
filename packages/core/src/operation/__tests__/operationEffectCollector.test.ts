@@ -78,3 +78,16 @@ describe("OperationEffectCollector lifecycle", () => {
     expect(collector.takePreCommitEffects().outboxRecords).toEqual([record])
   })
 })
+
+describe("OperationEffectCollector deferred budget probe", () => {
+  it("reports exhaustion exactly at the budget and recovers when effects are taken", () => {
+    const collector = new OperationEffectCollector()
+    for (let i = 0; i < OperationEffectCollector.defaultMaxDeferredEffects - 1; i++) collector.addBestEffortEffect(`e${i}`, async () => {})
+    expect(collector.deferredBudgetExhausted).toBe(false)
+    collector.addBestEffortEffect("last", async () => {})
+    expect(collector.deferredBudgetExhausted).toBe(true)
+    expect(() => collector.addBestEffortEffect("over", async () => {})).toThrow(ConfigurationError)
+    collector.takePreCommitEffects()
+    expect(collector.deferredBudgetExhausted).toBe(false)
+  })
+})

@@ -498,6 +498,13 @@ These differences are intentional. The differential suites accept exactly these 
   [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); without it callers must retry the
   whole transaction themselves. Committed numbers stay gapless and unique; a rolled-back allocation restores the
   counter.
+- **Effect typing is opt-in until 0.7.0.** `strictEffectTyping` is off by default in 0.6.x, so the untyped
+  `addBestEffortEffect` still works: it is exactly a commit-only effect (deferred to commit, discarded when its attempt is
+  retried). With the flag on, only effects issued by `retrySafeEffect` and `commitOnlyEffect` register; it flips to on in
+  0.7.0 ([spec](spec/operations.md#effect-typing-retry-safe-and-commit-only-normative)). Core types the effects it issues, not the side effects of user code: an external call made directly inside
+  `execute` is not an effect and runs once per attempt under whole-operation retry, so issue it as a `commit-only` effect
+  (or make it idempotent and issue it as `retry-safe`). A `retry-safe` effect is trusted to be idempotent: core runs it once
+  per attempt and cannot check that.
 - **No savepoints.** A nested operation can never commit on its own: a failed child aborts the whole root
   transaction, even when the parent catches the error (the `abort-parent` invariant in
   [operations](spec/operations.md#nested-atomicity-abort-parent-normative)). A child that must be able to fail
