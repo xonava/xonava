@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ConfigurationError } from "@xonava/core/domain"
 import { buildCrudClientWithPolicy } from "../createCrudClient"
+import type { CrudRelationOne } from "../index"
 import { CrudClientMisuseError, CrudClientTransportError, createCrudClient, describeCrudClient, serializeListQuery } from "../index"
-import { ID, fakeFetch, json, orderResource } from "./clientFixtures"
+import { ID, fakeFetch, json, orderResource, type OrderRow } from "./clientFixtures"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const BASE = "https://api.test"
@@ -469,5 +470,48 @@ describe("describeCrudClient", () => {
     const resource = orderResource()
     const viaConcurrency = { ...resource, definition: { ...resource.definition, entity: { ...resource.definition.entity, versionField: undefined }, optimisticConcurrency: { versionField: "version" } } } as never
     expect(describeCrudClient({ orders: viaConcurrency }).filter((operation) => operation.versioned).map((operation) => operation.action)).toEqual(["update", "delete"])
+  })
+})
+
+describe("include", () => {
+  const withIncludes = () => {
+    const fake = fakeFetch(json({ rows: [], page: 1, pageSize: 10 }), json({ ...record, twin: null }))
+    const client = createCrudClient({ orders: orderResource({ includes: { list: ["twin"], detail: ["twin"] } }) }, { baseUrl: BASE, fetch: fake.fetch })
+    return { ...fake, client }
+  }
+
+  it("sends the allowlisted paths comma-separated on a list and a detail read", async () => {
+    const { client, requests } = withIncludes()
+    await client.orders.list({ page: 1 }, { include: ["twin"] })
+    await client.orders.get<{ twin: CrudRelationOne<OrderRow> }>(ID, { include: ["twin", "twin"] })
+    expect(new URL(requests[0]!.url).searchParams.get("include")).toBe("twin")
+    expect(new URL(requests[0]!.url).searchParams.get("page")).toBe("1")
+    expect(new URL(requests[1]!.url).searchParams.get("include")).toBe("twin")
+  })
+
+  it("types the relations it is told about", async () => {
+    const { client } = withIncludes()
+    await client.orders.list()
+    const result = await client.orders.get<{ twin: CrudRelationOne<OrderRow> }>(ID, { include: ["twin"] })
+    if (result.ok) expect(result.data.twin).toBeNull()
+  })
+
+  it("sends no include parameter when none is asked for", async () => {
+    const { client, requests } = withIncludes()
+    await client.orders.list()
+    expect(new URL(requests[0]!.url).searchParams.has("include")).toBe(false)
+  })
+
+  it.each([[["nope"]], [[]], [["twin", "twin.twin"]]])("refuses %j before sending", async (include) => {
+    const { client, requests } = withIncludes()
+    await expect(client.orders.get(ID, { include })).rejects.toBeInstanceOf(CrudClientMisuseError)
+    await expect(client.orders.list(undefined, { include })).rejects.toBeInstanceOf(CrudClientMisuseError)
+    expect(requests).toHaveLength(0)
+  })
+
+  it("refuses include on an entity that allowlists nothing", async () => {
+    const { client, requests } = setup(json(record))
+    await expect(client.orders.get(ID, { include: ["twin"] })).rejects.toBeInstanceOf(CrudClientMisuseError)
+    expect(requests).toHaveLength(0)
   })
 })
