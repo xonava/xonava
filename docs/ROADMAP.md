@@ -151,8 +151,8 @@ Composition takes two rows below: deadlines and cancellation, then idempotency p
 
 Ordered by value once the hardening is done:
 
-- **Composition.** Read consistency classes (`strong`, `transaction`, `bounded-stale`, `eventual`); retry-safe versus
-  commit-only effect typing.
+- **Composition.** Read consistency classes (`strong`, `transaction`, `bounded-stale`, `eventual`). Retry-safe versus
+  commit-only effect typing ships in a 0.6.x patch as the opt-in `strictEffectTyping`; 0.7.0 turns it on by default.
 - **API surface.** Relations with authorized includes.
 - **Interoperability.** OpenFeature alignment for feature flags.
 - **Durability.** Opt-in savepoints, persistence codecs, child workflows, workflow definition pinning on top of the

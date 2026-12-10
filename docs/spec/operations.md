@@ -151,6 +151,29 @@ Traceability: `semanticAtomicBatch.test.ts`, `atomicBatchCommands.test.ts` and `
 - A nested operation joined to its root never retries on its own and its own `retry` declaration is ignored there: its failure aborts the root, and the root's retry replays the root and every child. A composed top-level operation (`createOperationInvoker`) retries as a root.
 - A provider without interactive transactions (D1 atomic batch) is refused with a `ConfigurationError` when the operation runs, rather than silently not retrying. An atomic batch has no transaction to replay, deadlocks and serialization failures do not occur there, and re-submitting a batch that carries an idempotency-reservation fence could not be proven safe.
 
+## Effect typing: retry-safe and commit-only (normative)
+
+An effect an operation issues has one of two kinds, declared by a descriptor that core issues. A kind is never a string a caller can supply: `retrySafeEffect({ name, run })` and `commitOnlyEffect({ name, run })` (from `@xonava/core/operation`) return frozen descriptors that core registers in a module-private `WeakSet`. A literal, a spread copy, a JSON round trip, a prototype-derived object, a proxy, a function or a cast is refused with `UntypedEffectError` (`UNTYPED_EFFECT`) by every registration point, with or without `strictEffectTyping`. `name` is a label of 1 to 128 characters used in failure reports; it carries no authority. An invalid `name` or `run` is a `ConfigurationError` when the descriptor is issued.
+
+| Kind | When it runs | Under whole-operation retry | Use for |
+|---|---|---|---|
+| `retry-safe` | When `await operation.addEffect(effect)` is called: inside the attempt, before commit. It receives `RetrySafeEffectContext` (`operationId`, `correlationId`, `request`, `services`, `signal`, `deadline`), no persistence. | Runs once per attempt that issued it: N attempts, N runs. It MUST be idempotent. | Idempotent work whose repetition is harmless, such as cache invalidation keyed by a generation. In-transaction writes belong in `execute`: the rollback already makes them retry-safe. |
+| `commit-only` | Deferred to step 12 of the [operation ordering](operation-ordering.md), after the business commit, with the `PostCommitContext`. | Discarded when its attempt is rolled back or retried; only the committed attempt's effects run, each exactly once. | Work that MUST NOT run twice or before commit, such as an external notification. Anything that must survive a crash belongs in the outbox (`addDurableEffect`). |
+
+- `addEffect` is on the mutation context, the atomic-batch preparation context and the post-commit context. It is asynchronous: await it. A retry-safe effect that throws fails the attempt like any other error in `execute` (the attempt is retried only when the failure carries a configured classification). A retry-safe effect is not run once the run is cancelled or past its deadline, and is refused with `EffectRegistrationClosedError` after the attempt's transaction has closed, including from a post-commit context.
+- A commit-only effect that cannot be deferred is refused with `EffectNotDeferrableError` (`EFFECT_NOT_DEFERRABLE`, `details.reason`) at registration, and never runs early or twice. Reasons: `deferred-execution-unavailable` (the run lacks the `deferredExecution` runtime capability) and `deferred-budget-exhausted` (1000 deferred effects per run). A registration on a run that was already disposed, for example through a context leaked from a rolled-back attempt, fails with `EffectCollectorDisposedError` for both kinds.
+- Every attempt owns a fresh effect collector. A commit-only effect issued by an attempt that failed, was rolled back at COMMIT or was retried is discarded with it; a nested operation joined to its root hands its commit-only effects to the root, so a root retry discards them too and its retry-safe effects run again in each root attempt.
+- Outbox records (`addDurableEffect`, `addOutboxRecord`) are staged inside the transaction and roll back with it: they are retry-safe by construction and need no descriptor. Core's own audit write is a core-issued commit-only effect.
+
+### `strictEffectTyping`
+
+`createOperationContext({ strictEffectTyping: true })` makes the untyped `addBestEffortEffect(name, fn)` fail closed with `UntypedEffectError` (the effect never registers) on the mutation, preparation and post-commit contexts; nested operations inherit the setting. Only an explicit `true` enables it.
+
+- **0.6.x (opt-in).** The default is off and untyped effects keep their behaviour: `addBestEffortEffect` is exactly a `commit-only` effect with the legacy errors (`RuntimeCapabilityError`, `ConfigurationError` at the budget). A typed `commit-only` effect behaves identically after commit (order, failure reporting, retry discarding), which a differential test pins.
+- **0.7.0 (default).** `strictEffectTyping` defaults to on, as `requireMutationPlan` did in 0.5.0, and only an explicit `false` opts out. `addBestEffortEffect` then needs `strictEffectTyping: false`.
+
+Traceability: `operationEffect.test.ts`, `effectTyping.test.ts` and `atomicBatch.preconditionsAndResults.test.ts` (core); `assertEffectTypingUnderDeadlockRetry` in `wholeOperationRetry.integration.test.ts` for PostgreSQL and MySQL, which counts runs under a real deadlock retry; the semantic atomic batch effect test on D1, which has no retry.
+
 ## Business actions (normative)
 
 A business action is a domain verb on a module, such as `approve`, `reject` or `ship`, that is authorized by its own grant and is not an `update` of the row. `createFrameworkWriteHandler` accepts `action: "create" | "update" | "delete" | <business action name>`.
