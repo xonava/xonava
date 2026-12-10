@@ -6,7 +6,8 @@ import type { PersistenceProvider } from "@xonava/core/persistence"
 import { withSchemaGuard, type RuntimeCapabilities, type SchemaGuard } from "@xonava/core/bootstrap"
 import type { RequestContext } from "@xonava/core/domain"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
-import { createCrudHandlersInternal } from "./createCrudHandlers"
+import { createCrudHandlersInternal, type CrudOptions } from "./createCrudHandlers"
+import { buildCrudIncludeConfig } from "./crudHandlers/includes"
 import type { CrudScopeConfig } from "./createFrameworkWriteHandler"
 
 type SelectableRow = Record<string, unknown>
@@ -96,7 +97,25 @@ export function CRUD<
   // Same check the Drizzle registries run at registration; one set, one function.
   assertUniqueEntityCachePrefixes(new Set<CompiledEntityDefinition<any, any, any, any, any, any, any>>([compiled, ...resources]))
 
+  const includes = buildCrudIncludeConfig(compiled, runtime, (target) => crudOptionsFor(target, runtime, undefined))
   const handlers = createCrudHandlersInternal({
+    ...crudOptionsFor(compiled, runtime, protectedFields),
+    ...(includes ? { includes } : {}),
+  })
+  return withSchemaGuard(handlers, runtime.schemaGuard)
+}
+
+/**
+ * The handler options of a compiled definition under a runtime. CRUD() builds them for the entity it serves, and again
+ * for every entity an include allowlist reads, so an included entity is configured (module key, capability policy,
+ * entity scope, field classification, audit) by the same mapping as a direct read of it.
+ */
+function crudOptionsFor(
+  compiled: CompiledEntityDefinition<any, any, any, any, any, any, any>,
+  runtime: CrudRuntime,
+  protectedFields: readonly string[] | undefined,
+): CrudOptions<any, any, any, any, any> {
+  return {
     adapterDeps: runtime.adapterDeps,
     requestNormalization: runtime.requestNormalization,
     scope: runtime.scope,
@@ -131,6 +150,5 @@ export function CRUD<
       ...(compiled.listDefaults ? { listDefaults: compiled.listDefaults } : {}),
       ...(compiled.optimisticConcurrency ? { optimisticConcurrency: compiled.optimisticConcurrency } : {}),
       ...(protectedFields !== undefined ? { update: { protectedFields: [...protectedFields] } } : {}),
-  })
-  return withSchemaGuard(handlers, runtime.schemaGuard)
+  }
 }

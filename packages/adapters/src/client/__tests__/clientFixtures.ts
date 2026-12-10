@@ -22,9 +22,9 @@ export type OrderUpdate = z.infer<typeof updateBody>
 
 type Action = "list" | "detail" | "create" | "update" | "delete"
 
-export function orderDefinition(overrides: { routes?: Partial<Record<Action, boolean>>; versionField?: "version" | undefined; moduleKey?: string; name?: string } = {}) {
+export function orderDefinition(overrides: { routes?: Partial<Record<Action, boolean>>; versionField?: "version" | undefined; moduleKey?: string; name?: string; includes?: { list?: string[]; detail?: string[] } } = {}) {
   const versioned = !Object.hasOwn(overrides, "versionField") || overrides.versionField !== undefined
-  return defineEntity<OrderRow, OrderCreate, OrderUpdate>({
+  const definition: ReturnType<typeof defineEntity<OrderRow, OrderCreate, OrderUpdate>> = defineEntity<OrderRow, OrderCreate, OrderUpdate>({
     moduleKey: overrides.moduleKey ?? "shop.orders",
     entity: { name: overrides.name ?? "order", primaryKey: "id", tenantField: "tenantId", ...(versioned ? { versionField: "version" as const } : {}), fields: FIELDS as never },
     entityScope: { kind: "tenant" },
@@ -35,8 +35,10 @@ export function orderDefinition(overrides: { routes?: Partial<Record<Action, boo
     searchableColumns: ["name"],
     filterableColumns: ["quantity"],
     sortableColumns: ["name"],
+    ...(overrides.includes === undefined ? {} : { includes: overrides.includes, relations: { twin: { kind: "many-to-one" as const, target: () => definition, localKey: "name", targetKey: "id" } } }),
     ...(overrides.routes === undefined ? {} : { routes: { list: true, detail: true, create: true, update: true, delete: true, ...overrides.routes } }),
   })
+  return definition
 }
 
 export function orderResource(overrides: Parameters<typeof orderDefinition>[0] & { path?: string } = {}) {

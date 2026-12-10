@@ -3,7 +3,7 @@ import { crudIdempotencyMode, type CrudIdempotencyMode } from "../openapi/crudRo
 import type { CrudAction } from "../openapi/errorResponses"
 import { CrudClientMisuseError, CrudClientTransportError } from "./errors"
 import { describeCrudClient, type CrudClientOperation } from "./operations"
-import type { CrudCallOptions, CrudClient, CrudClientOptions, CrudClientResources, CrudDefaultListQuery, CrudFailure, CrudVersionedWriteOptions, CrudWriteOptions } from "./types"
+import type { CrudClient, CrudClientOptions, CrudClientResources, CrudDefaultListQuery, CrudFailure, CrudReadOptions, CrudVersionedWriteOptions, CrudWriteOptions } from "./types"
 
 const PRINTABLE_ASCII = /^[\x20-\x7e]+$/
 
@@ -19,6 +19,23 @@ export function serializeListQuery(query: object | undefined): string {
     else params.append(name, JSON.stringify(value))
   }
   return params.toString()
+}
+
+/** The query string of a read: the list query plus the `include` parameter, which the server reads comma-separated. */
+function serializeReadQuery(query: object | undefined, include: readonly string[] | undefined): string {
+  const params = new URLSearchParams(serializeListQuery(query))
+  if (include !== undefined) params.set("include", include.join(","))
+  return params.toString()
+}
+
+/** The include paths of a read, refused before sending when the entity does not allowlist one for this route. */
+function includeOf(resource: CrudClientResources[string], action: "list" | "detail", include: readonly string[] | undefined): readonly string[] | undefined {
+  if (include === undefined) return undefined
+  const allowed: readonly string[] = resource.definition.includes?.[action] ?? []
+  if (!Array.isArray(include) || include.length === 0 || include.some((path) => typeof path !== "string" || !allowed.includes(path))) {
+    throw new CrudClientMisuseError(`include must be a non-empty list of relation paths the entity allowlists for ${action}${allowed.length === 0 ? " (it allowlists none)" : `: ${allowed.join(", ")}`}`)
+  }
+  return [...new Set(include)]
 }
 
 function strongEtag(version: unknown): string {
@@ -58,6 +75,7 @@ function retryAfterSeconds(headers: Headers): number | undefined {
 interface Call {
   readonly id?: unknown
   readonly query?: object | undefined
+  readonly include?: readonly string[] | undefined
   readonly body?: unknown
   readonly version?: unknown
   readonly key?: string | undefined
@@ -92,7 +110,7 @@ function buildClient(resources: CrudClientResources, options: CrudClientOptions,
       ? assertIdempotencyKey(call.key ?? options.idempotencyKey?.() ?? generateIdempotencyKey())
       : undefined
     const headers = await resolveHeaders(operation, call, key)
-    const queryString = operation.action === "list" ? serializeListQuery(call.query) : ""
+    const queryString = operation.action === "list" || operation.action === "detail" ? serializeReadQuery(operation.action === "list" ? call.query : undefined, includeOf(resources[operation.resource]!, operation.action, call.include)) : ""
     const url = `${baseUrl}${path}${queryString === "" ? "" : `?${queryString}`}`
     const init: RequestInit = {
       method: operation.httpMethod,
@@ -152,8 +170,8 @@ function buildClient(resources: CrudClientResources, options: CrudClientOptions,
   const client: Record<string, unknown> = {}
   for (const name of Object.keys(resources)) {
     client[name] = {
-      list: (query?: CrudDefaultListQuery, callOptions?: CrudCallOptions) => call(name, "list", { query, signal: callOptions?.signal }),
-      get: (id: unknown, callOptions?: CrudCallOptions) => call(name, "detail", { id, signal: callOptions?.signal }),
+      list: (query?: CrudDefaultListQuery, callOptions?: CrudReadOptions) => call(name, "list", { query, include: callOptions?.include, signal: callOptions?.signal }),
+      get: (id: unknown, callOptions?: CrudReadOptions) => call(name, "detail", { id, include: callOptions?.include, signal: callOptions?.signal }),
       create: (body: unknown, callOptions?: CrudWriteOptions) => call(name, "create", { body, key: callOptions?.idempotencyKey, signal: callOptions?.signal }),
       update: (id: unknown, patch: unknown, callOptions?: CrudVersionedWriteOptions) => call(name, "update", { id, body: patch, version: callOptions?.version, key: callOptions?.idempotencyKey, signal: callOptions?.signal }),
       delete: (id: unknown, callOptions?: CrudVersionedWriteOptions) => call(name, "delete", { id, version: callOptions?.version, key: callOptions?.idempotencyKey, signal: callOptions?.signal }),

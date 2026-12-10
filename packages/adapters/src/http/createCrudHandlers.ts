@@ -5,7 +5,7 @@ import { createDetailHandler } from "./crudHandlers/detail"
 import { createCreateHandler } from "./crudHandlers/create"
 import { createUpdateHandler } from "./crudHandlers/update"
 import { createDeleteHandler } from "./crudHandlers/delete"
-import { assertCrudRouteBinding, buildScopeCacheTags, createShared } from "./crudHandlers/shared"
+import { assertCrudRouteBinding, buildScopeCacheTags, capabilityModeOf, createShared, crudRoutesOf } from "./crudHandlers/shared"
 import { defaultIdParams, type CrudOptions, type CrudRoutesConfig, type CrudShared, type SelectableRow } from "./crudHandlers/types"
 import type { RequestContext } from "@xonava/core/domain"
 import type { RuntimeCapabilities } from "@xonava/core/bootstrap"
@@ -15,8 +15,8 @@ import { frameworkJson } from "./handleFrameworkCoreError"
 export type { CrudOptions }
 
 export function createCrudHandlersInternal<TRow extends SelectableRow, TCreateBody = TRow, TUpdateBody = Partial<TRow>, TListRow extends SelectableRow = TRow, TDetailRow extends SelectableRow = TRow>(options: CrudOptions<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow>) {
-  const capabilityMode = options.policy.skipCapabilityCheck === true ? { enabled: false, key: undefined } : options.policy.customCapabilityKey ? { enabled: true, key: options.policy.customCapabilityKey } : { enabled: false, key: undefined }
-  const routes: CrudRoutesConfig = { list: options.routes?.list !== false, detail: options.routes?.detail !== false, create: options.routes?.create !== false, update: options.routes?.update !== false, delete: options.routes?.delete !== false }
+  const capabilityMode = capabilityModeOf(options)
+  const routes: CrudRoutesConfig = crudRoutesOf(options)
   // A write binding is read per request, so it is not required here, but a public one is refused now, like a public list or detail.
   for (const action of ["create", "update", "delete"] as const) if (routes[action]) assertCrudRouteBinding(options.requestNormalization, action, options.moduleKey, { required: false })
   const writeRuntimeCapabilities: RuntimeCapabilities = options.runtimeCapabilities

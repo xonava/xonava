@@ -11,7 +11,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/aggregate` | Named consistency boundaries and transactional cross-entity invariants |
 | `@xonava/core/kernel` | Validation and definition integrity |
 | `@xonava/core/domain` | Errors, principals, authority, predicates, ABAC/domain primitives |
-| `@xonava/core/entity` | Entity definitions, compilation, scope/lifecycle/scalars |
+| `@xonava/core/entity` | Entity definitions, compilation, scope/lifecycle/scalars, relations and include planning and execution (`prepareIncludes`, `resolveIncludePlan`, `structuralScopeFor`) |
 | `@xonava/core/cache` | Cache service/adapter and generation semantics |
 | `@xonava/core/rate-limit` | Rate-limit stores, decisions, enforcement |
 | `@xonava/core/telemetry` | Neutral telemetry port/events/safe attributes; `TracingPort`, span names/attributes, W3C trace-context validation |
@@ -29,7 +29,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/query` | Plans, budgets, projection, consistency (`ReadConsistencyDeclaration`, `normalizeReadConsistency`, `ReadConsistencyUnprovableError`), pagination/cursors/search |
 | `@xonava/core/read-model` | Read-model definition/execution |
 | `@xonava/core/events` | Events plus audit/idempotency/inbox/outbox/lease contracts; `issueReplayGrant`, `assertReplayGrant` and `ReplayGrant` for inbox replay; `NewDurableOutboxRecord`/`createDurableOutboxRecord` (provenance required) and `NewInternalOutboxRecord`/`createInternalOutboxRecord` (`kind: "internal"`) |
-| `@xonava/core/operation` | Operations, services, context, budgets, deadlines, execution, raw-access grants (`issueRawDataAccessGrant`, `openRawDataAccess`); `MutationOperationContext.captureExecutionAuthority`; typed effects (`retrySafeEffect`, `commitOnlyEffect`, `isIssuedOperationEffect`, `MutationOperationContext.addEffect`, `strictEffectTyping`) |
+| `@xonava/core/operation` | `createPlanIncludeReader`, operations, services, context, budgets, deadlines, execution, raw-access grants (`issueRawDataAccessGrant`, `openRawDataAccess`); `MutationOperationContext.captureExecutionAuthority`; typed effects (`retrySafeEffect`, `commitOnlyEffect`, `isIssuedOperationEffect`, `MutationOperationContext.addEffect`, `strictEffectTyping`) |
 | `@xonava/core/execution` | Jobs, schedules, retry, progress, dispatch; the retention runner and its ready-made prunes, including `assertionRetentionPrune` for D1 guard rows; the `JobStore` port with its reserve/start transition (`StartJobArgs`, `JobStartResult`, `StoredJob.reserved`) and `JobStoreCapabilities`; `EnqueueJobArgs.authority`, `StoredJob.authority`, `JobExecutionContext.authority`, `ScheduleClaim.authority`, `encodeScheduleAuthority`; `DispatcherConfig.authorityRevalidator` |
 | `@xonava/core/workflow` | Workflow definitions, state machine, dispatcher, store; `StartWorkflowInput.authority`, `WorkflowInstance.authority`, `WorkflowStepContext.authority`, `WorkflowDispatchOptions.authorityRevalidator` |
 | `@xonava/core/security` | Scope resolution and authorized execution plans (`createAuthorizedExecutionPlan`, `createUnrestrictedMutationPlan`); durable execution authority for deferred work (`DurableExecutionAuthorityV1`, `createDurableExecutionAuthority`, `deriveDurableExecutionAuthority`, `validateDurableExecutionAuthority`, `encodeDurableExecutionAuthority`, `decodeDurableExecutionAuthority`, `resolveRunAuthority`, `ExecutionAuthorityRevalidator`, `createFactBackedAuthorityRevalidator`) |

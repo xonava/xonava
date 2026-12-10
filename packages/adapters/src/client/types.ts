@@ -28,6 +28,23 @@ export interface CrudCallOptions {
   readonly signal?: AbortSignal
 }
 
+/**
+ * Options of a read. `include` names relation paths the entity allowlists for that route (`posts`, `posts.author`); the client
+ * refuses a path the entity does not allowlist before sending. The relations that come back are typed through the optional
+ * `TRelations` type argument of `get` and `list` (see {@link CrudRecordWith}), because a relation's target type is not part of
+ * the entity definition's type.
+ */
+export interface CrudReadOptions extends CrudCallOptions {
+  readonly include?: readonly string[]
+}
+
+/** A to-one relation as it arrives: the related record the caller may read, or `null`. */
+export type CrudRelationOne<TTarget> = CrudRecord<TTarget> | null
+/** A to-many relation as it arrives: the related records the caller may read, possibly none. */
+export type CrudRelationMany<TTarget> = readonly CrudRecord<TTarget>[]
+/** A record with the relations that were asked for: `get<{ posts: CrudRelationMany<Post> }>(id, { include: ["posts"] })`. */
+export type CrudRecordWith<TRow, TRelations extends object = object> = CrudRecord<TRow> & { readonly [K in keyof TRelations]?: TRelations[K] }
+
 /** Options of a write that needs an `Idempotency-Key`: pass the key of an earlier attempt to retry it. */
 export interface CrudWriteOptions extends CrudCallOptions {
   readonly idempotencyKey?: string
@@ -71,8 +88,8 @@ export interface CrudDefaultListQuery {
  */
 export type CrudRecord<TRow> = { readonly [K in keyof TRow]?: TRow[K] | string }
 
-export interface CrudPage<TRow> {
-  readonly rows: readonly CrudRecord<TRow>[]
+export interface CrudPage<TRow, TRelations extends object = object> {
+  readonly rows: readonly CrudRecordWith<TRow, TRelations>[]
   /** Offset pages only. */
   readonly rowCount?: number
   readonly page: number
@@ -106,8 +123,8 @@ export type CrudSuccess<TOutcome extends string, TData> = CrudResponseMeta & { r
 /** The `Idempotency-Key` a write was sent with: reuse it to retry the same write. */
 export interface CrudWriteKey { readonly idempotencyKey: string }
 
-export type CrudListResult<TRow> = CrudSuccess<"page", CrudPage<TRow>> | CrudFailure
-export type CrudGetResult<TRow> = CrudSuccess<"record", CrudRecord<TRow>> | CrudFailure
+export type CrudListResult<TRow, TRelations extends object = object> = CrudSuccess<"page", CrudPage<TRow, TRelations>> | CrudFailure
+export type CrudGetResult<TRow, TRelations extends object = object> = CrudSuccess<"record", CrudRecordWith<TRow, TRelations>> | CrudFailure
 export type CrudCreateResult<TRow> = (CrudSuccess<"record", CrudRecord<TRow>> | CrudSuccess<"outside-read-scope", CreatedOutsideReadScope> | CrudFailure) & CrudWriteKey
 export type CrudUpdateResult<TRow> = (CrudSuccess<"record", CrudRecord<TRow>> | CrudSuccess<"outside-read-scope", UpdatedOutsideReadScope> | CrudFailure) & CrudWriteKey
 export type CrudDeleteResult = (CrudSuccess<"deleted", { readonly message: "Deleted" }> | CrudFailure) & CrudWriteKey
@@ -123,13 +140,13 @@ export type CrudListQueryOf<TQuery> = unknown extends TQuery ? CrudDefaultListQu
 
 /** `list(query?, options?)`; the query is required when the entity's own `listQuery` schema has a required field. */
 export type CrudListArgs<TQuery> = object extends CrudListQueryOf<TQuery>
-  ? [query?: CrudListQueryOf<TQuery>, options?: CrudCallOptions]
-  : [query: CrudListQueryOf<TQuery>, options?: CrudCallOptions]
+  ? [query?: CrudListQueryOf<TQuery>, options?: CrudReadOptions]
+  : [query: CrudListQueryOf<TQuery>, options?: CrudReadOptions]
 
 /** What the client offers for one `CRUD()` module. A route the entity disables throws {@link CrudClientMisuseError} when called. */
 export interface CrudResourceClient<TResource extends CrudClientResource> {
-  list(...args: CrudListArgs<DefinitionParts<TResource>["query"]>): Promise<CrudListResult<DefinitionParts<TResource>["list"]>>
-  get(id: CrudIdOf<DefinitionParts<TResource>["id"]>, options?: CrudCallOptions): Promise<CrudGetResult<DefinitionParts<TResource>["detail"]>>
+  list<TRelations extends object = object>(...args: CrudListArgs<DefinitionParts<TResource>["query"]>): Promise<CrudListResult<DefinitionParts<TResource>["list"], TRelations>>
+  get<TRelations extends object = object>(id: CrudIdOf<DefinitionParts<TResource>["id"]>, options?: CrudReadOptions): Promise<CrudGetResult<DefinitionParts<TResource>["detail"], TRelations>>
   create(body: DefinitionParts<TResource>["create"], options?: CrudWriteOptions): Promise<CrudCreateResult<DefinitionParts<TResource>["detail"]>>
   update(id: CrudIdOf<DefinitionParts<TResource>["id"]>, patch: DefinitionParts<TResource>["update"], options: CrudVersionedWriteOptions): Promise<CrudUpdateResult<DefinitionParts<TResource>["detail"]>>
   delete(id: CrudIdOf<DefinitionParts<TResource>["id"]>, options: CrudVersionedWriteOptions): Promise<CrudDeleteResult>
