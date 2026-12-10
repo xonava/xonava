@@ -1,10 +1,10 @@
 import { expect, it } from "vitest"
 import type { ExecutionScope } from "@xonava/core/domain"
 import { createAdminRunner, defineOperationsConfig, type AdminRunner, type OperationsConfig } from "@xonava/core/admin"
-import { outboxClaimFence, type OutboxAdminPort, type OutboxRetentionPort, type OutboxStore } from "@xonava/core/events"
+import { outboxClaimFence, requeueOutboxDelivery, type OutboxAdminPort, type OutboxRetentionPort, type OutboxStore } from "@xonava/core/events"
 import type { JobAdminPort, JobRetentionPort, JobStore, StoredJob } from "@xonava/core/execution"
 import { createOperationContext } from "@xonava/core/operation"
-import { createWorkflowFailure, failCompensation, type WorkflowAdminPort, type WorkflowInstance, type WorkflowStore } from "@xonava/core/workflow"
+import { createWorkflowFailure, failCompensation, retryWorkflowCompensation, type WorkflowAdminPort, type WorkflowInstance, type WorkflowStore } from "@xonava/core/workflow"
 import { allowAll, requestFor, transactionProvider } from "../../../core/src/admin/__tests__/adminFixtures.js"
 import { executionScopeOf, requesterOf } from "./jobStoreDifferentialModel.js"
 import { outboxRecordFor, OUTBOX_KEYS } from "./deliveryStoreDifferentialModel.js"
@@ -184,8 +184,12 @@ export function defineWorkflowAdminScenarios(driver: WorkflowAdminDriver): void 
     await driver.reset()
     const failed = await compensationFailed("wf-c1", TENANT)
     await start("wf-live", TENANT)
+    // Differential: the store must land on exactly what the pure state-machine function computes for the instance it read.
+    const before = (await store.get("wf-c1"))!
+    const expected = retryWorkflowCompensation(before, new Date())
     expect(await tenant.run({ action: "workflows.retry", instanceId: "wf-c1", confirm: true })).toEqual({ applied: true })
     const reopened = await store.get("wf-c1")
+    expect(reopened).toMatchObject({ status: expected.status, outcome: expected.outcome, stepAttempt: expected.stepAttempt, wakeAt: expected.wakeAt, revision: expected.revision, compensationStack: expected.compensationStack, leaseOwner: expected.leaseOwner, claimToken: expected.claimToken, failure: expected.failure })
     expect(reopened).toMatchObject({ status: "compensating", stepAttempt: 0, compensationStack: ["undo"], outcome: null, leaseOwner: null, revision: failed.revision + 1 })
     expect(reopened!.failure).toMatchObject({ code: "UNDO_FAILED" })
     expect(await tenant.run({ action: "workflows.retry", instanceId: "wf-c1", confirm: true })).toMatchObject({ applied: false })
@@ -262,7 +266,10 @@ export function defineOutboxAdminScenarios(driver: OutboxAdminDriver): void {
   it(`outbox retry requeues exactly the dead-lettered delivery and nothing else (${driver.label})`, async () => {
     await driver.reset()
     await deadLetter(0); await store.append(outboxRecordFor(1))
+    // Differential: the stored record equals the pure transition of the record it was.
+    const before = (await store.get(key(0)))!
     expect(await operator.run({ action: "outbox.retry", messageId: "o1", scopeId: SCOPE_A, confirm: true })).toEqual({ applied: true })
+    expect(await store.get(key(0))).toEqual(requeueOutboxDelivery(before))
     expect(await store.get(key(0))).toMatchObject({ state: "pending", attempt: 0, claim: null })
     // Pending and absent deliveries are refused and unchanged.
     expect(await operator.run({ action: "outbox.retry", messageId: "o2", scopeId: SCOPE_A, confirm: true })).toMatchObject({ applied: false, reason: "INVALID_STATE", status: "pending" })
