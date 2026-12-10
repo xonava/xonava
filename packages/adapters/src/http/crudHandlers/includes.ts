@@ -202,7 +202,8 @@ function assertIncludesAcceptConsistency(config: CrudIncludeConfig, nodes: reado
     if (!(route.allow as readonly string[]).includes(requested)) {
       throw new ValidationError(`include ${node.path} is read from the same source as the root, but entity "${node.target.entity.name}" does not accept consistency=${requested}`)
     }
-    if (typeof declaration !== "string" && declaration.class === "bounded-stale" && declaration.maxLagMs < (route.minLagMs ?? 0)) {
+    // A route that allows bounded-stale always has a floor (validated when the entity is defined).
+    if (typeof declaration === "object" && declaration.maxLagMs < route.minLagMs!) {
       throw new ValidationError(`include ${node.path} is read from the same source as the root, but entity "${node.target.entity.name}" requires maxLagMs of at least ${route.minLagMs}`)
     }
     assertIncludesAcceptConsistency(config, node.children, declaration)
