@@ -71,8 +71,8 @@ function buildApp(driver: IncludeDriver, counts: Map<string, number>, limits?: R
   const adapterDeps = { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey), createIdempotencyPort: () => { throw new Error("no writes") } }
   const base = { adapterDeps, createPersistence: () => countingProvider(driver.provider(), counts), getCacheAdapter: () => Promise.reject(new Error("cache is disabled")), scope: { scope: "tenant" } }
   const mounts = {
-    "/authors": CRUD(author, { ...base, requestNormalization: normalization(authorBindings as never, "inc.authors") } as never),
-    "/books": CRUD(book, { ...base, requestNormalization: normalization(bookBindings as never, "inc.books") } as never),
+    "/authors": CRUD(author as never, { ...base, requestNormalization: normalization(authorBindings as never, "inc.authors") } as never),
+    "/books": CRUD(book as never, { ...base, requestNormalization: normalization(bookBindings as never, "inc.books") } as never),
   }
   const router = createFetchCrudRouter(mounts as never)
   return (path: string) => router(new Request(`http://inc.test${path}`, { headers: { [SESSION_HEADER]: "ok" } }))
