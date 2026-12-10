@@ -36,6 +36,24 @@ export interface CrudCallOptions {
  */
 export interface CrudReadOptions<TInclude extends readonly string[] = readonly string[]> extends CrudCallOptions {
   readonly include?: TInclude
+  /**
+   * The read consistency to ask for. `bounded-stale` takes the most the serving source may trail the primary; the route
+   * refuses a bound below its floor and decides by itself whether the primary may serve it (there is no `fallbackToPrimary`
+   * to ask for). `transaction` is not available over HTTP. The result's `readSource` says what served the read.
+   */
+  readonly consistency?: CrudReadConsistency
+}
+
+/** A read consistency an HTTP caller may ask for. */
+export type CrudReadConsistency = "strong" | "session" | "eventual" | { readonly class: "bounded-stale"; readonly maxLagMs: number }
+
+/** What served a read that asked for a consistency, as the response headers report it. */
+export interface CrudReadSource {
+  readonly source: "primary" | "replica"
+  /** The lag in milliseconds the source was proven to be within, for a `bounded-stale` read. */
+  readonly lagMs: number | undefined
+  /** A `bounded-stale` read no replica could prove was served by the primary because the route allows it. */
+  readonly fellBackToPrimary: boolean
 }
 
 /** A to-one relation as it arrives: the related record the caller may read, with its own included relations, or `null`. */
@@ -107,7 +125,6 @@ export interface CrudDefaultListQuery {
   readonly filters?: { readonly logic?: "AND" | "OR"; readonly search?: string; readonly conditions?: readonly CrudFilterCondition[] }
   /** Field names to return; sent comma-separated. */
   readonly fields?: readonly string[]
-  readonly consistency?: "eventual" | "session" | "strong"
   readonly cursor?: string
   readonly before?: string
   readonly limit?: number
@@ -140,6 +157,8 @@ export interface CrudResponseMeta {
   readonly headers: Headers
   /** The `x-request-id` the server assigned, when it sent one. */
   readonly requestId: string | undefined
+  /** What served the read, when the request asked for a consistency and the server reported it. */
+  readonly readSource: CrudReadSource | undefined
 }
 
 /** A response with an HTTP error status, decoded from the error envelope. The client does not throw for these. */

@@ -17,6 +17,10 @@ import {
   createFrameworkErrorHandler,
 } from "../handleFrameworkCoreError"
 import { resolveRequestMetadata } from "../requestBody"
+import { resolveReadConsistencyRoute } from "@xonava/core/entity"
+import { assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
+import type { ReadSourceReport } from "@xonava/core/query"
+import { applyReadSourceHeaders, resolveRequestedReadConsistency } from "./readConsistency"
 import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
 import { listCacheScope } from "./list"
 import type { CrudShared, SelectableRow } from "./types"
@@ -41,6 +45,7 @@ export function createDetailHandler<
 >(shared: CrudShared<TRow, A, B, L, D>) {
   const { options, entity } = shared
   if (shared.routes.detail) assertCrudRouteBinding(options.requestNormalization, "detail", options.moduleKey)
+  const consistencyRoute = resolveReadConsistencyRoute(options.readConsistency, "detail")
   return async (
     request: Request,
     params: Record<string, string>
@@ -56,6 +61,7 @@ export function createDetailHandler<
       ).parse(params) as { id: string }
       // Validated before anything is read: a path outside the allowlist or over the include budget fails the request.
       const includePlan = resolveRequestedIncludes(options.includes, "detail", new URL(request.url).searchParams.getAll("include"))
+      const declaredConsistency = resolveRequestedReadConsistency(new URL(request.url).searchParams, consistencyRoute)
       const requestContext = await normalizeCrudRequest({
         request,
         routeKey: "detail",
@@ -74,11 +80,20 @@ export function createDetailHandler<
         requestContext
       )
       const basePersistence = options.createPersistence(requestContext)
-      // Every included entity is authorized by its own read policy before the root row is read.
-      const includes = includePlan ? await prepareRequestedIncludes({ config: options.includes!, plan: includePlan, request, context: requestContext, persistence: basePersistence }) : undefined
+      // A read that declares a class is routed to the source that proves it, when the application configured a router; the
+      // selection must be one core issued.
+      const routed = declaredConsistency !== undefined && options.resolveReadPersistence
+        ? await options.resolveReadPersistence({ context: requestContext, declaration: declaredConsistency })
+        : undefined
+      if (routed) assertReadSourceSelection(routed.selection)
+      const readPersistence = routed?.persistence ?? basePersistence
+      // Every included entity is authorized by its own read policy before the root is read, and is read through the same
+      // persistence and under the same declared class as the root, so the whole response comes from one source.
+      const includes = includePlan ? await prepareRequestedIncludes({ config: options.includes!, plan: includePlan, request, context: requestContext, persistence: readPersistence, ...(declaredConsistency !== undefined ? { consistency: declaredConsistency } : {}) }) : undefined
       const persistence = entity.tenantField
-        ? withScopedPersistence(requestContext, basePersistence)
-        : basePersistence
+        ? withScopedPersistence(requestContext, readPersistence)
+        : readPersistence
+      let readReport: ReadSourceReport | undefined = routed ? reportReadSourceSelection(routed.selection) : undefined
 
       const readEnvironment = createOperationContext({
         persistence,
@@ -106,23 +121,24 @@ export function createDetailHandler<
         atomicity: { kind: "standard", mode: "none" },
         execute: async ({ operation, input }) => {
           const repo = internalRepositoryForDescriptor(operation.persistence, entity)
-          const row = filter
-            ? repo.findOneWhere
-              ? await repo.findOneWhere(
-                  Predicate.and(
-                    Predicate.eq(entity.primaryKey ?? "id", input.id),
-                    filter
-                  )
-                )
-              : ((
-                  await repo.findMany({
-                    filter: Predicate.and(
-                      Predicate.eq(entity.primaryKey ?? "id", input.id),
-                      filter
-                    ),
-                  })
-                ).rows[0] ?? null)
-            : await repo.findById(input.id)
+          // A declared class travels with `findMany`, the only read that takes one.
+          const scoped = filter ? Predicate.and(Predicate.eq(entity.primaryKey ?? "id", input.id), filter) : undefined
+          let row: SelectableRow | null
+          if (declaredConsistency !== undefined) {
+            const page = await repo.findMany({
+              filter: scoped ?? Predicate.eq(entity.primaryKey ?? "id", input.id),
+              consistency: declaredConsistency,
+              pagination: { kind: "offset", page: 1, pageSize: 1 },
+            })
+            if (!routed) readReport = page.readSource
+            row = page.rows[0] ?? null
+          } else {
+            row = scoped
+              ? repo.findOneWhere
+                ? await repo.findOneWhere(scoped)
+                : ((await repo.findMany({ filter: scoped })).rows[0] ?? null)
+              : await repo.findById(input.id)
+          }
           if (!row) throw new NotFoundError(`${entity.name} not found`)
           return row
         },
@@ -160,8 +176,9 @@ export function createDetailHandler<
         deps: options.adapterDeps,
         scope: options.scope.scope,
       })
+      // A read that declares a class is never served from the cache: a cached row cannot prove its freshness or say what served it.
       const useCache =
-        options.cache.enabled === true && cachePartition.canCache
+        options.cache.enabled === true && cachePartition.canCache && declaredConsistency === undefined
       const result =
         useCache
           ? await new CacheService({
@@ -203,7 +220,7 @@ export function createDetailHandler<
       const body = includes
         ? (await attachRequestedIncludes({ shared, prepared: includes.prepared, reader: includes.reader, request, context: requestContext, rows: [result] }))[0]
         : result
-      return withReadMetadata(frameworkJson(body), requestMetadata)
+      return applyReadSourceHeaders(withReadMetadata(frameworkJson(body), requestMetadata), readReport)
     } catch (error) {
       return frameworkErrorHandler(error, requestMetadata)
     }

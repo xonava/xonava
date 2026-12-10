@@ -647,8 +647,9 @@ None at present.
   scope id. A tenant requester finds its tenant's jobs; a platform or system requester carries no scope key, so it finds jobs
   under the framework default key (`default` / `framework`) only. Enqueueing is unaffected: the unique
   `(idempotency_scope, idempotency_key)` index still returns the existing job for a repeated enqueue under any key.
-- **Read consistency classes** ([spec](spec/query.md#read-consistency-classes)). `bounded-stale` and `transaction` are declared in code,
-  not over HTTP: the list route still accepts `strong`, `session` and `eventual`. A repository proves `strong` only until its
+- **Read consistency classes** ([spec](spec/query.md#read-consistency-classes)). `transaction` is declared in code only: over HTTP it
+  is refused with 400, because a single list or detail read runs outside an operation transaction. `bounded-stale` is requested
+  over HTTP only on a route that allows it, and a read that declares a class is never served from the response cache. A repository proves `strong` only until its
   provider is given a `readSource`; opting in with `primaryReadSource()` also proves `session`, `eventual` and `bounded-stale`
   (lag zero), and a transaction-scoped repository serves every class from the transaction. D1 has one source and no
   interactive transaction: `d1ReadSource()` proves everything but `transaction`, which is always refused. `session` is
@@ -662,7 +663,7 @@ None at present.
   their event published, so keep that retention shorter than the delivery-record retention.
 
 - **Includes** (see [relations](spec/relations.md)): the root and each include lookup are separate reads, so they
-  share no snapshot; a concurrent write can show a parent without a child that just appeared. Include lookups are not
+  share no snapshot; a concurrent write can show a parent without a child that just appeared. Under a declared read consistency they do read from the same source as the root (a replica or the primary), but still not from one snapshot. Include lookups are not
   counted by the target's own rate limits, only by the include budget. Included rows bypass the read cache. Targets
   with `projectResult` hooks cannot be included. Index the target's `targetKey` (with the tenant column first for a
   tenant-scoped entity); the framework does not create indexes. A request with `include` to a route that has no

@@ -92,7 +92,7 @@ describe("paths and operations", () => {
   it("sorts parameters path, query, then header, by name", () => {
     expect(parameters(document, "/orders/{id}", "patch").map((entry) => `${entry.in}:${entry.name}`)).toEqual(["path:id", "header:Idempotency-Key", "header:If-Match"])
     expect(parameters(document, "/orders", "get").map((entry) => `${entry.in}:${entry.name}`)).toEqual(["query:consistency", "query:fields", "query:filters", "query:page", "query:pageSize", "query:sorting"])
-    expect(parameters(document, "/orders/{id}", "get").map((entry) => entry.name)).toEqual(["id"])
+    expect(parameters(document, "/orders/{id}", "get").map((entry) => entry.name)).toEqual(["id", "consistency"])
   })
 
   it("takes a mounted collection path, and nests nothing else", () => {
@@ -301,7 +301,8 @@ describe("record, list and outcome schemas", () => {
     expect(success("/orders", "post", "201").description).toContain("created record")
     expect(success("/orders/{id}", "patch", "200").description).toContain("updated record")
     expect(success("/orders/{id}", "delete", "200").description).toBe("The record is deleted.")
-    expect(Object.keys(success("/orders", "get", "200").headers as object)).toEqual(["x-correlation-id", "x-request-id"])
+    expect(Object.keys(success("/orders", "get", "200").headers as object)).toEqual(["x-correlation-id", "x-request-id", "x-xonava-read-fallback", "x-xonava-read-lag-ms", "x-xonava-read-source"])
+    expect(Object.keys(success("/orders", "post", "201").headers as object)).toEqual(["x-correlation-id", "x-request-id"])
     expect((success("/orders", "get", "200").headers as Record<string, unknown>)["x-request-id"]).toEqual({ description: "The request id assigned to this request.", required: true, schema: { type: "string" } })
   })
 })

@@ -23,6 +23,17 @@ export interface NormalizedReadConsistency {
   readonly maxLagMs?: number
   readonly fallbackToPrimary: boolean
 }
+/**
+ * What served a read, reported back to the caller of a read that declared a class. `topology` is where the rows came from;
+ * `effective` is the class the source proved; `lagMs` is the worst-case lag proved for a `bounded-stale` read (zero on a primary);
+ * `fellBackToPrimary` is set when a replica could not prove the bound and the declaration allowed the primary.
+ */
+export interface ReadSourceReport {
+  readonly topology: "primary" | "replica"
+  readonly effective: ReadConsistencyClass
+  readonly lagMs?: number
+  readonly fellBackToPrimary: boolean
+}
 export type MultiSourceConsistency =
   | { readonly kind: "eventual" }
   | { readonly kind: "bounded-staleness"; readonly maxStalenessMs: number }

@@ -1,4 +1,5 @@
 import type { OpenApiJsonObject } from "./types"
+import { READ_FALLBACK_HEADER, READ_LAG_HEADER, READ_SOURCE_HEADER } from "../http/crudHandlers/readConsistency"
 
 /** The error envelope every failed handler answers with (`createFrameworkErrorHandler`). */
 export const ERROR_SCHEMA_NAME = "Error"
@@ -49,6 +50,8 @@ export interface ErrorContext {
   readonly versioned: boolean
   /** The entity configures a rate limit for the action. */
   readonly rateLimited: boolean
+  /** The read route accepts `bounded-stale`, so it can answer 503 `READ_LAG_EXCEEDED` or `READ_LAG_UNKNOWN`. */
+  readonly boundedStale?: boolean
 }
 
 /**
@@ -80,7 +83,9 @@ export function errorShapes(context: ErrorContext): readonly ErrorShape[] {
   if ((action === "update" || action === "delete") && context.versioned) shapes.push({ name: "PreconditionRequired", status: 428, description: "The If-Match header is required.", codes: ["PRECONDITION_REQUIRED"] })
   if (context.rateLimited) shapes.push({ name: "TooManyRequests", status: 429, description: "The rate limit is exceeded.", codes: ["RATE_LIMIT_EXCEEDED"], retryAfter: "sometimes" })
   shapes.push({ name: "InternalServerError", status: 500, description: "The server failed.", codes: ["INTERNAL_SERVER_ERROR"] })
-  shapes.push({ name: "ServiceUnavailable", status: 503, description: "The service is temporarily unavailable.", codes: ["CANCELLED", "SERVICE_UNAVAILABLE"], retryAfter: "always" })
+  shapes.push(context.boundedStale === true && !write
+    ? { name: "ReadServiceUnavailable", status: 503, description: "The service is temporarily unavailable, or no replica can prove the requested lag bound right now. Retry after the delay.", codes: ["CANCELLED", "READ_LAG_EXCEEDED", "READ_LAG_UNKNOWN", "SERVICE_UNAVAILABLE"], retryAfter: "always" }
+    : { name: "ServiceUnavailable", status: 503, description: "The service is temporarily unavailable.", codes: ["CANCELLED", "SERVICE_UNAVAILABLE"], retryAfter: "always" })
   shapes.push({ name: "GatewayTimeout", status: 504, description: "The operation timed out.", codes: ["TIMEOUT"] })
   return shapes
 }
@@ -92,6 +97,15 @@ const REQUEST_ID_HEADERS: OpenApiJsonObject = {
 
 export function successHeaders(): OpenApiJsonObject {
   return REQUEST_ID_HEADERS
+}
+
+/** The headers a list or detail read adds when it declared a consistency class: what served it, and how far it may trail. */
+export function readSourceHeaders(): OpenApiJsonObject {
+  return {
+    [READ_SOURCE_HEADER]: { description: "What served the read. Sent only when the request declared a `consistency`.", required: false, schema: { type: "string", enum: ["primary", "replica"] } },
+    [READ_LAG_HEADER]: { description: "The lag in milliseconds the serving source was proven to be within. Sent for a `bounded-stale` read.", required: false, schema: { type: "string", pattern: "^\\d+$" } },
+    [READ_FALLBACK_HEADER]: { description: "`primary` when no replica could prove the bound and the route allowed the primary to serve it.", required: false, schema: { type: "string", enum: ["primary"] } },
+  }
 }
 
 /** The OpenAPI response object of one error shape. */
