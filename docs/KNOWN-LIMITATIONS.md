@@ -693,8 +693,9 @@ None at present.
 
 The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec](spec/admin.md)) have these limits:
 
-- **The change and its audit record are separate commits.** The store call uses the store's own connection, not the operation's transaction. If a change was applied and the audit write then fails, the run reports a committed-effect failure (exit 8) and the result; the audit record may be missing.
-- **Denied actions are not audited** by the operation pipeline; only actions that run are.
+- **D1 serves reads only.** D1 has no interactive transactions and its stores keep their own connection, so an action that changes data could not commit atomically with its audit record. Such an action is refused (configuration error, exit 6) rather than run unaudited; `list` and `get` work. PostgreSQL and MySQL stores join the operation's transaction (`bindPgAdminPorts`, `bindMySqlAdminPorts`).
+- **A prune is one transaction.** All of its batches run in the operation's transaction (bounded by `--limit` and `--max-batches`) so that a failure leaves nothing deleted; very large windows need several runs.
+- **Denied actions are not audited**, consistent with the core pipeline: it authorizes before the transaction and audits only operations that ran.
 - **Job retry** applies to `failed` and `dead_letter` jobs only, and resets the attempt count. A job that is `running`, `pending` or `retrying` is never touched.
 - **Workflow retry** reopens compensation of a `compensation_failed` instance only. A `failed` workflow (its steps exhausted) cannot be restarted; start a new instance.
 - **Outbox retry** requeues a `dead_lettered` delivery only. There is no outbox cancel: a pending delivery is published or dead-lettered by the delivery runner.

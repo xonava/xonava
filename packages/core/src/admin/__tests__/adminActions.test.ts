@@ -348,7 +348,7 @@ describe("authorization", () => {
 describe("audit", () => {
   it("refuses a mutation when the environment has no audit sink, and applies nothing", async () => {
     const h = harness({ auditSink: false, jobSeed: [job("j1", { status: "failed" })] })
-    await expect(run(h, { action: "jobs.retry", jobId: "j1", confirm: true })).rejects.toThrow("Operation xonava.admin.jobs.retry requires interactive transactions.")
+    await expect(run(h, { action: "jobs.retry", jobId: "j1", confirm: true })).rejects.toThrow("Transactional audit sink missing for operation: admin.jobs.retry")
     expect(h.jobs.admin.requeue).not.toHaveBeenCalled()
   })
 

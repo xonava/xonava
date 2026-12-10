@@ -38,7 +38,13 @@ An action is a plain object with an `action` name and the fields of that action.
 
 ## Audit and failure
 
-A changing action writes an audit record (`admin.<action>`) atomically with the operation; a read audits best effort when a sink exists. The store call uses the store's own connection, so the change and the audit record are separate commits. When a change was applied and the run then failed (for example the audit write), the failure is reported as a committed-effect failure that carries the result; a caller MUST NOT retry it blindly. A denied action is not audited by the operation pipeline.
+A changing action writes an audit record (`admin.<action>`) in the operation's own transaction, and the store write runs in that same transaction: both commit, or neither does. A read audits best effort when a sink exists.
+
+- **How the stores join.** The config gives each group of ports as a binding (`{ joinsOperationTransaction, bind(persistence) }`). The runner binds the ports once per action to the persistence that action's operation runs on. The PostgreSQL and MySQL adapters build their stores over the operation's transaction (`bindPgAdminPorts`, `bindMySqlAdminPorts`); a store that keeps its own transaction nests it as a savepoint in the operation's, so an error rolls both back. A failed audit write therefore leaves the job, workflow or outbox row as it was.
+- **Fail closed.** A binding that does not join the operation's transaction (`staticAdminPorts`: every D1 store, any store with its own connection) serves reads, and every action that changes data through it is refused with a configuration error before anything is touched. An action is never run unaudited or with its change committed apart from its audit record. A provider without interactive transactions refuses mutations the same way.
+- **Pruning** runs all of its batches in the one transaction, so `--limit` and `--max-batches` bound the transaction, and a cancelled, timed-out or failed prune (including a failed audit write) deletes nothing.
+- **Committed-effect failures.** Nothing in this module commits a change and then fails, so it never reports a change as applied after a failure. Exit code 8 remains only for a failure the operation pipeline itself marks as committed (a step after the transaction committed).
+- **Denials are not audited.** The core pipeline authorizes before it opens the transaction and builds an audit record only for an operation that ran; a denied operation of any kind raises `ForbiddenError` and leaves no audit record. Admin actions behave the same: a denied action is not audited, and neither port nor transaction is touched.
 
 ## Deadlines and cancellation
 

@@ -631,3 +631,14 @@ describe("timeouts, aborts and committed effects", () => {
     expect(h.audits[0]!.newValue).toEqual({ applied: true })
   })
 })
+
+describe("a denial is not audited, exactly as for every other operation of the core pipeline", () => {
+  it("raises ForbiddenError before any port is bound or touched and writes no audit record", async () => {
+    const denied = harness({ authorize: () => ({ allowed: false, reason: "policy says no" }), jobSeed: [job("j1", { status: "failed" })] })
+    await expect(run(denied, { action: "jobs.retry", jobId: "j1", ...confirm })).rejects.toBeInstanceOf(ForbiddenError)
+    await expect(run(denied, { action: "jobs.list" })).rejects.toThrow("policy says no")
+    expect(denied.jobs.admin.requeue).not.toHaveBeenCalled()
+    expect(denied.jobs.admin.list).not.toHaveBeenCalled()
+    expect(denied.audits).toHaveLength(0)
+  })
+})

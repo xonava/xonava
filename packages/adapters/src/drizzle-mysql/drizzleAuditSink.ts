@@ -4,8 +4,11 @@ import type { PersistenceProvider } from "@xonava/core/persistence"
 import type {MySqlDatabaseLike} from "./drizzleRepository"
 import {mySqlSessions} from "./mysqlSessions"
 
+/** The framework hands audit values over as frozen, prototype-less objects; Drizzle's parameter check needs ordinary ones. */
+const plainJson=<T>(value:T):T=>value===null||value===undefined?value:structuredClone(value)
+
 export class DrizzleMySqlAuditSink implements AuditSink{
   constructor(private readonly db:MySqlDatabaseLike,private readonly table:AnyMySqlTable){}
-  async write(record:AuditRecord){await this.db.insert(this.table).values({id:record.id,createdAt:record.occurredAt,tenantId:record.tenantId,action:record.action,resourceType:record.resourceType,resourceId:record.resourceId,actorId:record.actor.id,actorType:record.actor.kind,oldValue:record.oldValue,newValue:record.newValue,metadata:record.metadata??null})}
+  async write(record:AuditRecord){await this.db.insert(this.table).values({id:record.id,createdAt:record.occurredAt,tenantId:record.tenantId,action:record.action,resourceType:record.resourceType,resourceId:record.resourceId,actorId:record.actor.id,actorType:record.actor.kind,oldValue:plainJson(record.oldValue),newValue:plainJson(record.newValue),metadata:plainJson(record.metadata)??null})}
 }
 export const createDrizzleMySqlAuditSinkFactory=(table:AnyMySqlTable):AuditSinkFactory=>({create:(persistence:PersistenceProvider)=>new DrizzleMySqlAuditSink(mySqlSessions.resolve(persistence),table)})

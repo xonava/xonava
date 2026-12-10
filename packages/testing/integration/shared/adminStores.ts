@@ -34,7 +34,7 @@ export interface AdminEnvironmentDriver {
 }
 
 /** Set to make the next audit write fail after the action has written to its store, inside the same transaction. */
-export const auditFault = { armed: false }
+export const auditFault = { armed: false, hits: 0 }
 
 export function adminHarness(ports: Pick<OperationsConfig, "jobs" | "workflows" | "outbox">, options: { scope?: ExecutionScope; authorize?: OperationsConfig["authorize"]; env?: AdminEnvironmentDriver } = {}): AdminHarness {
   const audits: { action: string }[] = []
@@ -47,7 +47,7 @@ export function adminHarness(ports: Pick<OperationsConfig, "jobs" | "workflows" 
       create: (persistence: never) => {
         const sink = real?.create(persistence)
         return { write: async (record: { action: string }) => {
-          if (auditFault.armed) throw new Error("injected audit failure")
+          if (auditFault.armed) { auditFault.hits += 1; throw new Error("injected audit failure") }
           if (sink !== undefined) await sink.write(record as never)
           audits.push(record)
         } }
@@ -338,7 +338,16 @@ export function defineAdminAtomicityScenarios(d: { readonly label: string; reado
   const jobsRun = lazyHarness(() => adminHarness({ jobs: d.jobs.ports }, { scope: TENANT, ...withEnv(d.jobs.env) }))
   const workflowsRun = lazyHarness(() => adminHarness({ workflows: d.workflows.ports }, { scope: TENANT, ...withEnv(d.workflows.env) }))
   const outboxRun = lazyHarness(() => adminHarness({ outbox: d.outbox.ports }, { scope: PLATFORM, ...withEnv(d.outbox.env) }))
-  const faulted = async <T>(work: () => Promise<T>): Promise<unknown> => { auditFault.armed = true; try { return await work().then(() => undefined, (error: unknown) => error) } finally { auditFault.armed = false } }
+  /** Runs the action with its audit write failing; returns the rejection, and proves the failure came from that audit write (the provider reports it as an opaque persistence error). */
+  const faulted = async <T>(work: () => Promise<T>): Promise<Error> => {
+    auditFault.armed = true; auditFault.hits = 0
+    try {
+      const error = await work().then(() => undefined, (caught: unknown) => caught as Error)
+      expect(error).toBeInstanceOf(Error)
+      expect(auditFault.hits).toBe(1)
+      return error!
+    } finally { auditFault.armed = false }
+  }
 
   const jobs = d.jobs.store
   const requester = requesterOf("t1")
@@ -353,7 +362,7 @@ export function defineAdminAtomicityScenarios(d: { readonly label: string; reado
     const dead = await run((await enqueue()).id)
     await jobs.markFailed({ jobId: dead.id, fence: dead.fence!, attempt: dead.currentAttempt, error: "boom", status: "dead_letter" })
     const failure = await faulted(() => jobsRun.run({ action: "jobs.retry", jobId: dead.id, confirm: true }))
-    expect((failure as Error).message).toBe("injected audit failure")
+    expect(failure.message).toMatch(/injected audit failure|Persistence operation failed/)
     expect((await jobs.getById({ id: dead.id, requester }))?.status).toBe("dead_letter")
     expect(await d.jobs.env!.auditRows("admin.jobs.retry")).toBe(0)
     expect(await jobsRun.run({ action: "jobs.retry", jobId: dead.id, confirm: true })).toEqual({ applied: true })
@@ -361,16 +370,16 @@ export function defineAdminAtomicityScenarios(d: { readonly label: string; reado
     expect(await d.jobs.env!.auditRows("admin.jobs.retry")).toBe(1)
 
     const cancelFailure = await faulted(() => jobsRun.run({ action: "jobs.cancel", jobId: dead.id, confirm: true }))
-    expect((cancelFailure as Error).message).toBe("injected audit failure")
+    expect(cancelFailure.message).toMatch(/injected audit failure|Persistence operation failed/)
     expect((await jobs.getById({ id: dead.id, requester }))?.status).toBe("pending")
     expect(await d.jobs.env!.auditRows("admin.jobs.cancel")).toBe(0)
     expect(await jobsRun.run({ action: "jobs.cancel", jobId: dead.id, confirm: true })).toEqual({ applied: true })
     expect((await jobs.getById({ id: dead.id, requester }))?.status).toBe("cancelled")
     expect(await d.jobs.env!.auditRows("admin.jobs.cancel")).toBe(1)
 
-    await d.ageFinishedJobs!(3)
+    await d.jobs.ageFinishedJobs!(3)
     const pruneFailure = await faulted(() => jobsRun.run({ action: "jobs.prune", olderThanMs: 86_400_000, confirm: true }))
-    expect((pruneFailure as Error).message).toBe("injected audit failure")
+    expect(pruneFailure.message).toMatch(/injected audit failure|Persistence operation failed/)
     expect(await jobs.getById({ id: dead.id, requester })).not.toBeNull()
     expect(await d.jobs.env!.auditRows("admin.jobs.prune")).toBe(0)
     expect(await jobsRun.run({ action: "jobs.prune", olderThanMs: 86_400_000, confirm: true })).toMatchObject({ target: "jobs", deleted: 1 })
@@ -391,7 +400,7 @@ export function defineAdminAtomicityScenarios(d: { readonly label: string; reado
     await d.workflows.reset()
     await compensationFailed("wf-atomic")
     const failure = await faulted(() => workflowsRun.run({ action: "workflows.retry", instanceId: "wf-atomic", confirm: true }))
-    expect((failure as Error).message).toBe("injected audit failure")
+    expect(failure.message).toMatch(/injected audit failure|Persistence operation failed/)
     expect((await workflows.get("wf-atomic"))!.status).toBe("compensation_failed")
     expect(await d.workflows.env!.auditRows("admin.workflows.retry")).toBe(0)
     expect(await workflowsRun.run({ action: "workflows.retry", instanceId: "wf-atomic", confirm: true })).toEqual({ applied: true })
@@ -400,7 +409,7 @@ export function defineAdminAtomicityScenarios(d: { readonly label: string; reado
 
     await workflows.start({ id: "wf-live", workflowType: "order", workflowVersion: 1, executionScope: TENANT, initialStep: "pay", variables: {} })
     const cancelFailure = await faulted(() => workflowsRun.run({ action: "workflows.cancel", instanceId: "wf-live", confirm: true }))
-    expect((cancelFailure as Error).message).toBe("injected audit failure")
+    expect(cancelFailure.message).toMatch(/injected audit failure|Persistence operation failed/)
     expect((await workflows.get("wf-live"))!.status).toBe("pending")
     expect(await d.workflows.env!.auditRows("admin.workflows.cancel")).toBe(0)
     expect(await workflowsRun.run({ action: "workflows.cancel", instanceId: "wf-live", confirm: true })).toEqual({ applied: true })
@@ -416,7 +425,7 @@ export function defineAdminAtomicityScenarios(d: { readonly label: string; reado
     const claimed = await outbox.claim(key, "w1", 60_000)
     await outbox.recordFailure(key, outboxClaimFence(claimed!)!, "BROKER_DOWN", 0, 1)
     const failure = await faulted(() => outboxRun.run({ action: "outbox.retry", messageId: "o1", scopeId: key.scopeId, confirm: true }))
-    expect((failure as Error).message).toBe("injected audit failure")
+    expect(failure.message).toMatch(/injected audit failure|Persistence operation failed/)
     expect(await outbox.get(key)).toMatchObject({ state: "dead_lettered" })
     expect(await d.outbox.env!.auditRows("admin.outbox.retry")).toBe(0)
     expect(await outboxRun.run({ action: "outbox.retry", messageId: "o1", scopeId: key.scopeId, confirm: true })).toEqual({ applied: true })

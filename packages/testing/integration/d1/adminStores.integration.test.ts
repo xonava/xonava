@@ -5,7 +5,8 @@ import type { OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/event
 import { D1AtomicRecordBackend, DrizzleD1WorkflowStore, createDrizzleD1Adapter, createDrizzleD1OutboxStore, createDrizzleJobStore } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
-import { defineJobAdminScenarios, defineOutboxAdminScenarios, defineWorkflowAdminScenarios } from "../shared/adminStores.js"
+import { staticAdminPorts } from "@xonava/core/admin"
+import { defineAdminAtomicityScenarios, defineJobAdminScenarios, defineOutboxAdminScenarios, defineWorkflowAdminScenarios } from "../shared/adminStores.js"
 
 const { jobs, jobExecutions: execs } = createD1FrameworkSchema()
 
@@ -20,11 +21,15 @@ describe("D1 operator actions on the real stores", () => {
   afterAll(async () => { await fixture?.close() })
   const run = async (sql: string) => { await fixture.db.prepare(sql).run() }
 
-  defineJobAdminScenarios({ label: "d1", store: lazy(jobsStore) as never, reset: async () => { await run("DELETE FROM job_progress"); await run("DELETE FROM job_executions"); await run("DELETE FROM jobs") } })
-  defineWorkflowAdminScenarios({ label: "d1", store: lazy(() => (workflows ??= new DrizzleD1WorkflowStore(fixture.db as never))), reset: async () => { await run("DELETE FROM framework_workflow_signals"); await run("DELETE FROM framework_workflows") } })
-  defineOutboxAdminScenarios({
-    label: "d1",
-    store: lazy(() => (outbox ??= createDrizzleD1OutboxStore(new D1AtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ database: fixture.db as never, table: "framework_outbox_delivery_records", encodeKey: (key) => `${key.scopeId}:${key.messageId}` })))),
-    reset: async () => { await run("DELETE FROM framework_outbox_delivery_records") },
-  })
+  const jobStoreProxy = lazy(jobsStore) as never as Parameters<typeof defineJobAdminScenarios>[0]["store"]
+  const workflowStoreProxy = lazy(() => (workflows ??= new DrizzleD1WorkflowStore(fixture.db as never)))
+  const outboxStoreProxy = lazy(() => (outbox ??= createDrizzleD1OutboxStore(new D1AtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ database: fixture.db as never, table: "framework_outbox_delivery_records", encodeKey: (key) => `${key.scopeId}:${key.messageId}` }))))
+  // D1 has no interactive transactions and its stores keep their own connection: reads work, every change is refused.
+  const jobsDriver = { label: "d1", store: jobStoreProxy, ports: staticAdminPorts({ store: jobStoreProxy, admin: jobStoreProxy, retention: jobStoreProxy }), reset: async () => { await run("DELETE FROM job_progress"); await run("DELETE FROM job_executions"); await run("DELETE FROM jobs") } }
+  const workflowsDriver = { label: "d1", store: workflowStoreProxy, ports: staticAdminPorts({ store: workflowStoreProxy, admin: workflowStoreProxy }), reset: async () => { await run("DELETE FROM framework_workflow_signals"); await run("DELETE FROM framework_workflows") } }
+  const outboxDriver = { label: "d1", store: outboxStoreProxy, ports: staticAdminPorts({ store: outboxStoreProxy, admin: outboxStoreProxy, retention: outboxStoreProxy }), reset: async () => { await run("DELETE FROM framework_outbox_delivery_records") } }
+  defineJobAdminScenarios(jobsDriver)
+  defineWorkflowAdminScenarios(workflowsDriver)
+  defineOutboxAdminScenarios(outboxDriver)
+  defineAdminAtomicityScenarios({ label: "d1", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
 })
