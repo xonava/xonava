@@ -9,7 +9,7 @@ describe("framework error defaults and metadata", () => {
       new errors.AuditActorMissingError(), new errors.OutboxSinkMissingError(), new errors.ConfigurationError(), new errors.UnsupportedCapabilityError(),
       new errors.OptimisticConcurrencyError(), new errors.TenantScopeViolationError(), new errors.ImmutableFieldViolationError(), new errors.TransactionUnavailableError(),
       new errors.OperationContextInactiveError(), new errors.EffectRegistrationClosedError(), new errors.EffectCollectorDisposedError(),
-      new errors.EffectCollectorDrainedError(), new errors.PersistenceError(),
+      new errors.EffectCollectorDrainedError(), new errors.UntypedEffectError(), new errors.EffectNotDeferrableError(), new errors.PersistenceError(),
     ]
     expect(instances.every((error) => error instanceof errors.FrameworkCoreError)).toBe(true)
     expect(instances.every((error) => typeof error.safeMessage === "string" && typeof error.retryable === "boolean" && typeof error.category === "string" && Object.isFrozen(error.safeMetadata))).toBe(true)

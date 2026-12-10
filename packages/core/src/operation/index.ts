@@ -38,6 +38,16 @@ export type {
 } from "./operationDefinition"
 export type { TransactionRetryConfig, TransactionRetryBackoff, RetryableTransactionClassification } from "./transactionRetry"
 export { resolveOperationIdempotencyPolicy } from "./idempotencyPolicy"
+export {
+  retrySafeEffect,
+  commitOnlyEffect,
+  isIssuedOperationEffect,
+  type CommitOnlyEffect,
+  type EffectKind,
+  type OperationEffect,
+  type RetrySafeEffect,
+  type RetrySafeEffectContext,
+} from "./operationEffect"
 export { createOperation, type OperationRunner } from "./createOperation"
 export { createOperationServices, type OperationServices } from "./operationServices"
 export { runOperation, runOperationDetailed } from "./operationPipeline"

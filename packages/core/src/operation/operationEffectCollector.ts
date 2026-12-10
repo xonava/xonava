@@ -57,6 +57,11 @@ export class OperationEffectCollector {
     return this.lifecycle
   }
 
+  /** True when one more deferred effect would exceed the budget. */
+  get deferredBudgetExhausted(): boolean {
+    return this.deferredEffectCount >= OperationEffectCollector.defaultMaxDeferredEffects
+  }
+
   get outboxRecords(): OutboxRecord[] {
     return [...this.effectsState.outboxRecords]
   }
@@ -157,7 +162,7 @@ export class OperationEffectCollector {
     if (this.lifecycle === "disposed") {
       throw new EffectCollectorDisposedError("Operation run has been disposed; late effect registration is not allowed.")
     }
-    if (this.deferredEffectCount >= OperationEffectCollector.defaultMaxDeferredEffects) {
+    if (this.deferredBudgetExhausted) {
       throw new ConfigurationError("Deferred effect budget exceeded.")
     }
     if (this.lifecycle === "deferred-taken") this.lifecycle = "post-commit"
