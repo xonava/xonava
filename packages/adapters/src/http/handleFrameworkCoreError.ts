@@ -1,5 +1,6 @@
 import { ZodError } from "zod"
 import { FrameworkCoreError, PublicBusinessError, SchemaValidationError, type FrameworkCoreErrorCode } from "@xonava/core/domain"
+import { ReadConsistencyUnprovableError } from "@xonava/core/query"
 import { InvalidJsonError, RequestBodyNotAcceptedError, RequestBodyTooLargeError, UnsupportedMediaTypeError } from "./requestBody"
 
 export function frameworkJson<T>(data: T, init: ResponseInit = {}) {
@@ -116,6 +117,15 @@ export function createFrameworkErrorHandler(options: FrameworkErrorHandlerOption
         code: "VALIDATION_ERROR",
         details: error.issues.map(sanitizeIssue),
       }, { status: 400 })
+    }
+
+    // A replica that cannot prove the requested bound right now: the same request may succeed once it catches up.
+    if (error instanceof ReadConsistencyUnprovableError && (error.reason === "lag-exceeded" || error.reason === "lag-unknown")) {
+      const exceeded = error.reason === "lag-exceeded"
+      return json(
+        { error: exceeded ? "Read replica lag exceeds the requested bound" : "Read replica lag could not be determined", code: exceeded ? "READ_LAG_EXCEEDED" : "READ_LAG_UNKNOWN" },
+        { status: 503, headers: { "Retry-After": String(DEFAULT_UNAVAILABLE_RETRY_AFTER_SECONDS) } },
+      )
     }
 
     if (error instanceof FrameworkCoreError) {

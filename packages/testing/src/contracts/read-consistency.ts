@@ -92,6 +92,20 @@ export function runReadConsistencyContractTests(label: string, options: ReadCons
       await refusal(find(failing, id, bounded(60_000)), "lag-unknown")
     })
 
+    it("reports what served a declared read, and nothing for a read that declared nothing", async () => {
+      const id = await seed()
+      const primary = options.provider(primaryReadSource())
+      expect((await find(primary, id)).readSource).toBeUndefined()
+      expect((await find(primary, id, "strong")).readSource).toEqual({ topology: "primary", effective: "strong", fellBackToPrimary: false })
+      expect((await find(primary, id, bounded(5))).readSource).toEqual({ topology: "primary", effective: "bounded-stale", lagMs: 0, fellBackToPrimary: false })
+      const replica = options.provider(replicaReadSource(fixedLag({ kind: "lag", lagMs: 40, observedAtMs: Date.now() })))
+      expect((await find(replica, id, "eventual")).readSource).toEqual({ topology: "replica", effective: "eventual", fellBackToPrimary: false })
+      const report = (await find(replica, id, bounded(60_000))).readSource
+      expect(report).toMatchObject({ topology: "replica", effective: "bounded-stale", fellBackToPrimary: false })
+      expect(report?.lagMs).toBeGreaterThanOrEqual(40)
+      expect(report?.lagMs).toBeLessThanOrEqual(60_000)
+    })
+
     it("refuses a malformed or forged declaration before it reaches the database", async () => {
       const id = await seed()
       const provider = options.provider(primaryReadSource())

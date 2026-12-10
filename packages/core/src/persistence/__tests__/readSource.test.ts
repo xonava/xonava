@@ -10,6 +10,7 @@ import {
   DEFAULT_REPOSITORY_READ_SOURCE,
   isReadSourceSelection,
   primaryReadSource,
+  reportReadSourceSelection,
   replicaReadSource,
   selectReadSource,
   topologyOf,
@@ -210,6 +211,25 @@ describe("repository read gate", () => {
       expect((await refusal(gate(declaration))).reason).toBe("source-not-proven")
     }
     await expect(gate("eventual")).rejects.toThrow("read consistency eventual is not proven for the selected datasource topology")
+  })
+  it("returns what served the read: the topology, the class proven, and the lag proven for a bounded-stale read", async () => {
+    expect(await gate("strong", primaryReadSource())).toEqual({ topology: "primary", effective: "strong", fellBackToPrimary: false })
+    expect(await gate(bounded(10), primaryReadSource())).toEqual({ topology: "primary", effective: "bounded-stale", lagMs: 0, fellBackToPrimary: false })
+    expect(await gate("strong", primaryReadSource(), true)).toEqual({ topology: "primary", effective: "transaction", fellBackToPrimary: false })
+    const replica = replicaReadSource(lagOf(reading(40, 10)))
+    expect(await gate("eventual", replica)).toEqual({ topology: "replica", effective: "eventual", fellBackToPrimary: false })
+    expect(await gate(bounded(100), replica)).toEqual({ topology: "replica", effective: "bounded-stale", lagMs: 50, fellBackToPrimary: false })
+    expect(Object.isFrozen(await gate("strong", primaryReadSource()))).toBe(true)
+  })
+  it("reports a selection as a frozen value that carries no source name", async () => {
+    const selection = await select(bounded(100), [replica("replica-a", lagOf(reading(5))), primary()])
+    const report = reportReadSourceSelection(selection)
+    expect(report).toEqual({ topology: "replica", effective: "bounded-stale", lagMs: 5, fellBackToPrimary: false })
+    expect(Object.isFrozen(report)).toBe(true)
+    expect(JSON.stringify(report)).not.toContain("replica-a")
+    const fell = reportReadSourceSelection(await select(bounded(1, true), [replica("replica-a", lagOf(reading(500))), primary()]))
+    expect(fell).toEqual({ topology: "primary", effective: "bounded-stale", lagMs: 0, fellBackToPrimary: true })
+    expect(reportReadSourceSelection(await select("strong", [primary()]))).toEqual({ topology: "primary", effective: "strong", fellBackToPrimary: false })
   })
   it("refuses transaction outside a transaction, whatever the source proves", async () => {
     expect((await refusal(gate("transaction", primaryReadSource()))).reason).toBe("no-transaction")

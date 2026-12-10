@@ -250,7 +250,7 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
     },
     async findMany(options?: QueryOptions): Promise<ListResult<T>> {
       validateQueryPlan({ ...(options?.filter ? { filter: options.filter } : {}), ...(options?.sort ? { sort: options.sort } : {}), ...(options?.projection ? { projection: options.projection } : {}), ...(options?.consistency ? { consistency: options.consistency } : {}) })
-      if (options?.consistency) await assertRepositoryReadConsistency(options.consistency, readSource, { inTransaction })
+      const proof = options?.consistency ? await assertRepositoryReadConsistency(options.consistency, readSource, { inTransaction }) : undefined
       const requestedPagination = options?.pagination
       const cursor = requestedPagination?.kind === "cursor" ? requestedPagination : undefined
       const offsetPagination = requestedPagination?.kind === "offset" ? requestedPagination : undefined
@@ -296,6 +296,7 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
         ...(rowCount === undefined ? {} : { rowCount }),
         page: pagination.page,
         pageSize: pagination.pageSize,
+        ...(proof ? { readSource: proof } : {}),
         ...(window ? { pageInfo: { kind: "cursor" as const, hasNextPage: window.hasNextPage, hasPreviousPage: window.hasPreviousPage } } : {}),
       }
     },

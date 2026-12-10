@@ -1,7 +1,7 @@
 import { ConfigurationError } from "../domain/errors.js"
 import { systemClock, type Clock } from "../kernel/clock.js"
 import { assertIoActive, type IoContext } from "../operation/deadline.js"
-import { normalizeReadConsistency, ReadConsistencyUnprovableError, type NormalizedReadConsistency, type ReadConsistencyClass, type ReadConsistencyDeclaration, type ReadConsistencyRefusalReason } from "../query/readConsistency.js"
+import { normalizeReadConsistency, ReadConsistencyUnprovableError, type NormalizedReadConsistency, type ReadConsistencyClass, type ReadConsistencyDeclaration, type ReadConsistencyRefusalReason, type ReadSourceReport } from "../query/readConsistency.js"
 import type { DatasourceCapabilities, DatasourceKey, DatasourceTopology } from "./datasource.js"
 
 /**
@@ -192,6 +192,11 @@ export async function selectReadSource(args: SelectReadSourceArgs): Promise<Read
   return refuse(exceeded ? "lag-exceeded" : "lag-unknown")
 }
 
+/** The report of a selection: what a caller may be told about the source that served its read. */
+export function reportReadSourceSelection(selection: ReadSourceSelection): ReadSourceReport {
+  return Object.freeze({ topology: selection.topology, effective: selection.effective, ...(selection.lagMs !== undefined ? { lagMs: selection.lagMs } : {}), fellBackToPrimary: selection.fellBackToPrimary })
+}
+
 /** The read side of one repository: what the connection it wraps can prove. */
 export interface RepositoryReadSource {
   readonly topology: DatasourceTopology
@@ -223,17 +228,20 @@ export function assertRepositoryReadSource(source: RepositoryReadSource | undefi
  * The repository-level gate: refuses a read whose declared class the repository's source cannot prove. Inside a transaction a
  * primary repository serves every class from the transaction's connection (promotion); a replica never claims `transaction`.
  * `fallbackToPrimary` has no effect here: a repository is bound to one source, so there is no primary to fall back to.
+ * Returns what served the read, so a caller can report it.
  */
-export async function assertRepositoryReadConsistency(declaration: ReadConsistencyDeclaration, source: RepositoryReadSource, context: { readonly inTransaction: boolean; readonly clock?: Clock; readonly io?: IoContext }): Promise<void> {
+export async function assertRepositoryReadConsistency(declaration: ReadConsistencyDeclaration, source: RepositoryReadSource, context: { readonly inTransaction: boolean; readonly clock?: Clock; readonly io?: IoContext }): Promise<ReadSourceReport> {
   const wanted = normalizeReadConsistency(declaration)
   const requested = wanted.class
   if (context.inTransaction) {
     if (source.topology !== "primary") throw new ReadConsistencyUnprovableError(requested, "transaction-source-unavailable", "a replica cannot show the transaction its own writes")
-    return
+    return Object.freeze({ topology: "primary" as const, effective: "transaction" as const, fellBackToPrimary: false })
   }
   if (requested === "transaction") throw new ReadConsistencyUnprovableError(requested, "no-transaction", "the repository is not inside an operation transaction")
   if (!source.proves.includes(requested)) throw new ReadConsistencyUnprovableError(requested, "source-not-proven")
-  if (requested !== "bounded-stale" || source.topology === "primary") return
+  if (source.topology === "primary") return Object.freeze({ topology: "primary" as const, effective: requested, ...(requested === "bounded-stale" ? { lagMs: 0 } : {}), fellBackToPrimary: false })
+  if (requested !== "bounded-stale") return Object.freeze({ topology: "replica" as const, effective: requested, fellBackToPrimary: false })
   const proof = await proveLag(source.lag, wanted.maxLagMs!, context.clock ?? systemClock, context.io)
   if (!proof.proved) throw new ReadConsistencyUnprovableError(requested, proof.reason)
+  return Object.freeze({ topology: "replica" as const, effective: requested, lagMs: proof.lagMs, fellBackToPrimary: false })
 }

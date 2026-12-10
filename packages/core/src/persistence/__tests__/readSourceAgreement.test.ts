@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { ReadConsistencyUnprovableError, type ReadConsistencyClass, type ReadConsistencyDeclaration } from "../../query/readConsistency"
 import type { DatasourceKey } from "../datasource"
-import { assertRepositoryReadConsistency, selectReadSource, type RepositoryReadSource, type SourceLagPort, type SourceLagReading } from "../readSource"
+import { assertRepositoryReadConsistency, reportReadSourceSelection, selectReadSource, type RepositoryReadSource, type SourceLagPort, type SourceLagReading } from "../readSource"
 
 // Two paths decide whether one source serves a declared class: the router's `selectReadSource` and a repository's
 // `assertRepositoryReadConsistency`. For a single source they must agree on every declaration: same outcome, same reason.
@@ -19,6 +19,14 @@ const subsets = <T,>(items: readonly T[]): T[][] => items.reduce<T[][]>((all, it
 const declarations: ReadConsistencyDeclaration[] = ["strong", "session", "eventual", "transaction", { class: "bounded-stale", maxLagMs: 100 }, { class: "bounded-stale", maxLagMs: 100, fallbackToPrimary: true }, { class: "bounded-stale", maxLagMs: 0 }]
 const primaryProves: ReadConsistencyClass[] = ["strong", "session", "eventual", "bounded-stale"]
 const replicaProves: ReadConsistencyClass[] = ["eventual", "bounded-stale"]
+
+/** The report a served read carries, or the refusal reason. Both paths must tell the caller the same thing. */
+async function reportOutcome(run: () => Promise<{ readonly topology: string; readonly effective: string; readonly lagMs?: number; readonly fellBackToPrimary: boolean }>): Promise<unknown> {
+  try { const { topology, effective, lagMs, fellBackToPrimary } = await run(); return { topology, effective, lagMs, fellBackToPrimary } } catch (error) {
+    if (error instanceof ReadConsistencyUnprovableError) return error.reason
+    throw error
+  }
+}
 
 async function outcome(run: () => Promise<unknown>): Promise<string> {
   try { await run(); return "served" } catch (error) {
@@ -50,6 +58,10 @@ describe("selectReadSource agrees with the repository gate for one source", () =
         }
         const viaSelection = await outcome(() => selectReadSource({ declaration, candidates: [candidate], ...(entry.inTransaction ? { transaction: { source: "only" as DatasourceKey } } : {}), clock }))
         expect(viaSelection, `${entry.name} ${JSON.stringify(declaration)}`).toBe(viaGate)
+        // A source that proves a class also says the same thing about it on both paths: where it came from, the class, the lag.
+        const gateReport = await reportOutcome(() => assertRepositoryReadConsistency(declaration, entry.source, { inTransaction: entry.inTransaction, clock }))
+        const selectionReport = await reportOutcome(async () => reportReadSourceSelection(await selectReadSource({ declaration, candidates: [candidate], ...(entry.inTransaction ? { transaction: { source: "only" as DatasourceKey } } : {}), clock })))
+        expect(selectionReport, `${entry.name} ${JSON.stringify(declaration)} report`).toEqual(gateReport)
       }
     })
   }

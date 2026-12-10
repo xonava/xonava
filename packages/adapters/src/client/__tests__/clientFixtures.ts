@@ -22,7 +22,7 @@ export type OrderUpdate = z.infer<typeof updateBody>
 
 type Action = "list" | "detail" | "create" | "update" | "delete"
 
-export function orderDefinition(overrides: { routes?: Partial<Record<Action, boolean>>; versionField?: "version" | undefined; moduleKey?: string; name?: string; includes?: { list?: string[]; detail?: string[] } } = {}) {
+export function orderDefinition(overrides: { routes?: Partial<Record<Action, boolean>>; versionField?: "version" | undefined; moduleKey?: string; name?: string; includes?: { list?: string[]; detail?: string[] }; readConsistency?: import("@xonava/core/entity").EntityReadConsistencyConfig } = {}) {
   const versioned = !Object.hasOwn(overrides, "versionField") || overrides.versionField !== undefined
   const definition: ReturnType<typeof defineEntity<OrderRow, OrderCreate, OrderUpdate>> = defineEntity<OrderRow, OrderCreate, OrderUpdate>({
     moduleKey: overrides.moduleKey ?? "shop.orders",
@@ -35,6 +35,7 @@ export function orderDefinition(overrides: { routes?: Partial<Record<Action, boo
     searchableColumns: ["name"],
     filterableColumns: ["quantity"],
     sortableColumns: ["name"],
+    ...(overrides.readConsistency === undefined ? {} : { readConsistency: overrides.readConsistency }),
     ...(overrides.includes === undefined ? {} : { includes: overrides.includes, relations: { twin: { kind: "many-to-one" as const, target: () => definition, localKey: "name", targetKey: "id" } } }),
     ...(overrides.routes === undefined ? {} : { routes: { list: true, detail: true, create: true, update: true, delete: true, ...overrides.routes } }),
   })

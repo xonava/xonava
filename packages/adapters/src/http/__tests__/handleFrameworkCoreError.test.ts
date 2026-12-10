@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import { ZodError } from "zod"
 import { CapabilityError, ForbiddenError, OptimisticConcurrencyError, PreconditionRequiredError, PublicBusinessError, RequiredHeaderMissingError, RetryablePersistenceError, UnauthorizedError, ValidationError, SchemaValidationError } from "@xonava/core/domain"
 import { createFrameworkErrorHandler } from "../handleFrameworkCoreError"
+import { ReadConsistencyUnprovableError } from "@xonava/core/query"
 import { RequestBodyNotAcceptedError, RequestBodyTooLargeError, UnsupportedMediaTypeError } from "../requestBody"
 
 async function responseBody(response: Response): Promise<unknown> {
@@ -185,5 +186,30 @@ describe("framework HTTP error serialization", () => {
   it("answers a plain ValidationError without issue details", async () => {
     const response = createFrameworkErrorHandler()(new ValidationError("internal detail"))
     expect(await responseBody(response)).toEqual({ error: "Validation failed", code: "VALIDATION_ERROR" })
+  })
+})
+
+describe("read consistency refusals", () => {
+  it.each([
+    ["lag-exceeded", "Read replica lag exceeds the requested bound", "READ_LAG_EXCEEDED"],
+    ["lag-unknown", "Read replica lag could not be determined", "READ_LAG_UNKNOWN"],
+  ] as const)("answers %s with a retryable 503 and no internal detail", async (reason, message, code) => {
+    const reportError = vi.fn()
+    const response = createFrameworkErrorHandler({ reportError })(new ReadConsistencyUnprovableError("bounded-stale", reason, "replica-7 is 91000 ms behind"), { requestId: "r1", correlationId: "c1" })
+    expect(response.status).toBe(503)
+    expect(response.headers.get("retry-after")).toBe("1")
+    expect(response.headers.get("x-request-id")).toBe("r1")
+    expect(await responseBody(response)).toEqual({ error: message, code })
+    // A replica that is behind is a condition to retry, not a fault to page about.
+    expect(reportError).not.toHaveBeenCalled()
+  })
+
+  it.each(["source-not-proven", "no-source", "no-transaction", "transaction-source-unavailable"] as const)("keeps %s a 500 configuration error without a retry hint", async (reason) => {
+    const reportError = vi.fn()
+    const response = createFrameworkErrorHandler({ reportError })(new ReadConsistencyUnprovableError("bounded-stale", reason))
+    expect(response.status).toBe(500)
+    expect(response.headers.get("retry-after")).toBeNull()
+    expect(reportError).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(await responseBody(response))).not.toContain("not proven")
   })
 })
