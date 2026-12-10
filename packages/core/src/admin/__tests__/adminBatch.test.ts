@@ -144,6 +144,13 @@ describe("a change on ports that plan atomic batches", () => {
     expect(writes(p).map((kinds) => kinds[kinds.length - 1])).toEqual(["audit", "audit"])
   })
 
+  it("runs a prune as one atomic batch whatever --max-batches says, and reports that more remains", async () => {
+    const p = planned()
+    await expect(run(p, { action: "outbox.prune", publishedTtlMs: 86_400_000, limit: 4, maxBatches: 5, confirm: true })).resolves.toEqual({ target: "outbox", deleted: 4, batches: 1, moreRemaining: true, stoppedBy: "batches" })
+    expect(p.outboxPlans.prune).toHaveBeenCalledTimes(1)
+    expect(writes(p)).toHaveLength(1)
+  })
+
   it("rejects a prune window the retention ports would reject, before anything is planned", async () => {
     const p = planned()
     await expect(run(p, { action: "jobs.prune", olderThanMs: 1, confirm: true })).rejects.toBeInstanceOf(ValidationError)

@@ -91,5 +91,5 @@ Text output is a table or `key: value` lines. With `--json` exactly one JSON doc
 
 - Retrying a job keeps the execution authority stored when it was enqueued; the operator's authority is never attached to it.
 - Cancelling a leased job fences its worker out (its later writes are rejected) but does not undo what the worker already did.
-- The change and its audit record commit in one transaction on PostgreSQL and MySQL: if the audit write fails, the change is rolled back and the command fails (exit 1). A denied command is not audited, as for every operation of the core pipeline.
-- A prune runs in one transaction, bounded by `--limit` and `--max-batches`. On D1 it is one atomic batch of at most 49 rows.
+- The change and its audit record commit in one transaction on PostgreSQL and MySQL (one atomic batch on D1): if the audit write fails, the change is rolled back and the command fails (exit 1). A denied command is not audited, as for every operation of the core pipeline.
+- A prune runs one batch per transaction (at most `--limit` rows, at most `--max-batches` batches), and each batch writes its own audit record. A failure or Ctrl-C stops it at a batch boundary: batches already done stay deleted and audited, the failing batch changed nothing, and the command reports how far it got (exit 1 for a failure, 130 for an interrupt). Run it again to continue. On D1 a prune is one atomic batch of at most 49 rows with one audit record (`--max-batches` has no effect); the result reports `moreRemaining`, so run it again until it is false.

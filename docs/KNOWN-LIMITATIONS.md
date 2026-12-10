@@ -666,8 +666,10 @@ None at present.
   counted by the target's own rate limits, only by the include budget. Included rows bypass the read cache. Targets
   with `projectResult` hooks cannot be included. Index the target's `targetKey` (with the tenant column first for a
   tenant-scoped entity); the framework does not create indexes. A request with `include` to a route that has no
-  allowlist is 400, where earlier versions ignored the parameter. The typed client types relations only through its
-  type argument.
+  allowlist is 400, where earlier versions ignored the parameter. The typed client infers included relations only from
+  a definition whose relation types TypeScript can infer or that carries them as explicit type arguments; a definition
+  declared with explicit row type arguments alone needs the override type argument on the read (see
+  [typed relations](spec/relations.md#typed-relations)).
 
 ## Jobs and schedules
 
@@ -749,7 +751,7 @@ None at present.
 The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec](spec/admin.md)) have these limits:
 
 - **On D1 four actions are still refused.** D1 has no interactive transactions, so the job retry and cancel, workflow retry and outbox retry and prune actions run as one atomic D1 batch with their audit record (`atomicBatchAdminPorts`, `createD1JobAdminBatch`, `createD1WorkflowAdminBatch`, `createD1OutboxAdminBatch`). `workflows.cancel` (it also closes a variable set of pending signal receipts, and a concurrent signal insert does not touch the instance row, so a race cannot be guarded) and the three prunes whose prunability depends on another table's row (`jobs.prune-progress`, `workflows.prune-signals`, `outbox.prune-table`) are refused with a configuration error (exit 6) before anything is touched. A D1 prune is one bounded batch of at most 49 rows (100 statements, two per delete plus the audit record); run it again for more. The application's authorization plan must list `D1_ADMIN_WRITABLE_FIELDS` as writable.
-- **A prune is one transaction.** All of its batches run in the operation's transaction (bounded by `--limit` and `--max-batches`) so that a failure leaves nothing deleted; very large windows need several runs.
+- **A prune is one batch per transaction**, each with its own audit record (at most `--limit` rows, at most `--max-batches` batches); a failure or Ctrl-C stops it at a batch boundary and the batches already done stay deleted and audited. On D1 a prune is one atomic batch of at most 49 rows (`--max-batches` has no effect); run it again while `moreRemaining` is true.
 - **Denied actions are not audited**, consistent with the core pipeline: it authorizes before the transaction and audits only operations that ran.
 - **Job retry** applies to `failed` and `dead_letter` jobs only, and resets the attempt count. A job that is `running`, `pending` or `retrying` is never touched.
 - **Workflow retry** reopens compensation of a `compensation_failed` instance only. A `failed` workflow (its steps exhausted) cannot be restarted; start a new instance.
