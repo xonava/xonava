@@ -1,7 +1,7 @@
 import { ioArgs } from "../operation/deadline"
 import {
   validateAuditPrune, validateIdempotencyPrune, validateInboxPrune, validateOutboxPrune, validateOutboxTablePrune,
-  type AuditRetentionPort, type IdempotencyRetentionPolicy, type IdempotencyRetentionPort, type InboxRetentionPort,
+  type AssertionRetentionPort, type AuditRetentionPort, type IdempotencyRetentionPolicy, type IdempotencyRetentionPort, type InboxRetentionPort,
   type OutboxRetentionPort, type OutboxTableRetentionPort,
 } from "../events"
 import { validateWorkflowSignalPrune, type WorkflowSignalRetentionPort } from "../workflow/signalRetention"
@@ -52,6 +52,15 @@ export function outboxTableRetentionPrune(store: OutboxTableRetentionPort, optio
 export function auditRetentionPrune(store: AuditRetentionPort, options: RetentionPruneOptions & { readonly olderThanMs: number }): RetentionPrune {
   const { limit } = validateAuditPrune({ olderThanMs: options.olderThanMs, ...(options.limit === undefined ? {} : { limit: options.limit }) })
   return { name: options.name ?? "audit", limit, run: (batch, io) => store.prune({ olderThanMs: options.olderThanMs, limit: batch }, ...ioArgs(io)) }
+}
+
+/**
+ * Deletes guard rows (D1 `idempotency_assertions`) older than `olderThanMs`, at most `limit` per batch. Guard rows are written by
+ * the batch that commits them and nothing reads them afterwards, so a prune cannot change the outcome of a batch that is running.
+ */
+export function assertionRetentionPrune(store: AssertionRetentionPort, options: RetentionPruneOptions & { readonly olderThanMs: number }): RetentionPrune {
+  const { limit } = validateAuditPrune({ olderThanMs: options.olderThanMs, ...(options.limit === undefined ? {} : { limit: options.limit }) })
+  return { name: options.name ?? "assertions", limit, run: (batch, io) => store.prune({ olderThanMs: options.olderThanMs, limit: batch }, ...ioArgs(io)) }
 }
 
 /**
