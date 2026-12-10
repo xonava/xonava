@@ -147,13 +147,19 @@ Composition takes two rows below: deadlines and cancellation, then idempotency p
 | **OpenTelemetry bridge** | Logs only. | An optional bridge emitting operation, transaction, authorization, outbox, job and workflow spans with low-cardinality attributes; W3C trace context is carried through outbox messages; there is no hard OpenTelemetry dependency in core. |
 | **OpenAPI and typed client** | None. | OpenAPI generated from `CRUD()` and checked against handler behaviour by tests; a typed Fetch client that sends versions and idempotency keys according to the operation's policy. |
 
+## 0.7.0
+
+| Theme | Today | 0.7.0 |
+|---|---|---|
+| **Relations with authorized includes** | Reads return one entity; related rows need separate calls. | Entities declare relations by key and reads accept an allowlisted `include`; every included entity is read through its own authorization and tenant scope, the include tree shares one bounded budget, lookups are batched, and OpenAPI and the typed client describe the included shapes ([spec](spec/relations.md)). |
+
 ## After 0.6
 
 Ordered by value once the hardening is done:
 
 - **Composition.** Read consistency classes (`strong`, `transaction`, `bounded-stale`, `eventual`); retry-safe versus
   commit-only effect typing.
-- **API surface.** Relations with authorized includes.
+- **API surface.** Relations with authorized includes (shipped in 0.7.0, see [spec](spec/relations.md)).
 - **Interoperability.** OpenFeature alignment for feature flags.
 - **Durability.** Opt-in savepoints, persistence codecs, child workflows, workflow definition pinning on top of the
   existing state upcasters, and an operations CLI for jobs, workflows and the outbox.

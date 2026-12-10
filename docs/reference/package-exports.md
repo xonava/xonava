@@ -10,7 +10,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/aggregate` | Named consistency boundaries and transactional cross-entity invariants |
 | `@xonava/core/kernel` | Validation and definition integrity |
 | `@xonava/core/domain` | Errors, principals, authority, predicates, ABAC/domain primitives |
-| `@xonava/core/entity` | Entity definitions, compilation, scope/lifecycle/scalars |
+| `@xonava/core/entity` | Entity definitions, compilation, scope/lifecycle/scalars, relations and include planning and execution (`prepareIncludes`, `resolveIncludePlan`, `structuralScopeFor`) |
 | `@xonava/core/cache` | Cache service/adapter and generation semantics |
 | `@xonava/core/rate-limit` | Rate-limit stores, decisions, enforcement |
 | `@xonava/core/telemetry` | Neutral telemetry port/events/safe attributes; `TracingPort`, span names/attributes, W3C trace-context validation |

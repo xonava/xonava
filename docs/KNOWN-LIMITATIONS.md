@@ -614,6 +614,14 @@ None at present.
 - **Outbox table retention.** Outbox table rows are deleted only once the delivery store reports
   their event published, so keep that retention shorter than the delivery-record retention.
 
+- **Includes** (see [relations](spec/relations.md)): the root and each include lookup are separate reads, so they
+  share no snapshot; a concurrent write can show a parent without a child that just appeared. Include lookups are not
+  counted by the target's own rate limits, only by the include budget. Included rows bypass the read cache. Targets
+  with `projectResult` hooks cannot be included. Index the target's `targetKey` (with the tenant column first for a
+  tenant-scoped entity); the framework does not create indexes. A request with `include` to a route that has no
+  allowlist is 400, where earlier versions ignored the parameter. The typed client types relations only through its
+  type argument.
+
 ## Jobs and schedules
 
 - **Reservation versus start.** A claim only reserves a job; the attempt counts when the dispatcher calls `start`
