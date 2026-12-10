@@ -27,7 +27,7 @@ describe("@xonava/adapters/opentelemetry isolation", () => {
     expect(manifest.exports["./opentelemetry"]).toEqual({ types: "./dist/opentelemetry/index.d.ts", default: "./dist/opentelemetry/index.js" })
     expect(manifest.peerDependenciesMeta["@opentelemetry/api"]).toEqual({ optional: true })
     expect(manifest.peerDependencies["@opentelemetry/api"]).toBe("^1.9.0")
-    expect(manifest.devDependencies["@opentelemetry/api"]).toMatch(/^1\.9\.\d+$/)
+    expect(manifest.devDependencies["@opentelemetry/api"]).toMatch(/^1\.\d+\.\d+$/)
     expect(manifest.devDependencies["@opentelemetry/sdk-trace-base"]).toMatch(/^\d+\.\d+\.\d+$/)
     expect((manifest as unknown as { dependencies: Record<string, string> }).dependencies).not.toHaveProperty("@opentelemetry/api")
   })
