@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { int, mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import { ConfigurationError, ConflictError, NotFoundError, OptimisticConcurrencyError, Predicate, ValidationError } from "@xonava/core/domain"
+import { primaryReadSource, replicaReadSource } from "@xonava/core/persistence"
 import { createDrizzleMySqlRepository } from "../drizzleRepository"
 import { createScriptedDb, renderSql, type ScriptedHandler, type ScriptedOp } from "../../__tests__/support/scriptedDb"
 
@@ -386,3 +387,35 @@ describe("MySQL repository all-row guard shapes and terminal versions", () => {
   })
 })
 
+
+describe("repository read consistency (opt-in read source)", () => {
+  const lag = (lagMs: number) => ({ readLag: async () => ({ kind: "lag" as const, lagMs, observedAtMs: Date.now() }) })
+  it("serves the classes a primary read source proves, and refuses transaction outside a transaction", async () => {
+    const readSource = primaryReadSource()
+    for (const consistency of ["strong", "session", "eventual", { class: "bounded-stale", maxLagMs: 0 }]) await expect(build(() => [row()], { readSource }).repo.findMany!({ consistency } as never)).resolves.toBeDefined()
+    await expect(build(() => [row()], { readSource }).repo.findMany!({ consistency: "transaction" } as never)).rejects.toMatchObject({ reason: "no-transaction" })
+  })
+  it("a repository bound to a transaction serves every class from it, even with the default read source", async () => {
+    for (const consistency of ["transaction", "strong", "session", "eventual", { class: "bounded-stale", maxLagMs: 0 }]) await expect(build(() => [row()], { inTransaction: true }).repo.findMany!({ consistency } as never)).resolves.toBeDefined()
+    await expect(build(() => [row()], { inTransaction: false }).repo.findMany!({ consistency: "transaction" } as never)).rejects.toMatchObject({ reason: "no-transaction" })
+    await expect(build(() => [row()], { inTransaction: "yes" }).repo.findMany!({ consistency: "transaction" } as never)).rejects.toMatchObject({ reason: "no-transaction" })
+  })
+  it("a replica repository proves eventual and a bounded lag, never strong or anything inside a transaction", async () => {
+    const readSource = replicaReadSource(lag(50))
+    const read = (extra: Record<string, unknown>, consistency: unknown) => build(() => [row()], extra).repo.findMany!({ consistency } as never)
+    await expect(read({ readSource }, "eventual")).resolves.toBeDefined()
+    await expect(read({ readSource }, { class: "bounded-stale", maxLagMs: 100 })).resolves.toBeDefined()
+    await expect(read({ readSource }, { class: "bounded-stale", maxLagMs: 10 })).rejects.toMatchObject({ reason: "lag-exceeded" })
+    await expect(read({ readSource }, "strong")).rejects.toMatchObject({ reason: "source-not-proven" })
+    await expect(read({ readSource, inTransaction: true }, "eventual")).rejects.toMatchObject({ reason: "transaction-source-unavailable" })
+  })
+  it("refuses before touching the database", async () => {
+    const f = build(() => [row()], { readSource: primaryReadSource() })
+    await expect(f.repo.findMany!({ consistency: "transaction" } as never)).rejects.toBeInstanceOf(ConfigurationError)
+    expect(f.ops).toEqual([])
+  })
+  it("validates its read source when it is created", () => {
+    expect(() => build(() => [], { readSource: { topology: "primary", proves: ["transaction"] } })).toThrow(/transaction proves it/)
+    expect(() => build(() => [], { readSource: { topology: "replica", proves: ["strong"] } })).toThrow(/replica cannot prove strong/)
+  })
+})

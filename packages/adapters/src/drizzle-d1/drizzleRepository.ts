@@ -2,7 +2,7 @@ import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { and, asc, count, desc, eq, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { assertEntityVersion } from "@xonava/core/serialization"
-import { assertVersionedWriteHasExpectedVersion, type DeleteOptions, type EntityDescriptor, type UnversionedEntityDescriptor, type UnversionedRepository, type UpdateWhereOptions, type VersionedEntityDescriptor, type VersionedRepository } from "@xonava/core/persistence"
+import { assertRepositoryReadConsistency, assertRepositoryReadSource, assertVersionedWriteHasExpectedVersion, type RepositoryReadSource, type DeleteOptions, type EntityDescriptor, type UnversionedEntityDescriptor, type UnversionedRepository, type UpdateWhereOptions, type VersionedEntityDescriptor, type VersionedRepository } from "@xonava/core/persistence"
 import type { ListResult, QueryOptions, SortSpec } from "@xonava/core/query"
 import type { InternalDynamicRepository } from "../repository/dynamicRepository"
 import { Predicate, type PredicateNode } from "@xonava/core/domain"
@@ -12,7 +12,7 @@ import { NotFoundError, ValidationError, ConfigurationError, OptimisticConcurren
 import { getAffectedRows } from "./d1Utils"
 import { DEFAULT_MAX_PAGE_SIZE, resolvePagination } from "../drizzle-shared/pagination"
 import { assertVersionCanIncrement, assertVersionFieldIsFrameworkManaged, assertVersionedInsertValue, requireMappedVersionColumn, requireOptimisticConcurrencyVersion } from "../drizzle-shared/versioning"
-import { assertReadConsistencySupported, validateQueryPlan } from "@xonava/core/query"
+import { validateQueryPlan } from "@xonava/core/query"
 import { compileCursorPredicate, executionSort, normalizeCursorWindow } from "../drizzle-shared/cursorPagination"
 import { rethrowNormalizedDrizzleError } from "../drizzle-shared/errors"
 
@@ -67,6 +67,10 @@ export interface CreateDrizzleRepositoryArgs<T> {
    * schema and a failed check fails closed until the schema is fixed; a passed check adds no query. Without it the store never checks.
    */
   schemaGuard?: SchemaGuard
+  /** What this connection proves for a declared read consistency. Defaults to `strong` only (the previous behavior). */
+  readSource?: RepositoryReadSource
+  /** The repository is bound to an operation transaction: reads are read-your-writes, so any declared class is served by it. */
+  inTransaction?: boolean
 }
 
 function resolvePrimaryKey<T>(entity: EntityDescriptor<T>, columnMap: DrizzleColumnMap): keyof T & string {
@@ -209,6 +213,8 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
   const versionField = resolveVersionField(args.entity)
   const fallbackSortColumn = args.columnMap.createdAt ?? primaryKeyColumn
   const maxPageSize = args.maxPageSize ?? DEFAULT_MAX_PAGE_SIZE
+  const readSource = assertRepositoryReadSource(args.readSource)
+  const inTransaction = args.inTransaction === true
    if (!Number.isSafeInteger(maxPageSize) || maxPageSize <= 0) {
     throw new ConfigurationError("D1 maxPageSize must be a finite positive integer")
   }
@@ -244,7 +250,7 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
     },
     async findMany(options?: QueryOptions): Promise<ListResult<T>> {
       validateQueryPlan({ ...(options?.filter ? { filter: options.filter } : {}), ...(options?.sort ? { sort: options.sort } : {}), ...(options?.projection ? { projection: options.projection } : {}), ...(options?.consistency ? { consistency: options.consistency } : {}) })
-      if (options?.consistency) assertReadConsistencySupported(options.consistency, ["strong"])
+      if (options?.consistency) await assertRepositoryReadConsistency(options.consistency, readSource, { inTransaction })
       const requestedPagination = options?.pagination
       const cursor = requestedPagination?.kind === "cursor" ? requestedPagination : undefined
       const offsetPagination = requestedPagination?.kind === "offset" ? requestedPagination : undefined

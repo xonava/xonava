@@ -15,6 +15,7 @@ import type { JobStore } from "../execution/types"
 import type { VersionedBulkPersistence } from "../persistence/bulk"
 import type { PessimisticLockingRepository, UnversionedRepository } from "../persistence/provider"
 import type { AtomicRateLimitStore } from "../rate-limit/rateLimit"
+import type { SourceLagPort } from "../persistence/readSource"
 import type { SequenceStore } from "../sequence/types"
 import type { TemporalHistoryStore } from "../temporal/types"
 import type { WorkflowStore } from "../workflow/store"
@@ -104,6 +105,9 @@ export const WORKFLOW_SIGNAL_RETENTION_IO: IoSpec<WorkflowSignalRetentionPort> =
 export const SEQUENCE_STORE_IO: IoSpec<SequenceStore> = Object.freeze({ next: 3 })
 export const TEMPORAL_HISTORY_IO: IoSpec<TemporalHistoryStore> = Object.freeze({ append: 1, saveSnapshot: 1, latestSnapshot: 2, revisions: 2 })
 
+/** The replication-lag port a replica reports through: `readLag(io?)`. */
+export const SOURCE_LAG_IO: IoSpec<SourceLagPort> = Object.freeze({ readLag: 0 })
+
 /** Every port's `io` slots by name, for adapters and conformance suites that guard or test a port they hold. */
 export const IO_PORT_SPECS = Object.freeze({
   repository: REPOSITORY_IO,
@@ -127,4 +131,5 @@ export const IO_PORT_SPECS = Object.freeze({
   workflowSignalRetention: WORKFLOW_SIGNAL_RETENTION_IO,
   sequenceStore: SEQUENCE_STORE_IO,
   temporalHistory: TEMPORAL_HISTORY_IO,
+  sourceLag: SOURCE_LAG_IO,
 })

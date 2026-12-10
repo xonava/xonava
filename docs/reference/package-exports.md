@@ -24,8 +24,8 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/secrets` | Opaque secret contract |
 | `@xonava/core/feature-flags` | Trusted feature facts; `validateFeatureFlagContext`, `featureFlagContextFromOperation`, `toFlatFeatureFlagContext` / `fromFlatFeatureFlagContext` (the documented flat evaluation-context mapping); `createGuardedFeatureFlagProvider` (validation, stale-fact re-evaluation and telemetry for any provider); `emitFeatureFlagEvaluation` and the `feature_flag.evaluated` event |
 | `@xonava/core/business-calendar` | Business-calendar contract |
-| `@xonava/core/persistence` | Provider/repository, routing, scoping, bulk/streaming/capabilities |
-| `@xonava/core/query` | Plans, budgets, projection, consistency, pagination/cursors/search |
+| `@xonava/core/persistence` | Provider/repository, routing, scoping, bulk/streaming/capabilities; read-source selection (`selectReadSource`, `isReadSourceSelection`, `SourceLagPort`, `primaryReadSource`, `replicaReadSource`, `assertRepositoryReadConsistency`) |
+| `@xonava/core/query` | Plans, budgets, projection, consistency (`ReadConsistencyDeclaration`, `normalizeReadConsistency`, `ReadConsistencyUnprovableError`), pagination/cursors/search |
 | `@xonava/core/read-model` | Read-model definition/execution |
 | `@xonava/core/events` | Events plus audit/idempotency/inbox/outbox/lease contracts; `issueReplayGrant`, `assertReplayGrant` and `ReplayGrant` for inbox replay; `NewDurableOutboxRecord`/`createDurableOutboxRecord` (provenance required) and `NewInternalOutboxRecord`/`createInternalOutboxRecord` (`kind: "internal"`) |
 | `@xonava/core/operation` | Operations, services, context, budgets, deadlines, execution, raw-access grants (`issueRawDataAccessGrant`, `openRawDataAccess`); `MutationOperationContext.captureExecutionAuthority` |
@@ -49,10 +49,10 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/adapters/express` | Express 5 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/openapi` | `generateOpenApiDocument`: an OpenAPI 3.1 document for the CRUD routes of compiled entity definitions |
 | `@xonava/adapters/client` | `createCrudClient`: a typed Fetch client for the CRUD routes of compiled entity definitions, with automatic idempotency keys and `If-Match` versions |
-| `@xonava/adapters/server` | Server-side composition/finalization |
-| `@xonava/adapters/drizzle-pg` | PostgreSQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createPgLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration) |
-| `@xonava/adapters/drizzle-mysql` | MySQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createMySqlLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration) |
-| `@xonava/adapters/drizzle-d1` | Cloudflare D1 reference implementation; `defineDrizzleEntity`; `createDrizzleD1AssertionRetention` (the prune of the D1 guard table `idempotency_assertions`); `migrateLegacyIdempotencyScopes`, `createD1LegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration) |
+| `@xonava/adapters/server` | Server-side composition/finalization; `TrustedPersistenceRouter` (`resolve`, `resolveRead`, `resolveSelected`) |
+| `@xonava/adapters/drizzle-pg` | PostgreSQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createPgLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `createPgReplicationLagPort`, `pgDatasourceCapabilities`, provider `readSource` |
+| `@xonava/adapters/drizzle-mysql` | MySQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createMySqlLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `createMySqlReplicationLagPort`, `mySqlDatasourceCapabilities`, provider `readSource` |
+| `@xonava/adapters/drizzle-d1` | Cloudflare D1 reference implementation; `defineDrizzleEntity`; `createDrizzleD1AssertionRetention` (the prune of the D1 guard table `idempotency_assertions`); `migrateLegacyIdempotencyScopes`, `createD1LegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `d1ReadSource`, `d1DatasourceCapabilities`, provider `readSource` |
 | `@xonava/adapters/cache` | Reference cache adapters |
 | `@xonava/adapters/storage` | Reference object storage |
 | `@xonava/adapters/opentelemetry` | `createOpenTelemetryTracing(tracer, propagator?)`: the core `TracingPort` over `@opentelemetry/api` (optional peer dependency, loaded only by this subpath); `createW3CTraceContextPropagator` |
@@ -71,6 +71,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/testing/contracts/atomic-batch` | Atomic batch contract suite |
 | `@xonava/testing/contracts/cache-adapter` | Cache adapter contract suite |
 | `@xonava/testing/contracts/io-deadline` | Pre-I/O deadline and cancellation contract for the job, schedule and workflow stores |
+| `@xonava/testing/contracts/read-consistency` | Read-consistency contract: class proof per read source, promotion inside a transaction, lag-port reading shape |
 | `@xonava/testing/contracts/object-store` | Object store contract suite |
 | `@xonava/testing/contracts/shared-conformance` | Shared conformance suites |
 

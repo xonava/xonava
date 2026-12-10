@@ -640,6 +640,17 @@ None at present.
   scope id. A tenant requester finds its tenant's jobs; a platform or system requester carries no scope key, so it finds jobs
   under the framework default key (`default` / `framework`) only. Enqueueing is unaffected: the unique
   `(idempotency_scope, idempotency_key)` index still returns the existing job for a repeated enqueue under any key.
+- **Read consistency classes** ([spec](spec/query.md#read-consistency-classes)). `bounded-stale` and `transaction` are declared in code,
+  not over HTTP: the list route still accepts `strong`, `session` and `eventual`. A repository proves `strong` only until its
+  provider is given a `readSource`; opting in with `primaryReadSource()` also proves `session`, `eventual` and `bounded-stale`
+  (lag zero), and a transaction-scoped repository serves every class from the transaction. D1 has one source and no
+  interactive transaction: `d1ReadSource()` proves everything but `transaction`, which is always refused. `session` is
+  proven only by a primary (there is no session token). The lag ports are measurements, not guarantees: PostgreSQL reports
+  time since the last replayed transaction, so an idle replica reads as lagging (never as caught up when it is not);
+  MySQL reports `Seconds_Behind_Source` at one-second granularity and reports unknown for a server that is not replicating
+  or whose replication threads are stopped. A promoted read inside a transaction whose source is not among the read
+  model's sources is refused, not read from a replica. Replica routing is not part of the certificate sets (see
+  [Certification scope](#certification-scope)).
 - **Outbox table retention.** Outbox table rows are deleted only once the delivery store reports
   their event published, so keep that retention shorter than the delivery-record retention.
 
