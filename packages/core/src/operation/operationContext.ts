@@ -78,7 +78,7 @@ export interface MutationOperationContext {
   readonly enforceAbac?: AbacWriteEnforcer
   readonly invoke: NestedOperationInvoke
   addDurableEffect(entry: { name: string; outbox: ClassifiedNewOutboxRecord }): void
-  /** Untyped commit-only effect. Refused with `UntypedEffectError` under `strictEffectTyping`; prefer `addEffect`. */
+  /** Untyped commit-only effect. Refused with `UntypedEffectError` unless the environment sets `strictEffectTyping: false` (strict by default since 0.7.0); prefer `addEffect(commitOnlyEffect(...))`. */
   addBestEffortEffect(name: string, execute: (operation?: PostCommitContext) => Promise<void>): void
   /**
    * Registers an effect issued by `retrySafeEffect` (runs now, inside this attempt, so a whole-operation retry runs it
@@ -139,9 +139,9 @@ export interface CreateOperationContextArgs {
   requireMutationPlan?: boolean
   /**
    * Strict effect typing: an untyped `addBestEffortEffect` fails closed with `UntypedEffectError`; effects must be
-   * issued by `retrySafeEffect` or `commitOnlyEffect` and registered with `addEffect`. Off by default in 0.6.x
-   * (untyped effects keep their behaviour: they run once after commit); the default flips to on in 0.7.0.
-   * Nested operations inherit it.
+   * issued by `retrySafeEffect` or `commitOnlyEffect` and registered with `addEffect`. On by default since 0.7.0:
+   * only an explicit `false` opts out (untyped effects then run once after commit, as in 0.6.x). Nested operations
+   * inherit the resolved value.
    */
   strictEffectTyping?: boolean
   /** Alerting hook for best-effort post-commit failures; see OperationEnvironment. */
@@ -198,7 +198,7 @@ export function createOperationContext<TPersistence extends PersistenceProvider>
     ...(args.onCommittedEffectFailure !== undefined ? { onCommittedEffectFailure: args.onCommittedEffectFailure } : {}),
     ...(args.maskingKey !== undefined ? { maskingKey: args.maskingKey } : {}),
     requireMutationPlan: args.requireMutationPlan !== false,
-    strictEffectTyping: args.strictEffectTyping === true,
+    strictEffectTyping: args.strictEffectTyping !== false,
     ...(args.commitMarkers !== undefined ? { commitMarkers: args.commitMarkers } : {}),
   }
 }
@@ -292,7 +292,7 @@ function createRunContext<TPersistence extends PersistenceProvider>(
     ...environment,
     // Concrete boolean for every run: unset is strict, and nested runs inherit this value.
     requireMutationPlan: environment.requireMutationPlan !== false,
-    strictEffectTyping: environment.strictEffectTyping === true,
+    strictEffectTyping: environment.strictEffectTyping !== false,
     operationId,
     ...(correlationId !== undefined ? { correlationId } : {}),
     effects: collector,
@@ -316,7 +316,7 @@ function createRunContext<TPersistence extends PersistenceProvider>(
       }))
     },
     addBestEffortEffect: (name, execute) => {
-      if (environment.strictEffectTyping === true) {
+      if (environment.strictEffectTyping !== false) {
         throw new UntypedEffectError("Strict effect typing refuses an untyped effect: issue it with commitOnlyEffect or retrySafeEffect and register it with addEffect", { effectName: typeof name === "string" ? name.slice(0, 128) : "" })
       }
       requireCapability(environment.runtimeCapabilities, "deferredExecution")
