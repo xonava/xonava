@@ -1,6 +1,6 @@
 import { validateWorkflowList, retryWorkflowCompensation, WorkflowStateError, type ListWorkflowsArgs, type WorkflowAdminPort, type WorkflowPage } from "@xonava/core/workflow"
 import { pageFromRows } from "@xonava/core/domain"
-import { encodeStartAuthority } from "@xonava/core/workflow"
+import { encodeStartAuthority, assertStartableWorkflowId, assertWorkflowSignalDeliverable, assertWorkflowChildPlanAdmissible, WorkflowChildError, type WorkflowChildStartPlan, type WorkflowChildStore } from "@xonava/core/workflow"
 import { createFencingToken, fencingResource } from "@xonava/core/domain"
 import { coveringFence } from "../drizzle-shared/fencing"
 import { readStoredAuthority } from "../drizzle-shared/executionAuthority"
@@ -14,13 +14,21 @@ interface D1Result { success: boolean; meta?: { changes?: number }; results?: Re
 interface Statement { bind(...values: unknown[]): Statement; run(): Promise<D1Result>; all(): Promise<D1Result>; first<T=Record<string,unknown>>(): Promise<T|null> }
 interface D1Database { prepare(sql: string): Statement; batch(statements: Statement[]): Promise<D1Result[]> }
 function date(value: unknown): Date|null { return value==null ? null : new Date(Number(value)) }
-function decode(row: Record<string,unknown>): WorkflowInstance { return { id:String(row.id),workflowType:String(row.workflow_type),workflowVersion:Number(row.workflow_version),executionScope:JSON.parse(String(row.execution_scope)),status:row.status as WorkflowInstance["status"],currentStep:String(row.current_step),variables:JSON.parse(String(row.variables)),stepAttempt:Number(row.step_attempt),compensationStack:JSON.parse(String(row.compensation_stack)),waitingSignal:row.waiting_signal==null?null:String(row.waiting_signal),wakeAt:date(row.wake_at_ms),outcome:row.outcome==null?null:row.outcome as WorkflowInstance["outcome"],revision:Number(row.revision),resumeSignalId:row.resume_signal_id==null?null:String(row.resume_signal_id),failure:decodeWorkflowFailure(row.failure),authority:readStoredAuthority(row.authority),leaseOwner:row.lease_owner==null?null:String(row.lease_owner),claimToken:row.claim_token==null?null:String(row.claim_token),leaseExpiresAt:date(row.lease_expires_at_ms),createdAt:new Date(Number(row.created_at_ms)),updatedAt:new Date(Number(row.updated_at_ms)) } }
+function decode(row: Record<string,unknown>): WorkflowInstance { return { id:String(row.id),workflowType:String(row.workflow_type),workflowVersion:Number(row.workflow_version),executionScope:JSON.parse(String(row.execution_scope)),status:row.status as WorkflowInstance["status"],currentStep:String(row.current_step),variables:JSON.parse(String(row.variables)),stepAttempt:Number(row.step_attempt),compensationStack:JSON.parse(String(row.compensation_stack)),waitingSignal:row.waiting_signal==null?null:String(row.waiting_signal),wakeAt:date(row.wake_at_ms),outcome:row.outcome==null?null:row.outcome as WorkflowInstance["outcome"],revision:Number(row.revision),resumeSignalId:row.resume_signal_id==null?null:String(row.resume_signal_id),failure:decodeWorkflowFailure(row.failure),authority:readStoredAuthority(row.authority),parentId:row.parent_id==null?null:String(row.parent_id),childKey:row.child_key==null?null:String(row.child_key),depth:Number(row.depth??0),leaseOwner:row.lease_owner==null?null:String(row.lease_owner),claimToken:row.claim_token==null?null:String(row.claim_token),leaseExpiresAt:date(row.lease_expires_at_ms),createdAt:new Date(Number(row.created_at_ms)),updatedAt:new Date(Number(row.updated_at_ms)) } }
 const NOW = "CAST(unixepoch('subsec')*1000 AS INTEGER)"
 const TERMINAL = "('succeeded','failed','cancelled','compensation_failed')"
+/** Statuses that end the work of a parent's live children: they are cancelled in the same batch (docs/spec/workflow.md, "Child workflows"). */
+const CASCADING = new Set(["compensating","failed","cancelled","compensation_failed"])
+const CASCADING_SQL = "('compensating','failed','cancelled','compensation_failed')"
+/** The cancellation transition of one row: compensate first when anything was done, else cancelled at once. Used for a root and for every cascaded descendant. */
+const CANCEL_SET = "status=CASE WHEN json_array_length(compensation_stack)>0 THEN 'compensating' ELSE 'cancelled' END,outcome=CASE WHEN json_array_length(compensation_stack)>0 THEN NULL ELSE 'cancelled' END,failure=json_object('code','CANCELLED','message','Workflow was cancelled','step',current_step,'phase','execute','attempt',step_attempt,'at',strftime('%Y-%m-%dT%H:%M:%fZ','now')),step_attempt=0,waiting_signal=NULL,resume_signal_id=NULL,wake_at_ms=NULL,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at_ms=NULL,updated_at_ms=CAST(unixepoch('subsec')*1000 AS INTEGER)"
+/** Every descendant of the parent bound to `?`, at any depth. */
+const DESCENDANTS = "WITH RECURSIVE d(id) AS (SELECT id FROM framework_workflows WHERE parent_id=? UNION ALL SELECT w.id FROM framework_workflows w JOIN d ON w.parent_id=d.id)"
 function decodeSignal(row: Record<string,unknown>|null): WorkflowSignal|null { if(!row) return null; let payload:unknown; try { payload=JSON.parse(String(row.payload)) } catch { return null } if(!payload||typeof payload!=="object"||Array.isArray(payload)) return null; return { id:String(row.id),instanceId:String(row.instance_id),name:String(row.name),payload:payload as Record<string,unknown>,deliveredAt:new Date(Number(row.delivered_at_ms)) } }
-export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowSignalRetentionPort, WorkflowAdminPort {
+export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowChildStore, WorkflowSignalRetentionPort, WorkflowAdminPort {
+  readonly supportsChildWorkflows = true as const
   constructor(private readonly db:D1Database){}
-  async start(input:StartWorkflowInput):Promise<WorkflowInstance>{ assertWorkflowDurableValue(input.variables); const authority=encodeStartAuthority(input); await this.db.prepare(`INSERT INTO framework_workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables${authority===null?"":",authority"},created_at_ms,updated_at_ms) VALUES (?,?,?,?, 'pending',?,?${authority===null?"":",?"},CAST(unixepoch('subsec')*1000 AS INTEGER),CAST(unixepoch('subsec')*1000 AS INTEGER))`).bind(input.id,input.workflowType,input.workflowVersion,JSON.stringify(input.executionScope),input.initialStep,JSON.stringify(input.variables),...(authority===null?[]:[authority])).run(); return (await this.get(input.id))! }
+  async start(input:StartWorkflowInput):Promise<WorkflowInstance>{ assertStartableWorkflowId(input.id); assertWorkflowDurableValue(input.variables); const authority=encodeStartAuthority(input); await this.db.prepare(`INSERT INTO framework_workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables${authority===null?"":",authority"},created_at_ms,updated_at_ms) VALUES (?,?,?,?, 'pending',?,?${authority===null?"":",?"},CAST(unixepoch('subsec')*1000 AS INTEGER),CAST(unixepoch('subsec')*1000 AS INTEGER))`).bind(input.id,input.workflowType,input.workflowVersion,JSON.stringify(input.executionScope),input.initialStep,JSON.stringify(input.variables),...(authority===null?[]:[authority])).run(); return (await this.get(input.id))! }
   /** Ascending instance id inside the optional status, type and exact execution scope filters; see WorkflowAdminPort. */
   async list(args:ListWorkflowsArgs):Promise<WorkflowPage>{const page=validateWorkflowList(args);const where:string[]=[];const values:unknown[]=[];if(page.status!==undefined){where.push("status=?");values.push(page.status)}if(page.workflowType!==undefined){where.push("workflow_type=?");values.push(page.workflowType)}if(page.scope!==undefined){where.push(`json_extract(execution_scope,'$.kind')=? AND json_extract(execution_scope,'$.${page.scope.field}')=?`);values.push(page.scope.kind,page.scope.value)}if(page.cursor!==undefined){where.push("id>?");values.push(page.cursor)}values.push(page.limit+1);const result=await this.db.prepare(`SELECT * FROM framework_workflows${where.length?` WHERE ${where.join(" AND ")}`:""} ORDER BY id LIMIT ?`).bind(...values).all();const {items,nextCursor}=pageFromRows((result.results??[]).map(decode),page.limit,(instance)=>instance.id);return {instances:items,nextCursor}}
   /** Compare-and-set on the status and revision read: a concurrent change makes it not applied. A terminal instance holds no lease. */
@@ -47,18 +55,38 @@ export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowSignalRete
    * be at `fence.revision`) or this very batch consumed it before the fence failed. The `revision = fence.revision`
    * condition excludes the former, so a stale or repeated fence never touches a receipt a completed transition consumed.
    */
-  async commit(f:WorkflowFence,next:WorkflowInstance):Promise<boolean>{
+  async commit(f:WorkflowFence,next:WorkflowInstance):Promise<boolean>{ return this.commitWithChildren(f,next,[]) }
+  /**
+   * `commit`, and the children the step started, in the same atomic batch. A batch cannot branch, so each child insert is guarded by `changes()=1`, the
+   * row count of the statement before it: the fenced update of the parent for the first, the previous insert for the rest. A refused fence changes
+   * nothing, so no child is inserted. The plans are admitted (depth, child count) against the parent's stored state before the batch; only the parent's own
+   * fenced commits add children, so the state read cannot move before the guarded batch runs. A duplicate child key fails the batch (rolled back as one).
+   * When the committed status ends the parent's work its live descendants are cancelled by one more statement of the batch, guarded by the parent's state.
+   */
+  async commitWithChildren(f:WorkflowFence,next:WorkflowInstance,children:readonly WorkflowChildStartPlan[]):Promise<boolean>{
     const fence=f;const claim=coveringFence(fence.fence,"workflow",fence.instanceId);if(!claim)return false;
     const fenced=`id=? AND lease_owner=? AND claim_token=? AND revision=? AND lease_expires_at_ms>${NOW}`
     const fenceBinds=[f.instanceId,claim.owner,claim.token,f.revision]
+    let childInserts:Statement[]=[]
+    if(children.length>0){
+      const state=await this.db.prepare("SELECT depth,(SELECT COUNT(*) FROM framework_workflows WHERE parent_id=?) AS n FROM framework_workflows WHERE id=?").bind(f.instanceId,f.instanceId).first<{depth:number;n:number}>()
+      if(state===null)return false
+      const parentDepth=Number(state.depth),existing=Number(state.n)
+      for(const plan of children)assertWorkflowChildPlanAdmissible(plan,{parentId:f.instanceId,parentDepth,existingChildren:existing,planned:children.length})
+      childInserts=children.map(plan=>this.db.prepare(`INSERT INTO framework_workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables,authority,parent_id,child_key,depth,settle_pending_at_ms,created_at_ms,updated_at_ms) SELECT ?,?,?,?,'pending',?,?,?,?,?,?,${NOW},${NOW},${NOW} WHERE changes()=1`).bind(plan.childId,plan.workflowType,plan.workflowVersion,JSON.stringify(plan.executionScope),plan.initialStep,JSON.stringify(plan.variables),encodeStartAuthority(plan),f.instanceId,plan.key,parentDepth+1))
+    }
     const common=[next.workflowVersion,next.currentStep,JSON.stringify(next.variables),JSON.stringify(next.compensationStack),next.waitingSignal,next.outcome,encodeWorkflowFailure(next.failure)] as const
     if(!isWorkflowSignalWait(next)){
       const update=this.db.prepare(`UPDATE framework_workflows SET workflow_version=?,status=?,current_step=?,variables=?,step_attempt=?,compensation_stack=?,waiting_signal=?,wake_at_ms=?,outcome=?,failure=?,resume_signal_id=?,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at_ms=NULL,updated_at_ms=${NOW} WHERE ${fenced}`).bind(next.workflowVersion,next.status,next.currentStep,JSON.stringify(next.variables),next.stepAttempt,JSON.stringify(next.compensationStack),next.waitingSignal,next.wakeAt?.getTime()??null,next.outcome,encodeWorkflowFailure(next.failure),next.resumeSignalId??null,...fenceBinds)
       const closedReason=workflowSignalClosedReason(next.status)
-      if(closedReason===null) return (await update.run()).meta?.changes===1
+      if(childInserts.length>0) return (await this.runChildBatch([update,...childInserts]))[0]?.meta?.changes===1
+      const close=closedReason===null?[]:[this.closePendingSignals(f.instanceId,closedReason)]
+      const cascade=CASCADING.has(next.status)?this.cascadeStatements(f.instanceId):[]
+      if(close.length===0&&cascade.length===0) return (await update.run()).meta?.changes===1
       // An instance that ends takes its pending receipts with it, in the same batch: the close runs only when the fenced update changed the row (`changes()`),
       // and D1 runs a batch as one transaction, so a delivery is either stored before it (and closed here) or finds the instance terminal and stores nothing.
-      const results=await this.db.batch([update,this.closePendingSignals(f.instanceId,closedReason)])
+      // The cascade cancels the live descendants of an instance whose work ended; it is guarded by the instance's own state, not by the update.
+      const results=await this.db.batch([update,...close,...cascade])
       return results[0]?.meta?.changes===1
     }
     const consume=this.db.prepare(`UPDATE framework_workflow_signals SET consumed_at_ms=${NOW},consumed_revision=? WHERE seq=(SELECT seq FROM framework_workflow_signals WHERE instance_id=? AND name=? AND consumed_at_ms IS NULL AND closed_at_ms IS NULL ORDER BY seq LIMIT 1) AND EXISTS (SELECT 1 FROM framework_workflows WHERE ${fenced})`).bind(f.revision+1,f.instanceId,next.waitingSignal,...fenceBinds)
@@ -66,8 +94,24 @@ export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowSignalRete
     const resumeBinds=[f.instanceId,next.waitingSignal,f.revision+1]
     const update=this.db.prepare(`UPDATE framework_workflows SET workflow_version=?,status=CASE WHEN ${resumed} IS NOT NULL THEN 'pending' ELSE ? END,current_step=?,variables=?,step_attempt=CASE WHEN ${resumed} IS NOT NULL THEN 0 ELSE ? END,compensation_stack=?,waiting_signal=?,wake_at_ms=CASE WHEN ${resumed} IS NOT NULL THEN NULL ELSE ? END,outcome=?,failure=?,resume_signal_id=${resumed},revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at_ms=NULL,updated_at_ms=${NOW} WHERE ${fenced}`).bind(common[0],...resumeBinds,next.status,common[1],common[2],...resumeBinds,next.stepAttempt,common[3],common[4],...resumeBinds,next.wakeAt?.getTime()??null,common[5],common[6],...resumeBinds,...fenceBinds)
     const restore=this.db.prepare(`UPDATE framework_workflow_signals SET consumed_at_ms=NULL,consumed_revision=NULL WHERE changes()=0 AND instance_id=? AND consumed_revision=? AND EXISTS (SELECT 1 FROM framework_workflows WHERE id=? AND revision=?)`).bind(f.instanceId,f.revision+1,f.instanceId,f.revision)
-    const results=await this.db.batch([consume,update,restore])
+    // `restore` guards on `changes()=0`: with children, the last insert changed 0 rows exactly when the update did (the chain stops at a refused fence).
+    const results=await this.runChildBatch([consume,update,...childInserts,restore])
     return results[1]?.meta?.changes===1
+  }
+  /** Runs a batch that may insert children, naming a duplicate child key as such. */
+  private async runChildBatch(statements:Statement[]):Promise<D1Result[]>{
+    try{return await this.db.batch(statements)}catch(error){
+      if(error instanceof Error&&/UNIQUE constraint failed/i.test(error.message))throw new WorkflowChildError("A child key already exists for this parent","CHILD_KEY_DUPLICATE")
+      throw error
+    }
+  }
+  /** Cancels every live descendant of `rootId` (any depth) while the root is in a status that ends its work, then closes the receipts of those that ended. State-conditional, so safe to run again. */
+  private cascadeStatements(rootId:string):Statement[]{
+    const rootEnded=`EXISTS (SELECT 1 FROM framework_workflows WHERE id=? AND status IN ${CASCADING_SQL})`
+    return [
+      this.db.prepare(`${DESCENDANTS} UPDATE framework_workflows SET ${CANCEL_SET} WHERE id IN (SELECT id FROM d) AND status NOT IN ('succeeded','failed','cancelled','compensation_failed','compensating') AND ${rootEnded}`).bind(rootId,rootId),
+      this.db.prepare(`${DESCENDANTS} UPDATE framework_workflow_signals SET closed_at_ms=${NOW},closed_reason='cancelled' WHERE consumed_at_ms IS NULL AND closed_at_ms IS NULL AND instance_id IN (SELECT id FROM d WHERE id IN (SELECT id FROM framework_workflows WHERE status='cancelled')) AND ${rootEnded}`).bind(rootId,rootId),
+    ]
   }
   /**
    * Records a signal receipt in one atomic batch of state-conditional statements: (1) insert, only for an existing,
@@ -77,6 +121,7 @@ export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowSignalRete
    * row. When nothing was inserted, a read tells an unknown/terminal instance from a duplicate id.
    */
   async deliverSignal(signal:WorkflowSignalDelivery):Promise<{delivered:boolean;duplicate:boolean}>{
+    assertWorkflowSignalDeliverable(signal)
     const global=resolveWorkflowSignalDedupe(signal.dedupe)==="global"?1:0
     const waiting=`status='waiting' AND wake_at_ms IS NULL AND waiting_signal=?`
     const insert=this.db.prepare(`INSERT INTO framework_workflow_signals (id,instance_id,name,payload,delivered_at_ms,seq) SELECT ?,?,?,?,${NOW},(SELECT COALESCE(MAX(seq),0)+1 FROM framework_workflow_signals) WHERE EXISTS (SELECT 1 FROM framework_workflows WHERE id=? AND status NOT IN ${TERMINAL}) AND NOT EXISTS (SELECT 1 FROM framework_workflow_signals WHERE id=? AND (?=1 OR instance_id=?))`).bind(signal.id,signal.instanceId,signal.name,JSON.stringify(signal.payload),signal.instanceId,signal.id,global,signal.instanceId)
@@ -89,9 +134,15 @@ export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowSignalRete
   }
   /** Closes the pending receipts of an instance that just ended; runs only when the statement before it changed a row (`changes()`) and, for a cancellation, only when that row is now `cancelled`. */
   private closePendingSignals(instanceId:string,reason:string){ return this.db.prepare(`UPDATE framework_workflow_signals SET closed_at_ms=${NOW},closed_reason=? WHERE changes()=1 AND instance_id=? AND consumed_at_ms IS NULL AND closed_at_ms IS NULL AND EXISTS (SELECT 1 FROM framework_workflows WHERE id=? AND status IN ${TERMINAL})`).bind(reason,instanceId,instanceId) }
-  async cancel(id:string):Promise<boolean>{ const update=this.db.prepare(`UPDATE framework_workflows SET status=CASE WHEN json_array_length(compensation_stack)>0 THEN 'compensating' ELSE 'cancelled' END,outcome=CASE WHEN json_array_length(compensation_stack)>0 THEN NULL ELSE 'cancelled' END,failure=json_object('code','CANCELLED','message','Workflow was cancelled','step',current_step,'phase','execute','attempt',step_attempt,'at',strftime('%Y-%m-%dT%H:%M:%fZ','now')),step_attempt=0,waiting_signal=NULL,resume_signal_id=NULL,wake_at_ms=NULL,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at_ms=NULL,updated_at_ms=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE id=? AND status NOT IN ('succeeded','failed','cancelled','compensation_failed','compensating')`).bind(id)
+  async cancel(id:string):Promise<boolean>{ const update=this.db.prepare(`UPDATE framework_workflows SET ${CANCEL_SET} WHERE id=? AND status NOT IN ('succeeded','failed','cancelled','compensation_failed','compensating')`).bind(id)
     // One batch: an instance with nothing to compensate is cancelled at once and its pending receipts are closed with it; one that compensates first stays open.
-    const results=await this.db.batch([update,this.closePendingSignals(id,"cancelled")]); return results[0]?.meta?.changes===1 }
+    // Its running children, at any depth, are cancelled by the same batch: the cancellation is durable.
+    const results=await this.db.batch([update,this.closePendingSignals(id,"cancelled"),...this.cascadeStatements(id)]); return results[0]?.meta?.changes===1 }
+  /** Ended children whose result is not delivered yet, oldest first (`WorkflowChildStore`). */
+  async listUnsettledChildren(limit:number):Promise<readonly WorkflowInstance[]>{const result=await this.db.prepare(`SELECT * FROM framework_workflows WHERE settle_pending_at_ms IS NOT NULL AND status IN ${TERMINAL} ORDER BY settle_pending_at_ms,id LIMIT ?`).bind(limit).all();return (result.results??[]).map(decode)}
+  /** Idempotent; only an ended child is marked, and nothing else about the row (its revision included) changes. */
+  async markChildSettled(childId:string):Promise<void>{await this.db.prepare(`UPDATE framework_workflows SET settle_pending_at_ms=NULL WHERE id=? AND settle_pending_at_ms IS NOT NULL AND status IN ${TERMINAL}`).bind(childId).run()}
+  async listChildren(parentId:string,limit:number):Promise<readonly WorkflowInstance[]>{const result=await this.db.prepare("SELECT * FROM framework_workflows WHERE parent_id=? ORDER BY child_key LIMIT ?").bind(parentId,limit).all();return (result.results??[]).map(decode)}
   /**
    * Deletes settled receipts older than `olderThanMs` by the database clock: closed receipts (the instance ended), then consumed ones the
    * instance no longer names as the receipt of its current step. Two bounded statements share the limit; each is one atomic statement, and D1 serializes writes.

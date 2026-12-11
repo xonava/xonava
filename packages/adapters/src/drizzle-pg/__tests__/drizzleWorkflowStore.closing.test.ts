@@ -17,8 +17,10 @@ const build = (respond: PoolResponder, schema?: string) => {
   const scripted = createScriptedPgPool(respond)
   return { store: new DrizzlePgWorkflowStore(scripted.pool as never, schema === undefined ? {} : { schema }), ...scripted }
 }
-const locked: PoolResponder = (call) => (call.sql.includes("FOR UPDATE") ? { rows: [{}], rowCount: 1 } : { rows: [], rowCount: 1 })
-const CLOSE = "UPDATE public.workflow_signals SET closed_at=clock_timestamp(),closed_reason=$2 WHERE instance_id=$1 AND consumed_at IS NULL AND closed_at IS NULL"
+// No children: the cascade's locking select of the instance's children finds none.
+const locked: PoolResponder = (call) => (call.sql.includes("parent_id = ANY") ? { rows: [], rowCount: 0 } : call.sql.includes("FOR UPDATE") ? { rows: [{}], rowCount: 1 } : { rows: [], rowCount: 1 })
+const CHILDREN = "SELECT id,status FROM public.workflows WHERE parent_id = ANY($1) ORDER BY id FOR UPDATE"
+const CLOSE = "UPDATE public.workflow_signals SET closed_at=clock_timestamp(),closed_reason=$2 WHERE instance_id = ANY($1) AND consumed_at IS NULL AND closed_at IS NULL"
 const closes = (calls: PoolCall[]) => calls.filter((call) => norm(call.sql).startsWith("UPDATE public.workflow_signals SET closed_at"))
 
 describe("PostgreSQL workflow store: closing pending receipts", () => {
@@ -28,12 +30,15 @@ describe("PostgreSQL workflow store: closing pending receipts", () => {
       const { store, calls } = build(locked)
       expect(await store.commit(fence, instance({ status: status as never, ...(status === "waiting" ? { wakeAt: new Date(9_000) } : {}) })), status).toBe(true)
       const sql = calls.map((call) => norm(call.sql).slice(0, 19))
+      // A status that ends the instance's work also cancels its live descendants: one locking select of its children, last before the commit.
+      const cascades = ["failed", "compensation_failed", "cancelled", "compensating"].includes(status)
+      expect(calls.some((call) => norm(call.sql) === CHILDREN && JSON.stringify(call.params) === '[["wf1"]]'), status).toBe(cascades)
       if (reason === null) { expect(closes(calls), status).toEqual([]); expect(sql.at(-1), status).toBe("COMMIT") } else {
         expect(closes(calls), status).toHaveLength(1)
         expect(norm(closes(calls)[0]!.sql), status).toBe(CLOSE)
-        expect(closes(calls)[0]!.params, status).toEqual(["wf1", reason])
-        expect(sql.slice(-3), status).toEqual(["UPDATE public.workf", "UPDATE public.workf", "COMMIT"])
-        expect(norm(calls.at(-3)!.sql).startsWith("UPDATE public.workflows SET workflow_version"), status).toBe(true)
+        expect(closes(calls)[0]!.params, status).toEqual([["wf1"], reason])
+        expect(sql.slice(cascades ? -4 : -3, cascades ? -2 : -1), status).toEqual(["UPDATE public.workf", "UPDATE public.workf"])
+        expect(norm(calls.at(cascades ? -4 : -3)!.sql).startsWith("UPDATE public.workflows SET workflow_version"), status).toBe(true)
       }
     }
   })
@@ -42,7 +47,7 @@ describe("PostgreSQL workflow store: closing pending receipts", () => {
     const { store, calls, events } = build(() => ({ rows: [], rowCount: 0 }))
     expect(await store.commit(fence, instance({ status: "succeeded" as never }))).toBe(false)
     expect(closes(calls)).toEqual([])
-    expect(events).toEqual(["BEGIN", "SELECT 1", "ROLLBACK", "release"])
+    expect(events).toEqual(["BEGIN", "SELECT DEPTH", "ROLLBACK", "release"])
   })
 
   it("rolls the commit back, closing included, when the close fails", async () => {
@@ -56,9 +61,10 @@ describe("PostgreSQL workflow store: closing pending receipts", () => {
     for (const [status, reason] of [["cancelled", "cancelled"], ["compensating", null]] as const) {
       const { store, calls } = build((call) => (norm(call.sql).startsWith("UPDATE public.workflows") ? { rows: [{ status }], rowCount: 1 } : { rows: [], rowCount: 0 }))
       expect(await store.cancel("wf1"), status).toBe(true)
+      // Every cancel then cancels the instance's live descendants: a locking select of its children before the commit.
+      expect(calls.map((call) => norm(call.sql)).slice(-2), status).toEqual([CHILDREN, "COMMIT"])
       if (reason === null) expect(closes(calls), status).toEqual([]); else {
-        expect(closes(calls).map((call) => [norm(call.sql), call.params]), status).toEqual([[CLOSE, ["wf1", reason]]])
-        expect(calls.map((call) => norm(call.sql).slice(0, 12)).slice(-2)).toEqual(["UPDATE publi", "COMMIT"])
+        expect(closes(calls).map((call) => [norm(call.sql), call.params]), status).toEqual([[CLOSE, [["wf1"], reason]]])
       }
     }
     const nothing = build(() => ({ rows: [], rowCount: 0 }))

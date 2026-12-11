@@ -4,7 +4,7 @@ import type { StartWorkflowInput, WorkflowFence, WorkflowStore } from "@xonava/c
 import { createFencingToken, fencingResource } from "@xonava/core/domain"
 import { coveringFence } from "../drizzle-shared/fencing"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal, WorkflowSignalDelivery } from "@xonava/core/workflow"
-import { encodeStartAuthority } from "@xonava/core/workflow"
+import { encodeStartAuthority, assertStartableWorkflowId, assertWorkflowSignalDeliverable, assertWorkflowChildPlanAdmissible, WorkflowChildError, type WorkflowChildStartPlan, type WorkflowChildStore } from "@xonava/core/workflow"
 import { readStoredAuthority } from "../drizzle-shared/executionAuthority"
 import { assertWorkflowDurableValue, isWorkflowSignalWait, resolveWorkflowSignalDedupe, validateWorkflowSignalPrune, workflowSignalClosedReason } from "@xonava/core/workflow"
 import type { WorkflowSignalPruneRequest, WorkflowSignalPruneResult, WorkflowSignalRetentionPort } from "@xonava/core/workflow"
@@ -18,10 +18,13 @@ interface PgClient { query(text: string, values?: unknown[]): Promise<PgResult>;
 interface PgPool extends PgClient { connect(): Promise<PgClient> }
 
 function decode(row: Record<string, unknown>): WorkflowInstance {
-  return { id: String(row.id), workflowType: String(row.workflow_type), workflowVersion: Number(row.workflow_version), executionScope: JSON.parse(String(JSON.stringify(row.execution_scope))), status: row.status as WorkflowInstance["status"], currentStep: String(row.current_step), variables: JSON.parse(String(JSON.stringify(row.variables))), stepAttempt: Number(row.step_attempt), compensationStack: JSON.parse(String(JSON.stringify(row.compensation_stack))), waitingSignal: row.waiting_signal == null ? null : String(row.waiting_signal), wakeAt: row.wake_at == null ? null : pgDate(row.wake_at), outcome: row.outcome == null ? null : row.outcome as WorkflowInstance["outcome"], revision: Number(row.revision), resumeSignalId: row.resume_signal_id == null ? null : String(row.resume_signal_id), failure: decodeWorkflowFailure(row.failure), authority: readStoredAuthority(row.authority), leaseOwner: row.lease_owner == null ? null : String(row.lease_owner), claimToken: row.claim_token == null ? null : String(row.claim_token), leaseExpiresAt: row.lease_expires_at == null ? null : pgDate(row.lease_expires_at), createdAt: pgDate(row.created_at), updatedAt: pgDate(row.updated_at) }
+  return { id: String(row.id), workflowType: String(row.workflow_type), workflowVersion: Number(row.workflow_version), executionScope: JSON.parse(String(JSON.stringify(row.execution_scope))), status: row.status as WorkflowInstance["status"], currentStep: String(row.current_step), variables: JSON.parse(String(JSON.stringify(row.variables))), stepAttempt: Number(row.step_attempt), compensationStack: JSON.parse(String(JSON.stringify(row.compensation_stack))), waitingSignal: row.waiting_signal == null ? null : String(row.waiting_signal), wakeAt: row.wake_at == null ? null : pgDate(row.wake_at), outcome: row.outcome == null ? null : row.outcome as WorkflowInstance["outcome"], revision: Number(row.revision), resumeSignalId: row.resume_signal_id == null ? null : String(row.resume_signal_id), failure: decodeWorkflowFailure(row.failure), authority: readStoredAuthority(row.authority), parentId: row.parent_id == null ? null : String(row.parent_id), childKey: row.child_key == null ? null : String(row.child_key), depth: Number(row.depth ?? 0), leaseOwner: row.lease_owner == null ? null : String(row.lease_owner), claimToken: row.claim_token == null ? null : String(row.claim_token), leaseExpiresAt: row.lease_expires_at == null ? null : pgDate(row.lease_expires_at), createdAt: pgDate(row.created_at), updatedAt: pgDate(row.updated_at) }
 }
 
 const TERMINAL_STATUSES = new Set(["succeeded", "failed", "cancelled", "compensation_failed"])
+/** Statuses that end the work of a parent's live children: they are cancelled in the same transaction (docs/spec/workflow.md, "Child workflows"). */
+const CASCADING_STATUSES = new Set(["compensating", "failed", "cancelled", "compensation_failed"])
+const MAX_CASCADE_LEVELS = 64
 const SIGNAL_COLUMNS = "id,instance_id,name,payload,delivered_at"
 
 function decodeSignal(row: Record<string, unknown> | undefined): WorkflowSignal | null {
@@ -31,11 +34,15 @@ function decodeSignal(row: Record<string, unknown> | undefined): WorkflowSignal 
   return { id: String(row.id), instanceId: String(row.instance_id), name: String(row.name), payload: payload as Record<string, unknown>, deliveredAt: pgDate(row.delivered_at) }
 }
 
-export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowSignalRetentionPort, WorkflowAdminPort {
+/** The cancellation transition of one row: compensate first when anything was done, else cancelled at once. Used for a root and for every cascaded descendant. */
+const CANCEL_SET = `status=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN 'compensating' ELSE 'cancelled' END,outcome=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN NULL ELSE 'cancelled' END,failure=jsonb_build_object('code','CANCELLED','message','Workflow was cancelled','step',current_step,'phase','execute','attempt',step_attempt,'at',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),step_attempt=0,waiting_signal=NULL,resume_signal_id=NULL,wake_at=NULL,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()`
+
+export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore, WorkflowSignalRetentionPort, WorkflowAdminPort {
+  readonly supportsChildWorkflows = true as const
   private readonly schema: string
   /** @param options.schema PostgreSQL schema holding `workflows` and `workflow_signals` (default `public`). */
   constructor(private readonly pool: PgPool, options: { schema?: string } = {}) { this.schema = pgSchemaName(options.schema ?? "public") }
-  async start(input: StartWorkflowInput): Promise<WorkflowInstance> { assertWorkflowDurableValue(input.variables); const authority = encodeStartAuthority(input); const result = await this.pool.query(`INSERT INTO ${this.schema}.workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables${authority === null ? "" : ",authority"}) VALUES ($1,$2,$3,$4,'pending',$5,$6${authority === null ? "" : ",$7"}) RETURNING *`, [input.id,input.workflowType,input.workflowVersion,JSON.stringify(input.executionScope),input.initialStep,JSON.stringify(input.variables),...(authority === null ? [] : [authority])]); return decode(result.rows[0]!) }
+  async start(input: StartWorkflowInput): Promise<WorkflowInstance> { assertStartableWorkflowId(input.id); assertWorkflowDurableValue(input.variables); const authority = encodeStartAuthority(input); const result = await this.pool.query(`INSERT INTO ${this.schema}.workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables${authority === null ? "" : ",authority"}) VALUES ($1,$2,$3,$4,'pending',$5,$6${authority === null ? "" : ",$7"}) RETURNING *`, [input.id,input.workflowType,input.workflowVersion,JSON.stringify(input.executionScope),input.initialStep,JSON.stringify(input.variables),...(authority === null ? [] : [authority])]); return decode(result.rows[0]!) }
   async get(id: string): Promise<WorkflowInstance | null> { const result = await this.pool.query(`SELECT * FROM ${this.schema}.workflows WHERE id=$1`, [id]); return result.rows[0] ? decode(result.rows[0]) : null }
   async claimDue(args: { workerId: string; limit: number; leaseDurationMs: number; now?: Date; requireAuthority?: boolean }): Promise<readonly WorkflowClaim[]> { if(!Number.isSafeInteger(args.limit)||args.limit<=0||!Number.isFinite(args.leaseDurationMs)||args.leaseDurationMs<0)return []; const result = await this.pool.query(`WITH due AS (SELECT id FROM ${this.schema}.workflows WHERE (status='pending' OR (status='compensating' AND (wake_at IS NULL OR wake_at<=clock_timestamp())) OR (status='waiting' AND wake_at IS NOT NULL AND wake_at<=clock_timestamp())) AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())${args.requireAuthority === true ? " AND authority IS NOT NULL" : ""} ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT $1) UPDATE ${this.schema}.workflows w SET status=CASE WHEN w.status='waiting' THEN 'pending' ELSE w.status END, lease_owner=$2,claim_token=gen_random_uuid()::text,lease_expires_at=clock_timestamp()+($3*interval '1 millisecond'),step_attempt=step_attempt+1,revision=revision+1,updated_at=clock_timestamp() FROM due WHERE w.id=due.id RETURNING w.*`, [args.limit,args.workerId,args.leaseDurationMs]); return result.rows.map(row => { const instance=decode(row); return { instance, fence: createFencingToken(fencingResource("workflow", instance.id), args.workerId, instance.claimToken!) } }) }
   async countWithoutAuthority(): Promise<number> { const result = await this.pool.query(`SELECT count(*) AS waiting FROM ${this.schema}.workflows WHERE authority IS NULL AND status NOT IN ('succeeded','failed','cancelled','compensation_failed')`); return Number(result.rows[0]?.waiting ?? 0) }
@@ -49,13 +56,21 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowSignalRete
    * same row, so it is either committed before the receipt statement runs (the commit consumes it) or runs after this
    * commit and sees the waiting instance (the delivery consumes it).
    */
-  async commit(fence: WorkflowFence, next: WorkflowInstance): Promise<boolean> {
+  async commit(fence: WorkflowFence, next: WorkflowInstance): Promise<boolean> { return this.commitWithChildren(fence, next, []) }
+  /**
+   * `commit`, and the children the step started: inserted in this transaction, after the fence is verified (a refused fence starts none) and
+   * admitted under the parent's row lock against its stored depth and child count, so concurrent commits of one parent cannot both fit under a limit.
+   * A refused plan throws `WorkflowChildError` and the whole transaction rolls back. When the committed status ends the parent's work
+   * (compensating, failed, cancelled, compensation_failed) its live descendants are cancelled in the same transaction.
+   */
+  async commitWithChildren(fence: WorkflowFence, next: WorkflowInstance, children: readonly WorkflowChildStartPlan[]): Promise<boolean> {
     const claim=coveringFence(fence.fence,"workflow",fence.instanceId);if(!claim)return false;
     const client = await this.pool.connect()
     try {
       await client.query("BEGIN")
-      const locked = await client.query(`SELECT 1 FROM ${this.schema}.workflows WHERE id=$1 AND lease_owner=$2 AND claim_token=$3 AND revision=$4 AND lease_expires_at>clock_timestamp() FOR UPDATE`, [fence.instanceId, claim.owner, claim.token, fence.revision])
+      const locked = await client.query(`SELECT depth FROM ${this.schema}.workflows WHERE id=$1 AND lease_owner=$2 AND claim_token=$3 AND revision=$4 AND lease_expires_at>clock_timestamp() FOR UPDATE`, [fence.instanceId, claim.owner, claim.token, fence.revision])
       if (locked.rowCount !== 1) { await client.query("ROLLBACK"); return false }
+      if (children.length > 0) await this.insertChildren(client, fence.instanceId, Number(locked.rows[0]!.depth), children)
       let buffered: string | null = null
       if (isWorkflowSignalWait(next)) {
         const consumed = await client.query(`UPDATE ${this.schema}.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE seq=(SELECT seq FROM ${this.schema}.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL AND closed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id`, [fence.instanceId, next.waitingSignal, fence.revision + 1])
@@ -66,13 +81,42 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowSignalRete
       // An instance that ends takes its pending receipts with it, in this transaction: the instance row is locked, so a delivery either committed
       // before (and is closed here) or runs after this commit and finds the instance terminal (and stores nothing).
       const closedReason = workflowSignalClosedReason(next.status)
-      if (closedReason !== null) await this.closePendingSignals(client, fence.instanceId, closedReason)
+      if (closedReason !== null) await this.closePendingSignals(client, [fence.instanceId], closedReason)
+      if (CASCADING_STATUSES.has(next.status)) await this.cancelDescendants(client, fence.instanceId)
       await client.query("COMMIT")
       return true
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined)
       throw error
     } finally { client.release?.() }
+  }
+  /** Admits and inserts the plans of one commit. The parent row is locked by the caller, so the count read here cannot move. */
+  private async insertChildren(client: PgClient, parentId: string, parentDepth: number, children: readonly WorkflowChildStartPlan[]): Promise<void> {
+    const existing = Number((await client.query(`SELECT count(*) AS n FROM ${this.schema}.workflows WHERE parent_id=$1`, [parentId])).rows[0]!.n)
+    for (const plan of children) assertWorkflowChildPlanAdmissible(plan, { parentId, parentDepth, existingChildren: existing, planned: children.length })
+    for (const plan of children) {
+      const inserted = await client.query(`INSERT INTO ${this.schema}.workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables,authority,parent_id,child_key,depth,settle_pending_at) VALUES ($1,$2,$3,$4,'pending',$5,$6,$7,$8,$9,$10,clock_timestamp()) ON CONFLICT DO NOTHING RETURNING id`, [plan.childId, plan.workflowType, plan.workflowVersion, JSON.stringify(plan.executionScope), plan.initialStep, JSON.stringify(plan.variables), encodeStartAuthority(plan), parentId, plan.key, parentDepth + 1])
+      if (inserted.rowCount !== 1) throw new WorkflowChildError(`Child key ${plan.key} already exists for ${parentId}`, "CHILD_KEY_DUPLICATE")
+    }
+  }
+  /**
+   * Cancels every live descendant of `rootId`, level by level, inside the caller's transaction. Each level is selected FOR UPDATE (latest committed
+   * rows under READ COMMITTED) after its parents were updated, so a child whose commit was in flight has either committed its own children (seen by
+   * the next level) or loses its fence to this update. Locks are taken from ancestor to descendant everywhere, never the reverse.
+   */
+  private async cancelDescendants(client: PgClient, rootId: string): Promise<void> {
+    let frontier = [rootId]
+    for (let level = 0; frontier.length > 0; level++) {
+      if (level > MAX_CASCADE_LEVELS) throw new WorkflowStateError("Workflow child hierarchy is deeper than any limit allows")
+      const kids = (await client.query(`SELECT id,status FROM ${this.schema}.workflows WHERE parent_id = ANY($1) ORDER BY id FOR UPDATE`, [frontier])).rows
+      const live = kids.filter((kid) => !TERMINAL_STATUSES.has(String(kid.status)) && kid.status !== "compensating").map((kid) => String(kid.id))
+      if (live.length > 0) {
+        const cancelled = await client.query(`UPDATE ${this.schema}.workflows SET ${CANCEL_SET} WHERE id = ANY($1) AND status NOT IN ('succeeded','failed','cancelled','compensation_failed','compensating') RETURNING id,status`, [live])
+        const ended = cancelled.rows.filter((row) => row.status === "cancelled").map((row) => String(row.id))
+        if (ended.length > 0) await this.closePendingSignals(client, ended, "cancelled")
+      }
+      frontier = kids.map((kid) => String(kid.id))
+    }
   }
   /**
    * Records a signal receipt and, when the instance is waiting for that name, consumes the oldest pending receipt of the
@@ -82,6 +126,7 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowSignalRete
    * instead of a foreign-key failure, as does a terminal one (nothing is stored). Other provider failures are normalized.
    */
   async deliverSignal(signal: WorkflowSignalDelivery): Promise<{delivered:boolean;duplicate:boolean}> {
+    assertWorkflowSignalDeliverable(signal)
     const global = resolveWorkflowSignalDedupe(signal.dedupe) === "global"
     const client = await this.pool.connect()
     try {
@@ -110,24 +155,39 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowSignalRete
     } finally { client.release?.() }
   }
   /** Closes the pending receipts of an instance that ended. A separate statement after the row update, so under READ COMMITTED it sees every delivery that committed while the update waited for the row lock. */
-  private async closePendingSignals(client: PgClient, instanceId: string, reason: string): Promise<void> {
-    await client.query(`UPDATE ${this.schema}.workflow_signals SET closed_at=clock_timestamp(),closed_reason=$2 WHERE instance_id=$1 AND consumed_at IS NULL AND closed_at IS NULL`, [instanceId, reason])
+  private async closePendingSignals(client: PgClient, instanceIds: readonly string[], reason: string): Promise<void> {
+    await client.query(`UPDATE ${this.schema}.workflow_signals SET closed_at=clock_timestamp(),closed_reason=$2 WHERE instance_id = ANY($1) AND consumed_at IS NULL AND closed_at IS NULL`, [instanceIds, reason])
   }
   /** Cancels an instance that is not terminal or compensating; one with nothing to compensate is cancelled at once and its pending receipts are closed in the same transaction. */
   async cancel(id: string): Promise<boolean> {
     const client = await this.pool.connect()
     try {
       await client.query("BEGIN")
-      const result=await client.query(`UPDATE ${this.schema}.workflows SET status=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN 'compensating' ELSE 'cancelled' END,outcome=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN NULL ELSE 'cancelled' END,failure=jsonb_build_object('code','CANCELLED','message','Workflow was cancelled','step',current_step,'phase','execute','attempt',step_attempt,'at',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),step_attempt=0,waiting_signal=NULL,resume_signal_id=NULL,wake_at=NULL,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id=$1 AND status NOT IN ('succeeded','failed','cancelled','compensation_failed','compensating') RETURNING status`,[id])
+      const result=await client.query(`UPDATE ${this.schema}.workflows SET ${CANCEL_SET} WHERE id=$1 AND status NOT IN ('succeeded','failed','cancelled','compensation_failed','compensating') RETURNING status`,[id])
       if (result.rowCount !== 1) { await client.query("ROLLBACK"); return false }
       const closedReason = workflowSignalClosedReason(result.rows[0]!.status as WorkflowInstance["status"])
-      if (closedReason !== null) await this.closePendingSignals(client, id, closedReason)
+      if (closedReason !== null) await this.closePendingSignals(client, [id], closedReason)
+      // Cancelling a parent cancels its running children, transitively, in this same transaction: the cancellation is durable.
+      await this.cancelDescendants(client, id)
       await client.query("COMMIT")
       return true
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined)
       throw error
     } finally { client.release?.() }
+  }
+  /** Ended children whose result is not delivered yet, oldest first (`WorkflowChildStore`). */
+  async listUnsettledChildren(limit: number): Promise<readonly WorkflowInstance[]> {
+    const result = await this.pool.query(`SELECT * FROM ${this.schema}.workflows WHERE settle_pending_at IS NOT NULL AND status IN ('succeeded','failed','cancelled','compensation_failed') ORDER BY settle_pending_at,id LIMIT $1`, [limit])
+    return result.rows.map(decode)
+  }
+  /** Idempotent; only an ended child is marked, and nothing else about the row (its revision included) changes. */
+  async markChildSettled(childId: string): Promise<void> {
+    await this.pool.query(`UPDATE ${this.schema}.workflows SET settle_pending_at=NULL WHERE id=$1 AND settle_pending_at IS NOT NULL AND status IN ('succeeded','failed','cancelled','compensation_failed')`, [childId])
+  }
+  async listChildren(parentId: string, limit: number): Promise<readonly WorkflowInstance[]> {
+    const result = await this.pool.query(`SELECT * FROM ${this.schema}.workflows WHERE parent_id=$1 ORDER BY child_key LIMIT $2`, [parentId, limit])
+    return result.rows.map(decode)
   }
   /**
    * Deletes settled receipts older than `olderThanMs` by the database clock: closed receipts (the instance ended), then consumed ones the

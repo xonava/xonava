@@ -26,7 +26,7 @@ const statements = (calls: PoolCall[]) => calls.map((call) => [norm(call.sql), c
 const none: PoolResponder = () => ({ rows: [], rowCount: 0 })
 const one: PoolResponder = () => ({ rows: [{}], rowCount: 1 })
 
-const LOCK = "SELECT 1 FROM public.workflows WHERE id=$1 AND lease_owner=$2 AND claim_token=$3 AND revision=$4 AND lease_expires_at>clock_timestamp() FOR UPDATE"
+const LOCK = "SELECT depth FROM public.workflows WHERE id=$1 AND lease_owner=$2 AND claim_token=$3 AND revision=$4 AND lease_expires_at>clock_timestamp() FOR UPDATE"
 const CONSUME = "UPDATE public.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE seq=(SELECT seq FROM public.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL AND closed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id"
 const COMMIT_UPDATE = "UPDATE public.workflows SET workflow_version=$1,status=$2,current_step=$3,variables=$4,step_attempt=$5,compensation_stack=$6,waiting_signal=$7,wake_at=$8,outcome=$9,failure=$14,resume_signal_id=$15,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id=$10 AND lease_owner=$11 AND claim_token=$12 AND revision=$13"
 
@@ -107,8 +107,9 @@ describe("workflow store reads and claims", () => {
     expect(statements(calls)).toEqual([["BEGIN", []], [
       "UPDATE public.workflows SET status=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN 'compensating' ELSE 'cancelled' END,outcome=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN NULL ELSE 'cancelled' END,failure=jsonb_build_object('code','CANCELLED','message','Workflow was cancelled','step',current_step,'phase','execute','attempt',step_attempt,'at',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')),step_attempt=0,waiting_signal=NULL,resume_signal_id=NULL,wake_at=NULL,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id=$1 AND status NOT IN ('succeeded','failed','cancelled','compensation_failed','compensating') RETURNING status",
       ["wf1"],
-    ], ["COMMIT", []]])
-    expect(events).toEqual(["BEGIN", "UPDATE PUBLIC.WORKFLOWS", "COMMIT", "release"])
+    // The children of the cancelled instance, at every depth, are cancelled in the same transaction: one locking select per level.
+    ], ["SELECT id,status FROM public.workflows WHERE parent_id = ANY($1) ORDER BY id FOR UPDATE", [["wf1"]]], ["COMMIT", []]])
+    expect(events).toEqual(["BEGIN", "UPDATE PUBLIC.WORKFLOWS", "SELECT ID,STATUS", "COMMIT", "release"])
     const missing = build(none)
     expect(await missing.store.cancel("wf1")).toBe(false)
     expect(missing.events).toEqual(["BEGIN", "UPDATE PUBLIC.WORKFLOWS", "ROLLBACK", "release"])
@@ -142,7 +143,7 @@ describe("workflow store commit", () => {
   const sequence = (calls: PoolCall[]) => calls.map((call) => norm(call.sql).split(" ")[0])
 
   it("commits a non-signal transition: lock, update, commit, release", async () => {
-    const { store, calls, events } = build((call) => (call.sql.includes("FOR UPDATE") ? { rows: [{}], rowCount: 1 } : { rows: [], rowCount: 1 }))
+    const { store, calls, events } = build((call) => (call.sql.includes("FOR UPDATE") ? { rows: [{ depth: 0 }], rowCount: 1 } : { rows: [], rowCount: 1 }))
     const next = instance({ status: "waiting", waitingSignal: null, wakeAt: new Date("2026-02-02T00:00:00.000Z"), outcome: null, resumeSignalId: "old" })
     expect(await store.commit(fence, next)).toBe(true)
     expect(statements(calls)).toEqual([
@@ -155,7 +156,7 @@ describe("workflow store commit", () => {
   })
 
   it("writes the encoded failure and outcome", async () => {
-    const { store, calls } = build((call) => (call.sql.includes("FOR UPDATE") ? { rows: [{}], rowCount: 1 } : { rows: [], rowCount: 1 }))
+    const { store, calls } = build((call) => (call.sql.includes("parent_id = ANY") ? { rows: [], rowCount: 0 } : call.sql.includes("FOR UPDATE") ? { rows: [{ depth: 0 }], rowCount: 1 } : { rows: [], rowCount: 1 }))
     const failure = { code: "BOOM", message: "m", step: "charge", phase: "execute", attempt: 2, at: NOW } as never
     await store.commit(fence, instance({ status: "failed", outcome: "failed", failure }))
     const update = calls.find((call) => norm(call.sql) === COMMIT_UPDATE)!
@@ -202,7 +203,7 @@ describe("workflow store commit", () => {
   })
 
   it("does not look for buffered signals unless the new state waits for one", async () => {
-    const { store, calls } = build((call) => (call.sql.includes("FOR UPDATE") ? { rows: [{}], rowCount: 1 } : { rows: [], rowCount: 1 }))
+    const { store, calls } = build((call) => (call.sql.includes("FOR UPDATE") ? { rows: [{ depth: 0 }], rowCount: 1 } : { rows: [], rowCount: 1 }))
     await store.commit(fence, instance({ status: "pending", waitingSignal: null }))
     await store.commit(fence, instance({ status: "waiting", waitingSignal: "go", wakeAt: NOW }))
     await store.commit(fence, instance({ status: "waiting", waitingSignal: null, wakeAt: null }))

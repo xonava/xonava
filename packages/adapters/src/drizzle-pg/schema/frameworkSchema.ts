@@ -1,12 +1,12 @@
 import { sql } from "drizzle-orm"
-import { bigint, boolean, check, doublePrecision, foreignKey, index, integer, jsonb, pgSchema, pgTable, primaryKey, text, timestamp, unique } from "drizzle-orm/pg-core"
+import { bigint, boolean, check, doublePrecision, foreignKey, index, integer, jsonb, pgSchema, pgTable, primaryKey, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core"
 import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTableNames } from "../../drizzle-shared/frameworkSchema"
 
 /**
  * The PostgreSQL reference migrations (`migrations/postgres/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention"])
+export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children"])
 
 /**
  * Default physical names of the PostgreSQL framework tables, as the reference migrations create them. The stores that read and
@@ -87,7 +87,16 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     updatedAt: timestamptz("updated_at").notNull().default(sql`clock_timestamp()`),
     resumeSignalId: text("resume_signal_id"),
     authority: text("authority"),
-  }, (t) => [index(`${names.workflows}_due_idx`).on(t.status, t.wakeAt, t.leaseExpiresAt, t.updatedAt)])
+    parentId: text("parent_id"),
+    childKey: text("child_key"),
+    depth: integer("depth").notNull().default(0),
+    settlePendingAt: timestamptz("settle_pending_at"),
+  }, (t) => [
+    index(`${names.workflows}_due_idx`).on(t.status, t.wakeAt, t.leaseExpiresAt, t.updatedAt),
+    uniqueIndex(`${names.workflows}_parent_key_uq`).on(t.parentId, t.childKey).where(sql.raw("parent_id IS NOT NULL")),
+    index(`${names.workflows}_settle_idx`).on(t.settlePendingAt).where(sql.raw("settle_pending_at IS NOT NULL")),
+    check(`${names.workflows}_child_chk`, sql.raw("(parent_id IS NULL AND child_key IS NULL AND settle_pending_at IS NULL AND depth = 0) OR (parent_id IS NOT NULL AND child_key IS NOT NULL AND depth >= 1)")),
+  ])
 
   const workflowSignals = table(names.workflowSignals, {
     id: text("id").notNull(),

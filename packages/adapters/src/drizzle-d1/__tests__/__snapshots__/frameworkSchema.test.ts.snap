@@ -274,7 +274,13 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column updated_at_ms integer [SQLiteInteger] not null",
     "column resume_signal_id text [SQLiteText]",
     "column authority text [SQLiteText]",
+    "column parent_id text [SQLiteText]",
+    "column child_key text [SQLiteText]",
+    "column depth integer [SQLiteInteger] not null default 0",
+    "column settle_pending_at_ms integer [SQLiteInteger]",
     "index framework_workflows_due_idx (status, wake_at_ms, lease_expires_at_ms, updated_at_ms)",
+    "unique index framework_workflows_parent_key_uq (parent_id, child_key) where parent_id IS NOT NULL",
+    "index framework_workflows_settle_idx (settle_pending_at_ms) where settle_pending_at_ms IS NOT NULL",
   ],
 }
 `;
