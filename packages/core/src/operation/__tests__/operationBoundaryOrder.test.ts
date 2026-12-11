@@ -57,6 +57,7 @@ type FailAt = "execute" | "revalidate" | "audit" | "marker"
 function setup(log: string[], failAt?: FailAt) {
   const fail = (step: FailAt) => { if (failAt === step) throw new Error(`${step} failed`) }
   const environment = createOperationContext({
+    strictEffectTyping: false,
     persistence: provider(log), runtimeCapabilities: { deferredExecution: true, cache: true }, request: request(),
     clock: { now: () => now }, idGenerator: () => "id-1",
     authorizationFactRevalidator: { revalidate: async () => { log.push("post-image.check"); fail("revalidate"); return true } },

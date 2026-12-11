@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { ConfigurationError } from "@xonava/core/domain"
 import { buildCrudClientWithPolicy } from "../createCrudClient"
+import type { CrudRelationOne } from "../index"
 import { CrudClientMisuseError, CrudClientTransportError, createCrudClient, describeCrudClient, serializeListQuery } from "../index"
-import { ID, fakeFetch, json, orderResource } from "./clientFixtures"
+import { ID, fakeFetch, json, orderResource, type OrderRow } from "./clientFixtures"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const BASE = "https://api.test"
@@ -34,9 +35,9 @@ describe("list", () => {
   it("serializes the query the way the list handler reads it", async () => {
     const { client, requests } = setup(json({ rows: [], page: 2, pageSize: 5 }))
     await client.orders.list({
-      page: 2, pageSize: 5, consistency: "strong", fields: ["id", "name"],
+      page: 2, pageSize: 5, fields: ["id", "name"],
       sorting: [{ id: "name", desc: true }], filters: { logic: "AND", search: "a b", conditions: [{ field: "quantity", operator: "gte", value: 2 }] },
-    })
+    }, { consistency: "strong" })
     const url = new URL(only(requests).url)
     expect(Object.fromEntries(url.searchParams)).toEqual({
       page: "2", pageSize: "5", consistency: "strong", fields: "id,name",
@@ -469,5 +470,156 @@ describe("describeCrudClient", () => {
     const resource = orderResource()
     const viaConcurrency = { ...resource, definition: { ...resource.definition, entity: { ...resource.definition.entity, versionField: undefined }, optimisticConcurrency: { versionField: "version" } } } as never
     expect(describeCrudClient({ orders: viaConcurrency }).filter((operation) => operation.versioned).map((operation) => operation.action)).toEqual(["update", "delete"])
+  })
+})
+
+describe("include", () => {
+  const withIncludes = () => {
+    const fake = fakeFetch(json({ rows: [], page: 1, pageSize: 10 }), json({ ...record, twin: null }))
+    const client = createCrudClient({ orders: orderResource({ includes: { list: ["twin"], detail: ["twin"] } }) }, { baseUrl: BASE, fetch: fake.fetch })
+    return { ...fake, client }
+  }
+
+  it("sends the allowlisted paths comma-separated on a list and a detail read", async () => {
+    const { client, requests } = withIncludes()
+    await client.orders.list<{ twin: CrudRelationOne<OrderRow> }>({ page: 1 }, { include: ["twin"] })
+    await client.orders.get<{ twin: CrudRelationOne<OrderRow> }>(ID, { include: ["twin", "twin"] })
+    expect(new URL(requests[0]!.url).searchParams.get("include")).toBe("twin")
+    expect(new URL(requests[0]!.url).searchParams.get("page")).toBe("1")
+    expect(new URL(requests[1]!.url).searchParams.get("include")).toBe("twin")
+  })
+
+  it("types the relations it is told about when the definition cannot carry them", async () => {
+    const { client } = withIncludes()
+    await client.orders.list()
+    const result = await client.orders.get<{ twin: CrudRelationOne<OrderRow> }>(ID, { include: ["twin"] })
+    if (result.ok) expect(result.data.twin).toBeNull()
+  })
+
+  it("sends no include parameter when none is asked for", async () => {
+    const { client, requests } = withIncludes()
+    await client.orders.list()
+    expect(new URL(requests[0]!.url).searchParams.has("include")).toBe(false)
+  })
+
+  it.each([[["nope"]], [[]], [["twin", "twin.twin"]]])("refuses %j before sending", async (include) => {
+    const { client, requests } = withIncludes()
+    // The paths are refused at runtime too: a cast or an untyped caller still reaches the client.
+    await expect(client.orders.get(ID, { include: include as never })).rejects.toBeInstanceOf(CrudClientMisuseError)
+    await expect(client.orders.list(undefined, { include: include as never })).rejects.toBeInstanceOf(CrudClientMisuseError)
+    expect(requests).toHaveLength(0)
+  })
+
+  it("refuses include on an entity that allowlists nothing", async () => {
+    const { client, requests } = setup(json(record))
+    // @ts-expect-error the definition carries no allowlist, so no path compiles
+    await expect(client.orders.get(ID, { include: ["twin"] })).rejects.toBeInstanceOf(CrudClientMisuseError)
+    expect(requests).toHaveLength(0)
+  })
+})
+
+describe("read consistency", () => {
+  const bounded = { list: { allow: ["strong", "bounded-stale"], minLagMs: 1000 }, detail: { allow: ["bounded-stale", "eventual"], minLagMs: 100 } } as const
+  const boundedClient = (...responses: Parameters<typeof fakeFetch>) => {
+    const fake = fakeFetch(...responses)
+    return { ...fake, client: createCrudClient({ orders: orderResource({ readConsistency: bounded as never }) }, { baseUrl: BASE, fetch: fake.fetch }) }
+  }
+  const sent = (requests: readonly { url: string }[]) => Object.fromEntries(new URL(requests[0]!.url).searchParams)
+
+  it("sends a class as consistency and a bounded-stale bound as consistency and maxLagMs", async () => {
+    const list = boundedClient(json({ rows: [], page: 1, pageSize: 10 }))
+    await list.client.orders.list({ page: 1 }, { consistency: "strong" })
+    expect(sent(list.requests)).toEqual({ page: "1", consistency: "strong" })
+    const stale = boundedClient(json({ rows: [], page: 1, pageSize: 10 }))
+    await stale.client.orders.list(undefined, { consistency: { class: "bounded-stale", maxLagMs: 2500 } })
+    expect(sent(stale.requests)).toEqual({ consistency: "bounded-stale", maxLagMs: "2500" })
+    const detail = boundedClient(json(record))
+    await detail.client.orders.get(ID, { consistency: { class: "bounded-stale", maxLagMs: 100 } })
+    expect(new URL(detail.requests[0]!.url).pathname).toBe(`/orders/${ID}`)
+    expect(sent(detail.requests)).toEqual({ consistency: "bounded-stale", maxLagMs: "100" })
+    const eventual = boundedClient(json(record))
+    await eventual.client.orders.get(ID, { consistency: "eventual" })
+    expect(sent(eventual.requests)).toEqual({ consistency: "eventual" })
+  })
+
+  it("sends no consistency parameter when none is asked for", async () => {
+    const { client, requests } = boundedClient(json({ rows: [], page: 1, pageSize: 10 }))
+    await client.orders.list({ page: 1 })
+    expect(sent(requests)).toEqual({ page: "1" })
+  })
+
+  it("composes with include and the list query", async () => {
+    const fake = fakeFetch(json({ rows: [], page: 1, pageSize: 10 }))
+    const client = createCrudClient({ orders: orderResource({ readConsistency: bounded as never, includes: { list: ["twin"] } }) }, { baseUrl: BASE, fetch: fake.fetch })
+    await client.orders.list({ page: 2 }, { include: ["twin"], consistency: { class: "bounded-stale", maxLagMs: 1000 } } as never)
+    expect(sent(fake.requests)).toEqual({ page: "2", include: "twin", consistency: "bounded-stale", maxLagMs: "1000" })
+  })
+
+  it.each([
+    ["a bound below the route's floor", { class: "bounded-stale", maxLagMs: 999 }],
+    ["a negative bound", { class: "bounded-stale", maxLagMs: -1 }],
+    ["a fractional bound", { class: "bounded-stale", maxLagMs: 1.5 }],
+    ["a non-finite bound", { class: "bounded-stale", maxLagMs: Number.POSITIVE_INFINITY }],
+    ["NaN", { class: "bounded-stale", maxLagMs: Number.NaN }],
+    ["a string bound", { class: "bounded-stale", maxLagMs: "1000" }],
+    ["no bound", { class: "bounded-stale" }],
+    ["a bound above the largest", { class: "bounded-stale", maxLagMs: 7 * 24 * 60 * 60 * 1000 + 1 }],
+    ["a fallback the caller may not ask for", { class: "bounded-stale", maxLagMs: 1000, fallbackToPrimary: true }],
+    ["transaction", "transaction"],
+    ["the bare string bounded-stale", "bounded-stale"],
+    ["an unknown class", "bogus"],
+    ["a class the route does not accept", "eventual"],
+    ["a number", 5],
+    ["null", null],
+  ])("refuses %s before sending anything", async (_name, consistency) => {
+    const { client, requests } = boundedClient(json({ rows: [], page: 1, pageSize: 10 }))
+    await expect(client.orders.list(undefined, { consistency: consistency as never })).rejects.toBeInstanceOf(CrudClientMisuseError)
+    expect(requests).toHaveLength(0)
+  })
+
+  it("refuses bounded-stale on a route that never opted in, and what the detail route does not accept", async () => {
+    const plain = setup(json({ rows: [], page: 1, pageSize: 10 }))
+    await expect(plain.client.orders.list(undefined, { consistency: { class: "bounded-stale", maxLagMs: 60_000 } })).rejects.toBeInstanceOf(CrudClientMisuseError)
+    const { client, requests } = boundedClient(json(record))
+    await expect(client.orders.get(ID, { consistency: "strong" })).rejects.toBeInstanceOf(CrudClientMisuseError)
+    await expect(client.orders.get(ID, { consistency: { class: "bounded-stale", maxLagMs: 99 } })).rejects.toBeInstanceOf(CrudClientMisuseError)
+    expect(requests).toHaveLength(0)
+  })
+
+  it("reports what served the read from the response headers, on a success and a refusal", async () => {
+    const replica = boundedClient(json({ rows: [], page: 1, pageSize: 10 }, 200, { "x-xonava-read-source": "replica", "x-xonava-read-lag-ms": "42" }))
+    expect(await replica.client.orders.list(undefined, { consistency: { class: "bounded-stale", maxLagMs: 1000 } })).toMatchObject({ ok: true, readSource: { source: "replica", lagMs: 42, fellBackToPrimary: false } })
+    const fell = boundedClient(json(record, 200, { "x-xonava-read-source": "primary", "x-xonava-read-lag-ms": "0", "x-xonava-read-fallback": "primary" }))
+    expect(await fell.client.orders.get(ID, { consistency: { class: "bounded-stale", maxLagMs: 100 } })).toMatchObject({ ok: true, readSource: { source: "primary", lagMs: 0, fellBackToPrimary: true } })
+    const strong = boundedClient(json({ rows: [], page: 1, pageSize: 10 }, 200, { "x-xonava-read-source": "primary" }))
+    const result = await strong.client.orders.list(undefined, { consistency: "strong" })
+    expect(result).toMatchObject({ ok: true, readSource: { source: "primary", lagMs: undefined, fellBackToPrimary: false } })
+    const lagged = boundedClient(json({ error: "Read replica lag exceeds the requested bound", code: "READ_LAG_EXCEEDED" }, 503, { "retry-after": "1" }))
+    expect(await lagged.client.orders.list(undefined, { consistency: { class: "bounded-stale", maxLagMs: 1000 } })).toMatchObject({ ok: false, status: 503, error: { code: "READ_LAG_EXCEEDED" }, retryAfterSeconds: 1, readSource: undefined })
+  })
+
+  it("ignores a source header that is not exactly what the server sends", async () => {
+    for (const headers of [{ "x-xonava-read-source": "cache" }, { "x-xonava-read-source": "PRIMARY" }, { "x-xonava-read-source": "" }, {}]) {
+      const { client } = boundedClient(json({ rows: [], page: 1, pageSize: 10 }, 200, headers))
+      expect((await client.orders.list()).readSource).toBeUndefined()
+    }
+    const { client } = boundedClient(json({ rows: [], page: 1, pageSize: 10 }, 200, { "x-xonava-read-source": "replica", "x-xonava-read-lag-ms": "12ms" }))
+    expect((await client.orders.list()).readSource).toEqual({ source: "replica", lagMs: undefined, fellBackToPrimary: false })
+  })
+})
+
+describe("read consistency types", () => {
+  it("offers the three classes and a bounded-stale bound, and nothing a route decides or HTTP cannot carry", () => {
+    const ok: import("../index").CrudReadOptions[] = [{ consistency: "strong" }, { consistency: "session" }, { consistency: "eventual" }, { consistency: { class: "bounded-stale", maxLagMs: 1 } }]
+    expect(ok).toHaveLength(4)
+    // @ts-expect-error the route decides the fallback
+    const forced: import("../index").CrudReadOptions = { consistency: { class: "bounded-stale", maxLagMs: 1, fallbackToPrimary: true } }
+    // @ts-expect-error transaction has no meaning for a single HTTP read
+    const transaction: import("../index").CrudReadOptions = { consistency: "transaction" }
+    // @ts-expect-error a bound is required
+    const unbounded: import("../index").CrudReadOptions = { consistency: { class: "bounded-stale" } }
+    // @ts-expect-error the bare class is not a request
+    const bare: import("../index").CrudReadOptions = { consistency: "bounded-stale" }
+    expect([forced, transaction, unbounded, bare]).toHaveLength(4)
   })
 })

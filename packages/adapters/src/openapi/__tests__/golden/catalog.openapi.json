@@ -567,7 +567,7 @@
         "operationId": "shop.catalog.list",
         "parameters": [
           {
-            "description": "The read consistency the caller asks for.",
+            "description": "The read consistency the caller asks for. `transaction` is not available over HTTP.",
             "in": "query",
             "name": "consistency",
             "required": false,
@@ -745,6 +745,35 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "x-xonava-read-fallback": {
+                "description": "`primary` when no replica could prove the bound and the route allowed the primary to serve it.",
+                "required": false,
+                "schema": {
+                  "enum": [
+                    "primary"
+                  ],
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-lag-ms": {
+                "description": "The lag in milliseconds the serving source was proven to be within. Sent for a `bounded-stale` read.",
+                "required": false,
+                "schema": {
+                  "pattern": "^\\d+$",
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-source": {
+                "description": "What served the read. Sent only when the request declared a `consistency`.",
+                "required": false,
+                "schema": {
+                  "enum": [
+                    "primary",
+                    "replica"
+                  ],
+                  "type": "string"
+                }
               }
             }
           },
@@ -795,6 +824,20 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "The read consistency the caller asks for. `transaction` is not available over HTTP.",
+            "in": "query",
+            "name": "consistency",
+            "required": false,
+            "schema": {
+              "enum": [
+                "eventual",
+                "session",
+                "strong"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -819,6 +862,35 @@
                 "description": "The request id assigned to this request.",
                 "required": true,
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-fallback": {
+                "description": "`primary` when no replica could prove the bound and the route allowed the primary to serve it.",
+                "required": false,
+                "schema": {
+                  "enum": [
+                    "primary"
+                  ],
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-lag-ms": {
+                "description": "The lag in milliseconds the serving source was proven to be within. Sent for a `bounded-stale` read.",
+                "required": false,
+                "schema": {
+                  "pattern": "^\\d+$",
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-source": {
+                "description": "What served the read. Sent only when the request declared a `consistency`.",
+                "required": false,
+                "schema": {
+                  "enum": [
+                    "primary",
+                    "replica"
+                  ],
                   "type": "string"
                 }
               }

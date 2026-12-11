@@ -17,9 +17,10 @@ The generator is a pure function of the compiled entity definitions, their compi
 ## Parameters
 
 - The record routes have the path parameter `id`: a UUID unless the entity declares its own `idParams` schema, in which case it is a non-empty string.
-- List accepts `page` (integer, 1 to 1,000,000, default 1), `pageSize` (integer, 1 to 100, default 10), `sorting` (a JSON array of `{ id, desc? }` with at most three keys, naming only the entity's sortable fields), `filters` (a JSON object with `logic`, `conditions` and, when the entity has searchable fields and a substring or prefix search strategy, `search`, naming only its filterable fields), `fields` (comma-separated field names) and `consistency` (`eventual`, `session` or `strong`). The JSON parameters are strings of at most 65,536 bytes. `cursor`, `before` and `limit` are not documented: the CRUD routes paginate by offset and refuse them with 400. A parameter that the entity's own `listQuery` schema adds or removes is not reflected; the document states what the handler reads.
+- List accepts `page` (integer, 1 to 1,000,000, default 1), `pageSize` (integer, 1 to 100, default 10), `sorting` (a JSON array of `{ id, desc? }` with at most three keys, naming only the entity's sortable fields), `filters` (a JSON object with `logic`, `conditions` and, when the entity has searchable fields and a substring or prefix search strategy, `search`, naming only its filterable fields), `fields` (comma-separated field names) and `consistency`. The JSON parameters are strings of at most 65,536 bytes. `cursor`, `before` and `limit` are not documented: the CRUD routes paginate by offset and refuse them with 400. A parameter that the entity's own `listQuery` schema adds or removes is not reflected; the document states what the handler reads.
 - `Idempotency-Key` (a string of 1 to 255 characters) is documented on every write and is required: the idempotency policy belongs to the operation, and every built-in CRUD write declares `idempotency: { mode: "required" }`.
 - `If-Match` is documented on update and delete when the entity has a version field, and is required: a request without it is refused with 428. Its value is a strong entity tag holding the record's version, quoted or bare; any other value is refused with 409.
+- List and detail accept `consistency`: its enum is exactly the classes the route allows (`readConsistency` of the entity, default `eventual`, `session`, `strong`), sorted, and never `transaction`. A route that allows `bounded-stale` also documents `maxLagMs` (integer, from the route's `minLagMs` to seven days). A route that allows no class documents neither. `fallbackToPrimary` is the route's decision and has no parameter. A list or detail success documents the optional response headers `x-xonava-read-source`, `x-xonava-read-lag-ms` and `x-xonava-read-fallback` ([read consistency](query.md#read-consistency-classes)).
 - A parameter that is required carries `x-xonava-missing-response` with the status and error code the handler answers when it is absent.
 
 ## Request bodies
@@ -69,7 +70,7 @@ Every response carries `x-request-id` and `x-correlation-id`. Every error body i
 | 428 | `PRECONDITION_REQUIRED` | update and delete with a version field |
 | 429 | `RATE_LIMIT_EXCEEDED`, with an optional `Retry-After` | routes the entity rate limits |
 | 500 | `INTERNAL_SERVER_ERROR` | all |
-| 503 | `SERVICE_UNAVAILABLE`, `CANCELLED`, with `Retry-After` | all |
+| 503 | `SERVICE_UNAVAILABLE`, `CANCELLED`, with `Retry-After`; on a list or detail route that allows `bounded-stale` also `READ_LAG_EXCEEDED` and `READ_LAG_UNKNOWN` | all |
 | 504 | `TIMEOUT` | all |
 
 Errors raised by an application's hooks are reported with the codes of the framework error they throw; a hook that throws an error with another status is outside the document.

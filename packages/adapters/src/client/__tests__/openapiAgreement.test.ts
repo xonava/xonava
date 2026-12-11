@@ -25,7 +25,7 @@ const SUCCESS_BODIES = {
 function invoke(client: any, operation: { resource: string; method: string }, extras: { signal?: AbortSignal } = {}): Promise<any> {
   const resource = client[operation.resource]
   switch (operation.method) {
-    case "list": return resource.list({ page: 1, pageSize: 5, consistency: "strong", fields: ["id"], sorting: [{ id: "name" }], filters: { search: "x" } }, extras)
+    case "list": return resource.list({ page: 1, pageSize: 5, fields: ["id"], sorting: [{ id: "name" }], filters: { search: "x" } }, { consistency: "strong", ...extras })
     case "get": return resource.get(ID, extras)
     case "create": return resource.create({ name: "n", quantity: 1 }, extras)
     case "update": return resource.update(ID, { name: "m" }, { version: 1, ...extras })

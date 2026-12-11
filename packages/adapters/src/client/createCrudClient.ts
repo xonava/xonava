@@ -3,7 +3,10 @@ import { crudIdempotencyMode, type CrudIdempotencyMode } from "../openapi/crudRo
 import type { CrudAction } from "../openapi/errorResponses"
 import { CrudClientMisuseError, CrudClientTransportError } from "./errors"
 import { describeCrudClient, type CrudClientOperation } from "./operations"
-import type { CrudCallOptions, CrudClient, CrudClientOptions, CrudClientResources, CrudDefaultListQuery, CrudFailure, CrudVersionedWriteOptions, CrudWriteOptions } from "./types"
+import { MAX_BOUNDED_STALE_LAG_MS } from "@xonava/core/query"
+import { resolveReadConsistencyRoute } from "@xonava/core/entity"
+import { READ_CONSISTENCY_PARAMETER, READ_FALLBACK_HEADER, READ_LAG_HEADER, READ_MAX_LAG_PARAMETER, READ_SOURCE_HEADER, resolveRequestedReadConsistency } from "../http/crudHandlers/readConsistency"
+import type { CrudClient, CrudClientOptions, CrudClientResources, CrudDefaultListQuery, CrudFailure, CrudReadConsistency, CrudReadOptions, CrudReadSource, CrudVersionedWriteOptions, CrudWriteOptions } from "./types"
 
 const PRINTABLE_ASCII = /^[\x20-\x7e]+$/
 
@@ -19,6 +22,55 @@ export function serializeListQuery(query: object | undefined): string {
     else params.append(name, JSON.stringify(value))
   }
   return params.toString()
+}
+
+/**
+ * The `consistency` (and `maxLagMs`) parameters of a read, checked against the route's own policy before anything is sent:
+ * the same function the handler runs, so the client refuses exactly what the route would answer with 400.
+ */
+function consistencyParameters(resource: CrudClientResources[string], action: "list" | "detail", consistency: CrudReadConsistency | undefined): URLSearchParams {
+  const params = new URLSearchParams()
+  if (consistency === undefined) return params
+  if (typeof consistency === "string") params.set(READ_CONSISTENCY_PARAMETER, consistency)
+  else if (isObject(consistency) && consistency.class === "bounded-stale" && Object.keys(consistency).every((key) => key === "class" || key === "maxLagMs")) {
+    if (typeof consistency.maxLagMs !== "number" || !Number.isSafeInteger(consistency.maxLagMs) || consistency.maxLagMs < 0 || consistency.maxLagMs > MAX_BOUNDED_STALE_LAG_MS) {
+      throw new CrudClientMisuseError(`consistency.maxLagMs must be a non-negative integer of at most ${String(MAX_BOUNDED_STALE_LAG_MS)} milliseconds`)
+    }
+    params.set(READ_CONSISTENCY_PARAMETER, "bounded-stale")
+    params.set(READ_MAX_LAG_PARAMETER, String(consistency.maxLagMs))
+  } else throw new CrudClientMisuseError("consistency must be strong, session, eventual or { class: \"bounded-stale\", maxLagMs }")
+  try {
+    resolveRequestedReadConsistency(params, resolveReadConsistencyRoute(resource.definition.readConsistency, action))
+  } catch (cause) {
+    throw new CrudClientMisuseError(`${cause instanceof Error ? cause.message : "consistency is not accepted by this route"} (${action})`)
+  }
+  return params
+}
+
+/** The query string of a read: the list query, the `include` parameter (comma-separated) and the consistency parameters. */
+function serializeReadQuery(query: object | undefined, include: readonly string[] | undefined, consistency: URLSearchParams): string {
+  const params = new URLSearchParams(serializeListQuery(query))
+  if (include !== undefined) params.set("include", include.join(","))
+  for (const [name, value] of consistency) params.set(name, value)
+  return params.toString()
+}
+
+/** What the response headers say served the read; a header that is not exactly what the server sends is ignored. */
+function readSourceOf(headers: Headers): CrudReadSource | undefined {
+  const source = headers.get(READ_SOURCE_HEADER)
+  if (source !== "primary" && source !== "replica") return undefined
+  const lag = headers.get(READ_LAG_HEADER)
+  return { source, lagMs: lag !== null && /^\d+$/.test(lag) ? Number(lag) : undefined, fellBackToPrimary: headers.get(READ_FALLBACK_HEADER) === "primary" }
+}
+
+/** The include paths of a read, refused before sending when the entity does not allowlist one for this route. */
+function includeOf(resource: CrudClientResources[string], action: "list" | "detail", include: readonly string[] | undefined): readonly string[] | undefined {
+  if (include === undefined) return undefined
+  const allowed: readonly string[] = resource.definition.includes?.[action] ?? []
+  if (!Array.isArray(include) || include.length === 0 || include.some((path) => typeof path !== "string" || !allowed.includes(path))) {
+    throw new CrudClientMisuseError(`include must be a non-empty list of relation paths the entity allowlists for ${action}${allowed.length === 0 ? " (it allowlists none)" : `: ${allowed.join(", ")}`}`)
+  }
+  return [...new Set(include)]
 }
 
 function strongEtag(version: unknown): string {
@@ -58,6 +110,8 @@ function retryAfterSeconds(headers: Headers): number | undefined {
 interface Call {
   readonly id?: unknown
   readonly query?: object | undefined
+  readonly include?: readonly string[] | undefined
+  readonly consistency?: CrudReadConsistency | undefined
   readonly body?: unknown
   readonly version?: unknown
   readonly key?: string | undefined
@@ -92,7 +146,7 @@ function buildClient(resources: CrudClientResources, options: CrudClientOptions,
       ? assertIdempotencyKey(call.key ?? options.idempotencyKey?.() ?? generateIdempotencyKey())
       : undefined
     const headers = await resolveHeaders(operation, call, key)
-    const queryString = operation.action === "list" ? serializeListQuery(call.query) : ""
+    const queryString = operation.action === "list" || operation.action === "detail" ? serializeReadQuery(operation.action === "list" ? call.query : undefined, includeOf(resources[operation.resource]!, operation.action, call.include), consistencyParameters(resources[operation.resource]!, operation.action, call.consistency)) : ""
     const url = `${baseUrl}${path}${queryString === "" ? "" : `?${queryString}`}`
     const init: RequestInit = {
       method: operation.httpMethod,
@@ -113,7 +167,7 @@ function buildClient(resources: CrudClientResources, options: CrudClientOptions,
       throw new CrudClientTransportError(`${operation.httpMethod} ${path} did not complete: ${cause instanceof Error ? cause.message : String(cause)}`, { cause, idempotencyKey: key })
     }
     const parsed = parseJson(text)
-    const meta = { status: response.status, headers: response.headers, requestId: response.headers.get("x-request-id") ?? undefined }
+    const meta = { status: response.status, headers: response.headers, requestId: response.headers.get("x-request-id") ?? undefined, readSource: readSourceOf(response.headers) }
 
     if (response.status < 200 || response.status > 299) {
       const envelope = isObject(parsed) && typeof parsed.code === "string" && typeof parsed.error === "string" ? parsed : undefined
@@ -152,8 +206,8 @@ function buildClient(resources: CrudClientResources, options: CrudClientOptions,
   const client: Record<string, unknown> = {}
   for (const name of Object.keys(resources)) {
     client[name] = {
-      list: (query?: CrudDefaultListQuery, callOptions?: CrudCallOptions) => call(name, "list", { query, signal: callOptions?.signal }),
-      get: (id: unknown, callOptions?: CrudCallOptions) => call(name, "detail", { id, signal: callOptions?.signal }),
+      list: (query?: CrudDefaultListQuery, callOptions?: CrudReadOptions) => call(name, "list", { query, include: callOptions?.include, consistency: callOptions?.consistency, signal: callOptions?.signal }),
+      get: (id: unknown, callOptions?: CrudReadOptions) => call(name, "detail", { id, include: callOptions?.include, consistency: callOptions?.consistency, signal: callOptions?.signal }),
       create: (body: unknown, callOptions?: CrudWriteOptions) => call(name, "create", { body, key: callOptions?.idempotencyKey, signal: callOptions?.signal }),
       update: (id: unknown, patch: unknown, callOptions?: CrudVersionedWriteOptions) => call(name, "update", { id, body: patch, version: callOptions?.version, key: callOptions?.idempotencyKey, signal: callOptions?.signal }),
       delete: (id: unknown, callOptions?: CrudVersionedWriteOptions) => call(name, "delete", { id, version: callOptions?.version, key: callOptions?.idempotencyKey, signal: callOptions?.signal }),

@@ -21,6 +21,8 @@ import type {
   JobTransitionResult,
 } from "@xonava/core/execution"
 import { assertRequesterCanEnqueueScope, assertJobScopeCanEnqueue, assertDurableJob, assertDurableIdentifier, requesterJobScope, requesterTenantId, scheduleCorrelationId, CorruptJobMetadataError, JobIdempotencyConflictError } from "@xonava/core/execution"
+import { REQUEUEABLE_JOB_STATUSES, validateJobList, type JobAdminPort, type JobPage, type ListJobsArgs, type RequeueJobArgs } from "@xonava/core/execution"
+import { pageFromRows } from "@xonava/core/domain"
 import { TERMINAL_JOB_STATUSES, validateJobPrune, type JobPruneRequest, type JobPruneResult, type JobRetentionPort } from "@xonava/core/execution"
 import { buildJobFingerprintInput, decodeStoredJobMaxAttempts, encodeStoredJobMaxAttempts, fingerprintJob, jobFingerprintMatches } from "@xonava/core/execution"
 import { assertAuthorityColumn, readStoredAuthority } from "../drizzle-shared/executionAuthority"
@@ -116,7 +118,7 @@ function toStoredJob(row: Record<string, unknown>): StoredJob {
   }
 }
 
-export class DrizzleJobStore implements JobStore, JobRetentionPort {
+export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort {
   private static readonly REQUIRED_JOB_COLUMNS = [
     "id", "jobType", "jobVersion", "tenantId", "scope", "payload", "status", "priority", "attempts",
     "maxAttempts", "runAt", "nextAttemptAt", "leaseOwner", "leaseExpiresAt", "claimToken",
@@ -539,6 +541,26 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort {
       const attempt = ((rows[0] as Record<string, unknown> | undefined)?.attempts as number | undefined) ?? 0
       const history = await this.recordExecution(args.jobId, "cancelled", attempt, "cancellation", args.reason, now)
       return { applied: true, transitionToken: history.token }
+  }
+
+  /** Newest first by job id (uuid v7, time-ordered), inside the requester's scope; see JobAdminPort. */
+  async list(args: ListJobsArgs): Promise<JobPage> {
+    const page = validateJobList(args)
+    const conditions = [...this.requesterFilters(args.requester)]
+    if (page.status !== undefined) conditions.push(eq(this.jobs.status!, page.status))
+    if (page.jobType !== undefined) conditions.push(eq(this.jobs.jobType!, page.jobType))
+    if (page.cursor !== undefined) conditions.push(lt(this.jobs.id!, page.cursor))
+    const rows = await this.db.select().from(this.jobsTable).where(and(...conditions)).orderBy(desc(this.jobs.id!)).limit(page.limit + 1).offset(0)
+    const { items, nextCursor } = pageFromRows(rows.map((row: unknown) => toStoredJob(row as Record<string, unknown>)), page.limit, (job) => job.id)
+    return { jobs: items, nextCursor }
+  }
+
+  /** One compare-and-set on status and scope: a job a worker holds (running) or any non-failed job is never touched. See JobAdminPort. */
+  async requeue(args: RequeueJobArgs): Promise<JobTransitionResult> {
+    const result = await this.db.update(this.jobsTable)
+      .set({ status: "pending", attempts: 0, nextAttemptAt: new Date(), startedAt: null, completedAt: null, resultPayload: null, leaseOwner: null, claimToken: null, leaseExpiresAt: null })
+      .where(and(eq(this.jobs.id!, args.jobId), inArray(this.jobs.status!, [...REQUEUEABLE_JOB_STATUSES]), ...this.requesterFilters(args.requester)))
+    return getAffectedRows(result) > 0 ? { applied: true } : { applied: false, reason: "INVALID_STATE" }
   }
 
   async countWithoutAuthority(args: { requester: GetJobByIdArgs["requester"] }): Promise<number> {

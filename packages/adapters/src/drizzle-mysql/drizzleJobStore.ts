@@ -4,6 +4,8 @@ import type {CancelJobArgs,ClaimDueJobsArgs,CompleteJobArgs,EnqueueJobArgs,FailJ
 import {assertDurableIdentifier,assertDurableJob,assertJobScopeCanEnqueue,assertRequesterCanEnqueueScope,buildJobFingerprintInput,decodeStoredJobMaxAttempts,encodeStoredJobMaxAttempts,fingerprintJob,jobFingerprintMatches,JobIdempotencyConflictError,requesterJobScope,requesterTenantId,scheduleCorrelationId} from "@xonava/core/execution"
 import {ConfigurationError,FENCED_OUT,createFencingToken,fencingResource,type FencingToken} from "@xonava/core/domain"
 import {coveringFence} from "../drizzle-shared/fencing"
+import {REQUEUEABLE_JOB_STATUSES,validateJobList,type JobAdminPort,type JobPage,type ListJobsArgs,type RequeueJobArgs} from "@xonava/core/execution"
+import {pageFromRows} from "@xonava/core/domain"
 import {TERMINAL_JOB_STATUSES,validateJobPrune,type JobPruneRequest,type JobPruneResult,type JobRetentionPort} from "@xonava/core/execution"
 import {isMySqlDeadlock,retryOnMySqlDeadlock} from "./mysqlUtils"
 import {normalizeDrizzleError} from "../drizzle-shared/errors"
@@ -44,7 +46,7 @@ const PRUNE_DEADLOCK_RETRIES=5
 const LOCK_CONFLICT_RETRIES=5
 const TERMINAL_STATUS_LIST=TERMINAL_JOB_STATUSES.map((status)=>`'${status}'`).join(",")
 
-export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort{
+export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminPort{
   private readonly t:Readonly<Record<MySqlJobStoreTable,string>>
   private readonly executionHistory:"best_effort"|"required"
   /** Reserve/start is always on; terminal history is atomic exactly when `executionHistory` is "required". */
@@ -76,8 +78,8 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort{
   private async claimDueOnce(args:ClaimDueJobsArgs):Promise<StoredJob[]>{const auth=requester(args.requester);const needAuthority=args.requireAuthority===true;const connection=await this.pool.getConnection();try{await connection.beginTransaction();const deferredHistory=await this.deadLetterExhaustedLeases(connection,auth);const now=args.now??new Date();const [rows]=await connection.query<Row[]>(`SELECT j.* FROM ${this.t.jobs} j WHERE ${auth.sql}${needAuthority?" AND j.authority IS NOT NULL":""} AND ((status IN ('pending','retrying') AND attempt<max_attempts AND COALESCE(next_attempt_at,run_at)<=?) OR (status='running' AND attempt<max_attempts AND lease_expires_at<UTC_TIMESTAMP(3))) AND (partition_key IS NULL OR (NOT EXISTS(SELECT 1 FROM ${this.t.jobs} sibling WHERE sibling.partition_key=j.partition_key AND sibling.scope=j.scope AND sibling.tenant_id<=>j.tenant_id AND sibling.scope_key<=>j.scope_key AND sibling.status='running' AND sibling.lease_expires_at>UTC_TIMESTAMP(3) AND sibling.id<>j.id) AND NOT EXISTS(SELECT 1 FROM ${this.t.jobs} ahead WHERE ahead.partition_key=j.partition_key AND ahead.scope=j.scope AND ahead.tenant_id<=>j.tenant_id AND ahead.scope_key<=>j.scope_key AND ahead.id<>j.id${needAuthority?" AND ahead.authority IS NOT NULL":""} AND ((ahead.status IN ('pending','retrying') AND ahead.attempt<ahead.max_attempts AND COALESCE(ahead.next_attempt_at,ahead.run_at)<=?) OR (ahead.status='running' AND ahead.attempt<ahead.max_attempts AND ahead.lease_expires_at<UTC_TIMESTAMP(3))) AND ((ahead.status='running')>(j.status='running') OR ((ahead.status='running')=(j.status='running') AND (ahead.priority,ahead.run_at,ahead.id)<(j.priority,j.run_at,j.id)))))) ORDER BY priority,run_at,id LIMIT ? FOR UPDATE SKIP LOCKED`,[...auth.params,now,now,args.limit]);const claimed:StoredJob[]=[];for(const row of rows){const token=uuidv7();try{const [changed]=await connection.query<ResultSetHeader>(`UPDATE ${this.t.jobs} SET status='running',worker_id=?,claim_token=?,lease_expires_at=TIMESTAMPADD(MICROSECOND,?*1000,UTC_TIMESTAMP(3)),started_at=NULL,next_attempt_at=NULL WHERE id=? AND (status<>'running' OR lease_expires_at<UTC_TIMESTAMP(3))`,[args.workerId,token,args.leaseDurationMs,row.id]);if(changed.affectedRows===1){const [fresh]=await connection.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE id=?`,[row.id]);claimed.push(decode(fresh[0]!))}}catch(error){if((error as {errno?:number}).errno!==1062)throw error}}await connection.commit();for(const history of deferredHistory)await this.bestEffortHistory(history);return claimed}catch(error){await connection.rollback();throw error}finally{connection.release()}}
   /**
    * A running job whose lease expired on its final attempt can never be reclaimed; move it to dead_letter (DB clock)
-   * so it stops holding its partition. Required history: the dead-letter UPDATE and its job_executions row share a
-   * savepoint, so both commit or neither (the job stays swept-pending and the claim proceeds). Best-effort: the rows
+   * so it stops holding its partition. Required history: the dead-letter UPDATE and its job_executions row commit with the
+   * claim's transaction, and a failing history write leaves the job swept-pending so the claim proceeds. Best-effort: the rows
    * are returned and written after the claim commits.
    */
   private async deadLetterExhaustedLeases(connection:PoolConnection,auth:{sql:string;params:unknown[]}):Promise<HistoryRow[]>{
@@ -87,9 +89,15 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort{
       const history:HistoryRow={id:uuidv7(),jobId:String(row.id),attempt:Number(row.attempt),workerId:row.worker_id==null?"lease-expiry":String(row.worker_id),status:"dead_letter",error:MYSQL_JOB_LEASE_EXHAUSTED_REASON}
       const deadLetter=()=>connection.query<ResultSetHeader>(`UPDATE ${this.t.jobs} SET status='dead_letter',last_error=?,completed_at=UTC_TIMESTAMP(3),worker_id=NULL,claim_token=NULL,lease_expires_at=NULL WHERE id=? AND status='running' AND attempt>=max_attempts AND lease_expires_at<UTC_TIMESTAMP(3)`,[MYSQL_JOB_LEASE_EXHAUSTED_REASON,row.id])
       if(this.executionHistory==="best_effort"){const [changed]=await deadLetter();if(changed.affectedRows===1)deferred.push(history);continue}
-      await connection.query("SAVEPOINT framework_dead_letter")
-      try{const [changed]=await deadLetter();if(changed.affectedRows===1)await this.insertHistory(connection,history);await connection.query("RELEASE SAVEPOINT framework_dead_letter")}
-      catch(error){if(isLockConflict(error))throw error;await connection.query("ROLLBACK TO SAVEPOINT framework_dead_letter")}
+      // Required history without text-level transaction control: the history row is written first by one statement that
+      // selects from the still-expired, locked job row (all or nothing), then the UPDATE runs on the same predicate.
+      // A failing history write changes nothing and the job stays swept-pending; the UPDATE cannot miss a row this
+      // transaction has locked, and a failure of it aborts the claim (the claim's transaction rolls the history back).
+      try{
+        const [recorded]=await connection.query<ResultSetHeader>(`INSERT INTO ${this.t.jobExecutions}(id,job_id,attempt,worker_id,status,error_message,started_at,finished_at) SELECT ?,id,attempt,COALESCE(worker_id,'lease-expiry'),'dead_letter',?,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3) FROM ${this.t.jobs} WHERE id=? AND status='running' AND attempt>=max_attempts AND lease_expires_at<UTC_TIMESTAMP(3)`,[history.id,MYSQL_JOB_LEASE_EXHAUSTED_REASON,row.id])
+        if(recorded.affectedRows!==1)continue
+      }catch(error){if(isLockConflict(error))throw error;continue}
+      await deadLetter()
     }
     return deferred
   }
@@ -191,5 +199,9 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort{
       finally{connection.release()}
     }
   }
+  /** Newest first by job id (uuid v7, time-ordered), inside the requester's scope; see JobAdminPort. */
+  async list(args:ListJobsArgs):Promise<JobPage>{const page=validateJobList(args);const auth=requester(args.requester);const params:unknown[]=[...auth.params];let filter="";if(page.status!==undefined){filter+=" AND status=?";params.push(page.status)}if(page.jobType!==undefined){filter+=" AND job_type=?";params.push(page.jobType)}if(page.cursor!==undefined){filter+=" AND id<?";params.push(page.cursor)}params.push(page.limit+1);const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE ${auth.sql}${filter} ORDER BY id DESC LIMIT ?`,params);const {items,nextCursor}=pageFromRows(rows.map(decode),page.limit,(job)=>job.id);return {jobs:items,nextCursor}}
+  /** One compare-and-set on status and scope: a job a worker holds (running) or any non-failed job is never touched. See JobAdminPort. */
+  async requeue(args:RequeueJobArgs):Promise<JobTransitionResult>{const auth=requester(args.requester);const statuses=REQUEUEABLE_JOB_STATUSES.map((status)=>`'${status}'`).join(",");const [changed]=await this.pool.query<ResultSetHeader>(`UPDATE ${this.t.jobs} SET status='pending',attempt=0,next_attempt_at=UTC_TIMESTAMP(3),started_at=NULL,completed_at=NULL,result_payload=NULL,worker_id=NULL,claim_token=NULL,lease_expires_at=NULL WHERE id=? AND ${auth.sql} AND status IN (${statuses})`,[args.jobId,...auth.params]);return changed.affectedRows>0?{applied:true}:{applied:false,reason:"INVALID_STATE"}}
   async findPending(args:FindPendingArgs){const auth=requester(args.requester);const params:unknown[]=[...auth.params];let filter="";if(args.jobType){filter=" AND job_type=?";params.push(args.jobType)}params.push(args.limit??100);const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE status IN ('pending','retrying') AND ${auth.sql}${filter} ORDER BY priority,created_at LIMIT ?`,params);return rows.map(decode)}
 }

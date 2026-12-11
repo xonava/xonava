@@ -7,11 +7,12 @@ import type { AuthorizationFactRevalidator } from "../security/authorizationFact
 import type { AuthorizedExecutionPlan } from "../security/authorizedExecutionPlan"
 import { createDurableExecutionAuthority, executionAuthorityBasisFromPlan, type CreateDurableExecutionAuthorityArgs, type DurableExecutionAuthorityV1 } from "../security/durableExecutionAuthority"
 import type { RequestContext } from "../domain"
-import { ConfigurationError } from "../domain"
+import { ConfigurationError, EffectCollectorDisposedError, EffectNotDeferrableError, EffectRegistrationClosedError, UntypedEffectError } from "../domain"
 import { OperationEffectCollector, type CommitMarkerEntry } from "./operationEffectCollector"
+import { assertIssuedOperationEffect, commitOnlyEffect, type CommitOnlyEffect, type OperationEffect, type RetrySafeEffectContext } from "./operationEffect"
 import { createOperationServices, type OperationServices } from "./operationServices"
 import type { InternalOperationRunContext, OperationEnvironment, OperationRunContext } from "./operationRunContext"
-import { createExecutionDeadline, type Clock, type ExecutionDeadline } from "./deadline"
+import { assertExecutionActive, createExecutionDeadline, type Clock, type ExecutionDeadline } from "./deadline"
 import { DEFAULT_EXECUTION_BUDGET, validateExecutionBudget, type ExecutionBudget } from "./executionBudget"
 import type { TelemetryPort } from "../telemetry/telemetry"
 import type { OperationDefinition } from "./operationDefinition"
@@ -77,7 +78,14 @@ export interface MutationOperationContext {
   readonly enforceAbac?: AbacWriteEnforcer
   readonly invoke: NestedOperationInvoke
   addDurableEffect(entry: { name: string; outbox: ClassifiedNewOutboxRecord }): void
+  /** Untyped commit-only effect. Refused with `UntypedEffectError` unless the environment sets `strictEffectTyping: false` (strict by default since 0.7.0); prefer `addEffect(commitOnlyEffect(...))`. */
   addBestEffortEffect(name: string, execute: (operation?: PostCommitContext) => Promise<void>): void
+  /**
+   * Registers an effect issued by `retrySafeEffect` (runs now, inside this attempt, so a whole-operation retry runs it
+   * once per attempt) or `commitOnlyEffect` (deferred to commit and discarded when this attempt is rolled back or
+   * retried, so it runs exactly once). Await it. See docs/spec/operations.md, "Effect typing".
+   */
+  addEffect(effect: OperationEffect): Promise<void>
   /**
    * Captures the authority deferred work (a job, a workflow instance, a schedule) will run under, from THIS operation's trusted
    * request and authorization plan. Pass the result to the job store's `enqueue`, the workflow store's `start`, or a schedule
@@ -105,6 +113,8 @@ export interface PostCommitContext {
   readonly deadline: ExecutionDeadline
   readonly metadata?: Record<string, unknown>
   addBestEffortEffect(name: string, execute: (operation?: PostCommitContext) => Promise<void>): void
+  /** Registers a `commit-only` effect to run after this one. A `retry-safe` effect is refused: the attempt it would run in is over. */
+  addEffect(effect: OperationEffect): Promise<void>
 }
 
 export interface CreateOperationContextArgs {
@@ -127,6 +137,13 @@ export interface CreateOperationContextArgs {
    * then need `commands: "semantic"` on their definition; opaque commands are refused.
    */
   requireMutationPlan?: boolean
+  /**
+   * Strict effect typing: an untyped `addBestEffortEffect` fails closed with `UntypedEffectError`; effects must be
+   * issued by `retrySafeEffect` or `commitOnlyEffect` and registered with `addEffect`. On by default since 0.7.0:
+   * only an explicit `false` opts out (untyped effects then run once after commit, as in 0.6.x). Nested operations
+   * inherit the resolved value.
+   */
+  strictEffectTyping?: boolean
   /** Alerting hook for best-effort post-commit failures; see OperationEnvironment. */
   onCommittedEffectFailure?: import("./committedEffectFailure").CommittedEffectFailureHandler
   /** Adapter-only commit participants. Never exposed on callback contexts. */
@@ -181,6 +198,7 @@ export function createOperationContext<TPersistence extends PersistenceProvider>
     ...(args.onCommittedEffectFailure !== undefined ? { onCommittedEffectFailure: args.onCommittedEffectFailure } : {}),
     ...(args.maskingKey !== undefined ? { maskingKey: args.maskingKey } : {}),
     requireMutationPlan: args.requireMutationPlan !== false,
+    strictEffectTyping: args.strictEffectTyping !== false,
     ...(args.commitMarkers !== undefined ? { commitMarkers: args.commitMarkers } : {}),
   }
 }
@@ -274,6 +292,7 @@ function createRunContext<TPersistence extends PersistenceProvider>(
     ...environment,
     // Concrete boolean for every run: unset is strict, and nested runs inherit this value.
     requireMutationPlan: environment.requireMutationPlan !== false,
+    strictEffectTyping: environment.strictEffectTyping !== false,
     operationId,
     ...(correlationId !== undefined ? { correlationId } : {}),
     effects: collector,
@@ -297,8 +316,26 @@ function createRunContext<TPersistence extends PersistenceProvider>(
       }))
     },
     addBestEffortEffect: (name, execute) => {
+      if (environment.strictEffectTyping !== false) {
+        throw new UntypedEffectError("Strict effect typing refuses an untyped effect: issue it with commitOnlyEffect or retrySafeEffect and register it with addEffect", { effectName: typeof name === "string" ? name.slice(0, 128) : "" })
+      }
       requireCapability(environment.runtimeCapabilities, "deferredExecution")
       collector.addBestEffortEffect(name, execute)
+    },
+    addCoreEffect: (effect) => {
+      assertIssuedOperationEffect(effect)
+      requireCapability(environment.runtimeCapabilities, "deferredExecution")
+      collector.addBestEffortEffect(effect.name, postCommitRunner(effect))
+    },
+    addEffect: async (effect) => {
+      assertIssuedOperationEffect(effect)
+      if (effect.effectKind === "commit-only") {
+        deferCommitOnly(environment, collector, effect)
+        return
+      }
+      assertAttemptOpen(collector)
+      assertExecutionActive(environment.signal, environment.deadline, environment.services.clock)
+      await effect.run(createRetrySafeEffectContext(environment, operationId, correlationId))
     },
     withPersistence: (persistence) => {
       assertMatchingPersistenceScope(context.persistence, persistence)
@@ -317,6 +354,46 @@ function createRunContext<TPersistence extends PersistenceProvider>(
   return context
 }
 
+/**
+ * Defers a commit-only effect. It is refused, never run early or twice, when the run cannot hold it until commit: the
+ * deferred-execution capability is missing, the deferred budget is spent, or the run no longer accepts effects.
+ */
+function deferCommitOnly(environment: OperationEnvironment, collector: OperationEffectCollector, effect: CommitOnlyEffect): void {
+  if (environment.runtimeCapabilities.deferredExecution !== true) {
+    throw new EffectNotDeferrableError("A commit-only effect needs the deferredExecution runtime capability to be deferred to commit", { reason: "deferred-execution-unavailable", effectName: effect.name })
+  }
+  if (collector.isDisposed) throw new EffectCollectorDisposedError("Operation run has been disposed; late effect registration is not allowed.")
+  if (collector.deferredBudgetExhausted) {
+    throw new EffectNotDeferrableError("A commit-only effect cannot be deferred: the deferred effect budget is spent", { reason: "deferred-budget-exhausted", effectName: effect.name })
+  }
+  collector.addBestEffortEffect(effect.name, postCommitRunner(effect))
+}
+
+/** The pipeline always hands a deferred effect its post-commit context; a missing one is a core bug and fails closed. */
+function postCommitRunner(effect: CommitOnlyEffect): (context?: PostCommitContext) => Promise<void> {
+  return async (context) => {
+    if (context === undefined) throw new ConfigurationError(`Commit-only effect ${effect.name} ran without a post-commit context.`)
+    await effect.run(context)
+  }
+}
+
+/** A retry-safe effect runs inside an attempt: it is refused once the run is disposed or its transaction has closed. */
+function assertAttemptOpen(collector: OperationEffectCollector): void {
+  if (collector.isDisposed) throw new EffectCollectorDisposedError("Operation run has been disposed; late effect registration is not allowed.")
+  if (collector.lifecycleState !== "pre-commit") throw new EffectRegistrationClosedError("A retry-safe effect runs inside the attempt that issues it; the attempt has already committed.")
+}
+
+function createRetrySafeEffectContext(environment: OperationEnvironment & { readonly signal: AbortSignal; readonly deadline: ExecutionDeadline }, operationId: string, correlationId: string | undefined): RetrySafeEffectContext {
+  return Object.freeze({
+    operationId,
+    ...(correlationId !== undefined ? { correlationId } : {}),
+    ...(environment.request !== undefined ? { request: environment.request } : {}),
+    services: environment.services,
+    signal: environment.signal,
+    deadline: environment.deadline,
+  })
+}
+
 export function createPostCommitOperationContext(operation: InternalOperationRunContext): PostCommitContext {
   const restricted: PostCommitContext = {
     operationId: operation.operationId,
@@ -328,6 +405,13 @@ export function createPostCommitOperationContext(operation: InternalOperationRun
     ...(operation.request?.metadata !== undefined ? { metadata: operation.request.metadata } : {}),
     addBestEffortEffect: (name, execute) => {
       operation.addBestEffortEffect(name, async () => execute(restricted))
+    },
+    addEffect: async (effect) => {
+      assertIssuedOperationEffect(effect)
+      if (effect.effectKind !== "commit-only") {
+        throw new EffectRegistrationClosedError("A retry-safe effect cannot be registered after commit: it runs inside the attempt that issues it")
+      }
+      await operation.addEffect(commitOnlyEffect({ name: effect.name, run: async () => effect.run(restricted) }))
     },
   }
   return Object.freeze(restricted)
@@ -389,6 +473,7 @@ export function createMutationOperationContext(operation: InternalOperationRunCo
     invoke,
     addDurableEffect: operation.addDurableEffect.bind(operation),
     addBestEffortEffect: operation.addBestEffortEffect.bind(operation),
+    addEffect: operation.addEffect.bind(operation),
     captureExecutionAuthority: (args: CaptureExecutionAuthorityArgs) => captureOperationExecutionAuthority(operation, plan, args),
   })
 }

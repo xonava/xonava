@@ -7,7 +7,7 @@ import { runOperation, type StandardMutationOperationDefinition } from "@xonava/
 import type { UnversionedEntityDescriptor } from "@xonava/core/persistence"
 import { pgCertificationUrl } from "./database.js"
 import { mapNestedOutboxRecord } from "../shared/nestedDurableEffects.js"
-import { assertDeadlockRetried, assertDeadlockSurfacesWithoutRetry, createBarrier, effectFor, environmentFor, type RetryRow, type WholeOperationRetryHarness } from "../shared/wholeOperationRetry.js"
+import { assertDeadlockRetried, assertEffectTypingUnderDeadlockRetry, assertDeadlockSurfacesWithoutRetry, createBarrier, effectFor, environmentFor, type RetryRow, type WholeOperationRetryHarness } from "../shared/wholeOperationRetry.js"
 import { allowUnrestricted } from "../shared/allowUnrestricted.js"
 
 const items = pgTable("whole_retry_items", { id: text("id").primaryKey(), amount: integer("amount").notNull() })
@@ -50,6 +50,10 @@ describe("PostgreSQL whole-operation retry", () => {
   it("a real deadlock between two operations is retried as a whole: both succeed with one outbox record each", async () => {
     const { attempts } = await assertDeadlockRetried(harness, `pg-deadlock-${Date.now()}`, { maxAttempts: 5, on: ["deadlock", "serialization_failure"], backoff: { initialMs: 10, maxMs: 100 } })
     expect(attempts.first! + attempts.second!).toBeGreaterThanOrEqual(3)
+  }, 30_000)
+
+  it("under a real deadlock retry a retry-safe effect runs once per attempt and a commit-only effect exactly once, after commit", async () => {
+    await assertEffectTypingUnderDeadlockRetry(harness, `pg-effects-${Date.now()}`, { maxAttempts: 5, on: ["deadlock", "serialization_failure"], backoff: { initialMs: 10, maxMs: 100 } })
   }, 30_000)
 
   it("a serializable write-skew conflict is retried as a whole", async () => {

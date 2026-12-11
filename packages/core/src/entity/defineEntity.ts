@@ -16,9 +16,11 @@ import { EXECUTION_SCOPE_ID_PREFIX } from "../spec/authority"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 import { compileEntity, defaultEntityNamespace, type CompiledEntityDefinition } from "./compileEntity"
 import type { EntityLifecyclePolicy } from "./lifecycle"
+import type { EntityReadConsistencyConfig } from "./readConsistencyPolicy"
 import type { FieldDataClassifications } from "../domain/dataClassification"
 import type { DurableCodecRegistry } from "../serialization/durableCodec"
 import { ENTITY_DEFINITION_BRAND, registerEntityDefinition } from "./brands"
+import type { EntityIncludeAllowlist, EntityRelations, IncludeBudget, NoIncludes, NoRelations } from "./relations"
 
 export type CrudRouteKey = "list" | "detail" | "create" | "update" | "delete"
 
@@ -128,7 +130,7 @@ export interface ListQueryInput {
 
 export type CrudMutationHookOperation = Omit<
   MutationOperationContext,
-  "persistence" | "enforceAbac" | "invoke" | "addDurableEffect" | "addBestEffortEffect" | "captureExecutionAuthority"
+  "persistence" | "enforceAbac" | "invoke" | "addDurableEffect" | "addBestEffortEffect" | "addEffect" | "captureExecutionAuthority"
 > & { readonly persistence: ReadOnlyPersistenceProvider }
 
 export type CrudReadHookOperation = Pick<
@@ -230,6 +232,8 @@ export interface EntityDefinitionInput<
   TDetailRow = TRow,
   TIdParams = unknown,
   TListQuery = unknown,
+  TRelations extends EntityRelations<TRow> = NoRelations,
+  TIncludes extends EntityIncludeAllowlist = NoIncludes,
 > {
 moduleKey: string
   entity: EntityDescriptor<TRow>
@@ -250,6 +254,12 @@ moduleKey: string
   filterFieldMeta?: Record<string, FilterFieldMeta>
   listDefaults?: EntityListDefaults
   /**
+   * The read consistency classes each HTTP read route accepts through the `consistency` query parameter, the floor on a
+   * `bounded-stale` request's `maxLagMs`, and whether a bounded-stale read may fall back to the primary. Additive: a route
+   * left undeclared accepts `strong`, `session` and `eventual`, as before.
+   */
+  readConsistency?: EntityReadConsistencyConfig
+  /**
    * Optimistic concurrency. Required when `update` or `delete` routes are
    * enabled (see {@link EntityRouteConfig}); the effective concurrency field
    * must be a declared numeric field.
@@ -259,6 +269,18 @@ moduleKey: string
   dataClassification?: FieldDataClassifications<TRow>
   durableCodecs?: DurableCodecRegistry
   persistenceSource?: string
+  /**
+   * Relations to other entities, by key. See {@link EntityRelationInput}. Additive: an entity without relations behaves as before.
+   * Names, kinds and target types are carried in the definition's type (`CompiledEntityDefinition`'s `TRelations`).
+   */
+  relations?: TRelations
+  /**
+   * The include paths each read route accepts through the `include` query parameter. A route without a list accepts none.
+   * The literal paths are carried in the definition's type (`TIncludes`), so the typed client accepts only these.
+   */
+  includes?: TIncludes
+  /** Per-entity include budget (depth, relations, lookups, fan-out, rows), counted across the whole include tree. */
+  includeLimits?: Partial<IncludeBudget>
 }
 
 export interface EntityDefinition<
@@ -288,11 +310,15 @@ export interface EntityDefinition<
   sortableColumns: string[]
   filterFieldMeta?: Record<string, FilterFieldMeta>
   listDefaults?: EntityListDefaults
+  readConsistency?: EntityReadConsistencyConfig
   optimisticConcurrency?: EntityOptimisticConcurrencyConfig<TRow>
   lifecycle: EntityLifecyclePolicy<TRow>
   dataClassification: FieldDataClassifications<TRow>
   durableCodecs: DurableCodecRegistry
   persistenceSource: string
+  relations?: EntityRelations<TRow>
+  includes?: EntityIncludeAllowlist
+  includeLimits?: Partial<IncludeBudget>
 }
 
 /** Runtime marker preventing CRUD construction from accepting an unvalidated object. */
@@ -324,6 +350,11 @@ function assertKnownKeys(entityName: string, section: string, value: object | fa
   if (unknown.length > 0) {
     throw new ConfigurationError(`Entity "${entityName}" ${section} has unknown key(s): ${unknown.join(", ")}. Allowed: ${known.join(", ")}.`)
   }
+}
+
+/** Keeps keys the includes section does not define, so validateEntity can refuse them instead of this normalization dropping them. */
+function unknownKeys(includes: object): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(includes).filter(([key]) => key !== "list" && key !== "detail"))
 }
 
 function normalizeRoutes(routes?: Partial<EntityRouteConfig>): EntityRouteConfig {
@@ -371,9 +402,11 @@ export function defineEntity<
   TDetailRow = TRow,
   TIdParams = unknown,
   TListQuery = unknown,
+  const TRelations extends EntityRelations<TRow> = NoRelations,
+  const TIncludes extends EntityIncludeAllowlist = NoIncludes,
 >(
-  input: EntityDefinitionInput<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery>,
-): CompiledEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery> {
+  input: EntityDefinitionInput<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery, TRelations, TIncludes>,
+): CompiledEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery, TRelations, TIncludes> {
   if (input.audit && Object.hasOwn(input.audit, "enabled")) throw new ConfigurationError(`Entity "${input.entity.name}" audit must use false or a configuration object without enabled.`)
   assertKnownKeys(input.entity.name, "audit", input.audit, AUDIT_KEYS)
   assertKnownKeys(input.entity.name, "routes", input.routes, ROUTE_KEYS)
@@ -382,6 +415,9 @@ export function defineEntity<
   if (input.cache && typeof input.cache.tag === "string" && input.cache.tag.startsWith(TENANT_CACHE_TAG_PREFIX)) throw new ConfigurationError(`Entity "${input.entity.name}" cache tag must not start with the reserved "${TENANT_CACHE_TAG_PREFIX}" prefix.`)
   if (input.cache && Object.hasOwn(input.cache, "enabled")) throw new ConfigurationError(`Entity "${input.entity.name}" cache must use false or a configuration object without enabled.`)
   if (input.idempotency && Object.hasOwn(input.idempotency, "required")) throw new ConfigurationError(`Entity "${input.entity.name}" idempotency must use false or a configuration object without required.`)
+  // Rebuilt below from known keys, so a malformed section must be refused before it is normalized away.
+  if (input.includes !== undefined && (input.includes === null || typeof input.includes !== "object" || Array.isArray(input.includes))) throw new ConfigurationError(`Entity "${input.entity.name}" has invalid includes.`)
+  if (input.includeLimits !== undefined && (input.includeLimits === null || typeof input.includeLimits !== "object" || Array.isArray(input.includeLimits))) throw new ConfigurationError(`Entity "${input.entity.name}" has invalid include limits.`)
   const routes = normalizeRoutes(input.routes)
   const concurrencyVersionField = input.optimisticConcurrency?.versionField
   if (input.entity.versionField !== undefined &&
@@ -431,14 +467,19 @@ export function defineEntity<
     sortableColumns: input.sortableColumns ? [...input.sortableColumns] : [],
     ...(input.filterFieldMeta !== undefined ? { filterFieldMeta: cloneAndFreezeDefinition(input.filterFieldMeta) } : {}),
     ...(input.listDefaults !== undefined ? { listDefaults: cloneAndFreezeDefinition(input.listDefaults) } : {}),
+    ...(input.readConsistency !== undefined ? { readConsistency: cloneAndFreezeDefinition(input.readConsistency) } : {}),
     ...(input.optimisticConcurrency !== undefined ? { optimisticConcurrency: cloneAndFreezeDefinition(input.optimisticConcurrency) } : {}),
     lifecycle: cloneAndFreezeDefinition(input.lifecycle ?? { kind: "hard-delete" }),
     dataClassification: cloneAndFreezeDefinition(input.dataClassification ?? {}) as FieldDataClassifications<TRow>,
     durableCodecs: cloneAndFreezeDefinition(input.durableCodecs ?? {}),
     persistenceSource: input.persistenceSource ?? "primary",
+    ...(input.relations !== undefined ? { relations: cloneAndFreezeDefinition(input.relations) } : {}),
+    ...(input.includes !== undefined ? { includes: cloneAndFreezeDefinition({ ...(input.includes.list !== undefined ? { list: [...input.includes.list] } : {}), ...(input.includes.detail !== undefined ? { detail: [...input.includes.detail] } : {}), ...unknownKeys(input.includes) }) } : {}),
+    ...(input.includeLimits !== undefined ? { includeLimits: cloneAndFreezeDefinition({ ...input.includeLimits }) } : {}),
   }
 
   Object.defineProperty(normalized, ENTITY_DEFINITION_BRAND, { value: true, enumerable: false })
   registerEntityDefinition(normalized)
-  return compileEntity(normalized as BrandedEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery>)
+  // The relation and include types are carried by the type only: the compiled value is the one `compileEntity` returns.
+  return compileEntity(normalized as BrandedEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery>) as CompiledEntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery, TRelations, TIncludes>
 }

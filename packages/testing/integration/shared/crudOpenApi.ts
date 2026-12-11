@@ -32,7 +32,7 @@ const widgetCreateBody = z.object({ ...writable, note: writable.note.optional() 
 const widgetUpdateBody = z.object(writable).partial()
 
 const methods = { list: "GET", detail: "GET", create: "POST", update: "PATCH", delete: "DELETE" } as const
-function binding(moduleKey: string, prefix: string, action: keyof typeof methods, path: string, exposure: "authenticated" | "public"): CompiledRouteBinding {
+export function binding(moduleKey: string, prefix: string, action: keyof typeof methods, path: string, exposure: "authenticated" | "public"): CompiledRouteBinding {
   const item = action === "detail" || action === "update" || action === "delete"
   return Object.freeze({
     routeKey: `${prefix}.${action}`, definitionVersion: 1, transport: "http" as const, method: methods[action], pathTemplate: item ? `${path}/:id` : path, exposure,
@@ -47,7 +47,7 @@ function binding(moduleKey: string, prefix: string, action: keyof typeof methods
   })
 }
 
-function normalization(routeBindings: FrameworkRequestNormalization["routeBindings"], moduleKey: string): FrameworkRequestNormalization {
+export function normalization(routeBindings: FrameworkRequestNormalization["routeBindings"], moduleKey: string): FrameworkRequestNormalization {
   const session = trustedSession({ kind: "tenant", tenantId: TENANT })
   const directory: CompiledScopeResolverBinding = {
     key: "directory", definitionVersion: 1, allowedTargetKinds: ["tenant"],

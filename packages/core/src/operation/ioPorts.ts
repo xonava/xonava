@@ -8,17 +8,22 @@ import type { InboxPort } from "../events/durability/inbox"
 import type { LeasePort } from "../events/durability/lease"
 import type { OutboxSink } from "../events/durability/outbox"
 import type { EventPublisher, OutboxStore } from "../events/durability/outboxStore"
+import type { OutboxAdminPort } from "../events/durability/outboxAdmin"
 import type { JobProgressPort } from "../execution/jobProgress"
 import type { JobProgressRetentionPort, JobRetentionPort } from "../execution/jobRetention"
 import type { ScheduleQuarantineAdmin, ScheduleStore } from "../execution/scheduleStore"
 import type { JobStore } from "../execution/types"
+import type { JobAdminPort } from "../execution/jobAdmin"
 import type { VersionedBulkPersistence } from "../persistence/bulk"
 import type { PessimisticLockingRepository, UnversionedRepository } from "../persistence/provider"
 import type { AtomicRateLimitStore } from "../rate-limit/rateLimit"
+import type { SourceLagPort } from "../persistence/readSource"
 import type { SequenceStore } from "../sequence/types"
 import type { TemporalHistoryStore } from "../temporal/types"
 import type { WorkflowStore } from "../workflow/store"
 import type { WorkflowSignalRetentionPort } from "../workflow/signalRetention"
+import type { WorkflowAdminPort } from "../workflow/workflowAdmin"
+import type { AdminJobBatchPlans, AdminOutboxBatchPlans, AdminWorkflowBatchPlans } from "../admin/config"
 import type { IoSpec } from "./ioGuard"
 
 /*
@@ -89,6 +94,14 @@ export const JOB_STORE_IO: IoSpec<JobStore> = Object.freeze({
   claimDue: ARGS, start: ARGS, renewLease: ARGS, markSucceeded: ARGS, markRetrying: ARGS, markFailed: ARGS, release: ARGS,
   cancel: ARGS, findPending: ARGS, countWithoutAuthority: ARGS,
 })
+/** The operator ports: a job store's listing and requeue (args style, like the job store), a workflow store's listing and reopen, an outbox store's listing and requeue. */
+export const JOB_ADMIN_IO: IoSpec<JobAdminPort> = Object.freeze({ list: ARGS, requeue: ARGS })
+export const WORKFLOW_ADMIN_IO: IoSpec<WorkflowAdminPort> = Object.freeze({ list: 1, reopenCompensation: 2 })
+export const OUTBOX_ADMIN_IO: IoSpec<OutboxAdminPort> = Object.freeze({ list: 1, requeue: 1 })
+/** The atomic-batch planners of an operator tool's ports (`atomicBatchAdminPorts`): every call takes one arguments object. */
+export const JOB_ADMIN_BATCH_IO: IoSpec<AdminJobBatchPlans> = Object.freeze({ requeue: ARGS, cancel: ARGS, prune: ARGS })
+export const WORKFLOW_ADMIN_BATCH_IO: IoSpec<AdminWorkflowBatchPlans> = Object.freeze({ reopenCompensation: ARGS })
+export const OUTBOX_ADMIN_BATCH_IO: IoSpec<AdminOutboxBatchPlans> = Object.freeze({ requeue: ARGS, prune: ARGS })
 export const JOB_RETENTION_IO: IoSpec<JobRetentionPort & JobProgressRetentionPort> = Object.freeze({ prune: 1 })
 export const JOB_PROGRESS_IO: IoSpec<JobProgressPort> = Object.freeze({ read: 1, write: 3 })
 
@@ -103,6 +116,9 @@ export const WORKFLOW_SIGNAL_RETENTION_IO: IoSpec<WorkflowSignalRetentionPort> =
 
 export const SEQUENCE_STORE_IO: IoSpec<SequenceStore> = Object.freeze({ next: 3 })
 export const TEMPORAL_HISTORY_IO: IoSpec<TemporalHistoryStore> = Object.freeze({ append: 1, saveSnapshot: 1, latestSnapshot: 2, revisions: 2 })
+
+/** The replication-lag port a replica reports through: `readLag(io?)`. */
+export const SOURCE_LAG_IO: IoSpec<SourceLagPort> = Object.freeze({ readLag: 0 })
 
 /** Every port's `io` slots by name, for adapters and conformance suites that guard or test a port they hold. */
 export const IO_PORT_SPECS = Object.freeze({
@@ -121,10 +137,17 @@ export const IO_PORT_SPECS = Object.freeze({
   lease: LEASE_IO,
   jobStore: JOB_STORE_IO,
   jobRetention: JOB_RETENTION_IO,
+  jobAdmin: JOB_ADMIN_IO,
+  workflowAdmin: WORKFLOW_ADMIN_IO,
+  outboxAdmin: OUTBOX_ADMIN_IO,
+  jobAdminBatch: JOB_ADMIN_BATCH_IO,
+  workflowAdminBatch: WORKFLOW_ADMIN_BATCH_IO,
+  outboxAdminBatch: OUTBOX_ADMIN_BATCH_IO,
   jobProgress: JOB_PROGRESS_IO,
   scheduleStore: SCHEDULE_STORE_IO,
   workflowStore: WORKFLOW_STORE_IO,
   workflowSignalRetention: WORKFLOW_SIGNAL_RETENTION_IO,
   sequenceStore: SEQUENCE_STORE_IO,
   temporalHistory: TEMPORAL_HISTORY_IO,
+  sourceLag: SOURCE_LAG_IO,
 })

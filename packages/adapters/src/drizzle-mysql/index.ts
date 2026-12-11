@@ -19,3 +19,5 @@ export type { PredicateCompilerOptions, PredicateDialect } from "../drizzle-shar
 export * from "./defineDrizzleEntity"
 export * from "./frameworkSchemaVersion"
 export * from "./legacyIdempotencyScopes"
+export * from "./mysqlOperationBinding"
+export * from "./mysqlReadSource"

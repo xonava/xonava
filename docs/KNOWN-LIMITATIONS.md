@@ -84,6 +84,7 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | MySQL      | `0011_utc_timestamp_defaults.sql`      | Yes (0.5.0); changes six `DATETIME(3)` column defaults from `CURRENT_TIMESTAMP(3)` to `(UTC_TIMESTAMP(3))` so a row inserted without an explicit time gets UTC in any session zone. Metadata only (no rebuild). Needs MySQL 8.0.13 or later (expression defaults); apply it after `0010` |
 | PostgreSQL | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; the schedule store requires both in its column map since 0.5.0), and `closed_at` and `closed_reason` to `workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them); apply it after `0010` |
 | D1         | `0011_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules` (map them as `quarantinedAt` and `quarantineReason`; the schedule store requires both in its column map since 0.5.0), and `closed_at_ms` and `closed_reason` to `framework_workflow_signals` with the pending index that excludes closed receipts (the workflow store reads them), and creates `job_progress`, the table the D1 job progress store uses (copying the progress rows of jobs that exist in `jobs`); apply it after `0010` |
+| D1         | `0012_assertion_retention.sql`         | Yes (0.6.1; the schema version check lists it); adds `created_at_ms` to `idempotency_assertions` (map it as `createdAtMs`; the Drizzle export does), which the batches now stamp and the guard retention prune reads; apply it after `0011` (see [Upgrading to 0.6.1](#upgrading-to-061-d1-guard-row-retention)) |
 | MySQL      | `0012_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules`, which the schedule store reads, and `closed_at` and `closed_reason` to `workflow_signals` with the key that excludes closed receipts (the workflow store reads them; the key swap rebuilds that index), and `created_at` to `outbox` (`DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3))`, backfilled from `occurred_at`; needs MySQL 8.0.13 or later); apply it once, after `0011` |
 | MySQL      | `0013_idempotency_scope_width.sql`     | Yes (0.5.0; the schema version check lists it); widens `idempotency.scope`, `jobs.idempotency_scope` and `outbox.idempotency_scope` from `VARCHAR(255)` to `VARCHAR(512)` (a tenant HTTP write scope holds the tenant's scope id twice). Rebuilds the `(scope, key)` keys in place (plan the window on large tables); `(512 + 255) x 4 = 3068` bytes stays within InnoDB's 3072-byte key limit. Apply it after `0012`, before 0.5.0 workers write |
 
@@ -212,6 +213,48 @@ Integration tests check them against the shipped migrations on every database. L
   drizzle-kit migration.
 - **D1 text primary keys** are declared `NOT NULL` by drizzle-kit; the reference files leave them nullable
   (SQLite's legacy rule). The stores never write a `NULL` key, so both behave the same.
+
+### Upgrading to 0.7.0: strict effect typing
+
+**What fails now.** `strictEffectTyping` defaults to on, as `requireMutationPlan` did in 0.5.0. An operation that calls
+`addBestEffortEffect(name, fn)` now fails with `UntypedEffectError` (`UNTYPED_EFFECT`, `details.effectName`) when it
+registers the effect, so the operation fails before commit and the effect never runs. This applies to mutation,
+atomic-batch preparation and post-commit contexts, and nested operations inherit it. Only an explicit `false` opts out.
+Framework code (audit, nested operations, the CRUD handlers) already issues typed effects and needs no change.
+
+**How to upgrade.** Either choice keeps the effect's behaviour (it runs once after commit and is discarded when its
+attempt is retried or rolled back):
+
+1. Convert each call (recommended):
+
+   ```ts
+   // before
+   operation.addBestEffortEffect("notify", async () => { await notify(order) })
+   // after
+   import { commitOnlyEffect } from "@xonava/core/operation"
+   await operation.addEffect(commitOnlyEffect({ name: "notify", run: async () => { await notify(order) } }))
+   ```
+
+   Use `retrySafeEffect` instead for an idempotent effect that should run inside each attempt. Remember to `await`
+   `addEffect`.
+2. Or opt out while you migrate: `createOperationContext({ ..., strictEffectTyping: false })`.
+
+### Upgrading to 0.6.1: D1 guard row retention
+
+Every D1 atomic batch that runs a conditional write (a mutation-assertion guard on update and delete) or an idempotency commit writes one
+row to `idempotency_assertions`, and no statement deleted one: the table grew with every committed update, delete and idempotent commit.
+`0012` adds `created_at_ms` (nullable, epoch milliseconds, no default, so no rows are rewritten), and the batches stamp it. The new
+`assertionRetentionPrune` (`@xonava/core/execution`) over `createDrizzleD1AssertionRetention` (`@xonava/adapters/drizzle-d1`) deletes
+guard rows older than a window you choose, at most `limit` per call, and it is opt-in: nothing is deleted until you schedule it.
+
+- **Apply `0012` before you run 0.6.1 workers.** The guard insert of 0.6.1 writes `created_at_ms`, and the schema version check with `columns: true`
+  compares the column. The statement is not re-runnable on its own (SQLite cannot guard `ADD COLUMN`): apply it once.
+- **Rows written before `0012` are NULL.** A NULL `created_at_ms` is treated as expired, so the first run after the upgrade
+  drains the backlog in bounded batches.
+- **Nothing reads a guard row.** The ownership fence checks `idempotency_receipts`, and a batch checks its own guard within the same statement group,
+  so pruning a guard row cannot change the outcome of a batch in flight (an integration test prunes every guard row and overlaps prunes with running
+  batches). Choosing the window is still your decision.
+- **Not evidence.** Unlike audit records, guard rows carry no business meaning, so there is no default window and no compliance rule attached.
 
 ### Upgrading to 0.5.0: idempotency scopes
 
@@ -480,6 +523,13 @@ These differences are intentional. The differential suites accept exactly these 
   [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); without it callers must retry the
   whole transaction themselves. Committed numbers stay gapless and unique; a rolled-back allocation restores the
   counter.
+- **Effect typing is strict by default since 0.7.0.** `strictEffectTyping` is on unless you set `strictEffectTyping: false`, so
+  the untyped `addBestEffortEffect` is refused with `UntypedEffectError`; only effects issued by `retrySafeEffect` and
+  `commitOnlyEffect` register ([spec](spec/operations.md#effect-typing-retry-safe-and-commit-only-normative); see
+  [Upgrading to 0.7.0](#upgrading-to-070-strict-effect-typing)). Core types the effects it issues, not the side effects of user code: an external call made directly inside
+  `execute` is not an effect and runs once per attempt under whole-operation retry, so issue it as a `commit-only` effect
+  (or make it idempotent and issue it as `retry-safe`). A `retry-safe` effect is trusted to be idempotent: core runs it once
+  per attempt and cannot check that.
 - **No savepoints.** A nested operation can never commit on its own: a failed child aborts the whole root
   transaction, even when the parent catches the error (the `abort-parent` invariant in
   [operations](spec/operations.md#nested-atomicity-abort-parent-normative)). A child that must be able to fail
@@ -528,6 +578,17 @@ existing `signal` and numeric `deadline` options. The atomic-batch execution met
 - **Handlers are not run inside the span.** The bridge does not make a framework span the active OpenTelemetry context, so spans created by a handler's own instrumentation (for example a database client) are siblings, not children, unless you pass the context yourself.
 - **No metrics, no span links.** A consumer span is a child of the producer's append span; fan-out and batching links are not modelled.
 
+### OpenFeature
+
+- **Scalar flags only.** Xonava facts are boolean, string or finite number. An OpenFeature object flag cannot be bridged in either direction (`resolveObjectEvaluation` is `TYPE_MISMATCH`; `createOpenFeatureFlagProvider` declares only the three scalar types).
+- **Flags are declared up front.** OpenFeature needs the value type and a default per evaluation, and a Xonava provider is asked by key alone, so `createOpenFeatureFlagProvider` serves only the flags listed in `flags`. There is no discovery of a vendor's flags.
+- **The vendor call is not cancelled.** A deadline (default 2000 ms) fails the evaluation with `TimeoutError`, but the OpenFeature client call keeps running to completion in the background. `FeatureFlagContext` carries no `AbortSignal` or deadline of its own.
+- **No caching or change events.** Every evaluation calls the vendor; the bridge does not cache, subscribe to OpenFeature provider events or invalidate facts. `ttlMs` only stamps `expiresAt` so a caller that caches knows when to re-evaluate. OpenFeature's `track()` API is not bridged.
+- **Only core's context mapping reaches the vendor.** Evaluation context is the flat mapping in `docs/spec/feature-flags.md`; OpenFeature client, transaction and invocation contexts are merged by the SDK before the provider sees them, and the Xonava-side provider refuses any value that is not a scalar (a `Date` or object in the API context makes the evaluation `INVALID_CONTEXT`).
+- **The flat context is trusted server input.** `createXonavaOpenFeatureProvider` rebuilds the scope from `xonava.scope.id`; an OpenFeature caller that can set that key chooses the scope. Build the context from the operation (`featureFlagContextFromOperation`), never from request input. Feature facts are not authorization.
+- **Telemetry.** The hook and the bridge both emit `feature_flag.evaluated`; registering the hook on a client that is already bridged with the same telemetry port reports each evaluation twice. Logging goes through the telemetry port only.
+- **Tested against `@openfeature/server-sdk` 1.23.** The peer range is `^1.23.0`; the web SDK is not supported.
+
 ## Authorization
 
 - **Strict mutation authority and atomic-batch.** Strict mutation authority is the default from 0.5.0
@@ -548,7 +609,7 @@ existing `signal` and numeric `deadline` options. The atomic-batch execution met
   `Date` or byte array inside them is copied, not frozen). D1 caveats: every update or delete adds a guard
   statement, so a batch holds about half as many of them as `maxBatchItems` (100) suggests and is refused
   by the limit check before it runs; the guard row (`__mutation__` in the assertion table) of a committed
-  update or delete stays behind and is not pruned by the framework; update and delete need
+  update or delete is kept until you schedule `assertionRetentionPrune` (0.6.1; see [upgrading to 0.6.1](#upgrading-to-061-d1-guard-row-retention)); update and delete need
   `mutationAssertionTable` (inserts do not); D1's JSON transport carries neither integers beyond 2^53 nor
   byte arrays. MySQL counts a matched row, so an update that changes nothing is still a match. PostgreSQL
   and MySQL offer the capability outside a transaction only, and their audit, outbox, idempotency and
@@ -611,8 +672,30 @@ None at present.
   scope id. A tenant requester finds its tenant's jobs; a platform or system requester carries no scope key, so it finds jobs
   under the framework default key (`default` / `framework`) only. Enqueueing is unaffected: the unique
   `(idempotency_scope, idempotency_key)` index still returns the existing job for a repeated enqueue under any key.
+- **Read consistency classes** ([spec](spec/query.md#read-consistency-classes)). `transaction` is declared in code only: over HTTP it
+  is refused with 400, because a single list or detail read runs outside an operation transaction. `bounded-stale` is requested
+  over HTTP only on a route that allows it, and a read that declares a class is never served from the response cache. A repository proves `strong` only until its
+  provider is given a `readSource`; opting in with `primaryReadSource()` also proves `session`, `eventual` and `bounded-stale`
+  (lag zero), and a transaction-scoped repository serves every class from the transaction. D1 has one source and no
+  interactive transaction: `d1ReadSource()` proves everything but `transaction`, which is always refused. `session` is
+  proven only by a primary (there is no session token). The lag ports are measurements, not guarantees: PostgreSQL reports
+  time since the last replayed transaction, so an idle replica reads as lagging (never as caught up when it is not);
+  MySQL reports `Seconds_Behind_Source` at one-second granularity and reports unknown for a server that is not replicating
+  or whose replication threads are stopped. A promoted read inside a transaction whose source is not among the read
+  model's sources is refused, not read from a replica. Replica routing is not part of the certificate sets (see
+  [Certification scope](#certification-scope)).
 - **Outbox table retention.** Outbox table rows are deleted only once the delivery store reports
   their event published, so keep that retention shorter than the delivery-record retention.
+
+- **Includes** (see [relations](spec/relations.md)): the root and each include lookup are separate reads, so they
+  share no snapshot; a concurrent write can show a parent without a child that just appeared. Under a declared read consistency they do read from the same source as the root (a replica or the primary), but still not from one snapshot. Include lookups are not
+  counted by the target's own rate limits, only by the include budget. Included rows bypass the read cache. Targets
+  with `projectResult` hooks cannot be included. Index the target's `targetKey` (with the tenant column first for a
+  tenant-scoped entity); the framework does not create indexes. A request with `include` to a route that has no
+  allowlist is 400, where earlier versions ignored the parameter. The typed client infers included relations only from
+  a definition whose relation types TypeScript can infer or that carries them as explicit type arguments; a definition
+  declared with explicit row type arguments alone needs the override type argument on the read (see
+  [typed relations](spec/relations.md#typed-relations)).
 
 ## Jobs and schedules
 
@@ -688,3 +771,17 @@ None at present.
 - **Delivery and lease rows are unchanged, so the fence is derived.** The inbox, outbox and lease stores persist their claim as JSON (`token` / `owner`, `claimToken`); the fence is built from it (`inboxClaimFence`, `outboxClaimFence`, `FencedLease.fence`) rather than stored. Adapters for other databases do the same.
 - **Idempotency is not part of this abstraction.** The reservation token and the finalizer claim token bind a request fingerprint and a pending invalidation, not a lease owner, so `IdempotencyPort` and `IdempotencyFinalizationPort` keep their string tokens.
 - **Boolean ports cannot say why.** `renewLease`, `renewScheduleLease`, `advanceSchedule`, `releaseSchedule` and the workflow methods return `false` for a refused fence; callers that need to tell fencing from an expired lease or a missing row must read the row.
+
+## Operations CLI
+
+The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec](spec/admin.md)) have these limits:
+
+- **On D1 four actions are still refused.** D1 has no interactive transactions, so the job retry and cancel, workflow retry and outbox retry and prune actions run as one atomic D1 batch with their audit record (`atomicBatchAdminPorts`, `createD1JobAdminBatch`, `createD1WorkflowAdminBatch`, `createD1OutboxAdminBatch`). `workflows.cancel` (it also closes a variable set of pending signal receipts, and a concurrent signal insert does not touch the instance row, so a race cannot be guarded) and the three prunes whose prunability depends on another table's row (`jobs.prune-progress`, `workflows.prune-signals`, `outbox.prune-table`) are refused with a configuration error (exit 6) before anything is touched. A D1 prune is one bounded batch of at most 49 rows (100 statements, two per delete plus the audit record); run it again for more. The application's authorization plan must list `D1_ADMIN_WRITABLE_FIELDS` as writable.
+- **A prune is one batch per transaction**, each with its own audit record (at most `--limit` rows, at most `--max-batches` batches); a failure or Ctrl-C stops it at a batch boundary and the batches already done stay deleted and audited. On D1 a prune is one atomic batch of at most 49 rows (`--max-batches` has no effect); run it again while `moreRemaining` is true.
+- **Denied actions are not audited**, consistent with the core pipeline: it authorizes before the transaction and audits only operations that ran.
+- **Job retry** applies to `failed` and `dead_letter` jobs only, and resets the attempt count. A job that is `running`, `pending` or `retrying` is never touched.
+- **Workflow retry** reopens compensation of a `compensation_failed` instance only. A `failed` workflow (its steps exhausted) cannot be restarted; start a new instance.
+- **Outbox retry** requeues a `dead_lettered` delivery only. There is no outbox cancel: a pending delivery is published or dead-lettered by the delivery runner.
+- **Listing order** is by id (jobs newest first, workflow instances and outbox deliveries ascending), not by creation time of the work; a row inserted behind the cursor while paging is not shown in that listing.
+- **Cancelling a job with a live lease** requires `--force` and fences the worker out; work the worker already did is not undone.
+- The CLI is not a daemon and keeps no state: scripts must read the exit code (and `--json`) of each command.

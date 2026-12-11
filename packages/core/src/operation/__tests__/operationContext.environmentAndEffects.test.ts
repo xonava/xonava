@@ -52,7 +52,7 @@ function outbox(extra: Record<string, unknown> = {}): Record<string, unknown> {
 }
 
 function environment(overrides: Record<string, unknown> = {}) {
-  return createOperationContext({ persistence, runtimeCapabilities: enabled, clock, idGenerator: () => "gen-1", ...overrides } as never)
+  return createOperationContext({ persistence, runtimeCapabilities: enabled, clock, idGenerator: () => "gen-1", strictEffectTyping: false, ...overrides } as never)
 }
 
 describe("operation environment", () => {

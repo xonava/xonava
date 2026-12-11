@@ -1,5 +1,6 @@
 import { ZodError } from "zod"
 import { FrameworkCoreError, PublicBusinessError, SchemaValidationError, type FrameworkCoreErrorCode } from "@xonava/core/domain"
+import { ReadConsistencyUnprovableError } from "@xonava/core/query"
 import { InvalidJsonError, RequestBodyNotAcceptedError, RequestBodyTooLargeError, UnsupportedMediaTypeError } from "./requestBody"
 
 export function frameworkJson<T>(data: T, init: ResponseInit = {}) {
@@ -60,7 +61,7 @@ const HTTP_STATUS_BY_FRAMEWORK_CODE: Readonly<Record<FrameworkCoreErrorCode, num
   PERSISTENCE_ERROR: 500, RUNTIME_CAPABILITY_REQUIRED: 500, CONFIGURATION_ERROR: 500,
   INVALID_POLICY_CONFIGURATION: 500, AUDIT_SINK_MISSING: 500, AUDIT_ACTOR_MISSING: 500,
   OUTBOX_SINK_MISSING: 500, OPERATION_CONTEXT_INACTIVE: 500, EFFECT_REGISTRATION_CLOSED: 500,
-  EFFECT_COLLECTOR_DISPOSED: 500, EFFECTS_ALREADY_DRAINED: 500,
+  EFFECT_COLLECTOR_DISPOSED: 500, EFFECTS_ALREADY_DRAINED: 500, UNTYPED_EFFECT: 500, EFFECT_NOT_DEFERRABLE: 500,
   TIMEOUT: 504, UNAVAILABLE: 503, CANCELLED: 503,
   REQUIRED_HEADER_MISSING: 400, PRECONDITION_REQUIRED: 428, IDEMPOTENCY_KEY_NOT_ALLOWED: 400,
 })
@@ -116,6 +117,15 @@ export function createFrameworkErrorHandler(options: FrameworkErrorHandlerOption
         code: "VALIDATION_ERROR",
         details: error.issues.map(sanitizeIssue),
       }, { status: 400 })
+    }
+
+    // A replica that cannot prove the requested bound right now: the same request may succeed once it catches up.
+    if (error instanceof ReadConsistencyUnprovableError && (error.reason === "lag-exceeded" || error.reason === "lag-unknown")) {
+      const exceeded = error.reason === "lag-exceeded"
+      return json(
+        { error: exceeded ? "Read replica lag exceeds the requested bound" : "Read replica lag could not be determined", code: exceeded ? "READ_LAG_EXCEEDED" : "READ_LAG_UNKNOWN" },
+        { status: 503, headers: { "Retry-After": String(DEFAULT_UNAVAILABLE_RETRY_AFTER_SECONDS) } },
+      )
     }
 
     if (error instanceof FrameworkCoreError) {

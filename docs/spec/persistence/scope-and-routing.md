@@ -12,7 +12,7 @@ Current rule, not a recommendation: the CRUD handlers guard tenant and applicati
 
 ## Routing requirements
 
-A datasource route binds a trusted datasource identity and authority. Routing MUST reject caller-selected sources not authorized by the compiled plan. Required read consistency and transaction/capability needs MUST be checked before execution. Cross-source reads MUST declare consistency and partial-failure behavior; cross-source atomicity MUST NOT be implied without a coordinating guarantee.
+A datasource route binds a trusted datasource identity and authority. Routing MUST reject caller-selected sources not authorized by the compiled plan. Required read consistency and transaction/capability needs MUST be checked before execution; a read that needs `transaction` or `bounded-stale` resolves through the router's `resolveRead`, which selects the source and proves the class ([read consistency classes](../query.md#read-consistency-classes)). Cross-source reads MUST declare consistency and partial-failure behavior; cross-source atomicity MUST NOT be implied without a coordinating guarantee.
 
 ## Security and errors
 

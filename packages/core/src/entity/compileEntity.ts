@@ -1,4 +1,5 @@
 import { ConfigurationError } from "../domain"
+import type { EntityIncludeAllowlist, EntityRelations, NoIncludes, NoRelations, RELATION_TYPES } from "./relations"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
 import type { RuntimeCapabilities } from "../bootstrap/runtimeCapabilities"
 import type {
@@ -70,7 +71,16 @@ export type CompiledEntityDefinition<
   TDetailRow = TRow,
   TIdParams = unknown,
   TListQuery = unknown,
+  TRelations extends EntityRelations<TRow> = NoRelations,
+  TIncludes extends EntityIncludeAllowlist = NoIncludes,
 > = EntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery> & {
+  /**
+   * Type-level only, never present at runtime: the relations by name, kind and target (a thunk, so cycles work) and the
+   * literal include allowlists, as `defineEntity` inferred them. They live under a symbol key because `relations` and
+   * `includes` are already keyed by plain strings on the definition, and intersecting those with a literal type would
+   * widen the relation names back to `string`.
+   */
+  readonly [RELATION_TYPES]?: { readonly relations: TRelations; readonly includes: TIncludes }
   readonly primaryKey: keyof TRow & string
   readonly versionField?: keyof TRow & string
   readonly tenantField?: keyof TRow & string

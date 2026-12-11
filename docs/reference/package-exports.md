@@ -7,10 +7,11 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | Subpath | Purpose / major surface |
 |---|---|
 | `@xonava/core` | Small entity compilation and operation execution surface |
+| `@xonava/core/admin` | Operator actions behind the `xonava` CLI: `defineOperationsConfig`, `createAdminRunner`, `parseAdminAction`, `AdminPortsBinding`, `staticAdminPorts`, `atomicBatchAdminPorts` (ports that plan atomic-batch commands, for D1), `MAX_BATCH_ATTEMPTS`, the `Admin*BatchPlans` planner types; the optional `JobAdminPort`, `WorkflowAdminPort` and `OutboxAdminPort` are exported from `execution`, `workflow` and `events` ([operator actions](../spec/admin.md)) |
 | `@xonava/core/aggregate` | Named consistency boundaries and transactional cross-entity invariants |
 | `@xonava/core/kernel` | Validation and definition integrity |
 | `@xonava/core/domain` | Errors, principals, authority, predicates, ABAC/domain primitives |
-| `@xonava/core/entity` | Entity definitions, compilation, scope/lifecycle/scalars |
+| `@xonava/core/entity` | Entity definitions, compilation, scope/lifecycle/scalars, relations and include planning and execution (`prepareIncludes`, `resolveIncludePlan`, `structuralScopeFor`), the HTTP read-consistency route policy (`EntityReadConsistencyConfig`, `resolveReadConsistencyRoute`) |
 | `@xonava/core/cache` | Cache service/adapter and generation semantics |
 | `@xonava/core/rate-limit` | Rate-limit stores, decisions, enforcement |
 | `@xonava/core/telemetry` | Neutral telemetry port/events/safe attributes; `TracingPort`, span names/attributes, W3C trace-context validation |
@@ -22,14 +23,14 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/object-store` | Object-store contract |
 | `@xonava/core/health` | Health contracts |
 | `@xonava/core/secrets` | Opaque secret contract |
-| `@xonava/core/feature-flags` | Trusted feature facts |
+| `@xonava/core/feature-flags` | Trusted feature facts; `validateFeatureFlagContext`, `featureFlagContextFromOperation`, `toFlatFeatureFlagContext` / `fromFlatFeatureFlagContext` (the documented flat evaluation-context mapping); `createGuardedFeatureFlagProvider` (validation, stale-fact re-evaluation and telemetry for any provider); `emitFeatureFlagEvaluation` and the `feature_flag.evaluated` event |
 | `@xonava/core/business-calendar` | Business-calendar contract |
-| `@xonava/core/persistence` | Provider/repository, routing, scoping, bulk/streaming/capabilities |
-| `@xonava/core/query` | Plans, budgets, projection, consistency, pagination/cursors/search |
+| `@xonava/core/persistence` | Provider/repository, routing, scoping, bulk/streaming/capabilities; read-source selection (`selectReadSource`, `isReadSourceSelection`, `SourceLagPort`, `primaryReadSource`, `replicaReadSource`, `assertRepositoryReadConsistency`, `reportReadSourceSelection`) |
+| `@xonava/core/query` | Plans, budgets, projection, consistency (`ReadConsistencyDeclaration`, `normalizeReadConsistency`, `ReadConsistencyUnprovableError`, `ReadSourceReport`), pagination/cursors/search |
 | `@xonava/core/read-model` | Read-model definition/execution |
 | `@xonava/core/events` | Events plus audit/idempotency/inbox/outbox/lease contracts; `issueReplayGrant`, `assertReplayGrant` and `ReplayGrant` for inbox replay; `NewDurableOutboxRecord`/`createDurableOutboxRecord` (provenance required) and `NewInternalOutboxRecord`/`createInternalOutboxRecord` (`kind: "internal"`) |
-| `@xonava/core/operation` | Operations, services, context, budgets, deadlines, execution, raw-access grants (`issueRawDataAccessGrant`, `openRawDataAccess`); `MutationOperationContext.captureExecutionAuthority` |
-| `@xonava/core/execution` | Jobs, schedules, retry, progress, dispatch; the `JobStore` port with its reserve/start transition (`StartJobArgs`, `JobStartResult`, `StoredJob.reserved`) and `JobStoreCapabilities`; `EnqueueJobArgs.authority`, `StoredJob.authority`, `JobExecutionContext.authority`, `ScheduleClaim.authority`, `encodeScheduleAuthority`; `DispatcherConfig.authorityRevalidator` |
+| `@xonava/core/operation` | `createPlanIncludeReader`, operations, services, context, budgets, deadlines, execution, raw-access grants (`issueRawDataAccessGrant`, `openRawDataAccess`); `MutationOperationContext.captureExecutionAuthority`; typed effects (`retrySafeEffect`, `commitOnlyEffect`, `isIssuedOperationEffect`, `MutationOperationContext.addEffect`, `strictEffectTyping`) |
+| `@xonava/core/execution` | Jobs, schedules, retry, progress, dispatch; the retention runner and its ready-made prunes, including `assertionRetentionPrune` for D1 guard rows; the `JobStore` port with its reserve/start transition (`StartJobArgs`, `JobStartResult`, `StoredJob.reserved`) and `JobStoreCapabilities`; `EnqueueJobArgs.authority`, `StoredJob.authority`, `JobExecutionContext.authority`, `ScheduleClaim.authority`, `encodeScheduleAuthority`; `DispatcherConfig.authorityRevalidator` |
 | `@xonava/core/workflow` | Workflow definitions, state machine, dispatcher, store; `StartWorkflowInput.authority`, `WorkflowInstance.authority`, `WorkflowStepContext.authority`, `WorkflowDispatchOptions.authorityRevalidator` |
 | `@xonava/core/security` | Scope resolution and authorized execution plans (`createAuthorizedExecutionPlan`, `createUnrestrictedMutationPlan`); durable execution authority for deferred work (`DurableExecutionAuthorityV1`, `createDurableExecutionAuthority`, `deriveDurableExecutionAuthority`, `validateDurableExecutionAuthority`, `encodeDurableExecutionAuthority`, `decodeDurableExecutionAuthority`, `resolveRunAuthority`, `ExecutionAuthorityRevalidator`, `createFactBackedAuthorityRevalidator`) |
 | `@xonava/core/storage` | Attachment contract |
@@ -48,14 +49,16 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/adapters/next` | Next.js App Router route handlers (no `next` dependency) |
 | `@xonava/adapters/express` | Express 5 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/openapi` | `generateOpenApiDocument`: an OpenAPI 3.1 document for the CRUD routes of compiled entity definitions |
-| `@xonava/adapters/client` | `createCrudClient`: a typed Fetch client for the CRUD routes of compiled entity definitions, with automatic idempotency keys and `If-Match` versions |
-| `@xonava/adapters/server` | Server-side composition/finalization |
-| `@xonava/adapters/drizzle-pg` | PostgreSQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createPgLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration) |
-| `@xonava/adapters/drizzle-mysql` | MySQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createMySqlLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration) |
-| `@xonava/adapters/drizzle-d1` | Cloudflare D1 reference implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createD1LegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration) |
+| `@xonava/adapters/cli` | The `xonava` command: `runCli`, `parseCommandLine`, `loadConfigModule`, `EXIT` codes; the package `bin` is `xonava` ([CLI reference](cli.md)) |
+| `@xonava/adapters/client` | `createCrudClient`: a typed Fetch client for the CRUD routes of compiled entity definitions, with automatic idempotency keys and `If-Match` versions and a typed `consistency` read option |
+| `@xonava/adapters/server` | Server-side composition/finalization; `TrustedPersistenceRouter` (`resolve`, `resolveRead`, `resolveSelected`) |
+| `@xonava/adapters/drizzle-pg` | PostgreSQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createPgLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `createPgReplicationLagPort`, `pgDatasourceCapabilities`, provider `readSource`; `bindPgAdminPorts` (operator-CLI ports over the operation's transaction) |
+| `@xonava/adapters/drizzle-mysql` | MySQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createMySqlLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `createMySqlReplicationLagPort`, `mySqlDatasourceCapabilities`, provider `readSource`; `bindMySqlAdminPorts` (operator-CLI ports over the operation's transaction) |
+| `@xonava/adapters/drizzle-d1` | Cloudflare D1 reference implementation; `defineDrizzleEntity`; `createD1JobAdminBatch`, `createD1WorkflowAdminBatch`, `createD1OutboxAdminBatch`, `D1_ADMIN_WRITABLE_FIELDS` (operator actions as atomic D1 batches); `createDrizzleD1AssertionRetention` (the prune of the D1 guard table `idempotency_assertions`); `migrateLegacyIdempotencyScopes`, `createD1LegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `d1ReadSource`, `d1DatasourceCapabilities`, provider `readSource` |
 | `@xonava/adapters/cache` | Reference cache adapters |
 | `@xonava/adapters/storage` | Reference object storage |
 | `@xonava/adapters/opentelemetry` | `createOpenTelemetryTracing(tracer, propagator?)`: the core `TracingPort` over `@opentelemetry/api` (optional peer dependency, loaded only by this subpath); `createW3CTraceContextPropagator` |
+| `@xonava/adapters/openfeature` | `createOpenFeatureFlagProvider({ client, flags, ... })`: a Xonava `FeatureFlagProvider` backed by an OpenFeature client; `createXonavaOpenFeatureProvider({ provider })`: an OpenFeature server `Provider` backed by a Xonava provider; `createOpenFeatureTelemetryHook({ telemetry })` (`@openfeature/server-sdk` is an optional peer dependency, loaded only by this subpath; core has no OpenFeature dependency) |
 
 ## Testing
 
@@ -70,6 +73,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/testing/contracts/atomic-batch` | Atomic batch contract suite |
 | `@xonava/testing/contracts/cache-adapter` | Cache adapter contract suite |
 | `@xonava/testing/contracts/io-deadline` | Pre-I/O deadline and cancellation contract for the job, schedule and workflow stores |
+| `@xonava/testing/contracts/read-consistency` | Read-consistency contract: class proof per read source, promotion inside a transaction, lag-port reading shape |
 | `@xonava/testing/contracts/object-store` | Object store contract suite |
 | `@xonava/testing/contracts/shared-conformance` | Shared conformance suites |
 

@@ -6,7 +6,10 @@ import type { PersistenceProvider } from "@xonava/core/persistence"
 import { withSchemaGuard, type RuntimeCapabilities, type SchemaGuard } from "@xonava/core/bootstrap"
 import type { RequestContext } from "@xonava/core/domain"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
-import { createCrudHandlersInternal } from "./createCrudHandlers"
+import { createCrudHandlersInternal, type CrudOptions } from "./createCrudHandlers"
+import type { ResolveReadPersistence } from "./crudHandlers/types"
+export type { ResolveReadPersistence, ResolvedReadPersistence } from "./crudHandlers/types"
+import { buildCrudIncludeConfig } from "./crudHandlers/includes"
 import type { CrudScopeConfig } from "./createFrameworkWriteHandler"
 
 type SelectableRow = Record<string, unknown>
@@ -17,6 +20,13 @@ export interface CrudRuntime {
   scope: CrudScopeConfig
   createPersistence: (context: RequestContext) => PersistenceProvider
   getCacheAdapter: () => Promise<CacheAdapter>
+  /**
+   * Routes a list or detail read that declares a consistency class to the source that proves it. Implement it with
+   * `TrustedPersistenceRouter.resolveRead` and return its `provider` and `selection`; `fallbackToPrimary` in the declaration
+   * is the route's decision (`readConsistency` of the entity), never the caller's. Without it every read goes through
+   * `createPersistence`, whose repositories prove the class against their own source (and cannot fall back).
+   */
+  resolveReadPersistence?: ResolveReadPersistence
   auditSinkFactory?: (context: RequestContext, persistence?: PersistenceProvider) => AuditSink
   outboxSinkFactory?: (context: RequestContext, persistence?: PersistenceProvider) => OutboxSink
   runtimeCapabilities?: RuntimeCapabilities
@@ -96,7 +106,25 @@ export function CRUD<
   // Same check the Drizzle registries run at registration; one set, one function.
   assertUniqueEntityCachePrefixes(new Set<CompiledEntityDefinition<any, any, any, any, any, any, any>>([compiled, ...resources]))
 
+  const includes = buildCrudIncludeConfig(compiled, runtime, (target) => crudOptionsFor(target, runtime, undefined))
   const handlers = createCrudHandlersInternal({
+    ...crudOptionsFor(compiled, runtime, protectedFields),
+    ...(includes ? { includes } : {}),
+  })
+  return withSchemaGuard(handlers, runtime.schemaGuard)
+}
+
+/**
+ * The handler options of a compiled definition under a runtime. CRUD() builds them for the entity it serves, and again
+ * for every entity an include allowlist reads, so an included entity is configured (module key, capability policy,
+ * entity scope, field classification, audit) by the same mapping as a direct read of it.
+ */
+function crudOptionsFor(
+  compiled: CompiledEntityDefinition<any, any, any, any, any, any, any>,
+  runtime: CrudRuntime,
+  protectedFields: readonly string[] | undefined,
+): CrudOptions<any, any, any, any, any> {
+  return {
     adapterDeps: runtime.adapterDeps,
     requestNormalization: runtime.requestNormalization,
     scope: runtime.scope,
@@ -129,8 +157,9 @@ export function CRUD<
      sortableColumns: [...compiled.compiledQuery.sortableFields],
       ...(compiled.filterFieldMeta ? { filterFieldMeta: compiled.filterFieldMeta } : {}),
       ...(compiled.listDefaults ? { listDefaults: compiled.listDefaults } : {}),
+      ...(compiled.readConsistency ? { readConsistency: compiled.readConsistency } : {}),
+      ...(runtime.resolveReadPersistence ? { resolveReadPersistence: runtime.resolveReadPersistence } : {}),
       ...(compiled.optimisticConcurrency ? { optimisticConcurrency: compiled.optimisticConcurrency } : {}),
       ...(protectedFields !== undefined ? { update: { protectedFields: [...protectedFields] } } : {}),
-  })
-  return withSchemaGuard(handlers, runtime.schemaGuard)
+  }
 }

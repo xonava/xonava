@@ -15,7 +15,7 @@ import type { AtomicBatchPreparationContext, OperationAuditConfig, OperationDefi
 
 // These tests exercise pipeline mechanics, not mutation authority: their authorizers allow without a plan, so
 // they opt out of the strict default (strict authority is covered by mutationAuthorityPlan.test.ts).
-const createOperationContext: typeof createStrictOperationContext = (args) => createStrictOperationContext({ requireMutationPlan: false, ...args })
+const createOperationContext: typeof createStrictOperationContext = (args) => createStrictOperationContext({ requireMutationPlan: false, strictEffectTyping: false, ...args })
 
 function createNoTxProvider(): PersistenceProvider {
   return {
@@ -710,7 +710,7 @@ describe("operationPipeline", () => {
       result: { transformed: true },
     }))
     expect(Object.keys(afterCommit.mock.calls[0]?.[0].operation ?? {}).sort()).toEqual([
-      "addBestEffortEffect", "correlationId", "deadline", "metadata", "operationId", "request", "services", "signal",
+      "addBestEffortEffect", "addEffect", "correlationId", "deadline", "metadata", "operationId", "request", "services", "signal",
     ])
     expect(afterCommit.mock.calls[0]?.[0].operation.metadata).toBe(metadata)
     const restrictedOperation = afterCommit.mock.calls[0]?.[0].operation

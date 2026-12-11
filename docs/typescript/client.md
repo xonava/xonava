@@ -22,13 +22,15 @@ Each resource has `list(query?)`, `get(id)`, `create(body)`, `update(id, patch, 
 
 ## Results
 
-A call returns `{ ok: true, status, outcome, data, headers, requestId }` or `{ ok: false, status, error: { code, message, details }, retryAfterSeconds, headers, requestId }`. An HTTP error status, a 409 for a stale version or a 400 for a bad body, is a result with `ok: false`, never an exception. `outcome` is `"page"` (list), `"record"` (get, create, update), `"deleted"`, or `"outside-read-scope"` for a create or update the caller may not read back: the write was applied and `data` is `{ success, reason }`, as in the OpenAPI document. A response that is not the error envelope (a proxy's HTML, say) is `{ ok: false, error: { code: "UNEXPECTED_RESPONSE" } }`.
+A call returns `{ ok: true, status, outcome, data, headers, requestId, readSource }` or `{ ok: false, status, error: { code, message, details }, retryAfterSeconds, headers, requestId, readSource }`. An HTTP error status, a 409 for a stale version or a 400 for a bad body, is a result with `ok: false`, never an exception. `outcome` is `"page"` (list), `"record"` (get, create, update), `"deleted"`, or `"outside-read-scope"` for a create or update the caller may not read back: the write was applied and `data` is `{ success, reason }`, as in the OpenAPI document. A response that is not the error envelope (a proxy's HTML, say) is `{ ok: false, error: { code: "UNEXPECTED_RESPONSE" } }`.
 
 The client throws only for what is not an answer. `CrudClientTransportError` means the request did not complete (the network failed, the call was aborted) or a success body was unreadable; its `cause` is the original error. `CrudClientMisuseError` means the client was used wrongly and nothing was sent: a missing, negative or non-integer `version`, a missing id, a malformed idempotency key, a route the entity disables, or no `baseUrl`. The promise rejects; the request is never sent.
 
 ## Types
 
-Types come from the entity and `CRUD()` types: `create` takes the create body type, `update` the update body type, and `get` and `list` return rows of the detail and list row types. A custom `idParams` schema types the `id` argument by its `id`, and a custom `listQuery` schema types the `list` query (it is then required when the schema has a required field); without them the id is a string and the query is the default one (`page`, `pageSize`, `sorting`, `filters`, `fields`, `consistency`, `cursor`, `before`, `limit`). Query values are sent as text, objects and arrays as JSON, and `fields` comma-separated.
+Types come from the entity and `CRUD()` types: `create` takes the create body type, `update` the update body type, and `get` and `list` return rows of the detail and list row types. A custom `idParams` schema types the `id` argument by its `id`, and a custom `listQuery` schema types the `list` query (it is then required when the schema has a required field); without them the id is a string and the query is the default one (`page`, `pageSize`, `sorting`, `filters`, `fields`, `cursor`, `before`, `limit`). Query values are sent as text, objects and arrays as JSON, and `fields` comma-separated.
+
+`list` and `get` take a typed `consistency` read option: `"strong"`, `"session"`, `"eventual"` or `{ class: "bounded-stale", maxLagMs }`. It is sent as `consistency` and `maxLagMs`, and checked against the route's own policy before anything is sent (a class the route does not allow, a bound below its floor, a malformed bound: `CrudClientMisuseError`). There is no `fallbackToPrimary` and no `transaction` to ask for: the route decides the first and HTTP cannot carry the second. `readSource` on a result is `{ source: "primary" | "replica", lagMs, fellBackToPrimary }` from the `x-xonava-read-*` response headers, or `undefined` when the request asked for no class or the server sent none. A lag refusal is `{ ok: false, status: 503, error: { code: "READ_LAG_EXCEEDED" | "READ_LAG_UNKNOWN" }, retryAfterSeconds }`.
 
 Record fields are optional in the result type. Field-level read policy can omit any field, and `fields` narrows a list, so a type that promised a field would be wrong for some caller. A masked field arrives as a masked string (`j***@example.com`, `***1234`) whatever its declared type, so each field is typed as its declared type or `string`.
 
@@ -49,6 +51,28 @@ const again = await client.orders.create(body, { idempotencyKey: key })
 ```
 
 A key reused with a different body is refused with 409 `CONFLICT`.
+
+## Includes and relation types
+
+`get` and `list` take `include`, the relation paths the entity allowlists for that route. A path outside the allowlist is a compile-time error, and the client refuses it again before sending. The result carries the relations asked for, typed from the definition:
+
+```ts
+const result = await client.posts.get(id, { include: ["author", "comments", "comments.author"] })
+if (result.ok) {
+  result.data.author            // CrudRecord<Author> | null   (to-one)
+  result.data.comments          // readonly CrudRecord<Comment>[]   (to-many)
+  result.data.comments[0]?.author
+}
+// client.posts.get(id, { include: ["tags"] })   // error: "tags" is not allowlisted for detail
+```
+
+Each requested relation is present (`null` or `[]` when nothing is readable); fields of the related records are optional like the root's. Relation names, cardinality, targets and the allowlist are carried in the definition's type; see [typed relations](../spec/relations.md#typed-relations). TypeScript infers them only when `defineEntity` is called without explicit type arguments; with explicit row types (`defineEntity<Row, Create, Update>`), pass `Relations` and `Includes` as the eighth and ninth type arguments, or name the relations at the call site as an override:
+
+```ts
+const result = await client.orders.get<{ twin: CrudRelationOne<Order> }>(id, { include: ["twin"] })
+```
+
+The override is a second overload: `include` is then a plain string list, checked at runtime.
 
 ## What the client needs at runtime
 

@@ -4,6 +4,7 @@
   "packages": {
     "@xonava/core": [
       ".",
+      "./admin",
       "./aggregate",
       "./bootstrap",
       "./business-calendar",
@@ -36,6 +37,7 @@
     "@xonava/adapters": [
       ".",
       "./cache",
+      "./cli",
       "./client",
       "./d1-certificate",
       "./drizzle-d1",
@@ -55,6 +57,7 @@
       "./mysql-certificate",
       "./next",
       "./openapi",
+      "./openfeature",
       "./opentelemetry",
       "./pg-certificate",
       "./server",

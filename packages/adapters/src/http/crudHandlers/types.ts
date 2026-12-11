@@ -102,6 +102,16 @@ export interface CrudRoutesConfig {
   delete: boolean
 }
 
+export interface ResolvedReadPersistence {
+  readonly persistence: PersistenceProvider
+  /** Must be issued by core's `selectReadSource` (`resolveRead` does); a literal, spread copy or cast is refused. */
+  readonly selection: import("@xonava/core/persistence").ReadSourceSelection
+}
+export type ResolveReadPersistence = (args: {
+  readonly context: RequestContext
+  readonly declaration: import("@xonava/core/query").ReadConsistencyDeclaration
+}) => Promise<ResolvedReadPersistence>
+
 export type EntityQueryLimitsWithBytes = import("@xonava/core/entity").EntityQueryLimits & {
   maxFilterJsonBytes?: number
   maxSortJsonBytes?: number
@@ -149,6 +159,16 @@ export interface CrudOptions<
    * with ForbiddenError.
    */
   update?: { protectedFields?: readonly string[] }
+  /** Declared by the entity: the classes each read route accepts, the lag floor and the fallback. */
+  readConsistency?: import("@xonava/core/entity").EntityReadConsistencyConfig
+  /**
+   * Routes a read that declared a class to the source that proves it (typically `TrustedPersistenceRouter.resolveRead`),
+   * returning the persistence to read through and the selection core issued. Absent: the read goes through
+   * `createPersistence`, whose repositories prove the class against their own source.
+   */
+  resolveReadPersistence?: ResolveReadPersistence
+  /** The entities this entity's `include` allowlists read; present only when an allowlist is non-empty. */
+  includes?: import("./includes").CrudIncludeConfig
 }
 
 /** Upper bound on the offset page number accepted from callers. */
@@ -163,7 +183,6 @@ export const defaultListQuerySchema = z.object({
   before: z.string().max(32 * 1024).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
   fields: z.string().max(16 * 1024).optional(),
-  consistency: z.enum(["strong", "session", "eventual"]).optional(),
 })
 export const defaultIdParams = z.object({ id: z.string().uuid() }).strict()
 export type ReadQuery = {
@@ -175,7 +194,8 @@ export type ReadQuery = {
   before?: string
   limit?: number
   fields?: string
-  consistency?: import("@xonava/core/query").ReadConsistency
+  /** Resolved from the `consistency` and `maxLagMs` parameters against the route policy; never part of the (possibly custom) list-query schema. */
+  consistency?: import("@xonava/core/query").ReadConsistencyDeclaration
 }
 
 export type CrudShared<

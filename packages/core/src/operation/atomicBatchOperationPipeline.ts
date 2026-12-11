@@ -103,6 +103,7 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
       addOutboxRecord: (record) => operation.addOutboxRecord(record),
       addDurableEffect: (entry) => operation.addDurableEffect(entry),
       addBestEffortEffect: (name, execute) => operation.addBestEffortEffect(name, execute),
+      addEffect: (effect) => operation.addEffect(effect),
       captureExecutionAuthority: (captureArgs) => captureOperationExecutionAuthority(operation, authorizationPlan, captureArgs),
     }
     const prepared = await args.definition.prepare({ operation: preparationOperation, input })

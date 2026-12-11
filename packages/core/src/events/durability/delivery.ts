@@ -185,6 +185,17 @@ export function recordOutboxDeliveryFailure(record: OutboxDeliveryRecord, args: 
   return { ...record, state: "retry_scheduled", claim: null, nextAttemptAt: iso(new Date(validTime(args.now) + retryDelay(args.delayMs))), lastFailure }
 }
 
+/**
+ * Operator retry of a dead-lettered delivery: it becomes `pending` again with a fresh attempt budget (attempt 0), no claim and no
+ * retry time. The last failure stays, so the history of why it was dead-lettered survives until the next attempt settles it. Only a
+ * dead-lettered record is eligible; a published, pending, claimed or retry-scheduled one is refused (a live claim's owner holds
+ * the fence, and a published delivery must never be sent again).
+ */
+export function requeueOutboxDelivery(record: OutboxDeliveryRecord): OutboxDeliveryRecord {
+  if (record.state !== "dead_lettered") throw new ConflictError("Only a dead-lettered outbox delivery may be requeued")
+  return { ...withoutRetryTime(record), state: "pending", attempt: 0, claim: null }
+}
+
 // ----------------------------------------------------------------- inbox
 
 /** First observation creates the record; later observations only refresh lastObservedAt. */

@@ -1,7 +1,7 @@
 {
   "name": "@xonava/adapters",
-  "version": "0.6.0",
-  "description": "Adapters for the server framework: PostgreSQL, MySQL, and Cloudflare D1 persistence via Drizzle, Express, Fastify, and Hono HTTP bindings, cache and storage adapters, and an OpenTelemetry tracing bridge.",
+  "version": "0.7.0",
+  "description": "Adapters for the server framework: PostgreSQL, MySQL, and Cloudflare D1 persistence via Drizzle, Express, Fastify, and Hono HTTP bindings, cache and storage adapters, an OpenTelemetry tracing bridge, and an OpenFeature bridge.",
   "keywords": [
     "server",
     "framework",
@@ -15,7 +15,8 @@
     "hono",
     "cache",
     "storage",
-    "opentelemetry"
+    "opentelemetry",
+    "openfeature"
   ],
   "homepage": "https://github.com/xonava/xonava#readme",
   "bugs": {
@@ -29,6 +30,9 @@
     "directory": "packages/adapters"
   },
   "type": "module",
+  "bin": {
+    "xonava": "./dist/cli/bin.js"
+  },
   "files": [
     "dist",
     "migrations",
@@ -129,6 +133,10 @@
       "types": "./dist/opentelemetry/index.d.ts",
       "default": "./dist/opentelemetry/index.js"
     },
+    "./openfeature": {
+      "types": "./dist/openfeature/index.d.ts",
+      "default": "./dist/openfeature/index.js"
+    },
     "./drizzle-pg-build": {
       "types": "./dist/drizzle-pg/buildId.d.ts",
       "default": "./dist/drizzle-pg/buildId.js"
@@ -152,9 +160,14 @@
     "./d1-certificate": {
       "types": "./dist/certificates/d1.d.ts",
       "default": "./dist/certificates/d1.json"
+    },
+    "./cli": {
+      "types": "./dist/cli/index.d.ts",
+      "default": "./dist/cli/index.js"
     }
   },
   "peerDependencies": {
+    "@openfeature/server-sdk": "^1.23.0",
     "@opentelemetry/api": "^1.9.0",
     "@types/express": "^5.0.0",
     "@types/pg": "^8.15.5",
@@ -166,6 +179,9 @@
     "pg": "^8.16.3"
   },
   "peerDependenciesMeta": {
+    "@openfeature/server-sdk": {
+      "optional": true
+    },
     "fastify": {
       "optional": true
     },
@@ -192,26 +208,28 @@
     }
   },
   "dependencies": {
-    "@xonava/core": "0.6.0",
+    "@xonava/core": "0.7.0",
     "uuidv7": "^1.2.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@opentelemetry/api": "1.9.1",
+    "@openfeature/core": "1.12.0",
+    "@openfeature/server-sdk": "1.23.0",
+    "@opentelemetry/api": "1.10.0",
     "@opentelemetry/sdk-trace-base": "2.12.0",
     "@types/express": "^5.0.6",
     "@types/pg": "^8.15.5",
     "@types/supertest": "^7.2.1",
     "@vitest/coverage-v8": "^5.0.5",
-    "arktype": "^2.2.9",
+    "arktype": "^2.2.10",
     "drizzle-orm": "^0.45.4",
     "express": "^5.3.0",
     "fastify": "^5.12.8",
-    "hono": "^4.13.19",
-    "mysql2": "^3.24.6",
+    "hono": "^4.13.23",
+    "mysql2": "^3.26.0",
     "pg": "^8.23.1",
     "supertest": "^7.3.2",
     "valibot": "^1.5.0",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   }
 }

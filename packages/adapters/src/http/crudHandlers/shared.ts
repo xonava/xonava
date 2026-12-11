@@ -2,7 +2,7 @@ import { requestIo } from "../requestIo"
 import { enforceRateLimit, type RateLimitConfig, type RateLimitPolicy, type RateLimitStore } from "@xonava/core/rate-limit"
 import type { EntityVersion } from "@xonava/core/serialization"
 import { internalRepositoryForDescriptor } from "../../repository/dynamicRepository"
-import type { EntityRateLimitSetting } from "@xonava/core/entity"
+import { structuralScopeFor, type EntityRateLimitSetting } from "@xonava/core/entity"
 import {
   assertFrameworkAuthorization,
   ConfigurationError,
@@ -42,6 +42,7 @@ import type {
   CrudShared,
   AuditObject,
   CrudOptions,
+  CrudRoutesConfig,
   MutationResult,
   SelectableRow,
 } from "./types"
@@ -228,19 +229,8 @@ export function buildStructuralScope<TRow extends SelectableRow>(
   context: RequestContext,
   entityScope: CrudOptions<TRow>["entityScope"]
 ): PredicateNode | undefined {
-  assertEntityScopeContext(entityScope, context)
-  let scope: PredicateNode | undefined =
-    entityScope?.kind === "tenant" && context.scope.kind === "tenant" && (entityScope.field ?? entity.tenantField)
-      ? Predicate.eq((entityScope.field ?? entity.tenantField)!, context.scope.tenantId)
-      : entityScope?.kind === "application" && context.scope.kind === "application"
-        ? Predicate.eq(entityScope.field, context.scope.applicationKey)
-      : undefined
-  if ((entityScope?.kind === "platform" || entityScope?.kind === "system") && entityScope.scopeFilter)
-    scope = scope
-      ? Predicate.and(scope, entityScope.scopeFilter)
-      : entityScope.scopeFilter
-  if (entity.activeRowFilter) scope = scope ? Predicate.and(scope, entity.activeRowFilter) : entity.activeRowFilter
-  return scope
+  // One implementation, shared with included relations (core `structuralScopeFor`).
+  return structuralScopeFor(entity, context.scope, entityScope)
 }
 
 export function getProtectedMutationFields<TRow extends SelectableRow>(
@@ -578,6 +568,16 @@ export function buildScopeCacheTags(tag: string, context: RequestContext): strin
     : [`${tag}:${context.scopeId}`, `scope:${context.scopeId}`, tag]
   // A module tag named "scope" would otherwise repeat the scope tag.
   return [...new Set(tags)]
+}
+
+/** Whether the entity's policy asks for a capability check and under which key. */
+export function capabilityModeOf(options: Pick<CrudOptions<any, any, any, any, any>, "policy">): { enabled: boolean; key: string | undefined } {
+  return options.policy.skipCapabilityCheck === true ? { enabled: false, key: undefined } : options.policy.customCapabilityKey ? { enabled: true, key: options.policy.customCapabilityKey } : { enabled: false, key: undefined }
+}
+
+/** The CRUD routes an entity enables. */
+export function crudRoutesOf(options: Pick<CrudOptions<any, any, any, any, any>, "routes">): CrudRoutesConfig {
+  return { list: options.routes?.list !== false, detail: options.routes?.detail !== false, create: options.routes?.create !== false, update: options.routes?.update !== false, delete: options.routes?.delete !== false }
 }
 
 export function createShared<

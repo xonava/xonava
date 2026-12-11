@@ -1,7 +1,7 @@
 import { expect } from "vitest"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
 import type { OutboxSinkFactory } from "@xonava/core/events"
-import { createOperationContext, runOperation, type StandardMutationOperationDefinition, type TransactionRetryConfig } from "@xonava/core/operation"
+import { commitOnlyEffect, createOperationContext, retrySafeEffect, runOperation, type StandardMutationOperationDefinition, type TransactionRetryConfig } from "@xonava/core/operation"
 import type { PersistenceProvider, UnversionedEntityDescriptor } from "@xonava/core/persistence"
 import { allowUnrestricted } from "./allowUnrestricted.js"
 
@@ -23,8 +23,8 @@ const scope = { kind: "platform", platformKey: "retry" } as const
 const allow = allowUnrestricted("id", "amount")
 const actor = { id: "retry-user", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2026-09-10T00:00:00.000Z" } }
 
-export const environmentFor = (harness: WholeOperationRetryHarness, prefix: string, options: { requireMutationPlan?: boolean } = {}) => ({
-  ...createOperationContext({ persistence: harness.persistence, runtimeCapabilities: { deferredExecution: false, cache: false }, outboxSinkFactory: harness.outboxSinkFactory, ...options }),
+export const environmentFor = (harness: WholeOperationRetryHarness, prefix: string, options: { requireMutationPlan?: boolean; strictEffectTyping?: boolean; deferredExecution?: boolean } = {}) => ({
+  ...createOperationContext({ persistence: harness.persistence, runtimeCapabilities: { deferredExecution: options.deferredExecution ?? false, cache: false }, outboxSinkFactory: harness.outboxSinkFactory, ...(options.requireMutationPlan !== undefined ? { requireMutationPlan: options.requireMutationPlan } : {}), ...(options.strictEffectTyping !== undefined ? { strictEffectTyping: options.strictEffectTyping } : {}) }),
   request: { requestId: `${prefix}-request`, correlationId: `${prefix}-correlation`, identity: { actor, subject: actor }, scope, scopeId: encodeExecutionScopeId(scope) } as never,
 })
 
@@ -96,4 +96,47 @@ export async function assertDeadlockSurfacesWithoutRetry(harness: WholeOperation
     runOperation({ operation: environmentFor(harness, `${prefix}-2`), definition: operation("second", "b", "a", 2), input: {} }),
   ])
   expect(settled.filter((outcome) => outcome.status === "rejected")).toHaveLength(1)
+}
+
+/**
+ * The same real deadlock, with a typed effect of each kind issued in every attempt before the lock cycle. The victim's
+ * first attempt is rolled back and replayed, so the retry-safe effect runs once per attempt (N times) while the
+ * commit-only effect runs exactly once per operation, after that operation's commit, and the rolled-back attempt's
+ * commit-only effect is never run. Runs under strict effect typing.
+ */
+export async function assertEffectTypingUnderDeadlockRetry(harness: WholeOperationRetryHarness, prefix: string, retry: TransactionRetryConfig): Promise<void> {
+  const barrier = createBarrier(2)
+  const attempts: Record<string, number> = { first: 0, second: 0 }
+  const retrySafeRuns: Record<string, number> = { first: 0, second: 0 }
+  const commitOnlyRuns: Record<string, string[]> = { first: [], second: [] }
+  const committedWhenRun: Record<string, Array<Record<string, number>>> = { first: [], second: [] }
+  const operation = (name: "first" | "second", lock: string, then: string, amount: number): StandardMutationOperationDefinition<Record<string, never>, number> => ({
+    key: `${prefix}-${name}`, kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "standard", mode: "required", retry },
+    execute: async ({ operation: context }) => {
+      const attempt = attempts[name] = attempts[name]! + 1
+      const repository = context.persistence.repository(harness.entity)
+      await repository.update(lock, { amount })
+      await context.addEffect(retrySafeEffect({ name: "warm", run: async () => { retrySafeRuns[name] = retrySafeRuns[name]! + 1 } }))
+      await context.addEffect(commitOnlyEffect({ name: "notify", run: async () => { commitOnlyRuns[name]!.push(`attempt-${attempt}`); committedWhenRun[name]!.push(await harness.rows()) } }))
+      if (attempt === 1) { await barrier.wait(); await sleep(harness.settleMs ?? 0) }
+      await repository.update(then, { amount })
+      return amount
+    },
+  })
+  const options = { strictEffectTyping: true, deferredExecution: true }
+  const results = await Promise.all([
+    runOperation({ operation: environmentFor(harness, `${prefix}-1`, options), definition: operation("first", "a", "b", 1), input: {} }),
+    runOperation({ operation: environmentFor(harness, `${prefix}-2`, options), definition: operation("second", "b", "a", 2), input: {} }),
+  ])
+  expect(results).toEqual([1, 2])
+  expect(attempts.first! + attempts.second!).toBeGreaterThanOrEqual(3)
+  for (const name of ["first", "second"] as const) {
+    // N attempts, N runs of the retry-safe effect; exactly one run of the commit-only effect, from the committed (last) attempt.
+    expect(retrySafeRuns[name]).toBe(attempts[name])
+    expect(commitOnlyRuns[name]).toEqual([`attempt-${attempts[name]}`])
+    // It ran after commit: the committed rows were already visible to a separate connection.
+    expect(committedWhenRun[name]!).toHaveLength(1)
+    expect(committedWhenRun[name]![0]!.a).toBeGreaterThan(0)
+    expect(committedWhenRun[name]![0]!.b).toBeGreaterThan(0)
+  }
 }

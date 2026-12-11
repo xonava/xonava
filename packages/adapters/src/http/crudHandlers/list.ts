@@ -24,6 +24,11 @@ import {
   frameworkJson,
   createFrameworkErrorHandler,
 } from "../handleFrameworkCoreError"
+import { resolveReadConsistencyRoute } from "@xonava/core/entity"
+import { assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
+import type { ReadSourceReport } from "@xonava/core/query"
+import { applyReadSourceHeaders, READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAMETER, resolveRequestedReadConsistency } from "./readConsistency"
+import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
 import { defaultListQuerySchema, type CrudShared, type ReadQuery, type SelectableRow } from "./types"
 import { assertCursorBinding, assertStableCursorSort, compileQueryBudget, decodeCursor, encodeCursor, validateQueryPlan, type CursorPageInfo, type CursorPayloadV1, type ProjectionSpec } from "@xonava/core/query"
 import {
@@ -104,6 +109,7 @@ export function createListHandler<
   // limits, which are enforced separately below; the strict plan budget is
   // compiled once from the budget keys only.
   const queryBudget = compileQueryBudget(options.queryLimits)
+  const consistencyRoute = resolveReadConsistencyRoute(options.readConsistency, "list")
   return async (request: Request): Promise<Response> => {
     let requestMetadata: ReturnType<typeof resolveRequestMetadata> | undefined
     try {
@@ -153,6 +159,14 @@ export function createListHandler<
       const effectiveSortableColumns = effectiveAllowlist(options.sortableColumns, queryDenials?.sort)
       const defaultSortFields = (shared.resolveDefaultSort() ?? []).map((item) => item.field)
       const rawQuery = parseUniqueQueryParameters(request)
+      // `include` is not a list-query field: it is read here, validated against the route's allowlist, and kept out of
+      // the (possibly strict) list-query schema.
+      const includePlan = resolveRequestedIncludes(options.includes, "list", Object.hasOwn(rawQuery, "include") ? [rawQuery.include!] : [])
+      delete rawQuery.include
+      // `consistency` and `maxLagMs` are resolved against the route's policy, then kept out of the (possibly strict) list-query schema.
+      const declaredConsistency = resolveRequestedReadConsistency(new URL(request.url).searchParams, consistencyRoute)
+      delete rawQuery[READ_CONSISTENCY_PARAMETER]
+      delete rawQuery[READ_MAX_LAG_PARAMETER]
       const listQuerySchema = options.validation?.listQuery ?? defaultListQuerySchema
       const parsed = listQuerySchema.parse(rawQuery) as Partial<ReadQuery>
       assertHttpPaginationParameters(rawQuery, options.pagination?.strategy ?? "offset")
@@ -165,12 +179,29 @@ export function createListHandler<
         ...(parsed.before !== undefined ? { before: parsed.before } : {}),
         ...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
         ...(parsed.fields !== undefined ? { fields: parsed.fields } : {}),
-        ...(parsed.consistency !== undefined ? { consistency: parsed.consistency } : {}),
+        ...(declaredConsistency !== undefined ? { consistency: declaredConsistency } : {}),
+      }
+      if (includePlan && query.fields !== undefined) {
+        // A relation is keyed by a field of this row; a projection that drops the key would silently drop the relation.
+        const projected = new Set(query.fields.split(",").map((field) => field.trim()))
+        const missing = includePlan.nodes.filter((node) => !projected.has(node.localKey))
+        if (missing.length > 0) throw new ValidationError("fields must contain the key field of every included relation")
       }
       const basePersistence = options.createPersistence(requestContext)
+      // A read that declares a class is routed to the source that proves it, when the application configured a router; the
+      // selection must be one core issued.
+      const routed = declaredConsistency !== undefined && options.resolveReadPersistence
+        ? await options.resolveReadPersistence({ context: requestContext, declaration: declaredConsistency })
+        : undefined
+      if (routed) assertReadSourceSelection(routed.selection)
+      const readPersistence = routed?.persistence ?? basePersistence
+      // Every included entity is authorized by its own read policy before the root is read, and is read through the same
+      // persistence and under the same declared class as the root, so the whole response comes from one source.
+      const includes = includePlan ? await prepareRequestedIncludes({ config: options.includes!, plan: includePlan, request, context: requestContext, persistence: readPersistence, ...(declaredConsistency !== undefined ? { consistency: declaredConsistency } : {}) }) : undefined
       const persistence = entity.tenantField
-        ? withScopedPersistence(requestContext, basePersistence)
-        : basePersistence
+        ? withScopedPersistence(requestContext, readPersistence)
+        : readPersistence
+      let readReport: ReadSourceReport | undefined = routed ? reportReadSourceSelection(routed.selection) : undefined
 
       const readEnvironment = createOperationContext({
         persistence,
@@ -234,7 +265,8 @@ export function createListHandler<
             // projection, consistency mode or security context.
             cursorBindings = {
               routeHash: await fingerprintJson({ moduleKey: options.moduleKey, entity: { name: entity.name, namespace: entity.namespace ?? null }, route: "list" }),
-              queryHash: await fingerprintJson({ filters: input.query.filters ?? null, fields: input.query.fields ?? null, consistency: input.query.consistency ?? null }),
+              // Bound to the class, not the bound: a client may keep paging while it changes `maxLagMs`.
+              queryHash: await fingerprintJson({ filters: input.query.filters ?? null, fields: input.query.fields ?? null, consistency: typeof input.query.consistency === "object" ? input.query.consistency.class : input.query.consistency ?? null }),
               scopeHash: await fingerprintJson({ scopeId: requestContext.scopeId, cacheScopeKey: readScope.cacheScopeKey ?? null, securityDigest: abacBundle?.securityDigest ?? null }),
               sortHash: await fingerprintJson(sort),
             }
@@ -307,6 +339,7 @@ export function createListHandler<
               endCursor: await encodeCursor({ format: "framework.cursor", version: 1, direction: "after", values: valuesFor(last), ...cursorBindings, ...cursorExpiry }, cursorConfig.integrity, cursorConfig.maxCursorBytes),
             }
           }
+          if (!routed && input.query.consistency !== undefined) readReport = raw.readSource
           return {
             rows: raw.rows as unknown as SelectableRow[],
             ...(raw.rowCount === undefined || cursorConfig ? {} : { rowCount: raw.rowCount }),
@@ -417,7 +450,9 @@ export function createListHandler<
 
       // Hooks may return values that did not come from the request schema.
       // Normalize and bound the transformed query before caching or execution.
-      const transformedParsed = listQuerySchema.parse(transformedQuery) as Partial<ReadQuery>
+      // The resolved declaration is not part of the (possibly strict) list-query schema.
+      const { consistency: _resolved, ...transformedWithoutConsistency } = transformedQuery
+      const transformedParsed = listQuerySchema.parse(transformedWithoutConsistency) as Partial<ReadQuery>
       const validatedTransformedQuery: ReadQuery = {
         page: transformedParsed.page ?? 1,
         pageSize: transformedParsed.pageSize ?? 10,
@@ -427,7 +462,8 @@ export function createListHandler<
         ...(transformedParsed.before !== undefined ? { before: transformedParsed.before } : {}),
         ...(transformedParsed.limit !== undefined ? { limit: transformedParsed.limit } : {}),
         ...(transformedParsed.fields !== undefined ? { fields: transformedParsed.fields } : {}),
-        ...(transformedParsed.consistency !== undefined ? { consistency: transformedParsed.consistency } : {}),
+        // A hook cannot change the class the read was routed and proved under.
+        ...(declaredConsistency !== undefined ? { consistency: declaredConsistency } : {}),
       }
       parseProjection(validatedTransformedQuery.fields)
       if (
@@ -459,8 +495,9 @@ export function createListHandler<
         deps: options.adapterDeps,
         scope: options.scope.scope,
       })
+      // A read that declares a class is never served from the cache: a cached page cannot prove its freshness or say what served it.
       const useCache =
-        options.cache.enabled === true && cachePartition.canCache
+        options.cache.enabled === true && cachePartition.canCache && declaredConsistency === undefined
       const result =
         useCache
           ? await new CacheService({
@@ -509,7 +546,11 @@ export function createListHandler<
           // Best-effort read audit: a sink or hashing failure must not fail the read.
         }
       }
-      return withReadMetadata(frameworkJson(result), requestMetadata)
+      // Included rows are never cached with the page: they depend on other entities' policies and data.
+      const body = includes
+        ? { ...result, rows: await attachRequestedIncludes({ shared, prepared: includes.prepared, reader: includes.reader, request, context: requestContext, rows: result.rows }) }
+        : result
+      return applyReadSourceHeaders(withReadMetadata(frameworkJson(body), requestMetadata), readReport)
     } catch (error) {
       if (error instanceof StaleCursorError) {
         const response = frameworkJson({ error: STALE_CURSOR_MESSAGE, code: "VALIDATION_ERROR" }, { status: 400 })

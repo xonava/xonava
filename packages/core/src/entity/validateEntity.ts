@@ -5,6 +5,8 @@ import { isRuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import { assertCapabilityConfigValid, resolveCapabilityKey } from "./capabilityCheck"
 import { entityFieldClassifications, queryableFieldFilter } from "./queryableFields"
 import { DEFAULT_QUERY_BUDGET } from "../query/queryBudget"
+import { validateRelationDeclarations } from "./relations"
+import { assertEntityReadConsistency } from "./readConsistencyPolicy"
 
 /** Every key an entity may declare in `queryLimits`; anything else is a configuration error. */
 const ENTITY_QUERY_LIMIT_KEYS: ReadonlySet<string> = new Set([
@@ -183,6 +185,15 @@ export function validateEntity<
     }
   }
 
+  assertEntityReadConsistency(entityName, input.readConsistency)
+  if (input.readConsistency) {
+    for (const route of ["list", "detail"] as const) {
+      if (input.readConsistency[route] !== undefined && !routeRequires(route, routes)) {
+        throw new ConfigurationError(`Entity "${entityName}" declares readConsistency for the disabled ${route} route.`)
+      }
+    }
+  }
+
   if (input.optimisticConcurrency) {
     const concurrency = input.optimisticConcurrency
     const concurrencyVersionField = concurrency.versionField ?? input.entity.versionField
@@ -273,6 +284,7 @@ export function validateEntity<
   }
 
   validateCrudLifecycle(input.crud, entityName)
+  validateRelationDeclarations({ entityName, fields: fields, relations: input.relations, includes: input.includes, includeLimits: input.includeLimits, routes })
 }
 
 const ALLOWED_CRUD_ROUTES = new Set(["list", "detail", "create", "update", "delete"])
