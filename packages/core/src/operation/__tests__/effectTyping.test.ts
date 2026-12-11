@@ -379,11 +379,11 @@ describe("strictEffectTyping", () => {
     const flags = [undefined, true, 0 as never, "false" as never, null as never, false].map((strictEffectTyping) => createOperationRunContext(createStrictOperationContext({ persistence: fakeProvider().root, runtimeCapabilities, requireMutationPlan: false, ...(strictEffectTyping !== undefined ? { strictEffectTyping } : {}) })).strictEffectTyping)
     expect(flags).toEqual([true, true, true, true, true, false])
     // A hand-built environment that omits the flag resolves strict when the run context is built; a nested run inherits it.
-    const bare = { ...createStrictOperationContext({ persistence: fakeProvider().root, runtimeCapabilities, requireMutationPlan: false }), strictEffectTyping: undefined } as never
-    const run = createOperationRunContext(bare)
+    const bareEnvironment: Record<string, unknown> = { ...createStrictOperationContext({ persistence: fakeProvider().root, runtimeCapabilities, requireMutationPlan: false }), strictEffectTyping: undefined }
+    const run = createOperationRunContext(bareEnvironment as never)
     expect(run.strictEffectTyping).toBe(true)
     expect(() => run.addBestEffortEffect("x", async () => undefined)).toThrow(UntypedEffectError)
-    expect(createOperationRunContext({ ...bare, strictEffectTyping: false } as never).strictEffectTyping).toBe(false)
+    expect(createOperationRunContext({ ...bareEnvironment, strictEffectTyping: false } as never).strictEffectTyping).toBe(false)
   })
 
   it("accepts typed effects, durable effects, durable outbox records and core's own audit effect", async () => {
