@@ -166,7 +166,7 @@ export class MemoryWorkflowStore implements WorkflowStore, WorkflowChildStore {
     const row: WorkflowInstance = {
       id: input.id, workflowType: input.workflowType, workflowVersion: input.workflowVersion, executionScope: input.executionScope, status: "pending",
       currentStep: input.initialStep, variables: input.variables, stepAttempt: 0, compensationStack: [], waitingSignal: null, resumeSignalId: null, wakeAt: null, outcome: null,
-      revision: 0, failure: null, leaseOwner: null, claimToken: null, leaseExpiresAt: null, createdAt: at, updatedAt: at,
+      revision: 0, failure: null, parentId: null, childKey: null, depth: 0, leaseOwner: null, claimToken: null, leaseExpiresAt: null, createdAt: at, updatedAt: at,
       authority: input.authority ?? testAuthority(input.executionScope, { definitionVersion: input.workflowVersion }),
     }
     this.rows.set(row.id, row)
