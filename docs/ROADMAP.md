@@ -151,6 +151,8 @@ Composition takes two rows below: deadlines and cancellation, then idempotency p
 
 Five themes, each additive behind an opt-in in a `0.6.x` patch where it can be, with the defaults flipped in 0.7.0.
 
+**Shipped** in 0.7.0 (2026-12-11), with strict effect typing on by default, `bounded-stale` reads over HTTP, typed include results in the client, and operator actions on D1. On D1, `workflows.cancel` and the three cross-table prunes stay refused (known limitations).
+
 | Theme | Today | 0.7.0 |
 |---|---|---|
 | **Read consistency classes** | Read models declare `strong` or a source list; an operation cannot state what staleness it accepts, and nothing checks that a replica read is inside a bound. | Reads declare `strong`, `transaction`, `bounded-stale` (with a maximum lag) or `eventual`; core picks the source and fails closed when no source can prove the class. |
