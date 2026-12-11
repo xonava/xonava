@@ -9,7 +9,7 @@ import { createDurableExecutionAuthority, executionAuthorityBasisFromPlan, type 
 import type { RequestContext } from "../domain"
 import { ConfigurationError, EffectCollectorDisposedError, EffectNotDeferrableError, EffectRegistrationClosedError, UntypedEffectError } from "../domain"
 import { OperationEffectCollector, type CommitMarkerEntry } from "./operationEffectCollector"
-import { assertIssuedOperationEffect, commitOnlyEffect, type CommitOnlyEffect, type OperationEffect, type RetrySafeEffectContext } from "./operationEffect"
+import { assertIssuedOperationEffect, commitOnlyEffect, type CommitOnlyEffect, type OperationEffect, type RetrySafeEffect, type RetrySafeEffectContext } from "./operationEffect"
 import { createOperationServices, type OperationServices } from "./operationServices"
 import type { InternalOperationRunContext, OperationEnvironment, OperationRunContext } from "./operationRunContext"
 import { assertExecutionActive, createExecutionDeadline, type Clock, type ExecutionDeadline } from "./deadline"
@@ -92,6 +92,17 @@ export interface MutationOperationContext {
    * record. Throws when the operation has no request context: there is no ambient fallback.
    */
   captureExecutionAuthority(args: CaptureExecutionAuthorityArgs): DurableExecutionAuthorityV1
+  /**
+   * Runs one step in a savepoint, on the transaction the operation already holds (declare `atomicity.savepoints: true`; a
+   * provider that cannot prove savepoints refuses it before any I/O). `step` receives a context of this same shape whose
+   * `persistence`, `invoke`, effects and `savepoint` belong to the step. When `step` throws, everything it did is dropped
+   * together: its writes (rolled back to the savepoint), the outbox records and commit-only effects it registered, the
+   * retry-safe effects it held, and the audit records and receipts of nested operations it invoked. The step's error is rethrown
+   * unchanged and the operation continues. When `step` returns, its work joins this context. Savepoints nest; while one runs, this
+   * context and every enclosing one refuse all use (a use of a context after its step ended is refused too). Retry-safe effects
+   * registered in a step run, in order, when the outermost savepoint succeeds. See docs/spec/operations.md, "Savepoints".
+   */
+  savepoint<TResult>(step: (operation: MutationOperationContext) => Promise<TResult>): Promise<TResult>
 }
 
 export interface RepresentationContext {
@@ -347,6 +358,19 @@ function createRunContext<TPersistence extends PersistenceProvider>(
         effectFailures,
       )
     },
+    withSavepoint: (persistence) => {
+      assertMatchingPersistenceScope(context.persistence, persistence)
+      if (environment.nestingDepth + 1 > environment.executionBudget.maxNestingDepth) {
+        throw new ConfigurationError(`Savepoint nesting depth exceeds ${environment.executionBudget.maxNestingDepth}`)
+      }
+      return createRunContext(
+        { ...environment, persistence, nestingDepth: environment.nestingDepth + 1 },
+        collector,
+        operationId,
+        correlationId,
+        effectFailures,
+      )
+    },
     takePreCommitEffects: () => collector.takePreCommitEffects(),
     takeDeferredEffects: () => collector.takeDeferredEffects(),
     dispose: () => collector.dispose(),
@@ -378,7 +402,7 @@ function postCommitRunner(effect: CommitOnlyEffect): (context?: PostCommitContex
 }
 
 /** A retry-safe effect runs inside an attempt: it is refused once the run is disposed or its transaction has closed. */
-function assertAttemptOpen(collector: OperationEffectCollector): void {
+export function assertAttemptOpen(collector: OperationEffectCollector): void {
   if (collector.isDisposed) throw new EffectCollectorDisposedError("Operation run has been disposed; late effect registration is not allowed.")
   if (collector.lifecycleState !== "pre-commit") throw new EffectRegistrationClosedError("A retry-safe effect runs inside the attempt that issues it; the attempt has already committed.")
 }
@@ -460,7 +484,22 @@ export function createPreparationOperationContext(operation: InternalOperationRu
   })
 }
 
-export function createMutationOperationContext(operation: InternalOperationRunContext, invoke: NestedOperationInvoke = unavailableInvoke, plan?: AuthorizedExecutionPlan): MutationOperationContext {
+/**
+ * What a savepoint frame adds to the mutation context it hands to its step. Every member of the context first runs `assertActive`:
+ * a context whose savepoint has ended, or that is suspended while a child savepoint runs, refuses all of it.
+ */
+export interface SavepointFrameHooks {
+  assertActive(): void
+  savepoint: MutationOperationContext["savepoint"]
+  /** Holds a retry-safe effect until the outermost savepoint succeeds, so a dropped step never runs it. */
+  holdRetrySafe?(effect: RetrySafeEffect): void
+}
+
+const unavailableSavepoint: MutationOperationContext["savepoint"] = () => Promise.reject(new ConfigurationError("Savepoints are not available to this operation: declare atomicity.savepoints on its definition (mutations with required atomicity only)."))
+
+export function createMutationOperationContext(operation: InternalOperationRunContext, invoke: NestedOperationInvoke = unavailableInvoke, plan?: AuthorizedExecutionPlan, frame?: SavepointFrameHooks): MutationOperationContext {
+  const active = frame?.assertActive.bind(frame)
+  const guarded = <TArgs extends unknown[], TResult>(call: (...args: TArgs) => TResult): ((...args: TArgs) => TResult) => active === undefined ? call : (...args) => { active(); return call(...args) }
   return Object.freeze({
     operationId: operation.operationId,
     ...(operation.correlationId !== undefined ? { correlationId: operation.correlationId } : {}),
@@ -470,11 +509,26 @@ export function createMutationOperationContext(operation: InternalOperationRunCo
     signal: operation.signal,
     deadline: operation.deadline,
     ...(operation.enforceAbac !== undefined ? { enforceAbac: operation.enforceAbac } : {}),
-    invoke,
-    addDurableEffect: operation.addDurableEffect.bind(operation),
-    addBestEffortEffect: operation.addBestEffortEffect.bind(operation),
-    addEffect: operation.addEffect.bind(operation),
-    captureExecutionAuthority: (args: CaptureExecutionAuthorityArgs) => captureOperationExecutionAuthority(operation, plan, args),
+    // `invoke` is asynchronous: a refusal is a rejection, as for every other asynchronous member of the context.
+    invoke: (active === undefined ? invoke : ((definition, input) => { try { active() } catch (error) { return Promise.reject(error) } return invoke(definition, input) }) as NestedOperationInvoke),
+    addDurableEffect: guarded(operation.addDurableEffect.bind(operation)),
+    addBestEffortEffect: guarded(operation.addBestEffortEffect.bind(operation)),
+    addEffect: async (effect: OperationEffect): Promise<void> => {
+      active?.()
+      // A retry-safe effect inside a savepoint is held, never run, until the outermost savepoint has succeeded.
+      if (frame?.holdRetrySafe !== undefined) {
+        assertIssuedOperationEffect(effect)
+        if (effect.effectKind === "retry-safe") {
+          assertAttemptOpen(operation.effects)
+          assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
+          frame.holdRetrySafe(effect)
+          return
+        }
+      }
+      await operation.addEffect(effect)
+    },
+    captureExecutionAuthority: guarded((args: CaptureExecutionAuthorityArgs) => captureOperationExecutionAuthority(operation, plan, args)),
+    savepoint: frame?.savepoint ?? unavailableSavepoint,
   })
 }
 

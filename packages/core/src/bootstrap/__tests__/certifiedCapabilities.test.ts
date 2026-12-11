@@ -49,7 +49,7 @@ function message(fn: () => unknown): string {
   throw new Error("expected throw")
 }
 
-interface Shape { atomicity?: "atomic-batch"; retry?: boolean; audit?: "atomic" | "durable" | "best-effort"; outbox?: boolean; datasource?: string | null; write?: boolean; source?: string; entity?: string; resourceKind?: "read-model"; extraSource?: string; idempotency?: "required" | "derived" }
+interface Shape { atomicity?: "atomic-batch"; retry?: boolean; savepoints?: boolean; audit?: "atomic" | "durable" | "best-effort"; outbox?: boolean; datasource?: string | null; write?: boolean; source?: string; entity?: string; resourceKind?: "read-model"; extraSource?: string; idempotency?: "required" | "derived" }
 function runner(key: string, shape: Shape): OperationRunner<any, any> {
   const idempotency = shape.idempotency === "derived" ? { mode: "derived", key: () => key } : { mode: shape.idempotency ?? "forbidden" }
   const dataAccess = shape.datasource === null ? {} : { dataAccess: { kind: "declared" as const, datasourceKey: shape.datasource ?? "primary", resources: [...(shape.extraSource ? [{ kind: "entity" as const, key: "orders2", access: "write" as const, source: shape.extraSource }] : []), { kind: (shape.resourceKind ?? "entity") as "entity", key: shape.entity ?? "orders", access: shape.write === false ? "read" as const : "write" as const, ...(shape.source ? { source: shape.source } : {}) }] } }
@@ -60,7 +60,7 @@ function runner(key: string, shape: Shape): OperationRunner<any, any> {
   }
   return createOperation<any, any>({
     key, kind: "mutation", idempotency, authorization: allow,
-    atomicity: { kind: "standard", mode: "required", ...(shape.retry ? { retry: { maxAttempts: 2, on: ["deadlock"] } } : {}) },
+    atomicity: { kind: "standard", mode: "required", ...(shape.retry ? { retry: { maxAttempts: 2, on: ["deadlock"] } } : {}), ...(shape.savepoints ? { savepoints: true } : {}) },
     ...audit, ...outbox, ...dataAccess,
     execute: async () => ({}),
   } as never)
@@ -193,7 +193,7 @@ describe("verifyCertificateSet", () => {
 
 describe("deriveGuaranteeRequirements", () => {
   it("documents every rule once", () => {
-    expect(GUARANTEE_DERIVATION_RULES.map(r => r.id)).toEqual(["transaction.interactive", "transaction.atomicBatch", "audit.atomic", "audit.durableEventual", "outbox.atomic", "idempotency.atomicCommitReceipt", "persistence.conditionalAuthorizedMutation", "predicate.pushdownEquivalence", "persistence.conditionalVersionedMutation"])
+    expect(GUARANTEE_DERIVATION_RULES.map(r => r.id)).toEqual(["transaction.interactive", "transaction.savepoint", "transaction.atomicBatch", "audit.atomic", "audit.durableEventual", "outbox.atomic", "idempotency.atomicCommitReceipt", "persistence.conditionalAuthorizedMutation", "predicate.pushdownEquivalence", "persistence.conditionalVersionedMutation"])
   })
 
   it("derives from each manifest shape", () => {
@@ -213,6 +213,20 @@ describe("deriveGuaranteeRequirements", () => {
     expect(flat(d, "idem")).toEqual(["idempotency.atomicCommitReceipt", "transaction.interactive"])
     expect(flat(d, "ten")).toEqual(["persistence.conditionalAuthorizedMutation", "transaction.interactive"])
     expect(flat(d, "tenRead")).toEqual(["transaction.interactive"])
+  })
+
+  it("derives transaction.savepoint, with transaction.interactive, only for an operation that declares savepoints", () => {
+    const f = fixture([runner("with", { savepoints: true }), runner("without", {})])
+    const d = deriveGuaranteeRequirements(f.plan, f.runners, ENT)
+    expect(flat(d, "with")).toEqual(["transaction.interactive", "transaction.savepoint"])
+    expect(flat(d, "without")).toEqual(["transaction.interactive"])
+  })
+
+  it("refuses an adapter whose certificate set does not prove transaction.savepoint, and accepts one that does", () => {
+    const f = fixture([runner("with", { savepoints: true })])
+    const text = message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [verify(makeSet(["transaction.interactive"]))] }))
+    expect(text).toMatch(/with: missing proven transaction\.savepoint/)
+    expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [verify(makeSet(["transaction.interactive", "transaction.savepoint"]))] })).not.toThrow()
   })
 
   it("requires the receipt for required and derived operations, not for forbidden ones", () => {

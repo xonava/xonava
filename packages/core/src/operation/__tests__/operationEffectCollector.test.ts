@@ -91,3 +91,58 @@ describe("OperationEffectCollector deferred budget probe", () => {
     expect(collector.deferredBudgetExhausted).toBe(false)
   })
 })
+
+describe("mark and rewindTo (savepoints)", () => {
+  const record = (id: string) => ({ id }) as never
+  const noop = async (): Promise<void> => undefined
+
+  it("drops the outbox records and deferred effects staged after the mark and keeps the earlier ones", () => {
+    const collector = new OperationEffectCollector()
+    collector.addOutboxRecord(record("a"))
+    collector.addBestEffortEffect("one", noop)
+    const mark = collector.mark()
+    collector.addOutboxRecord(record("b"))
+    collector.addBestEffortEffect("two", noop)
+    collector.addBestEffortEffect("three", noop)
+    collector.rewindTo(mark)
+    expect(collector.outboxRecords.map((r) => r.id)).toEqual(["a"])
+    expect(collector.bestEffortEffects.map((e) => e.name)).toEqual(["one"])
+  })
+
+  it("releases the dropped effects' share of the deferred budget", () => {
+    const collector = new OperationEffectCollector()
+    const mark = collector.mark()
+    for (let i = 0; i < OperationEffectCollector.defaultMaxDeferredEffects; i += 1) collector.addBestEffortEffect(`e${i}`, noop)
+    expect(collector.deferredBudgetExhausted).toBe(true)
+    collector.rewindTo(mark)
+    expect(collector.deferredBudgetExhausted).toBe(false)
+    expect(collector.bestEffortEffects).toEqual([])
+  })
+
+  it("nests: rewinding an outer mark drops what an inner mark kept", () => {
+    const collector = new OperationEffectCollector()
+    const outer = collector.mark()
+    collector.addBestEffortEffect("outer", noop)
+    const inner = collector.mark()
+    collector.addBestEffortEffect("inner", noop)
+    collector.rewindTo(inner)
+    expect(collector.bestEffortEffects.map((e) => e.name)).toEqual(["outer"])
+    collector.rewindTo(outer)
+    expect(collector.bestEffortEffects).toEqual([])
+  })
+
+  it("refuses a mark that is ahead of the collector (rewound twice or foreign) and any use after the pre-commit phase", () => {
+    const collector = new OperationEffectCollector()
+    const mark = collector.mark()
+    collector.addBestEffortEffect("x", noop)
+    const later = collector.mark()
+    collector.rewindTo(mark)
+    expect(() => collector.rewindTo(later)).toThrow(ConfigurationError)
+    collector.takePreCommitEffects()
+    expect(() => collector.mark()).toThrow()
+    expect(() => collector.rewindTo(mark)).toThrow()
+    const disposed = new OperationEffectCollector()
+    disposed.dispose()
+    expect(() => disposed.mark()).toThrow()
+  })
+})

@@ -92,6 +92,12 @@ export interface InternalOperationRunContext<TPersistence extends PersistencePro
   takeDeferredEffects(): ReturnType<OperationEffectCollector["takeDeferredEffects"]>
   dispose(): void
   withPersistence(persistence: TPersistence): InternalOperationRunContext<TPersistence>
+  /**
+   * The run as seen from inside a savepoint: the same effect collector, identity, signal and deadline, on the savepoint's
+   * persistence, one level deeper in `nestingDepth` so that savepoints and nested operations share the `maxNestingDepth`
+   * budget. Refused with a `ConfigurationError` when that budget is spent.
+   */
+  withSavepoint(persistence: TPersistence): InternalOperationRunContext<TPersistence>
 }
 
 export type SideEffectEntry = {
