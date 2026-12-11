@@ -510,7 +510,7 @@ export function createMutationOperationContext(operation: InternalOperationRunCo
     deadline: operation.deadline,
     ...(operation.enforceAbac !== undefined ? { enforceAbac: operation.enforceAbac } : {}),
     // `invoke` is asynchronous: a refusal is a rejection, as for every other asynchronous member of the context.
-    invoke: (active === undefined ? invoke : ((definition, input) => { try { active() } catch (error) { return Promise.reject(error) } return invoke(definition, input) }) as NestedOperationInvoke),
+    invoke: (active === undefined ? invoke : (<TInput, TResult, TCommand = unknown>(definition: OperationDefinition<TInput, TResult, TCommand>, input: TInput): Promise<TResult> => { try { active() } catch (error) { return Promise.reject(error) } return invoke(definition, input) })),
     addDurableEffect: guarded(operation.addDurableEffect.bind(operation)),
     addBestEffortEffect: guarded(operation.addBestEffortEffect.bind(operation)),
     addEffect: async (effect: OperationEffect): Promise<void> => {

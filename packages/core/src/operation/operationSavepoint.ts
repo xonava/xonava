@@ -50,7 +50,7 @@ interface Frame {
 const busyProviders = new WeakSet<object>()
 
 export function createSavepointScope(host: SavepointScopeHost): SavepointScope {
-  let fatal: unknown
+  let fatal: Error | undefined
   let closed = false
   const root: Frame = { raw: host.root, depth: 0, isRoot: true, closed: false, held: [] }
 

@@ -40,6 +40,7 @@ guarantees per operation (`GUARANTEE_DERIVATION_RULES`):
 | Manifest fact | Required guarantee | Proven on |
 | --- | --- | --- |
 | atomicity `required` (a retry policy or an execution mode only validate with it) | `transaction.interactive` (either transaction guarantee when an `atomicBatch` fallback is declared) | operation datasource |
+| atomicity `savepoints: true` | `transaction.savepoint` | operation datasource |
 | atomicity `atomic-batch` | `transaction.atomicBatch` | operation datasource |
 | audit with `auditGuarantee: "atomic"` | `audit.atomic` | operation datasource |
 | audit with `auditGuarantee: "durable"` | `audit.durableEventual` | operation datasource |
@@ -129,6 +130,7 @@ written, a duplicate reservation race.
 | Guarantee | Adapter API the suite calls | Adversarial case that must hold |
 | --- | --- | --- |
 | `transaction.interactive` (PostgreSQL, MySQL) | `createDrizzle[MySql]PersistenceProvider(...).runInTransaction`, with the repository, audit sink, outbox sink, idempotency store and generation mechanism joined to it | Every participant (record, audit, outbox, receipt, cache generation) is rolled back when a later participant fails with a real unique violation and when the work throws after all of them wrote; no uncommitted write is visible from another connection until commit. |
+| `transaction.savepoint` (PostgreSQL, MySQL) | `createDrizzle[MySql]PersistenceProvider(...).runInTransaction` scoped provider, `runInSavepoint` | A failed savepoint drops only its own writes while the transaction keeps its earlier and later ones, a released savepoint joins the transaction and rolls back with it, nested levels roll back independently, and the root provider offers no savepoint. |
 | `transaction.atomicBatch` (D1) | `createDrizzlePersistenceProvider(...).executeAtomicBatch` with command, audit, outbox, idempotency and cache-generation items | The batch leaves nothing behind whether the failing item is first (stale version) or last (unique violation). |
 | `persistence.conditionalVersionedMutation` | `provider.repository(entity).update` and `.delete` with `optimisticConcurrency.expectedVersion`; in a batch, an update command with `expectedVersion` | A stale `expectedVersion` is refused with `OPTIMISTIC_CONCURRENCY_FAILED` (or, in a D1 batch, the conflict the row-count assertion raises) and nothing is written; of eight concurrent writers holding one version exactly one wins and the version rises by one; a stale update also aborts its audit, outbox and receipt. |
 | `persistence.conditionalAuthorizedMutation` | `createTenantScopedPersistenceProvider(provider, tenantId).repository(entity)` (`update`, `updateOneWhere` with an authorization predicate); in a batch, the tenant-scoped command encoder | A write aimed at another tenant's row is refused and writes nothing (nor its audit, outbox or receipt); another tenant's identical row is untouched; an authorization fact changed after the authorizing read, without touching the version, refuses the write because the predicate is in the write statement. |
