@@ -41,7 +41,7 @@ function routeRequires(route: CrudRouteKey, routes: EntityRouteConfig) {
  * searchable, filterable (equality needed) or sortable (order needed), and a key the framework itself compares (primary key,
  * tenant, version, scope, soft-delete, relation keys) cannot carry a codec. The repository refuses the same comparisons at run time.
  */
-function validateDurableFields<TRow>(input: EntityDefinitionInput<TRow, any, any, any, any, any, any>, entityName: string): void {
+function validateDurableFields<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery>(input: EntityDefinitionInput<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery>, entityName: string): void {
   const entity = input.entity
   const codecEntity = {
     name: entityName,

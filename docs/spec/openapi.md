@@ -42,7 +42,7 @@ Create and update bodies are JSON objects built from the entity's fields, not fr
 | `enum` | `string` with the declared values |
 | `json` | any JSON value |
 
-A nullable field also accepts `null`. A field type that has no entry here, a custom scalar and an enum without values MUST be a `ConfigurationError` that names the entity and the field. The generator MUST NOT approximate a type.
+A nullable field also accepts `null`. A `custom` field with a durable codec is described by the codec's `encodedSchema` (its wire form, see [serialization](serialization-and-formats.md#durable-codecs-in-persistence)); a codec without `encodedSchema` MUST be a `ConfigurationError`. A field type that has no entry here, a custom scalar and an enum without values MUST be a `ConfigurationError` that names the entity and the field. The generator MUST NOT approximate a type.
 
 ## Responses
 
