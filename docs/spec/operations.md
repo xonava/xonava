@@ -153,7 +153,7 @@ Traceability: `semanticAtomicBatch.test.ts`, `atomicBatchCommands.test.ts` and `
 
 ## Effect typing: retry-safe and commit-only (normative)
 
-An effect an operation issues has one of two kinds, declared by a descriptor that core issues. A kind is never a string a caller can supply: `retrySafeEffect({ name, run })` and `commitOnlyEffect({ name, run })` (from `@xonava/core/operation`) return frozen descriptors that core registers in a module-private `WeakSet`. A literal, a spread copy, a JSON round trip, a prototype-derived object, a proxy, a function or a cast is refused with `UntypedEffectError` (`UNTYPED_EFFECT`) by every registration point, with or without `strictEffectTyping`. `name` is a label of 1 to 128 characters used in failure reports; it carries no authority. An invalid `name` or `run` is a `ConfigurationError` when the descriptor is issued.
+An effect an operation issues has one of two kinds, declared by a descriptor that core issues. A kind is never a string a caller can supply: `retrySafeEffect({ name, run })` and `commitOnlyEffect({ name, run })` (from `@xonava/core/operation`) return frozen descriptors that core registers in a module-private `WeakSet`. A literal, a spread copy, a JSON round trip, a prototype-derived object, a proxy, a function or a cast is refused with `UntypedEffectError` (`UNTYPED_EFFECT`) by every registration point, whatever `strictEffectTyping` is set to. `name` is a label of 1 to 128 characters used in failure reports; it carries no authority. An invalid `name` or `run` is a `ConfigurationError` when the descriptor is issued.
 
 | Kind | When it runs | Under whole-operation retry | Use for |
 |---|---|---|---|
@@ -167,10 +167,10 @@ An effect an operation issues has one of two kinds, declared by a descriptor tha
 
 ### `strictEffectTyping`
 
-`createOperationContext({ strictEffectTyping: true })` makes the untyped `addBestEffortEffect(name, fn)` fail closed with `UntypedEffectError` (the effect never registers) on the mutation, preparation and post-commit contexts; nested operations inherit the setting. Only an explicit `true` enables it.
+`strictEffectTyping` is on by default since 0.7.0, as `requireMutationPlan` has been since 0.5.0. Unless the environment sets `strictEffectTyping: false`, the untyped `addBestEffortEffect(name, fn)` fails closed with `UntypedEffectError` (the effect never registers) on the mutation, preparation and post-commit contexts. Only an explicit `false` opts out; `undefined`, `true` and any other value are strict. The flag is resolved to a concrete boolean when the run context is built, and nested operations inherit the resolved value. No framework code needs the opt-out: core issues its own effects (the audit write) as typed commit-only effects.
 
-- **0.6.x (opt-in).** The default is off and untyped effects keep their behaviour: `addBestEffortEffect` is exactly a `commit-only` effect with the legacy errors (`RuntimeCapabilityError`, `ConfigurationError` at the budget). A typed `commit-only` effect behaves identically after commit (order, failure reporting, retry discarding), which a differential test pins.
-- **0.7.0 (default).** `strictEffectTyping` defaults to on, as `requireMutationPlan` did in 0.5.0, and only an explicit `false` opts out. `addBestEffortEffect` then needs `strictEffectTyping: false`.
+- **0.7.0 (default).** Strict. Migrate `addBestEffortEffect(name, fn)` to `await addEffect(commitOnlyEffect({ name, run: fn }))`, which behaves identically after commit (order, failure reporting, retry discarding; a differential test pins it), or set `strictEffectTyping: false` to keep the untyped call.
+- **`strictEffectTyping: false`.** Untyped effects keep their 0.6.x behaviour: `addBestEffortEffect` is exactly a `commit-only` effect with the legacy errors (`RuntimeCapabilityError`, `ConfigurationError` at the budget).
 
 Traceability: `operationEffect.test.ts`, `effectTyping.test.ts` and `atomicBatch.preconditionsAndResults.test.ts` (core); `assertEffectTypingUnderDeadlockRetry` in `wholeOperationRetry.integration.test.ts` for PostgreSQL and MySQL, which counts runs under a real deadlock retry; the semantic atomic batch effect test on D1, which has no retry.
 

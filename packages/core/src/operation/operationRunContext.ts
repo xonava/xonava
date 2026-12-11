@@ -40,9 +40,10 @@ export interface OperationEnvironment<TPersistence extends PersistenceProvider =
   /**
    * Strict effect typing, resolved to a concrete boolean when the run context is built: an untyped
    * `addBestEffortEffect` fails closed with `UntypedEffectError`; only effects issued by `retrySafeEffect` and
-   * `commitOnlyEffect` (registered with `addEffect`) are accepted. Opt-in in 0.6.x: only an explicit `true` enables it.
+   * `commitOnlyEffect` (registered with `addEffect`) are accepted. On by default since 0.7.0: only an explicit
+   * `false` on the environment opts out.
    */
-  readonly strictEffectTyping?: boolean
+  readonly strictEffectTyping: boolean
   /** Internal: this run's `xonava.operation` span (absent when untraced); parent of its transaction, authorization and outbox spans. */
   readonly traceSpan?: SpanHandle
   readonly onCommittedEffectFailure?: import("./committedEffectFailure").CommittedEffectFailureHandler

@@ -5,6 +5,7 @@ import type { FrameworkAdapterDeps } from "../../server"
 import type { IdempotencyPort, TransactionalIdempotencyPort } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization } from "./canonicalRequest"
+import { commitOnlyEffect } from "@xonava/core/operation"
 import { allowUnrestricted } from "./allowUnrestricted"
 
 /**
@@ -54,10 +55,10 @@ function setup(log: string[], options: { failExecute?: boolean } = {}) {
     definition: {
       key: "test.module.create", kind: "mutation", idempotency: { mode: "required" }, atomicity: { kind: "standard", mode: "required" },
       authorization: { authorize: async (args: Parameters<typeof allowUnrestricted.authorize>[0]) => { log.push("pre-image.authorize"); return allowUnrestricted.authorize(args) } },
-      execute: async ({ operation }: { operation: { addBestEffortEffect(name: string, run: () => Promise<void>): void } }) => {
+      execute: async ({ operation }: { operation: { addEffect(effect: ReturnType<typeof commitOnlyEffect>): Promise<void> } }) => {
         log.push("mutation")
         if (options.failExecute) throw new Error("mutation failed")
-        operation.addBestEffortEffect("notify", async () => { log.push("effect.best-effort") })
+        await operation.addEffect(commitOnlyEffect({ name: "notify", run: async () => { log.push("effect.best-effort") } }))
         return { id: "created" }
       },
       afterCommit: async () => { log.push("afterCommit.hook") },

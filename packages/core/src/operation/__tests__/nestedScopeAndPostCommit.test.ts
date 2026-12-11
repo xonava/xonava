@@ -10,7 +10,7 @@ import type { AtomicBatchProvider, InteractiveTransactionProvider, PersistencePr
 
 // These tests exercise pipeline mechanics, not mutation authority: their authorizers allow without a plan, so
 // they opt out of the strict default (strict authority is covered by mutationAuthorityPlan.test.ts).
-const createOperationContext: typeof createStrictOperationContext = (args) => createStrictOperationContext({ requireMutationPlan: false, ...args })
+const createOperationContext: typeof createStrictOperationContext = (args) => createStrictOperationContext({ requireMutationPlan: false, strictEffectTyping: false, ...args })
 
 const capabilities = { interactiveTransactions: true, atomicBatch: false, returningInsert: true, readSessions: false, jsonQueries: true, exactDecimal: true, persistentConnection: true }
 const deferred = { deferredExecution: true, cache: false }

@@ -15,7 +15,7 @@ import type { AtomicBatchPreparationContext, OperationAuditConfig, OperationDefi
 
 // These tests exercise pipeline mechanics, not mutation authority: their authorizers allow without a plan, so
 // they opt out of the strict default (strict authority is covered by mutationAuthorityPlan.test.ts).
-const createOperationContext: typeof createStrictOperationContext = (args) => createStrictOperationContext({ requireMutationPlan: false, ...args })
+const createOperationContext: typeof createStrictOperationContext = (args) => createStrictOperationContext({ requireMutationPlan: false, strictEffectTyping: false, ...args })
 
 function createNoTxProvider(): PersistenceProvider {
   return {

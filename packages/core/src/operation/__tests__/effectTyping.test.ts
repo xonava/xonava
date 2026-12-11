@@ -14,7 +14,7 @@ import type { StandardMutationOperationDefinition } from "../operationDefinition
 import type { TransactionRetryConfig } from "../transactionRetry"
 
 // Pipeline mechanics only: authorizers allow without a plan, so these tests opt out of strict mutation authority.
-const createOperationContext: typeof createStrictOperationContext = (args) => createStrictOperationContext({ requireMutationPlan: false, ...args })
+const createOperationContext: typeof createStrictOperationContext = (args) => createStrictOperationContext({ requireMutationPlan: false, strictEffectTyping: false, ...args })
 
 const capabilities = { interactiveTransactions: true, atomicBatch: false, returningInsert: true, readSessions: false, jsonQueries: true, exactDecimal: true, persistentConnection: true }
 const runtimeCapabilities = { deferredExecution: true } as never
@@ -320,15 +320,48 @@ describe("effect typing is core-issued: forged descriptors are refused in every 
 })
 
 describe("strictEffectTyping", () => {
-  it("is off by default: an untyped effect keeps its behaviour and runs once after commit", async () => {
+  it("is on by default: an unset environment refuses an untyped effect and it never runs", async () => {
+    const { root } = fakeProvider()
+    const ran: string[] = []
+    const definition = mutation({
+      key: "default-strict", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: retrying(3),
+      execute: async ({ operation }) => { operation.addBestEffortEffect("notify", async () => { ran.push("notify") }); return 1 },
+    })
+    const unset = createStrictOperationContext({ persistence: root, runtimeCapabilities, requireMutationPlan: false })
+    expect(Object.hasOwn(unset, "strictEffectTyping")).toBe(true)
+    const error = await runOperation({ operation: unset, definition, input: {} }).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(UntypedEffectError)
+    expect(error).toMatchObject({ code: "UNTYPED_EFFECT", details: { effectName: "notify" } })
+    expect(ran).toEqual([])
+  })
+
+  it("an explicit false opts out: the untyped effect runs once after commit", async () => {
     const { root } = fakeProvider()
     const ran: string[] = []
     const definition = mutation({
       key: "legacy", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: retrying(3),
       execute: async ({ operation }) => { operation.addBestEffortEffect("notify", async () => { ran.push("notify") }); return 1 },
     })
-    await runOperation({ operation: environment(root), definition, input: {} })
+    await runOperation({ operation: environment(root, { strictEffectTyping: false }), definition, input: {} })
     expect(ran).toEqual(["notify"])
+  })
+
+  it("nested operations inherit the default and an explicit false", async () => {
+    const { root } = fakeProvider()
+    const ran: string[] = []
+    const untypedChild = mutation<string, string>({
+      key: "untyped-child-inherit", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: plain,
+      execute: async ({ operation, input }) => { operation.addBestEffortEffect("legacy", async () => { ran.push("legacy") }); return input },
+    })
+    const parent = mutation({
+      key: "parent-inherit", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: plain,
+      execute: async ({ operation }) => operation.invoke(untypedChild, "y"),
+    })
+    const unset = createStrictOperationContext({ persistence: root, runtimeCapabilities, requireMutationPlan: false })
+    await expect(runOperation({ operation: unset, definition: parent, input: {} })).rejects.toBeInstanceOf(UntypedEffectError)
+    expect(ran).toEqual([])
+    await expect(runOperation({ operation: environment(root, { strictEffectTyping: false }), definition: parent, input: {} })).resolves.toBe("y")
+    expect(ran).toEqual(["legacy"])
   })
 
   it("refuses an untyped effect before it is registered, with a typed error that names the effect", async () => {
@@ -342,9 +375,15 @@ describe("strictEffectTyping", () => {
     expect(error).toMatchObject({ code: "UNTYPED_EFFECT", details: { effectName: "notify" } })
   })
 
-  it("only an explicit true enables it", () => {
-    const flags = [undefined, false, 1 as never, "true" as never, true].map((strictEffectTyping) => createOperationRunContext(createOperationContext({ persistence: fakeProvider().root, runtimeCapabilities, ...(strictEffectTyping !== undefined ? { strictEffectTyping } : {}) })).strictEffectTyping)
-    expect(flags).toEqual([false, false, false, false, true])
+  it("only an explicit false opts out", () => {
+    const flags = [undefined, true, 0 as never, "false" as never, null as never, false].map((strictEffectTyping) => createOperationRunContext(createStrictOperationContext({ persistence: fakeProvider().root, runtimeCapabilities, requireMutationPlan: false, ...(strictEffectTyping !== undefined ? { strictEffectTyping } : {}) })).strictEffectTyping)
+    expect(flags).toEqual([true, true, true, true, true, false])
+    // A hand-built environment that omits the flag resolves strict when the run context is built; a nested run inherits it.
+    const bare = { ...createStrictOperationContext({ persistence: fakeProvider().root, runtimeCapabilities, requireMutationPlan: false }), strictEffectTyping: undefined } as never
+    const run = createOperationRunContext(bare)
+    expect(run.strictEffectTyping).toBe(true)
+    expect(() => run.addBestEffortEffect("x", async () => undefined)).toThrow(UntypedEffectError)
+    expect(createOperationRunContext({ ...bare, strictEffectTyping: false } as never).strictEffectTyping).toBe(false)
   })
 
   it("accepts typed effects, durable effects, durable outbox records and core's own audit effect", async () => {
