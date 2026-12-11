@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest"
 import { ConfigurationError, ConflictError, ForbiddenError, ValidationError } from "../../domain"
 import type { WorkflowInstance } from "../../workflow/types"
+import { testAuthority } from "../../execution/__tests__/authorityFixtures"
+import { defineWorkflow } from "../../workflow/workflowDefinition"
+import { isIssuedWorkflowMigrationPlan } from "../../workflow/workflowMigration"
+import { createWorkflowRegistry } from "../../workflow/workflowRegistry"
 import { retryWorkflowCompensation } from "../../workflow/workflowStateMachine"
 import { insertCommand, updateCommand, deleteCommand, type AtomicBatchCommand } from "../../persistence"
 import { createAuthorizedExecutionPlan } from "../../security"
@@ -21,7 +25,7 @@ const done = <T>(result: T, ...commands: AtomicBatchCommand[]): AdminBatchPlan<T
 const authorizing = (writableFields: string[]): OperationsConfig["authorize"] => ({ action, operation }) => (action.action.endsWith(".get") ? { allowed: true } : {
   allowed: true,
   plan: createAuthorizedExecutionPlan({
-    identity: operation.request!.identity, scope: operation.request!.scope, action: "admin", operationKind: "mutation", readableFields: new Set(["applied", "reason", "status", "target", "deleted", "batches", "moreRemaining", "stoppedBy"]), writableFields: new Set(writableFields),
+    identity: operation.request!.identity, scope: operation.request!.scope, action: "admin", operationKind: "mutation", readableFields: new Set(["applied", "reason", "status", "fromVersion", "toVersion", "target", "deleted", "batches", "moreRemaining", "stoppedBy"]), writableFields: new Set(writableFields),
     obligations: [], dynamicFacts: [], policy: { key: "test", version: 1, digest: "test" },
   }),
 })
@@ -33,7 +37,7 @@ interface Planned {
   readonly config: OperationsConfig
   readonly audits: unknown[]
   readonly jobPlans: { [K in keyof AdminJobBatchPlans]: ReturnType<typeof vi.fn> }
-  readonly workflowPlans: { reopenCompensation: ReturnType<typeof vi.fn> }
+  readonly workflowPlans: { reopenCompensation: ReturnType<typeof vi.fn>; migrateVersion: ReturnType<typeof vi.fn> }
   readonly outboxPlans: { [K in keyof AdminOutboxBatchPlans]: ReturnType<typeof vi.fn> }
   readonly base: ReturnType<typeof baseHarness>
 }
@@ -58,6 +62,7 @@ function planned(options: { provider?: PersistenceProvider; authorize?: Operatio
       try { retryWorkflowCompensation(instance, T0) } catch { return done(false) }
       return done(true, updateCommand({ entity: WORKFLOWS, id: instance.id, expectedVersion: instance.revision, values: { status: "compensating" } }))
     }),
+    migrateVersion: vi.fn(async ({ instance, plan }: { instance: WorkflowInstance; plan: { toVersion: number } }) => done(true, updateCommand({ entity: WORKFLOWS, id: instance.id, expectedVersion: instance.revision, values: { status: `v${plan.toVersion}` } }))),
   }
   const outboxPlans = {
     requeue: vi.fn(async ({ key }: { key: { messageId: string } }) => (key.messageId === "gone" ? done(false) : done(true, updateCommand({ entity: RECORDS, id: "k1", expectedVersion: 3, values: { record: "{}" } })))),
@@ -66,11 +71,17 @@ function planned(options: { provider?: PersistenceProvider; authorize?: Operatio
   const config = defineOperationsConfig({
     environment, operator: h.config.operator, authorize: options.authorize ?? authorizing(["id", "status", "record"]),
     jobs: atomicBatchAdminPorts({ store: h.jobs.store, admin: h.jobs.admin, retention: h.jobs.retention, progressRetention: h.jobs.progressRetention, batch: jobPlans as unknown as AdminJobBatchPlans }),
-    workflows: atomicBatchAdminPorts({ store: h.workflows.store, admin: h.workflows.admin, signalRetention: h.workflows.signalRetention, batch: workflowPlans as unknown as AdminWorkflowBatchPlans }),
+    workflows: atomicBatchAdminPorts({ store: h.workflows.store, admin: h.workflows.admin, signalRetention: h.workflows.signalRetention, batch: workflowPlans as unknown as AdminWorkflowBatchPlans, registry: migrationRegistry }),
     outbox: atomicBatchAdminPorts({ store: h.outbox.store, admin: h.outbox.admin, retention: h.outbox.retention, tableRetention: h.outbox.tableRetention, batch: outboxPlans as unknown as AdminOutboxBatchPlans }),
   })
   return { provider, config, audits, jobPlans, workflowPlans, outboxPlans, base: h }
 }
+
+const migrationRegistry = (() => {
+  const registry = createWorkflowRegistry([{ type: "order", from: 1, to: 2, upcast: (value) => value }])
+  for (const version of [1, 2]) registry.register(defineWorkflow({ type: "order", version, initialStep: "pay", steps: { pay: { name: "pay", datasource: "primary", execute: async () => ({ kind: "complete" }) } }, decodeVariables: (value) => value as Record<string, unknown> }))
+  return registry
+})()
 
 const run = (p: Planned, action: Record<string, unknown>) => createAdminRunner(p.config).run(action)
 const writes = (p: Planned) => p.provider.received.map((batch) => batch.map((command) => command.kind))
@@ -125,6 +136,22 @@ describe("a change on ports that plan atomic batches", () => {
     const scopeId = (p.base.outbox.records.values().next().value as OutboxDeliveryRecord).scopeId
     await expect(run(p, { action: "outbox.retry", messageId: "m1", scopeId, confirm: true })).resolves.toEqual({ applied: true })
     expect(writes(p)).toEqual([["update", "insert", "audit"], ["update", "audit"], ["update", "audit"]])
+  })
+
+  it("plans a workflow migration as one compare-and-set command with the audit record, from a core-issued plan", async () => {
+    const p = planned({ workflowSeed: [workflow("w1", { authority: testAuthority({ kind: "tenant", tenantId: "t1" }) })] })
+    await expect(run(p, { action: "workflows.migrate", instanceId: "w1", toVersion: 2, confirm: true })).resolves.toEqual({ applied: true, fromVersion: 1, toVersion: 2 })
+    const args = p.workflowPlans.migrateVersion.mock.calls[0]![0]
+    expect(args).toMatchObject({ instance: { id: "w1", revision: 1 }, plan: { instanceId: "w1", fromVersion: 1, toVersion: 2, expectedRevision: 1 }, now: T0 })
+    expect(isIssuedWorkflowMigrationPlan(args.plan)).toBe(true)
+    expect(writes(p)).toEqual([["update", "audit"]])
+  })
+
+  it("refuses a migration on ports without a migration planner, before any write", async () => {
+    const p = planned({ workflowSeed: [workflow("w1", { authority: testAuthority({ kind: "tenant", tenantId: "t1" }) })] })
+    delete (p.workflowPlans as { migrateVersion?: unknown }).migrateVersion
+    await expect(run(p, { action: "workflows.migrate", instanceId: "w1", toVersion: 2, confirm: true })).rejects.toBeInstanceOf(ConfigurationError)
+    expect(writes(p)).toEqual([])
   })
 
   it("reports an outbox requeue the planner declined as not applied, with the status that was read", async () => {

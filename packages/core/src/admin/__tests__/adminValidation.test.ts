@@ -13,7 +13,7 @@ import { delivery, harness, job, T0, workflow } from "./adminFixtures"
 const scopeId = encodeExecutionScopeId({ kind: "platform", platformKey: "default" })
 const minimal: Record<string, Record<string, unknown>> = {
   "jobs.list": {}, "jobs.get": { jobId: "j" }, "jobs.retry": { jobId: "j" }, "jobs.cancel": { jobId: "j" }, "jobs.prune": { olderThanMs: 86_400_000 }, "jobs.prune-progress": {},
-  "workflows.list": {}, "workflows.get": { instanceId: "w" }, "workflows.retry": { instanceId: "w" }, "workflows.cancel": { instanceId: "w" }, "workflows.prune-signals": { olderThanMs: 86_400_000 },
+  "workflows.list": {}, "workflows.get": { instanceId: "w" }, "workflows.retry": { instanceId: "w" }, "workflows.cancel": { instanceId: "w" }, "workflows.migrate": { instanceId: "w", toVersion: 2 }, "workflows.prune-signals": { olderThanMs: 86_400_000 },
   "outbox.list": {}, "outbox.get": { messageId: "m", scopeId }, "outbox.retry": { messageId: "m", scopeId }, "outbox.prune": { publishedTtlMs: 1 }, "outbox.prune-table": { olderThanMs: 1 },
 }
 

@@ -1,5 +1,7 @@
 import { getTableColumns } from "drizzle-orm"
 import { describe, expect, it, vi } from "vitest"
+import { createWorkflowRegistry, defineWorkflow, planWorkflowMigration } from "@xonava/core/workflow"
+import { testAuthority } from "../../../../core/src/execution/__tests__/authorityFixtures"
 import { ConfigurationError } from "@xonava/core/domain"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { D1_ADMIN_NAMESPACE, D1_ADMIN_WRITABLE_FIELDS, DrizzleEntityRegistry, createD1JobAdminBatch, createD1OutboxAdminBatch, createD1WorkflowAdminBatch } from "@xonava/adapters/drizzle-d1"
@@ -124,6 +126,42 @@ describe("D1 operator batch planners: workflows", () => {
     expect(plan.commands).toHaveLength(1)
     expect(plan.commands[0]).toMatchObject({ kind: "update", id: "w1", expectedVersion: 7, values: { status: "compensating", leaseOwner: null, claimToken: null, leaseExpiresAtMs: null, updatedAtMs: NOW.getTime() } })
     expect(JSON.stringify((plan.commands[0] as { condition: unknown }).condition)).toContain("compensation_failed")
+  })
+})
+
+describe("D1 operator batch planners: workflow migration", () => {
+  const plans = () => createD1WorkflowAdminBatch({ registry: new DrizzleEntityRegistry(), workflowsTable: schema.workflows })
+  const registry = createWorkflowRegistry([{ type: "order", from: 1, to: 2, upcast: (value) => ({ ...(value as object), v2: true }) }])
+  for (const version of [1, 2]) registry.register(defineWorkflow({ type: "order", version, initialStep: "pay", steps: { pay: { name: "pay", datasource: "primary", execute: async () => ({ kind: "complete" }) } }, decodeVariables: (value) => value as Record<string, unknown> }))
+  const scope = { kind: "tenant", tenantId: "t1" } as const
+  const instance = (patch: Record<string, unknown> = {}) => ({ id: "w1", workflowType: "order", workflowVersion: 1, executionScope: scope, status: "waiting", currentStep: "pay", variables: { n: 1 }, revision: 7, compensationStack: [], leaseOwner: null, leaseExpiresAt: null, authority: testAuthority(scope), ...patch }) as never
+  const planFor = (patch: Record<string, unknown> = {}) => planWorkflowMigration({ instance: instance(patch), registry, toVersion: 2 })
+
+  it("plans one compare-and-set on the revision, version, type and status the plan was read at", async () => {
+    const plan = await plans().migrateVersion!({ instance: instance(), plan: planFor(), now: NOW } as never)
+    expect(plan.result).toBe(true)
+    expect(plan.commands).toHaveLength(1)
+    expect(plan.commands[0]).toMatchObject({ kind: "update", id: "w1", expectedVersion: 7, values: { workflowVersion: 2, variables: JSON.stringify({ n: 1, v2: true }), leaseOwner: null, claimToken: null, leaseExpiresAtMs: null, updatedAtMs: NOW.getTime() } })
+    const condition = JSON.stringify((plan.commands[0] as { condition: unknown }).condition)
+    expect(condition).toContain("workflowVersion"); expect(condition).toContain("workflowType"); expect(condition).toContain("pending")
+  })
+
+  it("is not applied when the instance moved since the plan, holds a live lease, or is not in a migratable status", async () => {
+    const p = planFor()
+    const live = { leaseOwner: "w", leaseExpiresAt: new Date(NOW.getTime() + 1_000) }
+    for (const patch of [{ revision: 8 }, { workflowVersion: 2 }, { workflowType: "refund" }, { id: "w2" }, live, { status: "compensating" }, { status: "succeeded" }]) {
+      expect(await plans().migrateVersion!({ instance: instance(patch), plan: p, now: NOW } as never), JSON.stringify(patch)).toEqual({ commands: [], result: false })
+    }
+    // A lapsed lease does not hold the instance.
+    expect((await plans().migrateVersion!({ instance: instance({ leaseOwner: "w", leaseExpiresAt: new Date(NOW.getTime() - 1) }), plan: p, now: NOW } as never)).result).toBe(true)
+  })
+
+  it("refuses a forged plan", async () => {
+    await expect(plans().migrateVersion!({ instance: instance(), plan: { ...planFor() }, now: NOW } as never)).rejects.toThrow(/issued by planWorkflowMigration/)
+  })
+
+  it("writes only fields an operator authorization must list as writable", () => {
+    for (const field of ["workflowVersion", "variables"]) expect(D1_ADMIN_WRITABLE_FIELDS.has(field)).toBe(true)
   })
 })
 

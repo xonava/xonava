@@ -11,7 +11,7 @@ import type { AdminAction, AdminActionName, AdminJobScope } from "./types"
 /** Actions that change or delete state. Each needs `confirm: true`; the reads never do. */
 export const DESTRUCTIVE_ADMIN_ACTIONS: readonly AdminActionName[] = Object.freeze([
   "jobs.retry", "jobs.cancel", "jobs.prune", "jobs.prune-progress",
-  "workflows.retry", "workflows.cancel", "workflows.prune-signals",
+  "workflows.retry", "workflows.cancel", "workflows.migrate", "workflows.prune-signals",
   "outbox.retry", "outbox.prune", "outbox.prune-table",
 ])
 
@@ -28,6 +28,7 @@ const SHAPES: Readonly<Record<AdminActionName, Shape>> = Object.freeze({
   "workflows.get": { required: ["instanceId"], optional: ["includeVariables"] },
   "workflows.retry": { required: ["instanceId"], optional: ["confirm"] },
   "workflows.cancel": { required: ["instanceId"], optional: ["confirm"] },
+  "workflows.migrate": { required: ["instanceId", "toVersion"], optional: ["confirm"] },
   "workflows.prune-signals": { required: ["olderThanMs"], optional: PRUNE_OPTIONAL },
   "outbox.list": { required: [], optional: ["state", "scopeId", "limit", "cursor", "includePayload"] },
   "outbox.get": { required: ["messageId", "scopeId"], optional: ["includePayload"] },
@@ -100,6 +101,7 @@ export function parseAdminAction(input: unknown): AdminAction {
       case "scopeId": text(record, key); break
       case "cursor": asValidation(() => validateAdminPage({ cursor: record[key] as string })); break
       case "limit": if (action.includes("prune")) integer(record, key, 1, MAX_JOB_PRUNE_LIMIT); else asValidation(() => validateAdminPage({ limit: record[key] as number })); break
+      case "toVersion": integer(record, key, 1, Number.MAX_SAFE_INTEGER); break
       case "maxBatches": integer(record, key, 1, MAX_RETENTION_BATCHES); break
       case "olderThanMs": case "publishedTtlMs": integer(record, key, 1, Number.MAX_SAFE_INTEGER); break
       case "status": oneOf(record, key, action.startsWith("jobs.") ? JOB_STATUSES : WORKFLOW_STATUSES); break

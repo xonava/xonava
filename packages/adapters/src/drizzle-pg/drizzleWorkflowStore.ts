@@ -1,4 +1,4 @@
-import { validateWorkflowList, retryWorkflowCompensation, WorkflowStateError, type ListWorkflowsArgs, type WorkflowAdminPort, type WorkflowPage } from "@xonava/core/workflow"
+import { validateWorkflowList, retryWorkflowCompensation, WorkflowStateError, assertIssuedWorkflowMigrationPlan, WORKFLOW_MIGRATABLE_STATUSES, type ListWorkflowsArgs, type WorkflowAdminPort, type WorkflowMigrationPlan, type WorkflowPage } from "@xonava/core/workflow"
 import { pageFromRows } from "@xonava/core/domain"
 import type { StartWorkflowInput, WorkflowFence, WorkflowStore } from "@xonava/core/workflow"
 import { createFencingToken, fencingResource } from "@xonava/core/domain"
@@ -164,6 +164,15 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowSignalRete
     let next: WorkflowInstance
     try { next = retryWorkflowCompensation(current, now) } catch (error) { if (error instanceof WorkflowStateError) return false; throw error }
     const result = await this.pool.query(`UPDATE ${this.schema}.workflows SET status=$1,outcome=$2,step_attempt=$3,wake_at=$4,revision=$5,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id=$6 AND status='compensation_failed' AND revision=$7`, [next.status, next.outcome, next.stepAttempt, next.wakeAt, next.revision, instanceId, current.revision])
+    return result.rowCount === 1
+  }
+  /**
+   * Applies a migration plan issued by core (see `WorkflowAdminPort.migrateVersion`) in one compare-and-set on the revision, version, type and status
+   * the plan was read at and on the lease being free (by the database clock): a claim or commit that raced it moved the revision, so nothing changes.
+   */
+  async migrateVersion(plan: WorkflowMigrationPlan): Promise<boolean> {
+    assertIssuedWorkflowMigrationPlan(plan)
+    const result = await this.pool.query(`UPDATE ${this.schema}.workflows SET workflow_version=$1,variables=$2,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id=$3 AND workflow_type=$4 AND workflow_version=$5 AND revision=$6 AND status IN (${WORKFLOW_MIGRATABLE_STATUSES.map((_status, index) => `$${index + 7}`).join(",")}) AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())`, [plan.toVersion, JSON.stringify(plan.variables), plan.instanceId, plan.workflowType, plan.fromVersion, plan.expectedRevision, ...WORKFLOW_MIGRATABLE_STATUSES])
     return result.rowCount === 1
   }
   /** The latest receipt of this name by delivery order, pending or consumed (name-based lookup; see `getSignalById`). */
