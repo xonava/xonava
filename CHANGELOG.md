@@ -7,6 +7,86 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and deployment requirements.
 
+## [0.7.0] — 2026-12-11
+
+Composition and operability: read consistency classes from the repository to the HTTP route, typed retry-safe and
+commit-only effects (strict by default), relations with authorized includes and typed include results, an operations CLI
+whose actions commit atomically with their audit record on PostgreSQL, MySQL and D1, and an OpenFeature bridge.
+
+### Upgrade notes
+
+1. **Apply D1 migration `0012_assertion_retention`** before running workers of this version. It adds `created_at_ms` to
+   `idempotency_assertions`. There are no PostgreSQL or MySQL migrations.
+2. **Effects are typed by default.** `addBestEffortEffect(name, fn)` is refused with `UntypedEffectError` unless the
+   environment sets `strictEffectTyping: false`. Replace it with `await addEffect(commitOnlyEffect({ name, run: fn }))`, or
+   use `retrySafeEffect` for work that may run once per transaction attempt.
+3. **Typed client:** pass `consistency` in the read options (`{ consistency }`) instead of the list query.
+4. **HTTP behaviour:** an `include` parameter on a route without an include allowlist is a 400; a read that declares a
+   consistency class bypasses the response cache; the detail route now honours and validates `consistency`.
+5. **Operator prune** commits one batch per transaction with one audit record per batch; a failure after the first batch
+   is reported in the result (`stoppedBy`) instead of rolling everything back.
+6. Optional: declare `readConsistency` on routes and a `readSource` on providers, `relations` and `includes` on entities,
+   wire `@xonava/adapters/cli` with `defineOperationsConfig`, schedule `assertionRetentionPrune` on D1, and use
+   `@xonava/adapters/openfeature`.
+
+### Changes
+
+#### Strict effect typing by default (breaking)
+
+Breaking: `strictEffectTyping` now defaults to on, mirroring the `requireMutationPlan` flip in 0.5.0. Unless the environment sets `strictEffectTyping: false`, the untyped `addBestEffortEffect(name, fn)` is refused with `UntypedEffectError` and the effect never registers; only effects issued by `retrySafeEffect` and `commitOnlyEffect` are accepted. Only an explicit `false` opts out, the flag resolves to a concrete boolean on every run context, and nested operations inherit it. To migrate, replace `addBestEffortEffect(name, fn)` with `await addEffect(commitOnlyEffect({ name, run: fn }))`, or set `strictEffectTyping: false`. Core's own effects (audit, nested hand-off) are already typed, so no framework path needs the opt-out. See "Upgrading to 0.7.0" in docs/KNOWN-LIMITATIONS.md.
+
+#### Retry-safe and commit-only effects
+
+Retry-safe and commit-only operation effects. `retrySafeEffect` and `commitOnlyEffect` issue core-registered descriptors (a literal, spread copy, JSON round trip or cast is refused with `UntypedEffectError`); `operation.addEffect` runs a retry-safe effect once per transaction attempt and defers a commit-only effect to commit, discarding it when its attempt is rolled back or retried, so it runs exactly once. A commit-only effect that cannot be deferred is refused with `EffectNotDeferrableError`. Opt in with `createOperationContext({ strictEffectTyping: true })` to refuse the untyped `addBestEffortEffect`; untyped effects keep their behaviour in 0.6.x and the flag defaults to on in 0.7.0.
+
+#### Read consistency classes
+
+Read consistency classes. A read declares `strong`, `session`, `transaction`, `eventual` or `{ class: "bounded-stale", maxLagMs, fallbackToPrimary? }`; core selects the source that proves the class and fails closed with `ReadConsistencyUnprovableError` when none can (no transaction, lag unknown or over the bound, no source). Inside an operation transaction every class is promoted to `transaction`, so a weaker class never reads a replica that cannot see the transaction's writes. Replicas report lag through the new `SourceLagPort`; `createPgReplicationLagPort` and `createMySqlReplicationLagPort` implement it, and `pgDatasourceCapabilities`, `mySqlDatasourceCapabilities`, `d1DatasourceCapabilities` and `d1ReadSource` declare what each adapter proves (D1 never proves `transaction`). `TrustedPersistenceRouter.resolveRead` routes a read; a selection is issued by core and a forged, copied or cast one is refused. Additive and opt-in: a repository still proves `strong` only until its provider is given a `readSource`, and existing read model definitions load unchanged. New `@xonava/testing/contracts/read-consistency`.
+
+#### Read consistency over HTTP
+
+HTTP reads can ask for `bounded-stale`. The list and detail routes take `consistency=bounded-stale&maxLagMs=<ms>` next to the existing `strong`, `session` and `eventual`. Each route declares what it accepts in the entity's new `readConsistency` (`list` and `detail`: `allow`, `minLagMs`, `fallbackToPrimary`): a class outside `allow`, a bound below `minLagMs`, a malformed or negative bound, `transaction` and any `fallbackToPrimary` from the caller are 400, and the fallback is the route's alone. A bound no replica can prove is a retryable 503 (`READ_LAG_EXCEEDED`, `READ_LAG_UNKNOWN`, with `Retry-After`). A read that declared a class reports what served it in `x-xonava-read-source`, `x-xonava-read-lag-ms` and `x-xonava-read-fallback` (and `ListResult.readSource` / `ReadSourceReport` in core). `CRUD()` takes an optional `resolveReadPersistence` to route a declared read through `TrustedPersistenceRouter.resolveRead`. Included relations are read through that same persistence and class, so one response comes from one source; an included entity whose own read route does not accept the class or bound makes the request a 400. OpenAPI documents the parameter with the route's enum and bounds, the headers and the 503 codes. Additive and opt-in: a route that declares nothing accepts exactly the three classes it did before.
+
+Behaviour changes to be aware of:
+
+- Typed client: `consistency` is no longer part of the list query (`CrudDefaultListQuery`); pass it in the read options (`{ consistency }`), where it is checked against the route's policy before the request is sent. Results now carry `readSource`.
+- A read that declares a class bypasses the response cache (it is neither served from nor stored in it), so the headers always describe the read that ran.
+- The detail route now honours `consistency` (it previously ignored it) and validates it like the list route.
+
+#### Relations with authorized includes
+
+Relations with authorized includes, additive and opt-in. `defineEntity` accepts `relations` (one-to-one, many-to-one, one-to-many, by key), a per-route `includes` allowlist and `includeLimits`. CRUD list and detail accept an allowlisted `include` parameter: every included entity is authorized by its own read policy, field plan and tenant scope before the root is read, rows its predicates deny are omitted, one budget (depth, relations, queries, fan-out, rows) covers the whole tree and fails closed with 400, and lookups are batched per node. `@xonava/core/operation` adds `createPlanIncludeReader` for plan-constrained reads. OpenAPI documents the `include` parameter and the included shapes; `createCrudClient` takes a typed `include` option. A request with `include` to a route without an allowlist is now 400 instead of ignored. See docs/spec/relations.md.
+
+#### Typed include results in the client
+
+The typed CRUD client infers included relations. `defineEntity` carries each relation's name, cardinality and target type (through the lazy `() => Target` thunk, so cycles work) and the route include allowlists as literal types, in two new type parameters of `CompiledEntityDefinition` and `defineEntity`. `client.get(id, { include: ["author", "posts"] })` then returns `author: Author | null` and `posts: Post[]`, nested paths such as `posts.comments` are typed to the depth the allowlist reaches, and a path outside the route's allowlist does not compile. Types only: no runtime change. `CrudRecordWith` now makes requested relations required (the server always attaches them). TypeScript infers type parameters all or none, so a definition declared with explicit row type arguments passes the relations and includes as the eighth and ninth type arguments, or keeps using the explicit type argument of `get` and `list` as an override. New types: `RelationTo`, `NoRelations`, `NoIncludes`, `RELATION_TYPES` (`@xonava/core/entity`), `CrudIncludedRelations`, `CrudIncludePaths` (`@xonava/adapters/client`).
+
+#### Operations CLI
+
+Add the operations CLI (opt-in, additive). `xonava` lists, inspects, retries, cancels and prunes jobs, workflows and outbox deliveries through the application's own stores, authorization and audit trail.
+
+- `@xonava/core/admin`: `defineOperationsConfig`, `createAdminRunner` and the validated operator actions. Every action runs as an operation under the operator identity the application resolves; destructive actions need `confirm: true`.
+- Optional `JobAdminPort`, `WorkflowAdminPort` and `OutboxAdminPort`, implemented by the PostgreSQL, MySQL and D1 stores (`list`, `requeue`/`reopenCompensation`), with `retryWorkflowCompensation` and `requeueOutboxDelivery` as the pure transitions.
+- `@xonava/adapters/cli` and the `xonava` bin: `node:util` argument parsing, `--json` output, documented exit codes, SIGINT cancellation.
+- Atomic audit: each group of ports is an `AdminPortsBinding` bound per action to the operation's persistence. `bindPgAdminPorts` and `bindMySqlAdminPorts` build the stores over the operation's transaction (store writes and the audit record commit or roll back together); `staticAdminPorts` (D1) serves reads and refuses every change.
+- The MySQL audit sink now hands Drizzle ordinary objects for audit values the framework freezes without a prototype (it failed to insert such values).
+
+#### Operator actions on D1
+
+The operations CLI changes data on D1. Job retry and cancel, workflow retry and outbox retry and prune run as one atomic D1 batch with their audit record, each a compare-and-set pinned to the row as it was read: a row that changed meanwhile aborts the batch (no audit record, no change) and the action is planned again, so a lost race reports "not applied" as on PostgreSQL and MySQL. Cancelling a leased job with `--force` fences the worker out. Opt-in: give the D1 stores to `atomicBatchAdminPorts` (`@xonava/core/admin`) with `createD1JobAdminBatch`, `createD1WorkflowAdminBatch` and `createD1OutboxAdminBatch` (`@xonava/adapters/drizzle-d1`), and list `D1_ADMIN_WRITABLE_FIELDS` as writable in your authorization plan. A D1 prune changes at most 49 rows per run. `workflows.cancel` and the three cross-table prunes stay refused on D1. Also fixes the MySQL and PostgreSQL operation bindings: a multi-row `jobs.prune` failed on MySQL (array binding) and the outbox backend prune failed on PostgreSQL (timestamps returned as strings).
+
+#### OpenFeature bridge
+
+OpenFeature alignment for feature flags, additive and opt-in. `@xonava/adapters/openfeature` adds `createOpenFeatureFlagProvider` (a Xonava `FeatureFlagProvider` over an OpenFeature client), `createXonavaOpenFeatureProvider` (an OpenFeature server `Provider` over a Xonava provider) and `createOpenFeatureTelemetryHook`; `@openfeature/server-sdk` is an optional peer dependency loaded only by that subpath, and core gains no dependency. `@xonava/core/feature-flags` adds the documented flat evaluation-context mapping (`featureFlagContextFromOperation`, `validateFeatureFlagContext`, `toFlatFeatureFlagContext`, `fromFlatFeatureFlagContext`), `createGuardedFeatureFlagProvider` (fact validation, stale-fact re-evaluation, fail-closed errors) and the `feature_flag.evaluated` telemetry event.
+
+#### D1 guard row retention
+
+D1 guard rows can be pruned. Every D1 atomic batch that updates or deletes, or commits an idempotency key, writes a guard row to `idempotency_assertions`, and nothing deleted them. Migration `0012_assertion_retention` adds `created_at_ms`, the batches stamp it, `createDrizzleD1AssertionRetention` (`@xonava/adapters/drizzle-d1`) deletes guard rows older than a window in bounded batches, and `assertionRetentionPrune` (`@xonava/core/execution`) registers it with the retention runner. Opt-in: nothing is deleted until you schedule it. Apply `0012` before running workers of this version.
+
+#### Operator prune per batch and smaller fixes
+
+Operator prune is one transaction per batch. `jobs.prune`, `jobs.prune-progress`, `workflows.prune-signals`, `outbox.prune` and `outbox.prune-table` now run each batch as its own operation: one transaction, the batch's deletes, and one `admin.<action>` audit record (its input carries `maxBatches: 1`), so a failure stops at a batch boundary, never mid-batch. A failed first batch throws and deleted nothing; a failure after committed batches is reported as the prune's result (`stoppedBy: "error"`, `aborted` or `time`, with the rows deleted so far). `--max-batches` still bounds the run. Previously all batches shared one transaction and one audit record. The MySQL job store no longer issues `SAVEPOINT` as query text when it dead-letters an expired final-attempt lease (the operator transaction shim refuses it): the history row is written first by one `INSERT ... SELECT` and then the job is updated. `@xonava/adapters` also simplifies `buildCrudIncludeConfig` in the CRUD include path (no behaviour change). Tests: a real-process SIGINT test of the `xonava` bin, application-scoped includes and the cross-scope 403 on PostgreSQL, MySQL and D1, and a mutation score of 96% for the include reader.
+
 ## [0.6.0] — 2026-12-02
 
 The execution contract: atomic batches under authorization plans, composition (deadlines and cancellation on every port, a
