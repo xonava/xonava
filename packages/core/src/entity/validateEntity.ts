@@ -1,4 +1,5 @@
 import { ConfigurationError } from "../domain"
+import { durableFieldBindings } from "../persistence/durableFields"
 import type { CrudRouteKey, EntityDefinitionInput, EntityRouteConfig } from "./defineEntity"
 import type { RateLimitConfig, RateLimitPolicy } from "../rate-limit/rateLimit"
 import { isRuntimeCapability } from "../bootstrap/runtimeCapabilities"
@@ -33,6 +34,52 @@ export function assertEntityQueryLimits(entityName: string, limits: unknown): vo
 
 function routeRequires(route: CrudRouteKey, routes: EntityRouteConfig) {
   return routes[route] !== false
+}
+
+/**
+ * Codec fields are stored, read and returned, never compared by accident: a field a codec does not make comparable cannot be
+ * searchable, filterable (equality needed) or sortable (order needed), and a key the framework itself compares (primary key,
+ * tenant, version, scope, soft-delete, relation keys) cannot carry a codec. The repository refuses the same comparisons at run time.
+ */
+function validateDurableFields<TRow>(input: EntityDefinitionInput<TRow, any, any, any, any, any, any>, entityName: string): void {
+  const entity = input.entity
+  const codecEntity = {
+    name: entityName,
+    fields: entity.fields as Readonly<Record<string, { type: string; durableCodec?: string }>>,
+    ...((input.durableCodecs ?? entity.durableCodecs) !== undefined ? { durableCodecs: (input.durableCodecs ?? entity.durableCodecs)! } : {}),
+    ...(entity.primaryKey !== undefined ? { primaryKey: entity.primaryKey } : {}),
+    ...(entity.tenantField !== undefined ? { tenantField: entity.tenantField } : {}),
+    ...(entity.versionField !== undefined ? { versionField: entity.versionField } : {}),
+  }
+  const bindings = durableFieldBindings(codecEntity)
+  if (bindings.size === 0) return
+  const structural: Array<[unknown, string]> = [
+    [input.optimisticConcurrency?.versionField, "concurrency version"],
+    [(input.entityScope as { field?: unknown } | undefined)?.field, "entity scope"],
+    [input.lifecycle?.kind === "soft-delete" ? input.lifecycle.deletedAtField : undefined, "soft-delete"],
+    [entity.deletedAtField, "soft-delete"],
+    ...Object.values((input.relations ?? {}) as Record<string, { localKey?: unknown }>).map((relation): [unknown, string] => [relation?.localKey, "relation key"]),
+  ]
+  for (const [field, role] of structural) {
+    if (typeof field === "string" && bindings.has(field)) throw new ConfigurationError(`Entity "${entityName}" ${role} field "${field}" cannot use a durable codec.`)
+  }
+  const lists: Array<[readonly string[] | undefined, "equality" | "order" | "never", string]> = [
+    [input.searchableColumns, "never", "searchable"],
+    [input.filterableColumns, "equality", "filterable"],
+    [input.sortableColumns, "order", "sortable"],
+  ]
+  for (const [columns, requirement, label] of lists) {
+    for (const column of columns ?? []) {
+      const binding = bindings.get(column)
+      if (binding === undefined) continue
+      if (requirement === "never") throw new ConfigurationError(`Entity "${entityName}" field "${column}" cannot be searchable: durable codec '${binding.codecKey}' stores an encoded form that has no text to search.`)
+      if (!binding[requirement]) throw new ConfigurationError(`Entity "${entityName}" field "${column}" cannot be ${label}: durable codec '${binding.codecKey}' does not declare preserved ${requirement}.`)
+    }
+  }
+  const defaultSort = input.listDefaults?.sortColumn
+  if (defaultSort !== undefined && bindings.get(defaultSort) !== undefined && !bindings.get(defaultSort)!.order) {
+    throw new ConfigurationError(`Entity "${entityName}" default sort field "${defaultSort}" cannot be sorted: durable codec '${bindings.get(defaultSort)!.codecKey}' does not declare preserved order.`)
+  }
 }
 
 export function validateEntity<
@@ -111,13 +158,13 @@ export function validateEntity<
         ? input.durableCodecs[desc.durableCodec] as { encode?: unknown; decode?: unknown } | undefined
         : undefined
       if (!codec || typeof codec.encode !== "function" || typeof codec.decode !== "function") throw new ConfigurationError(`Entity "${entityName}" custom field "${fieldName}" requires a registered durable codec.`)
-      // Fail closed: no persistence mapping applies durable codecs on write or
-      // read yet, so a custom field would silently persist unencoded values.
-      throw new ConfigurationError(`Entity "${entityName}" custom field "${fieldName}" is not yet supported: durable codecs are not applied by the persistence mapping.`)
+    } else if (desc.durableCodec !== undefined) {
+      throw new ConfigurationError(`Entity "${entityName}" field "${fieldName}" names a durable codec but is not a custom field.`)
     }
     if (desc.classification !== undefined && !["public", "internal", "confidential", "restricted"].includes(String(desc.classification))) throw new ConfigurationError(`Entity "${entityName}" has invalid data classification for "${fieldName}".`)
   }
 
+  validateDurableFields(input, entityName)
   requireField(input.entity.primaryKey, "primary key")
   if (input.entity.tenantField) requireField(input.entity.tenantField, "tenant field")
   if (input.entity.versionField !== undefined) {

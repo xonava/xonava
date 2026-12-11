@@ -6,6 +6,11 @@ export interface PersistenceCapabilities {
   atomicBatchCacheGeneration?: boolean
   /** The provider implements `executeSemanticAtomicBatch` (see `SemanticAtomicBatchProvider`). */
   semanticAtomicBatch?: boolean
+  /**
+   * The provider's repositories apply the entity's durable field codecs: values are encoded on write and decoded on read
+   * (`withDurableCodecs`). An entity with codec fields is refused on a provider that does not declare it.
+   */
+  durableCodecs?: boolean
   returningInsert: boolean
   readSessions: boolean
   jsonQueries: boolean

@@ -7,6 +7,7 @@ import { Predicate, type PredicateNode } from "../domain/predicate"
 import type { AuthorizationFactRevalidator } from "../security/authorizationFacts"
 import { supportsInteractiveTransactions, isTenantScopedPersistenceProvider, type EntityDescriptor, type PersistenceProvider, type TransactionOptions } from "../persistence/provider"
 import { stripWidenedFields, widenProjection } from "../persistence/projectionWidening"
+import { encodeDurableFields } from "../persistence/durableFields"
 import { withAtomicBatchCondition, type AtomicBatchCommand } from "../persistence/atomicBatchCommands"
 import type { QueryOptions } from "../query"
 import { canonicalJsonBytes, hmacSha256Hex } from "../serialization"
@@ -160,7 +161,7 @@ export function assertAtomicBatchPlanSupported(plan: AuthorizedExecutionPlan | u
 
 /**
  * Constrains an already validated semantic command list with a mutation plan. It reuses the standard path's
- * helpers (`assertWritableFields`, `permittedRecord`, `addRequiredPredicate`, `postImageFilter`) and the core
+ * helpers (`assertWritableFields`, `permittedEvaluableRecord`, `addRequiredPredicate`, `postImageFilterOf`) and the core
  * predicate evaluator, so a semantic batch and a plan-constrained repository accept and refuse the same writes.
  *
  * - insert: only `writableFields`, and the values must satisfy the required resource predicate.
@@ -179,11 +180,11 @@ export function constrainSemanticCommands(commands: readonly AtomicBatchCommand[
     switch (command.kind) {
       case "insert":
         assertWritableFields(command.values, plan)
-        if (!permittedRecord(command.values, required)) throw new ForbiddenError("Authorization plan resource predicate does not permit this insert.")
+        if (!permittedEvaluableRecord(command.values, required)) throw new ForbiddenError("Authorization plan resource predicate does not permit this insert.")
         return command
       case "update": {
         assertWritableFields(command.values, plan)
-        const condition = addRequiredPredicate(addRequiredPredicate(command.condition, required), postImageFilter(command.values, mandatory))
+        const condition = addRequiredPredicate(addRequiredPredicate(command.condition, required), postImageFilterOf(command.values, mandatory))
         return condition === undefined ? command : withAtomicBatchCondition(command, condition)
       }
       case "delete": {
@@ -206,7 +207,7 @@ export function createPlanConstrainedPersistenceProvider(
     dialect: provider.dialect,
     capabilities: provider.capabilities,
     ...(isTenantScopedPersistenceProvider(provider) ? { tenantId: provider.tenantId, scope: provider.scope } : {}),
-    repository: <T, TId>(entity: EntityDescriptor<T>) => constrainRepository(provider.repository<T, TId>(entity as never), plan, requiredPredicate) as ReturnType<PersistenceProvider["repository"]>,
+    repository: <T, TId>(entity: EntityDescriptor<T>) => constrainRepository(provider.repository<T, TId>(entity as never), plan, requiredPredicate, entity) as ReturnType<PersistenceProvider["repository"]>,
     ...(supportsInteractiveTransactions(provider) ? {
       runInTransaction: <TResult>(work: (scoped: PersistenceProvider) => Promise<TResult>, options?: TransactionOptions) =>
         provider.runInTransaction(scoped => work(createPlanConstrainedPersistenceProvider(scoped, plan)), options),
@@ -236,7 +237,7 @@ function addRequiredPredicate(filter: PredicateNode | undefined, required: Predi
   return filter ? Predicate.and(filter, required) : required
 }
 
-function permittedRecord(record: unknown, predicate: PredicateNode | undefined): boolean {
+function permittedEvaluableRecord(record: unknown, predicate: PredicateNode | undefined): boolean {
   return predicate === undefined || (typeof record === "object" && record !== null && evaluatePredicate(record as Record<string, unknown>, predicate))
 }
 
@@ -260,7 +261,7 @@ function predicateFields(predicate: PredicateNode, out = new Set<string>()): Set
  * dropping the row, because a dropped row would also corrupt page and total
  * counts. Neither error names the row, the field or the predicate.
  */
-function assertQueriedRecordPermitted(record: unknown, predicate: PredicateNode, fields: ReadonlySet<string>): void {
+function assertEvaluableRecordPermitted(record: unknown, predicate: PredicateNode, fields: ReadonlySet<string>): void {
   if (typeof record !== "object" || record === null) throw new ConfigurationError(RECHECK_UNAVAILABLE)
   for (const field of fields) if (!Object.prototype.hasOwnProperty.call(record, field)) throw new ConfigurationError(RECHECK_UNAVAILABLE)
   if (!evaluatePredicate(record as Record<string, unknown>, predicate)) throw new PersistenceError(RECHECK_DISAGREEMENT)
@@ -331,7 +332,7 @@ function writtenData<T>(data: Partial<T>): Partial<T> {
 }
 
 /** The WHERE addition that keeps an updated row inside the mandatory predicate. */
-function postImageFilter(data: unknown, mandatory: PredicateNode | undefined): PredicateNode | undefined {
+function postImageFilterOf(data: unknown, mandatory: PredicateNode | undefined): PredicateNode | undefined {
   if (!mandatory) return undefined
   const residual = postImagePredicate(mandatory, data as Readonly<Record<string, unknown>>)
   if (residual.kind === "literal") {
@@ -347,7 +348,12 @@ function assertDirectMutationIsSafe(required: PredicateNode | undefined): void {
   }
 }
 
-function constrainRepository<T, TId>(repository: ReturnType<PersistenceProvider["repository"]>, plan: AuthorizedExecutionPlan, required: PredicateNode | undefined) {
+function constrainRepository<T, TId>(repository: ReturnType<PersistenceProvider["repository"]>, plan: AuthorizedExecutionPlan, required: PredicateNode | undefined, entity: EntityDescriptor<T>) {
+  // Predicates are written in the encoded form of a codec field, so the in-memory oracle must see rows and writes in that form.
+  const evaluable = <V>(value: V): V => (typeof value === "object" && value !== null ? encodeDurableFields(entity, value, "stored") : value)
+  const permittedRecord = (record: unknown, predicate: PredicateNode | undefined): boolean => permittedEvaluableRecord(evaluable(record), predicate)
+  const assertQueriedRecordPermitted = (record: unknown, predicate: PredicateNode, fields: ReadonlySet<string>): void => assertEvaluableRecordPermitted(evaluable(record), predicate, fields)
+  const postImageFilter = (data: unknown, mandatory: PredicateNode | undefined): PredicateNode | undefined => postImageFilterOf(evaluable(data), mandatory)
   const requiredFields = required === undefined ? undefined : predicateFields(required)
   // Dynamic-fact equalities guard the pre-image only (compare-and-set); the
   // post-image must satisfy the mandatory resource predicate.

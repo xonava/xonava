@@ -2,7 +2,8 @@ import { getTableColumns, getTableName, type AnyColumn, type InferSelectModel, t
 import { z } from "zod"
 import { ConfigurationError } from "@xonava/core/domain"
 import { defineEntity, type CompiledEntityDefinition, type EntityDefinitionInput, type EntityValidationSchemaInputs } from "@xonava/core/entity"
-import type { EntityDescriptor, FieldDescriptor } from "@xonava/core/persistence"
+import { assertEncodedDurableFields, type EntityDescriptor, type FieldDescriptor } from "@xonava/core/persistence"
+import type { DurableCodecRegistry } from "@xonava/core/serialization"
 import type { RegistrableEntity } from "./entityRegistration"
 
 type FieldType = FieldDescriptor["type"]
@@ -129,12 +130,18 @@ function defaultValidation(
   fields: Readonly<Record<string, FieldDescriptor>>,
   columns: Record<string, AnyColumn>,
   managed: (key: string) => boolean,
+  durableCodecs: DurableCodecRegistry | undefined,
 ): EntityValidationSchemaInputs<unknown, unknown, unknown, unknown> {
   const shape: Record<string, z.ZodType> = {}
   for (const [key, field] of Object.entries(fields)) {
     const column = columns[key]!
     if (managed(key) || column.generated !== undefined || column.generatedIdentity !== undefined || (column.hasDefault && (field.type === "date" || field.type === "datetime"))) continue
-    const build = DEFAULT_FIELD_SCHEMAS[field.type === "number" && INTEGER_COLUMN_TYPES.has(column.columnType) ? "integer" : field.type]
+    // A codec field's body value is its encoded form: any JSON value the codec accepts in canonical form.
+    const build = field.type === "custom"
+      ? () => z.json().refine((value) => {
+          try { assertEncodedDurableFields({ name: entityName, fields: { [key]: field }, ...(durableCodecs !== undefined ? { durableCodecs } : {}) }, { [key]: value }); return true } catch { return false }
+        }, { message: "Invalid encoded value" })
+      : DEFAULT_FIELD_SCHEMAS[field.type === "number" && INTEGER_COLUMN_TYPES.has(column.columnType) ? "integer" : field.type]
     if (build === undefined) {
       throw new ConfigurationError(`Entity "${entityName}" has no default validation schema for field "${key}" of type "${field.type}"; pass validation.`)
     }
@@ -186,7 +193,7 @@ export function defineDrizzleEntityFromTable<
     (input.entityScope as { readonly field?: string }).field,
     input.lifecycle?.kind === "soft-delete" ? input.lifecycle.deletedAtField : undefined,
   ]
-  const validation = input.validation ?? defaultValidation(entity.name, fields, columns, (key) => managed.includes(key) || entity.immutableFields?.includes(key) === true)
+  const validation = input.validation ?? defaultValidation(entity.name, fields, columns, (key) => managed.includes(key) || entity.immutableFields?.includes(key) === true, input.durableCodecs)
   const definition = defineEntity({ ...input, entity, validation } as EntityDefinitionInput<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery>)
   const columnMap = Object.freeze(columns) as Readonly<Record<keyof TRow & string, AnyColumn>>
   registry?.register(definition, table, columnMap, entity.namespace)

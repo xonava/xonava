@@ -115,6 +115,7 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
   const baseCapabilities: PersistenceCapabilities = {
     interactiveTransactions: true,
     atomicBatch: false,
+    durableCodecs: true,
     returningInsert: true,
     readSessions: false,
     jsonQueries: true,

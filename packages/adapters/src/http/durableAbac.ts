@@ -1,0 +1,31 @@
+import { ConfigurationError, ValidationError } from "@xonava/core/domain"
+import { assertDurablePredicate, hasDurableFields, type DurableCodecEntity } from "@xonava/core/persistence"
+import type { FrameworkAdapterDeps } from "../server"
+
+/**
+ * An ABAC policy that compares a durable-codec field follows the rule of every other predicate on it: the codec must declare the
+ * property the operator needs, and the literals are in the encoded form (see `assertDurablePredicate`). Bundles are resolved per
+ * request, so the rule is applied to each bundle the entity's handlers resolve, before any decision or scope is built from it.
+ * Without codec fields the dependencies are returned as they are.
+ */
+export function withDurableAbacGuard(entity: DurableCodecEntity, deps: FrameworkAdapterDeps): FrameworkAdapterDeps {
+  if (!hasDurableFields(entity)) return deps
+  return Object.create(deps, {
+    resolveAbacBundle: {
+      enumerable: true,
+      value: async (args: Parameters<FrameworkAdapterDeps["resolveAbacBundle"]>[0]) => {
+        const bundle = await deps.resolveAbacBundle(args)
+        if (bundle === null) return bundle
+        for (const policy of bundle.policies) {
+          try {
+            assertDurablePredicate(entity, policy.compiledConditions)
+          } catch (error) {
+            // A malformed literal in a stored policy is a configuration fault, not a bad request.
+            throw error instanceof ValidationError ? new ConfigurationError(`ABAC policy ${policy.source.policyId} compares a durable-codec field with a value that is not in its encoded form.`) : error
+          }
+        }
+        return bundle
+      },
+    },
+  }) as FrameworkAdapterDeps
+}

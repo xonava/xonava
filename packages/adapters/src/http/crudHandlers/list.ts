@@ -25,7 +25,7 @@ import {
   createFrameworkErrorHandler,
 } from "../handleFrameworkCoreError"
 import { resolveReadConsistencyRoute } from "@xonava/core/entity"
-import { assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
+import { assertDurablePredicate, assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
 import type { ReadSourceReport } from "@xonava/core/query"
 import { applyReadSourceHeaders, READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAMETER, resolveRequestedReadConsistency } from "./readConsistency"
 import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
@@ -242,6 +242,8 @@ export function createListHandler<
               options.queryLimits,
               options.searchStrategy,
             )
+            // A comparison the codec of a field does not preserve is the caller's to correct here: its entity declaration is fine.
+            try { assertDurablePredicate(entity, search) } catch (error) { throw error instanceof ConfigurationError ? new ValidationError(error.message) : error }
           }
           const conjuncts = [...mandatory, ...(search ? [search] : [])]
           const filter: PredicateNode | undefined = conjuncts.length > 1 ? Predicate.and(...conjuncts) : conjuncts[0]

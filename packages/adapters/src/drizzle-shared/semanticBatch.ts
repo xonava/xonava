@@ -1,7 +1,10 @@
 import { and, eq, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import { ConfigurationError, ConflictError } from "@xonava/core/domain"
 import {
+  assertDurablePredicate,
+  assertEncodedDurableFields,
   normalizeAtomicBatchCommand,
+  type DurableCodecEntity,
   type AtomicBatchCommand,
   type AtomicBatchCommandResult,
   type AtomicBatchEntityRef,
@@ -18,7 +21,15 @@ import { DrizzlePredicateCompiler, type DrizzleColumnMap, type PredicateDialect 
 export interface SemanticEntityMapping<TTable> {
   readonly table: TTable
   readonly columnMap: DrizzleColumnMap
-  readonly entity: { readonly name: string; readonly primaryKey?: string | number | symbol; readonly versionField?: string | number | symbol; readonly tenantField?: string | number | symbol }
+  readonly entity: {
+    readonly name: string
+    readonly primaryKey?: string | number | symbol
+    readonly versionField?: string | number | symbol
+    readonly tenantField?: string | number | symbol
+    /** The registered descriptor's fields and codecs: a command's codec fields are checked against them. */
+    readonly fields?: DurableCodecEntity["fields"]
+    readonly durableCodecs?: DurableCodecEntity["durableCodecs"]
+  }
 }
 
 /** A row-writing command translated to the dialect-neutral pieces of its statement. */
@@ -72,8 +83,8 @@ function columnOf(mapping: SemanticEntityMapping<unknown>, field: string): AnyCo
 }
 
 /**
- * Translates one row-writing command. The value mapping is the repository's: values are handed to Drizzle unchanged,
- * and the column decides how a Date, bigint, JSON value, null or byte array is encoded. The condition goes through the
+ * Translates one row-writing command. Values are handed to Drizzle unchanged, and the column decides how a Date, bigint, JSON
+ * value, null or byte array is encoded; a durable-codec field already holds its encoded form, which is checked, never converted. The condition goes through the
  * same predicate compiler the repositories use. An update or delete is `WHERE pk = ? [AND version = ?] AND <condition>`;
  * a versioned entity's update also increments its version.
  */
@@ -84,6 +95,13 @@ export function planSemanticWrite<TTable>(command: AtomicBatchWriteCommand, mapp
     for (const field of Object.keys(command.values)) {
       if (!Object.prototype.hasOwnProperty.call(mapping.columnMap, field)) throw new ConfigurationError(`Atomic-batch command for "${describeRef(entity)}" writes field "${field}", which is not mapped to a column.`)
     }
+  }
+  // The command carries the encoded form of a codec field (the same form a predicate literal, a cursor and the wire use). A value
+  // that is not canonical in it fails the batch before any statement is built, so nothing is partially written.
+  if (mapping.entity.fields !== undefined) {
+    const codecEntity: DurableCodecEntity = { name: mapping.entity.name, fields: mapping.entity.fields, ...(mapping.entity.durableCodecs !== undefined ? { durableCodecs: mapping.entity.durableCodecs } : {}) }
+    if (command.kind !== "delete") assertEncodedDurableFields(codecEntity, command.values)
+    if (command.kind !== "insert") assertDurablePredicate(codecEntity, command.condition)
   }
   const versionField = entity.versionField
   if (command.kind === "insert") {
