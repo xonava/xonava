@@ -21,6 +21,15 @@ describe("pgPoolOverDatabase", () => {
     expect(calls[1]).toEqual({ sql: "SELECT 1", params: [] })
   })
 
+  it("binds an array of strings as ONE text[] parameter (ANY($n)), quoting what an array literal needs, and refuses other arrays", async () => {
+    const { calls, db } = recorder()
+    await pgPoolOverDatabase(db, true).query("UPDATE t SET a=$2 WHERE id = ANY($1)", [["x", 'q"u\\ote', "a,b", ""], "z"])
+    expect(calls[0]).toEqual({ sql: "UPDATE t SET a=$1 WHERE id = ANY($2::text[])", params: ["z", '{"x","q\\"u\\\\ote","a,b",""}'] })
+    await pgPoolOverDatabase(db, true).query("SELECT $1", [[]])
+    expect(calls[1]!.params).toEqual(["{}"])
+    await expect(pgPoolOverDatabase(db, true).query("SELECT $1", [[1, 2]])).rejects.toThrow("Only arrays of strings")
+  })
+
   it("hands timestamptz columns back as Date, as the pg pool does, and leaves every other value alone", async () => {
     const db = { execute: async () => ({ rows: [{ now: "2030-01-02 03:04:05.678+00", label: "2030-01-02", other: "2030-01-02 03:04:05+00", gone: null }], rowCount: 1, fields: [{ name: "now", dataTypeID: 1184 }, { name: "label", dataTypeID: 25 }, { name: "other", dataTypeID: 1114 }, { name: "gone", dataTypeID: 1184 }] }) }
     const { rows } = await pgPoolOverDatabase(db, true).query<{ now: Date; label: string; other: string; gone: null }>("SELECT clock_timestamp() AS now")
