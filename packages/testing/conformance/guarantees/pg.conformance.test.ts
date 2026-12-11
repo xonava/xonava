@@ -48,7 +48,7 @@ CREATE TABLE ${APP_SCHEMA}.records (id text PRIMARY KEY, tenant_id text NOT NULL
 CREATE TABLE ${APP_SCHEMA}.pushdown_rows (id integer PRIMARY KEY, t text NOT NULL, tn text, i integer, bi bigint, dec numeric(15,4), decw numeric(24,4), dbl double precision, b boolean, ts timestamptz(3), ts2 timestamp(3));`
 
 // Evidence is written only when every test below passes; see ConformanceEvidenceTracker.
-const guarantees = ["transaction.interactive", "persistence.conditionalVersionedMutation", "persistence.conditionalAuthorizedMutation", "idempotency.atomicCommitReceipt", "audit.atomic", "outbox.atomic", "cacheGeneration.atomic", "predicate.pushdownEquivalence"] as const
+const guarantees = ["transaction.interactive", "transaction.savepoint", "persistence.conditionalVersionedMutation", "persistence.conditionalAuthorizedMutation", "idempotency.atomicCommitReceipt", "audit.atomic", "outbox.atomic", "cacheGeneration.atomic", "predicate.pushdownEquivalence"] as const
 const checks = STORE_CHECK_IDS
 const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 24 })
 const db = drizzle(pool)
