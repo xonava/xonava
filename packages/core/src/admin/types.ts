@@ -91,8 +91,16 @@ export interface WorkflowView {
   readonly hasAuthority: boolean
   readonly createdAt: string
   readonly updatedAt: string
+  /** The parent that started this instance as a child workflow, its key for that parent and its depth (0 for a root); null/0 for a root instance. */
+  readonly parentId: string | null
+  readonly childKey: string | null
+  readonly depth: number
+  /** `workflows.get` only, for a store with child workflows: this instance's children, by key. */
+  readonly children?: readonly WorkflowChildView[]
   readonly variables?: Readonly<Record<string, unknown>>
 }
+
+export interface WorkflowChildView { readonly id: string; readonly key: string; readonly status: WorkflowStatus; readonly outcome: string | null }
 
 export interface OutboxView {
   readonly messageId: string

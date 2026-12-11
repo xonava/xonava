@@ -250,7 +250,11 @@ describe("views", () => {
       waitingSignal: "sig", wakeAt: T0.toISOString(), outcome: "ok", revision: 9,
       failure: { code: "X", message: "m", step: "s", phase: "step", attempt: 2, at: T0.toISOString() },
       leaseOwner: "o", leaseExpiresAt: T0.toISOString(), hasAuthority: true, createdAt: T0.toISOString(), updatedAt: T0.toISOString(),
+      parentId: null, childKey: null, depth: 0,
     })
+    const child = workflowView(workflow("w", { parentId: "p", childKey: "k", depth: 2 }), { children: [workflow("g", { childKey: "g1", status: "failed" as never, outcome: "failed" as never })] })
+    expect(child).toMatchObject({ parentId: "p", childKey: "k", depth: 2, children: [{ id: "g", key: "g1", status: "failed", outcome: "failed" }] })
+    expect(workflowView(workflow("w"))).not.toHaveProperty("children")
     const plain = workflowView(workflow("w"))
     expect(plain).toMatchObject({ failure: null, wakeAt: null, leaseExpiresAt: null, hasAuthority: false })
     expect(plain).not.toHaveProperty("variables")

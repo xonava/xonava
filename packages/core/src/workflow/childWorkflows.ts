@@ -203,6 +203,12 @@ export interface WorkflowChildStore {
   listChildren(parentId: string, limit: number, io?: IoContext): Promise<readonly WorkflowInstance[]>
 }
 
+/** Whether an operator port (a view of a store) can list children. */
+export function canListWorkflowChildren<T extends object>(store: T): store is T & Pick<WorkflowChildStore, "listChildren"> {
+  const candidate = store as Partial<WorkflowChildStore>
+  return candidate.supportsChildWorkflows === true && typeof candidate.listChildren === "function"
+}
+
 export function supportsWorkflowChildren<T extends WorkflowStore>(store: T): store is T & WorkflowChildStore {
   const candidate = store as Partial<WorkflowChildStore>
   return candidate.supportsChildWorkflows === true && typeof candidate.commitWithChildren === "function" && typeof candidate.listUnsettledChildren === "function" &&

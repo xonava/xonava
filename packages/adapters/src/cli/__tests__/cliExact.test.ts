@@ -139,7 +139,9 @@ describe("rendering", () => {
       "next page: --cursor job-22",
     ].join("\n"))
     expect(renderResult("jobs.list", { rows: [], pageInfo: { nextCursor: null, limit: 1 } } as never)).toBe("(no rows)")
-    expect(renderResult("workflows.list", { rows: [{ id: "w", workflowType: "o", status: "waiting", currentStep: "pay", revision: 2, updatedAt: "u", extra: 1 }], pageInfo: { nextCursor: null, limit: 1 } } as never)).toBe("id  workflowType  status   currentStep  revision  updatedAt\nw   o             waiting  pay          2         u")
+    expect(renderResult("workflows.list", { rows: [{ id: "w", workflowType: "o", status: "waiting", currentStep: "pay", parentId: "p", revision: 2, updatedAt: "u", extra: 1 }], pageInfo: { nextCursor: null, limit: 1 } } as never)).toBe("id  workflowType  status   currentStep  parentId  revision  updatedAt\nw   o             waiting  pay          p         2         u")
+    expect(renderResult("workflows.get", { id: "w", children: [{ key: "k", id: "wfchild:w:k", status: "failed", outcome: "failed" }, { key: "j", id: "wfchild:w:j", status: "waiting", outcome: null }] } as never)).toBe("id: w\nchildren:\n  k  wfchild:w:k  failed (failed)\n  j  wfchild:w:j  waiting")
+    expect(renderResult("workflows.get", { id: "w", children: [] } as never)).toBe("id: w\nchildren: -")
     expect(renderResult("outbox.list", { rows: [{ messageId: "m", scopeId: "s", eventType: "e", state: "pending", attempt: 0, nextAttemptAt: null, publishedAt: null }], pageInfo: { nextCursor: null, limit: 1 } } as never)).toBe("messageId  scopeId  eventType  state    attempt  nextAttemptAt  publishedAt\nm          s        e          pending  0        -              -")
     expect(renderResult("other.list", { rows: [{ a: 1, b: { c: 2 } }], pageInfo: { nextCursor: null, limit: 1 } } as never)).toBe('a  b\n1  {"c":2}')
   })

@@ -21,6 +21,7 @@ import type { SourceLagPort } from "../persistence/readSource"
 import type { SequenceStore } from "../sequence/types"
 import type { TemporalHistoryStore } from "../temporal/types"
 import type { WorkflowStore } from "../workflow/store"
+import type { WorkflowChildStore } from "../workflow/childWorkflows"
 import type { WorkflowSignalRetentionPort } from "../workflow/signalRetention"
 import type { WorkflowAdminPort } from "../workflow/workflowAdmin"
 import type { AdminJobBatchPlans, AdminOutboxBatchPlans, AdminWorkflowBatchPlans } from "../admin/config"
@@ -112,6 +113,8 @@ export const SCHEDULE_STORE_IO: IoSpec<ScheduleStore & ScheduleQuarantineAdmin> 
 export const WORKFLOW_STORE_IO: IoSpec<WorkflowStore> = Object.freeze({
   start: 1, get: 1, claimDue: 1, countWithoutAuthority: 0, assertLease: 1, renewLease: 2, commit: 2, deliverSignal: 2, cancel: 2, getSignal: 2, getSignalById: 2,
 })
+/** The child workflow store surface (docs/spec/workflow.md, "Child workflows"): the commit that starts children carries `io` at index 3. */
+export const WORKFLOW_CHILD_STORE_IO: IoSpec<WorkflowChildStore> = Object.freeze({ commitWithChildren: 3, listUnsettledChildren: 1, markChildSettled: 1, listChildren: 2 })
 export const WORKFLOW_SIGNAL_RETENTION_IO: IoSpec<WorkflowSignalRetentionPort> = Object.freeze({ prune: 1 })
 
 export const SEQUENCE_STORE_IO: IoSpec<SequenceStore> = Object.freeze({ next: 3 })
@@ -146,6 +149,7 @@ export const IO_PORT_SPECS = Object.freeze({
   jobProgress: JOB_PROGRESS_IO,
   scheduleStore: SCHEDULE_STORE_IO,
   workflowStore: WORKFLOW_STORE_IO,
+  workflowChildStore: WORKFLOW_CHILD_STORE_IO,
   workflowSignalRetention: WORKFLOW_SIGNAL_RETENTION_IO,
   sequenceStore: SEQUENCE_STORE_IO,
   temporalHistory: TEMPORAL_HISTORY_IO,
