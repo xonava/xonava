@@ -33,7 +33,7 @@ export interface WorkflowMigrationPlan {
 const issuedPlans = new WeakSet<object>()
 
 export function isIssuedWorkflowMigrationPlan(value: unknown): value is WorkflowMigrationPlan {
-  return typeof value === "object" && value !== null && Object.isFrozen(value) && issuedPlans.has(value)
+  return issuedPlans.has(value as object)
 }
 
 /** Stores call this before applying a migration: only a plan issued by `planWorkflowMigration` (never caller data) is persisted. */

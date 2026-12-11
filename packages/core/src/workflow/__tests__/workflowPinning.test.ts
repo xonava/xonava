@@ -148,7 +148,7 @@ describe("definition pinning", () => {
 
   it("rejects a non-boolean pinning option", async () => {
     const { dispatch } = build()
-    await expect(dispatch({ pinning: "yes" })).rejects.toThrow(WorkflowDefinitionError)
+    await expect(dispatch({ pinning: "yes" })).rejects.toThrow("Workflow pinning must be a boolean")
   })
 
   it("moves to a newer version only through an explicit migration, then runs there", async () => {
@@ -217,5 +217,32 @@ describe("migration against dispatch is fenced", () => {
     await expect(store.migrateVersion({ instanceId: "wf", workflowType: "order", fromVersion: 1, toVersion: 2, expectedRevision: 0, variables: { amountCents: 1 } })).rejects.toThrow(/issued by planWorkflowMigration/)
     expect(store.rows.get("wf")).toMatchObject({ workflowVersion: 1 })
     void vi
+  })
+})
+
+describe("differential: pinned dispatch agrees with the unpinned dispatcher", () => {
+  const settled = (row: WorkflowInstance) => ({ status: row.status, workflowVersion: row.workflowVersion, variables: row.variables, currentStep: row.currentStep, outcome: row.outcome })
+
+  it("on an instance already at the newest version, both modes produce the same row and run the same step", async () => {
+    const results = []
+    for (const pinning of [false, true]) {
+      const { store, ran, dispatch } = build([1, 2], { pinning })
+      store.add("wf", { workflowVersion: 2, variables: { amountCents: 500 } })
+      await dispatch()
+      results.push({ row: settled(store.rows.get("wf")!), ran })
+    }
+    expect(results[1]).toEqual(results[0])
+  })
+
+  it("explicit migration followed by a pinned run ends where the unpinned upcast-on-claim run does", async () => {
+    const legacy = build([1, 2], { pinning: false })
+    legacy.store.add("wf")
+    await legacy.dispatch()
+    const migrated = build([1, 2], { pinning: true })
+    migrated.store.add("wf")
+    expect(await migrated.store.migrateVersion(planWorkflowMigration({ instance: (await migrated.store.get("wf"))!, registry: migrated.registry, toVersion: 2 }))).toBe(true)
+    await migrated.dispatch()
+    expect(settled(migrated.store.rows.get("wf")!)).toEqual(settled(legacy.store.rows.get("wf")!))
+    expect(migrated.ran).toEqual(legacy.ran)
   })
 })

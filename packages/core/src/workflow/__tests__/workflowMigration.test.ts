@@ -120,6 +120,63 @@ describe("planWorkflowMigration", () => {
   })
 })
 
+describe("planWorkflowMigration refusal details", () => {
+  it("names the status in the state error", () => {
+    try { planWorkflowMigration({ instance: instance({ status: "failed" }), registry: registry(), toVersion: 2 }); expect.unreachable() } catch (error) {
+      expect(error).toBeInstanceOf(WorkflowStateError)
+      expect((error as Error).message).toBe("A failed workflow instance cannot be migrated")
+      expect((error as WorkflowStateError).details).toEqual({ status: "failed" })
+    }
+  })
+
+  it("rejects a bad target with a message, and a version of zero is not a version", () => {
+    expect(() => planWorkflowMigration({ instance: instance(), registry: registry(), toVersion: 0 })).toThrow("Workflow target version must be a positive integer")
+    expect(() => planWorkflowMigration({ instance: instance(), registry: registry(), toVersion: 1.5 })).toThrow("Workflow target version must be a positive integer")
+    expect(() => planWorkflowMigration({ instance: instance(), registry: registry(), toVersion: 1 })).toThrow("already on order@1")
+  })
+
+  it("refuses a downcast to exactly the previous version", () => {
+    const current = instance({ workflowVersion: 3, variables: { amountCents: 1 } })
+    expect(() => planWorkflowMigration({ instance: current, registry: registry([1, 2, 3]), toVersion: 2 })).toThrow("cannot be downcast: order@3->2")
+  })
+
+  it("reports an unregistered target before the authority is consulted", () => {
+    const exact = instance({ authority: testAuthority(scope, { definitionVersionRule: "exact" }) })
+    expect(() => planWorkflowMigration({ instance: exact, registry: registry([1]), toVersion: 2 })).toThrow("Unknown workflow definition: order@2")
+  })
+
+  it("refuses a registry that resolves a different definition than it holds", () => {
+    const real = registry()
+    const liar = { ...real, get: real.get, decode: (type: string, from: number, vars: unknown, to?: number) => ({ ...real.decode(type, from, vars, to), definition: real.get("order", 1)! }) } as unknown as ReturnType<typeof registry>
+    expect(() => planWorkflowMigration({ instance: instance(), registry: liar, toVersion: 2 })).toThrow("resolved order@2 inconsistently")
+  })
+
+  it("accepts a compensation stack the target can compensate", () => {
+    const plan = planWorkflowMigration({ instance: instance({ currentStep: "ship", compensationStack: ["pay"] }), registry: registry(), toVersion: 2 })
+    expect(plan.toVersion).toBe(2)
+    expect(() => planWorkflowMigration({ instance: instance({ currentStep: "ship", compensationStack: ["ship"] }), registry: registry(), toVersion: 2 })).toThrow("cannot compensate step: ship")
+  })
+
+  it("only snapshots plain data: a decoded value that is not plain data is refused", () => {
+    const withDate = createWorkflowRegistry([identity(1)])
+    withDate.register(defineWorkflow({ type: "order", version: 1, initialStep: "pay", steps: { pay: step("pay") }, decodeVariables: decode }))
+    withDate.register(defineWorkflow({ type: "order", version: 2, initialStep: "pay", steps: { pay: step("pay") }, decodeVariables: () => ({ at: new Date(0) }) }))
+    expect(() => planWorkflowMigration({ instance: instance(), registry: withDate, toVersion: 2 })).toThrow(/Date instances/)
+    const accessor = createWorkflowRegistry([identity(1)])
+    accessor.register(defineWorkflow({ type: "order", version: 1, initialStep: "pay", steps: { pay: step("pay") }, decodeVariables: decode }))
+    accessor.register(defineWorkflow({ type: "order", version: 2, initialStep: "pay", steps: { pay: step("pay") }, decodeVariables: () => Object.defineProperty({}, "x", { enumerable: true, get: () => 1 }) }))
+    expect(() => planWorkflowMigration({ instance: instance(), registry: accessor, toVersion: 2 })).toThrow()
+  })
+
+  it("treats non-objects and spread copies of a plan as not issued", () => {
+    const plan = planWorkflowMigration({ instance: instance(), registry: registry(), toVersion: 2 })
+    for (const value of [null, undefined, 1, "plan", () => plan, { ...plan }, JSON.parse(JSON.stringify(plan)), Object.freeze({ ...plan }), Object.create(plan)]) {
+      expect(isIssuedWorkflowMigrationPlan(value)).toBe(false)
+      expect(() => assertIssuedWorkflowMigrationPlan(value)).toThrow()
+    }
+  })
+})
+
 describe("a migration plan cannot be forged", () => {
   const issued = () => planWorkflowMigration({ instance: instance(), registry: registry(), toVersion: 2 })
   const forgeries: ReadonlyArray<readonly [string, () => unknown]> = [

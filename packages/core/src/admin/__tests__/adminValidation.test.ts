@@ -17,6 +17,15 @@ const minimal: Record<string, Record<string, unknown>> = {
   "outbox.list": {}, "outbox.get": { messageId: "m", scopeId }, "outbox.retry": { messageId: "m", scopeId }, "outbox.prune": { publishedTtlMs: 1 }, "outbox.prune-table": { olderThanMs: 1 },
 }
 
+describe("parseAdminAction workflows.migrate target", () => {
+  it("accepts a positive safe integer and refuses everything else at the boundary", () => {
+    expect(parseAdminAction({ action: "workflows.migrate", instanceId: "w", toVersion: 2, confirm: true })).toMatchObject({ toVersion: 2 })
+    for (const toVersion of [0, -1, 1.5, "2", null, Number.NaN, Number.MAX_SAFE_INTEGER + 1, undefined]) {
+      expect(() => parseAdminAction({ action: "workflows.migrate", instanceId: "w", toVersion, confirm: true }), String(toVersion)).toThrow(ValidationError)
+    }
+  })
+})
+
 describe("parseAdminAction", () => {
   it("knows every action and classifies exactly the state-changing ones as destructive", () => {
     expect([...ADMIN_ACTION_NAMES].sort()).toEqual(Object.keys(minimal).sort())

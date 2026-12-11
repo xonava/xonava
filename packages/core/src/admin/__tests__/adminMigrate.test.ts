@@ -128,4 +128,36 @@ describe("workflows.migrate", () => {
       expect(run({ admin: { ...portsOf(base.config.workflows).admin, migrateVersion: "x" } })).rejects.toThrow(/workflows.admin.migrateVersion must be a function/),
     ])
   })
+
+  it("refuses an unavailable migration before the operator is resolved or the authorizer is asked", async () => {
+    const authorize = vi.fn(() => ({ allowed: true as const }))
+    const noRegistry = harness({ workflowSeed: [pinned()], authorize })
+    await expect(migrate(noRegistry)).rejects.toThrow("The operations config exposes no workflow registry; workflows.migrate is unavailable")
+    expect(noRegistry.operators).toHaveLength(0)
+    expect(authorize).not.toHaveBeenCalled()
+    const base = harness({ workflowSeed: [pinned()], registry: registry(), authorize })
+    const { migrateVersion: _drop, ...admin } = base.workflows.admin
+    const config = defineOperationsConfig({ ...base.config, workflows: patched(base.config.workflows, { admin }) })
+    await expect(createAdminRunner(config).run({ action: "workflows.migrate", instanceId: "w1", toVersion: 2, confirm: true })).rejects.toThrow("The operations config exposes no workflow migration port; workflows.migrate is unavailable")
+    expect(base.operators).toHaveLength(0)
+    expect(authorize).not.toHaveBeenCalled()
+  })
+
+  it("rethrows a failure that is not a refusal instead of reporting it as a validation error", async () => {
+    const broken = createWorkflowRegistry([toCents])
+    broken.register(defineWorkflow({ type: "order", version: 1, initialStep: "pay", steps: { pay: step("pay") }, decodeVariables: (value) => value as Record<string, unknown> }))
+    broken.register(defineWorkflow({ type: "order", version: 2, initialStep: "pay", steps: { pay: step("pay") }, decodeVariables: () => { throw new RangeError("boom") } }))
+    const h = harness({ workflowSeed: [pinned()], registry: broken })
+    const error = await migrate(h).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(RangeError)
+    expect(error).not.toBeInstanceOf(ValidationError)
+    expect(h.workflows.admin.migrateVersion).not.toHaveBeenCalled()
+  })
+
+  it("carries the refusal message to the operator and reports the instance's own status", async () => {
+    const h = harness({ workflowSeed: [pinned("w1", { workflowVersion: 2 })], registry: registry() })
+    await expect(migrate(h, { toVersion: 1 })).rejects.toThrow("cannot be downcast: order@2->1")
+    const exact = harness({ workflowSeed: [pinned("w1", { status: "running", authority: testAuthority(scope, { definitionVersionRule: "exact" }) })], registry: registry() })
+    expect(await migrate(exact)).toEqual({ applied: false, reason: "AUTHORITY_DEFINITION_VERSION_MISMATCH", status: "running" })
+  })
 })
