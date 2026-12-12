@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 import { ConfigurationError } from "@xonava/core/domain"
 import { PgDialect } from "drizzle-orm/pg-core"
@@ -28,6 +31,19 @@ describe("pgPoolOverDatabase", () => {
     await pgPoolOverDatabase(db, true).query("SELECT $1", [[]])
     expect(calls[1]!.params).toEqual(["{}"])
     await expect(pgPoolOverDatabase(db, true).query("SELECT $1", [[1, 2]])).rejects.toThrow("Only arrays of strings")
+  })
+
+  it("changes nothing for other callers: no PostgreSQL source other than the workflow store binds an array through a $n placeholder", async () => {
+    // The bridge used to expand an array into `($1, $2)`. Anything that relied on that would put the placeholder in an IN list, or pass a JS array as a value;
+    // neither exists outside the workflow store, whose `= ANY($n)` is what the text[] binding is for. Scalars, dates, buffers and strings take the same path as before.
+    const dir = join(dirname(fileURLToPath(import.meta.url)), "..")
+    const sources = readdirSync(dir).filter((name) => name.endsWith(".ts")).map((name) => [name, readFileSync(join(dir, name), "utf8")] as const)
+    const holders = sources.filter(([, text]) => /(?:ANY|IN) ?\(\$\d/.test(text.replace(/^\s*(?:\/\/|\*|\/\*).*$/gm, ""))).map(([name]) => name)
+    expect(holders).toEqual(["drizzleWorkflowStore.ts"])
+    const { calls, db } = recorder()
+    const when = new Date("2030-01-01T00:00:00.000Z")
+    await pgPoolOverDatabase(db, true).query("SELECT $1, $2, $3, $4, $5", ["s", 3, when, null, JSON.stringify({ a: [1] })])
+    expect(calls[0]).toEqual({ sql: "SELECT $1, $2, $3, $4, $5", params: ["s", 3, when, null, '{"a":[1]}'] })
   })
 
   it("hands timestamptz columns back as Date, as the pg pool does, and leaves every other value alone", async () => {
