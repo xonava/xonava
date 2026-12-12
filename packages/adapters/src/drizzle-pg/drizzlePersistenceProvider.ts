@@ -1,7 +1,8 @@
 import type { AnyPgTable, PgTransactionConfig } from "drizzle-orm/pg-core"
 import type { InteractiveTransactionProvider, TransactionOptions, PersistenceProvider, SemanticAtomicBatchProvider, AtomicBatchCommand } from "@xonava/core/persistence"
 import type { PersistenceCapabilities, RepositoryReadSource } from "@xonava/core/persistence"
-import { assertRepositoryReadSource } from "@xonava/core/persistence"
+import { assertRepositoryReadSource, type SavepointProvider } from "@xonava/core/persistence"
+import { runDrizzleSavepoint } from "../drizzle-shared/savepoint"
 import type { EntityDescriptor, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import { createDrizzleRepository } from "./drizzleRepository"
@@ -127,6 +128,7 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
     maxPageSize: maxPageSize ?? 100,
     execution: Object.freeze({
       "transaction.interactive": { status: "proven" },
+      "transaction.savepoint": { status: "proven" },
       "transaction.atomicBatch": { status: "unsupported" },
       "locking.pessimistic": { status: "unsupported" },
       "bulk.versioned.atomic": { status: "unsupported" },
@@ -191,6 +193,11 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
           throw classifyTransactionFailure(error, "postgresql", callbackCompleted)
         }
       },
+    }
+    if (inTransaction) {
+      // Only a provider inside a transaction can hold a savepoint; the root provider has no `runInSavepoint`.
+      const savepoint = provider as InteractiveTransactionProvider & { runInSavepoint?: SavepointProvider["runInSavepoint"] }
+      savepoint.runInSavepoint = (work, options) => runDrizzleSavepoint(txDb, "postgresql", () => work(createScopedProvider(txDb, true)), options?.io)
     }
     if (!inTransaction) {
       const semantic = provider as InteractiveTransactionProvider & { executeSemanticAtomicBatch?: SemanticAtomicBatchProvider["executeSemanticAtomicBatch"] }

@@ -38,6 +38,8 @@ export interface OperationInvariantSection {
     } | null
     readonly execution: "none" | "transaction"
     readonly atomicBatchFallback: boolean
+    /** The operation declared `atomicity.savepoints`: it may run steps in savepoints and needs a provider that proves them. */
+    readonly savepoints: boolean
   }
   readonly occ: { readonly declaredAtOperation: false; readonly enforcedBy: "per-write-call" }
   readonly audit: {
@@ -208,6 +210,7 @@ function operationSection(runner: AnyOperationRunner, plan: CompiledOperationPla
           },
       execution: definition.execution === undefined ? "none" : definition.execution.kind,
       atomicBatchFallback: batchFallback !== undefined,
+      savepoints: standard?.savepoints === true,
     },
     occ: { declaredAtOperation: false, enforcedBy: "per-write-call" },
     audit: {

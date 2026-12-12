@@ -368,6 +368,7 @@ describe("d1 provider construction, adapter resolution and capabilities", () => 
       maxPageSize: 100, maxBindParams: 100, maxStatementBytes: 100_000, maxBatchItems: 100,
       execution: {
         "transaction.interactive": { status: "unsupported" },
+        "transaction.savepoint": { status: "unsupported" },
         "transaction.atomicBatch": { status: "proven" },
         "locking.pessimistic": { status: "unsupported" },
         "bulk.versioned.atomic": { status: "unsupported" },

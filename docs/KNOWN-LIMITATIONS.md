@@ -530,11 +530,16 @@ These differences are intentional. The differential suites accept exactly these 
   `execute` is not an effect and runs once per attempt under whole-operation retry, so issue it as a `commit-only` effect
   (or make it idempotent and issue it as `retry-safe`). A `retry-safe` effect is trusted to be idempotent: core runs it once
   per attempt and cannot check that.
-- **No savepoints.** A nested operation can never commit on its own: a failed child aborts the whole root
-  transaction, even when the parent catches the error (the `abort-parent` invariant in
-  [operations](spec/operations.md#nested-atomicity-abort-parent-normative)). A child that must be able to fail
-  independently runs as a separate top-level operation. Opt-in savepoints on PostgreSQL and MySQL remain
-  future work.
+- **Savepoints are opt-in and PostgreSQL and MySQL only.** Without `savepoints: true` an operation is one unit: a failed
+  nested operation aborts the whole root transaction even when the parent catches the error (the `abort-parent`
+  invariant in [operations](spec/operations.md#nested-atomicity-abort-parent-normative)). With it, `operation.savepoint`
+  drops one step's work ([spec](spec/operations.md#savepoints-normative)). D1 and any atomic-batch operation are
+  refused before any I/O. Limits: two savepoints on one transaction at the same time are refused, not serialized;
+  retry-safe effects registered in a step are held until the outermost step succeeds, so they run later than outside a
+  step; effects that act outside the database (a call made directly in user code) are not undone by a rollback; on MySQL
+  a rollback to a savepoint does not undo changes to non-transactional tables or DDL, and a deadlock destroys the whole
+  transaction, so a failed rollback is fatal and the operation is retried (when it declares `retry`) rather than
+  continued; savepoints use one level of `maxNestingDepth`.
 - **Driver errors.** Drizzle adapters report any non-framework error that escapes a transaction as
   a framework error with driver detail removed (`PersistenceError` when the failure is not recognised).
   Persistence errors carry a stable `classification` (`deadlock`, `serialization_failure`, `lock_timeout`,

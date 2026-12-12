@@ -9,6 +9,7 @@ export type GuaranteeStatus = (typeof GUARANTEE_STATUSES)[number]
 export const GUARANTEE_IDS = [
   "transaction.interactive",
   "transaction.atomicBatch",
+  "transaction.savepoint",
   "persistence.conditionalVersionedMutation",
   "persistence.conditionalAuthorizedMutation",
   "predicate.pushdownEquivalence",

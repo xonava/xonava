@@ -148,6 +148,7 @@ export interface GuaranteeDerivationContext {
  * | -------------------------------------------------------------------------- | ----------------------------------------------- | ---------- |
  * | atomicity `required` (a retry policy or an execution mode only validate with it) | `transaction.interactive` (or `transaction.atomicBatch` when an atomic-batch fallback is declared) | operation |
  * | atomicity `atomic-batch`                                                   | `transaction.atomicBatch`                       | operation |
+ * | `atomicity.savepoints: true`                                               | `transaction.savepoint`                         | operation |
  * | audit enabled with `auditGuarantee: "atomic"`                              | `audit.atomic`                                  | operation |
  * | audit enabled with `auditGuarantee: "durable"`                             | `audit.durableEventual`                         | operation |
  * | `outbox.required`                                                          | `outbox.atomic`                                 | operation |
@@ -167,6 +168,7 @@ export const GUARANTEE_DERIVATION_RULES: readonly { readonly id: string; readonl
     }
     return []
   } },
+  { id: "transaction.savepoint", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => entry.operation.transaction.savepoints ? [{ anyOf: ["transaction.savepoint"] }] : [] },
   { id: "transaction.atomicBatch", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => entry.operation.transaction.atomicity === "atomic-batch" ? [{ anyOf: ["transaction.atomicBatch"] }] : [] },
   { id: "audit.atomic", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => entry.operation.audit.enabled && entry.operation.audit.auditGuarantee === "atomic" ? [{ anyOf: ["audit.atomic"] }] : [] },
   { id: "audit.durableEventual", derive: (entry: InvariantManifestEntry): readonly GuaranteeRequirement[] => entry.operation.audit.enabled && entry.operation.audit.auditGuarantee === "durable" ? [{ anyOf: ["audit.durableEventual"] }] : [] },

@@ -28,6 +28,12 @@ export interface OperationEffectStateWithCommitMarkers extends OperationEffectSt
   commitMarkers: CommitMarkerEntry[]
 }
 
+/** A position in a collector's staged state; see `OperationEffectCollector.mark`. */
+export interface EffectCollectorMark {
+  readonly outboxRecords: number
+  readonly bestEffortEffects: number
+}
+
 export type EffectCollectorState = "pre-commit" | "post-commit" | "deferred-taken" | "disposed"
 
 export class OperationEffectCollector {
@@ -86,6 +92,28 @@ export class OperationEffectCollector {
 
   addBestEffortEffect(name: string, execute: (operation?: PostCommitContext) => Promise<void>): void {
     this.registerDeferred(() => this.effectsState.bestEffortEffects.push({ name, execute }))
+  }
+
+  /**
+   * Marks the current end of the staged outbox records and deferred effects. `rewindTo` drops everything staged after the
+   * mark, for a savepoint that failed: those records and effects are never persisted and never run. The mark is only valid for
+   * this collector while it is still `pre-commit`.
+   */
+  mark(): EffectCollectorMark {
+    this.assertPreCommit()
+    return Object.freeze({ outboxRecords: this.effectsState.outboxRecords.length, bestEffortEffects: this.effectsState.bestEffortEffects.length })
+  }
+
+  /** Drops the outbox records and deferred effects staged since `mark`, and releases their share of the deferred budget. */
+  rewindTo(mark: EffectCollectorMark): void {
+    this.assertPreCommit()
+    if (mark.outboxRecords > this.effectsState.outboxRecords.length || mark.bestEffortEffects > this.effectsState.bestEffortEffects.length) {
+      throw new ConfigurationError("A savepoint mark was rewound twice or does not belong to this collector.")
+    }
+    this.effectsState.outboxRecords.length = mark.outboxRecords
+    const dropped = this.effectsState.bestEffortEffects.length - mark.bestEffortEffects
+    this.effectsState.bestEffortEffects.length = mark.bestEffortEffects
+    this.deferredEffectCount -= dropped
   }
 
   /**

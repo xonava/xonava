@@ -428,6 +428,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
     maxBatchItems: maxBatchItems ?? 100,
     execution: Object.freeze({
       "transaction.interactive": { status: "unsupported" },
+      "transaction.savepoint": { status: "unsupported" },
       "transaction.atomicBatch": adapter
         ? { status: "proven" }
         : { status: "unsupported" },

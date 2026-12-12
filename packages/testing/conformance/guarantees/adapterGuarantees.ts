@@ -14,8 +14,8 @@ import { expect } from "vitest"
 import { OptimisticConcurrencyError, Predicate, encodeExecutionScopeId, type PredicateNode } from "@xonava/core/domain"
 import type { AuditRecord, IdempotencyAcquireResult, IdempotencyCommitItem, IdempotencyCompletion, IdempotencyRequest, OutboxRecord } from "@xonava/core/events"
 import {
-  auditCommand, cacheGenerationCommand, createTenantScopedPersistenceProvider, idempotencyCommitCommand, insertCommand, outboxCommand, supportsSemanticAtomicBatch, updateCommand,
-  type AtomicBatchCommand, type PersistenceProvider, type VersionedEntityDescriptor,
+  auditCommand, cacheGenerationCommand, createTenantScopedPersistenceProvider, idempotencyCommitCommand, insertCommand, outboxCommand, supportsInteractiveTransactions, supportsSavepoints, supportsSemanticAtomicBatch, updateCommand,
+  type AtomicBatchCommand, type PersistenceProvider, type SavepointProvider, type VersionedEntityDescriptor,
 } from "@xonava/core/persistence"
 import type { SequenceStore } from "@xonava/core/sequence"
 import type { TemporalHistoryStore } from "@xonava/core/temporal"
@@ -233,6 +233,56 @@ export function registerGuaranteeScenarios(it: TestRegistrar, driver: GuaranteeD
       expect(after.records.r1).toMatchObject({ name: "updated", version: 2 })
       expect(after.audit).toEqual(["audit-k1"])
       expect(after.outbox).toEqual(["outbox-k1"])
+    })
+    const transactional = () => { if (!supportsInteractiveTransactions(driver.provider)) throw new Error("the provider has no interactive transactions"); return driver.provider }
+    const savepointBody = async (work: (scoped: PersistenceProvider, savepoint: SavepointProvider["runInSavepoint"]) => Promise<void>): Promise<void> => {
+      await transactional().runInTransaction(async scoped => {
+        if (!supportsSavepoints(scoped)) throw new Error("the in-transaction provider does not offer savepoints")
+        await work(scoped, scoped.runInSavepoint.bind(scoped))
+      })
+    }
+    const insertRecord = (scoped: PersistenceProvider, id: string) => scoped.repository(guaranteeRecordEntity).insert({ id, tenantId: TENANT_A, name: "sp", status: "open", version: 1 })
+
+    test("drops a failed savepoint's writes and keeps the transaction's earlier and later writes", ["transaction.savepoint"], async () => {
+      await savepointBody(async (scoped, savepoint) => {
+        await insertRecord(scoped, "sp-before")
+        await expect(savepoint(async inner => { await insertRecord(inner, "sp-dropped"); throw new Error("step failed") })).rejects.toThrow("step failed")
+        await insertRecord(scoped, "sp-after")
+      })
+      expect(Object.keys((await driver.observe()).records).sort()).toEqual(["sp-after", "sp-before"])
+    })
+
+    test("joins a released savepoint's writes to the transaction and rolls them back with it", ["transaction.savepoint"], async () => {
+      await savepointBody(async (scoped, savepoint) => { await savepoint(async inner => { await insertRecord(inner, "sp-kept") }) })
+      expect(Object.keys((await driver.observe()).records)).toEqual(["sp-kept"])
+      await driver.reset()
+      await refused(transactional().runInTransaction(async scoped => {
+        if (!supportsSavepoints(scoped)) throw new Error("no savepoints")
+        await scoped.runInSavepoint(async inner => { await insertRecord(inner, "sp-released") })
+        throw new Error("outer failed")
+      }), "PERSISTENCE_ERROR")
+      expect((await driver.observe()).records).toEqual({})
+    })
+
+    test("rolls back only the failing level of nested savepoints", ["transaction.savepoint"], async () => {
+      await savepointBody(async (scoped, savepoint) => {
+        await savepoint(async middle => {
+          await insertRecord(middle, "sp-middle")
+          if (!supportsSavepoints(middle)) throw new Error("no nested savepoints")
+          await expect(middle.runInSavepoint(async inner => { await insertRecord(inner, "sp-inner"); throw new Error("inner failed") })).rejects.toThrow("inner failed")
+        })
+        await expect(savepoint(async middle => {
+          await insertRecord(middle, "sp-doomed")
+          if (!supportsSavepoints(middle)) throw new Error("no nested savepoints")
+          await middle.runInSavepoint(async inner => { await insertRecord(inner, "sp-doomed-inner") })
+          throw new Error("middle failed")
+        })).rejects.toThrow("middle failed")
+      })
+      expect(Object.keys((await driver.observe()).records)).toEqual(["sp-middle"])
+    })
+
+    test("offers no savepoint on the root provider outside a transaction", ["transaction.savepoint"], async () => {
+      expect(supportsSavepoints(driver.provider)).toBe(false)
     })
   } else {
     test("applies a batch as a whole whichever position the failing item takes", [unitGuarantee, "audit.atomic", "outbox.atomic"], async () => {
