@@ -19,7 +19,7 @@ export function jobView(job: StoredJob, options: { readonly includePayload?: boo
   }
 }
 
-export function workflowView(instance: WorkflowInstance, options: { readonly includeVariables?: boolean } = {}): WorkflowView {
+export function workflowView(instance: WorkflowInstance, options: { readonly includeVariables?: boolean; readonly children?: readonly WorkflowInstance[] } = {}): WorkflowView {
   const failure = instance.failure ?? null
   return {
     id: instance.id, workflowType: instance.workflowType, workflowVersion: instance.workflowVersion, scope: instance.executionScope,
@@ -28,6 +28,8 @@ export function workflowView(instance: WorkflowInstance, options: { readonly inc
     failure: failure === null ? null : { code: failure.code, message: failure.message, step: failure.step, phase: failure.phase, attempt: failure.attempt, at: failure.at.toISOString() },
     leaseOwner: instance.leaseOwner, leaseExpiresAt: iso(instance.leaseExpiresAt), hasAuthority: instance.authority !== null && instance.authority !== undefined,
     createdAt: instance.createdAt.toISOString(), updatedAt: instance.updatedAt.toISOString(),
+    parentId: instance.parentId ?? null, childKey: instance.childKey ?? null, depth: instance.depth ?? 0,
+    ...(options.children === undefined ? {} : { children: options.children.map((child) => ({ id: child.id, key: child.childKey ?? "", status: child.status, outcome: child.outcome })) }),
     ...(options.includeVariables === true ? { variables: instance.variables } : {}),
   }
 }

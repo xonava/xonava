@@ -192,7 +192,7 @@ describe("PostgreSQL workflow store: signals and cancellation", () => {
   })
 
   it("cancels live instances and reads signals back", async () => {
-    const { store, calls } = build((call) => (matches(call, "SELECT id,instance_id") ? [{ id: "s1", instance_id: "wf1", name: "go", payload: '{"a":1}', delivered_at: NOW }] : { rows: [{ status: "cancelled" }], rowCount: 1 }))
+    const { store, calls } = build((call) => (matches(call, "SELECT id,instance_id") ? [{ id: "s1", instance_id: "wf1", name: "go", payload: '{"a":1}', delivered_at: NOW }] : matches(call, "parent_id = ANY") ? { rows: [], rowCount: 0 } : { rows: [{ status: "cancelled" }], rowCount: 1 }))
     expect(await store.cancel("wf1")).toBe(true)
     expect(calls.find((call) => call.sql.startsWith("UPDATE public.workflows"))!.params).toEqual(["wf1"])
     expect(await build(() => ({ rows: [], rowCount: 0 })).store.cancel("wf1")).toBe(false)

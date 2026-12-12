@@ -71,6 +71,8 @@ describe("PostgreSQL platform scope", () => {
     await pool.query(DDL)
     // The store also reads the columns of 0011 (closed receipts); it needs the schedules and version tables above.
     await pool.query(await readPostgresMigration("0011_quarantine_and_retention.sql", SCHEMA))
+    // And the linkage columns of 0012 (child workflows).
+    await pool.query(await readPostgresMigration("0012_workflow_children.sql", SCHEMA))
   })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
 

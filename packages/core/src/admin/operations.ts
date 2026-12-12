@@ -20,6 +20,10 @@ import { jobView, outboxView, workflowView } from "./views"
 import { DurableExecutionAuthorityError } from "../security/durableExecutionAuthority"
 import { WorkflowStateError, WorkflowVersionError } from "../workflow/workflowErrors"
 import { planWorkflowMigration, type WorkflowMigrationPlan } from "../workflow/workflowMigration"
+import { MAX_WORKFLOW_CHILDREN_PER_PARENT, canListWorkflowChildren } from "../workflow/childWorkflows"
+
+/** Children `workflows.get` lists for one instance: the child limit allows at most this many per parent. */
+const MAX_ADMIN_CHILDREN = MAX_WORKFLOW_CHILDREN_PER_PARENT
 
 /** The operation key an action runs as: the operator's route and the audit trail name it. */
 export function adminOperationKey(action: AdminActionName): string { return `xonava.admin.${action}` }
@@ -199,7 +203,9 @@ const handlers: Handlers = {
     const ports = workflowPorts(config, run)
     const instance = await guard(ports.store, IO_PORT_SPECS.workflowStore, run).get(action.instanceId)
     if (instance === null || !inReach(run.request, instance.executionScope)) throw new NotFoundError("Workflow not found")
-    return workflowView(instance, { includeVariables: action.includeVariables === true })
+    // An operator sees the parent link and the children, read through the store's own child port (not every store has one).
+    const children = canListWorkflowChildren(ports.store) ? await guard(ports.store, { listChildren: IO_PORT_SPECS.workflowChildStore.listChildren }, run).listChildren(instance.id, MAX_ADMIN_CHILDREN) : undefined
+    return workflowView(instance, { includeVariables: action.includeVariables === true, ...(children === undefined ? {} : { children }) })
   },
   async "workflows.retry"(action, config, run) {
     const ports = workflowPorts(config, run)

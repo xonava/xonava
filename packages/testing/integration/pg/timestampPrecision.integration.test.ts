@@ -20,6 +20,8 @@ describe("PostgreSQL timestamp precision", () => {
     await pool.query(await readPostgresMigration("0002_workflow_signal_buffering.sql", SCHEMA))
     await pool.query(await readPostgresMigration("0006_schema_version.sql", SCHEMA))
     await pool.query(await readPostgresMigration("0008_workflow_signal_scope.sql", SCHEMA))
+    // The store reads and writes the linkage columns of 0012 (child workflows) on every commit.
+    await pool.query(await readPostgresMigration("0012_workflow_children.sql", SCHEMA))
   })
   afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`).catch(() => undefined); await pool.end() })
 

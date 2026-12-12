@@ -25,13 +25,26 @@ export interface PgOperationStores {
 
 interface Executor { execute(query: SQL): Promise<unknown> }
 
+/**
+ * A JavaScript array of strings is one `text[]` parameter, as node-postgres binds it; Drizzle's `sql` template would expand it into a
+ * list of scalar parameters (`($1, $2)`), which `= ANY($n)` cannot take. Other array contents have no defined binding here and are refused.
+ */
+function textArrayParameter(values: readonly unknown[]): SQL {
+  const elements = values.map((value) => {
+    if (typeof value !== "string") throw new TypeError("Only arrays of strings can be bound as a parameter")
+    return `"${value.replaceAll("\\", "\\\\").replaceAll("\"", "\\\"")}"`
+  })
+  return sql`${`{${elements.join(",")}}`}::text[]`
+}
+
 function toSql(text: string, values: readonly unknown[] = []): SQL {
   const chunks = text.split(/(\$\d+)/).map((part) => {
     const match = /^\$(\d+)$/.exec(part)
     if (match === null) return sql.raw(part)
     const index = Number(match[1]) - 1
     if (index >= values.length) throw new RangeError(`Placeholder ${part} has no value`)
-    return sql`${values[index]}`
+    const value = values[index]
+    return Array.isArray(value) ? textArrayParameter(value) : sql`${value}`
   })
   return sql.join(chunks, sql.raw(""))
 }

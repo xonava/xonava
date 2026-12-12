@@ -11,6 +11,7 @@ import { resolveWorkflowSignalDedupe } from "../../workflow/store"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal } from "../../workflow/types"
 import { deliverWorkflowSignal, isWaitingForWorkflowSignal, isWorkflowSignalWait, isWorkflowTerminal, resumeWorkflowFromBufferedSignal } from "../../workflow/workflowStateMachine"
 import { testAuthority } from "../../execution/__tests__/authorityFixtures"
+import { WorkflowChildError, assertStartableWorkflowId, assertNoLiveChildrenAtCompletion, assertWorkflowChildPlanAdmissible, assertWorkflowSignalDeliverable, type WorkflowChildStartPlan, type WorkflowChildStore } from "../../workflow/childWorkflows"
 
 export const EPOCH = Date.UTC(2026, 9, 1)
 
@@ -139,7 +140,14 @@ export interface Consumption { readonly signalId: string; readonly instanceId: s
 /** A receipt is identified by (instance, id): the same id on two instances is two receipts. */
 export const signalKey = (receipt: { readonly instanceId: string; readonly id: string }): string => `${receipt.instanceId}\u0000${receipt.id}`
 
-export class MemoryWorkflowStore implements WorkflowStore {
+/** Statuses that end the work of a parent's live children (the SQL stores cancel them in the same transaction). */
+const ENDED: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled", "compensation_failed"])
+const CASCADING: ReadonlySet<string> = new Set(["compensating", "failed", "cancelled", "compensation_failed"])
+
+export class MemoryWorkflowStore implements WorkflowStore, WorkflowChildStore {
+  readonly supportsChildWorkflows = true as const
+  /** Children whose result has not been delivered to their parent yet (the SQL stores keep this in `settle_pending_at`). */
+  readonly unsettled = new Set<string>()
   readonly rows = new Map<string, WorkflowInstance>()
   readonly receipts: WorkflowSignal[] = []
   /** Consumed receipts by `signalKey` (instance and id). A receipt appears here at most once (the store throws on a second consumption). */
@@ -154,11 +162,12 @@ export class MemoryWorkflowStore implements WorkflowStore {
   get now(): number { return this.clock.current }
 
   async start(input: StartWorkflowInput): Promise<WorkflowInstance> {
+    assertStartableWorkflowId(input.id)
     const at = this.clock.now()
     const row: WorkflowInstance = {
       id: input.id, workflowType: input.workflowType, workflowVersion: input.workflowVersion, executionScope: input.executionScope, status: "pending",
       currentStep: input.initialStep, variables: input.variables, stepAttempt: 0, compensationStack: [], waitingSignal: null, resumeSignalId: null, wakeAt: null, outcome: null,
-      revision: 0, failure: null, leaseOwner: null, claimToken: null, leaseExpiresAt: null, createdAt: at, updatedAt: at,
+      revision: 0, failure: null, parentId: null, childKey: null, depth: 0, leaseOwner: null, claimToken: null, leaseExpiresAt: null, createdAt: at, updatedAt: at,
       authority: input.authority ?? testAuthority(input.executionScope, { definitionVersion: input.workflowVersion }),
     }
     this.rows.set(row.id, row)
@@ -208,11 +217,23 @@ export class MemoryWorkflowStore implements WorkflowStore {
     this.consumed.set(signalKey(receipt), record)
     this.consumptions.push(record)
   }
-  async commit(fence: WorkflowFence, next: WorkflowInstance): Promise<boolean> {
+  async commit(fence: WorkflowFence, next: WorkflowInstance): Promise<boolean> { return this.commitWithChildren(fence, next, []) }
+  async commitWithChildren(fence: WorkflowFence, next: WorkflowInstance, children: readonly WorkflowChildStartPlan[]): Promise<boolean> {
     const row = this.#current(fence)
     this.commits.push({ instanceId: fence.instanceId, claimToken: fence.fence.token, workerId: fence.fence.owner, fenceRevision: fence.revision, accepted: row !== undefined })
     if (!row) return false
     const at = new Date(this.clock.current)
+    // Children are admitted before anything is written, so a refused plan leaves the store untouched (the SQL stores roll back).
+    const existing = this.#childrenOf(row.id).length
+    const depth = row.depth ?? 0
+    const seen = new Set<string>()
+    const treeDescendants = children.length > 0 ? this.#descendantsOf(this.#rootOf(row)).length : 0
+    if (next.status === "succeeded") assertNoLiveChildrenAtCompletion(row.id, this.#childrenOf(row.id).filter((child) => !ENDED.has(child.status)).length)
+    for (const plan of children) {
+      assertWorkflowChildPlanAdmissible(plan, { parentId: row.id, parentDepth: depth, existingChildren: existing, planned: children.length, treeDescendants })
+      if (this.rows.has(plan.childId) || seen.has(plan.key)) throw new WorkflowChildError(`Child key ${plan.key} already exists for ${row.id}`, "CHILD_KEY_DUPLICATE")
+      seen.add(plan.key)
+    }
     // Buffering: a `wait` for a name that already has a pending receipt consumes the oldest one and leaves the instance resumed, atomically with this commit.
     const buffered = isWorkflowSignalWait(next) ? this.pending(row.id, next.waitingSignal!)[0] : undefined
     const stored = buffered ? resumeWorkflowFromBufferedSignal(next, buffered, at) : next
@@ -223,9 +244,52 @@ export class MemoryWorkflowStore implements WorkflowStore {
       revision, leaseOwner: null, claimToken: null, leaseExpiresAt: null, updatedAt: at,
     })
     if (buffered) this.#consume(buffered, "commit", revision)
+    for (const plan of children) {
+      this.rows.set(plan.childId, {
+        id: plan.childId, workflowType: plan.workflowType, workflowVersion: plan.workflowVersion, executionScope: plan.executionScope, status: "pending", currentStep: plan.initialStep,
+        variables: plan.variables, stepAttempt: 0, compensationStack: [], waitingSignal: null, resumeSignalId: null, wakeAt: null, outcome: null, revision: 0, failure: null,
+        authority: plan.authority, parentId: row.id, childKey: plan.key, depth: depth + 1, leaseOwner: null, claimToken: null, leaseExpiresAt: null, createdAt: at, updatedAt: at,
+      })
+      this.unsettled.add(plan.childId)
+    }
+    if (CASCADING.has(stored.status)) this.#cancelDescendants(row.id, at)
     return true
   }
+  #rootOf(row: WorkflowInstance): string {
+    let current = row
+    for (let parent = current.parentId == null ? undefined : this.rows.get(current.parentId); parent !== undefined; parent = current.parentId == null ? undefined : this.rows.get(current.parentId)) current = parent
+    return current.id
+  }
+  #descendantsOf(rootId: string): WorkflowInstance[] { return [...this.rows.values()].filter((row) => row.parentId != null && this.#rootOf(row) === rootId) }
+  #childrenOf(parentId: string): WorkflowInstance[] { return [...this.rows.values()].filter((row) => row.parentId === parentId) }
+  /** Cancels every live descendant (any depth), as the SQL stores do in the parent's transaction. */
+  #cancelDescendants(rootId: string, at: Date): void {
+    for (const child of this.#childrenOf(rootId)) {
+      this.#cancelDescendants(child.id, at)
+      this.#cancelRow(child.id, at)
+    }
+  }
+  #cancelRow(id: string, at: Date): boolean {
+    const row = this.rows.get(id)
+    if (!row || ["succeeded", "failed", "cancelled", "compensation_failed", "compensating"].includes(row.status)) return false
+    const compensate = row.compensationStack.length > 0
+    this.rows.set(row.id, {
+      ...row, status: compensate ? "compensating" : "cancelled", outcome: compensate ? null : "cancelled",
+      failure: { code: "CANCELLED", message: "Workflow was cancelled", step: row.currentStep, phase: "execute", attempt: row.stepAttempt, at },
+      stepAttempt: 0, waitingSignal: null, resumeSignalId: null, wakeAt: null, revision: row.revision + 1, leaseOwner: null, claimToken: null, leaseExpiresAt: null, updatedAt: at,
+    })
+    return true
+  }
+  async listUnsettledChildren(limit: number): Promise<readonly WorkflowInstance[]> {
+    return [...this.unsettled].map((id) => this.rows.get(id)!).filter((row) => isWorkflowTerminal(row)).slice(0, limit)
+  }
+  async markChildSettled(childId: string): Promise<void> {
+    const row = this.rows.get(childId)
+    if (row && isWorkflowTerminal(row)) this.unsettled.delete(childId)
+  }
+  async listChildren(parentId: string, limit: number): Promise<readonly WorkflowInstance[]> { return this.#childrenOf(parentId).slice(0, limit) }
   async deliverSignal(signal: WorkflowSignalDelivery): Promise<{ delivered: boolean; duplicate: boolean }> {
+    assertWorkflowSignalDeliverable(signal)
     const global = resolveWorkflowSignalDedupe(signal.dedupe) === "global"
     const row = this.rows.get(signal.instanceId)
     if (!row) return { delivered: false, duplicate: false }
@@ -244,15 +308,10 @@ export class MemoryWorkflowStore implements WorkflowStore {
     return { delivered: true, duplicate: false }
   }
   async cancel(instanceId: string): Promise<boolean> {
-    const row = this.rows.get(instanceId)
-    if (!row || ["succeeded", "failed", "cancelled", "compensation_failed", "compensating"].includes(row.status)) return false
-    const compensate = row.compensationStack.length > 0
-    this.rows.set(row.id, {
-      ...row, status: compensate ? "compensating" : "cancelled", outcome: compensate ? null : "cancelled",
-      failure: { code: "CANCELLED", message: "Workflow was cancelled", step: row.currentStep, phase: "execute", attempt: row.stepAttempt, at: new Date(this.clock.current) },
-      stepAttempt: 0, waitingSignal: null, resumeSignalId: null, wakeAt: null, revision: row.revision + 1, leaseOwner: null, claimToken: null, leaseExpiresAt: null, updatedAt: new Date(this.clock.current),
-    })
-    return true
+    const at = new Date(this.clock.current)
+    const cancelled = this.#cancelRow(instanceId, at)
+    if (cancelled) this.#cancelDescendants(instanceId, at)
+    return cancelled
   }
   async getSignalById(instanceId: string, signalId: string): Promise<WorkflowSignal | null> {
     return this.receipts.find((receipt) => receipt.instanceId === instanceId && receipt.id === signalId) ?? null

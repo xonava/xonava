@@ -157,6 +157,27 @@ const { deleted } = await workflowStore.prune({ olderThanMs: 30 * 24 * 60 * 60 *
 - The retention runner calls it through `workflowSignalRetentionPrune(workflowStore, { olderThanMs })`.
 - PostgreSQL `0011`, D1 `0011` and MySQL `0012` add the columns and indexes; apply them before you run 0.4.5 workers. See [upgrading to 0.4.5](../KNOWN-LIMITATIONS.md#upgrading-to-045-quarantine-and-retention-columns).
 
+## Child workflows
+
+A step can start child workflows and wait for their result. It is opt-in: give the dispatcher `childWorkflows` (the PostgreSQL, MySQL and D1 workflow stores support it after migrations `0012`, `0014` and `0013`).
+
+```ts
+import { dispatchWorkflows, workflowChildSignalName } from "@xonava/core/workflow"
+
+// parent step: starts "ship" in the SAME commit as this transition, then waits for its result
+execute: async (context) => context.childResult
+  ? { kind: "complete", variables: { shipped: context.childResult.outcome === "succeeded" } }
+  : { kind: "wait", signal: workflowChildSignalName("ship"), children: [{ key: "ship", workflowType: "shipment", workflowVersion: 1, variables: { orderId } }] }
+
+await dispatchWorkflows({ store, registry, workerId, claimLimit: 20, leaseDurationMs: 30_000, childWorkflows: { maxDepth: 4, maxChildrenPerParent: 32, maxTreeSize: 256 } })
+```
+
+- The child runs in the parent's scope with authority derived from the parent's by core (never wider, never taken from the step); `children` entries accept only `key`, `workflowType`, `workflowVersion` and `variables`.
+- No child exists unless the parent's fenced commit succeeds; a retried step cannot start a child twice (the id is `wfchild:<parentId>:<key>`).
+- The parent resumes with `context.childResult` (`outcome` is `succeeded`, `failed` or `cancelled`, plus the child's `variables` or `failure`). Core delivers it on the next tick through the parent's signal wait, and builds it from the child's own row.
+- Cancelling the parent (or the parent failing or compensating) cancels its live children at every depth in the same transaction. A parent cannot complete while a child has not ended (`CHILD_LIVE_AT_COMPLETION`): wait for every child you start.
+- Past `maxDepth`, `maxChildrenPerParent` or `maxTreeSize` (all descendants of the root) the step fails closed with `CHILD_DEPTH_EXCEEDED` / `CHILD_LIMIT_EXCEEDED` / `CHILD_TREE_LIMIT_EXCEEDED`. `xonava workflows get <id>` shows the parent and children. See the [specification](../spec/workflow.md#child-workflows-normative).
+
 ## Outbox table retention
 
 The transactional outbox table that an outbox sink writes to is read back by your relay, not by the framework, so the framework cannot tell by itself when a row is delivered. `createDrizzlePgOutboxTableRetention`, `createDrizzleMySqlOutboxTableRetention` and `createDrizzleD1OutboxTableRetention` take the fenced outbox delivery store your relay appends to and use it as the proof:

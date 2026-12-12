@@ -49,7 +49,7 @@ Global flags: `--config <module>`, `--json`, `--timeout <duration>` (`500ms`, `3
 | `jobs prune` | `--older-than`, `--limit`, `--max-batches`, `--yes` | **confirm**; finished jobs older than the window |
 | `jobs prune-progress` | `--limit`, `--max-batches`, `--yes` | **confirm** |
 | `workflows list` | `--status`, `--type`, `--scope`, `--limit`, `--cursor`, `--include-variables` | |
-| `workflows get <instance-id>` | `--include-variables` | |
+| `workflows get <instance-id>` | `--include-variables` | Shows `parentId`, `childKey`, `depth` and the instance's children (key, id, status, outcome) |
 | `workflows retry <instance-id>` | `--yes` | **confirm**; reopens compensation of a `compensation_failed` instance |
 | `workflows cancel <instance-id>` | `--yes` | **confirm** |
 | `workflows migrate <instance-id>` | `--to-version`, `--yes` | **confirm**; moves an instance without a live lease to a newer registered definition version through the registry's upcasters; needs `registry` in the workflow ports ([definition pinning](../spec/workflow.md#definition-pinning-normative)) |

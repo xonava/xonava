@@ -463,3 +463,24 @@ describe("ports", () => {
     await expect(createAdminRunner(config).run({ action: "jobs.prune-progress", confirm: true })).rejects.toBeInstanceOf(ConfigurationError)
   })
 })
+
+describe("workflows.get children", () => {
+  it("shows the children read through the child port, keyed and without secrets", async () => {
+    const h = harness({ workflowSeed: [workflow("p"), workflow("c", { parentId: "p", childKey: "k1", depth: 1 } as never)] })
+    ;Object.assign(h.workflows.store, { supportsChildWorkflows: true }) as unknown as Record<string, unknown>
+    ;(h.workflows.store as unknown as Record<string, unknown>).listChildren = vi.fn(async (parentId: string, limit: number) => [...h.workflows.instances.values()].filter((entry) => entry.parentId === parentId).slice(0, limit))
+    const view = await run(h, { action: "workflows.get", instanceId: "p" }) as unknown as { children: Array<{ id: string; key: string; status: string }> }
+    expect(view.children).toEqual([{ id: "c", key: "k1", status: "waiting", outcome: null }])
+    expect((h.workflows.store as unknown as { listChildren: ReturnType<typeof vi.fn> }).listChildren).toHaveBeenCalledWith("p", 1000, expect.anything())
+  })
+
+  it("omits the children when the store has no child port, and a child without a key shows an empty key", async () => {
+    const h = harness({ workflowSeed: [workflow("p")] })
+    expect(await run(h, { action: "workflows.get", instanceId: "p" })).not.toHaveProperty("children")
+    const h2 = harness({ workflowSeed: [workflow("p"), workflow("c", { parentId: "p", depth: 1 } as never)] })
+    ;Object.assign(h2.workflows.store, { supportsChildWorkflows: true })
+    ;(h2.workflows.store as unknown as Record<string, unknown>).listChildren = async () => [h2.workflows.instances.get("c")!]
+    const view = await run(h2, { action: "workflows.get", instanceId: "p" }) as unknown as { children: Array<{ key: string }> }
+    expect(view.children[0]!.key).toBe("")
+  })
+})

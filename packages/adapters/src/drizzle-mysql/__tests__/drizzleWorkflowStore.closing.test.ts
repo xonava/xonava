@@ -18,9 +18,11 @@ const build = (respond: PoolResponder, options: Record<string, unknown> = {}) =>
   const scripted = createScriptedMySqlPool(respond)
   return { store: new DrizzleMySqlWorkflowStore(scripted.pool as never, options), ...scripted }
 }
-const CLOSE = "UPDATE `workflow_signals` SET closed_at=UTC_TIMESTAMP(3),closed_reason=? WHERE instance_id=? AND consumed_at IS NULL AND closed_at IS NULL"
+const CLOSE = "UPDATE `workflow_signals` SET closed_at=UTC_TIMESTAMP(3),closed_reason=? WHERE instance_id IN (?) AND consumed_at IS NULL AND closed_at IS NULL"
 const closes = (calls: PoolCall[]) => calls.filter((call) => has(call, "SET closed_at="))
-const locked: PoolResponder = (call) => (has(call, "FOR UPDATE") ? [{ id: "wf1" }] : header(1))
+// No children: the cascade's locking select of the instance's children finds none.
+const locked: PoolResponder = (call) => (has(call, "COUNT(*)") ? [{ n: 0 }] : (has(call, "parent_id IN (?)") || has(call, "has_children=1")) ? [] : has(call, "FOR UPDATE") ? [{ id: "wf1" }] : header(1))
+const CHILDREN = "SELECT id FROM `workflows` WHERE id IN (?) AND has_children=1 ORDER BY id FOR UPDATE"
 
 describe("MySQL workflow store: closing pending receipts", () => {
   it("closes the pending receipts in the commit of an instance that ends, after the instance update and before the commit", async () => {
@@ -29,10 +31,13 @@ describe("MySQL workflow store: closing pending receipts", () => {
       const { store, calls, events } = build(locked)
       expect(await store.commit(fence, instance({ status: status as never, ...(status === "waiting" ? { wakeAt: new Date(9_000) } : {}) })), status).toBe(true)
       expect(events, status).toEqual(["begin", "commit", "release"])
+      // A status that ends the instance's work also cancels its live descendants: one locking select of its children, last before the commit.
+      const cascades = ["failed", "compensation_failed", "cancelled", "compensating"].includes(status)
+      expect(calls.some((call) => call.sql === CHILDREN && JSON.stringify(call.params) === '[["wf1"]]'), status).toBe(cascades)
       if (reason === null) expect(closes(calls), status).toEqual([]); else {
-        expect(closes(calls).map((call) => [call.sql, call.params]), status).toEqual([[CLOSE, [reason, "wf1"]]])
-        expect(calls.at(-2)!.sql.startsWith("UPDATE `workflows` SET workflow_version"), status).toBe(true)
-        expect(calls.at(-1)).toBe(closes(calls)[0])
+        expect(closes(calls).map((call) => [call.sql, call.params]), status).toEqual([[CLOSE, [reason, ["wf1"]]]])
+        expect(calls.at(cascades ? -3 : -2)!.sql.startsWith("UPDATE `workflows` SET workflow_version"), status).toBe(true)
+        expect(calls.at(cascades ? -2 : -1)).toBe(closes(calls)[0])
       }
     }
   })
@@ -49,14 +54,14 @@ describe("MySQL workflow store: closing pending receipts", () => {
 
   it("cancel closes the receipts as cancelled when the instance is cancelled, and leaves them while it compensates", async () => {
     for (const [status, reason] of [["cancelled", "cancelled"], ["compensating", null]] as const) {
-      const { store, calls, events } = build((call) => (call.sql.startsWith("SELECT status") ? [{ status }] : header(1)))
+      const { store, calls, events } = build((call) => (call.sql.startsWith("SELECT status") ? [{ status }] : (has(call, "parent_id IN (?)") || has(call, "has_children=1")) ? [] : header(1)))
       expect(await store.cancel("wf1"), status).toBe(true)
       expect(events, status).toEqual(["begin", "commit", "release"])
       expect(calls.find((call) => call.sql.startsWith("SELECT status"))!.sql, status).toBe("SELECT status FROM `workflows` WHERE id=? FOR UPDATE")
       expect(calls.find((call) => call.sql.startsWith("SELECT status"))!.params, status).toEqual(["wf1"])
       expect(calls.find((call) => call.sql.startsWith("UPDATE `workflows`"))!.params, status).toEqual(["wf1"])
       expect(calls.find((call) => call.sql.startsWith("UPDATE `workflows`"))!.sql, status).toContain("status=IF(JSON_LENGTH(compensation_stack)>0,'compensating','cancelled')")
-      if (reason === null) expect(closes(calls), status).toEqual([]); else expect(closes(calls).map((call) => [call.sql, call.params]), status).toEqual([[CLOSE, ["cancelled", "wf1"]]])
+      if (reason === null) expect(closes(calls), status).toEqual([]); else expect(closes(calls).map((call) => [call.sql, call.params]), status).toEqual([[CLOSE, ["cancelled", ["wf1"]]]])
     }
     const nothing = build(() => header(0))
     expect(await nothing.store.cancel("wf1")).toBe(false)
@@ -65,7 +70,7 @@ describe("MySQL workflow store: closing pending receipts", () => {
 
   it("rolls the cancel back when the update or the close fails", async () => {
     const boom = new Error("failed")
-    const closing = build((call) => { if (has(call, "SET closed_at=")) throw boom; return call.sql.startsWith("SELECT status") ? [{ status: "cancelled" }] : header(1) })
+    const closing = build((call) => { if (has(call, "SET closed_at=")) throw boom; return call.sql.startsWith("SELECT status") ? [{ status: "cancelled" }] : (has(call, "parent_id IN (?)") || has(call, "has_children=1")) ? [] : header(1) })
     await expect(closing.store.cancel("wf1")).rejects.toBe(boom)
     expect(closing.events).toEqual(["begin", "rollback", "release"])
     const updating = build(() => { throw boom })

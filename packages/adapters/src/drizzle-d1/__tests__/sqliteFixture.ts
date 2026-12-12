@@ -124,7 +124,9 @@ const MIGRATIONS_DIRECTORY = new URL("../../../../testing/fixtures/d1/migrations
 export function applyFrameworkMigrations(d1: FakeD1): void {
   // 0011 also alters the deployment-owned `schedules` table; only its statements on the framework-owned signal and progress tables apply here.
   const only: Record<string, (statement: string) => boolean> = { "0011_quarantine_and_retention.sql": (statement) => statement.includes("framework_workflow_signals") || statement.startsWith("CREATE TABLE IF NOT EXISTS job_progress ") }
-  for (const name of ["0001_framework.sql", "0002_workflow_signal_buffering.sql", "0004_lease_records.sql", "0011_quarantine_and_retention.sql"]) {
+  // 0013 (child workflows) alters only the framework-owned workflows table; its schema version row has no table here.
+  only["0013_workflow_children.sql"] = (statement) => !statement.includes("xonava_schema_version")
+  for (const name of ["0001_framework.sql", "0002_workflow_signal_buffering.sql", "0004_lease_records.sql", "0011_quarantine_and_retention.sql", "0013_workflow_children.sql"]) {
     const source = readFileSync(fileURLToPath(new URL(name, MIGRATIONS_DIRECTORY)), "utf8")
     for (const line of source.split("\n")) {
       const statement = line.trim()
