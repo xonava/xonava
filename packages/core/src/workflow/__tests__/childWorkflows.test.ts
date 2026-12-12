@@ -588,7 +588,7 @@ describe("child workflows: dispatcher edges", () => {
     const h = harness()
     await h.start("p1")
     const events: Array<{ name: string }> = []
-    await h.tick({ childWorkflows: undefined, telemetry: { emit: (event: never) => { events.push(event) } } })
+    await h.tick({ childWorkflows: undefined as never, telemetry: { emit: (event: never) => { events.push(event) } } })
     expect(events.some((event) => event.name === "workflow.dispatch.child_settle_failed")).toBe(false)
     expect(h.row("p1").failure?.code).toBe("CHILD_WORKFLOWS_DISABLED")
     expect(h.row("p1").failure?.message).toBe("Child workflows are not enabled on this dispatcher")

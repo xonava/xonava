@@ -4,7 +4,7 @@ import type { WorkflowStepContext } from "../types"
 
 const base = (patch: Partial<WorkflowStepContext> = {}): WorkflowStepContext => ({
   instanceId: "i1", executionScope: { kind: "tenant", tenantId: "t1" } as never, authority: undefined as never, attempt: 1,
-  variables: { a: { b: [1] } }, datasource: "d", executionSignal: new AbortController().signal, deadline: 1, assertLease: () => undefined, ...patch,
+  variables: { a: { b: [1] } }, datasource: "d", executionSignal: new AbortController().signal, deadline: 1, assertLease: async () => undefined, ...patch,
 })
 
 describe("createWorkflowContext", () => {
