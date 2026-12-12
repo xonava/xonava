@@ -370,12 +370,13 @@ export class ModelDispatcher {
     }
 
     // --- decode
+    // Pinned: the instance runs on the version stored with it or is handed back; it is never upcast.
     const versions = this.spec.v2 ? [1, 2] : [1]
-    const target = Math.max(...versions)
-    if (snapshot.type !== "order" || snapshot.version > target) {
+    const target = snapshot.version
+    if (snapshot.type !== "order" || !versions.includes(target)) {
       return finishWith(this.#defer(snapshot, T, commit))
     }
-    const decodedVars = snapshot.version < target ? { ...snapshot.vars, upgraded: true } : snapshot.vars
+    const decodedVars = snapshot.vars
     if (target === 2 && decodedVars.poison === true) return finishWith(failOrRetry(false, "DECODE_FAILED", { kind: "error", text: "poisoned variables" }))
     const current: RefInstance & { version: number } = { ...snapshot, version: target, vars: decodedVars }
 

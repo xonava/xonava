@@ -18,7 +18,7 @@ async function drain(store: WorkflowStore, registry: ReturnType<typeof createWor
 /**
  * Durable-state invariants that every SQL workflow store must preserve:
  * a signal wait does not consume step attempts (also for rows persisted with a
- * count, which the store's signal wake resets), and variables upcast to the
+ * count, which the store's signal wake resets), and variables written by a pinned instance's own definition with the
  * running definition are committed with that definition's version.
  */
 export async function assertWorkflowDurableState(store: WorkflowStore, prefix: string): Promise<void> {
@@ -48,11 +48,14 @@ export async function assertWorkflowDurableState(store: WorkflowStore, prefix: s
   await drain(store, registry, legacyId, `${prefix}-w`)
   expect(await store.get(legacyId)).toMatchObject({ status: "succeeded" })
 
-  // Upcast variables are persisted together with the running definition version.
+  // A pinned instance keeps its version and persists the variables its own definition wrote, although a newer version and an upcaster are registered.
   const upcastType = `${prefix}-upcast`
   const seen: unknown[] = []
   const upcasting = createWorkflowRegistry([{ type: upcastType, from: 1, to: 2, upcast: (value) => { const { amount, ...rest } = value as { amount: number }; return { ...rest, amountCents: amount * 100 } } }])
-  upcasting.register(defineWorkflow({ type: upcastType, version: 1, initialStep: "a", decodeVariables: decode, steps: { a: step("a", async () => ({ kind: "complete" })) } }))
+  upcasting.register(defineWorkflow({ type: upcastType, version: 1, initialStep: "a", decodeVariables: decode, steps: {
+    a: step("a", async () => ({ kind: "next", step: "b", variables: { amount: 6 } })),
+    b: step("b", async (context) => { seen.push(context.variables.amount); return { kind: "complete" } }),
+  } }))
   upcasting.register(defineWorkflow({ type: upcastType, version: 2, initialStep: "a", decodeVariables: decode, steps: {
     a: step("a", async () => ({ kind: "next", step: "b", variables: { amountCents: 600 } })),
     b: step("b", async (context) => { seen.push(context.variables.amountCents); return { kind: "complete" } }),
@@ -61,9 +64,9 @@ export async function assertWorkflowDurableState(store: WorkflowStore, prefix: s
   await store.start({ id: upcastId, workflowType: upcastType, workflowVersion: 1, executionScope: scope, initialStep: "a", variables: { amount: 5 }, authority: authorityFor(scope) })
   await dispatchWorkflows({ store, registry: upcasting, workerId: `${prefix}-u`, claimLimit: 100, leaseDurationMs: 30_000 })
   const advanced = await store.get(upcastId)
-  expect(advanced).toMatchObject({ workflowVersion: 2, currentStep: "b", variables: { amountCents: 600 } })
-  expect(advanced!.variables).not.toHaveProperty("amount")
+  expect(advanced).toMatchObject({ workflowVersion: 1, currentStep: "b", variables: { amount: 6 } })
+  expect(advanced!.variables).not.toHaveProperty("amountCents")
   await drain(store, upcasting, upcastId, `${prefix}-u`)
-  expect(seen).toEqual([600])
-  expect(await store.get(upcastId)).toMatchObject({ status: "succeeded" })
+  expect(seen).toEqual([6])
+  expect(await store.get(upcastId)).toMatchObject({ status: "succeeded", workflowVersion: 1 })
 }

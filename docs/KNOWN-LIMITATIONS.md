@@ -219,35 +219,41 @@ Integration tests check them against the shipped migrations on every database. L
 
 ### Upgrading to 0.8.0: workflow definition pinning
 
-**What changes.** Nothing, until you opt in. Without `pinning`, `dispatchWorkflows` upcasts every claimed instance to the
-newest registered version of its type and persists the upcast variables and version, so a deployment that registers a
-new version changes the behaviour of instances that are already running. With `pinning: true` each instance runs on the
-definition version stored with it (`workflow_version`) and on no other. **0.8.0 makes pinning the behaviour** and removes
-the option: a deployment that relied on the automatic upcast must run `workflows migrate` for its running instances (or
-keep registering the old versions) before it upgrades.
+**What fails now.** Definition pinning is the only behaviour and the `pinning` option of `dispatchWorkflows` is gone. Passing
+it at all (`true`, `false` or `undefined`) fails with `WorkflowDefinitionError` ("The dispatchWorkflows pinning option was
+removed in 0.8.0 ...") before anything is claimed, the way 0.5.0 refused `retryable-transaction` and 0.6.0 refused
+`scope.idempotency`. Each instance runs on the definition version stored with it (`workflow_version`) and on no other; the
+dispatcher no longer upcasts a claimed instance to the newest registered version and no longer persists an upcast.
+`registry.decode` and `planWorkflowMigration` still upcast, which is how an instance moves forward (`workflows migrate`).
+
+**Who is affected.** A deployment that relied on upcast-on-claim: it registered a new version and let the dispatcher carry
+running instances onto it, usually with the old versions no longer registered. After the upgrade such an instance is held
+(`deferred`, `workflow.dispatch.version_deferred`) because its stored version is unknown to the workers. Deployments that
+already ran with `pinning: true` only have to remove the option.
 
 **No schema change.** The pin is the existing `workflow_version` column: there is no migration to apply on PostgreSQL,
 MySQL or D1, and the schema version check is unchanged.
 
 **Instances that already exist.** An existing row is pinned to the `workflow_version` it stores, with no backfill and no
 guess: that is the version the 0.7 dispatcher last committed its variables under (the version it was started on, or the
-newest registered version at its latest step if it was upcast). Before turning pinning on, check that every worker
-registers every version still present in `workflow_version` of non-terminal rows, or the rows are held:
+newest registered version at its latest step if it was upcast). Before upgrading, check which versions non-terminal rows
+carry:
 
 ```sql
 SELECT workflow_type, workflow_version, status, count(*) FROM workflows
 WHERE status NOT IN ('succeeded','failed','cancelled','compensation_failed') GROUP BY 1, 2, 3;
 ```
 
-**How to adopt.**
+**How to migrate.**
 
-1. Register every live version of each type in every worker (`createWorkflowRegistry(upcasters)` with all versions),
-   start new instances with `startRegisteredWorkflow({ store, registry }, input)`, and pass `pinning: true`.
-2. To move instances forward, add `registry` to the workflow ports of the operations config and run
+1. Remove `pinning` from every `dispatchWorkflows` call.
+2. Register every version that still has running instances in every worker (`createWorkflowRegistry(upcasters)` with all
+   versions), and start new instances with `startRegisteredWorkflow({ store, registry }, input)`.
+3. Or move the instances forward before upgrading: add `registry` to the workflow ports of the operations config and run
    `xonava workflows migrate <instance-id> --to-version <n> --yes` (or the `workflows.migrate` action). It needs an
    upcaster chain from the stored version, a target that defines the instance's current step, and an authority that
    allows the target version; it is audited like every operator action.
-3. A worker that does not know an instance's pinned version hands it back (`deferred`); a rolling deploy therefore
+4. A worker that does not know an instance's pinned version hands it back (`deferred`); a rolling deploy therefore
    needs the old version registered in the new workers until the instances on it have finished or been migrated.
 
 ### Upgrading to 0.7.0: strict effect typing
@@ -801,12 +807,12 @@ None at present.
 
 - **Buffered signals** are kept pending and consumed, at most once and oldest first, by the next `wait`
   for that name. Consumption is atomic with that `wait`'s commit.
-- **Definition pinning is opt-in in 0.7.x** (`dispatchWorkflows({ pinning: true })`); without it a claimed instance is
-  still upcast to the newest registered version and keeps the new version. See
+- **Definition pinning is always on (0.8.0).** A claimed instance runs on the version stored with it and is never
+  upcast by the dispatcher; the `pinning` option was removed and is refused. See
   [Upgrading to 0.8.0: workflow definition pinning](#upgrading-to-080-workflow-definition-pinning).
-- **A held instance is held, not failed.** Under pinning an instance whose pinned version no worker registers is
+- **A held instance is held, not failed.** An instance whose pinned version no worker registers is
   handed back without consuming an attempt, once per lease, and reported as `workflow.dispatch.version_deferred`
-  (`pinned: true`) each time. It stays that way until a worker registers the version or an operator runs
+  each time. It stays that way until a worker registers the version or an operator runs
   `workflows migrate`; alert on the telemetry event, because nothing else changes.
 - **A migration moves forward only, and only between runs.** `compensating` and terminal instances are refused (a
   compensating instance finishes on the version whose steps it compensates), a downgrade is refused, and an instance a

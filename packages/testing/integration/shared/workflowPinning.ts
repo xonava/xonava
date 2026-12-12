@@ -40,18 +40,18 @@ export interface WorkflowPinningDriver {
 export function defineWorkflowPinningScenarios(driver: WorkflowPinningDriver): void {
   const { store } = driver
   const operator = lazyHarness(() => adminHarness({ workflows: driver.ports }, { scope: TENANT, ...(driver.env === undefined ? {} : { env: driver.env }) }))
-  const start = (id: string, options: { version?: number; scope?: ExecutionScope; authority?: ReturnType<typeof authorityFor> } = {}) => store.start({
-    id, workflowType: "order", workflowVersion: options.version ?? 1, executionScope: options.scope ?? TENANT, initialStep: "pay", variables: { amount: 5 },
+  const start = (id: string, options: { version?: number; scope?: ExecutionScope; authority?: ReturnType<typeof authorityFor>; variables?: Record<string, unknown> } = {}) => store.start({
+    id, workflowType: "order", workflowVersion: options.version ?? 1, executionScope: options.scope ?? TENANT, initialStep: "pay", variables: options.variables ?? { amount: 5 },
     authority: options.authority ?? authorityFor(options.scope ?? TENANT, { definitionVersion: options.version ?? 1 }),
   })
-  const dispatch = (registry: WorkflowRegistry, pinning: boolean, workerId = "w1") => dispatchWorkflows({ store, registry, workerId, claimLimit: 100, leaseDurationMs: 30_000, pinning })
+  const dispatch = (registry: WorkflowRegistry, workerId = "w1") => dispatchWorkflows({ store, registry, workerId, claimLimit: 100, leaseDurationMs: 30_000 })
   const migrate = (instanceId: string, toVersion = 2) => operator.run({ action: "workflows.migrate", instanceId, toVersion, confirm: true })
 
   it(`pinned dispatch runs an instance on the version stored with it and never rewrites it (${driver.label})`, async () => {
     await driver.reset()
     const runs: PinningRuns = new Map()
     await start("pin-1")
-    await expect(dispatch(pinningRegistry([1, 2], [toCents], runs), true)).resolves.toMatchObject({ claimed: 1, advanced: 1, deferred: 0, failed: 0 })
+    await expect(dispatch(pinningRegistry([1, 2], [toCents], runs))).resolves.toMatchObject({ claimed: 1, advanced: 1, deferred: 0, failed: 0 })
     expect(runs.get("pin-1")).toEqual({ version: 1, variables: { amount: 5 } })
     expect(await store.get("pin-1")).toMatchObject({ status: "succeeded", workflowVersion: 1, variables: { amount: 5 } })
   })
@@ -61,7 +61,7 @@ export function defineWorkflowPinningScenarios(driver: WorkflowPinningDriver): v
     const runs: PinningRuns = new Map()
     await start("held-1")
     await start("held-2", { version: 3 })
-    const result = await dispatch(pinningRegistry([2], [toCents], runs), true)
+    const result = await dispatch(pinningRegistry([2], [toCents], runs))
     expect(result).toMatchObject({ claimed: 2, deferred: 2, advanced: 0, failed: 0 })
     expect(runs.size).toBe(0)
     expect(await store.get("held-1")).toMatchObject({ workflowVersion: 1, variables: { amount: 5 } })
@@ -69,21 +69,19 @@ export function defineWorkflowPinningScenarios(driver: WorkflowPinningDriver): v
     expect(["pending", "waiting"]).toContain((await store.get("held-1"))!.status)
   })
 
-  it(`a row written before pinning is pinned to the version it stores: the version the 0.7 dispatcher upcast it to (${driver.label})`, async () => {
+  it(`a row an earlier release upcast to version 2 is pinned to version 2: a worker that only has version 1 holds it, one that has version 2 runs it there (${driver.label})`, async () => {
     await driver.reset()
-    const runs: PinningRuns = new Map()
-    await start("legacy-1")
-    // The pre-pinning dispatcher upcasts to the newest version when it claims; make it stop after persisting the upcast row.
-    const legacy = createWorkflowRegistry([toCents])
-    for (const version of [1, 2]) legacy.register(defineWorkflow({ type: "order", version, initialStep: "pay", decodeVariables: decode, steps: { pay: { name: "pay", datasource: "primary", execute: async (context) => { runs.set(context.instanceId, { version, variables: context.variables }); return { kind: "next", step: "pay", variables: { amountCents: 500, again: version } } } } } }))
-    await dispatchWorkflows({ store, registry: legacy, workerId: "old", claimLimit: 100, leaseDurationMs: 30_000 })
-    expect(runs.get("legacy-1")).toEqual({ version: 2, variables: { amountCents: 500 } })
-    expect(await store.get("legacy-1")).toMatchObject({ workflowVersion: 2, status: "pending", variables: { amountCents: 500, again: 2 } })
-    // A pinned worker that only has version 1 holds it; one that has version 2 runs it there.
+    // What the 0.7 dispatcher left behind: version 2 and upcast variables, stored together.
+    await start("legacy-1", { version: 2, variables: { amountCents: 500 } })
     const v1Runs: PinningRuns = new Map()
-    expect(await dispatch(pinningRegistry([1], [], v1Runs), true, "v1-only")).toMatchObject({ deferred: 1, advanced: 0 })
+    expect(await dispatch(pinningRegistry([1], [], v1Runs), "v1-only")).toMatchObject({ deferred: 1, advanced: 0 })
     expect(v1Runs.size).toBe(0)
-    expect(await store.get("legacy-1")).toMatchObject({ workflowVersion: 2, variables: { amountCents: 500, again: 2 } })
+    expect(await store.get("legacy-1")).toMatchObject({ workflowVersion: 2, variables: { amountCents: 500 } })
+    const runs: PinningRuns = new Map()
+    await start("legacy-2", { version: 2, variables: { amountCents: 700 } })
+    await dispatch(pinningRegistry([1, 2], [toCents], runs), "v2-worker")
+    expect(runs.get("legacy-2")).toEqual({ version: 2, variables: { amountCents: 700 } })
+    expect(await store.get("legacy-2")).toMatchObject({ workflowVersion: 2, status: "succeeded" })
   })
 
   it(`an operator migration upcasts, is audited, and the instance then runs on the new version only (${driver.label})`, async () => {
@@ -98,7 +96,7 @@ export function defineWorkflowPinningScenarios(driver: WorkflowPinningDriver): v
     // Migrating again is refused: the instance is on version 2 now.
     await expect(migrate("mig-1")).rejects.toMatchObject({ code: "VALIDATION_ERROR" })
     expect(await store.get("mig-1")).toMatchObject({ workflowVersion: 2 })
-    await expect(dispatch(pinningRegistry([1, 2], [toCents], runs), true)).resolves.toMatchObject({ claimed: 1, advanced: 1 })
+    await expect(dispatch(pinningRegistry([1, 2], [toCents], runs))).resolves.toMatchObject({ claimed: 1, advanced: 1 })
     expect(runs.get("mig-1")).toEqual({ version: 2, variables: { amountCents: 500 } })
     expect(await store.get("mig-1")).toMatchObject({ status: "succeeded", workflowVersion: 2 })
   })
@@ -159,8 +157,8 @@ export function defineWorkflowPinningScenarios(driver: WorkflowPinningDriver): v
     const registry = pinningRegistry([1, 2], [toCents], runs)
     const [applied] = await Promise.all([
       Promise.all(ids.map((id) => store.migrateVersion(plans.get(id)!))),
-      dispatch(registry, true, "w-a"),
-      dispatch(registry, true, "w-b"),
+      dispatch(registry, "w-a"),
+      dispatch(registry, "w-b"),
     ])
     for (const [index, id] of ids.entries()) {
       const row = (await store.get(id))!
