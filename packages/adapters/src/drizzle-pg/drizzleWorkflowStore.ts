@@ -4,7 +4,7 @@ import type { StartWorkflowInput, WorkflowFence, WorkflowStore } from "@xonava/c
 import { createFencingToken, fencingResource } from "@xonava/core/domain"
 import { coveringFence } from "../drizzle-shared/fencing"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal, WorkflowSignalDelivery } from "@xonava/core/workflow"
-import { encodeStartAuthority, assertStartableWorkflowId, assertWorkflowSignalDeliverable, assertWorkflowChildPlanAdmissible, WorkflowChildError, type WorkflowChildStartPlan, type WorkflowChildStore } from "@xonava/core/workflow"
+import { encodeStartAuthority, assertStartableWorkflowId, assertWorkflowSignalDeliverable, assertNoLiveChildrenAtCompletion, assertWorkflowChildPlanAdmissible, WorkflowChildError, type WorkflowChildStartPlan, type WorkflowChildStore } from "@xonava/core/workflow"
 import { readStoredAuthority } from "../drizzle-shared/executionAuthority"
 import { assertWorkflowDurableValue, isWorkflowSignalWait, resolveWorkflowSignalDedupe, validateWorkflowSignalPrune, workflowSignalClosedReason } from "@xonava/core/workflow"
 import type { WorkflowSignalPruneRequest, WorkflowSignalPruneResult, WorkflowSignalRetentionPort } from "@xonava/core/workflow"
@@ -68,9 +68,15 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
     const client = await this.pool.connect()
     try {
       await client.query("BEGIN")
-      const locked = await client.query(`SELECT depth FROM ${this.schema}.workflows WHERE id=$1 AND lease_owner=$2 AND claim_token=$3 AND revision=$4 AND lease_expires_at>clock_timestamp() FOR UPDATE`, [fence.instanceId, claim.owner, claim.token, fence.revision])
+      // Starting children locks the tree's root first, then the parent (ancestor before descendant, like every cascade), so the tree-wide count is atomic.
+      if (children.length > 0) await this.lockRoot(client, fence.instanceId)
+      const locked = await client.query(`SELECT depth,root_id FROM ${this.schema}.workflows WHERE id=$1 AND lease_owner=$2 AND claim_token=$3 AND revision=$4 AND lease_expires_at>clock_timestamp() FOR UPDATE`, [fence.instanceId, claim.owner, claim.token, fence.revision])
       if (locked.rowCount !== 1) { await client.query("ROLLBACK"); return false }
-      if (children.length > 0) await this.insertChildren(client, fence.instanceId, Number(locked.rows[0]!.depth), children)
+      if (next.status === "succeeded") {
+        const live = Number((await client.query(`SELECT count(*) AS n FROM ${this.schema}.workflows WHERE parent_id=$1 AND status NOT IN ('succeeded','failed','cancelled','compensation_failed')`, [fence.instanceId])).rows[0]!.n)
+        assertNoLiveChildrenAtCompletion(fence.instanceId, live)
+      }
+      if (children.length > 0) await this.insertChildren(client, fence.instanceId, Number(locked.rows[0]!.depth), locked.rows[0]!.root_id == null ? fence.instanceId : String(locked.rows[0]!.root_id), children)
       let buffered: string | null = null
       if (isWorkflowSignalWait(next)) {
         const consumed = await client.query(`UPDATE ${this.schema}.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE seq=(SELECT seq FROM ${this.schema}.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL AND closed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id`, [fence.instanceId, next.waitingSignal, fence.revision + 1])
@@ -90,12 +96,19 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
       throw error
     } finally { client.release?.() }
   }
+  /** Locks the root row of the tree `id` belongs to (a root locks only itself, which the fence lock does next). `root_id` never changes, so reading it unlocked is safe. */
+  private async lockRoot(client: PgClient, id: string): Promise<void> {
+    const found = await client.query(`SELECT root_id FROM ${this.schema}.workflows WHERE id=$1`, [id])
+    const rootId = found.rows[0]?.root_id
+    if (rootId != null) await client.query(`SELECT 1 FROM ${this.schema}.workflows WHERE id=$1 FOR UPDATE`, [String(rootId)])
+  }
   /** Admits and inserts the plans of one commit. The parent row is locked by the caller, so the count read here cannot move. */
-  private async insertChildren(client: PgClient, parentId: string, parentDepth: number, children: readonly WorkflowChildStartPlan[]): Promise<void> {
+  private async insertChildren(client: PgClient, parentId: string, parentDepth: number, rootId: string, children: readonly WorkflowChildStartPlan[]): Promise<void> {
     const existing = Number((await client.query(`SELECT count(*) AS n FROM ${this.schema}.workflows WHERE parent_id=$1`, [parentId])).rows[0]!.n)
-    for (const plan of children) assertWorkflowChildPlanAdmissible(plan, { parentId, parentDepth, existingChildren: existing, planned: children.length })
+    const treeDescendants = Number((await client.query(`SELECT count(*) AS n FROM ${this.schema}.workflows WHERE root_id=$1`, [rootId])).rows[0]!.n)
+    for (const plan of children) assertWorkflowChildPlanAdmissible(plan, { parentId, parentDepth, existingChildren: existing, planned: children.length, treeDescendants })
     for (const plan of children) {
-      const inserted = await client.query(`INSERT INTO ${this.schema}.workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables,authority,parent_id,child_key,depth,settle_pending_at) VALUES ($1,$2,$3,$4,'pending',$5,$6,$7,$8,$9,$10,clock_timestamp()) ON CONFLICT DO NOTHING RETURNING id`, [plan.childId, plan.workflowType, plan.workflowVersion, JSON.stringify(plan.executionScope), plan.initialStep, JSON.stringify(plan.variables), encodeStartAuthority(plan), parentId, plan.key, parentDepth + 1])
+      const inserted = await client.query(`INSERT INTO ${this.schema}.workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables,authority,parent_id,child_key,depth,root_id,settle_pending_at) VALUES ($1,$2,$3,$4,'pending',$5,$6,$7,$8,$9,$10,$11,clock_timestamp()) ON CONFLICT DO NOTHING RETURNING id`, [plan.childId, plan.workflowType, plan.workflowVersion, JSON.stringify(plan.executionScope), plan.initialStep, JSON.stringify(plan.variables), encodeStartAuthority(plan), parentId, plan.key, parentDepth + 1, rootId])
       if (inserted.rowCount !== 1) throw new WorkflowChildError(`Child key ${plan.key} already exists for ${parentId}`, "CHILD_KEY_DUPLICATE")
     }
   }

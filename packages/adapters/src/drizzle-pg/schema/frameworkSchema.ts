@@ -91,11 +91,13 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     childKey: text("child_key"),
     depth: integer("depth").notNull().default(0),
     settlePendingAt: timestamptz("settle_pending_at"),
+    rootId: text("root_id"),
   }, (t) => [
     index(`${names.workflows}_due_idx`).on(t.status, t.wakeAt, t.leaseExpiresAt, t.updatedAt),
     uniqueIndex(`${names.workflows}_parent_key_uq`).on(t.parentId, t.childKey).where(sql.raw("parent_id IS NOT NULL")),
+    index(`${names.workflows}_root_idx`).on(t.rootId).where(sql.raw("root_id IS NOT NULL")),
     index(`${names.workflows}_settle_idx`).on(t.settlePendingAt).where(sql.raw("settle_pending_at IS NOT NULL")),
-    check(`${names.workflows}_child_chk`, sql.raw("(parent_id IS NULL AND child_key IS NULL AND settle_pending_at IS NULL AND depth = 0) OR (parent_id IS NOT NULL AND child_key IS NOT NULL AND depth >= 1)")),
+    check(`${names.workflows}_child_chk`, sql.raw("(parent_id IS NULL AND child_key IS NULL AND root_id IS NULL AND settle_pending_at IS NULL AND depth = 0) OR (parent_id IS NOT NULL AND child_key IS NOT NULL AND root_id IS NOT NULL AND depth >= 1)")),
   ])
 
   const workflowSignals = table(names.workflowSignals, {

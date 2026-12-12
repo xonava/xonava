@@ -207,6 +207,8 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     depth: int("depth").notNull().default(0),
     settlePendingAt: ms("settle_pending_at"),
     hasChildren: boolean("has_children").notNull().default(false),
+    rootId: id("root_id", 100),
+    treeSize: int("tree_size").notNull().default(0),
   }, (t) => [
     unique(`${names.workflows}_parent_key_uq`).on(t.parentId, t.childKey),
     index(`${names.workflows}_settle_idx`).on(t.settlePendingAt),

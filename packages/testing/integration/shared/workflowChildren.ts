@@ -1,6 +1,6 @@
 import { afterAll, expect, it } from "vitest"
 import {
-  applyWorkflowStep, createWorkflowRegistry, MIN_WORKFLOW_SIGNAL_RETENTION_MS, defineWorkflow, dispatchWorkflows, planWorkflowChildren, settleWorkflowChildren, workflowChildId, workflowChildSignalName,
+  applyWorkflowStep, createWorkflowFailure, createWorkflowRegistry, failWorkflowStep, MIN_WORKFLOW_SIGNAL_RETENTION_MS, defineWorkflow, dispatchWorkflows, planWorkflowChildren, settleWorkflowChildren, workflowChildId, workflowChildSignalName,
   type WorkflowChildStartPlan, type WorkflowChildStore, type WorkflowDefinition, type WorkflowInstance, type WorkflowStore,
 } from "@xonava/core/workflow"
 import { authorityFor } from "./executionAuthority.js"
@@ -42,7 +42,7 @@ const scope = { kind: "tenant", tenantId: "t1" } as const
 const decode = (value: unknown) => value as Record<string, unknown>
 const childDefinition: WorkflowDefinition = defineWorkflow({ type: "kid", version: 1, initialStep: "run", decodeVariables: decode, steps: { run: { name: "run", datasource: "d", execute: async () => ({ kind: "complete" as const }) } } })
 const definition = (type: string, version: number): WorkflowDefinition | undefined => (type === "kid" && version === 1 ? childDefinition : undefined)
-const limits = { maxDepth: 4, maxChildrenPerParent: 8 }
+const limits = { maxDepth: 4, maxChildrenPerParent: 8, maxTreeSize: 64 }
 const sorted = (rows: readonly ChildRow[]): ChildRow[] => [...rows].sort((left, right) => (left.id < right.id ? -1 : 1))
 const DAY = 24 * 60 * 60 * 1000
 
@@ -165,7 +165,7 @@ export function registerWorkflowChildrenTests(getHarness: () => WorkflowChildren
   it("enforces the per-parent limit across commits, under the parent's lock, atomically", async () => {
     const { store } = getHarness()
     const id = `${prefix}-limits`
-    const two = { maxDepth: 4, maxChildrenPerParent: 2 }
+    const two = { ...limits, maxChildrenPerParent: 2 }
     const { claim: first, fence } = await running(store, id, "children-limits")
     await expect(store.commitWithChildren(fence, applyWorkflowStep(first.instance, { kind: "next", step: "run" }, new Date()), plans(first.instance, ["a", "b", "c"], { limits: two }))).rejects.toMatchObject({ childCode: "CHILD_LIMIT_EXCEEDED" })
     expect(await store.listChildren(id, 10)).toEqual([])
@@ -179,17 +179,17 @@ export function registerWorkflowChildrenTests(getHarness: () => WorkflowChildren
     expect((await store.listChildren(id, 10)).map((row) => row.childKey)).toEqual(["a", "b"])
     // A key started by an earlier commit of the same parent is a duplicate.
     const third = await claim(store, id, "children-limits-3")
-    await expect(store.commitWithChildren(third.fence, applyWorkflowStep(third.claim.instance, { kind: "next", step: "run" }, new Date()), plans(third.claim.instance, ["a"], { limits: { maxDepth: 4, maxChildrenPerParent: 8 } }))).rejects.toMatchObject({ childCode: "CHILD_KEY_DUPLICATE" })
+    await expect(store.commitWithChildren(third.fence, applyWorkflowStep(third.claim.instance, { kind: "next", step: "run" }, new Date()), plans(third.claim.instance, ["a"], { limits }))).rejects.toMatchObject({ childCode: "CHILD_KEY_DUPLICATE" })
   })
 
   it("refuses a child below the depth limit and a child key that already exists for the parent", async () => {
     const { store } = getHarness()
     const id = `${prefix}-depth`
-    await spawn(store, id, ["a"], { limits: { maxDepth: 1, maxChildrenPerParent: 8 } })
+    await spawn(store, id, ["a"], { limits: { ...limits, maxDepth: 1 } })
     const a = workflowChildId(id, "a")
     const { claim: claimed, fence } = await claim(store, a, "children-depth")
     expect(claimed.instance).toMatchObject({ depth: 1 })
-    const grand = planWorkflowChildren({ parent: claimed.instance, parentAuthority: claimed.instance.authority!, children: [{ key: "g", workflowType: "kid", workflowVersion: 1, variables: {} }], limits: { maxDepth: 1, maxChildrenPerParent: 8 }, definition, now: new Date() })
+    const grand = planWorkflowChildren({ parent: claimed.instance, parentAuthority: claimed.instance.authority!, children: [{ key: "g", workflowType: "kid", workflowVersion: 1, variables: {} }], limits: { ...limits, maxDepth: 1 }, definition, now: new Date() })
     await expect(store.commitWithChildren(fence, waitForChild(claimed.instance, "g"), grand)).rejects.toMatchObject({ childCode: "CHILD_DEPTH_EXCEEDED" })
     expect(await store.get(workflowChildId(a, "g"))).toBeNull()
     expect(await store.get(a)).toMatchObject({ status: "pending" })
@@ -316,6 +316,80 @@ export function registerWorkflowChildrenTests(getHarness: () => WorkflowChildren
     expect(await store.getSignalById!(id, a)).toMatchObject({ id: a })
     expect(await store.get(a)).toMatchObject({ status: "succeeded" })
     expect((await rows([a]))[0]).toMatchObject({ parentId: id })
+  })
+
+  it("refuses to complete a parent while a child has not ended: nothing changes, the fence stays good, and it completes once the child has ended", async () => {
+    const { store } = getHarness()
+    const second = `${prefix}-live2`
+    const { claim: claimed, fence } = await running(store, second, "children-live")
+    expect(await store.commitWithChildren(fence, applyWorkflowStep(claimed.instance, { kind: "next", step: "run" }, new Date()), plans(claimed.instance, ["a"]))).toBe(true)
+    const both = await claimAll(store, [second, workflowChildId(second, "a")], "children-live-2")
+    const again = { claim: both[second]!.claim, fence: both[second]!.fence }
+    const done = applyWorkflowStep(again.claim.instance, { kind: "complete" }, new Date())
+    await expect(store.commit(again.fence, done)).rejects.toMatchObject({ childCode: "CHILD_LIVE_AT_COMPLETION" })
+    await expect(store.commitWithChildren(again.fence, done, [])).rejects.toMatchObject({ childCode: "CHILD_LIVE_AT_COMPLETION" })
+    expect(await store.get(second)).toMatchObject({ status: "pending", revision: again.claim.instance.revision })
+    expect(await statusOf(store, workflowChildId(second, "a"))).toBe("pending")
+    // A stale fence is still just false, not the refusal.
+    expect(await store.commit({ ...again.fence, revision: again.fence.revision + 1 }, done)).toBe(false)
+    // The claim is intact: end the child, then the same fence completes the parent.
+    const kid = both[workflowChildId(second, "a")]!
+    expect(await store.commit(kid.fence, applyWorkflowStep(kid.claim.instance, { kind: "fail", error: "x" }, new Date()))).toBe(true)
+    expect(await store.commit(again.fence, done)).toBe(true)
+    expect(await store.get(second)).toMatchObject({ status: "succeeded" })
+  })
+
+  it("a parent entering compensation cancels its live descendants in the same commit", async () => {
+    const { store } = getHarness()
+    const id = `${prefix}-comp`
+    const { claim: first, fence } = await running(store, id, "children-comp")
+    expect(await store.commitWithChildren(fence, applyWorkflowStep(first.instance, { kind: "next", step: "run" }, new Date()), plans(first.instance, ["a"]))).toBe(true)
+    const a = workflowChildId(id, "a")
+    const both = await claimAll(store, [id, a], "children-comp-2")
+    const kid = both[a]!
+    expect(await store.commitWithChildren(kid.fence, waitForChild(kid.claim.instance, "g"), planWorkflowChildren({ parent: kid.claim.instance, parentAuthority: kid.claim.instance.authority!, children: [{ key: "g", workflowType: "kid", workflowVersion: 1, variables: {} }], limits, definition, now: new Date() }))).toBe(true)
+    const second = both[id]!
+    const failing = failWorkflowStep({ ...second.claim.instance, compensationStack: ["undo"] }, createWorkflowFailure({ code: "STEP_FAILED", message: "x", step: "run", phase: "execute", attempt: 1, at: new Date() }), new Date())
+    expect(failing.status).toBe("compensating")
+    expect(await store.commit(second.fence, failing)).toBe(true)
+    expect(await statusOf(store, id)).toBe("compensating")
+    expect(await statusOf(store, a)).toBe("cancelled")
+    expect(await statusOf(store, workflowChildId(a, "g"))).toBe("cancelled")
+  })
+
+  it("bounds the whole tree under the root's lock: the descendant that would exceed it is refused with nothing written", async () => {
+    const { store } = getHarness()
+    const id = `${prefix}-tree`
+    const three = { ...limits, maxTreeSize: 3 }
+    await spawn(store, id, ["a", "b"], { limits: three })
+    const a = workflowChildId(id, "a")
+    const kids = await claimAll(store, [a, workflowChildId(id, "b")], "children-tree")
+    const grandchild = (parent: WorkflowInstance, key: string) => planWorkflowChildren({ parent, parentAuthority: parent.authority!, children: [{ key, workflowType: "kid", workflowVersion: 1, variables: {} }, { key: `${key}2`, workflowType: "kid", workflowVersion: 1, variables: {} }], limits: three, definition, now: new Date() })
+    const first = kids[a]!
+    // 2 descendants so far; two more would make 4 > 3.
+    await expect(store.commitWithChildren(first.fence, waitForChild(first.claim.instance, "g"), grandchild(first.claim.instance, "g"))).rejects.toMatchObject({ childCode: "CHILD_TREE_LIMIT_EXCEEDED" })
+    expect(await store.listChildren(a, 10)).toEqual([])
+    expect(await store.get(a)).toMatchObject({ status: "pending", revision: first.claim.instance.revision })
+    // One more fits exactly (3), and the next one does not.
+    expect(await store.commitWithChildren(first.fence, applyWorkflowStep(first.claim.instance, { kind: "next", step: "run" }, new Date()), plans(first.claim.instance, ["h"], { limits: three }))).toBe(true)
+    const again = await claim(store, a, "children-tree-2")
+    await expect(store.commitWithChildren(again.fence, applyWorkflowStep(again.claim.instance, { kind: "next", step: "run" }, new Date()), plans(again.claim.instance, ["i"], { limits: three }))).rejects.toMatchObject({ childCode: "CHILD_TREE_LIMIT_EXCEEDED" })
+    expect(await store.get(workflowChildId(a, "i"))).toBeNull()
+  })
+
+  it("two subtrees growing at once cannot both fit under the root's limit", async () => {
+    const { store, raceRuns } = getHarness()
+    const cap = { ...limits, maxTreeSize: 4 }
+    for (let run = 0; run < Math.min(raceRuns ?? 30, 15); run++) {
+      const id = `${prefix}-treerace-${run}`
+      await spawn(store, id, ["a", "b"], { limits: cap })
+      const kids = await claimAll(store, [workflowChildId(id, "a"), workflowChildId(id, "b")], "children-treerace")
+      const grow = (entry: (typeof kids)[string], tag: string) => store.commitWithChildren(entry.fence, applyWorkflowStep(entry.claim.instance, { kind: "next", step: "run" }, new Date()), plans(entry.claim.instance, [`${tag}1`, `${tag}2`], { limits: cap })).then((value) => ({ ok: value }), (error: unknown) => ({ error }))
+      const results = await Promise.all(Object.values(kids).map((entry, index) => grow(entry, `t${index}`)))
+      const refused = results.filter((result) => "error" in result && (result.error as { childCode?: string }).childCode === "CHILD_TREE_LIMIT_EXCEEDED")
+      const accepted = results.filter((result) => "ok" in result && result.ok === true)
+      expect({ accepted: accepted.length, refused: refused.length }, `run ${run}: ${JSON.stringify(results)}`).toEqual({ accepted: 1, refused: 1 })
+    }
   })
 
   it("runs a parent and its children end to end through the dispatcher: the parent resumes with the child's result", async () => {

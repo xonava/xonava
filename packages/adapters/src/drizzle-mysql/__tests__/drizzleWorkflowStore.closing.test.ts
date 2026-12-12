@@ -21,7 +21,7 @@ const build = (respond: PoolResponder, options: Record<string, unknown> = {}) =>
 const CLOSE = "UPDATE `workflow_signals` SET closed_at=UTC_TIMESTAMP(3),closed_reason=? WHERE instance_id IN (?) AND consumed_at IS NULL AND closed_at IS NULL"
 const closes = (calls: PoolCall[]) => calls.filter((call) => has(call, "SET closed_at="))
 // No children: the cascade's locking select of the instance's children finds none.
-const locked: PoolResponder = (call) => ((has(call, "parent_id IN (?)") || has(call, "has_children=1")) ? [] : has(call, "FOR UPDATE") ? [{ id: "wf1" }] : header(1))
+const locked: PoolResponder = (call) => (has(call, "COUNT(*)") ? [{ n: 0 }] : (has(call, "parent_id IN (?)") || has(call, "has_children=1")) ? [] : has(call, "FOR UPDATE") ? [{ id: "wf1" }] : header(1))
 const CHILDREN = "SELECT id FROM `workflows` WHERE id IN (?) AND has_children=1 ORDER BY id FOR UPDATE"
 
 describe("MySQL workflow store: closing pending receipts", () => {

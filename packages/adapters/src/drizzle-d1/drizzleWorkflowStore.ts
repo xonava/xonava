@@ -1,6 +1,6 @@
 import { validateWorkflowList, retryWorkflowCompensation, WorkflowStateError, assertIssuedWorkflowMigrationPlan, WORKFLOW_MIGRATABLE_STATUSES, type ListWorkflowsArgs, type WorkflowAdminPort, type WorkflowMigrationPlan, type WorkflowPage } from "@xonava/core/workflow"
 import { pageFromRows } from "@xonava/core/domain"
-import { encodeStartAuthority, assertStartableWorkflowId, assertWorkflowSignalDeliverable, assertWorkflowChildPlanAdmissible, WorkflowChildError, type WorkflowChildStartPlan, type WorkflowChildStore } from "@xonava/core/workflow"
+import { encodeStartAuthority, assertStartableWorkflowId, assertWorkflowSignalDeliverable, assertNoLiveChildrenAtCompletion, assertWorkflowChildPlanAdmissible, WorkflowChildError, type WorkflowChildStartPlan, type WorkflowChildStore } from "@xonava/core/workflow"
 import { createFencingToken, fencingResource } from "@xonava/core/domain"
 import { coveringFence } from "../drizzle-shared/fencing"
 import { readStoredAuthority } from "../drizzle-shared/executionAuthority"
@@ -19,6 +19,7 @@ const NOW = "CAST(unixepoch('subsec')*1000 AS INTEGER)"
 const TERMINAL = "('succeeded','failed','cancelled','compensation_failed')"
 /** Statuses that end the work of a parent's live children: they are cancelled in the same batch (docs/spec/workflow.md, "Child workflows"). */
 const CASCADING = new Set(["compensating","failed","cancelled","compensation_failed"])
+const ENDED_SQL = "('succeeded','failed','cancelled','compensation_failed')"
 const CASCADING_SQL = "('compensating','failed','cancelled','compensation_failed')"
 /** The cancellation transition of one row: compensate first when anything was done, else cancelled at once. Used for a root and for every cascaded descendant. */
 const CANCEL_SET = "status=CASE WHEN json_array_length(compensation_stack)>0 THEN 'compensating' ELSE 'cancelled' END,outcome=CASE WHEN json_array_length(compensation_stack)>0 THEN NULL ELSE 'cancelled' END,failure=json_object('code','CANCELLED','message','Workflow was cancelled','step',current_step,'phase','execute','attempt',step_attempt,'at',strftime('%Y-%m-%dT%H:%M:%fZ','now')),step_attempt=0,waiting_signal=NULL,resume_signal_id=NULL,wake_at_ms=NULL,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at_ms=NULL,updated_at_ms=CAST(unixepoch('subsec')*1000 AS INTEGER)"
@@ -71,15 +72,19 @@ export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowChildStore
     const fenceBinds=[f.instanceId,claim.owner,claim.token,f.revision]
     let childInserts:Statement[]=[]
     if(children.length>0){
-      const state=await this.db.prepare("SELECT depth,(SELECT COUNT(*) FROM framework_workflows WHERE parent_id=?) AS n FROM framework_workflows WHERE id=?").bind(f.instanceId,f.instanceId).first<{depth:number;n:number}>()
+      const state=await this.db.prepare("SELECT depth,root_id,(SELECT COUNT(*) FROM framework_workflows WHERE parent_id=?) AS n FROM framework_workflows WHERE id=?").bind(f.instanceId,f.instanceId).first<{depth:number;root_id:string|null;n:number}>()
       if(state===null)return false
-      const parentDepth=Number(state.depth),existing=Number(state.n)
-      for(const plan of children)assertWorkflowChildPlanAdmissible(plan,{parentId:f.instanceId,parentDepth,existingChildren:existing,planned:children.length})
-      childInserts=children.map(plan=>this.db.prepare(`INSERT INTO framework_workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables,authority,parent_id,child_key,depth,settle_pending_at_ms,created_at_ms,updated_at_ms) SELECT ?,?,?,?,'pending',?,?,?,?,?,?,${NOW},${NOW},${NOW} WHERE changes()=1`).bind(plan.childId,plan.workflowType,plan.workflowVersion,JSON.stringify(plan.executionScope),plan.initialStep,JSON.stringify(plan.variables),encodeStartAuthority(plan),f.instanceId,plan.key,parentDepth+1))
+      const parentDepth=Number(state.depth),existing=Number(state.n),rootId=state.root_id??f.instanceId
+      const tree=await this.db.prepare("SELECT COUNT(*) AS n FROM framework_workflows WHERE root_id=?").bind(rootId).first<{n:number}>()
+      const treeDescendants=Number(tree?.n??0)
+      for(const plan of children)assertWorkflowChildPlanAdmissible(plan,{parentId:f.instanceId,parentDepth,existingChildren:existing,planned:children.length,treeDescendants})
+      childInserts=children.map(plan=>this.db.prepare(`INSERT INTO framework_workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables,authority,parent_id,child_key,depth,root_id,settle_pending_at_ms,created_at_ms,updated_at_ms) SELECT ?,?,?,?,'pending',?,?,?,?,?,CASE WHEN (SELECT COUNT(*) FROM framework_workflows WHERE root_id=?)+1>? THEN abs(-9223372036854775808) ELSE ? END,?,${NOW},${NOW},${NOW} WHERE changes()=1`).bind(plan.childId,plan.workflowType,plan.workflowVersion,JSON.stringify(plan.executionScope),plan.initialStep,JSON.stringify(plan.variables),encodeStartAuthority(plan),f.instanceId,plan.key,rootId,plan.limits.maxTreeSize,parentDepth+1,rootId))
     }
     const common=[next.workflowVersion,next.currentStep,JSON.stringify(next.variables),JSON.stringify(next.compensationStack),next.waitingSignal,next.outcome,encodeWorkflowFailure(next.failure)] as const
     if(!isWorkflowSignalWait(next)){
-      const update=this.db.prepare(`UPDATE framework_workflows SET workflow_version=?,status=?,current_step=?,variables=?,step_attempt=?,compensation_stack=?,waiting_signal=?,wake_at_ms=?,outcome=?,failure=?,resume_signal_id=?,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at_ms=NULL,updated_at_ms=${NOW} WHERE ${fenced}`).bind(next.workflowVersion,next.status,next.currentStep,JSON.stringify(next.variables),next.stepAttempt,JSON.stringify(next.compensationStack),next.waitingSignal,next.wakeAt?.getTime()??null,next.outcome,encodeWorkflowFailure(next.failure),next.resumeSignalId??null,...fenceBinds)
+      // Completing with a child that has not ended changes nothing (the fenced update carries the guard); the read after the batch tells that apart from a lost fence.
+      const completing=next.status==="succeeded"
+      const update=this.db.prepare(`UPDATE framework_workflows SET workflow_version=?,status=?,current_step=?,variables=?,step_attempt=?,compensation_stack=?,waiting_signal=?,wake_at_ms=?,outcome=?,failure=?,resume_signal_id=?,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at_ms=NULL,updated_at_ms=${NOW} WHERE ${fenced}${completing?` AND NOT EXISTS (SELECT 1 FROM framework_workflows WHERE parent_id=? AND status NOT IN ${ENDED_SQL})`:""}`).bind(next.workflowVersion,next.status,next.currentStep,JSON.stringify(next.variables),next.stepAttempt,JSON.stringify(next.compensationStack),next.waitingSignal,next.wakeAt?.getTime()??null,next.outcome,encodeWorkflowFailure(next.failure),next.resumeSignalId??null,...fenceBinds,...(completing?[f.instanceId]:[]))
       const closedReason=workflowSignalClosedReason(next.status)
       if(childInserts.length>0) return (await this.runChildBatch([update,...childInserts]))[0]?.meta?.changes===1
       const close=closedReason===null?[]:[this.closePendingSignals(f.instanceId,closedReason)]
@@ -89,7 +94,9 @@ export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowChildStore
       // and D1 runs a batch as one transaction, so a delivery is either stored before it (and closed here) or finds the instance terminal and stores nothing.
       // The cascade cancels the live descendants of an instance whose work ended; it is guarded by the instance's own state, not by the update.
       const results=await this.db.batch([update,...close,...cascade])
-      return results[0]?.meta?.changes===1
+      if(results[0]?.meta?.changes===1) return true
+      if(completing) await this.assertNotRefusedForLiveChildren(f,fenced,fenceBinds)
+      return false
     }
     const consume=this.db.prepare(`UPDATE framework_workflow_signals SET consumed_at_ms=${NOW},consumed_revision=? WHERE seq=(SELECT seq FROM framework_workflow_signals WHERE instance_id=? AND name=? AND consumed_at_ms IS NULL AND closed_at_ms IS NULL ORDER BY seq LIMIT 1) AND EXISTS (SELECT 1 FROM framework_workflows WHERE ${fenced})`).bind(f.revision+1,f.instanceId,next.waitingSignal,...fenceBinds)
     const resumed=`(SELECT id FROM framework_workflow_signals WHERE instance_id=? AND name=? AND consumed_revision=?)`
@@ -100,10 +107,17 @@ export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowChildStore
     const results=await this.runChildBatch([consume,update,...childInserts,restore])
     return results[1]?.meta?.changes===1
   }
+  /** After a completing commit changed nothing: a still-valid fence with a child that has not ended is the refusal CHILD_LIVE_AT_COMPLETION; otherwise the fence was lost and the caller returns false. */
+  private async assertNotRefusedForLiveChildren(f:WorkflowFence,fenced:string,fenceBinds:readonly unknown[]):Promise<void>{
+    const row=await this.db.prepare(`SELECT (SELECT COUNT(*) FROM framework_workflows WHERE parent_id=? AND status NOT IN ${ENDED_SQL}) AS live FROM framework_workflows WHERE ${fenced}`).bind(f.instanceId,...fenceBinds).first<{live:number}>()
+    if(row!==null)assertNoLiveChildrenAtCompletion(f.instanceId,Number(row.live))
+  }
   /** Runs a batch that may insert children, naming a duplicate child key as such. */
   private async runChildBatch(statements:Statement[]):Promise<D1Result[]>{
     try{return await this.db.batch(statements)}catch(error){
       if(error instanceof Error&&/UNIQUE constraint failed/i.test(error.message))throw new WorkflowChildError("A child key already exists for this parent","CHILD_KEY_DUPLICATE")
+      // The insert guard of the tree limit overflows an integer on purpose: a failing statement is what aborts the whole batch, and the parent update with it.
+      if(error instanceof Error&&/integer overflow/i.test(error.message))throw new WorkflowChildError("The child workflow tree would exceed its size limit","CHILD_TREE_LIMIT_EXCEEDED")
       throw error
     }
   }

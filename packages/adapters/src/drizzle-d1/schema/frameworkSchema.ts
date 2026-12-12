@@ -92,9 +92,11 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     childKey: text("child_key"),
     depth: number("depth").notNull().default(0),
     settlePendingAtMs: number("settle_pending_at_ms"),
+    rootId: text("root_id"),
   }, (t) => [
     index(`${names.workflows}_due_idx`).on(t.status, t.wakeAtMs, t.leaseExpiresAtMs, t.updatedAtMs),
     uniqueIndex(`${names.workflows}_parent_key_uq`).on(t.parentId, t.childKey).where(sql.raw("parent_id IS NOT NULL")),
+    index(`${names.workflows}_root_idx`).on(t.rootId).where(sql.raw("root_id IS NOT NULL")),
     index(`${names.workflows}_settle_idx`).on(t.settlePendingAtMs).where(sql.raw("settle_pending_at_ms IS NOT NULL")),
   ])
 

@@ -18,7 +18,7 @@ const build = (respond: PoolResponder, schema?: string) => {
   return { store: new DrizzlePgWorkflowStore(scripted.pool as never, schema === undefined ? {} : { schema }), ...scripted }
 }
 // No children: the cascade's locking select of the instance's children finds none.
-const locked: PoolResponder = (call) => (call.sql.includes("parent_id = ANY") ? { rows: [], rowCount: 0 } : call.sql.includes("FOR UPDATE") ? { rows: [{}], rowCount: 1 } : { rows: [], rowCount: 1 })
+const locked: PoolResponder = (call) => (call.sql.includes("parent_id = ANY") ? { rows: [], rowCount: 0 } : call.sql.includes("count(*)") ? { rows: [{ n: 0 }], rowCount: 1 } : call.sql.includes("FOR UPDATE") ? { rows: [{}], rowCount: 1 } : { rows: [], rowCount: 1 })
 const CHILDREN = "SELECT id,status FROM public.workflows WHERE parent_id = ANY($1) ORDER BY id FOR UPDATE"
 const CLOSE = "UPDATE public.workflow_signals SET closed_at=clock_timestamp(),closed_reason=$2 WHERE instance_id = ANY($1) AND consumed_at IS NULL AND closed_at IS NULL"
 const closes = (calls: PoolCall[]) => calls.filter((call) => norm(call.sql).startsWith("UPDATE public.workflow_signals SET closed_at"))
@@ -47,7 +47,7 @@ describe("PostgreSQL workflow store: closing pending receipts", () => {
     const { store, calls, events } = build(() => ({ rows: [], rowCount: 0 }))
     expect(await store.commit(fence, instance({ status: "succeeded" as never }))).toBe(false)
     expect(closes(calls)).toEqual([])
-    expect(events).toEqual(["BEGIN", "SELECT DEPTH", "ROLLBACK", "release"])
+    expect(events).toEqual(["BEGIN", "SELECT DEPTH,ROOT_ID", "ROLLBACK", "release"])
   })
 
   it("rolls the commit back, closing included, when the close fails", async () => {
