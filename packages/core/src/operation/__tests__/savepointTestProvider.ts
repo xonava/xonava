@@ -27,6 +27,7 @@ export function fakeSavepointProvider(options: FakeSavepointOptions = {}) {
   const log: string[] = []
   const committed: string[] = []
   let transactions = 0
+  const ios: unknown[] = []
   let savepoints = 0
   const claim = options.claim !== false
   type Scoped = PersistenceProvider & { write(value: string): void; read(): readonly string[] }
@@ -41,6 +42,7 @@ export function fakeSavepointProvider(options: FakeSavepointOptions = {}) {
     if (options.method !== false) {
       scoped.runInSavepoint = async (work, savepointOptions) => {
         const id = ++savepoints
+        ios.push(savepointOptions?.io)
         if (savepointOptions?.io?.signal?.aborted) throw new Error("aborted before savepoint")
         const snapshot = pending.length
         log.push(`tx${tx} savepoint ${id}`)
@@ -83,7 +85,7 @@ export function fakeSavepointProvider(options: FakeSavepointOptions = {}) {
       }
     },
   }
-  return { root, log, committed, transactions: () => transactions }
+  return { root, log, committed, ios, transactions: () => transactions }
 }
 
 export const write = (persistence: unknown, value: string): void => (persistence as { write(value: string): void }).write(value)

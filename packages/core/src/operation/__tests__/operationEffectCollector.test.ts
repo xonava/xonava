@@ -146,3 +146,39 @@ describe("mark and rewindTo (savepoints)", () => {
     expect(() => disposed.mark()).toThrow()
   })
 })
+
+describe("mark and rewindTo accounting", () => {
+  const noop = async (): Promise<void> => undefined
+  const max = OperationEffectCollector.defaultMaxDeferredEffects
+
+  it("releases exactly the dropped share: the effects before the mark keep theirs", () => {
+    const collector = new OperationEffectCollector()
+    for (let i = 0; i < 3; i += 1) collector.addBestEffortEffect(`keep${i}`, noop)
+    const mark = collector.mark()
+    for (let i = 0; i < 4; i += 1) collector.addBestEffortEffect(`drop${i}`, noop)
+    collector.rewindTo(mark)
+    // 3 kept: exactly max - 3 more fit, one more is over budget.
+    for (let i = 0; i < max - 3; i += 1) collector.addBestEffortEffect(`more${i}`, noop)
+    expect(collector.deferredBudgetExhausted).toBe(true)
+    expect(() => collector.addBestEffortEffect("over", noop)).toThrow()
+  })
+
+  it("refuses a mark with more outbox records than the collector holds, naming the reason", () => {
+    const collector = new OperationEffectCollector()
+    const empty = collector.mark()
+    collector.addOutboxRecord({ id: "a" } as never)
+    const withRecord = collector.mark()
+    collector.rewindTo(empty)
+    expect(() => collector.rewindTo(withRecord)).toThrow(/rewound twice or does not belong/)
+    expect(collector.outboxRecords).toEqual([])
+  })
+
+  it("refuses a mark with more deferred effects than the collector holds", () => {
+    const collector = new OperationEffectCollector()
+    const empty = collector.mark()
+    collector.addBestEffortEffect("a", noop)
+    const withEffect = collector.mark()
+    collector.rewindTo(empty)
+    expect(() => collector.rewindTo(withEffect)).toThrow(ConfigurationError)
+  })
+})

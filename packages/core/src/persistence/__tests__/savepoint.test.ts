@@ -80,3 +80,35 @@ describe("tenant scope and deadline guard on a savepoint provider", () => {
     expect(supportsSavepoints(guarded)).toBe(false)
   })
 })
+
+describe("savepoint capability edge cases", () => {
+  const withExecution = (execution: unknown, interactiveTransactions = true) => ({ dialect: "x", capabilities: { interactiveTransactions, ...(execution === undefined ? {} : { execution }) }, repository: () => undefined, runInSavepoint: async () => undefined }) as unknown as PersistenceProvider
+  it("fails closed when the execution matrix or the claim is missing", () => {
+    expect(supportsSavepoints(withExecution(undefined))).toBe(false)
+    expect(declaresSavepoints(withExecution(undefined))).toBe(false)
+    expect(supportsSavepoints(withExecution({}))).toBe(false)
+    expect(declaresSavepoints(withExecution({}))).toBe(false)
+    expect(declaresSavepoints(withExecution({ "transaction.savepoint": { status: "proven" } }))).toBe(true)
+    expect(supportsSavepoints(withExecution({ "transaction.savepoint": { status: "proven" } }))).toBe(true)
+  })
+
+  it("requires the method to be a function", () => {
+    const provider = withExecution({ "transaction.savepoint": { status: "proven" } }) as unknown as { runInSavepoint: unknown }
+    provider.runInSavepoint = "not a function"
+    expect(supportsSavepoints(provider as unknown as PersistenceProvider)).toBe(false)
+  })
+
+  it("keeps the cause hidden, read-only and out of enumeration, and says what failed", () => {
+    const cause = new Error("driver")
+    const error = savepointRollbackFailure(cause)
+    expect(error.message).toMatch(/could not be rolled back/)
+    const descriptor = Object.getOwnPropertyDescriptor(error, "cause")!
+    expect(descriptor).toMatchObject({ enumerable: false, writable: false, configurable: false })
+    expect(Object.keys(error)).not.toContain("cause")
+    expect(isSavepointRollbackFailure(undefined)).toBe(false)
+    expect(isSavepointRollbackFailure(0)).toBe(false)
+    expect(isSavepointRollbackFailure({})).toBe(false)
+    expect(isSavepointRollbackFailure([])).toBe(false)
+    expect(isSavepointRollbackFailure(() => undefined)).toBe(false)
+  })
+})

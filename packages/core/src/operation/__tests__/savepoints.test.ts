@@ -219,6 +219,7 @@ describe("refused before any I/O", () => {
     const provider = fakeSavepointProvider()
     await run(provider, async ({ operation }) => {
       await expect(operation.savepoint(async () => "never")).rejects.toBeInstanceOf(ConfigurationError)
+      await expect(operation.savepoint(async () => "never")).rejects.toThrow(/declare atomicity\.savepoints/)
     }, { atomicity: { kind: "standard", mode: "required" } })
     expect(provider.log.filter((line) => line.includes("savepoint"))).toEqual([])
   })
@@ -492,5 +493,104 @@ describe("audit records and authorization plans inside a step", () => {
     // The step is constrained exactly as the operation is.
     expect(seen.inStep).toBeInstanceOf(ForbiddenError)
     expect(seen.outside).toBeInstanceOf(ForbiddenError)
+  })
+})
+
+describe("refusal details and run state inside a step", () => {
+  it("names the reason of each refusal", async () => {
+    const provider = fakeSavepointProvider()
+    await run(provider, async ({ operation }) => {
+      await operation.savepoint(async () => {
+        await expect(operation.savepoint(async () => "never")).rejects.toThrow(/savepoint of this transaction is running/)
+      })
+      await expect(operation.savepoint({} as never)).rejects.toThrow(/requires a step function/)
+    })
+    const ended = fakeSavepointProvider()
+    let leaked: MutationOperationContext | undefined
+    await run(ended, async ({ operation }) => { await operation.savepoint(async (step) => { leaked = step }) })
+    await expect(leaked!.savepoint(async () => "never")).rejects.toThrow(/no longer active/)
+    const unsupported = fakeSavepointProvider({ method: false })
+    await run(unsupported, async ({ operation }) => {
+      await expect(operation.savepoint(async () => "never")).rejects.toThrow(/cannot prove savepoints/)
+    })
+    const shallow = fakeSavepointProvider()
+    await run(shallow, async ({ operation }) => {
+      await operation.savepoint(async (one) => {
+        await expect(one.savepoint(async () => "never")).rejects.toThrow(/nesting depth exceeds 1/)
+      })
+    }, {}, { executionBudget: { maxNestingDepth: 1, maxDurationMs: 30_000 } })
+    const poisoned = fakeSavepointProvider({ failRollbackOf: 1 })
+    await run(poisoned, async ({ operation }) => {
+      await operation.savepoint(async () => { throw new Error("x") }).catch(() => undefined)
+      await expect(operation.savepoint(async () => "never")).rejects.toThrow(/could not be rolled back/)
+    }).catch(() => undefined)
+  })
+
+  it("refuses with the run's cancellation, not the provider's, when the signal is aborted before the savepoint opens", async () => {
+    const provider = fakeSavepointProvider()
+    const controller = new AbortController()
+    const error = await run(provider, async ({ operation }) => {
+      controller.abort()
+      await operation.savepoint(async () => "never")
+    }, {}, { signal: controller.signal }).then(() => undefined, (e: unknown) => e)
+    expect((error as Error).message).not.toBe("aborted before savepoint")
+    expect(provider.ios).toEqual([])
+  })
+
+  it("hands the provider the run's signal and deadline", async () => {
+    const provider = fakeSavepointProvider()
+    const controller = new AbortController()
+    await run(provider, async ({ operation }) => { await operation.savepoint(async () => undefined) }, {}, { signal: controller.signal })
+    expect(provider.ios).toHaveLength(1)
+    expect((provider.ios[0] as { signal?: AbortSignal }).signal).toBeDefined()
+    expect((provider.ios[0] as { deadline?: unknown }).deadline).toBeDefined()
+  })
+
+  it("drops a step whose run was cancelled while it worked, even though the step itself returned", async () => {
+    const provider = fakeSavepointProvider()
+    const controller = new AbortController()
+    await expect(run(provider, async ({ operation }) => {
+      await operation.savepoint(async (step) => { write(step.persistence, "late"); controller.abort() })
+    }, {}, { signal: controller.signal })).rejects.toThrow()
+    expect(provider.committed).toEqual([])
+    expect(provider.log.some((line) => line.includes("rollback to 1"))).toBe(true)
+  })
+
+  it("drops a step that swallowed the failure of a nested operation, as the abort-parent invariant requires", async () => {
+    const provider = fakeSavepointProvider()
+    const failing = definition(async () => { throw new Error("child failed") }, { key: "child-failing", atomicity: { kind: "standard", mode: "required" } })
+    await run(provider, async ({ operation }) => {
+      await expect(operation.savepoint(async (step) => {
+        write(step.persistence, "before-child")
+        await step.invoke(failing as never, {} as never).catch(() => undefined)
+      })).rejects.toBeInstanceOf(ConfigurationError)
+      write(operation.persistence, "after")
+    })
+    expect(provider.committed).toEqual(["after"])
+  })
+
+  it("refuses a nested operation's use of a context after its step ended", async () => {
+    const provider = fakeSavepointProvider()
+    let leakedInvoke: MutationOperationContext["invoke"] | undefined
+    await run(provider, async ({ operation }) => {
+      await operation.savepoint(async (step) => { leakedInvoke = step.invoke })
+    })
+    await expect(leakedInvoke!(definition(async () => 1) as never, {} as never)).rejects.toBeInstanceOf(OperationContextInactiveError)
+  })
+})
+
+describe("held retry-safe effects respect the run's cancellation", () => {
+  it("refuses to hold a retry-safe effect once the run is cancelled, and drops the step", async () => {
+    const provider = fakeSavepointProvider()
+    const controller = new AbortController()
+    let ran = false
+    await expect(run(provider, async ({ operation }) => {
+      await operation.savepoint(async (step) => {
+        controller.abort()
+        await step.addEffect(retrySafeEffect({ name: "late", run: async () => { ran = true } }))
+      })
+    }, {}, { signal: controller.signal })).rejects.toThrow()
+    expect(ran).toBe(false)
+    expect(provider.committed).toEqual([])
   })
 })
