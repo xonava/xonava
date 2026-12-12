@@ -547,21 +547,21 @@ describe("child workflows: completion, tree size and pinning", () => {
     expect(h.store.rows.has(workflowChildId(g1, "g1"))).toBe(false)
   })
 
-  it("starts a child on exactly the version its plan names and runs it there under pinning; an unregistered child version fails the parent's step", async () => {
+  it("starts a child on exactly the version its plan names and runs it there (pinned); an unregistered child version fails the parent's step", async () => {
     const ran: string[] = []
     const v2 = defineWorkflow({ type: "child", version: 2, initialStep: "run", decodeVariables: (value) => value as Record<string, unknown>, steps: { run: { name: "run", datasource: "d", execute: async (context) => { ran.push(`v2:${context.instanceId}`); return { kind: "complete" as const } } } } })
     const h = harness({ parentSpawn: waitThenComplete([one("c1", { workflowVersion: 2 })]), childRun: (context) => { ran.push(`v1:${context.instanceId}`); return { kind: "complete" } }, extra: [v2] })
     await h.start("p1")
-    await h.tick({ pinning: true })
+    await h.tick()
     const child = workflowChildId("p1", "c1")
     expect(h.row(child)).toMatchObject({ workflowVersion: 2 })
     expect(h.row(child).authority!.definitionVersion).toBe(2)
-    await h.tick({ pinning: true })
+    await h.tick()
     expect(ran).toEqual([`v2:${child}`])
 
     const missing = harness({ parentSpawn: spawnThenComplete([one("c1", { workflowVersion: 3 })]) })
     await missing.start("p1")
-    await missing.tick({ pinning: true })
+    await missing.tick()
     expect(missing.row("p1")).toMatchObject({ status: "failed", failure: { code: "INVALID_STEP_RESULT", message: expect.stringContaining("Child workflow is not registered: child@3") } })
     expect([...missing.store.rows.keys()]).toEqual(["p1"])
   })

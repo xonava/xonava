@@ -4,7 +4,7 @@ import { temporaryD1Fixture } from "./database.js"
 import { assertWorkflowDurableState } from "../shared/workflowDurableState.js"
 
 describe("D1 workflow durable state", () => {
-  it("keeps step attempts across waits and persists upcast variables with their version", async () => {
+  it("keeps step attempts across waits and persists a pinned instance's variables with its version", async () => {
     const fixture = await temporaryD1Fixture()
     try {
       await assertWorkflowDurableState(new DrizzleD1WorkflowStore(fixture.db as never), "wf-state-d1")

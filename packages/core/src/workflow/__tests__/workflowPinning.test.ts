@@ -68,7 +68,7 @@ class MemoryStore implements WorkflowStore {
 const toCents: WorkflowUpcaster = { type: "order", from: 1, to: 2, upcast: (value) => { const { amount, ...rest } = value as { amount: number }; return { ...rest, amountCents: amount * 100 } } }
 const decode = (value: unknown) => value as Record<string, unknown>
 
-function build(versions: readonly number[] = [1, 2], options: { readonly pinning?: boolean } = {}) {
+function build(versions: readonly number[] = [1, 2]) {
   const clock = new Clock()
   const store = new MemoryStore(clock)
   const registry = createWorkflowRegistry([toCents])
@@ -78,48 +78,50 @@ function build(versions: readonly number[] = [1, 2], options: { readonly pinning
     registry.register(defineWorkflow({ type: "order", version, initialStep: "pay", steps: { pay }, decodeVariables: decode }))
   }
   const events: TelemetryEvent[] = []
-  const dispatch = (extra: Record<string, unknown> = {}) => dispatchWorkflows({ store, registry, workerId: "w", claimLimit: 5, leaseDurationMs: 600, stepTimeoutMs: 50, clock, telemetry: { emit: (event: TelemetryEvent) => { events.push(event) } }, ...options, ...extra })
+  const dispatch = (extra: Record<string, unknown> = {}) => dispatchWorkflows({ store, registry, workerId: "w", claimLimit: 5, leaseDurationMs: 600, stepTimeoutMs: 50, clock, telemetry: { emit: (event: TelemetryEvent) => { events.push(event) } }, ...extra })
   return { clock, store, registry, ran, events, dispatch }
 }
 
 describe("definition pinning", () => {
   it("runs an instance on the version it is pinned to, even when a newer one is registered, and never upcasts it", async () => {
-    const { store, ran, dispatch } = build([1, 2], { pinning: true })
+    const { store, ran, dispatch } = build([1, 2])
     store.add("wf")
     await expect(dispatch()).resolves.toMatchObject({ claimed: 1, advanced: 1, failed: 0, deferred: 0 })
     expect(ran).toEqual([{ version: 1, variables: { amount: 5 } }])
     expect(store.rows.get("wf")).toMatchObject({ workflowVersion: 1, status: "succeeded", variables: { amount: 5 } })
   })
 
-  it("without pinning the same instance is upcast to the newest version (0.7 behaviour is unchanged)", async () => {
-    const { store, ran, dispatch } = build([1, 2], { pinning: false })
-    store.add("wf")
-    await dispatch()
-    expect(ran).toEqual([{ version: 2, variables: { amountCents: 500 } }])
-    expect(store.rows.get("wf")).toMatchObject({ workflowVersion: 2 })
-  })
-
-  it("is off unless asked for", async () => {
+  it("never upcasts on claim: a registered newer version and its upcaster change nothing about a running instance", async () => {
     const { store, ran, dispatch } = build([1, 2])
     store.add("wf")
     await dispatch()
-    expect(ran[0]!.version).toBe(2)
+    expect(ran.map((entry) => entry.version)).toEqual([1])
+    expect(store.rows.get("wf")).toMatchObject({ workflowVersion: 1 })
+  })
+
+  it.each([[false], [true], [undefined], ["yes"], [null]])("rejects the removed pinning option (%s) before claiming anything", async (value) => {
+    const { store, ran, dispatch } = build([1, 2])
+    store.add("wf")
+    await expect(dispatch({ pinning: value })).rejects.toThrow(WorkflowDefinitionError)
+    await expect(dispatch({ pinning: value })).rejects.toThrow(/pinning option was removed in 0\.8\.0.*always on.*workflows migrate/)
+    expect(ran).toEqual([])
+    expect(store.rows.get("wf")).toMatchObject({ status: "pending", revision: 0 })
   })
 
   it("holds an instance whose pinned version is not registered and never runs it on another version", async () => {
     // v2 is registered, v1 is not: the instance is pinned to v1.
-    const { store, ran, events, dispatch } = build([2], { pinning: true })
+    const { store, ran, events, dispatch } = build([2])
     store.add("wf", { workflowVersion: 1, stepAttempt: 1 })
     const result = await dispatch()
     expect(result).toMatchObject({ claimed: 1, deferred: 1, advanced: 0, failed: 0 })
     expect(ran).toEqual([])
     // Held: the attempt is given back and the row keeps its version and variables.
     expect(store.rows.get("wf")).toMatchObject({ workflowVersion: 1, variables: { amount: 5 }, status: "waiting", stepAttempt: 1, wakeAt: new Date(start + 600) })
-    expect(events).toContainEqual(expect.objectContaining({ name: "workflow.dispatch.version_deferred", attributes: expect.objectContaining({ workflowVersion: 1, pinned: true }) }))
+    expect(events).toContainEqual({ name: "workflow.dispatch.version_deferred", severity: "warn", timestamp: new Date(start), attributes: { component: "workflow", workflowVersion: 1 } })
   })
 
   it("holds an instance pinned to a version newer than any this worker registered", async () => {
-    const { store, ran, dispatch } = build([1], { pinning: true })
+    const { store, ran, dispatch } = build([1])
     store.add("wf", { workflowVersion: 3 })
     await expect(dispatch()).resolves.toMatchObject({ deferred: 1, advanced: 0 })
     expect(ran).toEqual([])
@@ -127,14 +129,14 @@ describe("definition pinning", () => {
   })
 
   it("holds an instance of an unknown type", async () => {
-    const { store, ran, dispatch } = build([1, 2], { pinning: true })
+    const { store, ran, dispatch } = build([1, 2])
     store.add("wf", { workflowType: "refund" })
     await expect(dispatch()).resolves.toMatchObject({ deferred: 1 })
     expect(ran).toEqual([])
   })
 
   it("an instance held by one worker is run by a worker that has its version", async () => {
-    const { clock, store, registry, ran, dispatch } = build([2], { pinning: true })
+    const { clock, store, registry, ran, dispatch } = build([2])
     store.add("wf", { workflowVersion: 1 })
     await dispatch()
     expect(ran).toEqual([])
@@ -146,13 +148,8 @@ describe("definition pinning", () => {
     expect(ran).toEqual([{ version: 1, variables: { amount: 5 } }])
   })
 
-  it("rejects a non-boolean pinning option", async () => {
-    const { dispatch } = build()
-    await expect(dispatch({ pinning: "yes" })).rejects.toThrow("Workflow pinning must be a boolean")
-  })
-
   it("moves to a newer version only through an explicit migration, then runs there", async () => {
-    const { store, registry, ran, dispatch } = build([1, 2], { pinning: true })
+    const { store, registry, ran, dispatch } = build([1, 2])
     store.add("wf", { status: "waiting", wakeAt: new Date(start + 60_000) })
     expect(await store.migrateVersion(planWorkflowMigration({ instance: (await store.get("wf"))!, registry, toVersion: 2 }))).toBe(true)
     expect(store.rows.get("wf")).toMatchObject({ workflowVersion: 2, variables: { amountCents: 500 }, revision: 1, status: "waiting" })
@@ -165,7 +162,7 @@ describe("definition pinning", () => {
 
 describe("migration against dispatch is fenced", () => {
   it("a migration planned before a worker claimed the instance is not applied", async () => {
-    const { store, registry, ran, dispatch } = build([1, 2], { pinning: true })
+    const { store, registry, ran, dispatch } = build([1, 2])
     store.add("wf")
     const plan = planWorkflowMigration({ instance: (await store.get("wf"))!, registry, toVersion: 2 })
     await dispatch()
@@ -175,7 +172,7 @@ describe("migration against dispatch is fenced", () => {
   })
 
   it("a migration is not applied while a live lease holds the instance, and the holder's commit then still succeeds on its own version", async () => {
-    const { clock, store, registry } = build([1, 2], { pinning: true })
+    const { clock, store, registry } = build([1, 2])
     store.add("wf")
     const [claim] = await store.claimDue({ workerId: "w", limit: 1, leaseDurationMs: 600 })
     const held = (await store.get("wf"))!
@@ -190,7 +187,7 @@ describe("migration against dispatch is fenced", () => {
   })
 
   it("a worker whose claim predates a migration cannot commit over it", async () => {
-    const { clock, store, registry } = build([1, 2], { pinning: true })
+    const { clock, store, registry } = build([1, 2])
     store.add("wf")
     const [claim] = await store.claimDue({ workerId: "w", limit: 1, leaseDurationMs: 600 })
     // The lease lapses (a stalled worker), then an operator migrates.
@@ -202,7 +199,7 @@ describe("migration against dispatch is fenced", () => {
   })
 
   it("a plan applies once: replaying it after it applied changes nothing", async () => {
-    const { store, registry } = build([1, 2], { pinning: true })
+    const { store, registry } = build([1, 2])
     store.add("wf")
     const plan = planWorkflowMigration({ instance: (await store.get("wf"))!, registry, toVersion: 2 })
     expect(await store.migrateVersion(plan)).toBe(true)
@@ -212,7 +209,7 @@ describe("migration against dispatch is fenced", () => {
   })
 
   it("a forged plan is refused by the store", async () => {
-    const { store } = build([1, 2], { pinning: true })
+    const { store } = build([1, 2])
     store.add("wf")
     await expect(store.migrateVersion({ instanceId: "wf", workflowType: "order", fromVersion: 1, toVersion: 2, expectedRevision: 0, variables: { amountCents: 1 } })).rejects.toThrow(/issued by planWorkflowMigration/)
     expect(store.rows.get("wf")).toMatchObject({ workflowVersion: 1 })
@@ -220,29 +217,18 @@ describe("migration against dispatch is fenced", () => {
   })
 })
 
-describe("differential: pinned dispatch agrees with the unpinned dispatcher", () => {
+describe("differential: an explicitly migrated instance agrees with one started on the target version", () => {
   const settled = (row: WorkflowInstance) => ({ status: row.status, workflowVersion: row.workflowVersion, variables: row.variables, currentStep: row.currentStep, outcome: row.outcome })
 
-  it("on an instance already at the newest version, both modes produce the same row and run the same step", async () => {
-    const results = []
-    for (const pinning of [false, true]) {
-      const { store, ran, dispatch } = build([1, 2], { pinning })
-      store.add("wf", { workflowVersion: 2, variables: { amountCents: 500 } })
-      await dispatch()
-      results.push({ row: settled(store.rows.get("wf")!), ran })
-    }
-    expect(results[1]).toEqual(results[0])
-  })
-
-  it("explicit migration followed by a pinned run ends where the unpinned upcast-on-claim run does", async () => {
-    const legacy = build([1, 2], { pinning: false })
-    legacy.store.add("wf")
-    await legacy.dispatch()
-    const migrated = build([1, 2], { pinning: true })
+  it("migration to v2 followed by a dispatch ends where an instance started on v2 with the upcast variables does", async () => {
+    const native = build([1, 2])
+    native.store.add("wf", { workflowVersion: 2, variables: { amountCents: 500 } })
+    await native.dispatch()
+    const migrated = build([1, 2])
     migrated.store.add("wf")
     expect(await migrated.store.migrateVersion(planWorkflowMigration({ instance: (await migrated.store.get("wf"))!, registry: migrated.registry, toVersion: 2 }))).toBe(true)
     await migrated.dispatch()
-    expect(settled(migrated.store.rows.get("wf")!)).toEqual(settled(legacy.store.rows.get("wf")!))
-    expect(migrated.ran).toEqual(legacy.ran)
+    expect(settled(migrated.store.rows.get("wf")!)).toEqual(settled(native.store.rows.get("wf")!))
+    expect(migrated.ran).toEqual(native.ran)
   })
 })
