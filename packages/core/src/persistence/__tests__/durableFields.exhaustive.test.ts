@@ -12,7 +12,7 @@ const kind = (fn: () => unknown): string => { try { fn() } catch (error) { retur
 
 describe("the operator table", () => {
   // A codec that preserves nothing (tags), equality only (cost) and equality and order (price), against every operator.
-  const nodes: Array<[string, (field: string, literal: unknown) => PredicateNode, "equality" | "order" | "null" | "never"]> = [
+  const nodes: Array<[string, (field: string, literal: string) => PredicateNode, "equality" | "order" | "null" | "never"]> = [
     ["eq", (f, v) => Predicate.eq(f, v), "equality"], ["neq", (f, v) => Predicate.neq(f, v), "equality"], ["in", (f, v) => Predicate.in(f, [v]), "equality"],
     ["gt", (f, v) => Predicate.gt(f, v), "order"], ["lt", (f, v) => Predicate.lt(f, v), "order"], ["gte", (f, v) => Predicate.gte(f, v), "order"], ["lte", (f, v) => Predicate.lte(f, v), "order"],
     ["between", (f, v) => Predicate.between(f, [v, v]), "order"],

@@ -56,7 +56,7 @@ export function durableFieldBindings(entity: DurableCodecEntity): ReadonlyMap<st
   const cached = bindingCache.get(entity)
   if (cached !== undefined) return cached
   const bindings = new Map<string, DurableFieldBinding>()
-  for (const [field, descriptor] of Object.entries(entity.fields)) {
+  for (const [field, descriptor] of Object.entries(entity.fields ?? {})) {
     const named = descriptor.durableCodec !== undefined
     if (descriptor.type !== "custom") {
       if (named) throw new ConfigurationError(`Entity "${entity.name}" field "${field}" names a durable codec but is not a custom field.`)

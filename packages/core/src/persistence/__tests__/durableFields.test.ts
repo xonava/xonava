@@ -31,6 +31,13 @@ describe("durable field bindings", () => {
     expect(durableFieldBindings({ name: "e2", fields: { blob: { type: "custom" }, price: { type: "custom", durableCodec: "cents" } }, durableCodecs: codecRegistry }).has("blob")).toBe(false)
   })
 
+  it("treats a descriptor that declares no fields as having no codec fields", () => {
+    const bare = { name: "bare" } as never
+    expect(hasDurableFields(bare)).toBe(false)
+    const repository = { findById: async () => null }
+    expect(withDurableCodecs(repository, bare, "domain")).toBe(repository)
+  })
+
   it("refuses a custom field with no registered codec, a codec on a plain field and a codec on a key", () => {
     expect(() => durableFieldBindings({ name: "e", fields: { a: { type: "custom", durableCodec: "missing" } }, durableCodecs: codecRegistry })).toThrow(ConfigurationError)
     expect(() => durableFieldBindings({ name: "e", fields: { a: { type: "custom", durableCodec: "toString" } }, durableCodecs: codecRegistry })).toThrow(ConfigurationError)
