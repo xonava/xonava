@@ -169,14 +169,14 @@ execute: async (context) => context.childResult
   ? { kind: "complete", variables: { shipped: context.childResult.outcome === "succeeded" } }
   : { kind: "wait", signal: workflowChildSignalName("ship"), children: [{ key: "ship", workflowType: "shipment", workflowVersion: 1, variables: { orderId } }] }
 
-await dispatchWorkflows({ store, registry, workerId, claimLimit: 20, leaseDurationMs: 30_000, childWorkflows: { maxDepth: 4, maxChildrenPerParent: 32 } })
+await dispatchWorkflows({ store, registry, workerId, claimLimit: 20, leaseDurationMs: 30_000, childWorkflows: { maxDepth: 4, maxChildrenPerParent: 32, maxTreeSize: 256 } })
 ```
 
 - The child runs in the parent's scope with authority derived from the parent's by core (never wider, never taken from the step); `children` entries accept only `key`, `workflowType`, `workflowVersion` and `variables`.
 - No child exists unless the parent's fenced commit succeeds; a retried step cannot start a child twice (the id is `wfchild:<parentId>:<key>`).
 - The parent resumes with `context.childResult` (`outcome` is `succeeded`, `failed` or `cancelled`, plus the child's `variables` or `failure`). Core delivers it on the next tick through the parent's signal wait, and builds it from the child's own row.
-- Cancelling the parent (or the parent failing or compensating) cancels its live children at every depth in the same transaction. A parent that succeeds leaves live children running: wait for every child you start.
-- Past `maxDepth` or `maxChildrenPerParent` the step fails closed with `CHILD_DEPTH_EXCEEDED` / `CHILD_LIMIT_EXCEEDED`. `xonava workflows get <id>` shows the parent and children. See the [specification](../spec/workflow.md#child-workflows-normative).
+- Cancelling the parent (or the parent failing or compensating) cancels its live children at every depth in the same transaction. A parent cannot complete while a child has not ended (`CHILD_LIVE_AT_COMPLETION`): wait for every child you start.
+- Past `maxDepth`, `maxChildrenPerParent` or `maxTreeSize` (all descendants of the root) the step fails closed with `CHILD_DEPTH_EXCEEDED` / `CHILD_LIMIT_EXCEEDED` / `CHILD_TREE_LIMIT_EXCEEDED`. `xonava workflows get <id>` shows the parent and children. See the [specification](../spec/workflow.md#child-workflows-normative).
 
 ## Outbox table retention
 
