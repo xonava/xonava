@@ -9,6 +9,7 @@ import { pgCertificationUrl } from "./database.js"
 import { mapNestedOutboxRecord } from "../shared/nestedDurableEffects.js"
 import { assertDeadlockRetried, assertEffectTypingUnderDeadlockRetry, assertDeadlockSurfacesWithoutRetry, createBarrier, effectFor, environmentFor, type RetryRow, type WholeOperationRetryHarness } from "../shared/wholeOperationRetry.js"
 import { allowUnrestricted } from "../shared/allowUnrestricted.js"
+import { assertDeadlockInsideSavepoint } from "../shared/savepoints.js"
 
 const items = pgTable("whole_retry_items", { id: text("id").primaryKey(), amount: integer("amount").notNull() })
 const outbox = pgTable("whole_retry_outbox", {
@@ -50,6 +51,10 @@ describe("PostgreSQL whole-operation retry", () => {
   it("a real deadlock between two operations is retried as a whole: both succeed with one outbox record each", async () => {
     const { attempts } = await assertDeadlockRetried(harness, `pg-deadlock-${Date.now()}`, { maxAttempts: 5, on: ["deadlock", "serialization_failure"], backoff: { initialMs: 10, maxMs: 100 } })
     expect(attempts.first! + attempts.second!).toBeGreaterThanOrEqual(3)
+  }, 30_000)
+
+  it("a real deadlock inside a savepoint drops only the victim's step: PostgreSQL rolls back to the savepoint and the operation continues without a retry", async () => {
+    await assertDeadlockInsideSavepoint(harness, `pg-sp-deadlock-${Date.now()}`, "step-dropped")
   }, 30_000)
 
   it("under a real deadlock retry a retry-safe effect runs once per attempt and a commit-only effect exactly once, after commit", async () => {

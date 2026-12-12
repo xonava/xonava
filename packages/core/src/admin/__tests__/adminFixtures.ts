@@ -10,6 +10,8 @@ import type { InteractiveTransactionProvider, PersistenceProvider } from "../../
 import { createAuthorizedExecutionPlan, createUnrestrictedMutationPlan } from "../../security"
 import { retryWorkflowCompensation } from "../../workflow/workflowStateMachine"
 import type { WorkflowInstance } from "../../workflow/types"
+import { WORKFLOW_MIGRATABLE_STATUSES, assertIssuedWorkflowMigrationPlan, type WorkflowMigrationPlan } from "../../workflow/workflowMigration"
+import type { WorkflowRegistry } from "../../workflow/workflowRegistry"
 import { validateWorkflowList, type WorkflowAdminPort, type WorkflowPage } from "../../workflow/workflowAdmin"
 import { validateOutboxList, type OutboxAdminPort, type OutboxDeliveryPage } from "../../events/durability/outboxAdmin"
 import type { AuditRecord } from "../../events/durability/audit"
@@ -123,6 +125,15 @@ export function memoryWorkflows(seed: WorkflowInstance[] = []) {
       return { instances: items, nextCursor: rows.length > page.limit ? items[items.length - 1]!.id : null }
     }),
     reopenCompensation: vi.fn(async (id: string, now = T0) => { const found = instances.get(id); if (!found || found.status !== "compensation_failed") return false; instances.set(id, retryWorkflowCompensation(found, now)); return true }),
+    // The compare-and-set every store runs: the revision, version and type read, a migratable status, and no live lease.
+    migrateVersion: vi.fn(async (plan: WorkflowMigrationPlan, now = T0) => {
+      assertIssuedWorkflowMigrationPlan(plan)
+      const found = instances.get(plan.instanceId)
+      if (!found || found.revision !== plan.expectedRevision || found.workflowVersion !== plan.fromVersion || found.workflowType !== plan.workflowType || !WORKFLOW_MIGRATABLE_STATUSES.includes(found.status)) return false
+      if (found.leaseExpiresAt !== null && found.leaseExpiresAt.getTime() > now.getTime()) return false
+      instances.set(plan.instanceId, { ...found, workflowVersion: plan.toVersion, variables: plan.variables, revision: found.revision + 1, leaseOwner: null, claimToken: null, leaseExpiresAt: null, updatedAt: now })
+      return true
+    }),
   }
   const signalRetention = { prune: vi.fn(async () => ({ deleted: 0 })) }
   return { instances, store, admin, signalRetention }
@@ -170,7 +181,7 @@ export interface Harness {
   readonly operators: OperatorRequest[]
 }
 
-export function harness(options: { scope?: ExecutionScope; authorize?: AdminAuthorizer; semantic?: boolean; auditSink?: boolean; jobSeed?: StoredJob[]; workflowSeed?: WorkflowInstance[]; outboxSeed?: OutboxDeliveryRecord[]; actor?: Principal } = {}): Harness {
+export function harness(options: { scope?: ExecutionScope; authorize?: AdminAuthorizer; semantic?: boolean; auditSink?: boolean; jobSeed?: StoredJob[]; workflowSeed?: WorkflowInstance[]; outboxSeed?: OutboxDeliveryRecord[]; actor?: Principal; registry?: WorkflowRegistry } = {}): Harness {
   const audits: AuditRecord[] = []
   const operators: OperatorRequest[] = []
   const jobs = memoryJobs(options.jobSeed)
@@ -185,7 +196,7 @@ export function harness(options: { scope?: ExecutionScope; authorize?: AdminAuth
   const config = defineOperationsConfig({
     environment, operator: (request) => { operators.push(request); return requestFor(request, options.scope, undefined, options.actor) }, authorize: options.authorize ?? allowAll,
     jobs: bound({ store: jobs.store, admin: jobs.admin, retention: jobs.retention, progressRetention: jobs.progressRetention }),
-    workflows: bound({ store: workflows.store, admin: workflows.admin, signalRetention: workflows.signalRetention }),
+    workflows: bound({ store: workflows.store, admin: workflows.admin, signalRetention: workflows.signalRetention, ...(options.registry === undefined ? {} : { registry: options.registry }) }),
     outbox: bound({ store: outbox.store, admin: outbox.admin, retention: outbox.retention, tableRetention: outbox.tableRetention }),
   })
   return { config, audits, jobs, workflows, outbox, operators }

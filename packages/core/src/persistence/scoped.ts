@@ -7,6 +7,7 @@ import type { EntityDescriptor } from "./provider"
 import { isTenantScopedPersistenceProvider, supportsInteractiveTransactions } from "./provider"
 import { registerTenantScopedProvider } from "./tenantScopeBrand"
 import { registerDerivedPersistenceProvider } from "./persistenceRoot"
+import { supportsSavepoints, type SavepointOptions, type SavepointProvider } from "./savepoint"
 import type {
   AtomicBatchPlan,
   AtomicBatchProvider,
@@ -614,6 +615,20 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
       options?: TransactionOptions,
     ): Promise<TResult> => interactiveBase.runInTransaction!(
       (transactionBase) => work(createTenantScopedPersistenceProvider(transactionBase, tenantId)),
+      options,
+    )
+  }
+
+  // A savepoint opened on a tenant-scoped provider hands its work the same tenant attenuation: the savepoint's provider is the
+  // adapter's, wrapped again, so no repository of it escapes the tenant predicate.
+  if (supportsSavepoints(base)) {
+    const savepointBase: SavepointProvider = base
+    const savepointScoped: typeof scoped & { runInSavepoint?: SavepointProvider["runInSavepoint"] } = scoped
+    savepointScoped.runInSavepoint = async <TResult>(
+      work: (savepointScope: PersistenceProvider) => Promise<TResult>,
+      options?: SavepointOptions,
+    ): Promise<TResult> => savepointBase.runInSavepoint(
+      (savepointBase) => work(createTenantScopedPersistenceProvider(savepointBase, tenantId)),
       options,
     )
   }

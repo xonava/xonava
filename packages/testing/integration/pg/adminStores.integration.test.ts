@@ -9,6 +9,7 @@ import { DrizzlePgJobProgressStore, DrizzlePgWorkflowStore, PgAtomicRecordBacken
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
 import { pgCertificationUrl } from "./database.js"
+import { defineWorkflowPinningScenarios, pinningRegistry } from "../shared/workflowPinning.js"
 import { defineAdminAtomicityScenarios, defineAdminConcurrencyScenarios, defineJobAdminScenarios, defineOutboxAdminScenarios, defineWorkflowAdminScenarios, type AdminEnvironmentDriver } from "../shared/adminStores.js"
 
 const SCHEMA = "df_admin_stores"
@@ -32,7 +33,7 @@ describe("PostgreSQL operator actions on the real stores", () => {
     auditRows: async (action) => Number((await pool.query(`SELECT count(*) AS n FROM ${SCHEMA}.admin_audit WHERE action = $1`, [action])).rows[0].n),
   }
   const jobPorts = bindPgAdminPorts(({ session, pool: joined }) => { const store = createDrizzleJobStore(session, jobConfig) as never as DrizzleJobStore; return { store, admin: store, retention: store, progressRetention: new DrizzlePgJobProgressStore(joined as never, { schema: SCHEMA }) } as never })
-  const workflowPorts = bindPgAdminPorts(({ pool: joined }) => { const store = new DrizzlePgWorkflowStore(joined as never, { schema: SCHEMA }); return { store, admin: store, signalRetention: store } })
+  const workflowPorts = bindPgAdminPorts(({ pool: joined }) => { const store = new DrizzlePgWorkflowStore(joined as never, { schema: SCHEMA }); return { store, admin: store, signalRetention: store, registry: pinningRegistry() } })
   const outboxPorts = bindPgAdminPorts(({ pool: joined }) => { const store = createDrizzlePgOutboxStore(new PgAtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ pool: joined as never, table: `${SCHEMA}.outbox_delivery_records`, encodeKey: (key) => `${key.scopeId}:${key.messageId}` })); return { store, admin: store, retention: store } })
   beforeAll(async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA)
@@ -45,6 +46,7 @@ describe("PostgreSQL operator actions on the real stores", () => {
   const outboxDriver = { label: "postgres", store: outboxStore, ports: outboxPorts, env, reset: async () => { await pool.query(`TRUNCATE ${SCHEMA}.outbox_delivery_records, ${SCHEMA}.admin_audit`) } }
   defineJobAdminScenarios(jobsDriver)
   defineWorkflowAdminScenarios(workflowsDriver)
+  defineWorkflowPinningScenarios(workflowsDriver)
   defineOutboxAdminScenarios(outboxDriver)
   defineAdminAtomicityScenarios({ label: "postgres", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
   defineAdminConcurrencyScenarios({ label: "postgres", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })

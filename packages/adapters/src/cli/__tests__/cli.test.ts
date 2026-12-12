@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest"
 import { encodeExecutionScopeId } from "@xonava/core/domain"
 import { delivery, harness, job, workflow, type Harness } from "../../../../core/src/admin/__tests__/adminFixtures"
+import { testAuthority } from "../../../../core/src/execution/__tests__/authorityFixtures"
+import { createWorkflowRegistry, defineWorkflow } from "@xonava/core/workflow"
 import { classifyFailure, EXIT, parseCommandLine, parseDuration, runCli, UsageError, usage } from ".."
 
 const platformScopeId = encodeExecutionScopeId({ kind: "platform", platformKey: "default" })
@@ -88,6 +90,22 @@ describe("runCli", () => {
     expect(h.jobs.store.cancel).not.toHaveBeenCalled()
     const forced = await run(h, ["--config", "c", "jobs", "cancel", "j1", "--yes", "--force"])
     expect(forced.code).toBe(0)
+  })
+  it("migrates a workflow instance through the operations CLI, audited like any operator action", async () => {
+    const scope = { kind: "platform", platformKey: "default" } as const
+    const registry = createWorkflowRegistry([{ type: "order", from: 1, to: 2, upcast: (value) => ({ ...(value as object), migrated: true }) }])
+    for (const version of [1, 2]) registry.register(defineWorkflow({ type: "order", version, initialStep: "pay", steps: { pay: { name: "pay", datasource: "primary", execute: async () => ({ kind: "complete" }) } }, decodeVariables: (value) => value as Record<string, unknown> }))
+    const h = harness({ workflowSeed: [workflow("w1", { executionScope: scope, authority: testAuthority(scope) })], registry })
+    const unconfirmed = await run(h, ["--config", "c", "workflows", "migrate", "w1", "--to-version", "2"])
+    expect(unconfirmed.code).toBe(EXIT.usage)
+    expect((await run(h, ["--config", "c", "workflows", "migrate", "w1", "--yes"])).code).toBe(EXIT.usage)
+    expect((await run(h, ["--config", "c", "workflows", "migrate", "w1", "--to-version", "1", "--yes"])).code).toBe(EXIT.usage)
+    const migrated = await run(h, ["--config", "c", "workflows", "migrate", "w1", "--to-version", "2", "--yes"])
+    expect(migrated.code).toBe(0); expect(migrated.out).toContain("applied (version 1 -> 2)")
+    expect(h.audits.map((record) => record.action)).toEqual(["admin.workflows.migrate"])
+    const again = await run(h, ["--config", "c", "workflows", "migrate", "w1", "--to-version", "2", "--yes"])
+    expect(again.code).toBe(EXIT.usage)
+    expect((await run(h, ["--config", "c", "workflows", "get", "w1"])).out).toContain("workflowVersion: 2")
   })
   it("runs workflow and outbox commands", async () => {
     const stuck = workflow("w1", { status: "compensation_failed", compensationStack: ["undo"], executionScope: { kind: "platform", platformKey: "default" } })

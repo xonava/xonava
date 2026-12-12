@@ -29,6 +29,11 @@ export interface WorkflowsListAction { readonly action: "workflows.list"; readon
 export interface WorkflowsGetAction { readonly action: "workflows.get"; readonly instanceId: string; readonly includeVariables?: boolean }
 export interface WorkflowsRetryAction extends AdminConfirmation { readonly action: "workflows.retry"; readonly instanceId: string }
 export interface WorkflowsCancelAction extends AdminConfirmation { readonly action: "workflows.cancel"; readonly instanceId: string }
+/**
+ * Moves one instance to a newer registered definition version through the registry's upcasters (docs/spec/workflow.md, "Definition
+ * pinning"). The instance keeps running on its pinned version until this applies.
+ */
+export interface WorkflowsMigrateAction extends AdminConfirmation { readonly action: "workflows.migrate"; readonly instanceId: string; readonly toVersion: number }
 export interface WorkflowsPruneSignalsAction extends AdminConfirmation, AdminPruneBounds { readonly action: "workflows.prune-signals"; readonly olderThanMs: number }
 
 export interface OutboxListAction { readonly action: "outbox.list"; readonly state?: OutboxDeliveryState; readonly scopeId?: ExecutionScopeId; readonly limit?: number; readonly cursor?: string; readonly includePayload?: boolean }
@@ -39,7 +44,7 @@ export interface OutboxPruneTableAction extends AdminConfirmation, AdminPruneBou
 
 export type AdminAction =
   | JobsListAction | JobsGetAction | JobsRetryAction | JobsCancelAction | JobsPruneAction | JobsPruneProgressAction
-  | WorkflowsListAction | WorkflowsGetAction | WorkflowsRetryAction | WorkflowsCancelAction | WorkflowsPruneSignalsAction
+  | WorkflowsListAction | WorkflowsGetAction | WorkflowsRetryAction | WorkflowsCancelAction | WorkflowsMigrateAction | WorkflowsPruneSignalsAction
   | OutboxListAction | OutboxGetAction | OutboxRetryAction | OutboxPruneAction | OutboxPruneTableAction
 
 export type AdminActionName = AdminAction["action"]
@@ -131,6 +136,9 @@ export interface AdminChangeResult {
   readonly reason?: string
   /** The status the target had when the change was refused, so the operator sees why. */
   readonly status?: string
+  /** `workflows.migrate` only: the definition version the instance was pinned to, and the one it is pinned to now. */
+  readonly fromVersion?: number
+  readonly toVersion?: number
 }
 
 /** What a prune run did, from the retention runner's report. */

@@ -17,6 +17,9 @@ import type { AdminAction, AdminActionName, AdminChangeResult, AdminJobScope, Ad
 import { DESTRUCTIVE_ADMIN_ACTIONS, isDestructiveAdminAction, parseAdminAction } from "./validate"
 import { PRUNE_ADMIN_ACTIONS, runPruneInBatches } from "./pruneBatches"
 import { jobView, outboxView, workflowView } from "./views"
+import { DurableExecutionAuthorityError } from "../security/durableExecutionAuthority"
+import { WorkflowStateError, WorkflowVersionError } from "../workflow/workflowErrors"
+import { planWorkflowMigration, type WorkflowMigrationPlan } from "../workflow/workflowMigration"
 import { MAX_WORKFLOW_CHILDREN_PER_PARENT, canListWorkflowChildren } from "../workflow/childWorkflows"
 
 /** Children `workflows.get` lists for one instance: the child limit allows at most this many per parent. */
@@ -214,6 +217,25 @@ const handlers: Handlers = {
       : planned(run, await guard(batchPlanners(ports.batch, "workflow batch planners"), IO_PORT_SPECS.workflowAdminBatch, run).reopenCompensation({ instance, now: run.now() }))
     return applied ? { applied: true } : { applied: false, reason: "INVALID_STATE", status: instance.status }
   },
+  async "workflows.migrate"(action, config, run) {
+    const ports = workflowPorts(config, run)
+    const instance = await guard(ports.store, IO_PORT_SPECS.workflowStore, run).get(action.instanceId)
+    if (instance === null || !inReach(run.request, instance.executionScope)) throw new NotFoundError("Workflow not found")
+    const registry = ports.registry ?? noPort("workflow registry")
+    // The upcast and every precondition run here, before any write: the store only compares and sets what core planned.
+    let plan: WorkflowMigrationPlan
+    try { plan = planWorkflowMigration({ instance, registry, toVersion: action.toVersion }) } catch (error) {
+      if (error instanceof WorkflowStateError) return { applied: false, reason: "INVALID_STATE", status: instance.status }
+      if (error instanceof DurableExecutionAuthorityError) return { applied: false, reason: error.code, status: instance.status }
+      if (error instanceof WorkflowVersionError) throw new ValidationError(error.message)
+      throw error
+    }
+    // Compare-and-set on the revision and version read: a worker that claimed or changed the instance meanwhile wins, and the plan is not applied.
+    const applied = run.plan === undefined
+      ? await (ports.admin.migrateVersion === undefined ? noPort("workflow migration port") : guard(ports.admin, IO_PORT_SPECS.workflowAdmin, run).migrateVersion!(plan, run.now()))
+      : planned(run, await guard(batchPlanners(ports.batch, "workflow batch planners"), IO_PORT_SPECS.workflowAdminBatch, run).migrateVersion!({ instance, plan, now: run.now() }))
+    return applied ? { applied: true, fromVersion: plan.fromVersion, toVersion: plan.toVersion } : { applied: false, reason: "INVALID_STATE", status: instance.status }
+  },
   async "workflows.cancel"(action, config, run) {
     const ports = workflowPorts(config, run)
     const store = guard(ports.store, IO_PORT_SPECS.workflowStore, run)
@@ -347,6 +369,11 @@ function requirePorts(config: OperationsConfig, action: AdminAction): void {
     "jobs.prune": ["retention", "job retention port"], "jobs.prune-progress": ["progressRetention", "job progress retention port"],
     "workflows.prune-signals": ["signalRetention", "workflow signal retention port"], "outbox.prune": ["retention", "outbox retention port"], "outbox.prune-table": ["tableRetention", "outbox table retention port"],
   }
+  if (action.action === "workflows.migrate") {
+    const probed = probe()
+    if (probed.registry === undefined) throw new ConfigurationError("The operations config exposes no workflow registry; workflows.migrate is unavailable")
+    if (binding.joinsOperationTransaction && typeof (probed.admin as { migrateVersion?: unknown }).migrateVersion !== "function") throw new ConfigurationError("The operations config exposes no workflow migration port; workflows.migrate is unavailable")
+  }
   const needed = retention[action.action]
   // A planned prune reads and deletes through its planner, not through a retention port.
   const planned = !binding.joinsOperationTransaction && binding.atomicBatch === true && BATCH_PLANNERS[action.action] !== undefined
@@ -371,7 +398,7 @@ function isBatchMiss(error: unknown): boolean {
 /** The planner an action's change runs through when its ports plan atomic batches. An action without one cannot be made atomic on such ports. */
 const BATCH_PLANNERS: Partial<Readonly<Record<AdminActionName, string>>> = Object.freeze({
   "jobs.retry": "requeue", "jobs.cancel": "cancel", "jobs.prune": "prune",
-  "workflows.retry": "reopenCompensation",
+  "workflows.retry": "reopenCompensation", "workflows.migrate": "migrateVersion",
   "outbox.retry": "requeue", "outbox.prune": "prune",
 })
 

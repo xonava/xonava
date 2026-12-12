@@ -13,9 +13,18 @@ import { delivery, harness, job, T0, workflow } from "./adminFixtures"
 const scopeId = encodeExecutionScopeId({ kind: "platform", platformKey: "default" })
 const minimal: Record<string, Record<string, unknown>> = {
   "jobs.list": {}, "jobs.get": { jobId: "j" }, "jobs.retry": { jobId: "j" }, "jobs.cancel": { jobId: "j" }, "jobs.prune": { olderThanMs: 86_400_000 }, "jobs.prune-progress": {},
-  "workflows.list": {}, "workflows.get": { instanceId: "w" }, "workflows.retry": { instanceId: "w" }, "workflows.cancel": { instanceId: "w" }, "workflows.prune-signals": { olderThanMs: 86_400_000 },
+  "workflows.list": {}, "workflows.get": { instanceId: "w" }, "workflows.retry": { instanceId: "w" }, "workflows.cancel": { instanceId: "w" }, "workflows.migrate": { instanceId: "w", toVersion: 2 }, "workflows.prune-signals": { olderThanMs: 86_400_000 },
   "outbox.list": {}, "outbox.get": { messageId: "m", scopeId }, "outbox.retry": { messageId: "m", scopeId }, "outbox.prune": { publishedTtlMs: 1 }, "outbox.prune-table": { olderThanMs: 1 },
 }
+
+describe("parseAdminAction workflows.migrate target", () => {
+  it("accepts a positive safe integer and refuses everything else at the boundary", () => {
+    expect(parseAdminAction({ action: "workflows.migrate", instanceId: "w", toVersion: 2, confirm: true })).toMatchObject({ toVersion: 2 })
+    for (const toVersion of [0, -1, 1.5, "2", null, Number.NaN, Number.MAX_SAFE_INTEGER + 1, undefined]) {
+      expect(() => parseAdminAction({ action: "workflows.migrate", instanceId: "w", toVersion, confirm: true }), String(toVersion)).toThrow(ValidationError)
+    }
+  })
+})
 
 describe("parseAdminAction", () => {
   it("knows every action and classifies exactly the state-changing ones as destructive", () => {

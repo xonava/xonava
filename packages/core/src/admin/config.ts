@@ -11,6 +11,8 @@ import type { WorkflowSignalRetentionPort } from "../workflow/signalRetention"
 import type { WorkflowInstance } from "../workflow/types"
 import type { WorkflowStore } from "../workflow/store"
 import type { WorkflowAdminPort } from "../workflow/workflowAdmin"
+import type { WorkflowMigrationPlan } from "../workflow/workflowMigration"
+import type { WorkflowRegistry } from "../workflow/workflowRegistry"
 import type { AdminAction } from "./types"
 
 /**
@@ -61,6 +63,8 @@ export interface AdminJobBatchPlans {
 
 export interface AdminWorkflowBatchPlans {
   reopenCompensation(args: IoArgs & { readonly instance: WorkflowInstance; readonly now: Date }): Promise<AdminBatchPlan<boolean>>
+  /** Optional: needed by `workflows.migrate`. Plans the compare-and-set of a core-issued migration plan against the instance as it was read. */
+  migrateVersion?(args: IoArgs & { readonly instance: WorkflowInstance; readonly plan: WorkflowMigrationPlan; readonly now: Date }): Promise<AdminBatchPlan<boolean>>
 }
 
 export interface AdminOutboxBatchPlans {
@@ -86,6 +90,8 @@ export interface AdminWorkflowPorts {
   /** Needed by `workflows.prune-signals`. */
   readonly signalRetention?: WorkflowSignalRetentionPort
   readonly batch?: AdminWorkflowBatchPlans
+  /** Needed by `workflows.migrate`: the registry holding the definition versions and upcasters a migration is planned against. */
+  readonly registry?: WorkflowRegistry
 }
 
 export interface AdminOutboxPorts {
@@ -159,6 +165,9 @@ export function checkWorkflowPorts(ports: AdminWorkflowPorts): AdminWorkflowPort
   methods(ports.admin, ["list", "reopenCompensation"], "workflows.admin")
   optionalMethods(ports.signalRetention, ["prune"], "workflows.signalRetention")
   batchMethods(ports, ["reopenCompensation"], "workflows")
+  if (ports.admin.migrateVersion !== undefined) methods(ports.admin, ["migrateVersion"], "workflows.admin")
+  optionalMethods(ports.registry, ["get", "decode"], "workflows.registry")
+  if (ports.batch?.migrateVersion !== undefined) methods(ports.batch, ["migrateVersion"], "workflows.batch")
   return ports
 }
 

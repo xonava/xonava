@@ -83,7 +83,7 @@ export function adminHarness(ports: Pick<OperationsConfig, "jobs" | "workflows" 
 }
 
 /** Builds the harness on first use: the scenarios are declared before the database (and so the stores) exist. */
-function lazyHarness(make: () => AdminHarness): AdminHarness {
+export function lazyHarness(make: () => AdminHarness): AdminHarness {
   let built: AdminHarness | undefined
   const get = () => (built ??= make())
   return { run: (action) => get().run(action), get audits() { return get().audits } }
