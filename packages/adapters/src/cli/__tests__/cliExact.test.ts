@@ -39,6 +39,7 @@ describe("usage text", () => {
         workflows get <instance-id>  Show one workflow instance
         workflows retry <instance-id> Retry the compensation of a compensation_failed instance [confirm]
         workflows cancel <instance-id> Cancel a workflow instance [confirm]
+        workflows migrate <instance-id> Move an instance to a newer definition version through its upcasters [confirm]
         workflows prune-signals      Delete settled signal receipts [confirm]
         outbox list                  List outbox deliveries
         outbox get <message-id>      Show one outbox delivery
@@ -111,6 +112,9 @@ describe("argument errors say exactly what is wrong", () => {
     expect(action(["workflows", "get", "w1"])).toEqual({ action: "workflows.get", instanceId: "w1" })
     expect(action(["workflows", "retry", "w1"])).toEqual({ action: "workflows.retry", instanceId: "w1", confirm: false })
     expect(action(["workflows", "cancel", "w1", "--yes"])).toEqual({ action: "workflows.cancel", instanceId: "w1", confirm: true })
+    expect(action(["workflows", "migrate", "w1", "--to-version", "2", "--yes"])).toEqual({ action: "workflows.migrate", instanceId: "w1", toVersion: 2, confirm: true })
+    expect(action(["workflows", "migrate", "w1", "--to-version", "2"])).toEqual({ action: "workflows.migrate", instanceId: "w1", toVersion: 2, confirm: false })
+    expect(action(["workflows", "migrate", "w1"])).toEqual({ action: "workflows.migrate", instanceId: "w1", confirm: false })
     expect(action(["outbox", "get", "m1", "--scope-id", "s1"])).toEqual({ action: "outbox.get", messageId: "m1", scopeId: "s1" })
     expect(action(["outbox", "retry", "m1", "--scope-id", "s1", "--yes"])).toEqual({ action: "outbox.retry", messageId: "m1", scopeId: "s1", confirm: true })
     expect(action(["jobs", "list", "--status", "failed", "--type", "t", "--cursor", "c", "--include-payload"])).toEqual({ action: "jobs.list", status: "failed", jobType: "t", cursor: "c", includePayload: true })
@@ -139,7 +143,7 @@ describe("rendering", () => {
       "next page: --cursor job-22",
     ].join("\n"))
     expect(renderResult("jobs.list", { rows: [], pageInfo: { nextCursor: null, limit: 1 } } as never)).toBe("(no rows)")
-    expect(renderResult("workflows.list", { rows: [{ id: "w", workflowType: "o", status: "waiting", currentStep: "pay", revision: 2, updatedAt: "u", extra: 1 }], pageInfo: { nextCursor: null, limit: 1 } } as never)).toBe("id  workflowType  status   currentStep  revision  updatedAt\nw   o             waiting  pay          2         u")
+    expect(renderResult("workflows.list", { rows: [{ id: "w", workflowType: "o", workflowVersion: 3, status: "waiting", currentStep: "pay", revision: 2, updatedAt: "u", extra: 1 }], pageInfo: { nextCursor: null, limit: 1 } } as never)).toBe("id  workflowType  workflowVersion  status   currentStep  revision  updatedAt\nw   o             3                waiting  pay          2         u")
     expect(renderResult("outbox.list", { rows: [{ messageId: "m", scopeId: "s", eventType: "e", state: "pending", attempt: 0, nextAttemptAt: null, publishedAt: null }], pageInfo: { nextCursor: null, limit: 1 } } as never)).toBe("messageId  scopeId  eventType  state    attempt  nextAttemptAt  publishedAt\nm          s        e          pending  0        -              -")
     expect(renderResult("other.list", { rows: [{ a: 1, b: { c: 2 } }], pageInfo: { nextCursor: null, limit: 1 } } as never)).toBe('a  b\n1  {"c":2}')
   })

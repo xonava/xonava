@@ -17,7 +17,7 @@ function table(rows: readonly Row[], columns: readonly string[]): string {
 
 const LIST_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   jobs: ["id", "jobType", "status", "attempts", "maxAttempts", "scope", "tenantId", "createdAt", "lastError"],
-  workflows: ["id", "workflowType", "status", "currentStep", "revision", "updatedAt"],
+  workflows: ["id", "workflowType", "workflowVersion", "status", "currentStep", "revision", "updatedAt"],
   outbox: ["messageId", "scopeId", "eventType", "state", "attempt", "nextAttemptAt", "publishedAt"],
 }
 
@@ -35,7 +35,7 @@ export function renderResult(action: string, result: AdminResult): string {
     return `${body}${next}`
   }
   const record = result as unknown as Row
-  if ("applied" in record) return record.applied === true ? "applied" : `not applied: ${cell(record.reason)}${record.status === undefined ? "" : ` (status ${cell(record.status)})`}`
+  if ("applied" in record) return record.applied === true ? (record.fromVersion === undefined ? "applied" : `applied (version ${cell(record.fromVersion)} -> ${cell(record.toVersion)})`) : `not applied: ${cell(record.reason)}${record.status === undefined ? "" : ` (status ${cell(record.status)})`}`
   if ("deleted" in record) {
     const more = record.moreRemaining === true ? "; more remain, run again" : ""
     return `deleted ${cell(record.deleted)} ${cell(record.target)} in ${cell(record.batches)} batch(es), stopped by ${cell(record.stoppedBy)}${more}${record.error === undefined ? "" : `; error: ${cell(record.error)}`}`

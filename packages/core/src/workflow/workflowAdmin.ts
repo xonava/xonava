@@ -3,6 +3,7 @@ import { validateExecutionScope, type ExecutionScope } from "../domain/execution
 import { validateAdminPage, type AdminPageRequest } from "../domain/adminPaging"
 import type { IoContext } from "../operation/deadline"
 import type { WorkflowInstance, WorkflowStatus } from "./types"
+import type { WorkflowMigrationPlan } from "./workflowMigration"
 
 export const WORKFLOW_STATUSES: readonly WorkflowStatus[] = Object.freeze(["pending", "running", "waiting", "compensating", "succeeded", "failed", "cancelled", "compensation_failed"])
 
@@ -35,6 +36,14 @@ export interface WorkflowPage {
 export interface WorkflowAdminPort {
   list(args: ListWorkflowsArgs, io?: IoContext): Promise<WorkflowPage>
   reopenCompensation(instanceId: string, now?: Date, io?: IoContext): Promise<boolean>
+  /**
+   * Applies a core-issued migration plan (`planWorkflowMigration`; any other value is refused) in one compare-and-set: the instance is
+   * moved to `plan.toVersion` with `plan.variables`, its revision advances and its lease is cleared, only while it still has the revision
+   * and version the plan was read at, is `pending`, `running` or `waiting`, and holds no live lease. A worker that claimed, committed or
+   * cancelled it meanwhile moved the revision, so the plan is not applied (`false`); a claim that races a migration either sees the
+   * migrated row or has its commit refused by the revision. Optional: stores that cannot migrate omit it and `workflows.migrate` is refused.
+   */
+  migrateVersion?(plan: WorkflowMigrationPlan, now?: Date, io?: IoContext): Promise<boolean>
 }
 
 /** How a store matches an execution scope: the scope kind and the one identifying field the kind carries. */
