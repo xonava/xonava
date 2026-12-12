@@ -21,6 +21,7 @@ import type { SourceLagPort } from "../persistence/readSource"
 import type { SequenceStore } from "../sequence/types"
 import type { TemporalHistoryStore } from "../temporal/types"
 import type { WorkflowStore } from "../workflow/store"
+import type { WorkflowChildStore } from "../workflow/childWorkflows"
 import type { WorkflowSignalRetentionPort } from "../workflow/signalRetention"
 import type { WorkflowAdminPort } from "../workflow/workflowAdmin"
 import type { AdminJobBatchPlans, AdminOutboxBatchPlans, AdminWorkflowBatchPlans } from "../admin/config"
@@ -96,11 +97,11 @@ export const JOB_STORE_IO: IoSpec<JobStore> = Object.freeze({
 })
 /** The operator ports: a job store's listing and requeue (args style, like the job store), a workflow store's listing and reopen, an outbox store's listing and requeue. */
 export const JOB_ADMIN_IO: IoSpec<JobAdminPort> = Object.freeze({ list: ARGS, requeue: ARGS })
-export const WORKFLOW_ADMIN_IO: IoSpec<WorkflowAdminPort> = Object.freeze({ list: 1, reopenCompensation: 2 })
+export const WORKFLOW_ADMIN_IO: IoSpec<WorkflowAdminPort> = Object.freeze({ list: 1, reopenCompensation: 2, migrateVersion: 2 })
 export const OUTBOX_ADMIN_IO: IoSpec<OutboxAdminPort> = Object.freeze({ list: 1, requeue: 1 })
 /** The atomic-batch planners of an operator tool's ports (`atomicBatchAdminPorts`): every call takes one arguments object. */
 export const JOB_ADMIN_BATCH_IO: IoSpec<AdminJobBatchPlans> = Object.freeze({ requeue: ARGS, cancel: ARGS, prune: ARGS })
-export const WORKFLOW_ADMIN_BATCH_IO: IoSpec<AdminWorkflowBatchPlans> = Object.freeze({ reopenCompensation: ARGS })
+export const WORKFLOW_ADMIN_BATCH_IO: IoSpec<AdminWorkflowBatchPlans> = Object.freeze({ reopenCompensation: ARGS, migrateVersion: ARGS })
 export const OUTBOX_ADMIN_BATCH_IO: IoSpec<AdminOutboxBatchPlans> = Object.freeze({ requeue: ARGS, prune: ARGS })
 export const JOB_RETENTION_IO: IoSpec<JobRetentionPort & JobProgressRetentionPort> = Object.freeze({ prune: 1 })
 export const JOB_PROGRESS_IO: IoSpec<JobProgressPort> = Object.freeze({ read: 1, write: 3 })
@@ -112,6 +113,8 @@ export const SCHEDULE_STORE_IO: IoSpec<ScheduleStore & ScheduleQuarantineAdmin> 
 export const WORKFLOW_STORE_IO: IoSpec<WorkflowStore> = Object.freeze({
   start: 1, get: 1, claimDue: 1, countWithoutAuthority: 0, assertLease: 1, renewLease: 2, commit: 2, deliverSignal: 2, cancel: 2, getSignal: 2, getSignalById: 2,
 })
+/** The child workflow store surface (docs/spec/workflow.md, "Child workflows"): the commit that starts children carries `io` at index 3. */
+export const WORKFLOW_CHILD_STORE_IO: IoSpec<WorkflowChildStore> = Object.freeze({ commitWithChildren: 3, listUnsettledChildren: 1, markChildSettled: 1, listChildren: 2 })
 export const WORKFLOW_SIGNAL_RETENTION_IO: IoSpec<WorkflowSignalRetentionPort> = Object.freeze({ prune: 1 })
 
 export const SEQUENCE_STORE_IO: IoSpec<SequenceStore> = Object.freeze({ next: 3 })
@@ -146,6 +149,7 @@ export const IO_PORT_SPECS = Object.freeze({
   jobProgress: JOB_PROGRESS_IO,
   scheduleStore: SCHEDULE_STORE_IO,
   workflowStore: WORKFLOW_STORE_IO,
+  workflowChildStore: WORKFLOW_CHILD_STORE_IO,
   workflowSignalRetention: WORKFLOW_SIGNAL_RETENTION_IO,
   sequenceStore: SEQUENCE_STORE_IO,
   temporalHistory: TEMPORAL_HISTORY_IO,

@@ -51,6 +51,7 @@ describe("provider capabilities", () => {
       returningInsert: true,
       readSessions: false,
       jsonQueries: true,
+      durableCodecs: true,
       exactDecimal: false,
       persistentConnection: true,
       conditionalAbacUpdate: true,
@@ -58,6 +59,7 @@ describe("provider capabilities", () => {
       maxPageSize: 100,
       execution: {
         "transaction.interactive": { status: "proven" },
+        "transaction.savepoint": { status: "proven" },
         "transaction.atomicBatch": { status: "unsupported" },
         "locking.pessimistic": { status: "unsupported" },
         "bulk.versioned.atomic": { status: "unsupported" },

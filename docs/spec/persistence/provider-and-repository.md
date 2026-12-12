@@ -14,6 +14,8 @@ Create MUST enforce scope-derived fields and reject caller attempts to override 
 
 ## Capabilities and lifecycle
 
+A provider that applies durable codecs on write and read declares `capabilities.durableCodecs`; an entity with codec fields on a provider that does not MUST be refused with a `ConfigurationError` before any I/O, never persisted unencoded. See [durable codecs in persistence](../serialization-and-formats.md#durable-codecs-in-persistence).
+
 Construction MUST validate required provider features before handling traffic. Optional operations MUST be absent or return capability failure; they MUST NOT silently use weaker behavior. Resources acquired for transactions/streams MUST be released on success, error, cancellation, and timeout.
 
 ## Deadlines and cancellation

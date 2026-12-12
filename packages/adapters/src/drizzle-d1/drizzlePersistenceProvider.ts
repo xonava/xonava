@@ -4,7 +4,7 @@ import type { RunnableQuery } from "drizzle-orm/runnable-query"
 import type { DrizzleD1Database } from "drizzle-orm/d1"
 import { assertEntityVersionCanIncrement, type EntityVersion } from "@xonava/core/serialization"
 import type { PersistenceCapabilities, RepositoryReadSource } from "@xonava/core/persistence"
-import { assertRepositoryReadSource } from "@xonava/core/persistence"
+import { assertDurablePredicate, assertEncodedDurableFields, assertRepositoryReadSource, type DurableCodecEntity } from "@xonava/core/persistence"
 import type { IoContext } from "@xonava/core/operation"
 import { assertTransactionIoActive } from "../drizzle-shared/transactionOutcome"
 import type { AtomicBatchCommand, AtomicBatchCommandResult, AtomicBatchPlan, AtomicBatchProvider, AtomicBatchResult, EntityDescriptor, PersistenceProvider, TenantScopedAtomicBatchCommandEncoder, TenantScopedWriteCommand, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
@@ -17,7 +17,7 @@ import type { DrizzleColumnMap } from "../drizzle-shared/predicateCompiler"
 import { ConfigurationError, ConflictError, FrameworkCoreError, ImmutableFieldViolationError, TenantScopeViolationError } from "@xonava/core/domain"
 import { assertOutboxScope } from "@xonava/core/events"
 import { normalizeDrizzleError } from "../drizzle-shared/errors"
-import { Predicate } from "@xonava/core/domain"
+import { Predicate, type PredicateNode } from "@xonava/core/domain"
 import { DrizzlePredicateCompiler, type PredicateCompilerOptions } from "../drizzle-shared/predicateCompiler"
 import { CachePrefixLedger, resolveRegistration, type RegistrableEntity } from "../drizzle-shared/entityRegistration"
 
@@ -224,7 +224,15 @@ function isTenantWriteCommand(command: DrizzleD1Command): command is TenantScope
     (command.kind === "insert" || command.kind === "update" || command.kind === "delete")
 }
 
+/** The WHERE of a write command: the repositories' predicate compiler, after the codec rule every predicate obeys. */
+function compileCommandWhere(mapping: EntityMapping, filter: PredicateNode) {
+  assertDurablePredicate(mapping.entity as DurableCodecEntity, filter)
+  return new DrizzlePredicateCompiler(mapping.columnMap, SQLITE_PREDICATES).compileWhere(filter)
+}
+
 function drizzleValues(command: TenantScopedWriteCommand, mapping: EntityMapping, values: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  // A command carries the encoded form of a codec field; a value that is not canonical in it fails the batch before it is built.
+  assertEncodedDurableFields(mapping.entity as DurableCodecEntity, values)
   const result: Record<string, unknown> = {}
   for (const [field, value] of Object.entries(values)) {
     const column = mapping.columnMap[field]
@@ -302,7 +310,7 @@ function createTenantCommandEncoder(
           ...effectiveExpectedAffectedRows(command, mapping),
           statement: adapter.raw.update(mapping.table)
             .set(drizzleValues(command, mapping, values))
-            .where(new DrizzlePredicateCompiler(mapping.columnMap, SQLITE_PREDICATES).compileWhere(versionedFilter)) as RunnableQuery<unknown, "sqlite">
+            .where(compileCommandWhere(mapping, versionedFilter)) as RunnableQuery<unknown, "sqlite">
         }
       }
       if (mapping.entity.versionField && command.expectedVersion === undefined) {
@@ -316,7 +324,7 @@ function createTenantCommandEncoder(
         kind: "statement",
         ...effectiveExpectedAffectedRows(command, mapping),
         statement: adapter.raw.delete(mapping.table)
-          .where(new DrizzlePredicateCompiler(mapping.columnMap, SQLITE_PREDICATES).compileWhere(versionedFilter)) as RunnableQuery<unknown, "sqlite">
+          .where(compileCommandWhere(mapping, versionedFilter)) as RunnableQuery<unknown, "sqlite">
       }
     },
   }
@@ -356,7 +364,7 @@ function createUnscopedCommandEncoder(
         ...effectiveExpectedAffectedRows(command, mapping),
         statement: adapter.raw.update(mapping.table)
           .set(drizzleValues(command, mapping, values))
-          .where(new DrizzlePredicateCompiler(mapping.columnMap, SQLITE_PREDICATES).compileWhere(filter)) as RunnableQuery<unknown, "sqlite">
+          .where(compileCommandWhere(mapping, filter)) as RunnableQuery<unknown, "sqlite">
       }
     }
     if (mapping.entity.versionField && command.expectedVersion === undefined) {
@@ -369,7 +377,7 @@ function createUnscopedCommandEncoder(
       kind: "statement",
       ...effectiveExpectedAffectedRows(command, mapping),
       statement: adapter.raw.delete(mapping.table)
-        .where(new DrizzlePredicateCompiler(mapping.columnMap, SQLITE_PREDICATES).compileWhere(filter)) as RunnableQuery<unknown, "sqlite">
+        .where(compileCommandWhere(mapping, filter)) as RunnableQuery<unknown, "sqlite">
     }
   }
 }
@@ -416,6 +424,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
        ? { atomicBatchIdempotency: true as const }
        : {}),
     ...(args.tagGenerationTable ? { atomicBatchCacheGeneration: true as const } : {}),
+    durableCodecs: true,
     returningInsert: false,
     readSessions: false,
     jsonQueries: false,
@@ -428,6 +437,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
     maxBatchItems: maxBatchItems ?? 100,
     execution: Object.freeze({
       "transaction.interactive": { status: "unsupported" },
+      "transaction.savepoint": { status: "unsupported" },
       "transaction.atomicBatch": adapter
         ? { status: "proven" }
         : { status: "unsupported" },

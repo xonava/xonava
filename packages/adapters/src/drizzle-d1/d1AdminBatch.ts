@@ -6,7 +6,7 @@ import { ConfigurationError, ConflictError, Predicate, type PredicateNode } from
 import { requeueOutboxDelivery, type OutboxDeliveryKey, type OutboxDeliveryRecord } from "@xonava/core/events"
 import { REQUEUEABLE_JOB_STATUSES, TERMINAL_JOB_STATUSES, requesterJobScope, requesterTenantId, type JobRequester, type StoredJob } from "@xonava/core/execution"
 import { deleteCommand, insertCommand, normalizeAtomicBatchEntity, updateCommand, type AtomicBatchCommand, type AtomicBatchEntityRef } from "@xonava/core/persistence"
-import { WorkflowStateError, retryWorkflowCompensation } from "@xonava/core/workflow"
+import { WORKFLOW_MIGRATABLE_STATUSES, WorkflowStateError, assertIssuedWorkflowMigrationPlan, retryWorkflowCompensation } from "@xonava/core/workflow"
 import { deliveryPruneCutoff } from "../drizzle-shared/fencedDeliveryStateMachine"
 import type { DrizzleColumnMap } from "../drizzle-shared/predicateCompiler"
 import type { D1AtomicDatabase } from "./d1AtomicRecordBackend"
@@ -37,6 +37,8 @@ export const D1_ADMIN_WRITABLE_FIELDS: ReadonlySet<string> = Object.freeze(new S
   "id", "jobId", "attempt", "workerId", "errorMessage", "finishedAt",
   // workflows (reopen compensation)
   "outcome", "stepAttempt", "wakeAtMs", "leaseExpiresAtMs", "updatedAtMs",
+  // workflows (migrate to a newer definition version)
+  "workflowVersion", "variables",
   // outbox delivery records
   "record",
 ])) as ReadonlySet<string>
@@ -204,6 +206,24 @@ export function createD1WorkflowAdminBatch(config: D1WorkflowAdminBatchConfig): 
           entity: workflows, id: instance.id, expectedVersion: instance.revision,
           values: { status: next.status, outcome: next.outcome, stepAttempt: next.stepAttempt, wakeAtMs: next.wakeAt === null ? null : next.wakeAt.getTime(), leaseOwner: null, claimToken: null, leaseExpiresAtMs: null, updatedAtMs: now.getTime() },
           condition: Predicate.eq("status", "compensation_failed"),
+        })],
+      }
+    },
+    /**
+     * Plans the compare-and-set of a core-issued migration plan: the version, type and status the instance was read at (the adapter pins the
+     * revision), written only while no lease is live at the time of planning. A worker that claims the instance afterwards moves the revision, so
+     * the write matches no row and the batch rolls back with the audit record.
+     */
+    async migrateVersion({ instance, plan, now }) {
+      assertIssuedWorkflowMigrationPlan(plan)
+      const leaseLive = instance.leaseOwner !== null && instance.leaseExpiresAt !== null && instance.leaseExpiresAt.getTime() > now.getTime()
+      if (leaseLive || instance.id !== plan.instanceId || instance.revision !== plan.expectedRevision || instance.workflowVersion !== plan.fromVersion || instance.workflowType !== plan.workflowType || !WORKFLOW_MIGRATABLE_STATUSES.includes(instance.status)) return noCommands(false)
+      return {
+        result: true,
+        commands: [updateCommand({
+          entity: workflows, id: instance.id, expectedVersion: instance.revision,
+          values: { workflowVersion: plan.toVersion, variables: JSON.stringify(plan.variables), leaseOwner: null, claimToken: null, leaseExpiresAtMs: null, updatedAtMs: now.getTime() },
+          condition: Predicate.and(Predicate.eq("workflowVersion", plan.fromVersion), Predicate.eq("workflowType", plan.workflowType), Predicate.in("status", [...WORKFLOW_MIGRATABLE_STATUSES])),
         })],
       }
     },

@@ -44,3 +44,16 @@ These are decided out of scope; adapters fail closed rather than emulate them.
 - **A bounded `COMMIT` on MySQL.** MySQL has no server-side limit on the duration of `COMMIT`, and cancelling a `COMMIT`
   from the client leaves its outcome unknown. When the MySQL adapter declares `transactionTimeouts` (it is given a kill pool), the
   timeout bounds the statements of a transaction, not its `COMMIT`; a `COMMIT` that does not return is classified as an unknown outcome, never as a rollback.
+
+## Savepoints (normative)
+
+A persistence provider that is inside an open interactive transaction may implement `SavepointProvider.runInSavepoint(work, { io })` (`@xonava/core/persistence`). It declares `capabilities.execution["transaction.savepoint"]` with status `proven`; `supportsSavepoints(provider)` is true only when the declaration and the method are both present, and `declaresSavepoints(root)` is what an operation checks before any I/O. A declaration is a claim: certification requires conformance evidence for the guarantee `transaction.savepoint`.
+
+- The root provider has no `runInSavepoint`; only the provider handed to `runInTransaction`'s callback has it.
+- `runInSavepoint` issues `SAVEPOINT`, runs `work` with a provider on the same connection, then `RELEASE SAVEPOINT`. When `work` or the release fails it issues `ROLLBACK TO SAVEPOINT` and `RELEASE SAVEPOINT`, leaves the transaction usable and rethrows the original error.
+- When the rollback fails the provider throws the error made by `savepointRollbackFailure(cause, classification)`; core recognises only errors made by it (a look-alike is not fatal) and fails the operation.
+- An aborted or expired `io` is refused before `SAVEPOINT`.
+- The tenant-scoping wrapper forwards `runInSavepoint` and attenuates the savepoint's provider to the same tenant.
+- PostgreSQL and MySQL implement it (`runDrizzleSavepoint`). D1 declares the claim `unsupported` and has no method: an atomic batch has no transaction to hold a savepoint, so an operation that opts in is refused before any I/O.
+
+Evidence: the `transaction.savepoint` scenarios in `adapterGuarantees.ts` (rollback drops only the failed step, release joins the transaction, nested levels, no savepoint on the root provider), run by the PostgreSQL and MySQL conformance suites.

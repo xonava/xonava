@@ -56,7 +56,7 @@ export interface WorldSpec {
   leaseMs?: number
   timeoutMs?: number
   steps: Record<string, StepSpec>
-  /** When set, a version 2 definition is registered (with a 1->2 upcaster) lacking these steps / compensations. */
+  /** When set, a version 2 definition is registered lacking these steps / compensations. */
   v2: { missing: string[]; noCompensate: string[] } | null
 }
 
@@ -125,7 +125,7 @@ async function perform(behavior: Behavior, context: WorkflowStepContext, clock: 
 export function buildWorld(spec: WorldSpec, clock: ManualClock, store: MemoryWorkflowStore): World {
   const log: InvocationRecord[] = []
   const counters = new Map<string, number>()
-  const world: World = { registry: createWorkflowRegistry(spec.v2 ? [{ type: "order", from: 1, to: 2, upcast: (value) => ({ ...(value as Record<string, unknown>), upgraded: true }) }] : []), log, counters }
+  const world: World = { registry: createWorkflowRegistry(), log, counters }
   const definitionFor = (version: 1 | 2) => {
     const steps: Record<string, WorkflowStepDefinition> = {}
     for (const name of STEP_NAMES) {

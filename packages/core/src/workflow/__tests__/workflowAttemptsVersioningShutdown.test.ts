@@ -128,8 +128,8 @@ describe("durable waits do not consume step attempts", () => {
   })
 })
 
-describe("upcast workflow variables are persisted with the definition version", () => {
-  it("a v1 instance running on v2 keeps step writes made under the v2 shape", async () => {
+describe("a pinned instance keeps its version and the shape its own definition writes", () => {
+  it("a v1 instance runs every step on v1 although v2 and its upcaster are registered, and its step writes stay in the v1 shape", async () => {
     const clock = new ManualClock()
     const store = new MemoryWorkflowStore(clock)
     const upcasters: WorkflowUpcaster[] = [{ type: "order", from: 1, to: 2, upcast: (value) => { const { amount, ...rest } = value as { amount: number }; return { ...rest, amountCents: amount * 100 } } }]
@@ -137,7 +137,10 @@ describe("upcast workflow variables are persisted with the definition version", 
     const seen: unknown[] = []
     const step = (name: string, execute: WorkflowStepDefinition["execute"]): WorkflowStepDefinition => ({ name, datasource: "primary", execute })
     const decode = (value: unknown) => value as Record<string, unknown>
-    registry.register(defineWorkflow({ type: "order", version: 1, initialStep: "a", steps: { a: step("a", async () => ({ kind: "complete" })) }, decodeVariables: decode }))
+    registry.register(defineWorkflow({ type: "order", version: 1, initialStep: "a", decodeVariables: decode, steps: {
+      a: step("a", async () => ({ kind: "next", step: "b", variables: { amount: 6 } })),
+      b: step("b", async (context) => { seen.push(context.variables.amount); return { kind: "complete" } }),
+    } }))
     registry.register(defineWorkflow({ type: "order", version: 2, initialStep: "a", decodeVariables: decode, steps: {
       a: step("a", async () => ({ kind: "next", step: "b", variables: { amountCents: 600 } })),
       b: step("b", async (context) => { seen.push(context.variables.amountCents); return { kind: "complete" } }),
@@ -145,10 +148,11 @@ describe("upcast workflow variables are persisted with the definition version", 
     store.add({ id: "wf", currentStep: "a", workflowVersion: 1, variables: { amount: 5 } })
     const dispatch = () => dispatchWorkflows({ store, registry, workerId: "w", claimLimit: 1, leaseDurationMs: 600, stepTimeoutMs: 50, clock })
     await expect(dispatch()).resolves.toMatchObject({ advanced: 1 })
-    expect(store.rows.get("wf")).toMatchObject({ workflowVersion: 2, variables: { amountCents: 600 }, currentStep: "b" })
-    expect(store.rows.get("wf")!.variables).not.toHaveProperty("amount")
+    expect(store.rows.get("wf")).toMatchObject({ workflowVersion: 1, variables: { amount: 6 }, currentStep: "b" })
+    expect(store.rows.get("wf")!.variables).not.toHaveProperty("amountCents")
     await expect(dispatch()).resolves.toMatchObject({ advanced: 1 })
-    expect(seen).toEqual([600])
+    expect(seen).toEqual([6])
+    expect(store.rows.get("wf")).toMatchObject({ workflowVersion: 1, status: "succeeded" })
   })
 })
 

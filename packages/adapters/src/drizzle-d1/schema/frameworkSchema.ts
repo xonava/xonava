@@ -7,7 +7,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../.
  * The D1 reference migrations (`migrations/d1/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention"])
+export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children"])
 
 /**
  * Default physical names of the D1 framework tables, as the reference migrations create them. The workflow, progress, record,
@@ -88,7 +88,17 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     updatedAtMs: number("updated_at_ms").notNull(),
     resumeSignalId: text("resume_signal_id"),
     authority: text("authority"),
-  }, (t) => [index(`${names.workflows}_due_idx`).on(t.status, t.wakeAtMs, t.leaseExpiresAtMs, t.updatedAtMs)])
+    parentId: text("parent_id"),
+    childKey: text("child_key"),
+    depth: number("depth").notNull().default(0),
+    settlePendingAtMs: number("settle_pending_at_ms"),
+    rootId: text("root_id"),
+  }, (t) => [
+    index(`${names.workflows}_due_idx`).on(t.status, t.wakeAtMs, t.leaseExpiresAtMs, t.updatedAtMs),
+    uniqueIndex(`${names.workflows}_parent_key_uq`).on(t.parentId, t.childKey).where(sql.raw("parent_id IS NOT NULL")),
+    index(`${names.workflows}_root_idx`).on(t.rootId).where(sql.raw("root_id IS NOT NULL")),
+    index(`${names.workflows}_settle_idx`).on(t.settlePendingAtMs).where(sql.raw("settle_pending_at_ms IS NOT NULL")),
+  ])
 
   const workflowSignals = sqliteTable(names.workflowSignals, {
     id: text("id").notNull(),

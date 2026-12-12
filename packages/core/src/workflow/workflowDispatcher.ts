@@ -2,16 +2,18 @@ import { guardStop } from "../operation/ioGuard"
 import { WORKFLOW_STORE_IO } from "../operation/ioPorts"
 import { systemClock, type TimerClock } from "../kernel/clock"
 import type { WorkflowFence, WorkflowStore } from "../workflow/store"
+import type { WorkflowChildStore } from "./childWorkflows"
 import { applyWorkflowStep, completeCompensation, createWorkflowFailure, failCompensation, failWorkflowStep, isStalledWorkflowAttempt, markWorkflowAttemptStalled, releaseWorkflowClaim, scheduleWorkflowRetry } from "./workflowStateMachine"
 import { createWorkflowContext } from "./workflowContext"
 import { WorkflowDefinitionError, WorkflowLeaseLostError, WorkflowStateError, WorkflowVersionError } from "./workflowErrors"
 import type { WorkflowRegistry } from "./workflowRegistry"
-import type { WorkflowDefinition, WorkflowInstance, WorkflowSignal, WorkflowStepDefinition, WorkflowStepResult } from "./types"
+import type { WorkflowChildResult, WorkflowChildStart, WorkflowDefinition, WorkflowInstance, WorkflowSignal, WorkflowStepDefinition, WorkflowStepResult } from "./types"
 import { TimeoutError } from "../domain/errors"
 import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanFailed, endSpanOk, startSpan, type TracingPort } from "../telemetry/tracing"
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
 import { DurableExecutionAuthorityError, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator } from "../security/durableExecutionAuthority"
 import { assertTimerDelayWithinLimit } from "../execution/types"
+import { WorkflowChildError, planWorkflowChildren, resolveWorkflowChildLimits, buildWorkflowChildResult, isWorkflowChildSignalName, settleWorkflowChildren, supportsWorkflowChildren, workflowChildId, workflowChildKeyOfSignalName, type WorkflowChildOptions, type WorkflowChildStartPlan } from "./childWorkflows"
 import { canRetryAfter, computeBackoffDelayMs, DEFAULT_BACKOFF_POLICY, type BackoffPolicy } from "../resilience/backoff"
 
 export const DEFAULT_WORKFLOW_STEP_TIMEOUT_MS = 30_000
@@ -63,6 +65,14 @@ export interface WorkflowDispatchOptions {
    * `revalidate-on-run`. An instance that requires revalidation with none configured fails closed (AUTHORITY_REVALIDATOR_MISSING).
    */
   authorityRevalidator?: ExecutionAuthorityRevalidator
+  /**
+   * Opt-in to child workflows (docs/spec/workflow.md, "Child workflows"): a step may return `children`, the dispatcher settles ended
+   * children into their parents' signal wait at the start of every tick, and the limits below are enforced atomically by the store.
+   * Absent: a step that returns `children` fails closed (`CHILD_WORKFLOWS_DISABLED`) and nothing is started or settled.
+   * The store must implement `WorkflowChildStore` (the PostgreSQL, MySQL and D1 stores do); otherwise such a step fails with
+   * `CHILD_WORKFLOWS_UNSUPPORTED`.
+   */
+  childWorkflows?: WorkflowChildOptions
 }
 
 
@@ -85,6 +95,9 @@ function validateOptions(args: WorkflowDispatchOptions): void {
   assertTimerDelayWithinLimit("Workflow cancellationGraceMs", grace)
   if (args.random !== undefined && typeof args.random !== "function") throw new WorkflowDefinitionError("Workflow random must be a function")
   if (args.signal !== undefined && !(args.signal instanceof AbortSignal)) throw new WorkflowDefinitionError("Workflow signal must be an AbortSignal")
+  if (args.childWorkflows !== undefined) resolveWorkflowChildLimits(args.childWorkflows)
+  // 0.8.0: the `pinning` option was removed; pinning is the only behaviour. Any value, `false` and `undefined` included, is refused.
+  if ("pinning" in args) throw new WorkflowDefinitionError("The dispatchWorkflows pinning option was removed in 0.8.0. Definition pinning is always on: each instance runs on the version stored with it and is never upcast on claim. Remove the option, register every version that still has running instances, or move instances forward with `xonava workflows migrate`.")
 }
 
 function validNow(now: () => Date): Date {
@@ -258,11 +271,15 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
   const fenced = <T>(operation: Promise<T>): Promise<T> => Promise.race([operation, lifecycle.lost])
 
   let commitAttempted = false
-  const commit = async (next: WorkflowInstance, outcome: ClaimOutcome): Promise<ClaimOutcome> => {
+  const commit = async (next: WorkflowInstance, outcome: ClaimOutcome, children: readonly WorkflowChildStartPlan[] = []): Promise<ClaimOutcome> => {
     await fenced(lifecycle.assertHeld())
     commitAttempted = true
-    return await fenced(args.store.commit(fence, next)) ? outcome : "lease-lost"
+    // Children start in the parent's own commit: one transaction, one fence. `commit` itself never starts a child.
+    const committed = children.length === 0 ? args.store.commit(fence, next) : (args.store as WorkflowStore & WorkflowChildStore).commitWithChildren(fence, next, children)
+    return await fenced(committed) ? outcome : "lease-lost"
   }
+  // The authority the running step resolved from the instance's stored column: the only parent authority a child can be derived from.
+  let parentAuthority: ExecutionAuthorityContext | undefined
 
   const phase: "execute" | "compensate" = instance.status === "compensating" ? "compensate" : "execute"
   const stepName = phase === "compensate" ? instance.compensationStack.at(-1) ?? "" : instance.currentStep
@@ -272,8 +289,7 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
   let work: Promise<unknown> | undefined
   let workSettled = false
   let workOutcome: { readonly ok: true; readonly value: unknown } | { readonly ok: false } | undefined
-  // The instance the step's transition is applied to: carries the decoded
-  // (upcast) variables and the definition version they belong to.
+  // The instance the step's transition is applied to: carries the variables decoded by its pinned definition.
   let current: WorkflowInstance = instance
 
   const failOrRetry = async (retryable: boolean, code: string, message: unknown): Promise<ClaimOutcome> => {
@@ -291,16 +307,40 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
     if (!isStepResult(result)) return await failOrRetry(false, "INVALID_STEP_RESULT", "Workflow step returned an invalid result")
     if (result.kind === "retry") return await failOrRetry(true, "STEP_RETRY", result.error)
     if (result.kind === "fail") return await failOrRetry(false, "STEP_FAILED", result.error)
-    // Step output was produced against the decoded variables of the running
-    // definition; persist them together with that definition's version so a
-    // later claim never re-upcasts a mix of old and new shapes.
+    // Step output was produced against the variables decoded by the instance's pinned definition; the version is unchanged.
     let next: WorkflowInstance
     try { next = applyWorkflowStep(current, result, validNow(now)) } catch (error) {
       // A result with an impossible shape (e.g. a sleep without a wake time) is a step bug, not a lost lease.
       if (error instanceof WorkflowStateError) return await failOrRetry(false, "INVALID_STEP_RESULT", error.message)
       throw error
     }
-    return await commit(next, "advanced")
+    const requested = (result as { children?: readonly WorkflowChildStart[] }).children
+    if (requested === undefined) {
+      try { return await commit(next, "advanced") } catch (error) {
+        // A parent that would complete with children still running fails closed (and its failing commit cancels them), instead of leaving work nothing waits for.
+        if (error instanceof WorkflowChildError && error.childCode === "CHILD_LIVE_AT_COMPLETION") return await failOrRetry(false, error.childCode, error.message)
+        throw error
+      }
+    }
+    return await startChildren(next, requested)
+  }
+
+  const startChildren = async (next: WorkflowInstance, requested: readonly WorkflowChildStart[]): Promise<ClaimOutcome> => {
+    if (args.childWorkflows === undefined) return await failOrRetry(false, "CHILD_WORKFLOWS_DISABLED", "Child workflows are not enabled on this dispatcher")
+    const store = args.store
+    if (!supportsWorkflowChildren(store) || parentAuthority === undefined) return await failOrRetry(false, "CHILD_WORKFLOWS_UNSUPPORTED", "The workflow store does not support child workflows")
+    let plans: readonly WorkflowChildStartPlan[]
+    try {
+      plans = planWorkflowChildren({ parent: instance, parentAuthority: parentAuthority.authority, children: requested, limits: resolveWorkflowChildLimits(args.childWorkflows), definition: (type, version) => args.registry.get(type, version), now: validNow(now) })
+    } catch (error) {
+      if (error instanceof WorkflowStateError) return await failOrRetry(false, "INVALID_STEP_RESULT", error.message)
+      throw error
+    }
+    try { return await commit(next, "advanced", plans) } catch (error) {
+      // A refused start (limit, duplicate key) rolled the whole commit back, so the claim is intact: the step fails, with no child.
+      if (error instanceof WorkflowChildError) return await failOrRetry(false, error.childCode, error.message)
+      throw error
+    }
   }
 
   try {
@@ -308,7 +348,8 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
     let definition: WorkflowDefinition
     let variables: Readonly<Record<string, unknown>>
     try {
-      ({ definition, variables } = args.registry.decode(instance.workflowType, instance.workflowVersion, instance.variables))
+      // Pinned: the target is the instance's own version, so decode never upcasts and never selects another definition (0.8.0).
+      ({ definition, variables } = args.registry.decode(instance.workflowType, instance.workflowVersion, instance.variables, instance.workflowVersion))
     } catch (error) {
       if (error instanceof WorkflowVersionError) {
         // This worker does not know this definition version (for example during
@@ -331,6 +372,7 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
         recordScope: instance.executionScope,
         runDefinitionVersion: definition.version,
       })
+      parentAuthority = runAuthority
       await bounded(revalidateStoredExecutionAuthority(runAuthority, { kind: "workflow", id: instance.id, type: instance.workflowType, version: instance.workflowVersion }, args.authorityRevalidator, controller.signal))
     } catch (error) {
       // "Could not revalidate" is retried within the step's retry policy; every other authority failure is permanent.
@@ -344,7 +386,7 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
       }
       throw error
     }
-    current = { ...instance, workflowVersion: definition.version, variables }
+    current = { ...instance, variables }
     // Own properties only: a step named "constructor" or "__proto__" must not resolve to something inherited from Object.prototype.
     step = Object.hasOwn(definition.steps, stepName) ? definition.steps[stepName] : undefined
     if (!step || (phase === "compensate" && typeof step.compensate !== "function")) {
@@ -375,9 +417,18 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
         if (isValidSignal(delivered, instance.id, waitingSignal)) signal = delivered
       }
     }
+    let childResult: WorkflowChildResult | undefined
+    if (signal !== undefined && isWorkflowChildSignalName(signal.name)) {
+      // Resumed by a child's result: build it from the child's own row and check the link, or fail closed (a forged or foreign receipt).
+      const key = workflowChildKeyOfSignalName(signal.name)
+      const child = key === null ? null : await bounded(args.store.get(workflowChildId(instance.id, key), { signal: controller.signal }))
+      childResult = buildWorkflowChildResult(instance, signal, child) ?? undefined
+      if (childResult === undefined) return await failOrRetry(false, "CHILD_RESULT_INVALID", "The child workflow result does not match a child of this workflow")
+    }
     const context = createWorkflowContext({
       instanceId: instance.id, executionScope: instance.executionScope, authority: runAuthority, attempt, variables,
       ...(signal !== undefined ? { signal } : {}),
+      ...(childResult !== undefined ? { childResult } : {}),
       datasource: step.datasource, executionSignal: controller.signal, deadline: validNow(now).getTime() + timeoutMs, assertLease: lifecycle.assertHeld,
     })
     const running = step
@@ -443,6 +494,12 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
   // The stop signal gates new work: claiming and counting fail before their I/O once it fires. A claim that is already held is
   // still handed back below (a deliberate, documented post-abort call), so no attempt is lost to a shutdown.
   const gated = guardStop(args.store, WORKFLOW_STORE_IO, args.signal, clock)
+  // Ended children are settled first, so a parent a child just resumed is claimed in this same tick. A settle failure never blocks dispatch.
+  if (args.childWorkflows !== undefined && supportsWorkflowChildren(args.store)) {
+    await settleWorkflowChildren(args.store, { now: validNow(now) }).catch((error: unknown) => {
+      if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.child_settle_failed", severity: "warn", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", errorName: error instanceof Error ? error.name : "unknown" }) })
+    })
+  }
   const claimSpan = startSpan(args.tracing, SPAN_NAMES.workflowClaim, { kind: "internal" })
   let claims: Awaited<ReturnType<WorkflowStore["claimDue"]>>
   try {

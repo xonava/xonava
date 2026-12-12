@@ -144,9 +144,11 @@ describe("custom durable codec fields", () => {
     durableCodecs: codecs as never,
   })
 
-  it("fails closed until codecs are applied by the persistence mapping", () => {
-    expect(() => defineEntity<Record<string, unknown>>(withCustom({ money: codec }))).toThrow(ConfigurationError)
-    expect(() => defineEntity<Record<string, unknown>>(withCustom({ money: codec }))).toThrow(/not yet supported/)
+  it("compiles, and carries its codecs on the descriptor persistence reads", () => {
+    const compiled = defineEntity<Record<string, unknown>>(withCustom({ money: codec }))
+    expect(compiled.entity.durableCodecs).toEqual({ money: codec })
+    expect(Object.isFrozen(compiled.entity.durableCodecs)).toBe(true)
+    expect(defineEntity<Record<string, unknown>>(base()).entity.durableCodecs).toBeUndefined()
   })
 
   it("requires encode/decode functions, not just a truthy registry entry", () => {

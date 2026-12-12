@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -202,7 +202,17 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     updatedAt: ms("updated_at").notNull().default(NOW),
     resumeSignalId: id("resume_signal_id", 100),
     authority: mediumtext("authority"),
-  })
+    parentId: id("parent_id", 100),
+    childKey: id("child_key", 64),
+    depth: int("depth").notNull().default(0),
+    settlePendingAt: ms("settle_pending_at"),
+    hasChildren: boolean("has_children").notNull().default(false),
+    rootId: id("root_id", 100),
+    treeSize: int("tree_size").notNull().default(0),
+  }, (t) => [
+    unique(`${names.workflows}_parent_key_uq`).on(t.parentId, t.childKey),
+    index(`${names.workflows}_settle_idx`).on(t.settlePendingAt),
+  ])
 
   const workflowSignals = table(names.workflowSignals, {
     id: id("id", 100).notNull(),

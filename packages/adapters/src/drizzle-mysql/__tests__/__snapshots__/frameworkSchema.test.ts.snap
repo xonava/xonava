@@ -262,6 +262,15 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "column updated_at datetime(3) [MySqlDateTime] not null default (UTC_TIMESTAMP(3))",
     "column resume_signal_id varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn]",
     "column authority mediumtext [MySqlText]",
+    "column parent_id varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn]",
+    "column child_key varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn]",
+    "column depth int [MySqlInt] not null default 0",
+    "column settle_pending_at datetime(3) [MySqlDateTime]",
+    "column has_children boolean [MySqlBoolean] not null default false",
+    "column root_id varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn]",
+    "column tree_size int [MySqlInt] not null default 0",
+    "index workflows_settle_idx (settle_pending_at)",
+    "unique workflows_parent_key_uq (parent_id, child_key)",
   ],
 }
 `;

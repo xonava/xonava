@@ -85,7 +85,7 @@ describe("the I/O port inventory", () => {
   it("covers every port the framework adapters implement", () => {
     expect(ports.map(([name]) => name)).toEqual([
       "repository", "atomicBatch", "cache", "rateLimitStore", "idempotency", "outboxSink", "auditSink", "auditRetention", "outboxStore", "eventPublisher",
-      "deliveryRetention", "inbox", "lease", "jobStore", "jobRetention", "jobAdmin", "workflowAdmin", "outboxAdmin", "jobAdminBatch", "workflowAdminBatch", "outboxAdminBatch", "jobProgress", "scheduleStore", "workflowStore", "workflowSignalRetention",
+      "deliveryRetention", "inbox", "lease", "jobStore", "jobRetention", "jobAdmin", "workflowAdmin", "outboxAdmin", "jobAdminBatch", "workflowAdminBatch", "outboxAdminBatch", "jobProgress", "scheduleStore", "workflowStore", "workflowChildStore", "workflowSignalRetention",
       "sequenceStore", "temporalHistory", "sourceLag",
     ])
     expect(methods.length).toBeGreaterThanOrEqual(90)
@@ -109,14 +109,15 @@ describe("the I/O port inventory", () => {
       jobStore: Object.fromEntries(["enqueue", "getById", "getByCorrelationId", "getLatestPriorScheduleExecution", "getByIdempotencyKey", "claimDue", "start", "renewLease", "markSucceeded", "markRetrying", "markFailed", "release", "cancel", "findPending", "countWithoutAuthority"].map((method) => [method, { field: 0 }])),
       jobRetention: { prune: 1 },
       jobAdmin: { list: { field: 0 }, requeue: { field: 0 } },
-      workflowAdmin: { list: 1, reopenCompensation: 2 },
+      workflowAdmin: { list: 1, reopenCompensation: 2, migrateVersion: 2 },
       outboxAdmin: { list: 1, requeue: 1 },
       jobAdminBatch: { requeue: { field: 0 }, cancel: { field: 0 }, prune: { field: 0 } },
-      workflowAdminBatch: { reopenCompensation: { field: 0 } },
+      workflowAdminBatch: { reopenCompensation: { field: 0 }, migrateVersion: { field: 0 } },
       outboxAdminBatch: { requeue: { field: 0 }, prune: { field: 0 } },
       jobProgress: { read: 1, write: 3 },
       scheduleStore: { claimDueSchedules: { field: 0 }, advanceSchedule: { field: 0 }, releaseSchedule: { field: 0 }, renewScheduleLease: { field: 0 }, clearScheduleQuarantine: 1 },
       workflowStore: { start: 1, get: 1, claimDue: 1, countWithoutAuthority: 0, assertLease: 1, renewLease: 2, commit: 2, deliverSignal: 2, cancel: 2, getSignal: 2, getSignalById: 2 },
+      workflowChildStore: { commitWithChildren: 3, listUnsettledChildren: 1, markChildSettled: 1, listChildren: 2 },
       workflowSignalRetention: { prune: 1 },
       sequenceStore: { next: 3 },
       temporalHistory: { append: 1, saveSnapshot: 1, latestSnapshot: 2, revisions: 2 },

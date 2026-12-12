@@ -87,6 +87,9 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | D1         | `0012_assertion_retention.sql`         | Yes (0.6.1; the schema version check lists it); adds `created_at_ms` to `idempotency_assertions` (map it as `createdAtMs`; the Drizzle export does), which the batches now stamp and the guard retention prune reads; apply it after `0011` (see [Upgrading to 0.6.1](#upgrading-to-061-d1-guard-row-retention)) |
 | MySQL      | `0012_quarantine_and_retention.sql`    | Yes (0.4.5; the schema version check lists it); adds `quarantined_at` and `quarantine_reason` to `schedules`, which the schedule store reads, and `closed_at` and `closed_reason` to `workflow_signals` with the key that excludes closed receipts (the workflow store reads them; the key swap rebuilds that index), and `created_at` to `outbox` (`DATETIME(3) NOT NULL DEFAULT (UTC_TIMESTAMP(3))`, backfilled from `occurred_at`; needs MySQL 8.0.13 or later); apply it once, after `0011` |
 | MySQL      | `0013_idempotency_scope_width.sql`     | Yes (0.5.0; the schema version check lists it); widens `idempotency.scope`, `jobs.idempotency_scope` and `outbox.idempotency_scope` from `VARCHAR(255)` to `VARCHAR(512)` (a tenant HTTP write scope holds the tenant's scope id twice). Rebuilds the `(scope, key)` keys in place (plan the window on large tables); `(512 + 255) x 4 = 3068` bytes stays within InnoDB's 3072-byte key limit. Apply it after `0012`, before 0.5.0 workers write |
+| PostgreSQL | `0012_workflow_children.sql`           | Yes (0.8.0, opt-in; the schema version check lists it); adds `parent_id`, `child_key`, `depth`, `settle_pending_at` and `root_id` to `workflows` with a unique key on (`parent_id`, `child_key`) and an index on `settle_pending_at` (the workflow store reads and writes them on every commit); apply it after `0011` |
+| MySQL      | `0014_workflow_children.sql`           | Yes (0.8.0, opt-in; the schema version check lists it); adds `parent_id`, `child_key`, `depth`, `settle_pending_at`, `root_id`, `tree_size` and `has_children` (set when an instance starts its first child; the cancel cascade skips the gap-locking scan by `parent_id` for instances that never had one) to `workflows` with a unique key and an index (instant column adds on MySQL 8.0.12 or later); apply it once, after `0013` |
+| D1         | `0013_workflow_children.sql`           | Yes (0.8.0, opt-in; the schema version check lists it); adds `parent_id`, `child_key`, `depth`, `settle_pending_at_ms` and `root_id` to `framework_workflows` with a unique index and two indexes; apply it once, after `0012` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -213,6 +216,45 @@ Integration tests check them against the shipped migrations on every database. L
   drizzle-kit migration.
 - **D1 text primary keys** are declared `NOT NULL` by drizzle-kit; the reference files leave them nullable
   (SQLite's legacy rule). The stores never write a `NULL` key, so both behave the same.
+
+### Upgrading to 0.8.0: workflow definition pinning
+
+**What fails now.** Definition pinning is the only behaviour and the `pinning` option of `dispatchWorkflows` is gone. Passing
+it at all (`true`, `false` or `undefined`) fails with `WorkflowDefinitionError` ("The dispatchWorkflows pinning option was
+removed in 0.8.0 ...") before anything is claimed, the way 0.5.0 refused `retryable-transaction` and 0.6.0 refused
+`scope.idempotency`. Each instance runs on the definition version stored with it (`workflow_version`) and on no other; the
+dispatcher no longer upcasts a claimed instance to the newest registered version and no longer persists an upcast.
+`registry.decode` and `planWorkflowMigration` still upcast, which is how an instance moves forward (`workflows migrate`).
+
+**Who is affected.** A deployment that relied on upcast-on-claim: it registered a new version and let the dispatcher carry
+running instances onto it, usually with the old versions no longer registered. After the upgrade such an instance is held
+(`deferred`, `workflow.dispatch.version_deferred`) because its stored version is unknown to the workers. Deployments that
+already ran with `pinning: true` only have to remove the option.
+
+**No schema change.** The pin is the existing `workflow_version` column: there is no migration to apply on PostgreSQL,
+MySQL or D1, and the schema version check is unchanged.
+
+**Instances that already exist.** An existing row is pinned to the `workflow_version` it stores, with no backfill and no
+guess: that is the version the 0.7 dispatcher last committed its variables under (the version it was started on, or the
+newest registered version at its latest step if it was upcast). Before upgrading, check which versions non-terminal rows
+carry:
+
+```sql
+SELECT workflow_type, workflow_version, status, count(*) FROM workflows
+WHERE status NOT IN ('succeeded','failed','cancelled','compensation_failed') GROUP BY 1, 2, 3;
+```
+
+**How to migrate.**
+
+1. Remove `pinning` from every `dispatchWorkflows` call.
+2. Register every version that still has running instances in every worker (`createWorkflowRegistry(upcasters)` with all
+   versions), and start new instances with `startRegisteredWorkflow({ store, registry }, input)`.
+3. Or move the instances forward before upgrading: add `registry` to the workflow ports of the operations config and run
+   `xonava workflows migrate <instance-id> --to-version <n> --yes` (or the `workflows.migrate` action). It needs an
+   upcaster chain from the stored version, a target that defines the instance's current step, and an authority that
+   allows the target version; it is audited like every operator action.
+4. A worker that does not know an instance's pinned version hands it back (`deferred`); a rolling deploy therefore
+   needs the old version registered in the new workers until the instances on it have finished or been migrated.
 
 ### Upgrading to 0.7.0: strict effect typing
 
@@ -530,11 +572,16 @@ These differences are intentional. The differential suites accept exactly these 
   `execute` is not an effect and runs once per attempt under whole-operation retry, so issue it as a `commit-only` effect
   (or make it idempotent and issue it as `retry-safe`). A `retry-safe` effect is trusted to be idempotent: core runs it once
   per attempt and cannot check that.
-- **No savepoints.** A nested operation can never commit on its own: a failed child aborts the whole root
-  transaction, even when the parent catches the error (the `abort-parent` invariant in
-  [operations](spec/operations.md#nested-atomicity-abort-parent-normative)). A child that must be able to fail
-  independently runs as a separate top-level operation. Opt-in savepoints on PostgreSQL and MySQL remain
-  future work.
+- **Savepoints are opt-in and PostgreSQL and MySQL only.** Without `savepoints: true` an operation is one unit: a failed
+  nested operation aborts the whole root transaction even when the parent catches the error (the `abort-parent`
+  invariant in [operations](spec/operations.md#nested-atomicity-abort-parent-normative)). With it, `operation.savepoint`
+  drops one step's work ([spec](spec/operations.md#savepoints-normative)). D1 and any atomic-batch operation are
+  refused before any I/O. Limits: two savepoints on one transaction at the same time are refused, not serialized;
+  retry-safe effects registered in a step are held until the outermost step succeeds, so they run later than outside a
+  step; effects that act outside the database (a call made directly in user code) are not undone by a rollback; on MySQL
+  a rollback to a savepoint does not undo changes to non-transactional tables or DDL, and a deadlock destroys the whole
+  transaction, so a failed rollback is fatal and the operation is retried (when it declares `retry`) rather than
+  continued; savepoints use one level of `maxNestingDepth`.
 - **Driver errors.** Drizzle adapters report any non-framework error that escapes a transaction as
   a framework error with driver detail removed (`PersistenceError` when the failure is not recognised).
   Persistence errors carry a stable `classification` (`deadlock`, `serialization_failure`, `lock_timeout`,
@@ -651,7 +698,24 @@ None at present.
 
 ## Entities, queries, and idempotency
 
-- **Custom fields with durable codecs** are rejected. Persistence does not apply the codecs on write or read.
+- **Durable codec fields** are encoded on every write and decoded on every read by the persistence mapping (see
+  [spec/serialization-and-formats.md](spec/serialization-and-formats.md#durable-codecs-in-persistence)). What remains
+  outside that:
+  - Raw datasource access (`InfrastructureRawDataAccessCapability`, SQL you write) sees and writes the stored
+    (encoded) form; no codec runs there.
+  - A codec's `preserves` declaration is an attestation by the codec's author. It is checked for shape and
+    consistency, never by running the codec, so a codec that declares `order: true` and does not preserve order
+    produces wrong results rather than an error.
+  - A predicate literal, a cursor value, a semantic atomic-batch command value, an ABAC policy literal and an
+    audit or outbox image carry the encoded form, not the domain value. Repositories take and return the domain form.
+  - A relation `localKey`, a primary key, tenant, version, soft-delete and entity-scope field cannot be a codec field.
+  - `searchableColumns` never accepts a codec field; `contains`, `startsWith`, `endsWith`, `isEmpty`, `isNotEmpty`,
+    `isTrue`, `isFalse`, `includesAny` and `includesAll` are refused on one. `eq`, `neq` and `in` need
+    `preserves.equality`; `gt`, `gte`, `lt`, `lte` and `between`, and sorts and cursor pagination, need `preserves.order`.
+  - A provider that does not declare `capabilities.durableCodecs` is refused (`ConfigurationError`) for an entity
+    with codec fields. The three Drizzle providers declare it.
+  - A codec field in OpenAPI needs the codec's `encodedSchema`; without it document generation fails. The
+    `scalar: custom` descriptor path stays unsupported.
 - **List totals are opt-in.** Offset pagination returns `rowCount` only when the plan sets `includeTotal: true`;
   cursor pages never carry a total (use `pageInfo.hasNextPage` and `pageInfo.hasPreviousPage`). Repositories may
   offer `countUpTo(filter, limit)`, and the HTTP list handler uses it to check `queryLimits.maxCount` with a
@@ -743,6 +807,24 @@ None at present.
 
 - **Buffered signals** are kept pending and consumed, at most once and oldest first, by the next `wait`
   for that name. Consumption is atomic with that `wait`'s commit.
+- **Definition pinning is always on (0.8.0).** A claimed instance runs on the version stored with it and is never
+  upcast by the dispatcher; the `pinning` option was removed and is refused. See
+  [Upgrading to 0.8.0: workflow definition pinning](#upgrading-to-080-workflow-definition-pinning).
+- **A held instance is held, not failed.** An instance whose pinned version no worker registers is
+  handed back without consuming an attempt, once per lease, and reported as `workflow.dispatch.version_deferred`
+  each time. It stays that way until a worker registers the version or an operator runs
+  `workflows migrate`; alert on the telemetry event, because nothing else changes.
+- **A migration moves forward only, and only between runs.** `compensating` and terminal instances are refused (a
+  compensating instance finishes on the version whose steps it compensates), a downgrade is refused, and an instance a
+  worker holds (a live lease) is refused and has to be retried. An instance whose authority is `"exact"` for another
+  version cannot be migrated: the authority is never widened or replaced; start a new instance or issue the workflow
+  with `definitionVersionRule: "at-least"`.
+- **A migration needs an upcaster for every version step**, including an identity upcaster when only the code changed,
+  and the target must define the instance's current step and a `compensate` handler for each step on its stack.
+- **`workflows list` does not filter by version.** Read `workflowVersion` of the rows (`--json`) to find the instances
+  still pinned to an old version.
+- **Atomic-batch ports (D1) check the lease when the migration is planned**; a worker that claims the instance after
+  that moves the revision, which the batch pins, so the migration is planned again and not applied.
 
 ## Cache and rate limiting
 
@@ -785,3 +867,12 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **Listing order** is by id (jobs newest first, workflow instances and outbox deliveries ascending), not by creation time of the work; a row inserted behind the cursor while paging is not shown in that listing.
 - **Cancelling a job with a live lease** requires `--force` and fences the worker out; work the worker already did is not undone.
 - The CLI is not a daemon and keeps no state: scripts must read the exit code (and `--json`) of each command.
+
+## Child workflows (0.8.0, opt-in)
+
+- **Results reach the parent on the next dispatcher tick**, not in the child's own commit (delivery through the parent's signal wait keeps lock order parent before child). Latency is one tick plus the claim of the parent. Delivery scans the children that still carry the delivery mark (index `settle_pending_at`), oldest first and at most 50 per tick, so a very large number of ended-but-undelivered children is worked off over several ticks and the scan costs about the number of live and undelivered children.
+- **Each result is delivered once per receipt.** A crash between the delivery and clearing the mark repeats the delivery; that is a duplicate receipt and wakes the parent once. The duplicate check is by receipt, so if the receipt itself was pruned (signal retention, at least 24 hours after it settled) before the mark was cleared, a repeat would store a fresh receipt for a parent that has already moved on; the receipt is then pending for a wait on that child's signal name, which nothing waits on again.
+- **No foreign key from `parent_id` to `workflows(id)`.** The framework never deletes an instance, and an operator who deletes rows by hand can orphan children: a child whose parent row is gone is run and settled like any other and its result delivery stores nothing.
+- **Limits.** `maxDepth` bounds the chain, `maxChildrenPerParent` the direct children of one parent and `maxTreeSize` (default 256, ceiling 10000) all descendants of one root, each counting ended children too, so a tree never exceeds `maxTreeSize`; choose it for the worst case you accept. A commit that starts children takes the root's row lock before the parent's, so heavy fan-out under one root serializes on that root. Cancelling a tree is capped at 64 levels per commit on PostgreSQL and MySQL, which the maximum depth stays far below.
+- **A parent cannot complete with a child that has not ended** (`CHILD_LIVE_AT_COMPLETION`): the step fails and its failing commit cancels the live children. Wait for every child you start before returning `complete`.
+- **Child and parent definitions are resolved by type and version when the parent's step runs**; a child definition that is not registered in that process fails the parent's step (the child is not inserted). Definition pinning, when enabled, applies to a child exactly as to any other instance.

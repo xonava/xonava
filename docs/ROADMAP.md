@@ -161,12 +161,23 @@ Five themes, each additive behind an opt-in in a `0.6.x` patch where it can be, 
 | **Operations CLI** | Jobs, workflows and the outbox are inspected with SQL. | A `xonava` CLI that lists, inspects, retries, cancels and prunes jobs, workflows and outbox messages through the same ports and authorization as the application. |
 | **OpenFeature alignment** | Feature flags have their own provider interface. | An OpenFeature provider bridge in adapters, evaluation context derived from the operation context, and no OpenFeature dependency in core. |
 
-## After 0.7
+## 0.8.0 — Durability
+
+Four themes, each additive behind an opt-in in a `0.7.x` patch where it can be, with the defaults flipped in 0.8.0.
+
+**Shipped** in 0.8.0 (2026-12-12), with definition pinning as the only dispatch behaviour. Savepoints are refused on D1, and child workflows are opt-in per dispatcher (known limitations).
+
+| Theme | Today | 0.8.0 |
+|---|---|---|
+| **Opt-in savepoints** | An operation is one unit: a failed step rolls back everything, and stores' own `BEGIN`/`COMMIT` are mapped to internal savepoints that operations cannot use. | An operation can run a step inside a savepoint; when the step fails, its writes, effects, audit entries and outbox messages are dropped together and the operation continues. Adapters that cannot prove a savepoint (D1) refuse it before any I/O. |
+| **Persistence codecs** | Custom fields with durable codecs are rejected because persistence does not apply the codecs on write or read. | Persistence applies a field's durable codec on every write and read, in CRUD, atomic batch, includes and the typed client; predicates and sorts on a codec field are allowed only when the codec declares that equality or order is preserved, and are refused otherwise. |
+| **Child workflows** | A workflow can only signal other instances; starting and awaiting a sub-process is hand-written with jobs and signals. | A workflow step starts a child workflow in the same transaction, with authority no wider than the parent's; the parent is resumed with the child's result, failure or cancellation, cancelling the parent cancels its children, and both are fenced by the existing token. |
+| **Workflow definition pinning** | Instances record a model version and state upcasters migrate state, but a deployment that changes a definition changes the running instances' behaviour. | Each instance is pinned to the definition version that started it; the registry holds several versions, the dispatcher runs each instance on its pinned version, an instance moves to a newer version only through an explicit, upcasted migration, and an instance whose pinned version is not registered is refused, never run on another. |
+
+## After 0.8
 
 Ordered by value once the hardening is done:
 
-- **Durability.** Opt-in savepoints, persistence codecs, child workflows, and workflow definition pinning on top of the
-  existing state upcasters.
 - **Differentiators.** Authorized live queries fed by the outbox, PostgreSQL row-level security generated from ABAC
   policies, a libSQL adapter, compiled predicates and indexed policy bundles with published benchmarks.
 - **1.0.** Frozen persistence schemas and wire formats, API reports in CI, an external review of the ABAC compiler,

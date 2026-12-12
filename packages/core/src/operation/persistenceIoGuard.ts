@@ -21,6 +21,9 @@ export function guardPersistenceIo<T extends PersistenceProvider>(persistence: T
   if (existing !== undefined && existing.signal === bound.signal && existing.deadline === bound.deadline) return persistence
   const repositories = new WeakMap<object, unknown>()
   const read = (property: string | symbol): unknown => {
+    // A savepoint is opened by `operation.savepoint(...)`, which drops the step's effects with its writes. A guarded view is what
+    // user code sees, so it never offers the provider's own `runInSavepoint`: calling it would roll writes back and keep effects.
+    if (property === "runInSavepoint") return undefined
     const value: unknown = Reflect.get(persistence, property, persistence)
     if (typeof value !== "function") return value
     if (property === "repository") {

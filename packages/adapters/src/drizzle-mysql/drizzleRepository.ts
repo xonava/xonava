@@ -4,7 +4,7 @@ import type {AnyMySqlTable,MySqlColumn} from "drizzle-orm/mysql-core"
 import type {MySql2Database} from "drizzle-orm/mysql2"
 import {ConfigurationError,ConflictError,NotFoundError,OptimisticConcurrencyError,Predicate,ValidationError,type PredicateNode} from "@xonava/core/domain"
 import { assertEntityVersion, assertEntityVersionCanIncrement } from "@xonava/core/serialization"
-import { assertRepositoryReadConsistency, assertRepositoryReadSource, assertVersionedWriteHasExpectedVersion, type RepositoryReadSource, type DeleteOptions, type EntityDescriptor, type UnversionedEntityDescriptor, type UnversionedRepository, type UpdateWhereOptions, type VersionedEntityDescriptor, type VersionedRepository } from "@xonava/core/persistence"
+import { assertRepositoryReadConsistency, assertRepositoryReadSource, assertVersionedWriteHasExpectedVersion, withDurableCodecs, type RepositoryReadSource, type DeleteOptions, type EntityDescriptor, type UnversionedEntityDescriptor, type UnversionedRepository, type UpdateWhereOptions, type VersionedEntityDescriptor, type VersionedRepository } from "@xonava/core/persistence"
 import type { ListResult, QueryOptions } from "@xonava/core/query"
 import {validateQueryPlan} from "@xonava/core/query"
 import type {InternalDynamicRepository} from "../repository/dynamicRepository"
@@ -28,7 +28,7 @@ const guard=(filter:PredicateNode|undefined,operation:string)=>{if(!filter)throw
 export function createDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:MySqlDatabaseLike;table:AnyMySqlTable;entity:VersionedEntityDescriptor<T>;columnMap:DrizzleColumnMap;maxPageSize?:number;mysqlBinaryCollation?:boolean;constraintMap?:Record<string,string>;schemaGuard?:SchemaGuard;readSource?:RepositoryReadSource;inTransaction?:boolean}):VersionedRepository<T,TId>
 export function createDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:MySqlDatabaseLike;table:AnyMySqlTable;entity:UnversionedEntityDescriptor<T>;columnMap:DrizzleColumnMap;maxPageSize?:number;mysqlBinaryCollation?:boolean;constraintMap?:Record<string,string>;schemaGuard?:SchemaGuard;readSource?:RepositoryReadSource;inTransaction?:boolean}):UnversionedRepository<T,TId>
 export function createDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:MySqlDatabaseLike;table:AnyMySqlTable;entity:EntityDescriptor<T>;columnMap:DrizzleColumnMap;maxPageSize?:number;mysqlBinaryCollation?:boolean;constraintMap?:Record<string,string>;schemaGuard?:SchemaGuard;readSource?:RepositoryReadSource;inTransaction?:boolean}):InternalDynamicRepository<T,TId>{
-  return withSchemaGuard(buildDrizzleMySqlRepository<T,TId>(args),args.schemaGuard)
+  return withSchemaGuard(withDurableCodecs(buildDrizzleMySqlRepository<T,TId>(args),args.entity,"domain"),args.schemaGuard)
 }
 
 function buildDrizzleMySqlRepository<T extends Row,TId=string>(args:{db:MySqlDatabaseLike;table:AnyMySqlTable;entity:EntityDescriptor<T>;columnMap:DrizzleColumnMap;maxPageSize?:number;mysqlBinaryCollation?:boolean;constraintMap?:Record<string,string>;schemaGuard?:SchemaGuard;readSource?:RepositoryReadSource;inTransaction?:boolean}):InternalDynamicRepository<T,TId>{

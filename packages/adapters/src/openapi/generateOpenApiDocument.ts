@@ -46,7 +46,7 @@ function writableFields(resource: OpenApiCrudResource, action: "create" | "updat
 function recordProperties(definition: RelationTargetDefinition): Mutable {
   const { entity } = definition
   const properties: Mutable = {}
-  for (const field of Object.keys(entity.fields).sort()) properties[field] = fieldSchema(entity.name, field, entity.fields[field]!)
+  for (const field of Object.keys(entity.fields).sort()) properties[field] = fieldSchema(entity.name, field, entity.fields[field]!, entity.durableCodecs)
   return properties
 }
 
@@ -106,7 +106,7 @@ function inputSchema(resource: OpenApiCrudResource, action: "create" | "update")
   const { entity } = resource.definition
   const fields = writableFields(resource, action)
   const properties: Mutable = {}
-  for (const field of fields) properties[field] = fieldSchema(entity.name, field, entity.fields[field]!)
+  for (const field of fields) properties[field] = fieldSchema(entity.name, field, entity.fields[field]!, entity.durableCodecs)
   const required = action === "create" ? fields.filter((field) => entity.fields[field]!.nullable !== true) : []
   return {
     type: "object",

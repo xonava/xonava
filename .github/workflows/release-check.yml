@@ -26,8 +26,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Every share and the summary must use one run ID: the differential seed is derived from it.
-  FRAMEWORK_CONFORMANCE_RUN_ID: release-${{ github.run_id }}-${{ github.run_attempt }}
+  # Every share and the summary must use one run ID: the differential seed is derived from it. The run ID deliberately
+  # omits run_attempt: a re-run of failed jobs (attempt 2) must find the evidence of the shares that passed in attempt 1,
+  # which the summary reads from .release-check/<run ID>/shards/. The seed stays the same across attempts, so re-runs are deterministic.
+  FRAMEWORK_CONFORMANCE_RUN_ID: release-${{ github.run_id }}
 
 jobs:
   d1:

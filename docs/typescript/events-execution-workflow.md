@@ -4,6 +4,8 @@
 
 Register versioned definitions before dispatch. Store implementations come from certified adapters. Handle stale claim/version errors as concurrency outcomes, not generic retries. Workflow durable values are bounded; use `defineWorkflow` and `createWorkflowRegistry`, then dispatch only with a fenced `WorkflowStore`. Workflow steps receive `executionSignal`, `deadline`, and `assertLease`; observe cancellation and re-fence immediately before external effects. `dispatchWorkflows` defaults to a 30-second step timeout (hard maximum five minutes), serializes lease renewal, and bounds claim batches. Do not perform non-idempotent external work under an assumption of exactly-once delivery.
 
+**Definition pinning (always on since 0.8.0; the `pinning` option was removed and is refused).** Register every live version of a workflow type in one registry: `dispatchWorkflows` runs each instance on the definition version stored with it and is never upcast by the dispatcher; one whose version the worker does not register is handed back (`deferred`) and never run on another version. Start instances with `startRegisteredWorkflow({ store, registry }, input)`, which refuses an unregistered version or step. An instance moves to a newer version only through `planWorkflowMigration` and the store's `migrateVersion`, which the operator action `workflows.migrate` (`xonava workflows migrate <instance-id> --to-version <n> --yes`) wraps with authorization and audit: it upcasts the variables through the registry's upcasters, refuses a downgrade, a missing upcaster, a target that does not define the current step and an authority that does not allow the target version, and applies as a compare-and-set that a worker's claim beats. See [workflow](../spec/workflow.md#definition-pinning-normative) and [Upgrading to 0.8.0](../KNOWN-LIMITATIONS.md#upgrading-to-080-workflow-definition-pinning).
+
 ## Idempotency retention
 
 The PostgreSQL, MySQL and D1 idempotency stores implement `IdempotencyRetentionPort`. Nothing is deleted unless you call `prune`. Run it on a schedule, for example from a job:
@@ -154,6 +156,27 @@ const { deleted } = await workflowStore.prune({ olderThanMs: 30 * 24 * 60 * 60 *
 - A pruned id is free again: delivering it to a live instance stores a new receipt. Keep the window longer than any producer retries a signal for.
 - The retention runner calls it through `workflowSignalRetentionPrune(workflowStore, { olderThanMs })`.
 - PostgreSQL `0011`, D1 `0011` and MySQL `0012` add the columns and indexes; apply them before you run 0.4.5 workers. See [upgrading to 0.4.5](../KNOWN-LIMITATIONS.md#upgrading-to-045-quarantine-and-retention-columns).
+
+## Child workflows
+
+A step can start child workflows and wait for their result. It is opt-in: give the dispatcher `childWorkflows` (the PostgreSQL, MySQL and D1 workflow stores support it after migrations `0012`, `0014` and `0013`).
+
+```ts
+import { dispatchWorkflows, workflowChildSignalName } from "@xonava/core/workflow"
+
+// parent step: starts "ship" in the SAME commit as this transition, then waits for its result
+execute: async (context) => context.childResult
+  ? { kind: "complete", variables: { shipped: context.childResult.outcome === "succeeded" } }
+  : { kind: "wait", signal: workflowChildSignalName("ship"), children: [{ key: "ship", workflowType: "shipment", workflowVersion: 1, variables: { orderId } }] }
+
+await dispatchWorkflows({ store, registry, workerId, claimLimit: 20, leaseDurationMs: 30_000, childWorkflows: { maxDepth: 4, maxChildrenPerParent: 32, maxTreeSize: 256 } })
+```
+
+- The child runs in the parent's scope with authority derived from the parent's by core (never wider, never taken from the step); `children` entries accept only `key`, `workflowType`, `workflowVersion` and `variables`.
+- No child exists unless the parent's fenced commit succeeds; a retried step cannot start a child twice (the id is `wfchild:<parentId>:<key>`).
+- The parent resumes with `context.childResult` (`outcome` is `succeeded`, `failed` or `cancelled`, plus the child's `variables` or `failure`). Core delivers it on the next tick through the parent's signal wait, and builds it from the child's own row.
+- Cancelling the parent (or the parent failing or compensating) cancels its live children at every depth in the same transaction. A parent cannot complete while a child has not ended (`CHILD_LIVE_AT_COMPLETION`): wait for every child you start.
+- Past `maxDepth`, `maxChildrenPerParent` or `maxTreeSize` (all descendants of the root) the step fails closed with `CHILD_DEPTH_EXCEEDED` / `CHILD_LIMIT_EXCEEDED` / `CHILD_TREE_LIMIT_EXCEEDED`. `xonava workflows get <id>` shows the parent and children. See the [specification](../spec/workflow.md#child-workflows-normative).
 
 ## Outbox table retention
 

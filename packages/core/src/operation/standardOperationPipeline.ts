@@ -5,7 +5,9 @@ import { runAfterCommitHooks } from "./hooks"
 import { classifyAuditValue, defaultAuditSanitizer, type AuditRecord } from "../events/durability/audit"
 import type { InteractiveTransactionProvider } from "../persistence/provider"
 import { supportsInteractiveTransactions } from "../persistence/provider"
-import { AuditActorMissingError, AuditSinkMissingError, ConfigurationError, OutboxSinkMissingError, TransactionRolledBackError } from "../domain"
+import { declaresSavepoints } from "../persistence/savepoint"
+import { createSavepointScope } from "./operationSavepoint"
+import { AuditActorMissingError, AuditSinkMissingError, ConfigurationError, OutboxSinkMissingError, TransactionRolledBackError, UnsupportedCapabilityError } from "../domain"
 import type { StandardOperationDefinition, StandardAtomicityMode } from "./operationDefinition"
 import { requireRuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import { runAtomicBatchOperation } from "./atomicBatchOperationPipeline"
@@ -40,6 +42,11 @@ export async function runStandardOperation<TInput, TResult>(args: {
   assertExecutionActive(args.operation.signal, args.operation.deadline, args.operation.services.clock)
   if (args.nested !== true) assertRequestBoundToOperation(args.operation, args.definition.key)
   const mode = resolveMode(args.definition)
+  // An operation that opts in to savepoints on a provider that cannot prove them is refused here, before authorization or any I/O.
+  const usesSavepoints = args.definition.kind === "mutation" && args.definition.atomicity?.kind === "standard" && args.definition.atomicity.savepoints === true
+  if (usesSavepoints && !declaresSavepoints(args.operation.persistence)) {
+    throw new UnsupportedCapabilityError(`Operation ${args.definition.key} declares atomicity.savepoints, but its persistence provider does not declare transaction.savepoint as proven`)
+  }
   requireRuntimeCapabilities(args.operation, args.definition.requiredRuntimeCapabilities)
   const joinedParent = args.joinedParent
   if (joinedParent && args.definition.execution !== undefined) throw new ConfigurationError(`Operation ${args.definition.key} manages its own transaction retries and cannot run inside another transaction.`)
@@ -72,18 +79,20 @@ export async function runStandardOperation<TInput, TResult>(args: {
     // A joined child's user code sees the parent's transaction only while the
     // parent's execute is running; afterwards every call fails closed.
     const joinedScope = args.joinedScope
-    const joinedOperation = joinedScope ? operation.withPersistence(guardPersistence(operation.persistence, joinedScope)) : operation
     // User code reaches the database only through this view, whose every repository call fails before its I/O once the run is
     // cancelled or past its deadline and carries the run's `io`. Infrastructure keeps the raw transaction provider below:
-    // adapters resolve their session from that exact object.
-    const userOperation = joinedOperation.withPersistence(guardPersistenceIo(joinedOperation.persistence, ioBindingOf(operation)))
+    // adapters resolve their session from that exact object. A savepoint's raw provider gets the same chain (`userView`).
+    const userBase = (raw: InternalOperationRunContext): InternalOperationRunContext => {
+      const joined = joinedScope ? raw.withPersistence(guardPersistence(raw.persistence, joinedScope)) : raw
+      return joined.withPersistence(guardPersistenceIo(joined.persistence, ioBindingOf(raw)))
+    }
+    const userOperation = userBase(operation)
     const plan = await authorizeOperation({ operation: createAuthorizationOperationContext(userOperation), definition: args.definition, input: args.input, requireMutationPlan: operation.requireMutationPlan, ...(span !== undefined ? { traceParent: span } : {}) })
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     // Only lifecycle callbacks receive the plan-constrained persistence view.
     // Infrastructure sinks retain the concrete transaction provider below.
-    const executionOperation = plan
-      ? userOperation.withPersistence(createPlanConstrainedPersistenceProvider(userOperation.persistence, plan))
-      : userOperation
+    const constrain = (view: InternalOperationRunContext): InternalOperationRunContext => plan ? view.withPersistence(createPlanConstrainedPersistenceProvider(view.persistence, plan)) : view
+    const executionOperation = constrain(userOperation)
     preflight({ operation, definition: args.definition, mode, auditMode })
     if (plan?.operationKind === "mutation" && plan.dynamicFacts.some(fact => fact.revalidation?.kind !== "mutation-predicate") && !operation.authorizationFactRevalidator) throw new ConfigurationError("Authorization plan requires a dynamic-fact revalidator.")
     const input = await runBeforeHooks({ operation: createPreparationOperationContext(executionOperation), input: args.input, ...(args.definition.before !== undefined ? { hooks: args.definition.before } : {}) })
@@ -92,7 +101,17 @@ export async function runStandardOperation<TInput, TResult>(args: {
     if (args.definition.kind === "read") {
       result = await args.definition.execute({ operation: createReadExecutionContext(executionOperation, nested.invoke), input })
     } else {
-      result = await args.definition.execute({ operation: createMutationOperationContext(executionOperation, nested.invoke, plan), input })
+      const savepointScope = usesSavepoints
+        ? createSavepointScope({ operationKey: args.definition.key, root: operation, userView: (raw) => constrain(userBase(raw)), plan, createNestedInvoke: args.createNestedInvoke, enclosingOpen: joinedScope })
+        : undefined
+      try {
+        const mutationContext = savepointScope !== undefined ? savepointScope.rootContext(executionOperation, nested.invoke) : createMutationOperationContext(executionOperation, nested.invoke, plan)
+        result = await args.definition.execute({ operation: mutationContext, input })
+        // A rollback failure the step's caller swallowed still ends the operation: its transaction is in an unknown state.
+        savepointScope?.assertHealthy()
+      } finally {
+        savepointScope?.close()
+      }
     }
     nested.assertSettled(args.definition.key)
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)

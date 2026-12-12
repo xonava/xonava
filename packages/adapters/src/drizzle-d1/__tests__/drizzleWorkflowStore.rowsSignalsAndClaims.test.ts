@@ -47,7 +47,7 @@ describe("d1 workflow store row decoding", () => {
     const bare = await stub({ first: () => baseRow }).store.get("wf1")
     expect(bare).toEqual({
       id: "wf1", workflowType: "order", workflowVersion: 2, executionScope: { kind: "system", systemKey: "framework" }, status: "pending", currentStep: "reserve", variables: { n: 1 },
-      stepAttempt: 3, compensationStack: ["undo"], waitingSignal: null, wakeAt: null, outcome: null, revision: 5, resumeSignalId: null, failure: null, authority: null, leaseOwner: null, claimToken: null,
+      stepAttempt: 3, compensationStack: ["undo"], waitingSignal: null, wakeAt: null, outcome: null, revision: 5, resumeSignalId: null, failure: null, authority: null, parentId: null, childKey: null, depth: 0, leaseOwner: null, claimToken: null,
       leaseExpiresAt: null, createdAt: new Date(1_000), updatedAt: new Date(2_000),
     })
     const nulls = await stub({ first: () => ({ ...baseRow, waiting_signal: null, wake_at_ms: null, outcome: null, resume_signal_id: null, lease_owner: null, claim_token: null, lease_expires_at_ms: null }) }).store.get("wf1")
@@ -134,7 +134,7 @@ describe("d1 workflow store claiming and leases", () => {
 
 describe("d1 workflow store commit", () => {
   it("commits a non-waiting transition under the fence with every column bound in order", async () => {
-    const f = stub()
+    const f = stub({ batch: () => [{ success: true, meta: { changes: 1 } }, { success: true }, { success: true }] })
     const wakeAt = new Date(9_000)
     expect(await f.store.commit(fence, instance({ wakeAt, outcome: "succeeded" as never, resumeSignalId: "s9", status: "compensating" as never }))).toBe(true)
     const [update] = f.prepared
@@ -228,7 +228,10 @@ describe("d1 workflow store signal delivery and cancellation", () => {
       expect(await f.store.cancel("wf1")).toBe(expected)
       expect(f.prepared[0]!.binds).toEqual(["wf1"])
       expect(f.batches).toHaveLength(1)
-      expect(f.batches[0]).toEqual([f.prepared[0], f.prepared[1]])
+      // The close of the pending receipts, then the cascade over the descendants: the status update of every live descendant and the close of the cancelled ones' receipts.
+      expect(f.batches[0]).toEqual(f.prepared.slice(0, 4))
+      expect(f.prepared[2]!.binds).toEqual(["wf1", "wf1"])
+      expect(f.prepared[3]!.binds).toEqual(["wf1", "wf1"])
     }
   })
 
@@ -245,10 +248,16 @@ describe("d1 workflow store signal delivery and cancellation", () => {
     for (const [status, reason] of reasons) {
       const f = stub({ batch: () => [{ success: true, meta: { changes: 1 } }, { success: true }] })
       expect(await f.store.commit(fence, instance({ status: status as never, ...(status === "waiting" ? { wakeAt: new Date(9_000) } : {}) })), status).toBe(true)
-      if (reason === null) { expect(f.batches, status).toEqual([]); expect(f.prepared, status).toHaveLength(1) } else {
+      const cascades = ["failed", "compensation_failed", "cancelled", "compensating"].includes(status)
+      if (reason === null && !cascades) { expect(f.batches, status).toEqual([]); expect(f.prepared, status).toHaveLength(1) } else if (reason === null) {
+        // Compensating ends the parent's work without ending the instance: one batch, the update and the cascade over its descendants.
+        expect(f.batches[0], status).toEqual(f.prepared)
+        expect(f.prepared, status).toHaveLength(3)
+      } else {
         expect(f.batches, status).toHaveLength(1)
         const [update, close] = f.prepared
-        expect(f.batches[0], status).toEqual([update, close])
+        expect(f.batches[0], status).toEqual(cascades ? f.prepared : [update, close])
+        expect(f.prepared, status).toHaveLength(cascades ? 4 : 2)
         expect(close!.sql, status).toBe(`UPDATE framework_workflow_signals SET closed_at_ms=${NOW},closed_reason=? WHERE changes()=1 AND instance_id=? AND consumed_at_ms IS NULL AND closed_at_ms IS NULL AND EXISTS (SELECT 1 FROM framework_workflows WHERE id=? AND status IN ('succeeded','failed','cancelled','compensation_failed'))`)
         expect(close!.binds, status).toEqual([reason, "wf1", "wf1"])
       }

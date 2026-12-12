@@ -3,6 +3,7 @@ import { WorkflowStateError } from "./workflowErrors"
 import { assertWorkflowDurableValue } from "./workflowDefinition"
 import { snapshotData } from "../kernel/snapshotData"
 import { defaultAuditSanitizer } from "../events/durability/audit"
+import { assertWellFormedChildStarts } from "./childWorkflows"
 
 const terminal = new Set(["succeeded", "failed", "cancelled", "compensation_failed"])
 export function isWorkflowTerminal(instance: WorkflowInstance): boolean { return terminal.has(instance.status) }
@@ -76,6 +77,8 @@ const nonEmptyString = (value: unknown): value is string => typeof value === "st
 function assertWellFormedResult(result: WorkflowStepResult): void {
   const invalid = (reason: string): never => { throw new WorkflowStateError(`Workflow step returned a malformed ${result.kind} result: ${reason}`) }
   if ("variables" in result && result.variables !== undefined && result.variables !== null && !isDataObject(result.variables)) invalid("variables must be an object")
+  const children: unknown = (result as { children?: unknown }).children
+  if (children !== undefined) assertWellFormedChildStarts(children, result.kind)
   if (result.kind === "next") {
     if (!nonEmptyString(result.step)) invalid("step must be a non-empty string")
     // null/undefined/"" mean "no compensation" (the pre-validation behaviour); only a non-string truthy value is malformed.

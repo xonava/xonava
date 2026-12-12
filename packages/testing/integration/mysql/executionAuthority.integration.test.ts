@@ -7,7 +7,7 @@ import { mysqlCertificationUrl } from "./database.js"
 import {
   applyMySqlByteExactIdentifiersMigration, applyMySqlDurableExecutionAuthorityMigration, applyMySqlJobPartitionHeadIndexMigration, applyMySqlJobScopeKeyMigration,
   applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration, applyMySqlSignalBufferingMigration,
-  applyMySqlQuarantineAndRetentionMigration, applyMySqlWorkflowSignalScopeMigration, readMySqlMigrationStatements,
+  applyMySqlQuarantineAndRetentionMigration, applyMySqlWorkflowChildrenMigration, applyMySqlWorkflowSignalScopeMigration, readMySqlMigrationStatements,
 } from "../../fixtures/mysql/bootstrap.js"
 import { createDrizzleMySqlPersistenceProvider, DrizzleMySqlEntityRegistry } from "@xonava/adapters/drizzle-mysql"
 import { drizzle } from "drizzle-orm/mysql2"
@@ -64,6 +64,8 @@ describe("MySQL durable execution authority (migration 0010)", () => {
     expect(await applyMySqlDurableExecutionAuthorityMigration(pool)).toBe(false)
     // The later migration adds the quarantine columns the schedule store now reads.
     await applyMySqlQuarantineAndRetentionMigration(pool)
+    // And the linkage columns the workflow store reads (child workflows).
+    await applyMySqlWorkflowChildrenMigration(pool)
     expect((await rows("SELECT TABLE_NAME AS t, DATA_TYPE AS d, IS_NULLABLE AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND COLUMN_NAME='authority' ORDER BY TABLE_NAME")).map((row) => ({ ...row }))).toEqual([
       { t: "jobs", d: "mediumtext", n: "YES" }, { t: "schedules", d: "mediumtext", n: "YES" }, { t: "workflows", d: "mediumtext", n: "YES" },
     ])

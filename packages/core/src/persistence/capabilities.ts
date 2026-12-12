@@ -6,6 +6,11 @@ export interface PersistenceCapabilities {
   atomicBatchCacheGeneration?: boolean
   /** The provider implements `executeSemanticAtomicBatch` (see `SemanticAtomicBatchProvider`). */
   semanticAtomicBatch?: boolean
+  /**
+   * The provider's repositories apply the entity's durable field codecs: values are encoded on write and decoded on read
+   * (`withDurableCodecs`). An entity with codec fields is refused on a provider that does not declare it.
+   */
+  durableCodecs?: boolean
   returningInsert: boolean
   readSessions: boolean
   jsonQueries: boolean
@@ -22,7 +27,7 @@ export interface PersistenceCapabilities {
 }
 
 export type CapabilityClaimStatus = "proven" | "unsupported" | "experimental"
-export type PersistenceExecutionCapability = "transaction.interactive" | "transaction.atomicBatch" | "locking.pessimistic" | "bulk.versioned.atomic" | "bulk.versioned.partial" | "read.streaming" | "read.boundedPagedScan"
+export type PersistenceExecutionCapability = "transaction.interactive" | "transaction.savepoint" | "transaction.atomicBatch" | "locking.pessimistic" | "bulk.versioned.atomic" | "bulk.versioned.partial" | "read.streaming" | "read.boundedPagedScan"
 /**
  * A provider's declaration. `status` is a declaration only: proof of a guarantee is a verified certificate set
  * (`verifyCertificateSet`, `assertCertifiedOperations` in `@xonava/core/bootstrap`).
