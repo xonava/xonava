@@ -77,6 +77,7 @@ export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildSto
   private async insertChildren(connection:Pick<PoolConnection,"query">,parentId:string,parentDepth:number,children:readonly WorkflowChildStartPlan[]){
     const [counted]=await connection.query<Row[]>(`SELECT COUNT(*) AS n FROM ${this.t.workflows} WHERE parent_id=?`,[parentId]);const existing=Number(counted[0]!.n)
     for(const plan of children)assertWorkflowChildPlanAdmissible(plan,{parentId,parentDepth,existingChildren:existing,planned:children.length})
+    if(children.length>0)await connection.query(`UPDATE ${this.t.workflows} SET has_children=1 WHERE id=?`,[parentId])
     for(const plan of children){
       const authority=encodeStartAuthority(plan)
       try{await connection.query(`INSERT INTO ${this.t.workflows}(id,workflow_type,workflow_version,execution_scope,status,current_step,variables,compensation_stack,authority,parent_id,child_key,depth,settle_pending_at) VALUES(?,?,?,?,'pending',?,?,JSON_ARRAY(),?,?,?,?,UTC_TIMESTAMP(3))`,[plan.childId,plan.workflowType,plan.workflowVersion,JSON.stringify(plan.executionScope),plan.initialStep,JSON.stringify(plan.variables),authority,parentId,plan.key,parentDepth+1])}
@@ -92,7 +93,10 @@ export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildSto
     let frontier=[rootId]
     for(let level=0;frontier.length>0;level++){
       if(level>MAX_CASCADE_LEVELS)throw new WorkflowStateError("Workflow child hierarchy is deeper than any limit allows")
-      const [kids]=await connection.query<Row[]>(`SELECT id,status FROM ${this.t.workflows} WHERE parent_id IN (?) ORDER BY id FOR UPDATE`,[frontier])
+      // Only instances that ever started a child are scanned by parent_id: that locking scan takes gap locks (see 0014), so it must not run for the many that never did. The flags are read under the row locks this cascade holds.
+      const [flagged]=await connection.query<Row[]>(`SELECT id FROM ${this.t.workflows} WHERE id IN (?) AND has_children=1 ORDER BY id FOR UPDATE`,[frontier])
+      if(flagged.length===0)break
+      const [kids]=await connection.query<Row[]>(`SELECT id,status FROM ${this.t.workflows} WHERE parent_id IN (?) ORDER BY id FOR UPDATE`,[flagged.map(row=>String(row.id))])
       const live=kids.filter(kid=>!TERMINAL_STATUSES.has(String(kid.status))&&kid.status!=="compensating").map(kid=>String(kid.id))
       if(live.length>0){
         await connection.query(`UPDATE ${this.t.workflows} SET ${CANCEL_SET} WHERE id IN (?) AND status NOT IN ('succeeded','failed','cancelled','compensation_failed','compensating')`,[live])

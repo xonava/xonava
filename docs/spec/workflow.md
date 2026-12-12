@@ -92,7 +92,7 @@ Child workflows are opt-in. A dispatcher that is not given `childWorkflows` neve
 
 **Retention.** Instances are never deleted by the framework. The signal prune deletes only settled receipts and keeps every receipt a live instance's `resumeSignalId` names, so a child's result receipt survives while the parent step that it resumed is live; the child's row and the parent link stay for the parent's life.
 
-**Persistence.** `workflows.parent_id`, `child_key`, `depth` (default 0) and `settle_pending_at` (D1 `settle_pending_at_ms`), a unique key on (`parent_id`, `child_key`) and an index on the settle mark (PostgreSQL migration `0012_workflow_children.sql`, MySQL `0014`, D1 `0013`); the framework schema check lists them. There is no foreign key from `parent_id` to `workflows(id)`.
+**Persistence.** `workflows.parent_id`, `child_key`, `depth` (default 0) and `settle_pending_at` (D1 `settle_pending_at_ms`), a unique key on (`parent_id`, `child_key`) and an index on the settle mark (MySQL also keeps `has_children`, set by the commit that starts a parent's first child, so the cascade does not run a gap-locking scan for instances that never had one) (PostgreSQL migration `0012_workflow_children.sql`, MySQL `0014`, D1 `0013`); the framework schema check lists them. There is no foreign key from `parent_id` to `workflows(id)`.
 
 **Inspection.** `WorkflowView` carries `parentId`, `childKey` and `depth`, and `workflows.get` adds `children` (id, key, status, outcome; at most 1000); `xonava workflows get` prints them and `workflows list` shows the parent.
 

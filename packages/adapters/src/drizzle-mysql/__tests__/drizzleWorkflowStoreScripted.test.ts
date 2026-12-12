@@ -212,7 +212,7 @@ describe("MySQL workflow store: signals and cancellation", () => {
   })
 
   it("cancels live instances and reads signals back", async () => {
-    const cancelled = build((call) => (call.sql.startsWith("SELECT status") ? [{ status: "cancelled" }] : call.sql.includes("parent_id IN (?)") ? [] : header(1)))
+    const cancelled = build((call) => (call.sql.startsWith("SELECT status") ? [{ status: "cancelled" }] : (call.sql.includes("parent_id IN (?)") || call.sql.includes("has_children=1")) ? [] : header(1)))
     expect(await cancelled.store.cancel("wf1")).toBe(true)
     expect(cancelled.events).toEqual(["begin", "commit", "release"])
     const missing = build(() => header(0))
