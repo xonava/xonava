@@ -46,10 +46,36 @@ describe("field type to JSON Schema", () => {
   })
 
   it("refuses a type that cannot be described, naming the entity and the field", () => {
-    expect(() => fieldSchema("order", "blob", { type: "custom" })).toThrow(new ConfigurationError('Entity "order" field "blob" has field type "custom", which cannot be described in an OpenAPI document.'))
+    expect(() => fieldSchema("order", "blob", { type: "custom" })).toThrow(new ConfigurationError('Entity "order" field "blob" uses durable codec "undefined", which declares no encodedSchema; it cannot be described in an OpenAPI document.'))
     expect(() => fieldSchema("order", "blob", { type: "bytes" as never })).toThrow('field type "bytes"')
     expect(() => fieldSchema("order", "money", { type: "string", scalar: { type: "custom", durableCodec: "money" } })).toThrow(new ConfigurationError('Entity "order" field "money" has a custom scalar that has no JSON Schema; it cannot be described in an OpenAPI document.'))
     expect(() => fieldSchema("order", "kind", { type: "enum" })).toThrow(new ConfigurationError('Entity "order" field "kind" is an enum without values; it cannot be described in an OpenAPI document.'))
     expect(() => fieldSchema("order", "kind", { type: "enum", enumValues: [] })).toThrow("enum without values")
+  })
+})
+
+describe("a durable-codec field", () => {
+  const codecs = {
+    cents: { key: "cents", encode: String, decode: String, encodedSchema: { type: "string", pattern: "^\\d{20}$" } },
+    bare: { key: "bare", encode: String, decode: String },
+    anything: { key: "anything", encode: String, decode: String, encodedSchema: {} },
+  }
+
+  it("is described as the codec describes its encoded form, which is the wire form", () => {
+    expect(fieldSchema("order", "price", { type: "custom", durableCodec: "cents" }, codecs)).toEqual({ type: "string", pattern: "^\\d{20}$" })
+    expect(fieldSchema("order", "price", { type: "custom", durableCodec: "cents", nullable: true }, codecs)).toEqual({ type: ["string", "null"], pattern: "^\\d{20}$" })
+    expect(fieldSchema("order", "price", { type: "custom", durableCodec: "anything" }, codecs)).toEqual({})
+  })
+
+  it("never shares the codec's schema object with the document", () => {
+    const described = fieldSchema("order", "price", { type: "custom", durableCodec: "cents" }, codecs)
+    expect(described).not.toBe(codecs.cents.encodedSchema)
+  })
+
+  it("refuses a codec that declares no encoded schema, an unregistered codec and a prototype key", () => {
+    expect(() => fieldSchema("order", "price", { type: "custom", durableCodec: "bare" }, codecs)).toThrow(/declares no encodedSchema/)
+    expect(() => fieldSchema("order", "price", { type: "custom", durableCodec: "missing" }, codecs)).toThrow(/declares no encodedSchema/)
+    expect(() => fieldSchema("order", "price", { type: "custom", durableCodec: "toString" }, codecs)).toThrow(/declares no encodedSchema/)
+    expect(() => fieldSchema("order", "price", { type: "custom", durableCodec: "cents" })).toThrow(/declares no encodedSchema/)
   })
 })

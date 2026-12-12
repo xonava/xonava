@@ -1,7 +1,7 @@
 import { Predicate, ConfigurationError, ForbiddenError, assertFieldQueryAccess, assertVerifiedAbacBundle, buildCollectionAccessPredicate, markTrustedPredicate, resolveFieldQueryDenials, type PredicateNode } from "@xonava/core/domain"
 import { FIELD_READ_DEFAULT_KEY, projectResponseRecord, type AbacAuthorizer, type FieldReadOverride, type VerifiedAbacPolicyBundle } from "@xonava/core/domain"
 import { assertEntityVersion, type EntityVersion } from "@xonava/core/serialization"
-import type { EntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
+import { withDurableCodecs, type EntityDescriptor, type VersionedRepository } from "@xonava/core/persistence"
 import type { ListResult, SortSpec } from "@xonava/core/query"
 import type { OffsetPaginationPlan } from "@xonava/core/query"
 
@@ -58,7 +58,7 @@ function assertFieldsReadable(plan: Record<string, FieldReadOverride>, fields: s
   assertFieldQueryAccess({ denied, fields, mode })
 }
 
-export function createAuthorizedRepository<TRow extends Record<string, unknown>, TId extends string | number = string>(args: {
+export function createAuthorizedRepository<TRow extends Record<string, unknown>, TId extends string | number = string>(callerArgs: {
   repository: VersionedRepository<TRow, TId>
   entity: EntityDescriptor<TRow>
   authorizer: AbacAuthorizer
@@ -66,6 +66,8 @@ export function createAuthorizedRepository<TRow extends Record<string, unknown>,
   structuralInsertValues?: Partial<TRow>
   bundle?: VerifiedAbacPolicyBundle
 }): AuthorizedRepository<TRow, TId> {
+  // Policies and predicates speak the encoded form of a codec field, so this surface works on the wire view of the repository.
+  const args = { ...callerArgs, repository: withDurableCodecs(callerArgs.repository, callerArgs.entity, "wire") }
   // The verified brand is a runtime requirement, not just a type: a caller
   // that passes a forged-but-typed-as-verified bundle must be rejected before
   // it can drive query-denial decisions with unverified policies.

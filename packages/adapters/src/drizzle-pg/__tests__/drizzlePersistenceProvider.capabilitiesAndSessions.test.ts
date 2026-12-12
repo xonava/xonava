@@ -51,6 +51,7 @@ describe("provider capabilities", () => {
       returningInsert: true,
       readSessions: false,
       jsonQueries: true,
+      durableCodecs: true,
       exactDecimal: false,
       persistentConnection: true,
       conditionalAbacUpdate: true,

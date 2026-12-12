@@ -123,6 +123,7 @@ describe("MySQL provider capabilities", () => {
       returningInsert: false,
       readSessions: false,
       jsonQueries: true,
+      durableCodecs: true,
       exactDecimal: false,
       persistentConnection: true,
       conditionalAbacUpdate: true,

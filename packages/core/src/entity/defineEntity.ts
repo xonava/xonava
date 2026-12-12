@@ -433,6 +433,8 @@ export function defineEntity<
       : {}),
     ...(versionField !== undefined ? { versionField } : {}),
     fields: cloneAndFreezeDefinition(input.entity.fields),
+    // The descriptor carries the codecs its custom fields name: persistence reads them from here and nowhere else.
+    ...(input.durableCodecs !== undefined && Object.keys(input.durableCodecs).length > 0 ? { durableCodecs: cloneAndFreezeDefinition(input.durableCodecs) } : {}),
     ...(input.entity.immutableFields !== undefined ? { immutableFields: [...input.entity.immutableFields] } : {}),
   }
   const normalized: EntityDefinition<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery> = {

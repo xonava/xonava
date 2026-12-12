@@ -1,6 +1,8 @@
 import { ConflictError, ValidationError, evaluatePredicate } from "@xonava/core/domain"
 import {
+  assertDurableCommand,
   normalizeAtomicBatchCommand,
+  type DurableCodecEntity,
   type AtomicBatchCommand,
   type AtomicBatchCommandResult,
   type SemanticAtomicBatchProvider,
@@ -17,6 +19,11 @@ interface State {
 }
 
 export interface InMemorySemanticBatchProvider extends SemanticAtomicBatchProvider {
+  /**
+   * Registers an entity's descriptor (its fields and durable codecs), as the Drizzle providers' registries do: the commands of a
+   * registered entity are checked with the same durable-codec rules (`assertDurableCommand`) before anything is applied.
+   */
+  register(entity: DurableCodecEntity): void
   /** Replaces the rows of an entity (test setup). */
   seed(entityName: string, rows: readonly InMemoryRow[]): void
   /** A copy of the committed rows of an entity. */
@@ -39,6 +46,7 @@ const keyOf = (entity: { namespace?: string; name: string }): string => `${entit
 export function createInMemorySemanticBatchProvider(): InMemorySemanticBatchProvider {
   let committed: State = { tables: new Map(), audit: [], outbox: [], idempotency: [], cacheGenerations: [] }
   let executions = 0
+  const registered = new Map<string, DurableCodecEntity>()
   const provider: InMemorySemanticBatchProvider = {
     dialect: "memory",
     capabilities: {
@@ -47,12 +55,18 @@ export function createInMemorySemanticBatchProvider(): InMemorySemanticBatchProv
     },
     repository: () => { throw new Error("The in-memory semantic batch provider has no repository.") },
     get executions() { return executions },
+    register(entity) { registered.set(entity.name, entity) },
     seed(entityName, rows) { committed.tables.set(`.${entityName}`, rows.map(clone)) },
     rows(entityName) { return (committed.tables.get(`.${entityName}`) ?? []).map(clone) },
     committed() { return clone({ audit: committed.audit, outbox: committed.outbox, idempotency: committed.idempotency, cacheGenerations: committed.cacheGenerations }) },
     async executeSemanticAtomicBatch(items) {
       // Validate the whole list before touching any state.
       const commands: AtomicBatchCommand[] = items.map((item) => normalizeAtomicBatchCommand(item))
+      for (const command of commands) {
+        if (command.kind !== "insert" && command.kind !== "update" && command.kind !== "delete") continue
+        const entity = registered.get(command.entity.name)
+        if (entity !== undefined) assertDurableCommand(entity, command)
+      }
       executions++
       const draft: State = {
         tables: new Map([...committed.tables].map(([name, rows]) => [name, rows.map(clone)])),

@@ -2,7 +2,7 @@ import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { and, asc, count, desc, eq, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import { assertEntityVersion, assertEntityVersionCanIncrement } from "@xonava/core/serialization"
-import { assertRepositoryReadConsistency, assertRepositoryReadSource, assertVersionedWriteHasExpectedVersion, type RepositoryReadSource, type DeleteOptions, type EntityDescriptor, type UnversionedEntityDescriptor, type UnversionedRepository, type UpdateWhereOptions, type VersionedEntityDescriptor, type VersionedRepository } from "@xonava/core/persistence"
+import { assertRepositoryReadConsistency, assertRepositoryReadSource, assertVersionedWriteHasExpectedVersion, withDurableCodecs, type RepositoryReadSource, type DeleteOptions, type EntityDescriptor, type UnversionedEntityDescriptor, type UnversionedRepository, type UpdateWhereOptions, type VersionedEntityDescriptor, type VersionedRepository } from "@xonava/core/persistence"
 import type { ListResult, QueryOptions, SortSpec } from "@xonava/core/query"
 import type { InternalDynamicRepository } from "../repository/dynamicRepository"
 import { Predicate, type PredicateNode } from "@xonava/core/domain"
@@ -235,7 +235,7 @@ export function createDrizzleRepository<T extends SelectableRow, TId = string>(
 ): UnversionedRepository<T, TId>
 export function createDrizzleRepository<T extends SelectableRow, TId = string>(args: CreateDrizzleRepositoryArgs<T>): InternalDynamicRepository<T, TId>
 export function createDrizzleRepository<T extends SelectableRow, TId = string>(args: CreateDrizzleRepositoryArgs<T>): InternalDynamicRepository<T, TId> {
-  return withSchemaGuard(buildDrizzleRepository<T, TId>(args), args.schemaGuard)
+  return withSchemaGuard(withDurableCodecs(buildDrizzleRepository<T, TId>(args), args.entity, "domain"), args.schemaGuard)
 }
 
 function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: CreateDrizzleRepositoryArgs<T>): InternalDynamicRepository<T, TId> {
