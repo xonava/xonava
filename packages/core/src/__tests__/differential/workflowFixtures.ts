@@ -11,7 +11,7 @@ import { resolveWorkflowSignalDedupe } from "../../workflow/store"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal } from "../../workflow/types"
 import { deliverWorkflowSignal, isWaitingForWorkflowSignal, isWorkflowSignalWait, isWorkflowTerminal, resumeWorkflowFromBufferedSignal } from "../../workflow/workflowStateMachine"
 import { testAuthority } from "../../execution/__tests__/authorityFixtures"
-import { WorkflowChildError, assertStartableWorkflowId, assertWorkflowChildPlanAdmissible, assertWorkflowSignalDeliverable, type WorkflowChildStartPlan, type WorkflowChildStore } from "../../workflow/childWorkflows"
+import { WorkflowChildError, assertStartableWorkflowId, assertNoLiveChildrenAtCompletion, assertWorkflowChildPlanAdmissible, assertWorkflowSignalDeliverable, type WorkflowChildStartPlan, type WorkflowChildStore } from "../../workflow/childWorkflows"
 
 export const EPOCH = Date.UTC(2026, 9, 1)
 
@@ -141,6 +141,7 @@ export interface Consumption { readonly signalId: string; readonly instanceId: s
 export const signalKey = (receipt: { readonly instanceId: string; readonly id: string }): string => `${receipt.instanceId}\u0000${receipt.id}`
 
 /** Statuses that end the work of a parent's live children (the SQL stores cancel them in the same transaction). */
+const ENDED: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled", "compensation_failed"])
 const CASCADING: ReadonlySet<string> = new Set(["compensating", "failed", "cancelled", "compensation_failed"])
 
 export class MemoryWorkflowStore implements WorkflowStore, WorkflowChildStore {
@@ -226,8 +227,10 @@ export class MemoryWorkflowStore implements WorkflowStore, WorkflowChildStore {
     const existing = this.#childrenOf(row.id).length
     const depth = row.depth ?? 0
     const seen = new Set<string>()
+    const treeDescendants = children.length > 0 ? this.#descendantsOf(this.#rootOf(row)).length : 0
+    if (next.status === "succeeded") assertNoLiveChildrenAtCompletion(row.id, this.#childrenOf(row.id).filter((child) => !ENDED.has(child.status)).length)
     for (const plan of children) {
-      assertWorkflowChildPlanAdmissible(plan, { parentId: row.id, parentDepth: depth, existingChildren: existing, planned: children.length })
+      assertWorkflowChildPlanAdmissible(plan, { parentId: row.id, parentDepth: depth, existingChildren: existing, planned: children.length, treeDescendants })
       if (this.rows.has(plan.childId) || seen.has(plan.key)) throw new WorkflowChildError(`Child key ${plan.key} already exists for ${row.id}`, "CHILD_KEY_DUPLICATE")
       seen.add(plan.key)
     }
@@ -252,6 +255,12 @@ export class MemoryWorkflowStore implements WorkflowStore, WorkflowChildStore {
     if (CASCADING.has(stored.status)) this.#cancelDescendants(row.id, at)
     return true
   }
+  #rootOf(row: WorkflowInstance): string {
+    let current = row
+    for (let parent = current.parentId == null ? undefined : this.rows.get(current.parentId); parent !== undefined; parent = current.parentId == null ? undefined : this.rows.get(current.parentId)) current = parent
+    return current.id
+  }
+  #descendantsOf(rootId: string): WorkflowInstance[] { return [...this.rows.values()].filter((row) => row.parentId != null && this.#rootOf(row) === rootId) }
   #childrenOf(parentId: string): WorkflowInstance[] { return [...this.rows.values()].filter((row) => row.parentId === parentId) }
   /** Cancels every live descendant (any depth), as the SQL stores do in the parent's transaction. */
   #cancelDescendants(rootId: string, at: Date): void {

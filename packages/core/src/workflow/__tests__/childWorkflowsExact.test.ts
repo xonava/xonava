@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { testAuthority } from "../../execution/__tests__/authorityFixtures"
 import {
-  MAX_WORKFLOW_CHILDREN_PER_PARENT, MAX_WORKFLOW_CHILDREN_PER_STEP, MAX_WORKFLOW_CHILD_DEPTH, WorkflowChildError, assertIssuedWorkflowChildPlan, assertStartableWorkflowId,
+  MAX_WORKFLOW_CHILDREN_PER_PARENT, MAX_WORKFLOW_CHILDREN_PER_STEP, MAX_WORKFLOW_CHILD_TREE_SIZE, assertNoLiveChildrenAtCompletion, MAX_WORKFLOW_CHILD_DEPTH, WorkflowChildError, assertIssuedWorkflowChildPlan, assertStartableWorkflowId,
   assertWellFormedChildStarts, assertWorkflowChildPlanAdmissible, assertWorkflowSignalDeliverable, buildWorkflowChildResult, canListWorkflowChildren, childOutcome,
   isIssuedWorkflowChildPlan, isWorkflowChildSignalName, planWorkflowChildren, resolveWorkflowChildLimits, settleWorkflowChildren, supportsWorkflowChildren, workflowChildId,
   workflowChildKeyOfSignalName, workflowChildSignalName,
@@ -14,16 +14,17 @@ const OTHER = { kind: "tenant", tenantId: "t2" } as never
 const kid: WorkflowDefinition = defineWorkflow({ type: "kid", version: 1, initialStep: "run", decodeVariables: (value) => { if ((value as { bad?: unknown }).bad) throw new Error("nope"); return value as Record<string, unknown> }, steps: { run: { name: "run", datasource: "d", execute: async () => ({ kind: "complete" as const }) } } })
 const lookup = (type: string, version: number) => (type === "kid" && version === 1 ? kid : undefined)
 const start = (over: Record<string, unknown> = {}): WorkflowChildStart => ({ key: "c1", workflowType: "kid", workflowVersion: 1, variables: {}, ...over }) as WorkflowChildStart
-const plan = (children: WorkflowChildStart[], parentId = "p1", limits = { maxDepth: 3, maxChildrenPerParent: 5 }) => planWorkflowChildren({ parent: { id: parentId, executionScope: SCOPE }, parentAuthority: testAuthority(SCOPE), children, limits, definition: lookup, now: new Date() })
+const plan = (children: WorkflowChildStart[], parentId = "p1", limits: { maxDepth: number; maxChildrenPerParent: number; maxTreeSize: number } = { maxDepth: 3, maxChildrenPerParent: 5, maxTreeSize: 50 }) => planWorkflowChildren({ parent: { id: parentId, executionScope: SCOPE }, parentAuthority: testAuthority(SCOPE), children, limits, definition: lookup, now: new Date() })
 
 describe("child workflows: limits", () => {
   it("defaults, accepts the bounds and refuses everything else with the documented messages", () => {
-    expect(resolveWorkflowChildLimits({})).toEqual({ maxDepth: 4, maxChildrenPerParent: 32 })
+    expect(resolveWorkflowChildLimits({})).toEqual({ maxDepth: 4, maxChildrenPerParent: 32, maxTreeSize: 256 })
     expect(Object.isFrozen(resolveWorkflowChildLimits({}))).toBe(true)
-    expect(resolveWorkflowChildLimits({ maxDepth: 1, maxChildrenPerParent: 1 })).toEqual({ maxDepth: 1, maxChildrenPerParent: 1 })
-    expect(resolveWorkflowChildLimits({ maxDepth: MAX_WORKFLOW_CHILD_DEPTH, maxChildrenPerParent: MAX_WORKFLOW_CHILDREN_PER_PARENT })).toEqual({ maxDepth: 16, maxChildrenPerParent: 1000 })
+    expect(resolveWorkflowChildLimits({ maxDepth: 1, maxChildrenPerParent: 1, maxTreeSize: 1 })).toEqual({ maxDepth: 1, maxChildrenPerParent: 1, maxTreeSize: 1 })
+    expect(resolveWorkflowChildLimits({ maxDepth: MAX_WORKFLOW_CHILD_DEPTH, maxChildrenPerParent: MAX_WORKFLOW_CHILDREN_PER_PARENT, maxTreeSize: MAX_WORKFLOW_CHILD_TREE_SIZE })).toEqual({ maxDepth: 16, maxChildrenPerParent: 1000, maxTreeSize: 10000 })
     for (const options of [undefined, null, 3, "x"]) expect(() => resolveWorkflowChildLimits(options as never)).toThrow("Workflow childWorkflows must be an object")
     for (const maxDepth of [0, 17, 1.5, Number.NaN, "2"]) expect(() => resolveWorkflowChildLimits({ maxDepth: maxDepth as never })).toThrow("Workflow childWorkflows.maxDepth must be an integer from 1 to 16")
+    for (const maxTreeSize of [0, 10001, 2.5, Number.NaN]) expect(() => resolveWorkflowChildLimits({ maxTreeSize })).toThrow("Workflow childWorkflows.maxTreeSize must be an integer from 1 to 10000")
     for (const maxChildrenPerParent of [0, 1001, 2.5, Number.POSITIVE_INFINITY]) expect(() => resolveWorkflowChildLimits({ maxChildrenPerParent })).toThrow("Workflow childWorkflows.maxChildrenPerParent must be an integer from 1 to 1000")
   })
 })
@@ -86,7 +87,7 @@ describe("child workflows: the shape of children", () => {
 describe("child workflows: plans", () => {
   it("issues frozen plans with everything derived, and recognizes only those", () => {
     const [issued] = plan([start({ variables: { a: 1 } })])
-    expect(issued).toMatchObject({ parentId: "p1", key: "c1", childId: "wfchild:p1:c1", workflowType: "kid", workflowVersion: 1, initialStep: "run", variables: { a: 1 }, limits: { maxDepth: 3, maxChildrenPerParent: 5 } })
+    expect(issued).toMatchObject({ parentId: "p1", key: "c1", childId: "wfchild:p1:c1", workflowType: "kid", workflowVersion: 1, initialStep: "run", variables: { a: 1 }, limits: { maxDepth: 3, maxChildrenPerParent: 5, maxTreeSize: 50 } })
     expect(issued!.executionScope).toEqual(SCOPE)
     expect(Object.isFrozen(issued)).toBe(true)
     expect(Object.isFrozen(issued!.variables)).toBe(true)
@@ -101,7 +102,7 @@ describe("child workflows: plans", () => {
   it("copies the parent's scope and variables so later changes to the inputs cannot reach the plan", () => {
     const scope = { kind: "tenant", tenantId: "t1" } as { kind: string; tenantId: string }
     const variables = { a: { b: 1 } }
-    const [issued] = planWorkflowChildren({ parent: { id: "p1", executionScope: scope as never }, parentAuthority: testAuthority(SCOPE), children: [start({ variables })], limits: { maxDepth: 3, maxChildrenPerParent: 5 }, definition: lookup, now: new Date() })
+    const [issued] = planWorkflowChildren({ parent: { id: "p1", executionScope: scope as never }, parentAuthority: testAuthority(SCOPE), children: [start({ variables })], limits: { maxDepth: 3, maxChildrenPerParent: 5, maxTreeSize: 50 }, definition: lookup, now: new Date() })
     scope.tenantId = "t9"; variables.a.b = 2
     expect(issued!.executionScope).toEqual(SCOPE)
     expect(issued!.variables).toEqual({ a: { b: 1 } })
@@ -126,10 +127,10 @@ describe("child workflows: plans", () => {
 })
 
 describe("child workflows: admission", () => {
-  const state = (over: Partial<{ parentId: string; parentDepth: number; existingChildren: number; planned: number }> = {}) => ({ parentId: "p1", parentDepth: 0, existingChildren: 0, planned: 1, ...over })
+  const state = (over: Partial<{ parentId: string; parentDepth: number; existingChildren: number; planned: number; treeDescendants: number }> = {}) => ({ parentId: "p1", parentDepth: 0, existingChildren: 0, planned: 1, treeDescendants: 0, ...over })
   const code = (fn: () => void): unknown => { try { fn() } catch (error) { return error instanceof WorkflowChildError ? error.childCode : error } return "ok" }
   it("checks the parent, the depth and the fan-out at their exact boundaries", () => {
-    const [issued] = plan([start()], "p1", { maxDepth: 2, maxChildrenPerParent: 3 })
+    const [issued] = plan([start()], "p1", { maxDepth: 2, maxChildrenPerParent: 3, maxTreeSize: 50 })
     expect(code(() => assertWorkflowChildPlanAdmissible(issued, state()))).toBe("ok")
     expect(code(() => assertWorkflowChildPlanAdmissible(issued, state({ parentDepth: 1 })))).toBe("ok")
     expect(code(() => assertWorkflowChildPlanAdmissible(issued, state({ parentDepth: 2 })))).toBe("CHILD_DEPTH_EXCEEDED")
@@ -140,6 +141,17 @@ describe("child workflows: admission", () => {
     expect(code(() => assertWorkflowChildPlanAdmissible(issued, state({ parentId: "p2" })))).toBe("CHILD_PARENT_MISMATCH")
     expect(() => assertWorkflowChildPlanAdmissible(issued, state({ parentId: "p2" }))).toThrow("A child workflow plan names a different parent than the instance being committed")
     expect(code(() => assertWorkflowChildPlanAdmissible({ ...issued }, state()))).toBe("CHILD_PLAN_INVALID")
+  })
+  it("bounds the whole tree: descendants already in the tree plus the planned ones, at the exact boundary", () => {
+    const [issued] = plan([start()], "p1", { maxDepth: 3, maxChildrenPerParent: 9, maxTreeSize: 4 })
+    expect(code(() => assertWorkflowChildPlanAdmissible(issued, state({ treeDescendants: 3 })))).toBe("ok")
+    expect(code(() => assertWorkflowChildPlanAdmissible(issued, state({ treeDescendants: 4 })))).toBe("CHILD_TREE_LIMIT_EXCEEDED")
+    expect(() => assertWorkflowChildPlanAdmissible(issued, state({ treeDescendants: 3, planned: 2 }))).toThrow("Workflow p1 would grow its tree to 5 descendants; the limit is 4")
+  })
+  it("refuses completion while children have not ended, and only then", () => {
+    expect(() => assertNoLiveChildrenAtCompletion("p1", 0)).not.toThrow()
+    expect(() => assertNoLiveChildrenAtCompletion("p1", 2)).toThrow("Workflow p1 cannot complete while 2 of its children have not ended")
+    try { assertNoLiveChildrenAtCompletion("p1", 1) } catch (error) { expect(error).toMatchObject({ childCode: "CHILD_LIVE_AT_COMPLETION" }) }
   })
   it("a WorkflowChildError is a conflict carrying its code", () => {
     const error = new WorkflowChildError("m", "CHILD_KEY_DUPLICATE", { a: 1 })

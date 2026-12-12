@@ -33,6 +33,8 @@ export const DEFAULT_MAX_WORKFLOW_CHILD_DEPTH = 4
 export const MAX_WORKFLOW_CHILD_DEPTH = 16
 export const DEFAULT_MAX_WORKFLOW_CHILDREN_PER_PARENT = 32
 export const MAX_WORKFLOW_CHILDREN_PER_PARENT = 1000
+export const DEFAULT_MAX_WORKFLOW_CHILD_TREE_SIZE = 256
+export const MAX_WORKFLOW_CHILD_TREE_SIZE = 10000
 
 /** The limits a store enforces atomically when it inserts children. Always both set: there is no unlimited mode. */
 export interface WorkflowChildLimits {
@@ -40,12 +42,15 @@ export interface WorkflowChildLimits {
   readonly maxDepth: number
   /** Children (live or ended) one parent may ever have. */
   readonly maxChildrenPerParent: number
+  /** Descendants (live or ended, at every depth) one root instance may ever have: bounds the whole tree, which the two limits above only bound per level. */
+  readonly maxTreeSize: number
 }
 
 /** The opt-in for child workflows on the dispatcher. Without it a step that returns `children` fails closed. */
 export interface WorkflowChildOptions {
   readonly maxDepth?: number
   readonly maxChildrenPerParent?: number
+  readonly maxTreeSize?: number
 }
 
 export function resolveWorkflowChildLimits(options: WorkflowChildOptions | undefined): WorkflowChildLimits {
@@ -54,7 +59,9 @@ export function resolveWorkflowChildLimits(options: WorkflowChildOptions | undef
   const maxChildrenPerParent = options.maxChildrenPerParent ?? DEFAULT_MAX_WORKFLOW_CHILDREN_PER_PARENT
   if (!Number.isSafeInteger(maxDepth) || maxDepth < 1 || maxDepth > MAX_WORKFLOW_CHILD_DEPTH) throw new WorkflowDefinitionError(`Workflow childWorkflows.maxDepth must be an integer from 1 to ${MAX_WORKFLOW_CHILD_DEPTH}`)
   if (!Number.isSafeInteger(maxChildrenPerParent) || maxChildrenPerParent < 1 || maxChildrenPerParent > MAX_WORKFLOW_CHILDREN_PER_PARENT) throw new WorkflowDefinitionError(`Workflow childWorkflows.maxChildrenPerParent must be an integer from 1 to ${MAX_WORKFLOW_CHILDREN_PER_PARENT}`)
-  return Object.freeze({ maxDepth, maxChildrenPerParent })
+  const maxTreeSize = options.maxTreeSize ?? DEFAULT_MAX_WORKFLOW_CHILD_TREE_SIZE
+  if (!Number.isSafeInteger(maxTreeSize) || maxTreeSize < 1 || maxTreeSize > MAX_WORKFLOW_CHILD_TREE_SIZE) throw new WorkflowDefinitionError(`Workflow childWorkflows.maxTreeSize must be an integer from 1 to ${MAX_WORKFLOW_CHILD_TREE_SIZE}`)
+  return Object.freeze({ maxDepth, maxChildrenPerParent, maxTreeSize })
 }
 
 /** A child could not be started (depth or fan-out limit, duplicate key, wrong parent). The step fails closed with `code`. */
@@ -63,6 +70,7 @@ export class WorkflowChildError extends FrameworkCoreError {
 }
 export type WorkflowChildErrorCode =
   | "CHILD_DEPTH_EXCEEDED" | "CHILD_LIMIT_EXCEEDED" | "CHILD_KEY_DUPLICATE" | "CHILD_PARENT_MISMATCH" | "CHILD_PLAN_INVALID"
+  | "CHILD_TREE_LIMIT_EXCEEDED" | "CHILD_LIVE_AT_COMPLETION"
 
 export function workflowChildId(parentId: string, key: string): string { return `${WORKFLOW_CHILD_ID_PREFIX}${parentId}:${key}` }
 export function workflowChildSignalName(key: string): string { return `${WORKFLOW_CHILD_SIGNAL_PREFIX}${key}` }
@@ -172,11 +180,20 @@ export function planWorkflowChildren(args: {
  * The one check every store runs, inside the parent's locked, fenced transaction, before it inserts a plan: the plan is core's, it
  * is for the instance being committed, and the child lands inside the limits given the parent's stored depth and child count.
  */
-export function assertWorkflowChildPlanAdmissible(plan: unknown, state: { readonly parentId: string; readonly parentDepth: number; readonly existingChildren: number; readonly planned: number }): asserts plan is WorkflowChildStartPlan {
+export function assertWorkflowChildPlanAdmissible(plan: unknown, state: { readonly parentId: string; readonly parentDepth: number; readonly existingChildren: number; readonly planned: number; readonly treeDescendants: number }): asserts plan is WorkflowChildStartPlan {
   assertIssuedWorkflowChildPlan(plan)
   if (plan.parentId !== state.parentId) throw new WorkflowChildError("A child workflow plan names a different parent than the instance being committed", "CHILD_PARENT_MISMATCH")
   if (state.parentDepth + 1 > plan.limits.maxDepth) throw new WorkflowChildError(`Child workflow depth ${state.parentDepth + 1} exceeds the limit of ${plan.limits.maxDepth}`, "CHILD_DEPTH_EXCEEDED")
   if (state.existingChildren + state.planned > plan.limits.maxChildrenPerParent) throw new WorkflowChildError(`Workflow ${state.parentId} would have ${state.existingChildren + state.planned} children; the limit is ${plan.limits.maxChildrenPerParent}`, "CHILD_LIMIT_EXCEEDED")
+  if (state.treeDescendants + state.planned > plan.limits.maxTreeSize) throw new WorkflowChildError(`Workflow ${state.parentId} would grow its tree to ${state.treeDescendants + state.planned} descendants; the limit is ${plan.limits.maxTreeSize}`, "CHILD_TREE_LIMIT_EXCEEDED")
+}
+
+/**
+ * A parent whose commit would move it to `succeeded` while a child is not terminal fails closed: it would leave work running that nothing waits
+ * for. Stores check this under the parent's row lock, in the commit's own transaction (D1: in its batch).
+ */
+export function assertNoLiveChildrenAtCompletion(parentId: string, liveChildren: number): void {
+  if (liveChildren > 0) throw new WorkflowChildError(`Workflow ${parentId} cannot complete while ${liveChildren} of its children have not ended`, "CHILD_LIVE_AT_COMPLETION")
 }
 
 /**
@@ -190,9 +207,9 @@ export interface WorkflowChildStore {
    * `WorkflowStore.commit`, plus: in the SAME transaction (D1: the same batch), after the fence is verified and only if the parent's
    * row is changed by this commit, insert each plan as a `pending` instance whose parent is the committed instance (`parent_id`, `child_key`,
    * `depth = parent depth + 1`, authority from the plan, awaiting settlement). The store checks each plan with
-   * `assertWorkflowChildPlanAdmissible` against the parent's stored depth and its existing child count (read under the parent's row lock)
+   * `assertWorkflowChildPlanAdmissible` against the parent's stored depth and its existing child count and its tree's descendant count (read under the root's and the parent's row locks)
    * and throws `WorkflowChildError` WITHOUT committing anything when one fails. A stale or refused fence returns false and starts nothing.
-   * A key that already exists for this parent is `CHILD_KEY_DUPLICATE`. `commit(fence, next)` is `commitWithChildren(fence, next, [])`.
+   * A key that already exists for this parent is `CHILD_KEY_DUPLICATE`. The root instance of the tree is locked before the parent when children are inserted, so the tree-wide count (`maxTreeSize`) is atomic. ANY commit (with or without children) that moves the instance to `succeeded` while one of its children is not terminal throws `WorkflowChildError` `CHILD_LIVE_AT_COMPLETION` and commits nothing (`assertNoLiveChildrenAtCompletion`). `commit(fence, next)` is `commitWithChildren(fence, next, [])`.
    */
   commitWithChildren(fence: WorkflowFence, next: WorkflowInstance, children: readonly WorkflowChildStartPlan[], io?: IoContext): Promise<boolean>
   /** Ended children whose result has not been delivered to their parent yet, oldest first. */

@@ -286,7 +286,7 @@ describe("child workflows: limits", () => {
       expect(() => resolveWorkflowChildLimits(bad)).toThrow(/childWorkflows/)
     }
     expect(() => resolveWorkflowChildLimits(null as never)).toThrow()
-    expect(resolveWorkflowChildLimits({})).toEqual({ maxDepth: 4, maxChildrenPerParent: 32 })
+    expect(resolveWorkflowChildLimits({})).toEqual({ maxDepth: 4, maxChildrenPerParent: 32, maxTreeSize: 256 })
     const h = harness()
     await expect(dispatchWorkflows({ store: h.store, registry: createWorkflowRegistry(), workerId: "w", claimLimit: 1, leaseDurationMs: 100, childWorkflows: { maxDepth: 0 } })).rejects.toThrow(/maxDepth/)
   })
@@ -332,7 +332,7 @@ describe("child workflows: crash and retry", () => {
     const h = harness({ parentSpawn: (context) => ((context.variables.again ? { kind: "complete" } : { kind: "next", step: "spawn", variables: { again: true }, children: [{ key: "c1", workflowType: "child", workflowVersion: 1, variables: {} }] }) as WorkflowStepResult) })
     await h.start("p1")
     await h.tick()
-    const plans = planWorkflowChildren({ parent: h.row("p1"), parentAuthority: h.row("p1").authority!, children: [{ key: "c1", workflowType: "child", workflowVersion: 1, variables: {} }], limits: { maxDepth: 4, maxChildrenPerParent: 8 }, definition: () => defineChild(), now: new Date() })
+    const plans = planWorkflowChildren({ parent: h.row("p1"), parentAuthority: h.row("p1").authority!, children: [{ key: "c1", workflowType: "child", workflowVersion: 1, variables: {} }], limits: { maxDepth: 4, maxChildrenPerParent: 8, maxTreeSize: 50 }, definition: () => defineChild(), now: new Date() })
     const claim = (await h.store.claimDue({ workerId: "w", limit: 1, leaseDurationMs: 1000 })).find((entry) => entry.instance.id === "p1")!
     await expect(h.store.commitWithChildren({ instanceId: "p1", revision: claim.instance.revision, fence: claim.fence }, claim.instance, plans)).rejects.toMatchObject({ childCode: "CHILD_KEY_DUPLICATE" })
   })
@@ -383,7 +383,7 @@ describe("child workflows: adversarial", () => {
 
   it("a child's authority is derived from the parent's: never wider, whatever the step asks", () => {
     const parentAuthority = testAuthority(SCOPE, { revalidation: { kind: "revalidate-on-run", method: "identity-active" }, definitionVersionRule: "exact", definitionVersion: 1 })
-    const [plan] = planWorkflowChildren({ parent: { id: "p1", executionScope: SCOPE }, parentAuthority, children: [start({})], limits: { maxDepth: 2, maxChildrenPerParent: 2 }, definition: () => defineChild(), now: new Date() })
+    const [plan] = planWorkflowChildren({ parent: { id: "p1", executionScope: SCOPE }, parentAuthority, children: [start({})], limits: { maxDepth: 2, maxChildrenPerParent: 2, maxTreeSize: 50 }, definition: () => defineChild(), now: new Date() })
     expect(plan!.authority.revalidation).toEqual(parentAuthority.revalidation)
     expect(plan!.authority.definitionVersionRule).toBe("exact")
     expect(plan!.authority.scope).toEqual(parentAuthority.scope)
@@ -393,7 +393,7 @@ describe("child workflows: adversarial", () => {
   })
 
   it("plans take the scope from the parent instance, never from the step", () => {
-    const [plan] = planWorkflowChildren({ parent: { id: "p1", executionScope: SCOPE }, parentAuthority: testAuthority(SCOPE), children: [start({})], limits: { maxDepth: 2, maxChildrenPerParent: 2 }, definition: () => defineChild(), now: new Date() })
+    const [plan] = planWorkflowChildren({ parent: { id: "p1", executionScope: SCOPE }, parentAuthority: testAuthority(SCOPE), children: [start({})], limits: { maxDepth: 2, maxChildrenPerParent: 2, maxTreeSize: 50 }, definition: () => defineChild(), now: new Date() })
     expect(plan!.executionScope).toEqual(SCOPE)
     expect(Object.isFrozen(plan)).toBe(true)
   })
@@ -403,11 +403,11 @@ describe("child workflows: adversarial", () => {
     await h.start("p1")
     const claim = (await h.store.claimDue({ workerId: "w", limit: 1, leaseDurationMs: 1000 }))[0]!
     const fence = { instanceId: "p1", revision: claim.instance.revision, fence: claim.fence }
-    const [issued] = planWorkflowChildren({ parent: claim.instance, parentAuthority: claim.instance.authority!, children: [start({})], limits: { maxDepth: 2, maxChildrenPerParent: 2 }, definition: () => defineChild(), now: new Date() })
+    const [issued] = planWorkflowChildren({ parent: claim.instance, parentAuthority: claim.instance.authority!, children: [start({})], limits: { maxDepth: 2, maxChildrenPerParent: 2, maxTreeSize: 50 }, definition: () => defineChild(), now: new Date() })
     const forgeries: unknown[] = [
       { ...issued },
       JSON.parse(JSON.stringify(issued)),
-      { parentId: "p1", key: "c1", childId: "wfchild:p1:c1", workflowType: "child", workflowVersion: 1, initialStep: "run", executionScope: SCOPE, variables: {}, authority: testAuthority(SCOPE), limits: { maxDepth: 99, maxChildrenPerParent: 99 } },
+      { parentId: "p1", key: "c1", childId: "wfchild:p1:c1", workflowType: "child", workflowVersion: 1, initialStep: "run", executionScope: SCOPE, variables: {}, authority: testAuthority(SCOPE), limits: { maxDepth: 99, maxChildrenPerParent: 99, maxTreeSize: 50 } },
       Object.assign(Object.create(Object.getPrototypeOf(issued) as object), issued),
       "wfchild:p1:c1",
     ]
@@ -424,7 +424,7 @@ describe("child workflows: adversarial", () => {
     const claims = await h.store.claimDue({ workerId: "w", limit: 2, leaseDurationMs: 1000 })
     const p1 = claims.find((entry) => entry.instance.id === "p1")!
     const p2 = claims.find((entry) => entry.instance.id === "p2")!
-    const [forPlan2] = planWorkflowChildren({ parent: p2.instance, parentAuthority: p2.instance.authority!, children: [start({})], limits: { maxDepth: 2, maxChildrenPerParent: 2 }, definition: () => defineChild(), now: new Date() })
+    const [forPlan2] = planWorkflowChildren({ parent: p2.instance, parentAuthority: p2.instance.authority!, children: [start({})], limits: { maxDepth: 2, maxChildrenPerParent: 2, maxTreeSize: 50 }, definition: () => defineChild(), now: new Date() })
     await expect(h.store.commitWithChildren({ instanceId: "p1", revision: p1.instance.revision, fence: p1.fence }, p1.instance, [forPlan2!])).rejects.toMatchObject({ childCode: "CHILD_PARENT_MISMATCH" })
     expect([...h.store.rows.keys()].sort()).toEqual(["p1", "p2"])
   })
@@ -435,7 +435,7 @@ describe("child workflows: adversarial", () => {
     const first = (await h.store.claimDue({ workerId: "w1", limit: 1, leaseDurationMs: 10 }))[0]!
     h.clock.current += 50
     await h.store.claimDue({ workerId: "w2", limit: 1, leaseDurationMs: 1000 })
-    const [plan] = planWorkflowChildren({ parent: first.instance, parentAuthority: first.instance.authority!, children: [start({})], limits: { maxDepth: 2, maxChildrenPerParent: 2 }, definition: () => defineChild(), now: new Date() })
+    const [plan] = planWorkflowChildren({ parent: first.instance, parentAuthority: first.instance.authority!, children: [start({})], limits: { maxDepth: 2, maxChildrenPerParent: 2, maxTreeSize: 50 }, definition: () => defineChild(), now: new Date() })
     expect(await h.store.commitWithChildren({ instanceId: "p1", revision: first.instance.revision, fence: first.fence }, first.instance, [plan!])).toBe(false)
     expect(await h.store.commitWithChildren({ instanceId: "p1", revision: first.instance.revision, fence: workflowFence("p1", "w1", "wrong-token") }, first.instance, [plan!])).toBe(false)
     expect([...h.store.rows.keys()]).toEqual(["p1"])
@@ -487,15 +487,82 @@ describe("child workflows: adversarial", () => {
   })
 
   it("plans fail for a child id longer than the narrowest id column", () => {
-    expect(() => planWorkflowChildren({ parent: { id: "p".repeat(80), executionScope: SCOPE }, parentAuthority: testAuthority(SCOPE), children: [start({ key: "k".repeat(30) })], limits: { maxDepth: 2, maxChildrenPerParent: 2 }, definition: () => defineChild(), now: new Date() })).toThrow(/100 bytes/)
+    expect(() => planWorkflowChildren({ parent: { id: "p".repeat(80), executionScope: SCOPE }, parentAuthority: testAuthority(SCOPE), children: [start({ key: "k".repeat(30) })], limits: { maxDepth: 2, maxChildrenPerParent: 2, maxTreeSize: 50 }, definition: () => defineChild(), now: new Date() })).toThrow(/100 bytes/)
   })
 
   it("an authority created from request provenance that was not core-derived is never accepted as a child's", () => {
     // `createDurableExecutionAuthority` with a different actor would be a wider or different identity; plans never take one from the step.
     const foreign = createDurableExecutionAuthority({ from: { provenance: testAuthority(SCOPE, { actorId: "mallory" }).provenance }, scope: SCOPE, causation: { kind: "workflow", workflowId: "p1" }, basis: { kind: "grant" }, definitionVersion: 1 })
     const parent = testAuthority(SCOPE)
-    const [plan] = planWorkflowChildren({ parent: { id: "p1", executionScope: SCOPE }, parentAuthority: parent, children: [start({ })], limits: { maxDepth: 2, maxChildrenPerParent: 2 }, definition: () => defineChild(), now: new Date() })
+    const [plan] = planWorkflowChildren({ parent: { id: "p1", executionScope: SCOPE }, parentAuthority: parent, children: [start({ })], limits: { maxDepth: 2, maxChildrenPerParent: 2, maxTreeSize: 50 }, definition: () => defineChild(), now: new Date() })
     expect(plan!.authority.provenance.actor.id).toBe(parent.provenance.actor.id)
     expect(plan!.authority.provenance.actor.id).not.toBe(foreign.provenance.actor.id)
+  })
+})
+
+describe("child workflows: completion, tree size and pinning", () => {
+  const spawnThenComplete = (children: WorkflowChildStart[]): Behavior => (context) => (context.variables.again ? { kind: "complete" } : { kind: "next", step: "spawn", variables: { again: true }, children }) as WorkflowStepResult
+  const waitThenComplete = (children: WorkflowChildStart[]): Behavior => (context) => (context.childResult ? { kind: "complete" } : context.variables.again ? { kind: "wait", signal: workflowChildSignalName(children[0]!.key) } : { kind: "next", step: "spawn", variables: { again: true }, children }) as WorkflowStepResult
+  const stay: Behavior = () => ({ kind: "wait", signal: "never" })
+  const one = (key: string, extra: Partial<WorkflowChildStart> = {}): WorkflowChildStart => ({ key, workflowType: "child", workflowVersion: 1, variables: {}, ...extra })
+
+  it("a parent that completes while a child has not ended fails closed, and the failing commit cancels that child", async () => {
+    const h = harness({ parentSpawn: spawnThenComplete([one("c1")]), childRun: stay })
+    await h.start("p1")
+    await h.tick()
+    await h.tick()
+    const child = workflowChildId("p1", "c1")
+    expect(h.row("p1")).toMatchObject({ status: "failed", failure: { code: "CHILD_LIVE_AT_COMPLETION" } })
+    expect(h.row(child)).toMatchObject({ status: "cancelled" })
+  })
+
+  it("a parent may complete once every child has ended, whatever the outcome", async () => {
+    const h = harness({ parentSpawn: waitThenComplete([one("c1"), one("c2")]), childRun: (context) => (context.instanceId.endsWith("c2") ? { kind: "fail", error: "x" } : { kind: "complete" }) })
+    await h.start("p1")
+    for (let tick = 0; tick < 4; tick++) await h.tick()
+    expect(h.row("p1")).toMatchObject({ status: "succeeded" })
+  })
+
+  it("the store refuses the commit itself: nothing changes and the claim stays intact", async () => {
+    const h = harness({ parentSpawn: spawnThenComplete([one("c1")]), childRun: stay })
+    await h.start("p1")
+    await h.tick()
+    const claim = (await h.store.claimDue({ workerId: "x", limit: 10, leaseDurationMs: 1000 })).find((entry) => entry.instance.id === "p1")
+    if (claim === undefined) throw new Error("parent not claimable")
+    const fence = { instanceId: "p1", revision: claim.instance.revision, fence: claim.fence }
+    const done = { ...claim.instance, status: "succeeded" as const, outcome: "succeeded" as const }
+    await expect(h.store.commit(fence, done)).rejects.toMatchObject({ childCode: "CHILD_LIVE_AT_COMPLETION" })
+    expect(h.row("p1")).toMatchObject({ revision: claim.instance.revision })
+  })
+
+  it("bounds the whole tree, not just each level: the grandchild that would exceed it fails its step", async () => {
+    const h = harness()
+    await h.start("p1", "parent", { mode: "spawn" })
+    for (let tick = 0; tick < 8; tick++) await h.tick({ childWorkflows: { maxTreeSize: 2 } })
+    const c1 = workflowChildId("p1", "c1")
+    const g1 = workflowChildId(c1, "g1")
+    expect(h.row(g1)).toMatchObject({ depth: 2 })
+    // c1 and g1 are the tree's two descendants; g1's own child would be the third.
+    expect(h.row(g1)).toMatchObject({ status: "failed", failure: { code: "CHILD_TREE_LIMIT_EXCEEDED" } })
+    expect(h.store.rows.has(workflowChildId(g1, "g1"))).toBe(false)
+  })
+
+  it("starts a child on exactly the version its plan names and runs it there under pinning; an unregistered child version fails the parent's step", async () => {
+    const ran: string[] = []
+    const v2 = defineWorkflow({ type: "child", version: 2, initialStep: "run", decodeVariables: (value) => value as Record<string, unknown>, steps: { run: { name: "run", datasource: "d", execute: async (context) => { ran.push(`v2:${context.instanceId}`); return { kind: "complete" as const } } } } })
+    const h = harness({ parentSpawn: waitThenComplete([one("c1", { workflowVersion: 2 })]), childRun: (context) => { ran.push(`v1:${context.instanceId}`); return { kind: "complete" } }, extra: [v2] })
+    await h.start("p1")
+    await h.tick({ pinning: true })
+    const child = workflowChildId("p1", "c1")
+    expect(h.row(child)).toMatchObject({ workflowVersion: 2 })
+    expect(h.row(child).authority!.definitionVersion).toBe(2)
+    await h.tick({ pinning: true })
+    expect(ran).toEqual([`v2:${child}`])
+
+    const missing = harness({ parentSpawn: spawnThenComplete([one("c1", { workflowVersion: 3 })]) })
+    await missing.start("p1")
+    await missing.tick({ pinning: true })
+    expect(missing.row("p1")).toMatchObject({ status: "failed", failure: { code: "INVALID_STEP_RESULT", message: expect.stringContaining("Child workflow is not registered: child@3") } })
+    expect([...missing.store.rows.keys()]).toEqual(["p1"])
   })
 })

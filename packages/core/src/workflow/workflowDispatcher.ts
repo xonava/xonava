@@ -325,7 +325,13 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
       throw error
     }
     const requested = (result as { children?: readonly WorkflowChildStart[] }).children
-    if (requested === undefined) return await commit(next, "advanced")
+    if (requested === undefined) {
+      try { return await commit(next, "advanced") } catch (error) {
+        // A parent that would complete with children still running fails closed (and its failing commit cancels them), instead of leaving work nothing waits for.
+        if (error instanceof WorkflowChildError && error.childCode === "CHILD_LIVE_AT_COMPLETION") return await failOrRetry(false, error.childCode, error.message)
+        throw error
+      }
+    }
     return await startChildren(next, requested)
   }
 
