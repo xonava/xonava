@@ -203,9 +203,8 @@ describe("validateEntity field descriptors", () => {
     expect(() => run(make({}, {}, { kind: { type: "enum", enumValues: ["a", "b", "c"] } }))).not.toThrow()
   })
 
-  it("requires a registered durable codec with both functions for custom fields, then fails closed", () => {
+  it("requires a registered durable codec with both functions for custom fields, then accepts it", () => {
     const needsCodec = ent(`custom field "c" requires a registered durable codec.`)
-    const unsupported = ent(`custom field "c" is not yet supported: durable codecs are not applied by the persistence mapping.`)
     const encode = () => "x"
     const decode = () => "y"
     const custom = (durableCodec: unknown) => ({ c: { type: "custom", durableCodec } })
@@ -219,7 +218,8 @@ describe("validateEntity field descriptors", () => {
     expect(failure(make({ durableCodecs: { k: { encode: "x", decode } } }, {}, custom("k")))).toBe(needsCodec)
     expect(failure(make({ durableCodecs: { k: { encode, decode: "y" } } }, {}, custom("k")))).toBe(needsCodec)
     expect(failure(make({ durableCodecs: { k: undefined } }, {}, custom("k")))).toBe(needsCodec)
-    expect(failure(make({ durableCodecs: { k: { encode, decode } } }, {}, custom("k")))).toBe(unsupported)
+    expect(() => run(make({ durableCodecs: { k: { encode, decode } } }, {}, custom("k")))).not.toThrow()
+    expect(failure(make({ durableCodecs: { k: { encode, decode } } }, {}, { c: { type: "string", durableCodec: "k" } }))).toBe(ent(`field "c" names a durable codec but is not a custom field.`))
   })
 
   it("accepts every data classification and rejects unknown ones on a descriptor", () => {

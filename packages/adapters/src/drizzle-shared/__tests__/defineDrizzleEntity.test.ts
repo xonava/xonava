@@ -462,3 +462,58 @@ describe("defineDrizzleEntity: default validation", () => {
     expect(definePg(table, { ...READ_ONLY, validation: {}, entity: { name: "dated" } }).definition.validation).toStrictEqual({})
   })
 })
+
+describe("defineDrizzleEntity: durable codec fields", () => {
+  const cents = {
+    key: "cents",
+    encode: (value: unknown) => String(value).padStart(8, "0"),
+    decode: (value: unknown) => BigInt(String(value)),
+    preserves: { equality: true, order: true },
+    encodedSchema: { type: "string", pattern: "^\\d{8}$" },
+  }
+  const durableCodecs = { cents } as never
+  const fields = { price: { type: "custom", durableCodec: "cents", nullable: true } } as const
+  const options = { moduleKey: "test.ledger", entityScope: { kind: "tenant" as const }, policy, filterableColumns: ["price"], sortableColumns: ["price"], durableCodecs }
+  const handWritten = (extra: Record<string, unknown> = {}) => defineEntity({
+    ...options,
+    ...extra,
+    entity: { name: "ledger", primaryKey: "id", tenantField: "tenantId", versionField: "version", fields: { id: { type: "string" }, tenantId: { type: "string" }, version: { type: "number" }, price: { type: "custom", durableCodec: "cents", nullable: true } } },
+  } as never)
+
+  const pgTable = pg.pgTable("ledger_pg", { id: pg.text("id").primaryKey(), tenantId: pg.text("tenant_id").notNull(), version: pg.integer("version").notNull(), price: pg.text("price") })
+  const mysqlTable = mysql.mysqlTable("ledger_my", { id: mysql.varchar("id", { length: 36 }).primaryKey(), tenantId: mysql.varchar("tenant_id", { length: 36 }).notNull(), version: mysql.int("version").notNull(), price: mysql.varchar("price", { length: 16 }) })
+  const sqliteTable = sqlite.sqliteTable("ledger_d1", { id: sqlite.text("id").primaryKey(), tenantId: sqlite.text("tenant_id").notNull(), version: sqlite.integer("version").notNull(), price: sqlite.text("price") })
+  const derive = (dialect: "pg" | "mysql" | "d1") => {
+    const input = { ...options, entity: { name: "ledger", fields } } as never
+    return dialect === "pg" ? definePg(pgTable, input).definition : dialect === "mysql" ? defineMySql(mysqlTable, input).definition : defineD1(sqliteTable, input).definition
+  }
+
+  it.each(["pg", "mysql", "d1"] as const)("declares the same entity as the hand-written definition on %s, codec registry included", (dialect) => {
+    const derived = derive(dialect)
+    const { validation: _derivedValidation, ...derivedRest } = derived as unknown as Record<string, unknown>
+    const { validation: _handValidation, ...handRest } = handWritten({ validation: derived.validation }) as unknown as Record<string, unknown>
+    expect(derivedRest).toStrictEqual(handRest)
+    expect(derived.entity.durableCodecs).toStrictEqual({ cents })
+    expect(Object.isFrozen(derived.entity.durableCodecs)).toBe(true)
+    expect(derived.entity.fields.price).toStrictEqual({ type: "custom", durableCodec: "cents", nullable: true })
+  })
+
+  it.each(["pg", "mysql", "d1"] as const)("validates a codec column on %s as the canonical encoded form only", (dialect) => {
+    const create = derive(dialect).validation.createBody as unknown as z.ZodObject
+    expect(create.safeParse({ price: "00000100" }).success).toBe(true)
+    expect(create.safeParse({ price: null }).success).toBe(true)
+    expect(create.safeParse({ price: "100" }).success).toBe(false)
+    expect(create.safeParse({ price: 100 }).success).toBe(false)
+    expect(create.safeParse({ price: "00000100", extra: 1 }).success).toBe(false)
+  })
+
+  it("refuses a custom field whose codec is not registered, and a codec on a field that is not custom", () => {
+    expect(() => definePg(pgTable, { ...options, durableCodecs: {} as never, entity: { name: "ledger", fields } } as never)).toThrow(ConfigurationError)
+    expect(() => definePg(pgTable, { ...options, entity: { name: "ledger", fields: { price: { type: "string", durableCodec: "cents" } } } } as never)).toThrow(ConfigurationError)
+  })
+
+  it("refuses filtering or sorting on a codec that preserves neither equality nor order", () => {
+    const opaque = { ...cents, preserves: undefined } as never
+    expect(() => definePg(pgTable, { ...options, durableCodecs: { cents: opaque }, entity: { name: "ledger", fields } } as never)).toThrow(ConfigurationError)
+  })
+})

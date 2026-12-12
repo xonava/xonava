@@ -10,6 +10,7 @@ import { createCrudHandlersInternal, type CrudOptions } from "./createCrudHandle
 import type { ResolveReadPersistence } from "./crudHandlers/types"
 export type { ResolveReadPersistence, ResolvedReadPersistence } from "./crudHandlers/types"
 import { buildCrudIncludeConfig } from "./crudHandlers/includes"
+import { withDurableAbacGuard } from "./durableAbac"
 import type { CrudScopeConfig } from "./createFrameworkWriteHandler"
 
 type SelectableRow = Record<string, unknown>
@@ -125,7 +126,7 @@ function crudOptionsFor(
   protectedFields: readonly string[] | undefined,
 ): CrudOptions<any, any, any, any, any> {
   return {
-    adapterDeps: runtime.adapterDeps,
+    adapterDeps: withDurableAbacGuard(compiled.entity, runtime.adapterDeps),
     requestNormalization: runtime.requestNormalization,
     scope: runtime.scope,
      moduleKey: compiled.moduleKey,

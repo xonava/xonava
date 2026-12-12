@@ -1,14 +1,52 @@
 import { ConfigurationError, ValidationError } from "../domain/errors.js"
 import { CanonicalJsonError, canonicalJsonString } from "./canonicalJson.js"
 
+/**
+ * What the encoded form preserves of the domain value. A codec declares only what it can prove; a comparison is allowed
+ * on a field only when its property is declared (see `docs/spec/serialization-and-formats.md`).
+ *
+ * - `equality`: two domain values are equal if and only if their encoded forms are equal. Required for `eq`, `neq` and `in`.
+ * - `order`: the stored encoded values sort, in the database, exactly as the domain values do. Required for `gt`, `lt`,
+ *   `gte`, `lte`, `between`, sorting and cursor pagination. Order implies equality, so `order: true` requires `equality: true`.
+ *
+ * Absent means nothing is preserved: the field can be stored, read and returned, never compared or sorted.
+ */
+export interface DurableCodecPreservation {
+  readonly equality?: boolean
+  readonly order?: boolean
+}
+
 export interface DurableCodec<TValue = unknown, TEncoded = unknown> {
   readonly key: string
   encode(value: TValue): TEncoded
   decode(value: TEncoded): TValue
+  /** What the encoded form preserves. Absent: nothing, so predicates, sorts and cursors on the field are refused. */
+  readonly preserves?: DurableCodecPreservation
+  /**
+   * The JSON Schema of the encoded form, which is also the wire form of the field in HTTP bodies, OpenAPI and the typed client.
+   * Required for a field to appear in an OpenAPI document.
+   */
+  readonly encodedSchema?: Readonly<Record<string, unknown>>
 }
 
 export type DurableCodecRegistry = Readonly<Record<string, DurableCodec>>
 export interface DurableValueEnvelope { readonly codec: string; readonly value: unknown }
+
+/** Refuses a codec whose declaration contradicts itself: a non-boolean flag, or order without equality. */
+export function assertDurableCodecDeclaration(codec: DurableCodec, key: string): void {
+  const preserves = codec.preserves as unknown
+  if (preserves !== undefined) {
+    if (typeof preserves !== "object" || preserves === null || Array.isArray(preserves)) throw new ConfigurationError(`durable codec '${key}' declares invalid preserves`)
+    const record = preserves as Record<string, unknown>
+    for (const name of Object.keys(record)) {
+      if (name !== "equality" && name !== "order") throw new ConfigurationError(`durable codec '${key}' declares unknown preserved property '${name}'`)
+      if (typeof record[name] !== "boolean") throw new ConfigurationError(`durable codec '${key}' preserved property '${name}' must be a boolean`)
+    }
+    if (record.order === true && record.equality !== true) throw new ConfigurationError(`durable codec '${key}' declares preserved order without preserved equality`)
+  }
+  const schema = codec.encodedSchema as unknown
+  if (schema !== undefined && (typeof schema !== "object" || schema === null || Array.isArray(schema))) throw new ConfigurationError(`durable codec '${key}' declares an invalid encodedSchema`)
+}
 
 export function resolveDurableCodec(registry: DurableCodecRegistry, key: string): DurableCodec {
   const codec = typeof key === "string" && Object.hasOwn(registry, key) ? registry[key] : undefined

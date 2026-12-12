@@ -7,6 +7,7 @@ import { assertEntityVersion, assertEntityVersionCanIncrement, type EntityVersio
 import type { ExecutionScope } from "../domain/executionScope"
 import type { ListResult, QueryOptions } from "../query/queryPlan"
 import type { ScalarDescriptor } from "../entity/scalars/index"
+import type { DurableCodecRegistry } from "../serialization/durableCodec"
 import type { DataClassification } from "../domain/dataClassification"
 import { ioArgs, type IoContext } from "../operation/deadline"
 import { type TENANT_SCOPED_PROVIDER_BRAND, isCoreTenantScopedProvider } from "./tenantScopeBrand"
@@ -33,6 +34,11 @@ export interface EntityDescriptor<T> {
   tenantField?: keyof T & string
   versionField?: keyof T & string
   fields: Record<keyof T & string, FieldDescriptor>
+  /**
+   * The durable codecs the `custom` fields name (`FieldDescriptor.durableCodec`). `defineEntity` carries its `durableCodecs` here, so
+   * the descriptor alone tells persistence how to store and read every field.
+   */
+  durableCodecs?: DurableCodecRegistry
   immutableFields?: readonly (keyof T & string)[]
   activeRowFilter?: PredicateNode
   deleteStrategy?: "hard" | "occ-soft" | "forbidden"

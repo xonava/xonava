@@ -692,7 +692,24 @@ None at present.
 
 ## Entities, queries, and idempotency
 
-- **Custom fields with durable codecs** are rejected. Persistence does not apply the codecs on write or read.
+- **Durable codec fields** are encoded on every write and decoded on every read by the persistence mapping (see
+  [spec/serialization-and-formats.md](spec/serialization-and-formats.md#durable-codecs-in-persistence)). What remains
+  outside that:
+  - Raw datasource access (`InfrastructureRawDataAccessCapability`, SQL you write) sees and writes the stored
+    (encoded) form; no codec runs there.
+  - A codec's `preserves` declaration is an attestation by the codec's author. It is checked for shape and
+    consistency, never by running the codec, so a codec that declares `order: true` and does not preserve order
+    produces wrong results rather than an error.
+  - A predicate literal, a cursor value, a semantic atomic-batch command value, an ABAC policy literal and an
+    audit or outbox image carry the encoded form, not the domain value. Repositories take and return the domain form.
+  - A relation `localKey`, a primary key, tenant, version, soft-delete and entity-scope field cannot be a codec field.
+  - `searchableColumns` never accepts a codec field; `contains`, `startsWith`, `endsWith`, `isEmpty`, `isNotEmpty`,
+    `isTrue`, `isFalse`, `includesAny` and `includesAll` are refused on one. `eq`, `neq` and `in` need
+    `preserves.equality`; `gt`, `gte`, `lt`, `lte` and `between`, and sorts and cursor pagination, need `preserves.order`.
+  - A provider that does not declare `capabilities.durableCodecs` is refused (`ConfigurationError`) for an entity
+    with codec fields. The three Drizzle providers declare it.
+  - A codec field in OpenAPI needs the codec's `encodedSchema`; without it document generation fails. The
+    `scalar: custom` descriptor path stays unsupported.
 - **List totals are opt-in.** Offset pagination returns `rowCount` only when the plan sets `includeTotal: true`;
   cursor pages never carry a total (use `pageInfo.hasNextPage` and `pageInfo.hasPreviousPage`). Repositories may
   offer `countUpTo(filter, limit)`, and the HTTP list handler uses it to check `queryLimits.maxCount` with a

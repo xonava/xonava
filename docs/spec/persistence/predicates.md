@@ -36,6 +36,10 @@ A bigint row value compares exactly with a bigint, and exactly with a number who
 
 Milliseconds are the normative precision of an instant. A `date-time` string may carry up to nine fractional digits, but any digit beyond the millisecond MUST be `0` (`.123000Z` is `.123Z`); a string with a non-zero sub-millisecond digit is not an instant: the evaluator yields UNKNOWN, and a policy `datetime` literal with one is a validation error (`PolicyValidationError`), because a database compares microseconds while core holds milliseconds and the two would disagree. A `Date` has millisecond precision by construction. Equal instants written with different offsets (`+05:30`, `-05:00`, `+00:00`) are equal.
 
+### Durable codec fields
+
+A predicate over a field with a durable codec compares the **encoded** form: the literal is the canonical encoded value, and an operator the codec does not preserve (equality for `eq`, `neq`, `in`; order for the range operators) is a `ConfigurationError`, as are the text, boolean and array operators. The rule and its table are in [durable codecs in persistence](../serialization-and-formats.md#durable-codecs-in-persistence); it applies to repository filters, HTTP filter parameters, semantic atomic-batch conditions and ABAC policy predicates alike.
+
 ### Push-down is an optimisation, not the authority
 
 The mandatory scope or authorization predicate is pushed down into the query, and the core evaluator is the oracle for it. A plan-constrained `findMany` therefore re-evaluates EVERY returned row against the required predicate:
