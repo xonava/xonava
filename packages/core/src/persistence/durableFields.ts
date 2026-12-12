@@ -269,6 +269,7 @@ const DATA_INDEX: Readonly<Record<string, number>> = { insert: 0, bulkInsert: 0,
  * once, for every caller. The `wire` view is the inverse conversion and checks nothing more.
  */
 export function withDurableCodecs<R extends object>(repository: R, entity: DurableCodecEntity, view: DurableRepositoryView): R {
+  if (view !== "domain" && view !== "wire") throw new ConfigurationError(`Unknown durable codec view '${String(view)}'.`)
   if (!hasDurableFields(entity)) return repository
   const source = repository as unknown as Repository
   const writeOrigin: DurableFieldOrigin = "input"

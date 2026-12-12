@@ -258,4 +258,11 @@ describe("withDurableCodecs: every method, argument and result", () => {
     const view = withDurableCodecs({ findById: async () => null }, entity, "domain") as Record<string, unknown>
     expect(Object.keys(view)).toEqual(["findById"])
   })
+
+  it("refuses a view that is neither domain nor wire, even for an entity without codec fields", () => {
+    for (const view of ["", "Domain", undefined, "both"]) {
+      expect(() => withDurableCodecs({}, entity, view as never)).toThrow("Unknown durable codec view")
+      expect(() => withDurableCodecs({}, { name: "plain", fields: {} }, view as never)).toThrow(ConfigurationError)
+    }
+  })
 })

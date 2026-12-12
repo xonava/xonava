@@ -3,7 +3,8 @@ import { ForbiddenError, PersistenceError, Predicate, type PredicateNode } from 
 import type { PersistenceProvider } from "../../persistence"
 import { codecRegistry, ledgerEntity } from "../../persistence/__tests__/durableCodecFixtures"
 import { createAuthorizedExecutionPlan } from "../../security"
-import { createPlanConstrainedPersistenceProvider } from "../authorizationPlanEnforcement"
+import { insertCommand } from "../../persistence"
+import { constrainSemanticCommands, createPlanConstrainedPersistenceProvider } from "../authorizationPlanEnforcement"
 
 const principal = { id: "user-1", kind: "human", authentication: { kind: "authenticated", method: "session", authenticatedAt: "2026-09-10T00:00:00.000Z" } } as const
 const scope = { kind: "tenant", tenantId: "tenant-1" } as const
@@ -53,5 +54,15 @@ describe("a plan whose mandatory predicate compares a codec field", () => {
     const { repository } = setup("read", atLeast, { id: "a", price: -1n })
     await expect(repository.findMany!({})).rejects.toBeInstanceOf(PersistenceError)
     expect(codecRegistry.cents).toBeDefined()
+  })
+
+  it("leaves a missing row and a count alone, and refuses a semantic insert the plan does not permit, with the plan's message", async () => {
+    const { repository } = setup("read", atLeast, { id: "a", price: 5000n })
+    const missing = createPlanConstrainedPersistenceProvider({ dialect: "test", capabilities, repository: () => ({ findById: async () => null, findMany: async () => ({ rows: [], page: 1, pageSize: 10 }) }) } as never, plan("read", atLeast)).repository(entity as never) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>
+    expect(await missing.findById!("zzz")).toBeNull()
+    expect(repository).toBeDefined()
+    const insert = (price: string) => constrainSemanticCommands([insertCommand({ entity: { name: "ledger", primaryKey: "id", fields: ["id", "price", "label"] }, values: { id: "n", price, label: "x" } })], plan("mutation", atLeast))
+    expect(() => insert("00000000000000000999")).toThrow("Authorization plan resource predicate does not permit this insert.")
+    expect(() => insert("00000000000000002000")).not.toThrow()
   })
 })

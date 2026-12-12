@@ -66,4 +66,44 @@ describe("entities with durable-codec fields", () => {
     expect(refusal(() => define({}, { price: { type: "custom", durableCodec: "constructor" } }))).toContain("requires a registered durable codec")
     expect(refusal(() => define({}, { label: { type: "string", durableCodec: "cents" } }))).toContain("not a custom field")
   })
+
+  it("names the role of every structural field a codec cannot take", () => {
+    const codecField = { type: "custom", durableCodec: "cents" }
+    expect(refusal(() => define({ entityScope: { kind: "application", field: "price" } }))).toBe(`Entity "ledger" entity scope field "price" cannot use a durable codec.`)
+    expect(refusal(() => define({ lifecycle: { kind: "soft-delete", deletedAtField: "price" } }))).toBe(`Entity "ledger" soft-delete field "price" cannot use a durable codec.`)
+    expect(refusal(() => defineEntityWithDeletedAt("gone")))
+      .toBe(`Entity "ledger" soft-delete field "gone" cannot use a durable codec.`)
+    expect(refusal(() => define({}, { version: codecField }))).toBe(`Entity "ledger" version field "version" cannot use a durable codec.`)
+    expect(refusal(() => define({ relations: { owner: { kind: "many-to-one", target: () => ({}), localKey: "price", targetKey: "id" } } }))).toBe(`Entity "ledger" relation key field "price" cannot use a durable codec.`)
+  })
+
+  it("allows a relation key, scope and lifecycle field that are not codec fields next to codec fields", () => {
+    expect(() => define({ relations: { owner: { kind: "many-to-one", target: () => ({}), localKey: "label", targetKey: "id" } } })).not.toThrow(/durable codec/)
+  })
+
+  it("states each filterable, sortable and default-sort refusal exactly, and allows what the codec preserves", () => {
+    expect(refusal(() => define({ filterableColumns: ["label", "tags"] }))).toBe(`Entity "ledger" field "tags" cannot be filterable: durable codec 'tags' does not declare preserved equality.`)
+    expect(refusal(() => define({ listDefaults: { sortColumn: "tags" } }))).toBe(`Entity "ledger" default sort field "tags" cannot be sorted: durable codec 'tags' does not declare preserved order.`)
+    expect(() => define({ filterableColumns: ["cost"], sortableColumns: ["price", "label"], listDefaults: { sortColumn: "label" } })).not.toThrow()
+    expect(() => define({ sortableColumns: ["price"], listDefaults: { sortColumn: "price" } })).not.toThrow()
+    expect(() => define({ searchableColumns: ["label"] })).not.toThrow()
+  })
+
+  it("stamps no codec registry on an entity without codec fields, and a frozen one on an entity with them", () => {
+    const plain = defineEntity<Row>({
+      moduleKey: "plain.entries", entity: { name: "plain", primaryKey: "id", fields: { id: { type: "string" } } } as never, durableCodecs: {},
+      entityScope: { kind: "platform", acknowledged: true }, policy: { skipCapabilityCheck: true }, routes: { list: false, detail: false, create: false, update: false, delete: false },
+    } as never)
+    expect(plain.entity.durableCodecs).toBeUndefined()
+    expect(Object.isFrozen(define().entity.durableCodecs)).toBe(true)
+  })
 })
+
+function defineEntityWithDeletedAt(field: string) {
+  return defineEntity<Row>({
+    moduleKey: "ledger.entries",
+    entity: { name: "ledger", primaryKey: "id", deletedAtField: field, fields: { id: { type: "string" }, [field]: { type: "custom", durableCodec: "cents" } } } as never,
+    entityScope: { kind: "platform", acknowledged: true }, policy: { skipCapabilityCheck: true }, routes: { list: false, detail: false, create: false, update: false, delete: false },
+    durableCodecs: codecRegistry,
+  } as never)
+}

@@ -46,7 +46,7 @@ function validateDurableFields<TRow, TCreateBody, TUpdateBody, TListRow, TDetail
   const codecEntity = {
     name: entityName,
     fields: entity.fields as Readonly<Record<string, { type: string; durableCodec?: string }>>,
-    ...((input.durableCodecs ?? entity.durableCodecs) !== undefined ? { durableCodecs: (input.durableCodecs ?? entity.durableCodecs)! } : {}),
+    ...(input.durableCodecs !== undefined ? { durableCodecs: input.durableCodecs } : {}),
     ...(entity.primaryKey !== undefined ? { primaryKey: entity.primaryKey } : {}),
     ...(entity.tenantField !== undefined ? { tenantField: entity.tenantField } : {}),
     ...(entity.versionField !== undefined ? { versionField: entity.versionField } : {}),
