@@ -19,7 +19,7 @@ function encoder() {
   const d1 = createFakeD1(["CREATE TABLE dc_ledger (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, price TEXT, memo TEXT, version INTEGER NOT NULL)"])
   const registry = new DrizzleEntityRegistry().register(entity, ledger, { id: ledger.id, tenantId: ledger.tenantId, price: ledger.price, memo: ledger.memo, version: ledger.version })
   const provider = createDrizzlePersistenceProvider({ db: drizzle(d1 as never) as never, registry } as never)
-  const enc = provider.createTenantScopedCommandEncoder("t1")
+  const enc = (provider as unknown as { createTenantScopedCommandEncoder(tenant: string): { encode(command: never): unknown } }).createTenantScopedCommandEncoder("t1")
   return (command: Record<string, unknown>) => enc.encode(command as never)
 }
 
