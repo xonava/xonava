@@ -11,6 +11,7 @@ import {
 } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
+import { defineWorkflowPinningScenarios, pinningRegistry } from "../shared/workflowPinning.js"
 import { adminHarness, defineAdminAtomicityScenarios, defineAdminConcurrencyScenarios, defineJobAdminScenarios, defineOutboxAdminScenarios, defineWorkflowAdminScenarios, interleave, type AdminEnvironmentDriver } from "../shared/adminStores.js"
 import { executionScopeOf, requesterOf } from "../shared/jobStoreDifferentialModel.js"
 import { outboxRecordFor, OUTBOX_KEYS } from "../shared/deliveryStoreDifferentialModel.js"
@@ -67,7 +68,7 @@ describe("D1 operator actions on the real stores", () => {
   let planned: { jobs: AdminJobPorts; workflows: AdminWorkflowPorts; outbox: AdminOutboxPorts } | undefined
   const plannedPorts = () => (planned ??= {
     jobs: { store: jobStoreProxy, admin: jobStoreProxy, retention: jobStoreProxy, progressRetention: new DrizzleD1JobProgressStore(fixture.db as never), batch: createD1JobAdminBatch({ registry, db: session().repository, jobsTable: jobs, executionsTable: execs, columnMap: { jobs: getTableColumns(jobs) as never, executions: getTableColumns(execs) as never } }) },
-    workflows: { store: workflowStoreProxy, admin: workflowStoreProxy, signalRetention: workflowStoreProxy, batch: createD1WorkflowAdminBatch({ registry, workflowsTable: schema.workflows }) },
+    workflows: { store: workflowStoreProxy, admin: workflowStoreProxy, signalRetention: workflowStoreProxy, batch: createD1WorkflowAdminBatch({ registry, workflowsTable: schema.workflows }), registry: pinningRegistry() },
     outbox: { store: outboxStoreProxy, admin: outboxStoreProxy, retention: outboxStoreProxy, tableRetention: createDrizzleD1OutboxTableRetention(session().repository, schema.outboxEvents, { delivery: outboxStoreProxy }), batch: createD1OutboxAdminBatch({ registry, database: fixture.db as never, recordsTable: schema.outboxDeliveryRecords, tableName: recordTable, encodeKey }) },
   })
   const planning = <T extends object>(pick: (ports: NonNullable<typeof planned>) => T): AdminPortsBinding<T> => ({ ...atomicBatchAdminPorts({} as T), bind: () => pick(plannedPorts()) })
@@ -83,6 +84,7 @@ describe("D1 operator actions on the real stores", () => {
   const outboxDriver = { label: "d1", store: outboxStoreProxy, ports: planning((ports) => ports.outbox), env, reset: outboxReset }
   defineJobAdminScenarios(jobsDriver)
   defineWorkflowAdminScenarios(workflowsDriver)
+  defineWorkflowPinningScenarios(workflowsDriver)
   defineOutboxAdminScenarios(outboxDriver)
   defineAdminAtomicityScenarios({ label: "d1", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
   defineAdminConcurrencyScenarios({ label: "d1", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })

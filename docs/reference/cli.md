@@ -19,7 +19,7 @@ export default defineOperationsConfig({
   authorize: ({ action, operation }) => app.policies.decideAdmin(action, operation), // your policy, not the CLI's
   // Each group is built over the operation's own transaction, so a change and its audit record commit together.
   jobs: bindPgAdminPorts(({ session, pool }) => { const jobs = createDrizzleJobStore(session, app.jobStoreConfig); return { store: jobs, admin: jobs, retention: jobs, progressRetention: new DrizzlePgJobProgressStore(pool) } }),
-  workflows: bindPgAdminPorts(({ pool }) => { const store = new DrizzlePgWorkflowStore(pool); return { store, admin: store, signalRetention: store } }),
+  workflows: bindPgAdminPorts(({ pool }) => { const store = new DrizzlePgWorkflowStore(pool); return { store, admin: store, signalRetention: store, registry: app.workflowRegistry } }),
   outbox: bindPgAdminPorts(({ pool }) => { const store = createDrizzlePgOutboxStore(new PgAtomicRecordBackend({ pool, table: "outbox_delivery_records", encodeKey: app.outboxKey })); return { store, admin: store, retention: store } }),
   defaultTimeoutMs: 60_000,
 })
@@ -52,6 +52,7 @@ Global flags: `--config <module>`, `--json`, `--timeout <duration>` (`500ms`, `3
 | `workflows get <instance-id>` | `--include-variables` | |
 | `workflows retry <instance-id>` | `--yes` | **confirm**; reopens compensation of a `compensation_failed` instance |
 | `workflows cancel <instance-id>` | `--yes` | **confirm** |
+| `workflows migrate <instance-id>` | `--to-version`, `--yes` | **confirm**; moves an instance without a live lease to a newer registered definition version through the registry's upcasters; needs `registry` in the workflow ports ([definition pinning](../spec/workflow.md#definition-pinning-normative)) |
 | `workflows prune-signals` | `--older-than`, `--limit`, `--max-batches`, `--yes` | **confirm** |
 | `outbox list` | `--status`, `--scope-id`, `--limit`, `--cursor`, `--include-payload` | |
 | `outbox get <message-id>` | `--scope-id`, `--include-payload` | |

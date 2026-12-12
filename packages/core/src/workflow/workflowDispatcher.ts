@@ -63,6 +63,14 @@ export interface WorkflowDispatchOptions {
    * `revalidate-on-run`. An instance that requires revalidation with none configured fails closed (AUTHORITY_REVALIDATOR_MISSING).
    */
   authorityRevalidator?: ExecutionAuthorityRevalidator
+  /**
+   * Definition pinning (docs/spec/workflow.md, "Definition pinning"). When `true` every instance runs on exactly the definition version
+   * it is pinned to (its stored `workflowVersion`) and is never upcast by the dispatcher: an instance whose pinned version this registry
+   * does not hold is handed back (`deferred`, reported as `workflow.dispatch.version_deferred`) and is never run on another version.
+   * An instance moves to a newer version only through `planWorkflowMigration` (operator action `workflows.migrate`). Default `false`:
+   * an instance is upcast to the newest registered version when claimed, as before. 0.8.0 makes `true` the behaviour.
+   */
+  pinning?: boolean
 }
 
 
@@ -85,6 +93,7 @@ function validateOptions(args: WorkflowDispatchOptions): void {
   assertTimerDelayWithinLimit("Workflow cancellationGraceMs", grace)
   if (args.random !== undefined && typeof args.random !== "function") throw new WorkflowDefinitionError("Workflow random must be a function")
   if (args.signal !== undefined && !(args.signal instanceof AbortSignal)) throw new WorkflowDefinitionError("Workflow signal must be an AbortSignal")
+  if (args.pinning !== undefined && typeof args.pinning !== "boolean") throw new WorkflowDefinitionError("Workflow pinning must be a boolean")
 }
 
 function validNow(now: () => Date): Date {
@@ -308,7 +317,8 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
     let definition: WorkflowDefinition
     let variables: Readonly<Record<string, unknown>>
     try {
-      ({ definition, variables } = args.registry.decode(instance.workflowType, instance.workflowVersion, instance.variables))
+      // Pinned: the target is the instance's own version, so decode never upcasts and never selects another definition.
+      ({ definition, variables } = args.registry.decode(instance.workflowType, instance.workflowVersion, instance.variables, args.pinning === true ? instance.workflowVersion : undefined))
     } catch (error) {
       if (error instanceof WorkflowVersionError) {
         // This worker does not know this definition version (for example during
@@ -316,7 +326,7 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
         // Deferral is unbounded by design, so it is reported every time: an instance whose version no worker can ever
         // read would otherwise be re-claimed once per lease forever without a trace.
         const at = validNow(now)
-        if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.version_deferred", severity: "warn", timestamp: at, attributes: explicitlySafeTelemetryAttributes({ component: "workflow", workflowVersion: instance.workflowVersion }) })
+        if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.version_deferred", severity: "warn", timestamp: at, attributes: explicitlySafeTelemetryAttributes({ component: "workflow", workflowVersion: instance.workflowVersion, pinned: args.pinning === true }) })
         const deferred = { ...instance, stepAttempt: Math.max(0, instance.stepAttempt - 1) }
         return await commit(scheduleWorkflowRetry(deferred, new Date(at.getTime() + args.leaseDurationMs), at), "deferred")
       }

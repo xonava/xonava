@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { ConfigurationError, ConflictError } from "@xonava/core/domain"
+import { createWorkflowRegistry, defineWorkflow, planWorkflowMigration, type WorkflowInstance } from "@xonava/core/workflow"
+import { testAuthority } from "../../../../core/src/execution/__tests__/authorityFixtures"
 import { DrizzlePgWorkflowStore } from "../drizzleWorkflowStore"
 import { PgAtomicRecordBackend } from "../pgAtomicRecordBackend"
 import { createDrizzlePgOutboxStore } from "../drizzleInboxStore"
@@ -13,6 +15,31 @@ const workflowRow = (overrides: Record<string, unknown> = {}) => ({
   waiting_signal: null, wake_at: null, outcome: "failed", revision: 4, resume_signal_id: null,
   failure: { code: "UNDO_FAILED", message: "m", step: "undo", phase: "compensate", attempt: 3, at: RUN_AT.toISOString() },
   lease_owner: null, claim_token: null, lease_expires_at: null, created_at: RUN_AT, updated_at: RUN_AT, ...overrides,
+})
+
+
+const migrationRegistry = createWorkflowRegistry([{ type: "order", from: 1, to: 2, upcast: (value) => ({ ...(value as object), v2: true }) }])
+for (const version of [1, 2]) migrationRegistry.register(defineWorkflow({ type: "order", version, initialStep: "pay", steps: { pay: { name: "pay", datasource: "primary", execute: async () => ({ kind: "complete" }) } }, decodeVariables: (value) => value as Record<string, unknown> }))
+const migrationPlan = () => planWorkflowMigration({ instance: { ...({ id: "wf1", workflowType: "order", workflowVersion: 1, executionScope: scope, status: "waiting", currentStep: "pay", variables: { n: 1 }, stepAttempt: 0, compensationStack: [], waitingSignal: null, wakeAt: null, outcome: null, revision: 4, leaseOwner: null, claimToken: null, leaseExpiresAt: null, createdAt: RUN_AT, updatedAt: RUN_AT } as unknown as WorkflowInstance), authority: testAuthority({ kind: "tenant", tenantId: "t1" }) }, registry: migrationRegistry, toVersion: 2 })
+
+describe("PostgreSQL workflow store version migration statement", () => {
+  it("is one compare-and-set on the revision, version, type and status read, with the lease free by the database clock", async () => {
+    const scripted = createScriptedPgPool(() => ({ rows: [], rowCount: 1 }))
+    expect(await new DrizzlePgWorkflowStore(scripted.pool).migrateVersion(migrationPlan())).toBe(true)
+    expect(scripted.calls).toHaveLength(1)
+    expect(squash(scripted.calls[0]!.sql)).toBe("UPDATE public.workflows SET workflow_version=$1,variables=$2,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id=$3 AND workflow_type=$4 AND workflow_version=$5 AND revision=$6 AND status IN ($7,$8,$9) AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())")
+    expect(scripted.calls[0]!.params).toEqual([2, JSON.stringify({ n: 1, v2: true }), "wf1", "order", 1, 4, "pending", "running", "waiting"])
+  })
+  it("is not applied when no row matched, and fails on a database error", async () => {
+    expect(await new DrizzlePgWorkflowStore(createScriptedPgPool(() => ({ rows: [], rowCount: 0 })).pool).migrateVersion(migrationPlan())).toBe(false)
+    await expect(new DrizzlePgWorkflowStore(createScriptedPgPool(() => { throw new Error("down") }).pool).migrateVersion(migrationPlan())).rejects.toThrow("down")
+  })
+  it("refuses anything but a core-issued plan before touching the database", async () => {
+    const scripted = createScriptedPgPool(() => ({ rows: [], rowCount: 1 }))
+    const store = new DrizzlePgWorkflowStore(scripted.pool)
+    for (const forged of [{ ...migrationPlan() }, JSON.parse(JSON.stringify(migrationPlan())), null, "x"]) await expect(store.migrateVersion(forged as never)).rejects.toThrow(/issued by planWorkflowMigration/)
+    expect(scripted.calls).toHaveLength(0)
+  })
 })
 
 describe("PostgreSQL workflow store admin port statements", () => {

@@ -38,7 +38,7 @@ const PUSHDOWN_COLUMNS: readonly PushdownColumn[] = ["t", "tn", "i", "bi", "dec"
 const pushdown = pushdownEntity(PUSHDOWN_COLUMNS)
 const PUSHDOWN_DDL = "CREATE TABLE pushdown_rows (`id` INT PRIMARY KEY, `t` VARCHAR(255) NOT NULL, `tn` VARCHAR(255) NULL, `i` INT NULL, `bi` BIGINT NULL, `dec` DECIMAL(15,4) NULL, `decw` DECIMAL(24,4) NULL, `dbl` DOUBLE NULL, `b` BOOLEAN NULL, `ts` DATETIME(3) NULL, `ts2` TIMESTAMP(3) NULL DEFAULT NULL) ENGINE=InnoDB"
 const BUSINESS_DDL = "CREATE TABLE guarantee_records (id VARCHAR(100) PRIMARY KEY, tenant_id VARCHAR(100) NOT NULL, name VARCHAR(255) NOT NULL, status VARCHAR(30) NOT NULL, version BIGINT NOT NULL) ENGINE=InnoDB"
-const guarantees = ["transaction.interactive", "persistence.conditionalVersionedMutation", "persistence.conditionalAuthorizedMutation", "idempotency.atomicCommitReceipt", "audit.atomic", "outbox.atomic", "cacheGeneration.atomic", "predicate.pushdownEquivalence"] as const
+const guarantees = ["transaction.interactive", "transaction.savepoint", "persistence.conditionalVersionedMutation", "persistence.conditionalAuthorizedMutation", "idempotency.atomicCommitReceipt", "audit.atomic", "outbox.atomic", "cacheGeneration.atomic", "predicate.pushdownEquivalence"] as const
 const checks = STORE_CHECK_IDS
 
 const databaseUrl = () => { const url = new URL(mysqlCertificationUrl()); url.pathname = `/${DATABASE}`; return url.toString() }

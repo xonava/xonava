@@ -8,7 +8,7 @@ Instance identity, definition/version, current state, revision, scoped data, pen
 
 ## Durable execution authority (normative)
 
-A workflow instance carries the `DurableExecutionAuthorityV1` captured when it was started (`StartWorkflowInput.authority`, see [durable execution authority](execution.md#durable-execution-authority-normative)); the store persists it in the `authority` column and a transition never rewrites it. Before each step or compensation the dispatcher derives the step's `authority` context only from that stored value: an instance without one is never claimed (it stays pending or waiting, untouched, and is counted in a warning), and one that reaches a step without authority anyway fails with `AUTHORITY_MISSING`; a scope mismatch, a definition version that the authority's rule does not allow (the instance's `workflowVersion` moves with upcasts; the rule is checked against the definition that runs) or a denied revalidation fails the step with the authority code, before any step code runs. Revalidation runs before every step, so a long workflow is rechecked as it goes.
+A workflow instance carries the `DurableExecutionAuthorityV1` captured when it was started (`StartWorkflowInput.authority`, see [durable execution authority](execution.md#durable-execution-authority-normative)); the store persists it in the `authority` column and a transition never rewrites it. Before each step or compensation the dispatcher derives the step's `authority` context only from that stored value: an instance without one is never claimed (it stays pending or waiting, untouched, and is counted in a warning), and one that reaches a step without authority anyway fails with `AUTHORITY_MISSING`; a scope mismatch, a definition version that the authority's rule does not allow (the instance's `workflowVersion` moves with upcasts without pinning and only with a migration under pinning; the rule is checked against the definition that runs) or a denied revalidation fails the step with the authority code, before any step code runs. Revalidation runs before every step, so a long workflow is rechecked as it goes.
 
 ## Runtime requirements
 
@@ -40,7 +40,7 @@ Traceability: `packages/core/src/workflow`; workflow unit and provider integrati
 | deadline exceeded before the step was started (slow lease renewal or signal read) | retry under policy (the step cannot have had an external effect, so `idempotent` is irrelevant) | same |
 | deadline exceeded, step ignored cancellation | nothing is committed (`stalled`); the lease lapses and the next claim counts the attempt | same |
 | attempt counter already above `maxAttempts` at claim | fail without running (`ATTEMPTS_EXHAUSTED`) | `compensation_failed` |
-| definition version unknown to this worker | hand back without consuming an attempt (`deferred`) | same |
+| definition version unknown to this worker | hand back without consuming an attempt (`deferred`); with definition pinning, "unknown" means the instance's own pinned version | same |
 
 A `next` result's `compensation` of `null`, `undefined`, or `""` means no compensation step; any other non-string value is malformed (`INVALID_STEP_RESULT`).
 
@@ -49,6 +49,30 @@ A failed execution step enters `compensating` when the compensation stack is non
 **Failure record.** The instance carries `failure: { code, message, step, phase, attempt, at }` for the most recent terminal or compensating failure. Messages are sanitized (contact details and dates redacted), limited to 512 characters, and never include stack traces. The record is diagnostic state of the current outcome, not history: a forward step result (`next`, `wait`, `sleep`, `complete`) is a successful attempt and clears it (`failure` becomes null), including the `TIMEOUT` record of an earlier stalled attempt once the resumed step succeeds. A `retry` result, a retry timer, and compensation transitions keep it; `failed`, `cancelled`, and `compensation_failed` instances keep their terminal record. Cancellation records code `CANCELLED`; a cancelled instance that finishes compensation ends `cancelled`, not `failed`.
 
 **Concurrency.** A dispatcher MAY run up to `concurrency` claims of one batch at a time (default 1, at most the claim limit). Each claim keeps its own lease lifecycle.
+
+## Definition pinning (normative)
+
+An instance runs on exactly one definition version, the one stored with it: `WorkflowInstance.workflowVersion` (the `workflow_version` column, set when the instance is started). That stored version is the **pin**. There is no separate pin column: starting records it, a transition rewrites it only to the version the instance ran on, and an operator migration is the only other writer.
+
+**Dispatch.** A dispatcher with `pinning: true` resolves the definition of a claimed instance as `registry.decode(type, workflowVersion, variables, workflowVersion)`: the pinned version and nothing else, with no upcast. It MUST NOT run the instance on any other version, whatever else the registry holds. If the registry does not hold the pinned version (or the type), the claim is handed back without consuming an attempt (`deferred`, telemetry `workflow.dispatch.version_deferred` with `pinned: true`) and nothing about the instance changes; another worker that holds the version, or an operator migration, moves it on. The instance is never failed, compensated or run for want of a definition. Without `pinning` (the default in 0.7.x) the dispatcher keeps its 0.7 behaviour: the instance is upcast to the newest registered version when claimed and the upcast version is persisted. 0.8.0 makes pinning the behaviour and removes the option.
+
+**Registry.** A registry holds any number of versions of one type (`register` refuses a duplicate type and version). Upcasters are consulted by an explicit migration, never by a pinned dispatch.
+
+**Starting.** `startRegisteredWorkflow({ store, registry }, input)` starts an instance only on a registered version and at a step that version defines; it is the way to pin an instance to a version the registry holds. A store itself does not know the registry: an instance started on an unregistered version is held by pinned dispatch until a worker registers that version.
+
+**Migration.** An instance moves to a newer version only through `planWorkflowMigration({ instance, registry, toVersion })` followed by the store's `migrateVersion(plan)` (operator action `workflows.migrate`, CLI `xonava workflows migrate <instance-id> --to-version <n> --yes`). The plan is computed once, from the instance as read, and fails closed:
+
+1. the instance is `pending`, `running` or `waiting` (a `compensating` instance finishes on the version whose steps it compensates; a terminal instance has nothing to run);
+2. the target is a registered version strictly greater than the instance's (never a downgrade, never the same version);
+3. an upcaster chain `from -> from+1 -> ... -> to` exists and the target definition decodes the upcast variables, within the durable size limit; the upcast is deterministic and runs before any write;
+4. the target defines the instance's current step, and a `compensate` handler for every step on its compensation stack;
+5. the instance's stored execution authority allows the target version (`resolveRunAuthority`; an `"exact"` authority issued for another version, a missing authority or another scope refuse). A migration never widens or replaces the authority.
+
+The plan is an object issued by core: a literal, spread copy, JSON round trip, structured clone or cast of one is refused by the store. The store applies it in one compare-and-set on the instance id, type, **stored version and revision the plan was read at**, a migratable status and **no live lease** (by the database clock): it writes the version and variables, advances the revision and clears the lease fields. A worker that claimed, committed or cancelled the instance after the read moved the revision, so the plan is not applied (`false`); a worker whose lease lapsed while the migration applied holds a stale revision, so its commit is refused. A plan applies at most once. In an atomic-batch provider (D1) the same compare-and-set is planned as one semantic command with the action's audit record; the lease is checked when the plan is made and the revision pin covers a claim that follows.
+
+The operator action is a changing action like the others: the application's authorizer decides, the action needs `confirm`, and the audit record `admin.workflows.migrate` (input: instance id and target version; result: `applied`, `fromVersion`, `toVersion` or the reason) commits with the store write or not at all. The registry the plan is made against is given to the operations config in the workflow ports (`registry`). Refusals that the operator got wrong (unregistered target, downgrade, missing upcaster, state that does not decode) are validation failures; refusals the instance state causes are `{ applied: false, reason }` results.
+
+**Instances written before pinning.** No column is added and no migration is needed. An instance written by an earlier release is pinned to the `workflow_version` stored in its row. Under the 0.7 dispatcher that value is the version its variables were last committed under: the version it was started on, or the newest registered version at its most recent step if it was upcast on the way. Pinning therefore never reinterprets a row: what it stored is what it runs on, and a row whose version the deployment no longer registers is held (and can be moved by `workflows.migrate`, which needs only the target definition and the upcasters, not the old definition).
 
 ## Signals (normative)
 

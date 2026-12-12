@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { ConfigurationError, ConflictError } from "@xonava/core/domain"
-import type { WorkflowInstance } from "@xonava/core/workflow"
+import { createWorkflowRegistry, defineWorkflow, planWorkflowMigration, type WorkflowInstance } from "@xonava/core/workflow"
+import { testAuthority } from "../../../../core/src/execution/__tests__/authorityFixtures"
 import { DrizzleMySqlJobStore } from "../drizzleJobStore"
 import { DrizzleMySqlWorkflowStore } from "../drizzleWorkflowStore"
 import { MySqlAtomicRecordBackend, createMySqlOutboxStore } from "../mysqlAtomicBackends"
@@ -52,6 +53,31 @@ const workflowRow = (overrides: Record<string, unknown> = {}) => ({
   waiting_signal: null, wake_at: null, outcome: "failed", revision: 4, resume_signal_id: null,
   failure: JSON.stringify({ code: "UNDO_FAILED", message: "m", step: "undo", phase: "compensate", attempt: 3, at: RUN_AT.toISOString() }),
   lease_owner: null, claim_token: null, lease_expires_at: null, created_at: RUN_AT, updated_at: RUN_AT, ...overrides,
+})
+
+
+const migrationRegistry = createWorkflowRegistry([{ type: "order", from: 1, to: 2, upcast: (value) => ({ ...(value as object), v2: true }) }])
+for (const version of [1, 2]) migrationRegistry.register(defineWorkflow({ type: "order", version, initialStep: "pay", steps: { pay: { name: "pay", datasource: "primary", execute: async () => ({ kind: "complete" }) } }, decodeVariables: (value) => value as Record<string, unknown> }))
+const migrationPlan = () => planWorkflowMigration({ instance: { ...({ id: "wf1", workflowType: "order", workflowVersion: 1, executionScope: { kind: "tenant", tenantId: "t1" }, status: "waiting", currentStep: "pay", variables: { n: 1 }, stepAttempt: 0, compensationStack: [], waitingSignal: null, wakeAt: null, outcome: null, revision: 4, leaseOwner: null, claimToken: null, leaseExpiresAt: null, createdAt: RUN_AT, updatedAt: RUN_AT } as unknown as WorkflowInstance), authority: testAuthority({ kind: "tenant", tenantId: "t1" }) }, registry: migrationRegistry, toVersion: 2 })
+
+describe("MySQL workflow store version migration statement", () => {
+  it("is one compare-and-set on the revision, version, type and status read, with the lease free by the database clock", async () => {
+    const { pool, calls } = createScriptedMySqlPool(() => ({ affectedRows: 1 }))
+    expect(await new DrizzleMySqlWorkflowStore(pool as never).migrateVersion(migrationPlan())).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(sql(calls[0])).toBe("UPDATE workflows SET workflow_version=?,variables=?,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=UTC_TIMESTAMP(3) WHERE id=? AND workflow_type=? AND workflow_version=? AND revision=? AND status IN (?,?,?) AND (lease_expires_at IS NULL OR lease_expires_at<=UTC_TIMESTAMP(3))")
+    expect(calls[0]!.params).toEqual([2, JSON.stringify({ n: 1, v2: true }), "wf1", "order", 1, 4, "pending", "running", "waiting"])
+  })
+  it("is not applied when no row matched, and fails on a database error", async () => {
+    expect(await new DrizzleMySqlWorkflowStore(createScriptedMySqlPool(() => ({ affectedRows: 0 })).pool as never).migrateVersion(migrationPlan())).toBe(false)
+    await expect(new DrizzleMySqlWorkflowStore(createScriptedMySqlPool(() => { throw new Error("down") }).pool as never).migrateVersion(migrationPlan())).rejects.toThrow("down")
+  })
+  it("refuses anything but a core-issued plan before touching the database", async () => {
+    const { pool, calls } = createScriptedMySqlPool(() => ({ affectedRows: 1 }))
+    const store = new DrizzleMySqlWorkflowStore(pool as never)
+    for (const forged of [{ ...migrationPlan() }, JSON.parse(JSON.stringify(migrationPlan())), null, "x"]) await expect(store.migrateVersion(forged as never)).rejects.toThrow(/issued by planWorkflowMigration/)
+    expect(calls).toHaveLength(0)
+  })
 })
 
 describe("MySQL workflow store admin port statements", () => {

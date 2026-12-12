@@ -84,7 +84,7 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
   }
 
   if (atomicity.kind === "standard") {
-    assertExactKeys(atomicity, ["kind", "mode", "transactionOptions", "retry"], `standard atomicity for operation ${definition.key}`)
+    assertExactKeys(atomicity, ["kind", "mode", "transactionOptions", "retry", "savepoints"], `standard atomicity for operation ${definition.key}`)
     assertFunction("execute", (definition as Partial<StandardOperationDefinition<TInput, TResult>>).execute)
     if (!["none", "preferred", "required"].includes(atomicity.mode)) {
       throw new ValidationError(`Invalid standard atomicity mode for operation ${definition.key}.`)
@@ -94,6 +94,14 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
       resolveTransactionRetry(atomicity.retry, definition.key)
       if (atomicity.mode !== "required") throw new ConfigurationError(`Transaction retry requires required atomicity for operation ${definition.key}.`)
       if ("atomicBatch" in definition && definition.atomicBatch !== undefined) throw new ConfigurationError(`Transaction retry cannot be combined with an atomic-batch fallback for operation ${definition.key}: atomic batches have no interactive transaction to replay.`)
+    }
+    if (atomicity.savepoints !== undefined) {
+      if (typeof atomicity.savepoints !== "boolean") throw new ValidationError(`atomicity.savepoints must be a boolean for operation ${definition.key}.`)
+      if (atomicity.savepoints) {
+        if (definition.kind !== "mutation") throw new ConfigurationError(`Savepoints are for mutations; operation ${definition.key} is not one.`)
+        if (atomicity.mode !== "required") throw new ConfigurationError(`Savepoints require required atomicity for operation ${definition.key}.`)
+        if ("atomicBatch" in definition && definition.atomicBatch !== undefined) throw new ConfigurationError(`Savepoints cannot be combined with an atomic-batch fallback for operation ${definition.key}: an atomic batch has no transaction to hold a savepoint.`)
+      }
     }
     validateExecution(definition.execution, definition.key, atomicity.mode)
     validateAuditAndOutbox(definition, atomicity.mode)

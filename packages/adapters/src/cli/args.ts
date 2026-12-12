@@ -8,7 +8,7 @@ export class UsageError extends Error {
 
 type FlagName =
   | "status" | "type" | "scope" | "scope-id" | "limit" | "cursor" | "include-payload" | "include-variables"
-  | "yes" | "force" | "reason" | "older-than" | "ttl" | "max-batches"
+  | "yes" | "force" | "reason" | "older-than" | "ttl" | "max-batches" | "to-version"
 
 interface CommandSpec {
   readonly action: AdminActionName
@@ -33,6 +33,7 @@ const COMMANDS: Readonly<Record<string, Readonly<Record<string, CommandSpec>>>> 
     get: { action: "workflows.get", positionals: ["instance-id"], flags: ["include-variables"], summary: "Show one workflow instance" },
     retry: { action: "workflows.retry", positionals: ["instance-id"], flags: ["yes"], summary: "Retry the compensation of a compensation_failed instance" },
     cancel: { action: "workflows.cancel", positionals: ["instance-id"], flags: ["yes"], summary: "Cancel a workflow instance" },
+    migrate: { action: "workflows.migrate", positionals: ["instance-id"], flags: ["to-version", "yes"], summary: "Move an instance to a newer definition version through its upcasters" },
     "prune-signals": { action: "workflows.prune-signals", positionals: [], flags: ["older-than", ...PRUNE_FLAGS], summary: "Delete settled signal receipts" },
   },
   outbox: {
@@ -58,7 +59,7 @@ const OPTIONS = {
   config: { type: "string" }, json: { type: "boolean" }, timeout: { type: "string" }, help: { type: "boolean", short: "h" },
   status: { type: "string" }, type: { type: "string" }, scope: { type: "string" }, "scope-id": { type: "string" },
   limit: { type: "string" }, cursor: { type: "string" }, "include-payload": { type: "boolean" }, "include-variables": { type: "boolean" },
-  yes: { type: "boolean" }, force: { type: "boolean" }, reason: { type: "string" }, "older-than": { type: "string" }, ttl: { type: "string" }, "max-batches": { type: "string" },
+  yes: { type: "boolean" }, force: { type: "boolean" }, reason: { type: "string" }, "older-than": { type: "string" }, ttl: { type: "string" }, "max-batches": { type: "string" }, "to-version": { type: "string" },
 } as const
 const GLOBAL_FLAGS: readonly string[] = ["config", "json", "timeout", "help"]
 
@@ -136,7 +137,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
   const [first] = rest
   switch (spec.action) {
     case "jobs.get": case "jobs.retry": case "jobs.cancel": set("jobId", first); break
-    case "workflows.get": case "workflows.retry": case "workflows.cancel": set("instanceId", first); break
+    case "workflows.get": case "workflows.retry": case "workflows.cancel": case "workflows.migrate": set("instanceId", first); break
     case "outbox.get": case "outbox.retry": set("messageId", first); break
     default: break
   }
@@ -148,6 +149,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
   set("scopeId", text("scope-id")); set("cursor", text("cursor"))
   if (text("limit") !== undefined) set("limit", parseCount(text("limit")!, "limit"))
   if (text("max-batches") !== undefined) set("maxBatches", parseCount(text("max-batches")!, "max-batches"))
+  if (text("to-version") !== undefined) set("toVersion", parseCount(text("to-version")!, "to-version"))
   if (text("older-than") !== undefined) set("olderThanMs", parseDuration(text("older-than")!, "older-than"))
   if (text("ttl") !== undefined) set("publishedTtlMs", parseDuration(text("ttl")!, "ttl"))
   set("reason", text("reason"))

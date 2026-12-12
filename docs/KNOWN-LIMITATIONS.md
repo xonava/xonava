@@ -214,6 +214,39 @@ Integration tests check them against the shipped migrations on every database. L
 - **D1 text primary keys** are declared `NOT NULL` by drizzle-kit; the reference files leave them nullable
   (SQLite's legacy rule). The stores never write a `NULL` key, so both behave the same.
 
+### Upgrading to 0.8.0: workflow definition pinning
+
+**What changes.** Nothing, until you opt in. Without `pinning`, `dispatchWorkflows` upcasts every claimed instance to the
+newest registered version of its type and persists the upcast variables and version, so a deployment that registers a
+new version changes the behaviour of instances that are already running. With `pinning: true` each instance runs on the
+definition version stored with it (`workflow_version`) and on no other. **0.8.0 makes pinning the behaviour** and removes
+the option: a deployment that relied on the automatic upcast must run `workflows migrate` for its running instances (or
+keep registering the old versions) before it upgrades.
+
+**No schema change.** The pin is the existing `workflow_version` column: there is no migration to apply on PostgreSQL,
+MySQL or D1, and the schema version check is unchanged.
+
+**Instances that already exist.** An existing row is pinned to the `workflow_version` it stores, with no backfill and no
+guess: that is the version the 0.7 dispatcher last committed its variables under (the version it was started on, or the
+newest registered version at its latest step if it was upcast). Before turning pinning on, check that every worker
+registers every version still present in `workflow_version` of non-terminal rows, or the rows are held:
+
+```sql
+SELECT workflow_type, workflow_version, status, count(*) FROM workflows
+WHERE status NOT IN ('succeeded','failed','cancelled','compensation_failed') GROUP BY 1, 2, 3;
+```
+
+**How to adopt.**
+
+1. Register every live version of each type in every worker (`createWorkflowRegistry(upcasters)` with all versions),
+   start new instances with `startRegisteredWorkflow({ store, registry }, input)`, and pass `pinning: true`.
+2. To move instances forward, add `registry` to the workflow ports of the operations config and run
+   `xonava workflows migrate <instance-id> --to-version <n> --yes` (or the `workflows.migrate` action). It needs an
+   upcaster chain from the stored version, a target that defines the instance's current step, and an authority that
+   allows the target version; it is audited like every operator action.
+3. A worker that does not know an instance's pinned version hands it back (`deferred`); a rolling deploy therefore
+   needs the old version registered in the new workers until the instances on it have finished or been migrated.
+
 ### Upgrading to 0.7.0: strict effect typing
 
 **What fails now.** `strictEffectTyping` defaults to on, as `requireMutationPlan` did in 0.5.0. An operation that calls
@@ -530,11 +563,16 @@ These differences are intentional. The differential suites accept exactly these 
   `execute` is not an effect and runs once per attempt under whole-operation retry, so issue it as a `commit-only` effect
   (or make it idempotent and issue it as `retry-safe`). A `retry-safe` effect is trusted to be idempotent: core runs it once
   per attempt and cannot check that.
-- **No savepoints.** A nested operation can never commit on its own: a failed child aborts the whole root
-  transaction, even when the parent catches the error (the `abort-parent` invariant in
-  [operations](spec/operations.md#nested-atomicity-abort-parent-normative)). A child that must be able to fail
-  independently runs as a separate top-level operation. Opt-in savepoints on PostgreSQL and MySQL remain
-  future work.
+- **Savepoints are opt-in and PostgreSQL and MySQL only.** Without `savepoints: true` an operation is one unit: a failed
+  nested operation aborts the whole root transaction even when the parent catches the error (the `abort-parent`
+  invariant in [operations](spec/operations.md#nested-atomicity-abort-parent-normative)). With it, `operation.savepoint`
+  drops one step's work ([spec](spec/operations.md#savepoints-normative)). D1 and any atomic-batch operation are
+  refused before any I/O. Limits: two savepoints on one transaction at the same time are refused, not serialized;
+  retry-safe effects registered in a step are held until the outermost step succeeds, so they run later than outside a
+  step; effects that act outside the database (a call made directly in user code) are not undone by a rollback; on MySQL
+  a rollback to a savepoint does not undo changes to non-transactional tables or DDL, and a deadlock destroys the whole
+  transaction, so a failed rollback is fatal and the operation is retried (when it declares `retry`) rather than
+  continued; savepoints use one level of `maxNestingDepth`.
 - **Driver errors.** Drizzle adapters report any non-framework error that escapes a transaction as
   a framework error with driver detail removed (`PersistenceError` when the failure is not recognised).
   Persistence errors carry a stable `classification` (`deadlock`, `serialization_failure`, `lock_timeout`,
@@ -760,6 +798,24 @@ None at present.
 
 - **Buffered signals** are kept pending and consumed, at most once and oldest first, by the next `wait`
   for that name. Consumption is atomic with that `wait`'s commit.
+- **Definition pinning is opt-in in 0.7.x** (`dispatchWorkflows({ pinning: true })`); without it a claimed instance is
+  still upcast to the newest registered version and keeps the new version. See
+  [Upgrading to 0.8.0: workflow definition pinning](#upgrading-to-080-workflow-definition-pinning).
+- **A held instance is held, not failed.** Under pinning an instance whose pinned version no worker registers is
+  handed back without consuming an attempt, once per lease, and reported as `workflow.dispatch.version_deferred`
+  (`pinned: true`) each time. It stays that way until a worker registers the version or an operator runs
+  `workflows migrate`; alert on the telemetry event, because nothing else changes.
+- **A migration moves forward only, and only between runs.** `compensating` and terminal instances are refused (a
+  compensating instance finishes on the version whose steps it compensates), a downgrade is refused, and an instance a
+  worker holds (a live lease) is refused and has to be retried. An instance whose authority is `"exact"` for another
+  version cannot be migrated: the authority is never widened or replaced; start a new instance or issue the workflow
+  with `definitionVersionRule: "at-least"`.
+- **A migration needs an upcaster for every version step**, including an identity upcaster when only the code changed,
+  and the target must define the instance's current step and a `compensate` handler for each step on its stack.
+- **`workflows list` does not filter by version.** Read `workflowVersion` of the rows (`--json`) to find the instances
+  still pinned to an old version.
+- **Atomic-batch ports (D1) check the lease when the migration is planned**; a worker that claims the instance after
+  that moves the revision, which the batch pins, so the migration is planned again and not applied.
 
 ## Cache and rate limiting
 

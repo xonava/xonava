@@ -27,7 +27,7 @@ export interface PersistenceCapabilities {
 }
 
 export type CapabilityClaimStatus = "proven" | "unsupported" | "experimental"
-export type PersistenceExecutionCapability = "transaction.interactive" | "transaction.atomicBatch" | "locking.pessimistic" | "bulk.versioned.atomic" | "bulk.versioned.partial" | "read.streaming" | "read.boundedPagedScan"
+export type PersistenceExecutionCapability = "transaction.interactive" | "transaction.savepoint" | "transaction.atomicBatch" | "locking.pessimistic" | "bulk.versioned.atomic" | "bulk.versioned.partial" | "read.streaming" | "read.boundedPagedScan"
 /**
  * A provider's declaration. `status` is a declaration only: proof of a guarantee is a verified certificate set
  * (`verifyCertificateSet`, `assertCertifiedOperations` in `@xonava/core/bootstrap`).

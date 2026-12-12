@@ -9,7 +9,7 @@ An operator action lists, inspects, retries, cancels or prunes jobs, workflow in
 | Group | Reads | Changes (need confirmation) |
 |---|---|---|
 | jobs | `jobs.list`, `jobs.get` | `jobs.retry`, `jobs.cancel`, `jobs.prune`, `jobs.prune-progress` |
-| workflows | `workflows.list`, `workflows.get` | `workflows.retry`, `workflows.cancel`, `workflows.prune-signals` |
+| workflows | `workflows.list`, `workflows.get` | `workflows.retry`, `workflows.cancel`, `workflows.migrate`, `workflows.prune-signals` |
 | outbox | `outbox.list`, `outbox.get` | `outbox.retry`, `outbox.prune`, `outbox.prune-table` |
 
 An action is a plain object with an `action` name and the fields of that action. An implementation MUST validate it before anything runs and MUST refuse, with a validation failure, an unknown action, an unknown or missing field, a malformed value, and a changing action whose `confirm` is not exactly `true`. Confirmation is part of the action, not of a front end: a caller that omits it is refused whatever tool it is.
@@ -29,9 +29,10 @@ An action is a plain object with an `action` name and the fields of that action.
 | `jobs.cancel` | any job that has not finished | `cancelled`, lease and claim cleared | not applied |
 | `workflows.retry` | `compensation_failed` with compensation left | `compensating`, attempt budget reset, no timer, no lease; failure and stack kept | not applied |
 | `workflows.cancel` | a workflow the store can cancel | the store's `cancel` | not applied |
+| `workflows.migrate` | a `pending`, `running` or `waiting` instance without a live lease, to a newer registered version its authority allows | version and upcast variables written, revision advanced, lease cleared; result carries `fromVersion` and `toVersion` ([definition pinning](workflow.md#definition-pinning-normative)) | not applied (`INVALID_STATE`, or the authority code); an unregistered target, a downgrade, a missing upcaster or state the target does not decode is a validation failure |
 | `outbox.retry` | `dead_lettered` | `pending`, attempt reset, claim cleared; last failure kept | not applied, or conflict when the delivery is unknown |
 
-- **Fencing.** A job change is one compare-and-set on status and scope. A requeue never touches a job a worker holds. Cancelling a job whose lease is live requires `force` and, when applied, clears the lease and claim token, so the former owner's fenced writes lose; work the owner already did is not undone. A workflow reopen is a compare-and-set on the revision the store read; a terminal instance holds no lease, so no worker is raced. An outbox requeue is one atomic transition against the current record.
+- **Fencing.** A job change is one compare-and-set on status and scope. A requeue never touches a job a worker holds. Cancelling a job whose lease is live requires `force` and, when applied, clears the lease and claim token, so the former owner's fenced writes lose; work the owner already did is not undone. A workflow reopen is a compare-and-set on the revision the store read; a workflow migration is a compare-and-set on the revision, stored version and type read, a migratable status and no live lease, so a worker that claimed the instance after the read wins and one fenced out by the migration cannot commit; a terminal instance holds no lease, so no worker is raced. An outbox requeue is one atomic transition against the current record.
 - **Not applied** is a result, not an error: `{ applied: false, reason, status? }` carries the stable reason and the status that refused the change; nothing changed.
 - **Pruning** goes through the retention ports and the retention runner with the same validation of windows as scheduled retention, bounded by the action's deadline and `maxBatches`, and stops between batches when cancelled.
 - **Listing** is ordered and cursor-paged: jobs newest first by id, workflow instances and outbox deliveries ascending by key. A page is at most 200 rows. Payloads, workflow variables and delivery payloads are returned only when asked for; claim tokens and stored authority are never returned.

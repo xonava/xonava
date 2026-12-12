@@ -61,6 +61,12 @@ export interface StandardAtomicity {
    * provider with interactive transactions; the whole attempt is replayed.
    */
   retry?: TransactionRetryConfig
+  /**
+   * Opt in to savepoints: the mutation may call `operation.savepoint(...)` to run a step whose failure drops only that step.
+   * Requires `mode: "required"` and a persistence provider that declares `execution["transaction.savepoint"]` as proven (PostgreSQL
+   * and MySQL; D1 refuses it before any I/O). Mutations only. Cannot be combined with an atomic-batch fallback.
+   */
+  savepoints?: boolean
 }
 
 export interface AtomicBatchAtomicity {
