@@ -16,6 +16,21 @@ import { inMemoryIdempotencyPort } from "../../tests/inMemoryIdempotencyPort"
  */
 export const CODEC_ENTITY = "codecItem"
 export const PLAIN_ENTITY = "plainItem"
+export const PARENT_ENTITY = "codecParent"
+
+/** The parent entity of the include scenario: a tenant-scoped row whose `items` relation targets the codec entity through `parentId`. */
+export const parentOptions = (target: () => unknown) => ({
+  moduleKey: "durable.parents",
+  entityScope: { kind: "tenant" },
+  policy: { skipCapabilityCheck: true },
+  cache: false,
+  audit: false,
+  routes: { create: false, update: false, delete: false },
+  listDefaults: { sortColumn: "id" },
+  sortableColumns: ["id"],
+  relations: { items: { kind: "one-to-many", target, localKey: "id", targetKey: "parentId" } },
+  includes: { list: ["items"], detail: ["items"] },
+}) as const
 
 /** A non-negative amount of cents, as a bigint stored as 20 zero-padded digits: the text sorts like the number. */
 export const centsCodec: DurableCodec<bigint, string> = {
@@ -77,6 +92,11 @@ export interface PlainRow { id: string; tenantId: string; label: string; price: 
 export type StoredText = { price: string | null; paid_at: string; memo: string | null }
 
 export interface DurableCodecDriver {
+  parent: Pick<CompiledEntityDefinition<{ id: string }>, "entity">
+  /** Inserts a parent row for the tenant. */
+  writeParent(id: string, tenantId: string): Promise<void>
+  /** Points a codec-table row at a parent, with raw SQL. */
+  setParent(id: string, parentId: string): Promise<void>
   codec: Pick<CompiledEntityDefinition<DurableCodecRow>, "entity">
   plain: Pick<CompiledEntityDefinition<PlainRow>, "entity">
   provider(): PersistenceProvider
@@ -257,9 +277,41 @@ export function durableCodecSuite(label: string, driver: DurableCodecDriver): vo
       expect((await crud.list(filterQuery({ field: "memo", operator: "eq", value: "[]" }))).status).toBeGreaterThanOrEqual(400)
     })
 
+    it("returns the codec fields of an included entity in the wire form over HTTP, and in the domain form through its repository", async () => {
+      const tenant = `${TENANT}-${crypto.randomUUID()}`
+      const parentId = crypto.randomUUID()
+      await driver.writeParent(parentId, tenant)
+      const first = await codecRepo().insert({ id: `i-${crypto.randomUUID()}`, tenantId: tenant, label: "one", price: 250n, paidAt: at(4), memo: ["x"], version: 1 } as never)
+      await codecRepo().insert({ id: `i-${crypto.randomUUID()}`, tenantId: tenant, label: "unrelated", price: 1n, paidAt: at(5), memo: null, version: 1 } as never)
+      await driver.setParent(first.id, parentId)
+
+      const parents = CRUD(driver.parent as never, {
+        adapterDeps: { assertValidCsrf: () => undefined, createIdempotencyPort: inMemoryIdempotencyPort, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: ({ moduleKey }: { moduleKey: string }) => allowAllAbacBundle(moduleKey) },
+        requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: tenant }), parentOptions(() => undefined).moduleKey),
+        scope: { scope: "tenant" },
+        createPersistence: () => driver.provider(),
+        getCacheAdapter: () => Promise.reject(new Error("cache is disabled")),
+      } as never)
+      const detail = await parents.detail(new Request(`https://example.test/parents/${parentId}?include=items`, { method: "GET" }), { id: parentId })
+      expect(detail.status, await detail.clone().text()).toBe(200)
+      const body = await detail.json() as { items: Array<Record<string, unknown>> }
+      expect(body.items).toHaveLength(1)
+      expect(body.items[0]).toMatchObject({ id: first.id, price: cents(250), paidAt: at(4).toISOString(), memo: '["x"]' })
+      const list = await parents.list(new Request("https://example.test/parents?include=items", { method: "GET" }))
+      expect(list.status, await list.clone().text()).toBe(200)
+      const listed = await list.json() as { data?: Array<{ items: Array<Record<string, unknown>> }>; rows?: Array<{ items: Array<Record<string, unknown>> }> }
+      expect((listed.data ?? listed.rows ?? [])[0]!.items[0]).toMatchObject({ price: cents(250), paidAt: at(4).toISOString() })
+
+      const viaRepository = await codecRepo().findMany({ filter: Predicate.eq("parentId", parentId), pagination: page })
+      expect(viaRepository.rows).toHaveLength(1)
+      expect(viaRepository.rows[0]).toMatchObject({ price: 250n, paidAt: at(4), memo: ["x"] })
+    })
+
     it("applies a semantic atomic command in the encoded form, and a value that is not canonical commits nothing", async () => {
-      const provider = driver.provider() as unknown as Partial<SemanticAtomicBatchProvider>
-      if (typeof provider.executeSemanticAtomicBatch !== "function") return
+      // PostgreSQL, MySQL and D1 all offer the semantic batch: a provider that does not fails this test instead of skipping it.
+      const provider = driver.provider() as unknown as SemanticAtomicBatchProvider
+      expect(provider.capabilities.semanticAtomicBatch).toBe(true)
+      expect(typeof provider.executeSemanticAtomicBatch).toBe("function")
       const tenant = `${TENANT}-${crypto.randomUUID()}`
       const entity = { name: CODEC_ENTITY, primaryKey: "id", versionField: "version", tenantField: "tenantId", fields: ["id", "tenantId", "label", "price", "paidAt", "memo", "version"] }
       const good = `sem-${crypto.randomUUID()}`

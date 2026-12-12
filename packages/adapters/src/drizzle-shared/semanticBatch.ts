@@ -1,8 +1,7 @@
 import { and, eq, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import { ConfigurationError, ConflictError } from "@xonava/core/domain"
 import {
-  assertDurablePredicate,
-  assertEncodedDurableFields,
+  assertDurableCommand,
   normalizeAtomicBatchCommand,
   type DurableCodecEntity,
   type AtomicBatchCommand,
@@ -100,8 +99,7 @@ export function planSemanticWrite<TTable>(command: AtomicBatchWriteCommand, mapp
   // that is not canonical in it fails the batch before any statement is built, so nothing is partially written.
   if (mapping.entity.fields !== undefined) {
     const codecEntity: DurableCodecEntity = { name: mapping.entity.name, fields: mapping.entity.fields, ...(mapping.entity.durableCodecs !== undefined ? { durableCodecs: mapping.entity.durableCodecs } : {}) }
-    if (command.kind !== "delete") assertEncodedDurableFields(codecEntity, command.values)
-    if (command.kind !== "insert") assertDurablePredicate(codecEntity, command.condition)
+    assertDurableCommand(codecEntity, command)
   }
   const versionField = entity.versionField
   if (command.kind === "insert") {

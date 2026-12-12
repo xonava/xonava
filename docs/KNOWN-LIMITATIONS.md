@@ -666,8 +666,7 @@ None at present.
     `isTrue`, `isFalse`, `includesAny` and `includesAll` are refused on one. `eq`, `neq` and `in` need
     `preserves.equality`; `gt`, `gte`, `lt`, `lte` and `between`, and sorts and cursor pagination, need `preserves.order`.
   - A provider that does not declare `capabilities.durableCodecs` is refused (`ConfigurationError`) for an entity
-    with codec fields. The three Drizzle providers declare it; the in-memory semantic batch double in
-    `@xonava/testing` does not apply codecs.
+    with codec fields. The three Drizzle providers declare it.
   - A codec field in OpenAPI needs the codec's `encodedSchema`; without it document generation fails. The
     `scalar: custom` descriptor path stays unsupported.
 - **List totals are opt-in.** Offset pagination returns `rowCount` only when the plan sets `includeTotal: true`;
