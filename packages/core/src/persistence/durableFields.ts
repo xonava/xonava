@@ -49,7 +49,7 @@ function fail(origin: DurableFieldOrigin, message: string): never {
 }
 
 /**
- * The codec bindings of an entity's fields, resolved once per descriptor. A `custom` field must name a registered codec, and only a
+ * The codec bindings of an entity's fields, resolved once per descriptor. A `custom` field that names a codec must name a registered one, and only a
  * `custom` field may name one; anything else is a ConfigurationError, so a descriptor that skipped `defineEntity` is checked too.
  */
 export function durableFieldBindings(entity: DurableCodecEntity): ReadonlyMap<string, DurableFieldBinding> {
@@ -62,6 +62,9 @@ export function durableFieldBindings(entity: DurableCodecEntity): ReadonlyMap<st
       if (named) throw new ConfigurationError(`Entity "${entity.name}" field "${field}" names a durable codec but is not a custom field.`)
       continue
     }
+    // A bare descriptor's `custom` field that names no codec is an opaque column the repository stores as given (what it did before
+    // codecs existed); `defineEntity` never lets one through, it requires the codec. A field that names a codec must resolve it.
+    if (!named) continue
     const registry = entity.durableCodecs ?? {}
     if (typeof descriptor.durableCodec !== "string" || !Object.hasOwn(registry, descriptor.durableCodec)) throw new ConfigurationError(`Entity "${entity.name}" custom field "${field}" requires a registered durable codec.`)
     const codec = resolveDurableCodec(registry, descriptor.durableCodec)

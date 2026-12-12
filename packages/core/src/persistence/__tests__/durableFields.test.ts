@@ -26,9 +26,13 @@ describe("durable field bindings", () => {
     expect(hasDurableFields({ name: "plain", fields: { id: { type: "string" } } })).toBe(false)
   })
 
+  it("leaves a bare descriptor's custom field that names no codec as an opaque column, which defineEntity itself never lets through", () => {
+    expect(hasDurableFields({ name: "e", fields: { blob: { type: "custom" } } })).toBe(false)
+    expect(durableFieldBindings({ name: "e2", fields: { blob: { type: "custom" }, price: { type: "custom", durableCodec: "cents" } }, durableCodecs: codecRegistry }).has("blob")).toBe(false)
+  })
+
   it("refuses a custom field with no registered codec, a codec on a plain field and a codec on a key", () => {
     expect(() => durableFieldBindings({ name: "e", fields: { a: { type: "custom", durableCodec: "missing" } }, durableCodecs: codecRegistry })).toThrow(ConfigurationError)
-    expect(() => durableFieldBindings({ name: "e", fields: { a: { type: "custom" } }, durableCodecs: codecRegistry })).toThrow(ConfigurationError)
     expect(() => durableFieldBindings({ name: "e", fields: { a: { type: "custom", durableCodec: "toString" } }, durableCodecs: codecRegistry })).toThrow(ConfigurationError)
     expect(() => durableFieldBindings({ name: "e", fields: { a: { type: "string", durableCodec: "cents" } }, durableCodecs: codecRegistry })).toThrow(/not a custom field/)
     for (const role of ["primaryKey", "tenantField", "versionField"] as const) {
