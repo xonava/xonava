@@ -466,7 +466,7 @@ describe("child workflows: adversarial", () => {
     const row = h.row("p1")
     h.store.rows.set("p1", { ...row, status: "pending", resumeSignalId: "forged" })
     await h.tick()
-    expect(h.row("p1")).toMatchObject({ status: "failed", failure: { code: "CHILD_RESULT_INVALID" } })
+    expect(h.row("p1")).toMatchObject({ status: "failed", failure: { code: "CHILD_RESULT_INVALID", message: "The child workflow result does not match a child of this workflow" } })
   })
 
   it("builds a result only from an ended child of exactly this parent in its scope", () => {
@@ -564,5 +564,49 @@ describe("child workflows: completion, tree size and pinning", () => {
     await missing.tick({ pinning: true })
     expect(missing.row("p1")).toMatchObject({ status: "failed", failure: { code: "INVALID_STEP_RESULT", message: expect.stringContaining("Child workflow is not registered: child@3") } })
     expect([...missing.store.rows.keys()]).toEqual(["p1"])
+  })
+})
+
+describe("child workflows: dispatcher edges", () => {
+  it("a settle failure never blocks the tick and is reported as a warning with the error name only", async () => {
+    const h = harness()
+    await h.start("p1")
+    const events: Array<{ name: string; severity: string; attributes: Record<string, unknown> }> = []
+    const store = h.store as unknown as { listUnsettledChildren: () => Promise<never> }
+    store.listUnsettledChildren = async () => { throw new RangeError("boom secret") }
+    await h.tick({ telemetry: { emit: (event: never) => { events.push(event) } } })
+    const failed = events.filter((event) => event.name === "workflow.dispatch.child_settle_failed")
+    expect(failed).toHaveLength(1)
+    expect(failed[0]).toMatchObject({ severity: "warn" })
+    expect(failed[0]!.attributes).toMatchObject({ component: "workflow", errorName: "RangeError" })
+    expect(JSON.stringify(failed[0])).not.toContain("secret")
+    // dispatch itself still ran
+    expect(h.row("p1").status).not.toBe("pending")
+  })
+
+  it("without the childWorkflows option nothing is settled and a step that starts children fails with CHILD_WORKFLOWS_DISABLED", async () => {
+    const h = harness()
+    await h.start("p1")
+    const events: Array<{ name: string }> = []
+    await h.tick({ childWorkflows: undefined, telemetry: { emit: (event: never) => { events.push(event) } } })
+    expect(events.some((event) => event.name === "workflow.dispatch.child_settle_failed")).toBe(false)
+    expect(h.row("p1").failure?.code).toBe("CHILD_WORKFLOWS_DISABLED")
+    expect(h.row("p1").failure?.message).toBe("Child workflows are not enabled on this dispatcher")
+  })
+
+  it("the context carries the signal and child result frozen, and none when the wake has neither", async () => {
+    const seen: WorkflowStepContext[] = []
+    const h = harness({ parentSpawn: (context) => { seen.push(context); return context.childResult ? { kind: "complete" } : { kind: "wait", signal: workflowChildSignalName("c1"), children: [{ key: "c1", workflowType: "child", workflowVersion: 1, variables: { mode: "ok" } }] } } })
+    await h.start("p1")
+    for (let tick = 0; tick < 4; tick++) await h.tick()
+    expect(seen[0]!.childResult).toBeUndefined()
+    expect("childResult" in seen[0]!).toBe(false)
+    const last = seen[seen.length - 1]!
+    expect(last.childResult).toMatchObject({ key: "c1", outcome: "succeeded", failure: null })
+    expect(Object.isFrozen(last.childResult)).toBe(true)
+    expect(Object.isFrozen(last.childResult!.variables)).toBe(true)
+    expect(Object.isFrozen(last.variables)).toBe(true)
+    expect(Object.isFrozen(last.executionScope)).toBe(true)
+    expect(last.signal?.name).toBe(workflowChildSignalName("c1"))
   })
 })
