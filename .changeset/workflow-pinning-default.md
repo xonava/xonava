@@ -1,7 +1,0 @@
----
-"@xonava/core": minor
-"@xonava/adapters": minor
-"@xonava/testing": minor
----
-
-Breaking: workflow definition pinning is the only behaviour and the `pinning` option of `dispatchWorkflows` is removed, mirroring the `requireMutationPlan` flip in 0.5.0 and the `strictEffectTyping` flip in 0.7.0. Each instance runs on exactly the definition version stored with it (`workflow_version`); the dispatcher no longer upcasts a claimed instance to the newest registered version and no longer persists an upcast. An instance whose version the worker does not register is handed back (`deferred`, `workflow.dispatch.version_deferred`) and never run on another version. Passing `pinning` at all (`true`, `false` or `undefined`) is refused with a `WorkflowDefinitionError` that says the option was removed in 0.8.0 and pinning is always on, as 0.5.0 and 0.6.0 refused their removed options; `WorkflowDispatchOptions.pinning` no longer exists, and the `pinned` attribute of `workflow.dispatch.version_deferred` is gone (it was always `true`). `registry.decode` and `planWorkflowMigration` still upcast, so `workflows migrate` is unchanged. To migrate, remove the option, then register every version that still has running instances in every worker, or move those instances forward with `xonava workflows migrate <instance-id> --to-version <n> --yes` before upgrading. No schema change. See "Upgrading to 0.8.0: workflow definition pinning" in docs/KNOWN-LIMITATIONS.md.

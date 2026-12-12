@@ -165,6 +165,8 @@ Five themes, each additive behind an opt-in in a `0.6.x` patch where it can be, 
 
 Four themes, each additive behind an opt-in in a `0.7.x` patch where it can be, with the defaults flipped in 0.8.0.
 
+**Shipped** in 0.8.0 (2026-12-12), with definition pinning as the only dispatch behaviour. Savepoints are refused on D1, and child workflows are opt-in per dispatcher (known limitations).
+
 | Theme | Today | 0.8.0 |
 |---|---|---|
 | **Opt-in savepoints** | An operation is one unit: a failed step rolls back everything, and stores' own `BEGIN`/`COMMIT` are mapped to internal savepoints that operations cannot use. | An operation can run a step inside a savepoint; when the step fails, its writes, effects, audit entries and outbox messages are dropped together and the operation continues. Adapters that cannot prove a savepoint (D1) refuse it before any I/O. |
