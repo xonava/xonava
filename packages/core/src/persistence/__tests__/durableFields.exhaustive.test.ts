@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import { ConfigurationError, PersistenceError, ValidationError } from "../../domain/errors"
 import { Predicate, type PredicateNode } from "../../domain/predicate"
 import type { DurableCodec } from "../../serialization/durableCodec"
-import { assertDurablePredicate, assertEncodedDurableFields, decodeDurableFields, durableFieldBindings, encodeDurableFields, withDurableCodecs } from "../durableFields"
+import { assertDurableCommand, assertDurablePredicate, assertEncodedDurableFields, decodeDurableFields, durableFieldBindings, encodeDurableFields, withDurableCodecs } from "../durableFields"
 import { ledgerEntity } from "./durableCodecFixtures"
 
 const entity = ledgerEntity()
@@ -264,5 +264,27 @@ describe("withDurableCodecs: every method, argument and result", () => {
       expect(() => withDurableCodecs({}, entity, view as never)).toThrow("Unknown durable codec view")
       expect(() => withDurableCodecs({}, { name: "plain", fields: {} }, view as never)).toThrow(ConfigurationError)
     }
+  })
+})
+
+describe("assertDurableCommand", () => {
+  const BAD = Predicate.eq("tags", "a")
+  const check = (command: Parameters<typeof assertDurableCommand>[1]) => kind(() => assertDurableCommand(entity, command))
+
+  it("checks the values of an insert and an update, and the condition of an update and a delete", () => {
+    expect(check({ kind: "insert", values: { price: PRICE } })).toBe("ok")
+    expect(check({ kind: "insert", values: { price: "12" } })).toBe("ValidationError")
+    expect(check({ kind: "update", values: { price: "12" } })).toBe("ValidationError")
+    expect(check({ kind: "update", values: { price: PRICE }, condition: BAD })).toBe("ConfigurationError")
+    expect(check({ kind: "delete", condition: BAD })).toBe("ConfigurationError")
+    expect(check({ kind: "delete", condition: Predicate.eq("price", PRICE) })).toBe("ok")
+    expect(check({ kind: "update", values: { price: PRICE } })).toBe("ok")
+    expect(check({ kind: "delete" })).toBe("ok")
+  })
+
+  it("looks at nothing a command of that kind does not carry", () => {
+    expect(check({ kind: "delete", values: { price: "12" } })).toBe("ok")
+    expect(check({ kind: "insert", values: { price: PRICE }, condition: BAD })).toBe("ok")
+    expect(check({ kind: "insert" })).toBe("ok")
   })
 })
