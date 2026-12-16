@@ -17,6 +17,8 @@ export type {
   RouteParams,
   RouteQuery,
 } from "./routeContract"
+export { diffOpenApiDocuments, formatOpenApiDiff } from "./diffOpenApi"
+export type { OpenApiChange, OpenApiChangeKind, OpenApiDiff } from "./diffOpenApi"
 export type {
   OpenApiCompiledInput,
   OpenApiCrudExamples,
