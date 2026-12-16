@@ -119,7 +119,7 @@ export function assertFrameworkAdapterDeps(deps: unknown): asserts deps is Frame
   if (present.length > 0) {
     throw new ConfigurationError(
       `Framework adapter dependencies contain obsolete authorization decision key(s): ${present.join(", ")}. ` +
-      "Provide entitlements only; authorization decisions remain in packages/core.",
+      "Fix: provide entitlements only; authorization decisions remain in packages/core.",
     )
   }
 

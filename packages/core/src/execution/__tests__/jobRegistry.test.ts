@@ -46,7 +46,7 @@ describe("job registry validation", () => {
     expect(registry.has("test", 1)).toBe(true)
     expect(registry.has("test", 2)).toBe(false)
     expect(registry.get("missing", 1)).toBeUndefined()
-    expect(() => registry.register(definition())).toThrow("already registered")
+    expect(() => registry.register(definition())).toThrow('Job definition test@1 is registered twice. Fix: register each job type and version once, or raise the version for a changed definition.')
   })
 
   it("deterministically upcasts queued payloads and validates the target schema", () => {

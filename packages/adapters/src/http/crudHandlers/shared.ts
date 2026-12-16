@@ -66,7 +66,7 @@ export function assertCrudRouteBinding(
 ): void {
   const present = Object.hasOwn(normalization.routeBindings, routeKey)
   if (!present) {
-    if (options.required !== false) throw new ConfigurationError(`CRUD handler for "${moduleKey}" has no route binding "${routeKey}"`)
+    if (options.required !== false) throw new ConfigurationError(`CRUD handler for "${moduleKey}" has no route binding "${routeKey}", so no request can reach it. Fix: add a route binding with that key to the normalization, or disable the route.`)
     return
   }
   if (normalization.routeBindings[routeKey]?.exposure === "public") {
@@ -91,8 +91,8 @@ export async function normalizeCrudRequest(args: {
   const route = Object.hasOwn(args.normalization.routeBindings, args.routeKey)
     ? args.normalization.routeBindings[args.routeKey]
     : undefined
-  if (route === undefined) throw new ConfigurationError(`No route binding is configured for "${args.routeKey}"`)
-  if (args.expectPublic !== undefined && (route.exposure === "public") !== args.expectPublic) throw new ConfigurationError(`The exposure of route "${args.routeKey}" changed after its handler was built`)
+  if (route === undefined) throw new ConfigurationError(`No route binding is configured for "${args.routeKey}", so the session cannot be resolved. Fix: add a route binding with that key to the normalization.`)
+  if (args.expectPublic !== undefined && (route.exposure === "public") !== args.expectPublic) throw new ConfigurationError(`The exposure of route "${args.routeKey}" changed after its handler was built, which would change who may read it. Fix: rebuild the handler from the current route bindings.`)
   // A public route has no session, whatever the request carries: no credential is read, so one cannot widen what the route shows.
   const session = route.exposure === "public" ? undefined : await args.normalization.resolveTrustedSession({ request: args.request, route })
   const trustedHeaders = Object.fromEntries((args.normalization.trustedHeaders ?? []).flatMap((name) => {
@@ -368,7 +368,7 @@ export function toCrudContext(
   persistence?: PersistenceProvider,
 ): CrudMutationHookContext {
   const operationPersistence = "persistence" in operation ? operation.persistence : undefined
-  if (!persistence && !operationPersistence) throw new ConfigurationError("Mutation hook persistence is unavailable")
+  if (!persistence && !operationPersistence) throw new ConfigurationError("Mutation hook persistence is unavailable, so the hook cannot read. Fix: pass createPersistence to the handler, or run it inside an operation.")
   const hookPersistence = persistence
     ? createReadOnlyPersistenceProvider(context.scope.kind === "tenant" ? withScopedPersistence(context, persistence) : persistence)
     : operationPersistence!
@@ -488,7 +488,7 @@ export function resolveOperationRequestContext(
   const context = metadata?.requestContext as RequestContext | undefined
   if (!context)
     throw new ConfigurationError(
-      "Canonical request context metadata missing for CRUD hook context"
+      "Canonical request context metadata is missing for the CRUD hook context, so the hook cannot be attributed. Fix: run the hook through the framework handler, which builds the request context."
     )
   return context
 }
@@ -623,7 +623,7 @@ export function createShared<
     const anonymous = context.identity.actor.kind === "anonymous"
     // An anonymous read is always limited per client; a route without a limit was refused when it was built, and this is the backstop.
     if (!config) {
-      if (anonymous) throw new ConfigurationError(`Public route "${route}" of "${options.moduleKey}" has no rate limit`)
+      if (anonymous) throw new ConfigurationError(`Public route "${route}" of "${options.moduleKey}" has no rate limit, so anonymous callers would be unlimited. Fix: declare rateLimit.${route} on the entity.`)
       return
     }
     const ip = getRequestIp(request, deps.resolveClientIp, deps.resolveHttpMetadata)
@@ -647,7 +647,7 @@ export function createShared<
     if (publicAccess !== undefined) {
       // The same module authorization as an authenticated read (entitlements of the resolved scope, ABAC bundle), with the
       // verified bundle of the declared public policies and the action evaluated, so an entity whose policies grant no read is refused.
-      if (context.identity.actor.kind !== "anonymous") throw new ConfigurationError("A public read runs only as the anonymous principal")
+      if (context.identity.actor.kind !== "anonymous") throw new ConfigurationError("A public read runs only as the anonymous principal, and this caller is not one. Fix: route authenticated callers to the non-public route.")
       authorizeFrameworkModule({ deps, moduleKey: options.moduleKey, action: "read", context, bundle: publicAccess.bundle, evaluateAbacAction: true })
       return publicAccess.bundle
     }

@@ -104,7 +104,7 @@ describe("MySQL job store: start", () => {
 
   it("validates the worker id before touching the database", async () => {
     const scripted = createScriptedMySqlPool(() => [])
-    await expect(new DrizzleMySqlJobStore(scripted.pool as never).start!({ ...args, fence: { ...args.fence, owner: "w".repeat(101) } })).rejects.toThrow("workerId exceeds the maximum of 100 bytes")
+    await expect(new DrizzleMySqlJobStore(scripted.pool as never).start!({ ...args, fence: { ...args.fence, owner: "w".repeat(101) } })).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
     expect(scripted.calls).toEqual([])
   })
 })

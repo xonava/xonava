@@ -9343,9 +9343,9 @@ exports[`predicate compiler row-matching SQL, postgres #1 > emits the exact SQL 
     "params": [],
     "sql": "COALESCE((1 = NULL), FALSE)",
   },
-  "{"kind":"condition","field":"num","op":"between","value":{"from":1,"to":5}}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused",
-  "{"kind":"condition","field":"num","op":"between","value":{"from":1}}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused",
-  "{"kind":"condition","field":"num","op":"between","value":{"to":5}}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused",
+  "{"kind":"condition","field":"num","op":"between","value":{"from":1,"to":5}}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused because the comparison would lose precision. Fix: compare with a decimal string, or declare the column with precision up to 15 digits",
+  "{"kind":"condition","field":"num","op":"between","value":{"from":1}}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused because the comparison would lose precision. Fix: compare with a decimal string, or declare the column with precision up to 15 digits",
+  "{"kind":"condition","field":"num","op":"between","value":{"to":5}}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused because the comparison would lose precision. Fix: compare with a decimal string, or declare the column with precision up to 15 digits",
   "{"kind":"condition","field":"num","op":"contains","value":""}": {
     "params": [],
     "sql": "COALESCE((1 = NULL), FALSE)",
@@ -9374,7 +9374,7 @@ exports[`predicate compiler row-matching SQL, postgres #1 > emits the exact SQL 
     "params": [],
     "sql": "COALESCE((1 = NULL), FALSE)",
   },
-  "{"kind":"condition","field":"num","op":"eq","value":1}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused",
+  "{"kind":"condition","field":"num","op":"eq","value":1}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused because the comparison would lose precision. Fix: compare with a decimal string, or declare the column with precision up to 15 digits",
   "{"kind":"condition","field":"num","op":"eq","value":null}": {
     "params": [],
     "sql": "COALESCE("t"."num" is null, FALSE)",
@@ -9395,12 +9395,12 @@ exports[`predicate compiler row-matching SQL, postgres #1 > emits the exact SQL 
     "params": [],
     "sql": "COALESCE((1 = NULL), FALSE)",
   },
-  "{"kind":"condition","field":"num","op":"gt","value":1}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused",
+  "{"kind":"condition","field":"num","op":"gt","value":1}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused because the comparison would lose precision. Fix: compare with a decimal string, or declare the column with precision up to 15 digits",
   "{"kind":"condition","field":"num","op":"gt","value":true}": {
     "params": [],
     "sql": "COALESCE((1 = NULL), FALSE)",
   },
-  "{"kind":"condition","field":"num","op":"in","value":[1,"x",null]}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused",
+  "{"kind":"condition","field":"num","op":"in","value":[1,"x",null]}": "THROW A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused because the comparison would lose precision. Fix: compare with a decimal string, or declare the column with precision up to 15 digits",
   "{"kind":"condition","field":"num","op":"in","value":[]}": {
     "params": [],
     "sql": "COALESCE(1 = 0, FALSE)",

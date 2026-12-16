@@ -6,7 +6,7 @@ export function compileScheduleLifecycle(input: Partial<ScheduleLifecycle> = {})
   const from = input.effectiveFrom === undefined ? undefined : parseIsoInstant(input.effectiveFrom); const until = input.effectiveUntil === undefined ? undefined : parseIsoInstant(input.effectiveUntil)
   if (from !== undefined && !Number.isFinite(from)) throw new ConfigurationError("effectiveFrom must be an ISO timestamp")
   if (until !== undefined && !Number.isFinite(until)) throw new ConfigurationError("effectiveUntil must be an ISO timestamp")
-  if (from !== undefined && until !== undefined && from >= until) throw new ConfigurationError("Schedule effective range is empty")
+  if (from !== undefined && until !== undefined && from >= until) throw new ConfigurationError("Schedule refused: its effective range is empty, so it would never fire. Fix: set effectiveFrom earlier than effectiveUntil.")
   if (input.remainingOccurrences !== undefined && (!Number.isSafeInteger(input.remainingOccurrences) || input.remainingOccurrences < 0)) throw new ConfigurationError("remainingOccurrences must be a non-negative integer")
   return Object.freeze({ ...input, paused: input.paused ?? false })
 }

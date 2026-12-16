@@ -48,7 +48,7 @@ function standardProps(schema: object): StandardSchemaV1Props | undefined {
   if (!("~standard" in schema)) return undefined
   const props = schema["~standard"] as Partial<StandardSchemaV1Props> | null | undefined
   if (props?.version !== 1 || typeof props.validate !== "function") {
-    throw new ConfigurationError("Validation schema implements an unsupported Standard Schema version; version 1 is required.")
+    throw new ConfigurationError("Validation schema implements an unsupported Standard Schema version, and only version 1 is read. Fix: use a Standard Schema v1 validator.")
   }
   return props as StandardSchemaV1Props
 }
@@ -69,7 +69,7 @@ class StandardSchemaValidation<T> implements ValidationSchema<T> {
     if (isPromiseLike(result)) {
       // The result is abandoned; observe it so a rejection is not reported as unhandled.
       result.then(undefined, () => undefined)
-      throw new ConfigurationError("Validation schema is asynchronous where synchronous validation is required; use a synchronous schema for path parameters and query strings.")
+      throw new ConfigurationError("Validation schema is asynchronous where synchronous validation is required; Fix: use a synchronous schema for path parameters and query strings.")
     }
     return unwrap(result)
   }
@@ -84,9 +84,9 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
 }
 
 function unwrap<T>(result: StandardSchemaV1Result<T>): T {
-  if (typeof result !== "object" || result === null) throw new ConfigurationError("Standard Schema validate returned no result object.")
+  if (typeof result !== "object" || result === null) throw new ConfigurationError("Standard Schema validate returned no result object, so the input cannot be judged. Fix: make validate return { value } or { issues }.")
   if (result.issues === undefined) return result.value
-  if (!Array.isArray(result.issues)) throw new ConfigurationError("Standard Schema validate returned issues that are not an array.")
+  if (!Array.isArray(result.issues)) throw new ConfigurationError("Standard Schema validate returned issues that are not an array, so they cannot be reported. Fix: make validate return issues as an array.")
   throw new SchemaValidationError(result.issues.map(toIssue))
 }
 

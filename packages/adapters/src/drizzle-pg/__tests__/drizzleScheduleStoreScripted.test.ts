@@ -107,7 +107,7 @@ describe("PostgreSQL schedule store: claiming", () => {
 
   it("rejects invalid arguments without querying and invalid stored scopes", async () => {
     const { store, ops } = build(() => [])
-    await expect(store.claimDueSchedules({ ...claimArgs, workerId: "w".repeat(101) })).rejects.toThrow("workerId exceeds")
+    await expect(store.claimDueSchedules({ ...claimArgs, workerId: "w".repeat(101) })).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
     for (const patch of [{ limit: 0 }, { limit: 1.5 }, { leaseDurationMs: -1 }, { leaseDurationMs: Number.NaN }]) expect(await store.claimDueSchedules({ ...claimArgs, ...patch })).toEqual([])
     expect(ops).toEqual([])
     const bad = build(claimResponder([scheduleRow({ scope: "bogus" })]))
@@ -148,7 +148,7 @@ describe("PostgreSQL schedule store: fenced transitions", () => {
     expect(ops.at(-1)!.set).toBeDefined()
     expect(await store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), extendByMs: 0 })).toBe(false)
     expect(await store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), extendByMs: Number.NaN })).toBe(false)
-    await expect(store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w".repeat(101), "ct"), extendByMs: 1 })).rejects.toThrow("workerId exceeds")
+    await expect(store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w".repeat(101), "ct"), extendByMs: 1 })).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
     expect(await build(() => affected(0)).store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), extendByMs: 1_000 })).toBe(false)
   })
 })

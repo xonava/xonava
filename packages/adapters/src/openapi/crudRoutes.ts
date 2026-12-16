@@ -46,7 +46,7 @@ function validateCollectionPath(where: string, path: string): void {
   }
   for (const segment of path.slice(1).split("/")) {
     if (!PATH_LITERAL.test(segment) || segment === "." || segment === "..") {
-      throw new ConfigurationError(`${where}: path "${path}" has segment "${segment}"; only literal segments are served, and the record id is the final ":id".`)
+      throw new ConfigurationError(`${where}: path "${path}" has segment "${segment}"; only literal segments are served, and the record id is the final ":id". Fix: use only literal segments in the collection path.`)
     }
   }
 }
@@ -64,28 +64,28 @@ export function resolveCrudRoutes(resource: CrudRouteSource): readonly ResolvedC
     const binding = Object.hasOwn(routeBindings, action) ? routeBindings[action] : undefined
     const where = `Module "${module}" route "${action}"`
     if (definition.routes[action] === false) {
-      if (binding !== undefined) throw new ConfigurationError(`${where}: the entity disables this route but a route binding is given.`)
+      if (binding !== undefined) throw new ConfigurationError(`${where}: the entity disables this route but a route binding is given, so the route would document something never served. Fix: remove the route binding or enable the route on the entity.`)
       continue
     }
-    if (binding === undefined) throw new ConfigurationError(`${where}: the entity enables this route but no route binding is given.`)
-    if (binding.transport !== "http") throw new ConfigurationError(`${where}: route binding "${binding.routeKey}" is not an HTTP route.`)
+    if (binding === undefined) throw new ConfigurationError(`${where}: the entity enables this route but no route binding is given, so it cannot be documented. Fix: add a route binding for this route.`)
+    if (binding.transport !== "http") throw new ConfigurationError(`${where}: route binding "${binding.routeKey}" is not an HTTP route, and OpenAPI documents only HTTP routes. Fix: bind this route over the HTTP transport.`)
     // The handler runs its operation under this key, and a request bound to another operation is refused.
     if (binding.operationKey !== `${module}.${action}`) {
-      throw new ConfigurationError(`${where}: route binding "${binding.routeKey}" is bound to operation "${binding.operationKey}", but the handler runs "${module}.${action}".`)
+      throw new ConfigurationError(`${where}: route binding "${binding.routeKey}" is bound to operation "${binding.operationKey}", but the handler runs "${module}.${action}", so the document would describe another operation. Fix: bind the route to the operation the handler runs.`)
     }
     const method = binding.method.toUpperCase()
     if (method !== METHOD_BY_ACTION[action]) {
-      throw new ConfigurationError(`${where}: route binding "${binding.routeKey}" uses ${method}, but the handler answers ${METHOD_BY_ACTION[action]}.`)
+      throw new ConfigurationError(`${where}: route binding "${binding.routeKey}" uses ${method}, but the handler answers ${METHOD_BY_ACTION[action]}, so the document would describe a method the handler refuses. Fix: change the route binding method to ${METHOD_BY_ACTION[action]}.`)
     }
     if (binding.exposure !== "authenticated" && binding.exposure !== "public") {
-      throw new ConfigurationError(`${where}: route binding "${binding.routeKey}" has an unknown exposure.`)
+      throw new ConfigurationError(`${where}: route binding "${binding.routeKey}" has an unknown exposure, so its access cannot be documented. Fix: set the exposure to "authenticated" or "public".`)
     }
     if (binding.exposure === "public") {
       // Only a read the entity declares as an anonymous read may be public, and a write never may.
       if ((action !== "list" && action !== "detail") || definition.publicRead?.[action] === undefined) {
         throw new ConfigurationError(action === "list" || action === "detail"
-          ? `${where}: route binding "${binding.routeKey}" is public, but the entity declares no public ${action} read (publicRead.${action}).`
-          : `${where}: route binding "${binding.routeKey}" is public; only list and detail can be public, a write needs an authenticated route.`)
+          ? `${where}: route binding "${binding.routeKey}" is public, but the entity declares no public ${action} read (publicRead.${action}), so an anonymous read would be unauthorized. Fix: declare publicRead.${action} on the entity, or make the route binding authenticated.`
+          : `${where}: route binding "${binding.routeKey}" is public; only list and detail can be public, a write needs an authenticated route. Fix: change the route binding exposure to authenticated.`)
       }
     }
     const template = binding.pathTemplate

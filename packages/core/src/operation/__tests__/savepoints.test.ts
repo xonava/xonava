@@ -516,7 +516,7 @@ describe("refusal details and run state inside a step", () => {
     const shallow = fakeSavepointProvider()
     await run(shallow, async ({ operation }) => {
       await operation.savepoint(async (one) => {
-        await expect(one.savepoint(async () => "never")).rejects.toThrow(/nesting depth exceeds 1/)
+        await expect(one.savepoint(async () => "never")).rejects.toThrow('Savepoint refused: nesting depth exceeds the execution budget of 1. Fix: flatten the nested savepoints, or raise executionBudget.maxNestingDepth.')
       })
     }, {}, { executionBudget: { maxNestingDepth: 1, maxDurationMs: 30_000 } })
     const poisoned = fakeSavepointProvider({ failRollbackOf: 1 })

@@ -118,7 +118,7 @@ describe("plan envelope validation", () => {
   })
 
   it("requires a read or mutation operation kind", () => {
-    for (const operationKind of ["delete", "READ", "", undefined, null, 1]) expectConfig({ operationKind }, "Authorization plan operation kind is invalid")
+    for (const operationKind of ["delete", "READ", "", undefined, null, 1]) expectConfig({ operationKind }, "Authorization plan refused: its operation kind is neither read nor mutation. Fix: issue the plan with the factory for the operation kind.")
     expect(build({ operationKind: "read" }).operationKind).toBe("read")
     expect(build({ operationKind: "mutation" }).operationKind).toBe("mutation")
   })
@@ -127,7 +127,7 @@ describe("plan envelope validation", () => {
     for (const identity of [undefined, null, {}, { subject: human }, { actor: human }, { actor: human, subject: null }, { actor: null, subject: human }]) {
       const error = failure({ identity })
       expect(error).toBeInstanceOf(ConfigurationError)
-      expect((error as Error).message).toBe("principal.kind is invalid")
+      expect((error as Error).message).toBe("Principal refused: principal.kind is not recognised. Fix: use user, service or anonymous.")
     }
     const blank = failure({ identity: { actor: { ...human, id: " " }, subject: human } })
     expect((blank as Error).message).toBe("principal.id must be non-empty")
@@ -169,7 +169,7 @@ describe("plan envelope validation", () => {
   })
 
   it("requires complete policy evidence", () => {
-    const message = "Authorization plan policy evidence is invalid"
+    const message = "Authorization plan refused: its policy evidence is malformed. Fix: build the evidence with the framework policy helpers."
     for (const bad of [undefined, null]) expectConfig({ policy: bad }, message)
     for (const key of [5, "", " ", undefined, null]) expectConfig({ policy: { ...policy, key } }, message)
     for (const version of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, "1", undefined, null]) expectConfig({ policy: { ...policy, version } }, message)
@@ -181,7 +181,7 @@ describe("plan envelope validation", () => {
 
 describe("obligation validation", () => {
   it("rejects non-object obligations", () => {
-    for (const bad of [null, undefined, 5, "audit", true]) expectConfig({ obligations: [bad] }, "Authorization plan obligation is invalid")
+    for (const bad of [null, undefined, 5, "audit", true]) expectConfig({ obligations: [bad] }, "Authorization plan refused: an obligation is not one the framework defines. Fix: use audit, mask or step-up obligations built by the framework helpers.")
   })
 
   it("requires a non-blank audit action", () => {
@@ -191,7 +191,7 @@ describe("obligation validation", () => {
   })
 
   it("accepts only the mfa and recent-authentication step-up requirements", () => {
-    for (const requirement of ["sms", "", "MFA", undefined, null, 1]) expectConfig({ obligations: [{ kind: "step-up", requirement }] }, "Authorization plan step-up requirement is invalid")
+    for (const requirement of ["sms", "", "MFA", undefined, null, 1]) expectConfig({ obligations: [{ kind: "step-up", requirement }] }, "Authorization plan refused: its step-up requirement is malformed. Fix: declare { maxAgeSeconds: <positive integer> } and the required method.")
     expect(build({ obligations: [{ kind: "step-up", requirement: "mfa" }] }).obligations).toEqual([{ kind: "step-up", requirement: "mfa" }])
     expect(build({ obligations: [{ kind: "step-up", requirement: "recent-authentication" }] }).obligations).toEqual([{ kind: "step-up", requirement: "recent-authentication" }])
   })
@@ -208,7 +208,7 @@ describe("obligation validation", () => {
   })
 
   it("requires mask obligations to name a non-blank field and a known strategy", () => {
-    const message = "Authorization plan mask obligation is invalid"
+    const message = "Authorization plan refused: a mask obligation is malformed. Fix: declare the field and the mask strategy."
     expectConfig({ obligations: [{ kind: "other", field: "ssn", strategy: "redact" }] }, message)
     expectConfig({ obligations: [{ field: "ssn", strategy: "redact" }] }, message)
     for (const field of ["", " ", "\t", 5, undefined, null]) expectConfig({ obligations: [{ kind: "mask", field, strategy: "redact" }] }, message)
@@ -224,7 +224,7 @@ describe("obligation validation", () => {
 })
 
 describe("dynamic fact validation", () => {
-  const invalid = "Authorization plan dynamic fact evidence is invalid"
+  const invalid = "Authorization plan refused: its dynamic fact evidence is malformed, so the fact cannot be revalidated. Fix: build the evidence with the framework helpers."
 
   it("rejects non-object facts and facts with blank or non-string keys, versions or timestamps", () => {
     for (const bad of [null, undefined, 5, "fact", true]) expectConfig({ dynamicFacts: [bad] }, invalid)
@@ -243,8 +243,8 @@ describe("dynamic fact validation", () => {
   })
 
   it("rejects mutation plans whose facts lack a revalidation strategy", () => {
-    expectConfig({ operationKind: "mutation", dynamicFacts: [fact] }, 'Mutable authorization fact "fact" has no mutation revalidation strategy')
-    expectConfig({ operationKind: "mutation", dynamicFacts: [mutationFact, { ...fact, factKey: "second" }] }, 'Mutable authorization fact "second" has no mutation revalidation strategy')
+    expectConfig({ operationKind: "mutation", dynamicFacts: [fact] }, 'Mutable authorization fact "fact" has no mutation revalidation strategy, so it could change before commit. Fix: declare a revalidation strategy for the fact, or use an immutable fact.')
+    expectConfig({ operationKind: "mutation", dynamicFacts: [mutationFact, { ...fact, factKey: "second" }] }, 'Mutable authorization fact "second" has no mutation revalidation strategy, so it could change before commit. Fix: declare a revalidation strategy for the fact, or use an immutable fact.')
     expect(build({ operationKind: "mutation", dynamicFacts: [mutationFact] }).dynamicFacts).toHaveLength(1)
     expect(build({ operationKind: "mutation", dynamicFacts: [] }).dynamicFacts).toHaveLength(0)
   })
@@ -266,7 +266,7 @@ describe("dynamic fact validation", () => {
   })
 
   it("validates lease-grant checks", () => {
-    const message = "Authorization plan lease grant check is invalid"
+    const message = "Authorization plan refused: its lease grant check is malformed. Fix: build the check with the framework helpers."
     const lease = { kind: "lease-grant-check", grantId: "grant-1", version: "3" }
     for (const grantId of ["", " ", "\t", 5, undefined, null]) expectConfig({ dynamicFacts: [{ ...fact, revalidation: { ...lease, grantId } }] }, message)
     for (const version of ["", " ", "\n", 5, undefined, null]) expectConfig({ dynamicFacts: [{ ...fact, revalidation: { ...lease, version } }] }, message)
@@ -320,11 +320,11 @@ describe("authorization value snapshots", () => {
     cyclicArray.push(cyclicArray)
     expect(configMessage(cyclicArray)).toBe("Authorization plan must contain acyclic data values")
     const getter = Object.defineProperty({}, "x", { get: () => 1, enumerable: true })
-    expect(configMessage(getter)).toBe("Authorization plan cannot contain accessors")
+    expect(configMessage(getter)).toBe("Authorization plan refused: it contains a getter or setter, which could change after it was checked. Fix: build the plan from plain data values.")
     const accessorArray: unknown[] = [1]
     Object.defineProperty(accessorArray, "0", { get: () => 1, enumerable: true })
-    expect(configMessage(accessorArray)).toBe("Authorization plan cannot contain accessors")
-    expect(configMessage([1, accessorArray])).toBe("Authorization plan cannot contain accessors")
+    expect(configMessage(accessorArray)).toBe("Authorization plan refused: it contains a getter or setter, which could change after it was checked. Fix: build the plan from plain data values.")
+    expect(configMessage([1, accessorArray])).toBe("Authorization plan refused: it contains a getter or setter, which could change after it was checked. Fix: build the plan from plain data values.")
   })
 
   it("allows a shared, non-cyclic reference to appear more than once", () => {
@@ -363,12 +363,12 @@ describe("authorization value snapshots", () => {
     }
     expect(Object.keys(result)).toEqual([])
     expect(result.getTime()).toBe(Date.parse("2026-09-10T12:00:00.000Z"))
-    expect(configMessage(new Date(Number.NaN))).toBe("Authorization plan cannot contain an invalid Date")
-    expect(configMessage({ nested: [new Date("invalid")] })).toBe("Authorization plan cannot contain an invalid Date")
+    expect(configMessage(new Date(Number.NaN))).toBe("Authorization plan refused: it contains an invalid Date, which cannot be compared safely. Fix: build the plan from valid dates or ISO strings.")
+    expect(configMessage({ nested: [new Date("invalid")] })).toBe("Authorization plan refused: it contains an invalid Date, which cannot be compared safely. Fix: build the plan from valid dates or ISO strings.")
   })
 
   it("allows exactly 10000 snapshot nodes and rejects 10001", () => {
-    const limit = "Authorization plan exceeds snapshot limits"
+    const limit = "Authorization plan refused: it exceeds the snapshot size limits, so it cannot be frozen and checked. Fix: issue a smaller plan with fewer or shorter predicates and obligations."
     expect((predicateOf(new Array<number>(9_999).fill(1)) as unknown[]).length).toBe(9_999)
     expect(configMessage(new Array<number>(10_000).fill(1))).toBe(limit)
     expect(configMessage(new Array<number>(20_000).fill(1))).toBe(limit)

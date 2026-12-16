@@ -24,21 +24,21 @@ export function createPlanIncludeReader(args: {
   const plans = new Map<RelationTargetDefinition, AuthorizedExecutionPlan>()
   const planOf = (target: RelationTargetDefinition): AuthorizedExecutionPlan => {
     const plan = plans.get(target)
-    if (!plan) throw new ConfigurationError(`Include target "${target.entity.name}" was read before it was authorized.`)
+    if (!plan) throw new ConfigurationError(`Include target "${target.entity.name}" was read before it was authorized, which would skip its plan. Fix: authorize every include target before reading it.`)
     return plan
   }
   return {
     authorize: async (target) => {
       const plan = await args.planFor(target)
       // A structurally similar object is not a plan: only plans issued by createAuthorizedExecutionPlan carry authority.
-      if (!isAuthorizedExecutionPlan(plan)) throw new ConfigurationError(`Include target "${target.entity.name}" authorization did not return a framework authorization plan.`)
+      if (!isAuthorizedExecutionPlan(plan)) throw new ConfigurationError(`Include target "${target.entity.name}" refused: its authorization returned no framework authorization plan. Fix: return a plan issued by the framework from the target authorizer.`)
       if (plan.operationKind !== "read") throw new ForbiddenError(`Include target "${target.entity.name}" requires a read authorization plan.`)
       if (plan.scope.kind === "tenant") {
         if (!isTenantScopedPersistenceProvider(args.persistence) || args.persistence.tenantId !== plan.scope.tenantId) {
-          throw new TenantScopeViolationError(`Include target "${target.entity.name}" plan scope does not match the request persistence.`)
+          throw new TenantScopeViolationError(`Include target "${target.entity.name}" refused: its plan scope does not match the request persistence, so rows of another scope could be read. Fix: authorize the target with the same tenant scope as the request.`)
         }
       } else if (isTenantScopedPersistenceProvider(args.persistence)) {
-        throw new TenantScopeViolationError(`Include target "${target.entity.name}" plan scope does not match the request persistence.`)
+        throw new TenantScopeViolationError(`Include target "${target.entity.name}" refused: its plan scope does not match the request persistence, so rows of another scope could be read. Fix: authorize the target with the same tenant scope as the request.`)
       }
       plans.set(target, plan)
     },

@@ -169,7 +169,7 @@ describe("mark and rewindTo accounting", () => {
     collector.addOutboxRecord({ id: "a" } as never)
     const withRecord = collector.mark()
     collector.rewindTo(empty)
-    expect(() => collector.rewindTo(withRecord)).toThrow(/rewound twice or does not belong/)
+    expect(() => collector.rewindTo(withRecord)).toThrow('Savepoint rewind refused: the mark was already rewound or belongs to another collector, so effects could be dropped twice. Fix: rewind each savepoint mark once, on the collector that created it.')
     expect(collector.outboxRecords).toEqual([])
   })
 

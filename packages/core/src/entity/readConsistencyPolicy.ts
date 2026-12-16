@@ -43,16 +43,16 @@ function assertRoute(entityName: string, route: string, value: unknown): void {
   const where = `Entity "${entityName}" readConsistency.${route}`
   if (!isPlainObject(value)) throw new ConfigurationError(`${where} must be an object.`)
   for (const key of Object.keys(value)) {
-    if (key !== "allow" && key !== "minLagMs" && key !== "fallbackToPrimary") throw new ConfigurationError(`${where} declares unknown key "${key}".`)
+    if (key !== "allow" && key !== "minLagMs" && key !== "fallbackToPrimary") throw new ConfigurationError(`${where} declares unknown key "${key}". Fix: use only allow, minLagMs and fallbackToPrimary.`)
   }
   const { allow, minLagMs, fallbackToPrimary } = value
-  if (!Array.isArray(allow)) throw new ConfigurationError(`${where}.allow must be an array.`)
+  if (!Array.isArray(allow)) throw new ConfigurationError(`${where}.allow must be an array of read consistency classes`)
   const seen = new Set<unknown>()
   for (const entry of allow) {
     if (!HTTP_READ_CONSISTENCY_CLASSES.includes(entry as HttpReadConsistencyClass)) {
-      throw new ConfigurationError(`${where}.allow lists "${String(entry)}", which is not a class an HTTP caller may request (${HTTP_READ_CONSISTENCY_CLASSES.join(", ")}).`)
+      throw new ConfigurationError(`${where}.allow lists "${String(entry)}", which an HTTP caller may not request. Fix: list only ${HTTP_READ_CONSISTENCY_CLASSES.join(", ")}.`)
     }
-    if (seen.has(entry)) throw new ConfigurationError(`${where}.allow lists "${String(entry)}" twice.`)
+    if (seen.has(entry)) throw new ConfigurationError(`${where}.allow lists "${String(entry)}" twice. Fix: list each class once.`)
     seen.add(entry)
   }
   const bounded = seen.has("bounded-stale")
@@ -61,17 +61,17 @@ function assertRoute(entityName: string, route: string, value: unknown): void {
       throw new ConfigurationError(`${where}.minLagMs must be a non-negative safe integer of at most ${MAX_BOUNDED_STALE_LAG_MS} when bounded-stale is allowed.`)
     }
   } else if (minLagMs !== undefined || fallbackToPrimary !== undefined) {
-    throw new ConfigurationError(`${where} sets minLagMs or fallbackToPrimary without allowing bounded-stale.`)
+    throw new ConfigurationError(`${where} sets minLagMs or fallbackToPrimary but does not allow bounded-stale, so they would never apply. Fix: add "bounded-stale" to allow, or remove them.`)
   }
-  if (fallbackToPrimary !== undefined && typeof fallbackToPrimary !== "boolean") throw new ConfigurationError(`${where}.fallbackToPrimary must be a boolean.`)
+  if (fallbackToPrimary !== undefined && typeof fallbackToPrimary !== "boolean") throw new ConfigurationError(`${where}.fallbackToPrimary must be a boolean`)
 }
 
 /** Validates an entity's `readConsistency` declaration. Anything but a well-formed policy is a configuration error. */
 export function assertEntityReadConsistency(entityName: string, config: unknown): void {
   if (config === undefined) return
-  if (!isPlainObject(config)) throw new ConfigurationError(`Entity "${entityName}" has an invalid readConsistency declaration.`)
+  if (!isPlainObject(config)) throw new ConfigurationError(`Entity "${entityName}" has a readConsistency that is not an object. Fix: declare readConsistency as { list?: policy, detail?: policy }.`)
   for (const [route, value] of Object.entries(config)) {
-    if (route !== "list" && route !== "detail") throw new ConfigurationError(`Entity "${entityName}" declares readConsistency for unknown route "${route}".`)
+    if (route !== "list" && route !== "detail") throw new ConfigurationError(`Entity "${entityName}" declares readConsistency for unknown route "${route}". Fix: use only list and detail.`)
     if (value !== undefined) assertRoute(entityName, route, value)
   }
 }

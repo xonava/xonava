@@ -30,11 +30,11 @@ export async function assertMySqlBinaryCollation(db: CollationQueryable, table: 
   const found = new Map((rows as { name: string; collation: string | null; pad: string | null }[]).map((row) => [row.name, row]))
   for (const column of columns) {
     const row = found.get(column)
-    if (!row) throw new ConfigurationError(`Column ${table}.${column} does not exist`)
+    if (!row) throw new ConfigurationError(`Column ${table}.${column} does not exist, so predicates on it cannot run. Fix: create the column, or correct the column map.`)
     const collation = row.collation
     if (collation === null || collation === undefined) continue
-    if (!collation.endsWith("_bin")) throw new ConfigurationError(`Column ${table}.${column} uses non-binary collation ${collation}; predicates would ignore case`)
-    if (row.pad !== "NO PAD") throw new ConfigurationError(`Column ${table}.${column} uses PAD SPACE collation ${collation}; predicates would ignore trailing spaces (use utf8mb4_0900_bin)`)
+    if (!collation.endsWith("_bin")) throw new ConfigurationError(`Column ${table}.${column} uses non-binary collation ${collation}; predicates would ignore case. Fix: alter the column to a binary collation such as utf8mb4_0900_bin.`)
+    if (row.pad !== "NO PAD") throw new ConfigurationError(`Column ${table}.${column} uses PAD SPACE collation ${collation}; predicates would ignore trailing spaces. Fix: alter the column to utf8mb4_0900_bin.`)
   }
 }
 

@@ -56,7 +56,7 @@ export class TrustedPersistenceRouter implements PersistenceRouter {
     this.#bindings = new Map(Object.entries(bindings) as [DatasourceKey, PersistenceRouteBinding][])
     if (this.#bindings.size === 0) throw new ConfigurationError("Persistence router requires at least one trusted datasource binding.")
     for (const [source, binding] of this.#bindings) {
-      try { assertDatasourceReadCapabilities(binding.capabilities, binding.lag) } catch (error) { throw new ConfigurationError(`Datasource '${source}' is misconfigured: ${(error as Error).message}`) }
+      try { assertDatasourceReadCapabilities(binding.capabilities, binding.lag) } catch (error) { throw new ConfigurationError(`Datasource '${source}' is misconfigured: ${(error as Error).message} Fix: correct the datasource capabilities and lag port passed to the router.`) }
     }
   }
 
@@ -75,7 +75,7 @@ export class TrustedPersistenceRouter implements PersistenceRouter {
   async resolveRead(request: ReadRoutingRequest): Promise<RoutedRead> {
     const candidates: ReadSourceCandidate[] = request.sources.map(source => {
       const binding = this.#bindings.get(source)
-      if (!binding) throw new ConfigurationError(`Datasource '${source}' is not registered.`)
+      if (!binding) throw new ConfigurationError(`Datasource '${source}' is not registered with the persistence router. Fix: register it in the router datasources, or use a registered key.`)
       return { source, capabilities: binding.capabilities, ...(binding.lag ? { lag: binding.lag } : {}) }
     })
     const selection = await selectReadSource({
@@ -102,14 +102,14 @@ export class TrustedPersistenceRouter implements PersistenceRouter {
 
   async #resolveBinding(request: DatasourceRoutingRequest): Promise<ScopedPersistenceProvider<ExecutionScope>> {
     const binding = this.#bindings.get(request.source)
-    if (!binding) throw new ConfigurationError(`Datasource '${request.source}' is not registered.`)
-    if (request.access === "write" && !binding.capabilities.writable) throw new ConfigurationError(`Datasource '${request.source}' is read-only.`)
-    if (!binding.capabilities.readConsistency.includes(request.consistency)) throw new ConfigurationError(`Datasource '${request.source}' does not prove ${request.consistency} consistency.`)
+    if (!binding) throw new ConfigurationError(`Datasource '${request.source}' is not registered with the persistence router. Fix: register it in the router datasources, or use a registered key.`)
+    if (request.access === "write" && !binding.capabilities.writable) throw new ConfigurationError(`Datasource '${request.source}' is read-only and cannot take a write. Fix: write through a writable datasource, or mark this one writable if it is a primary.`)
+    if (!binding.capabilities.readConsistency.includes(request.consistency)) throw new ConfigurationError(`Datasource '${request.source}' does not prove ${request.consistency} consistency, so the read is refused rather than weakened. Fix: read from a datasource that proves it, or declare a class this one proves.`)
     const provider = await binding.resolve(Object.freeze({ ...request }))
     // Compare full scope identity (kind AND tenant/system key), not just kind:
     // a binding must never hand tenant-b's provider to a tenant-a request.
     if (scopeIdOrUndefined(provider?.scope) === undefined || scopeIdOrUndefined(provider.scope) !== scopeIdOrUndefined(request.scope)) {
-      throw new ConfigurationError(`Datasource '${request.source}' returned a provider for a different execution scope.`)
+      throw new ConfigurationError(`Datasource '${request.source}' returned a provider for a different execution scope than the request, so rows of another scope could be read. Fix: make the datasource resolver return a provider scoped to the requested scope.`)
     }
     return provider
   }

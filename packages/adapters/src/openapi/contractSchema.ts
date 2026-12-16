@@ -93,7 +93,7 @@ export const contractSchema = {
     if (typeof keywords.minLength === "number" && typeof keywords.maxLength === "number" && keywords.minLength > keywords.maxLength) throw new ConfigurationError("string minLength must not exceed its maxLength.")
     if (options?.pattern !== undefined) {
       if (typeof options.pattern !== "string") throw new ConfigurationError("string pattern must be a string.")
-      try { new RegExp(options.pattern, "u") } catch { throw new ConfigurationError(`string pattern "${options.pattern}" is not a valid regular expression.`) }
+      try { new RegExp(options.pattern, "u") } catch { throw new ConfigurationError(`string pattern "${options.pattern}" is not a valid regular expression. Fix: pass a pattern that compiles with the "u" flag.`) }
       keywords.pattern = options.pattern
     }
     return field<string>({ type: "string" }, keywords)
@@ -120,7 +120,7 @@ export const contractSchema = {
   json: (): ContractSchema<ContractJson, false> => field<ContractJson>({ type: "json" }),
   array<TItem extends ContractSchemaLike>(item: TItem, options?: { readonly minItems?: number; readonly maxItems?: number }): ContractSchema<readonly InferContractSchema<TItem>[], false> {
     assertSchema(item, "An array item")
-    if (item.isOptional) throw new ConfigurationError("An array item cannot be optional.")
+    if (item.isOptional) throw new ConfigurationError("An array item cannot be optional, because a JSON array has no absent items. Fix: declare the item schema without optional().")
     const minItems = options?.minItems === undefined ? undefined : nonNegativeInteger("array minItems", options.minItems)
     const maxItems = options?.maxItems === undefined ? undefined : nonNegativeInteger("array maxItems", options.maxItems)
     if (minItems !== undefined && maxItems !== undefined && minItems > maxItems) throw new ConfigurationError("array minItems must not exceed its maxItems.")
@@ -130,9 +130,9 @@ export const contractSchema = {
   object<const TProps extends Readonly<Record<string, ContractSchemaLike>>>(properties: TProps): ContractSchema<InferContractObject<TProps>, false> {
     if (typeof properties !== "object" || properties === null || Array.isArray(properties)) throw new ConfigurationError("An object schema needs a record of property schemas.")
     const names = Object.keys(properties)
-    if (names.length > MAX_PROPERTIES) throw new ConfigurationError(`An object schema has at most ${String(MAX_PROPERTIES)} properties.`)
+    if (names.length > MAX_PROPERTIES) throw new ConfigurationError(`An object schema has at most ${String(MAX_PROPERTIES)} properties, to keep the document bounded. Fix: split the object into smaller nested objects.`)
     for (const name of names) {
-      if (name === "" || name === "__proto__") throw new ConfigurationError(`An object schema cannot declare a property named "${name}".`)
+      if (name === "" || name === "__proto__") throw new ConfigurationError(`An object schema cannot declare a property named "${name}", because that key is reserved. Fix: rename the property.`)
       assertSchema(properties[name], `Property "${name}"`)
     }
     return build<InferContractObject<TProps>, false>({ kind: "object", properties: Object.freeze({ ...properties }), nullable: false }, false)
@@ -151,7 +151,7 @@ function assertSchema(value: unknown, where: string): asserts value is ContractS
 /** The schema as JSON Schema 2020-12, as the document carries it. `entity` and `path` name the declaration in a failure. */
 export function compileContractSchema(schema: ContractSchemaLike, entity: string, path = "$", depth = 0): OpenApiJsonObject {
   assertSchema(schema, `${entity} ${path}`)
-  if (depth > MAX_DEPTH) throw new ConfigurationError(`${entity} ${path} nests deeper than ${String(MAX_DEPTH)} levels.`)
+  if (depth > MAX_DEPTH) throw new ConfigurationError(`${entity} ${path} nests deeper than ${String(MAX_DEPTH)} levels, to keep the document bounded. Fix: flatten the schema or split it into smaller ones.`)
   const { node } = schema
   if (node.kind === "field") return { ...fieldSchema(entity, path, node.descriptor), ...node.keywords } as OpenApiJsonObject
   if (node.kind === "array") {

@@ -24,9 +24,10 @@ const failure = (promise: Promise<unknown>) => promise.then(() => { throw new Er
 const requirementFor = (key: string) => ({ key: `framework-schema-version:${key}`, description: `framework schema version check passed for datasource ${key} (run by readyAfterStartupChecks)` })
 const scopesRequirementFor = (key: string) => ({ key: `framework-idempotency-scopes:${key}`, description: `no legacy tenant: idempotency scope rows remain for datasource ${key} (run by readyAfterStartupChecks)` })
 const FRAMEWORK_SCHEMA_VERSION_REQUIREMENT = requirementFor("primary")
-const MISSING = "framework readiness requirements missing: framework-schema-version:primary, framework-idempotency-scopes:primary"
-const CLAIMED = "readiness framework-schema-version is satisfied only by a passed startup check; pass the adapter's framework schema check to readyAfterStartupChecks"
-const claimed = (key: string) => `readiness ${key} is satisfied only by a passed startup check; pass the adapter's framework schema check to readyAfterStartupChecks`
+const unmet = (keys: string) => `Framework is not ready: readiness requirements are unmet (${keys}). Fix: run the startup checks for these requirements and pass them to readyAfterStartupChecks.`
+const MISSING = unmet("framework-schema-version:primary, framework-idempotency-scopes:primary")
+const CLAIMED = "readiness framework-schema-version cannot be asserted by name: only a passed startup check satisfies it. Fix: pass the adapter's framework schema check to readyAfterStartupChecks."
+const claimed = (key: string) => `readiness ${key} cannot be asserted by name: only a passed startup check satisfies it. Fix: pass the adapter's framework schema check to readyAfterStartupChecks.`
 const forDatasource = (key: string, log: string[] = []): FrameworkStartupCheck => ({ key: frameworkSchemaCheckKey(key), check: async () => { log.push(key) } })
 
 describe("framework schema version readiness requirement", () => {
@@ -100,9 +101,9 @@ describe("READY with the framework schema version requirement", () => {
 
   it("still requires the plan's ports and other readiness after the check passes", async () => {
     const { runtime, registry } = compiled(datasource("primary"), entity("orders", { datasourceKey: "primary", requiredPorts: [{ key: "clock", capability: "clock" }], readiness: [{ key: "database", description: "database reachable" }] }))
-    expect(await failure(runtime.readyAfterStartupChecks({ satisfiedReadiness: new Set(["database"]), startupChecks: [passing(), scopes()] }))).toEqual(new ConfigurationError("missing runtime binding clock"))
+    expect(await failure(runtime.readyAfterStartupChecks({ satisfiedReadiness: new Set(["database"]), startupChecks: [passing(), scopes()] }))).toEqual(new ConfigurationError("Runtime cannot become READY: required binding clock is missing. Fix: bind clock before calling ready, or mark the requirement optional."))
     runtime.bind("clock", {})
-    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: [passing(), scopes()] }))).toEqual(new ConfigurationError("framework readiness requirements missing: database"))
+    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: [passing(), scopes()] }))).toEqual(new ConfigurationError(unmet("database")))
     expect(registry.state).toBe("SEALED")
     await runtime.readyAfterStartupChecks({ satisfiedReadiness: new Set(["database"]), startupChecks: [passing(), scopes()] })
     expect(registry.state).toBe("READY")
@@ -112,9 +113,9 @@ describe("READY with the framework schema version requirement", () => {
     const { runtime, registry } = twoDatasources()
     const log: string[] = []
     const both = (key: string) => [forDatasource(key, log), scopes(key)]
-    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: both("primary") }))).toEqual(new ConfigurationError("framework readiness requirements missing: framework-schema-version:reporting, framework-idempotency-scopes:reporting"))
-    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: both("reporting") }))).toEqual(new ConfigurationError("framework readiness requirements missing: framework-schema-version:primary, framework-idempotency-scopes:primary"))
-    expect(await failure(runtime.readyAfterStartupChecks())).toEqual(new ConfigurationError("framework readiness requirements missing: framework-schema-version:primary, framework-idempotency-scopes:primary, framework-schema-version:reporting, framework-idempotency-scopes:reporting"))
+    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: both("primary") }))).toEqual(new ConfigurationError(unmet("framework-schema-version:reporting, framework-idempotency-scopes:reporting")))
+    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: both("reporting") }))).toEqual(new ConfigurationError(unmet("framework-schema-version:primary, framework-idempotency-scopes:primary")))
+    expect(await failure(runtime.readyAfterStartupChecks())).toEqual(new ConfigurationError(unmet("framework-schema-version:primary, framework-idempotency-scopes:primary, framework-schema-version:reporting, framework-idempotency-scopes:reporting")))
     expect(registry.state).toBe("SEALED")
     await runtime.readyAfterStartupChecks({ startupChecks: [...both("primary"), ...both("reporting")] })
     expect(log).toEqual(["primary", "reporting", "primary", "reporting"])
@@ -123,8 +124,8 @@ describe("READY with the framework schema version requirement", () => {
 
   it("requires the legacy idempotency scope check separately: the schema check alone never satisfies it", async () => {
     const { runtime, registry } = persistent()
-    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: [passing()] }))).toEqual(new ConfigurationError("framework readiness requirements missing: framework-idempotency-scopes:primary"))
-    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: [scopes()] }))).toEqual(new ConfigurationError("framework readiness requirements missing: framework-schema-version:primary"))
+    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: [passing()] }))).toEqual(new ConfigurationError(unmet("framework-idempotency-scopes:primary")))
+    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: [scopes()] }))).toEqual(new ConfigurationError(unmet("framework-schema-version:primary")))
     const legacyRows = new ConfigurationError("legacy tenant: idempotency scope rows remain; run migrateLegacyIdempotencyScopes")
     expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: [passing(), { key: frameworkIdempotencyScopesCheckKey("primary"), check: async () => { throw legacyRows } }] }))).toBe(legacyRows)
     expect(registry.state).toBe("SEALED")
@@ -138,7 +139,7 @@ describe("READY with the framework schema version requirement", () => {
     registry.register(entity("orders", { datasourceKey: "primary", readiness: [scopesRequirementFor("primary")] }))
     expect(() => compileFramework(registry, { frameworkVersion: "0.4.0", sourceRevision: "test" })).toThrow(new ConfigurationError("readiness requirement framework-idempotency-scopes:primary in entity:orders is reserved: the compiler adds it to every plan that declares a datasource"))
     const { runtime } = twoDatasources()
-    const message = (key: string) => new ConfigurationError(`readiness ${key} is satisfied only by a passed startup check; pass the adapter's legacy idempotency scope check to readyAfterStartupChecks`)
+    const message = (key: string) => new ConfigurationError(`readiness ${key} cannot be asserted by name: only a passed startup check satisfies it. Fix: pass the adapter's legacy idempotency scope check to readyAfterStartupChecks.`)
     expect(() => runtime.ready(new Set(["framework-idempotency-scopes:reporting"]))).toThrow(message("framework-idempotency-scopes:reporting"))
     expect(() => runtime.ready(new Set([FRAMEWORK_IDEMPOTENCY_SCOPES_CHECK_KEY]))).toThrow(message(FRAMEWORK_IDEMPOTENCY_SCOPES_CHECK_KEY))
     expect(frameworkIdempotencyScopesCheckKey("a b")).toBe("framework-idempotency-scopes:a b")
@@ -152,7 +153,7 @@ describe("READY with the framework schema version requirement", () => {
   it("no longer maps the bare legacy key to a datasource: it satisfies nothing, with one datasource or several", async () => {
     const bare: FrameworkStartupCheck = { key: FRAMEWORK_SCHEMA_VERSION_CHECK_KEY, check: async () => undefined }
     const several = twoDatasources()
-    expect(await failure(several.runtime.readyAfterStartupChecks({ startupChecks: [bare] }))).toEqual(new ConfigurationError("framework readiness requirements missing: framework-schema-version:primary, framework-idempotency-scopes:primary, framework-schema-version:reporting, framework-idempotency-scopes:reporting"))
+    expect(await failure(several.runtime.readyAfterStartupChecks({ startupChecks: [bare] }))).toEqual(new ConfigurationError(unmet("framework-schema-version:primary, framework-idempotency-scopes:primary, framework-schema-version:reporting, framework-idempotency-scopes:reporting")))
     expect(several.registry.state).toBe("SEALED")
     const single = persistent()
     expect(await failure(single.runtime.readyAfterStartupChecks({ startupChecks: [bare] }))).toEqual(new ConfigurationError(MISSING))

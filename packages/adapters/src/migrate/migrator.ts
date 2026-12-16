@@ -77,7 +77,7 @@ export function createSchemaMigrator(driver: SchemaDriver): AdminSchemaPorts {
         }
         return viewOf(driver, c, columns)
       })
-      if (outcome === SCHEMA_LOCKED) throw new ConfigurationError("unreachable: a shared session never reports a lock")
+      if (outcome === SCHEMA_LOCKED) throw new ConfigurationError("A shared migration session reported a lock it cannot hold, which is a bug in the migrator. Fix: report this error to the xonava maintainers with the driver and version.")
       return outcome
     },
 

@@ -37,8 +37,8 @@ describe("the operator table", () => {
   }
 
   it("names the entity, field, operator and codec of a refusal, without any value", () => {
-    expect(message(() => assertDurablePredicate(entity, Predicate.contains("price", "SECRET")))).toBe(`Entity "ledger" field "price" uses durable codec 'cents', which cannot be used with operator 'contains'.`)
-    expect(message(() => assertDurablePredicate(entity, Predicate.eq("tags", "SECRET")))).toBe(`Entity "ledger" field "tags" cannot be compared with 'eq': durable codec 'tags' does not declare preserved equality.`)
+    expect(message(() => assertDurablePredicate(entity, Predicate.contains("price", "SECRET")))).toBe(`Entity "ledger" field "price" uses durable codec 'cents', which cannot be used with operator 'contains' because the stored form hides the value. Fix: filter on another field, or use an operator the codec supports (equality needs preserved equality).`)
+    expect(message(() => assertDurablePredicate(entity, Predicate.eq("tags", "SECRET")))).toBe(`Entity "ledger" field "tags" cannot be compared with 'eq': durable codec 'tags' does not declare preserved equality, so the database result would differ from the value comparison. Fix: declare equality: true on the codec if it holds, or filter on another field.`)
   })
 
   it("reads a between range given as from and to, and checks each bound that is present", () => {

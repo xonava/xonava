@@ -13,6 +13,6 @@ describe("D1 datasource architecture", () => {
     expect(defineReadModelDefinition({ key: "report", sources, consistency: { kind: "eventual" } }).consistency).toEqual({ kind: "eventual" })
   })
   it("rejects local mutations spanning multiple mutable sources", () => {
-    expect(() => validateOperationDefinition({ key: "bad", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, dataAccess: { kind: "declared", datasourceKey: "primary", resources: [{ kind: "entity", key: "a", access: "write" }, { kind: "entity", key: "b", access: "write", source: "secondary" }] }, execute: async () => true })).toThrow(/workflow or event boundary/)
+    expect(() => validateOperationDefinition({ key: "bad", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "standard", mode: "required" }, authorization: { authorize: async () => ({ allowed: true }) }, dataAccess: { kind: "declared", datasourceKey: "primary", resources: [{ kind: "entity", key: "a", access: "write" }, { kind: "entity", key: "b", access: "write", source: "secondary" }] }, execute: async () => true })).toThrow('Mutation operation bad refused: it mutates more than one datasource; a local transaction cannot span datasources. Fix: split the work with a workflow or an event boundary.')
   })
 })

@@ -54,19 +54,19 @@ describe("PostgreSQL DrizzleEntityRegistry.register validation (P1-04)", () => {
   it("rejects a column map missing declared fields and lists them", () => {
     const { version: _version, ...partial } = columns
     expect(() => new DrizzleEntityRegistry().register(entity(), table, partial))
-      .toThrow(new ConfigurationError("Entity \"registryRow\" column map is missing fields: version."))
+      .toThrow(new ConfigurationError('Entity "registryRow" column map is missing fields: version, so they could not be read or written. Fix: map every declared field to a table column.'))
   })
 
   it("rejects an empty column map key", () => {
     expect(() => new DrizzleEntityRegistry().register(entity(), table, { ...columns, "": table.id }))
-      .toThrow(/empty column map key/)
+      .toThrow('Entity "registryRow" declares a column map entry with an empty field or column name. Fix: map every field to a non-empty column key.')
   })
 
   it("rejects duplicate registration with the same key", () => {
     const registry = new DrizzleEntityRegistry()
     registry.register(entity(), table, columns)
     expect(() => registry.register(entity(), table, columns))
-      .toThrow(new ConfigurationError("Entity \"registryRow\" is already registered in the Drizzle entity registry."))
+      .toThrow(new ConfigurationError('Entity "registryRow" is already registered in the Drizzle entity registry, so a second registration would replace its mapping. Fix: register each entity key once.'))
     registry.register(entity(), table, columns, "tenant-1")
     expect(() => registry.register(entity(), table, columns, "tenant-1")).toThrow(/already registered/)
   })

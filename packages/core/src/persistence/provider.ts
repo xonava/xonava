@@ -158,7 +158,7 @@ export function assertMatchingPersistenceScope(
 ): void {
   if (isTenantScopedPersistenceProvider(current) && !isTenantScopedPersistenceProvider(replacement)) {
     throw new TenantScopeViolationError(
-      `Cannot replace tenant-scoped persistence for "${current.tenantId}" with unscoped persistence.`,
+      `Persistence replacement refused: tenant-scoped persistence cannot be replaced with unscoped persistence, which would drop tenant isolation. Fix: replace it with persistence scoped to the same tenant.`,
     )
   }
   if (
@@ -167,7 +167,7 @@ export function assertMatchingPersistenceScope(
     current.tenantId !== replacement.tenantId
   ) {
     throw new TenantScopeViolationError(
-      `Cannot replace tenant-scoped persistence for "${current.tenantId}" with persistence for "${replacement.tenantId}".`,
+      `Persistence replacement refused: the replacement is scoped to a different tenant than the persistence it replaces. Fix: replace it with persistence scoped to the same tenant.`,
     )
   }
 }

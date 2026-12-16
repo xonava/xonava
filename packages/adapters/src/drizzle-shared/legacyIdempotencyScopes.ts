@@ -173,7 +173,7 @@ export function rewriteLegacyJobScope(row: Record<string, unknown>): string {
   const legacy = String(row.idempotency_scope)
   const scope = row.scope
   const tenantId = row.tenant_id === null || row.tenant_id === undefined ? null : String(row.tenant_id)
-  const refuse = (): never => { throw new ConfigurationError(`Job ${id} has an idempotency scope that disagrees with its tenant_id and scope columns; fix or remove the row, then run migrateLegacyIdempotencyScopes again`) }
+  const refuse = (): never => { throw new ConfigurationError(`Job ${id} has an idempotency scope that disagrees with its tenant_id and scope columns, so it cannot be migrated. Fix: repair or remove the row, then run migrateLegacyIdempotencyScopes again`) }
   if (legacy.startsWith(LEGACY_TENANT_SCOPE_PREFIX)) {
     if (scope !== "tenant" || tenantId === null || legacy !== `${LEGACY_TENANT_SCOPE_PREFIX}${tenantId}`) return refuse()
     try { return jobIdempotencyScope({ kind: "tenant", tenantId }) } catch { return refuse() }
@@ -275,6 +275,6 @@ export async function findLegacyScopeTables(dialect: LegacyScopeDialect, plan: L
 export async function assertNoLegacyScopes(dialect: LegacyScopeDialect, plan: LegacyScopePlan): Promise<void> {
   const found = await findLegacyScopeTables(dialect, plan)
   if (found.length > 0) {
-    throw new ConfigurationError(`${dialect.label} tables still hold idempotency scopes in the removed pre-0.5.0 encoding (${found.join(", ")}); run migrateLegacyIdempotencyScopes once during a maintenance window, resolve the conflicts it reports, then start again`)
+    throw new ConfigurationError(`${dialect.label} tables still hold idempotency scopes in the removed pre-0.5.0 encoding (${found.join(", ")}). Fix: run migrateLegacyIdempotencyScopes once during a maintenance window, resolve the conflicts it reports, then start again`)
   }
 }

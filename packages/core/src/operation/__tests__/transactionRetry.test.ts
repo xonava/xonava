@@ -445,9 +445,9 @@ describe("transaction retry configuration", () => {
     ["on missing", { maxAttempts: 2 }, /at least one failure classification in "on"\./],
     ["on empty", { maxAttempts: 2, on: [] }, /at least one failure classification/],
     ["on not an array", { maxAttempts: 2, on: "deadlock" }, /at least one failure classification/],
-    ["unique_violation trigger", { maxAttempts: 2, on: ["unique_violation"] }, /cannot retry on "unique_violation"; allowed: deadlock, serialization_failure, lock_timeout\./],
+    ["unique_violation trigger", { maxAttempts: 2, on: ["unique_violation"] }, /cannot retry on "unique_violation"\. Fix: use only deadlock, serialization_failure, lock_timeout\./],
     ["unknown trigger", { maxAttempts: 2, on: ["unknown"] }, /cannot retry on "unknown"/],
-    ["non-string trigger", { maxAttempts: 2, on: [1] }, /cannot retry on a non-string classification; allowed/],
+    ["non-string trigger", { maxAttempts: 2, on: [1] }, /cannot retry on a non-string classification\. Fix: use only/],
     ["unrecognised trigger", { maxAttempts: 2, on: ["deadlock", "timeout"] }, /cannot retry on "timeout"/],
     ["unknown property", { maxAttempts: 2, on: ["deadlock"], extra: true }, /has unknown property "extra"\./],
     ["backoff not an object", { maxAttempts: 2, on: ["deadlock"], backoff: 5 }, /backoff must be an object\./],
@@ -475,7 +475,7 @@ describe("transaction retry configuration", () => {
     await expect(run(define(retry(), { execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 1, maxDelay: 0 } }))).rejects.toThrow(/retryable-transaction.*removed in 0\.5\.0.*atomicity: \{ kind: "standard", mode: "required", retry/)
     await expect(run(define(retry(), { atomicBatch: { prepare: async () => ({ commands: [], result: "ok" }) } }))).rejects.toThrow(/atomic-batch fallback/)
     const batch = { key: "batch", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "atomic-batch", retry: retry() }, prepare: async () => ({ commands: [], result: 1 }) } as never
-    await expect(run(batch)).rejects.toThrow(/not supported for atomic-batch/)
+    await expect(run(batch)).rejects.toThrow('Operation batch refused: transaction retry needs an interactive transaction, which an atomic batch lacks. Fix: remove the retry setting, or use standard atomicity.')
   })
 
   it("refuses retry on a provider without interactive transactions instead of silently ignoring it", async () => {

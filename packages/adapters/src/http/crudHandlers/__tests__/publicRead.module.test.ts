@@ -37,7 +37,7 @@ describe("assertPublicReadRoute", () => {
     refuse(options({}, routeBinding("pub.article", "list", "/a", "public", ["application"])), "must resolve exactly a tenant scope")
     refuse(options({}, { ...routeBinding("pub.article", "list", "/a", "public"), anonymousPrincipal: { allowed: false } } as never), `${prefix}it has no anonymous principal`)
     refuse(options({}, { ...routeBinding("pub.article", "list", "/a", "public"), anonymousPrincipal: { allowed: true, principal: { ...createAnonymousPrincipal(), kind: "user" } } } as never), "no anonymous principal")
-    refuse(options({ crud: { list: { projectResult: () => undefined } } }), `${prefix}the entity declares a list hook; a public read runs none.`)
+    refuse(options({ crud: { list: { projectResult: () => undefined } } }), `${prefix}the entity declares a list hook; a public read runs none, so the hook would be silently skipped.`)
     refuse(options({ crud: { list: { transformQuery: () => undefined } } }), "declares a list hook")
   })
 })

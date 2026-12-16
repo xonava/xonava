@@ -71,10 +71,10 @@ describe("D1 schedule quarantine", () => {
   })
 
   it("refuses at construction a column map without the quarantine columns (required since 0.5.0)", () => {
-    expect(() => build(() => changes(1), withoutQuarantine())).toThrow(new ConfigurationError("Schedule store is missing the required 'quarantinedAt' column in its column map"))
+    expect(() => build(() => changes(1), withoutQuarantine())).toThrow(new ConfigurationError("Schedule store is missing the required 'quarantinedAt' column in its column map, so schedules could not be stored. Fix: map 'quarantinedAt' to a table column (see the reference schema)."))
     for (const key of ["quarantinedAt", "quarantineReason"]) {
       const partial = Object.fromEntries(Object.entries(allColumns).filter(([name]) => name !== key))
-      expect(() => build(() => changes(1), partial), key).toThrow(new ConfigurationError(`Schedule store is missing the required '${key}' column in its column map`))
+      expect(() => build(() => changes(1), partial), key).toThrow(new ConfigurationError(`Schedule store is missing the required '${key}' column in its column map, so schedules could not be stored. Fix: map '${key}' to a table column (see the reference schema).`))
     }
   })
 

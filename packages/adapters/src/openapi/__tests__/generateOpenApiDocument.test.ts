@@ -41,7 +41,7 @@ describe("document skeleton", () => {
     ["version", { ...OPTIONS, version: "" }],
     ["servers[].url", { ...OPTIONS, servers: [{ url: "" }] }],
   ])("refuses an empty %s", (name, options) => {
-    expect(() => gen({}, options as never)).toThrow(new ConfigurationError(`OpenAPI option "${name}" must be a non-empty string.`))
+    expect(() => gen({}, options as never)).toThrow(new ConfigurationError(`The OpenAPI document cannot be generated: OpenAPI option "${name}" must be a non-empty string. Fix: correct the entity, route binding or generation option the message names, then generate again.`))
   })
 
   it("refuses something that is not an entity definition", () => {

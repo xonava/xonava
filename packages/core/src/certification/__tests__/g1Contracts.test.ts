@@ -9,13 +9,13 @@ describe("rate-limit and resilience contracts",()=>{
     const store:AtomicRateLimitStore={capabilities:{algorithms:["fixed-window","token-bucket"],weightedCost:true},increment:async()=>({count:1,resetAt:1000}),incrementAtomically:async()=>({count:1,resetAt:1000}),consumeAtomically}
     await expect(checkRateLimit({store,key:"write",limit:5,windowMs:1000,algorithm:"token-bucket",cost:3})).resolves.toMatchObject({allowed:true,remaining:2})
     expect(consumeAtomically).toHaveBeenCalledWith({key:"write",windowMs:1000,algorithm:"token-bucket",cost:3})
-    await expect(checkRateLimit({store,key:"write",limit:5,windowMs:1000,algorithm:"sliding-window"})).rejects.toThrow("rateLimitAlgorithm")
+    await expect(checkRateLimit({store,key:"write",limit:5,windowMs:1000,algorithm:"sliding-window"})).rejects.toThrow('The rate-limit store does not support the sliding-window algorithm. Fix: use an algorithm the store lists in its capabilities, or bind another store.')
   })
 
   it("does not emulate weighted or advanced algorithms when capabilities are not advertised",async()=>{
     const store:AtomicRateLimitStore={increment:async()=>({count:1,resetAt:1000}),incrementAtomically:async()=>({count:1,resetAt:1000})}
-    await expect(checkRateLimit({store,key:"write",limit:5,windowMs:1000,cost:2})).rejects.toThrow("weightedRateLimitCost")
-    await expect(checkRateLimit({store,key:"write",limit:5,windowMs:1000,algorithm:"token-bucket"})).rejects.toThrow("rateLimitConsume")
+    await expect(checkRateLimit({store,key:"write",limit:5,windowMs:1000,cost:2})).rejects.toThrow('The rate-limit store does not support a cost other than 1. Fix: use cost 1, or bind a store with weighted cost support.')
+    await expect(checkRateLimit({store,key:"write",limit:5,windowMs:1000,algorithm:"token-bucket"})).rejects.toThrow('The rate-limit store cannot consume for this algorithm or cost. Fix: bind a store that implements consume (or consumeAtomically for atomic consistency).')
   })
 
   it("derives quota identities only from canonical trusted facts",()=>{

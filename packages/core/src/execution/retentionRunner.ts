@@ -129,7 +129,7 @@ export function createRetentionRunner(options: RetentionRunnerOptions): Retentio
   for (const prune of options.prunes) {
     if (prune === null || typeof prune !== "object" || typeof prune.run !== "function") throw new ConfigurationError("A retention prune must provide run")
     const name = validateName(prune.name)
-    if (prunes.has(name)) throw new ConfigurationError(`Retention prune registered twice: ${name}`)
+    if (prunes.has(name)) throw new ConfigurationError(`Retention prune "${name}" is registered twice. Fix: register each prune name once.`)
     positiveInteger(prune.limit, `Retention prune ${name} limit`)
     if (prune.validate !== undefined) {
       if (typeof prune.validate !== "function") throw new ConfigurationError(`Retention prune ${name} validate must be a function`)

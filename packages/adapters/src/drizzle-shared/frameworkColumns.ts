@@ -59,7 +59,7 @@ export function assertFrameworkColumnsMatch(database: string, expected: readonly
     nullabilityDiffers.length > 0 ? `column nullability differs: ${nullabilityDiffers.join(", ")}` : "",
     keyDiffers.length > 0 ? `primary keys differ: ${keyDiffers.join(", ")}` : "",
   ].filter(Boolean)
-  if (parts.length > 0) throw new ConfigurationError(`${database} framework schema differs from the shipped schema (${parts.join("; ")})`)
+  if (parts.length > 0) throw new ConfigurationError(`${database} framework schema differs from the shipped schema (${parts.join("; ")}). Fix: apply the reference migrations, or correct the datasource configuration.`)
 }
 
 /** Lower-cases, collapses whitespace, and drops the CHARACTER SET and COLLATE clauses of a SQL type (sizes are kept). */

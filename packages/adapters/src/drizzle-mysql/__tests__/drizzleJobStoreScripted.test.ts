@@ -161,7 +161,7 @@ describe("MySQL job store: claiming", () => {
   it("rejects overlong worker ids and non-positive limits without touching the pool", async () => {
     const { pool, calls } = createScriptedMySqlPool(() => [])
     const store = new DrizzleMySqlJobStore(pool as never)
-    await expect(store.claimDue({ workerId: "w".repeat(101), leaseDurationMs: 1, limit: 1, requester: system })).rejects.toThrow("workerId exceeds")
+    await expect(store.claimDue({ workerId: "w".repeat(101), leaseDurationMs: 1, limit: 1, requester: system })).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
     expect(await store.claimDue({ workerId: "w", leaseDurationMs: 1, limit: 0, requester: system })).toEqual([])
     expect(calls).toEqual([])
   })
@@ -259,7 +259,7 @@ describe("MySQL job store: transitions", () => {
     expect(await store.renewLease({ jobId: "j1", fence: jobFence("j1", "w", "t"), extendByMs: 500 })).toBe(true)
     expect(await store.renewLease({ jobId: "j1", fence: jobFence("j1", "w", "t"), extendByMs: 0 })).toBe(false)
     expect(await store.renewLease({ jobId: "j1", fence: jobFence("j1", "w", "t"), extendByMs: Number.POSITIVE_INFINITY })).toBe(false)
-    await expect(store.renewLease({ jobId: "j1", fence: jobFence("j1", "x".repeat(101), "t"), extendByMs: 1 })).rejects.toThrow("workerId exceeds")
+    await expect(store.renewLease({ jobId: "j1", fence: jobFence("j1", "x".repeat(101), "t"), extendByMs: 1 })).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
     expect(scripted.calls).toHaveLength(1)
     const lost = new DrizzleMySqlJobStore(createScriptedMySqlPool(() => header(0)).pool as never)
     expect(await lost.renewLease({ jobId: "j1", fence: jobFence("j1", "w", "t"), extendByMs: 500 })).toBe(false)

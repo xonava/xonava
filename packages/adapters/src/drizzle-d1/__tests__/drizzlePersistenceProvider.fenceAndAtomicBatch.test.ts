@@ -135,17 +135,17 @@ describe("d1 entity registry validation messages", () => {
   })
 
   it("rejects empty column map keys, missing fields, undeclared keys and versions", () => {
-    expect(register(ok, { ...columns, "": plainItems.id })).toThrow(new ConfigurationError('Entity "E" declares an empty column map key.'))
-    expect(register({ ...ok, fields: { id: {}, label: {}, extra: {}, more: {} } })).toThrow(new ConfigurationError('Entity "E" column map is missing fields: extra, more.'))
-    expect(register({ ...ok, primaryKey: "label2" })).toThrow(new ConfigurationError('Entity "E" primary key "label2" is not a declared field.'))
+    expect(register(ok, { ...columns, "": plainItems.id })).toThrow(new ConfigurationError('Entity "E" declares a column map entry with an empty field or column name. Fix: map every field to a non-empty column key.'))
+    expect(register({ ...ok, fields: { id: {}, label: {}, extra: {}, more: {} } })).toThrow(new ConfigurationError('Entity "E" column map is missing fields: extra, more, so they could not be read or written. Fix: map every declared field to a table column.'))
+    expect(register({ ...ok, primaryKey: "label2" })).toThrow(new ConfigurationError('Entity "E" primary key "label2" is not a declared field. Fix: set entity.primaryKey to a field listed in entity.fields.'))
     expect(register({ ...ok, primaryKey: undefined, fields: { label: {} } })).toThrow('primary key "id" is not a declared field.')
-    expect(register({ ...ok, versionField: "version" })).toThrow(new ConfigurationError('Entity "E" version field "version" is not a declared field.'))
+    expect(register({ ...ok, versionField: "version" })).toThrow(new ConfigurationError('Entity "E" version field "version" is not a declared field. Fix: set entity.versionField to a field listed in entity.fields.'))
     expect(register({ ...ok, versionField: "label" })).not.toThrow()
   })
 
   it("rejects a duplicate registration with the namespaced key", () => {
     const reg = new DrizzleEntityRegistry().register(ok as never, plainItems, columns as never, "ns")
-    expect(() => reg.register(ok as never, plainItems, columns as never, "ns")).toThrow(new ConfigurationError('Entity "ns:E" is already registered in the Drizzle entity registry.'))
+    expect(() => reg.register(ok as never, plainItems, columns as never, "ns")).toThrow(new ConfigurationError('Entity "ns:E" is already registered in the Drizzle entity registry, so a second registration would replace its mapping. Fix: register each entity key once.'))
     expect(reg.get("E", "ns")?.entity.name).toBe("E")
     expect(reg.get("E")).toBeUndefined()
   })
@@ -160,12 +160,12 @@ describe("d1 tenant-scoped command encoder", () => {
   it("rejects opaque queries, unregistered entities and entities that are not tenant-scoped", () => {
     const enc = encoder()
     const opaque = drizzle(createFakeD1(SCHEMA) as never).select().from(items)
-    expect(() => enc.encode(opaque as never)).toThrow(new ConfigurationError("Tenant-scoped D1 batches reject opaque Drizzle queries"))
+    expect(() => enc.encode(opaque as never)).toThrow(new ConfigurationError('Tenant-scoped D1 batches reject opaque Drizzle queries, because the tenant filter cannot be proven on them. Fix: stage semantic commands (insertCommand, updateCommand, deleteCommand) instead.'))
     expect(() => enc.encode(null as never)).toThrow("Tenant-scoped D1 batches reject opaque Drizzle queries")
     expect(() => enc.encode({ kind: "select", entity: "DxItem" } as never)).toThrow("Tenant-scoped D1 batches reject opaque Drizzle queries")
-    expect(() => encode({ kind: "insert", entity: "Nope", values: {} }, enc)).toThrow(new ConfigurationError('Tenant-scoped command entity "Nope" is not tenant-scoped'))
-    expect(() => encode({ kind: "insert", entity: "DxGlobal", values: {} }, enc)).toThrow(new ConfigurationError('Tenant-scoped command entity "DxGlobal" is not tenant-scoped'))
-    expect(() => encode({ kind: "insert", entity: "DxItem", namespace: "other", values: {} }, enc)).toThrow('Tenant-scoped command entity "DxItem" is not tenant-scoped')
+    expect(() => encode({ kind: "insert", entity: "Nope", values: {} }, enc)).toThrow(new ConfigurationError('Tenant-scoped batch refused: entity "Nope" is not tenant-scoped, so tenant isolation cannot be applied. Fix: declare entity.tenantField, or write it through a platform-scoped provider.'))
+    expect(() => encode({ kind: "insert", entity: "DxGlobal", values: {} }, enc)).toThrow(new ConfigurationError('Tenant-scoped batch refused: entity "DxGlobal" is not tenant-scoped, so tenant isolation cannot be applied. Fix: declare entity.tenantField, or write it through a platform-scoped provider.'))
+    expect(() => encode({ kind: "insert", entity: "DxItem", namespace: "other", values: {} }, enc)).toThrow('Tenant-scoped batch refused: entity "DxItem" is not tenant-scoped, so tenant isolation cannot be applied. Fix: declare entity.tenantField, or write it through a platform-scoped provider.')
   })
 
   it("inserts force the tenant, stamp version 1 and reject another tenant or unmapped fields", () => {
@@ -173,8 +173,8 @@ describe("d1 tenant-scoped command encoder", () => {
     const insert = (values: Record<string, unknown>) => (enc.encode({ kind: "insert", entity: "DxItem", values } as never) as unknown as { toSQL(): { sql: string; params: unknown[] } }).toSQL()
     expect(insert({ id: "n1", name: "N" })).toEqual({ sql: 'insert into "dx_items" ("id", "tenant_id", "name", "version") values (?, ?, ?, ?)', params: ["n1", "t1", "N", 1] })
     expect(insert({ id: "n1", name: "N", tenantId: "t1", version: 9 }).params).toEqual(["n1", "t1", "N", 1])
-    expect(() => insert({ id: "n1", name: "N", tenantId: "t2" })).toThrow(new ConfigurationError('Tenant-scoped insert for "DxItem" targets another tenant'))
-    expect(() => insert({ id: "n1", ghost: 1 })).toThrow(new ConfigurationError('Entity "DxItem" does not map field "ghost"'))
+    expect(() => insert({ id: "n1", name: "N", tenantId: "t2" })).toThrow(new ConfigurationError('Tenant-scoped insert for "DxItem" refused: it names another tenant than the current one. Fix: omit the tenant field, which the framework assigns.'))
+    expect(() => insert({ id: "n1", ghost: 1 })).toThrow(new ConfigurationError('Entity "DxItem" does not map field "ghost" to a column, so the command could not run. Fix: add "ghost" to the entity column map.'))
     const plain = (enc.encode({ kind: "insert", entity: "DxTenantPlain", values: { id: "p1", name: "P", version: 7 } } as never) as unknown as { toSQL(): { params: unknown[] } }).toSQL()
     expect(plain.params).toEqual(["p1", "t1", "P", 7])
   })
@@ -203,7 +203,7 @@ describe("d1 tenant-scoped command encoder", () => {
     const update = (values: Record<string, unknown>, expectedVersion?: number, entity = "DxItem") => () => encode({ kind: "update", entity, filter: tenantFilter, values, ...(expectedVersion === undefined ? {} : { expectedVersion }) })
     expect(update({ name: "X" })).toThrow(new ConfigurationError('Atomic update for versioned entity "DxItem" requires expectedVersion'))
     expect(update({ name: "X" }, Number.MAX_SAFE_INTEGER)).toThrow("Entity version cannot be incremented beyond the maximum safe integer.")
-    expect(update({ tenantId: "t2" }, 1)).toThrow(new TenantScopeViolationError('Cannot mutate tenant field "tenantId" on entity "DxItem" through update operations.'))
+    expect(update({ tenantId: "t2" }, 1)).toThrow(new TenantScopeViolationError('Update refused: it writes the tenant field "tenantId" of entity "DxItem", which the framework assigns and never lets an update change. Fix: remove "tenantId" from the update values.'))
     expect(update({ id: "x", tenantId: "t2" }, 1)).toThrow(TenantScopeViolationError)
     expect(update({ version: 4, name: "X" }, 1)).toThrow(new ImmutableFieldViolationError('Cannot mutate protected fields on entity "DxItem": version'))
     expect(update({ id: "x", name: "X", version: 4 }, 1)).toThrow(new ImmutableFieldViolationError('Cannot mutate protected fields on entity "DxItem": id, version'))
@@ -235,9 +235,9 @@ describe("d1 unscoped command encoding through executeAtomicBatch", () => {
 
   it("rejects unregistered and tenant-scoped entities", async () => {
     const { provider } = build()
-    await expect(provider.executeAtomicBatch(cmd({ kind: "insert", entity: "Nope", values: {} }))).rejects.toThrow(new ConfigurationError('Entity "Nope" is not registered in the Drizzle entity registry'))
+    await expect(provider.executeAtomicBatch(cmd({ kind: "insert", entity: "Nope", values: {} }))).rejects.toThrow(new ConfigurationError('Entity "Nope" is not registered in the Drizzle entity registry, so it has no table mapping. Fix: register the entity with the persistence provider registry before use.'))
     await expect(provider.executeAtomicBatch(cmd({ kind: "insert", entity: "DxItem", values: { id: "x" } }))).rejects.toThrow(new ConfigurationError('Global D1 command entity "DxItem" must not be tenant-scoped'))
-    await expect(provider.executeAtomicBatch(cmd({ kind: "insert", entity: "DxGlobal", values: { id: "x", ghost: 1 } }))).rejects.toThrow(new ConfigurationError('Entity "DxGlobal" does not map field "ghost"'))
+    await expect(provider.executeAtomicBatch(cmd({ kind: "insert", entity: "DxGlobal", values: { id: "x", ghost: 1 } }))).rejects.toThrow(new ConfigurationError('Entity "DxGlobal" does not map field "ghost" to a column, so the command could not run. Fix: add "ghost" to the entity column map.'))
   })
 
   it("inserts stamp version 1 on versioned entities and leave unversioned values alone", async () => {
@@ -421,7 +421,7 @@ describe("d1 provider construction, adapter resolution and capabilities", () => 
 
   it("builds repositories for registered entities with the configured page size", async () => {
     const { provider, d1 } = build({ args: { limits: { maxPageSize: 5 } } })
-    expect(() => provider.repository({ name: "Nope", fields: {} } as never)).toThrow(new ConfigurationError('Entity "Nope" is not registered in the Drizzle entity registry'))
+    expect(() => provider.repository({ name: "Nope", fields: {} } as never)).toThrow(new ConfigurationError('Entity "Nope" is not registered in the Drizzle entity registry, so it has no table mapping. Fix: register the entity with the persistence provider registry before use.'))
     d1.sqlite.exec("INSERT INTO dx_plain_items (id, label) VALUES ('p1', 'L')")
     const repo = provider.repository(plainEntity) as unknown as { findMany(options: unknown): Promise<{ pageSize: number }> }
     expect((await repo.findMany({ pagination: { kind: "offset", page: 1, pageSize: 5 } })).pageSize).toBe(5)
@@ -563,7 +563,7 @@ describe("d1 atomic batch item configuration errors", () => {
   it("outbox items validate the scope identity before writing", async () => {
     const { provider, count } = build()
     const mismatched = { ...outboxRecord("o2", "scope-key"), scopeId: "platform:other" }
-    await expect(provider.executeAtomicBatch(plan({ kind: "outbox", record: mismatched }))).rejects.toThrow(new ConfigurationError("outbox scope identity mismatch"))
+    await expect(provider.executeAtomicBatch(plan({ kind: "outbox", record: mismatched }))).rejects.toThrow(new ConfigurationError("Outbox record refused: its scope identity does not match its scope, so it may have been altered. Fix: build the record from the request context."))
     expect(count("dx_outbox")).toBe(0)
   })
 

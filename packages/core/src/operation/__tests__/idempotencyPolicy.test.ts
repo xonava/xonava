@@ -24,7 +24,7 @@ describe("mutation idempotency policy validation", () => {
     expect(() => validateOperationDefinition(mutation({ idempotency: value }))).toThrow(ConfigurationError)
   })
   it.each([undefined, "optional", "", "REQUIRED", 1, null])("rejects the invalid mode %j", mode => {
-    expect(() => validateOperationDefinition(mutation({ idempotency: { mode } }))).toThrow(`Mutation operation m declares an invalid idempotency mode; use ${allowedModes}.`)
+    expect(() => validateOperationDefinition(mutation({ idempotency: { mode } }))).toThrow(`Mutation operation m declares an invalid idempotency mode. Fix: use ${allowedModes}.`)
   })
   it("requires a key function for derived", () => {
     for (const key of [undefined, "k", 1, {}]) {

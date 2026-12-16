@@ -14,12 +14,12 @@ const definition = () => compileAggregate<State>({
 describe("aggregate key validation", () => {
   const base = { key: "orders", version: 1, members: ["order"], invariants: [{ key: "inv", phase: "both", check: () => true }] }
   it.each([
-    ["key", { key: ["orders"] }],
-    ["member", { members: [["order"]] }],
-    ["invariant key", { invariants: [{ key: ["inv"], phase: "both", check: () => true }] }],
-  ])("rejects a non-string %s that a regular expression would coerce to a valid key", (_name, override) => {
+    ["key", { key: ["orders"] }, "Aggregate key must be a non-empty string"],
+    ["member", { members: [["order"]] }, "Aggregate members must be unique valid keys"],
+    ["invariant key", { invariants: [{ key: ["inv"], phase: "both", check: () => true }] }, "Aggregate invariant keys must be unique valid keys"],
+  ])("rejects a non-string %s that a regular expression would coerce to a valid key", (_name, override, message) => {
     // Before the fix KEY.test(["orders"]) coerced the array to "orders" and compilation succeeded.
-    expect(() => compileAggregate({ ...base, ...override } as never)).toThrow(/invalid|unique valid keys/)
+    expect(() => compileAggregate({ ...base, ...override } as never)).toThrow(message)
   })
 })
 
@@ -95,7 +95,7 @@ describe("aggregate consistency boundaries", () => {
 
   it("requires exact declared snapshot membership", () => {
     expect(() => assertAggregateInvariants(definition(), { order: { total: 1 } } as State, "before")).toThrow(/missing member/)
-    expect(() => assertAggregateInvariants(definition(), { order: { total: 1 }, payments: [], customer: {} } as State, "before")).toThrow(/undeclared member/)
+    expect(() => assertAggregateInvariants(definition(), { order: { total: 1 }, payments: [], customer: {} } as State, "before")).toThrow('Aggregate snapshot refused: it contains member "customer", which the aggregate does not declare. Fix: declare the member on the aggregate, or remove it from the snapshot.')
   })
 
   it("rejects uncompiled definitions and providers without transactions", async () => {

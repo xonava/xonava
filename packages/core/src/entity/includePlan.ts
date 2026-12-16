@@ -67,17 +67,17 @@ const KEY_FIELD_TYPES: ReadonlySet<string> = new Set(["text", "number", "datetim
 
 function resolveStep(owner: RelationTargetDefinition, name: string, path: string): ResolvedStep {
   const relations = (owner.relations ?? {}) as Readonly<Record<string, EntityRelationInput>>
-  if (!Object.hasOwn(relations, name)) throw new ConfigurationError(`Entity "${owner.entity.name}" has no relation "${name}" (path "${path}").`)
+  if (!Object.hasOwn(relations, name)) throw new ConfigurationError(`Entity "${owner.entity.name}" has no relation "${name}" (path "${path}"). Fix: declare the relation, or correct the include path.`)
   const relation = relations[name]!
   const target = relation.target()
   if (!isCompiledEntityDefinition(target)) throw new ConfigurationError(`Relation "${path}" of entity "${owner.entity.name}" must target a compiled entity definition.`)
   const targetFields = target.entity.fields as Readonly<Record<string, FieldDescriptor>>
   const ownerFields = owner.entity.fields as Readonly<Record<string, FieldDescriptor>>
-  if (!Object.hasOwn(targetFields, relation.targetKey)) throw new ConfigurationError(`Relation "${path}" of entity "${owner.entity.name}" references unknown target key "${relation.targetKey}" on entity "${target.entity.name}".`)
+  if (!Object.hasOwn(targetFields, relation.targetKey)) throw new ConfigurationError(`Relation "${path}" of entity "${owner.entity.name}" references unknown target key "${relation.targetKey}" on entity "${target.entity.name}". Fix: set targetKey to a field of the target entity.`)
   const local = ownerFields[relation.localKey]!
   const remote = targetFields[relation.targetKey]!
   if (keyKind(local) !== keyKind(remote) || !KEY_FIELD_TYPES.has(keyKind(local))) {
-    throw new ConfigurationError(`Relation "${path}" of entity "${owner.entity.name}" joins fields of incompatible types (${local.type} and ${remote.type}); a key is never coerced.`)
+    throw new ConfigurationError(`Relation "${path}" of entity "${owner.entity.name}" joins fields of incompatible types (${local.type} and ${remote.type}); a key is never coerced. Fix: give both fields the same type.`)
   }
   return { name, path, kind: relation.kind, localKey: relation.localKey, targetKey: relation.targetKey, target }
 }
@@ -103,11 +103,11 @@ export function resolveIncludeAllowlist(definition: RelationTargetDefinition, ro
   const ordered = [...paths].sort((a, b) => a.split(".").length - b.split(".").length || (a < b ? -1 : 1))
   for (const path of ordered) {
     const segments = path.split(".")
-    if (segments.length > budget.maxDepth) throw new ConfigurationError(`Entity "${definition.entity.name}" include path "${path}" is deeper than its include limit maxDepth (${budget.maxDepth}).`)
+    if (segments.length > budget.maxDepth) throw new ConfigurationError(`Entity "${definition.entity.name}" include path "${path}" is deeper than its include limit maxDepth (${budget.maxDepth}). Fix: shorten the path, or raise includeLimits.maxDepth.`)
     let owner: RelationTargetDefinition = definition
     for (let index = 0; index < segments.length - 1; index += 1) {
       const parent = steps.get(segments.slice(0, index + 1).join("."))
-      if (!parent) throw new ConfigurationError(`Entity "${definition.entity.name}" include path "${path}" lists no ancestor.`)
+      if (!parent) throw new ConfigurationError(`Entity "${definition.entity.name}" include path "${path}" lists no ancestor, so its parent would not be loaded. Fix: list every ancestor path before it.`)
       owner = parent.target
     }
     steps.set(path, resolveStep(owner, segments[segments.length - 1]!, path))

@@ -41,6 +41,6 @@ describe("coercePolicyValue", () => {
     expect(coercePolicyValueList({ type: "string-array", values: ["a", "b"] })).toEqual({ success: true, values: ["a", "b"] })
     const result = coercePolicyValueList({ type: "string-array", values: ["a", 2] })
     expect(result.success).toBe(false)
-    if (!result.success) expect(result.errors[0]?.message).toContain("Expected string")
+    if (!result.success) expect(result.errors[0]?.message).toContain("Policy value refused: a string-array policy holds a number. Fix: list only strings.")
   })
 })

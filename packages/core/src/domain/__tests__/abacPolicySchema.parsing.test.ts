@@ -397,7 +397,7 @@ describe("validatePayloadAgainstCatalog", () => {
   it("coerces string-array lists as lists for list operators only", () => {
     for (const operator of ["in", "includesAny", "includesAll"] as const) {
       const result = validatePayloadAgainstCatalog(payload({ userFilters: filters({ field: "tags", operator, values: ["a", 1 as never] }) }), catalog)
-      expect(result.map((issue) => [issue.path, issue.message])).toEqual([["userFilters.conditions[0].values", "Expected string, got number"]])
+      expect(result.map((issue) => [issue.path, issue.message])).toEqual([["userFilters.conditions[0].values", "Policy value refused: a string-array policy holds a number. Fix: list only strings."]])
       expect(validatePayloadAgainstCatalog(payload({ userFilters: filters({ field: "tags", operator, values: ["a", "b"] }) }), catalog)).toEqual([])
     }
     // Any other operator coerces every member as a scalar, which a string-array rejects.

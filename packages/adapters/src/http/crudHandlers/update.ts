@@ -285,7 +285,7 @@ export function createUpdateHandler<
           verify: ({ commandResults }) => {
             const result = commandResults[0] as { meta?: { changes?: number }; changes?: number; affectedRows?: number } | undefined
             const changes = result?.meta?.changes ?? result?.changes ?? result?.affectedRows
-            if (changes === undefined) throw new ConfigurationError("Atomic update did not return affected-row metadata")
+            if (changes === undefined) throw new ConfigurationError("Atomic update did not return affected-row metadata, so the write cannot be confirmed. Fix: make the adapter report affected rows for atomic updates.")
             if (changes !== 1) throw new ConflictError("This record was modified by another user. Please reload and try again.")
           },
         }
@@ -293,7 +293,7 @@ export function createUpdateHandler<
     },
     after: async ({ operation, input, result }) => {
       const session = resolveOperationRequestContext(operation)
-      if (!("record" in result)) throw new ConfigurationError("Mutation result record is unavailable")
+      if (!("record" in result)) throw new ConfigurationError("Mutation result record is unavailable, so the response cannot be built. Fix: make the persistence adapter return the written record.")
        const readablePersistence = withScopedPersistence(session, options.createPersistence(session))
          // Initial response: the row read inside the writing transaction. The
          // atomic-batch path has no such read; its batch is already applied when

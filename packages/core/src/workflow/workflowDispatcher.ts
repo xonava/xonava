@@ -97,7 +97,7 @@ function validateOptions(args: WorkflowDispatchOptions): void {
   if (args.signal !== undefined && !(args.signal instanceof AbortSignal)) throw new WorkflowDefinitionError("Workflow signal must be an AbortSignal")
   if (args.childWorkflows !== undefined) resolveWorkflowChildLimits(args.childWorkflows)
   // 0.8.0: the `pinning` option was removed; pinning is the only behaviour. Any value, `false` and `undefined` included, is refused.
-  if ("pinning" in args) throw new WorkflowDefinitionError("The dispatchWorkflows pinning option was removed in 0.8.0. Definition pinning is always on: each instance runs on the version stored with it and is never upcast on claim. Remove the option, register every version that still has running instances, or move instances forward with `xonava workflows migrate`.")
+  if ("pinning" in args) throw new WorkflowDefinitionError("The dispatchWorkflows pinning option was removed in 0.8.0. Definition pinning is always on: each instance runs on the version stored with it and is never upcast on claim. Fix: remove the option, register every version that still has running instances, or move instances forward with `xonava workflows migrate`.")
 }
 
 function validNow(now: () => Date): Date {

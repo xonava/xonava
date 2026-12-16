@@ -48,12 +48,12 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
   if (definition.audit?.required !== undefined && typeof definition.audit.required !== "boolean") throw new ValidationError("Audit required flag must be boolean.")
   if (definition.outbox !== undefined && (!definition.outbox || typeof definition.outbox !== "object" || typeof definition.outbox.required !== "boolean")) throw new ValidationError("Outbox configuration must declare a boolean required flag.")
   if ("atomicBatch" in definition && definition.atomicBatch !== undefined) {
-    if (definition.kind !== "mutation" || definition.atomicity?.kind !== "standard" || definition.execution !== undefined) throw new ConfigurationError("Atomic-batch fallback cannot replace an explicit execution mode.")
+    if (definition.kind !== "mutation" || definition.atomicity?.kind !== "standard" || definition.execution !== undefined) throw new ConfigurationError("Atomic-batch fallback refused: it cannot replace an explicit execution mode, because the two commit differently. Fix: remove the execution setting, or remove the atomicBatch fallback.")
     if (!definition.atomicBatch || typeof definition.atomicBatch.prepare !== "function") throw new ValidationError("Atomic-batch fallback requires prepare.")
     if ("unconstrainedCommands" in definition.atomicBatch) throw removedUnconstrainedCommands(definition.key)
-    if ("commands" in definition.atomicBatch && (definition.atomicBatch as { commands?: unknown }).commands !== "semantic") throw new ConfigurationError(`commands must be "semantic" for the atomic-batch fallback of operation ${definition.key}.`)
-    if (definition.atomicity.transactionOptions !== undefined) throw new ConfigurationError("Atomic-batch fallback cannot enforce interactive transaction options.")
-    if (definition.audit?.auditGuarantee === "durable") throw new ConfigurationError("Atomic-batch fallback cannot enforce durable standard audit delivery.")
+    if ("commands" in definition.atomicBatch && (definition.atomicBatch as { commands?: unknown }).commands !== "semantic") throw new ConfigurationError(`Operation ${definition.key} atomic-batch fallback must declare commands: "semantic"`)
+    if (definition.atomicity.transactionOptions !== undefined) throw new ConfigurationError("Atomic-batch fallback refused: it cannot enforce interactive transaction options, because a batch has no interactive transaction. Fix: remove atomicity.transactionOptions, or remove the atomicBatch fallback.")
+    if (definition.audit?.auditGuarantee === "durable") throw new ConfigurationError("Atomic-batch fallback refused: it cannot enforce durable standard audit delivery. Fix: use the atomic audit guarantee, or remove the atomicBatch fallback.")
   }
   validateRuntimeCapabilities(definition)
   // A hook that is not a function used to surface only at run time: a bad afterCommit as a post-commit failure on an
@@ -67,7 +67,7 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
     const access = defineOperationDataAccess(definition.dataAccess)
     if (definition.kind === "mutation") {
       const mutableSources = new Set(access.resources.filter(resource => resource.access === "write").map(resource => resource.source ?? access.datasourceKey))
-      if (mutableSources.size > 1) throw new ConfigurationError(`Mutation operation ${definition.key} cannot mutate more than one datasource in a local transaction; use a workflow or event boundary.`)
+      if (mutableSources.size > 1) throw new ConfigurationError(`Mutation operation ${definition.key} refused: it mutates more than one datasource; a local transaction cannot span datasources. Fix: split the work with a workflow or an event boundary.`)
     }
   }
 
@@ -93,14 +93,14 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
     if (atomicity.retry !== undefined) {
       resolveTransactionRetry(atomicity.retry, definition.key)
       if (atomicity.mode !== "required") throw new ConfigurationError(`Transaction retry requires required atomicity for operation ${definition.key}.`)
-      if ("atomicBatch" in definition && definition.atomicBatch !== undefined) throw new ConfigurationError(`Transaction retry cannot be combined with an atomic-batch fallback for operation ${definition.key}: atomic batches have no interactive transaction to replay.`)
+      if ("atomicBatch" in definition && definition.atomicBatch !== undefined) throw new ConfigurationError(`Operation ${definition.key} refused: transaction retry is combined with an atomic-batch fallback, which has no interactive transaction to replay. Fix: remove atomicBatch, or remove the retry setting.`)
     }
     if (atomicity.savepoints !== undefined) {
       if (typeof atomicity.savepoints !== "boolean") throw new ValidationError(`atomicity.savepoints must be a boolean for operation ${definition.key}.`)
       if (atomicity.savepoints) {
-        if (definition.kind !== "mutation") throw new ConfigurationError(`Savepoints are for mutations; operation ${definition.key} is not one.`)
-        if (atomicity.mode !== "required") throw new ConfigurationError(`Savepoints require required atomicity for operation ${definition.key}.`)
-        if ("atomicBatch" in definition && definition.atomicBatch !== undefined) throw new ConfigurationError(`Savepoints cannot be combined with an atomic-batch fallback for operation ${definition.key}: an atomic batch has no transaction to hold a savepoint.`)
+        if (definition.kind !== "mutation") throw new ConfigurationError(`Operation ${definition.key} refused: it declares atomicity.savepoints but is not a mutation, and only mutations have writes to roll back. Fix: remove atomicity.savepoints.`)
+        if (atomicity.mode !== "required") throw new ConfigurationError(`Operation ${definition.key} refused: atomicity.savepoints needs required atomicity, because a savepoint lives inside a transaction. Fix: declare atomicity mode "required", or remove atomicity.savepoints.`)
+        if ("atomicBatch" in definition && definition.atomicBatch !== undefined) throw new ConfigurationError(`Operation ${definition.key} refused: atomicity.savepoints is combined with an atomic-batch fallback, which has no transaction to hold a savepoint. Fix: remove atomicBatch, or remove atomicity.savepoints.`)
       }
     }
     validateExecution(definition.execution, definition.key, atomicity.mode)
@@ -112,9 +112,9 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
     throw new ValidationError(`Invalid atomicity kind for operation ${definition.key}.`)
   }
   if (definition.execution !== undefined) {
-    throw new ConfigurationError(`Execution modes cannot be combined with atomic-batch atomicity for operation ${definition.key}.`)
+    throw new ConfigurationError(`Operation ${definition.key} refused: an execution mode is combined with atomic-batch atomicity, and a batch has no interactive transaction. Fix: remove the execution setting, or use standard atomicity.`)
   }
-  if ("retry" in atomicity) throw new ConfigurationError(`Transaction retry is not supported for atomic-batch operation ${definition.key}: it requires an interactive transaction.`)
+  if ("retry" in atomicity) throw new ConfigurationError(`Operation ${definition.key} refused: transaction retry needs an interactive transaction, which an atomic batch lacks. Fix: remove the retry setting, or use standard atomicity.`)
   assertExactKeys(atomicity, ["kind"], `atomic-batch atomicity for operation ${definition.key}`)
   const batch = definition as AtomicBatchOperationDefinition<TInput, TResult, TCommand>
   if (batch.kind !== "mutation") {
@@ -125,7 +125,7 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
   }
   assertFunction("prepare", batch.prepare)
   if ("execute" in batch) {
-    throw new ConfigurationError(`Atomic-batch operation ${definition.key} cannot define execute.`)
+    throw new ConfigurationError(`Atomic-batch operation ${definition.key} refused: it defines execute, but a batch is driven by prepare. Fix: replace execute with atomicBatch.prepare.`)
   }
   if (batch.outbox?.required !== undefined && batch.outbox.required !== true) {
     throw new ValidationError(`Atomic-batch outbox configuration is invalid for operation ${definition.key}.`)
@@ -141,7 +141,7 @@ export function validateOperationDefinition<TInput, TResult, TCommand>(
 function assertExecutionModeNotRemoved(definition: { readonly key: string }): void {
   const execution = (definition as { execution?: unknown }).execution
   if (typeof execution !== "object" || execution === null || (execution as { kind?: unknown }).kind !== "retryable-transaction") return
-  throw new ConfigurationError(`Operation ${definition.key} uses execution { kind: "retryable-transaction" }, which was removed in 0.5.0. Declare atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } } instead.`)
+  throw new ConfigurationError(`Operation ${definition.key} uses execution { kind: "retryable-transaction" }, which was removed in 0.5.0. Fix: declare atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } } instead.`)
 }
 
 /**
@@ -190,10 +190,10 @@ function validateAuditAndOutbox<TInput, TResult, TCommand>(
       throw new ValidationError(`Invalid fallback audit guarantee for operation ${definition.key}.`)
     }
     if (audit.required === true && (audit.auditGuarantee === undefined || audit.auditGuarantee === "best-effort" || audit.fallbackAuditGuarantee === "best-effort")) {
-      throw new ConfigurationError(`Required audit cannot use best-effort delivery for operation ${definition.key}.`)
+      throw new ConfigurationError(`Operation ${definition.key} refused: required audit cannot use best-effort delivery, which can drop entries. Fix: use an atomic or durable audit guarantee, or set audit.required to false.`)
     }
     if (audit.auditGuarantee === "atomic" && atomicity !== "required" && atomicity !== "atomic-batch") {
-      throw new ConfigurationError(`Atomic audit requires required atomicity for operation ${definition.key}.`)
+      throw new ConfigurationError(`Operation ${definition.key} refused: an atomic audit guarantee requires required atomicity, which the operation lacks. Fix: declare atomicity mode "required", or choose another audit guarantee.`)
     }
     if (audit.auditGuarantee === "durable" && atomicity !== "required" && audit.fallbackAuditGuarantee !== "best-effort") {
       throw new ConfigurationError(`Durable audit requires required standard atomicity for operation ${definition.key}.`)
@@ -263,7 +263,7 @@ function nonEmpty(value: unknown): value is string {
 
 /** `unconstrainedCommands` (0.5.0) acknowledged opaque commands under strict authority. It is gone; semantic commands replace it. */
 function removedUnconstrainedCommands(key: string): ConfigurationError {
-  return new ConfigurationError(`Operation ${key} declares unconstrainedCommands, which was removed in 0.6.0. Remove it and declare commands: "semantic" so an authorization plan constrains the commands (build them with insertCommand, updateCommand and deleteCommand), or create the operation context with requireMutationPlan: false to keep an opaque batch.`)
+  return new ConfigurationError(`Operation ${key} declares unconstrainedCommands, which was removed in 0.6.0. Fix: remove it and declare commands: "semantic" so an authorization plan constrains the commands (build them with insertCommand, updateCommand and deleteCommand), or create the operation context with requireMutationPlan: false to keep an opaque batch.`)
 }
 
 function assertUnconstrainedCommandsRemoved(definition: { readonly key: string }): void {
@@ -280,6 +280,6 @@ function assertCommandsStyle(definition: { readonly key: string; readonly kind?:
   if (value !== "semantic") throw new ConfigurationError(`commands must be "semantic" for operation ${definition.key}.`)
   const atomicity = definition.atomicity as { kind?: unknown } | undefined
   if (definition.kind !== "mutation" || atomicity?.kind !== "atomic-batch") {
-    throw new ConfigurationError(`commands: "semantic" is only allowed on atomic-batch mutation operations (operation ${definition.key}).`)
+    throw new ConfigurationError(`Operation ${definition.key} refused: commands: "semantic" is only allowed on atomic-batch mutation operations. Fix: remove commands, or make the operation an atomic-batch mutation.`)
   }
 }

@@ -85,7 +85,7 @@ describe("assertVerifiedScopeIdentity", () => {
       let error: unknown
       try { assertVerifiedScopeIdentity(value as never) } catch (caught) { error = caught }
       expect(error).toBeInstanceOf(ConfigurationError)
-      expect((error as Error).message).toBe("verified scope identity mismatch")
+      expect((error as Error).message).toBe("Scope resolution refused: the verified scope identity does not match its scope, so it may have been altered. Fix: return the scope from the framework scope resolver without changing it.")
     }
   })
 })
@@ -104,7 +104,7 @@ describe("resolveVerifiedScope", () => {
   it("rejects non-resolver routes with the exact configuration error", async () => {
     const error = await rejection(resolveVerifiedScope({ route: route({ scopeResolution: { kind: "fixed", scope: tenant } } as never), input: {}, binding: binding() }))
     expect(error).toBeInstanceOf(ConfigurationError)
-    expect(error.message).toBe("route does not use resolver scope resolution")
+    expect(error.message).toBe("Scope resolution refused: the route does not use resolver scope resolution. Fix: bind a scope resolver to the route, or use the scope plan the route declares.")
   })
 
   it("requires public routes to allow an anonymous principal and lets declared ones through", async () => {
@@ -120,7 +120,7 @@ describe("resolveVerifiedScope", () => {
   })
 
   it("rejects a binding or resolver whose key differs from the route's resolver key", async () => {
-    const message = "scope resolver binding identity mismatch"
+    const message = "Scope resolution refused: the resolver binding does not match the route, so another route\'s resolver could answer. Fix: bind the resolver compiled for this route."
     for (const overrides of [{ key: "wrong" }, { resolverKey: "wrong" }, { key: "wrong", resolverKey: "wrong" }]) {
       const resolve = vi.fn(async () => createVerifiedScopeResolution("tenant", tenant))
       const error = await rejection(resolveVerifiedScope({ route: route(), input: {}, binding: binding(resolve, overrides) }))
@@ -175,11 +175,11 @@ describe("resolveVerifiedScope", () => {
 
     const error = await rejection(resolveVerifiedScope({ route: route(), input: {}, binding: binding(async () => inconsistent) }))
     expect(error).toBeInstanceOf(ForbiddenError)
-    expect(error.message).toBe("verified scope identity mismatch")
+    expect(error.message).toBe("Scope resolution refused: the verified scope identity does not match its scope, so it may have been altered. Fix: return the scope from the framework scope resolver without changing it.")
 
     let assertion: unknown
     try { assertVerifiedScopeIdentity(inconsistent) } catch (caught) { assertion = caught }
     expect(assertion).toBeInstanceOf(ConfigurationError)
-    expect((assertion as Error).message).toBe("verified scope identity mismatch")
+    expect((assertion as Error).message).toBe("Scope resolution refused: the verified scope identity does not match its scope, so it may have been altered. Fix: return the scope from the framework scope resolver without changing it.")
   })
 })

@@ -434,7 +434,7 @@ describe("repository read consistency (opt-in read source)", () => {
     expect(f.ops).toEqual([])
   })
   it("validates its read source when it is created", () => {
-    expect(() => build(countThen([]), { readSource: { topology: "primary", proves: ["transaction"] } })).toThrow(/transaction proves it/)
+    expect(() => build(countThen([]), { readSource: { topology: "primary", proves: ["transaction"] } })).toThrow('Repository read source refused: it lists transaction, which only a real operation transaction can prove. Fix: remove transaction from proves.')
     expect(() => build(countThen([]), { readSource: { topology: "replica", proves: ["strong"] } })).toThrow(/replica cannot prove strong/)
   })
 })

@@ -134,7 +134,7 @@ describe("PostgreSQL: integer columns are compared with integer bounds", () => {
 describe("DECIMAL and NUMERIC columns wider than a double holds exactly", () => {
   const myT = mysqlTable("r", { p: myDecimal("p", { precision: 15, scale: 4 }), w: myDecimal("w", { precision: 16, scale: 4 }), u: myDecimal("u") })
   const mySql = (node: PredicateNode) => my.sqlToQuery(compileMySql(node, { p: myT.p, w: myT.w, u: myT.u }))
-  const REFUSAL = "A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused"
+  const REFUSAL = "A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than 15 digits of precision (or none); the predicate is refused because the comparison would lose precision. Fix: compare with a decimal string, or declare the column with precision up to 15 digits"
   const numberComparisons = (field: string): PredicateNode[] => [
     Predicate.eq(field, 1), Predicate.neq(field, 1), Predicate.gt(field, 1), Predicate.gte(field, 1), Predicate.lt(field, 1), Predicate.lte(field, 1), Predicate.in(field, [1, 2]),
     Predicate.between(field, { from: 1 }), Predicate.between(field, { to: 1 }), Predicate.not(Predicate.eq(field, 1)),

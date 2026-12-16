@@ -37,7 +37,7 @@ function assertProvableBySomeSource(read: NormalizedReadConsistency, sources: re
 export function defineReadModelDefinition(definition: ReadModelDefinition): CompiledReadModelDefinition {
   if (!definition.key?.trim()) throw new ConfigurationError("Read model key must be non-empty.")
   const sources = definition.sources?.length ? [...definition.sources] : [{ source: "primary" as DatasourceKey, capabilities: { readConsistency: ["strong" as const], writable: true, localTransactions: true } }]
-  if (new Set(sources.map(item => item.source)).size !== sources.length) throw new ConfigurationError(`Read model '${definition.key}' has duplicate sources.`)
+  if (new Set(sources.map(item => item.source)).size !== sources.length) throw new ConfigurationError(`Read model '${definition.key}' lists the same source twice. Fix: list each source once.`)
   if (sources.length > 1 && !definition.consistency) throw new ConfigurationError(`Multi-source read model '${definition.key}' must declare consistency semantics.`)
   // A declared class is proven against the sources at definition time. An omitted one is not: it is today's behavior, and an
   // existing definition must keep loading unchanged.

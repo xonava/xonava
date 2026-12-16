@@ -97,7 +97,7 @@ describe("detail route availability", () => {
 
   it("requires the detail route binding when the route is enabled", () => {
     const base = canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "tenant-1" }), MODULE_KEY)
-    expect(() => setup({ options: { requestNormalization: { ...base, routeBindings: {} } } })).toThrow(new ConfigurationError(`CRUD handler for "${MODULE_KEY}" has no route binding "detail"`))
+    expect(() => setup({ options: { requestNormalization: { ...base, routeBindings: {} } } })).toThrow(new ConfigurationError(`CRUD handler for "${MODULE_KEY}" has no route binding "detail", so no request can reach it. Fix: add a route binding with that key to the normalization, or disable the route.`))
     expect(() => setup()).not.toThrow()
   })
 })

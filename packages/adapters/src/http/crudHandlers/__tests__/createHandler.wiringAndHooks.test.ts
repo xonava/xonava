@@ -265,7 +265,7 @@ describe("create before and after", () => {
 
   it("refuses a result without a record", async () => {
     const { capture, operation } = await ready()
-    await expect(capture.definition.after?.({ operation, input: input(), result: { success: true, reason: "CREATED_OUTSIDE_READ_SCOPE" } } as never)).rejects.toEqual(new ConfigurationError("Mutation result record is unavailable"))
+    await expect(capture.definition.after?.({ operation, input: input(), result: { success: true, reason: "CREATED_OUTSIDE_READ_SCOPE" } } as never)).rejects.toEqual(new ConfigurationError("Mutation result record is unavailable, so the response cannot be built. Fix: make the persistence adapter return the written record."))
   })
 
   it("passes the projection hook the committed row, the inputs and a read-only context", async () => {

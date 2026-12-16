@@ -88,22 +88,22 @@ describe("route and session configuration errors", () => {
     const session: TrustedFrameworkSession = { identity: { actor: principal, subject: principal }, scope: tenantScope("t1") }
     const fixed = { kind: "fixed", scope: tenantScope("t1") } as const
     await expect(normalizeFrameworkRequest({ ...base(resolver), route: route({ scopeResolution: fixed }) })).rejects.toThrow(
-      expect.objectContaining({ name: "ConfigurationError", message: "public route cannot use a fixed execution scope" }),
+      expect.objectContaining({ name: "ConfigurationError", message: "A public route cannot use a fixed execution scope, because its scope must come from a compiled resolver. Fix: bind the public route with a scope resolver." }),
     )
     await expect(normalizeFrameworkRequest({ ...base(resolver), route: route({ exposure: "authenticated" }) })).rejects.toThrow(
       expect.objectContaining({ name: "ConfigurationError", message: "authenticated route requires a trusted session" }),
     )
     await expect(normalizeFrameworkRequest({ ...base(resolver), route: route({ anonymousPrincipal: { allowed: false } }) })).rejects.toThrow(
-      expect.objectContaining({ name: "ConfigurationError", message: "public route has no compiled anonymous principal" }),
+      expect.objectContaining({ name: "ConfigurationError", message: "A public route has no compiled anonymous principal, so no caller can be identified. Fix: allow the anonymous principal in the route binding." }),
     )
     await expect(normalizeFrameworkRequest({ ...base(resolver), session })).rejects.toThrow(
-      expect.objectContaining({ name: "ConfigurationError", message: "public route cannot inherit authenticated session authority" }),
+      expect.objectContaining({ name: "ConfigurationError", message: "A public route cannot inherit authenticated session authority, because an anonymous read must not widen with a caller session. Fix: resolve the public route without a session, or make the route authenticated." }),
     )
     await expect(normalizeFrameworkRequest({ ...base(resolver), route: route({ anonymousPrincipal: { allowed: true, principal } }) })).rejects.toThrow(
       expect.objectContaining({ name: "ConfigurationError", message: "public route principal must be anonymous" }),
     )
     await expect(normalizeFrameworkRequest({ ...base(resolver), resolverBindings: new Map() })).rejects.toThrow(
-      expect.objectContaining({ name: "ConfigurationError", message: "missing compiled scope resolver binding directory" }),
+      expect.objectContaining({ name: "ConfigurationError", message: "The compiled scope resolver binding \"directory\" is missing, so the route scope cannot be resolved. Fix: register a scope resolver with that key when the route bindings are compiled." }),
     )
   })
 
@@ -185,7 +185,7 @@ describe("scope attenuation and authority source", () => {
     await expect(normalizeFrameworkRequest({
       ...base(resolver), route: authenticatedRoute({ scopeResolution: { kind: "resolver", resolverKey: "directory", allowedTargetKinds: ["platform"] } }),
       resolverBindings: bindings(resolver, ["platform"]), session: tenantSession,
-    })).rejects.toThrow(expect.objectContaining({ name: "ConfigurationError", message: "trusted session authority cannot widen or rebind to resolved scope" }))
+    })).rejects.toThrow(expect.objectContaining({ name: "ConfigurationError", message: "The trusted session authority cannot widen or rebind to the resolved scope, which would grant the caller more than their session holds. Fix: resolve a scope the session already covers, or attenuate with delegation evidence." }))
   })
 })
 

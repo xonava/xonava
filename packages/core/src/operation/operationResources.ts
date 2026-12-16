@@ -55,14 +55,14 @@ export function defineOperationDataAccess(
   const resources = declaration.resources.map((resource) => {
     if (!resource || typeof resource !== "object") throw new ConfigurationError("Operation resource must be an object.")
     if (!(["entity", "read-model", "port"] as const).includes(resource.kind)) {
-      throw new ConfigurationError("Operation resource kind is invalid.")
+      throw new ConfigurationError("Operation resource declaration refused: its kind is not a known resource kind. Fix: declare a kind the framework defines (for example datasource).")
     }
     if (!(["read", "write"] as const).includes(resource.access)) {
-      throw new ConfigurationError("Operation resource access is invalid.")
+      throw new ConfigurationError("Operation resource declaration refused: its access is not recognised. Fix: use access \"read\" or \"write\".")
     }
     assertNonEmpty(resource.key, "Operation resource key")
     const identity = `${resource.kind}:${resource.key}`
-    if (seen.has(identity)) throw new ConfigurationError(`Duplicate operation resource declaration: ${identity}.`)
+    if (seen.has(identity)) throw new ConfigurationError(`Operation resource ${identity} is declared twice. Fix: declare each resource once, with the strongest access the operation needs.`)
     seen.add(identity)
     if (resource.source !== undefined) assertNonEmpty(resource.source, "Operation resource datasource")
     return Object.freeze({ kind: resource.kind, key: resource.key, access: resource.access, ...(resource.source ? { source: resource.source } : {}) })
@@ -74,7 +74,7 @@ export function defineOperationDataAccess(
 function validateInfrastructureRawDataAccess(
   capability: InfrastructureRawDataAccessCapability,
 ): InfrastructureRawDataAccessCapability {
-  if (!capability || typeof capability !== "object" || capability.kind !== "infrastructure-raw") throw new ConfigurationError("Infrastructure raw access kind is invalid.")
+  if (!capability || typeof capability !== "object" || capability.kind !== "infrastructure-raw") throw new ConfigurationError("Infrastructure raw access refused: the capability is not one core issued. Fix: obtain it from the raw-access grant API, never build the object by hand.")
   assertNonEmpty(capability.datasourceKey, "Infrastructure datasource key")
   assertNonEmpty(capability.justification, "Infrastructure raw-access justification")
   assertNonEmpty(capability.reviewKey, "Infrastructure raw-access review key")

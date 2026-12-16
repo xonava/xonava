@@ -213,7 +213,7 @@ export async function consumeInboxMessage<T>(args: ConsumeInboxMessageArgs<T>): 
 
 async function consumeInboxMessageUntraced<T>(args: ConsumeInboxMessageArgs<T>): Promise<{ readonly outcome: DeliveryOutcome; readonly record: InboxRecord | null; readonly result?: T }> {
   const { envelope, consumer } = args
-  if (envelope.eventType !== consumer.eventType) throw new ConfigurationError(`Consumer ${consumer.key} does not handle ${envelope.eventType}`)
+  if (envelope.eventType !== consumer.eventType) throw new ConfigurationError(`Consumer ${consumer.key} does not handle ${envelope.eventType}, so the delivery is refused. Fix: add a handler for ${envelope.eventType} to the consumer, or route the event elsewhere.`)
   const timeoutMs = boundedLeaseWork(args.leaseMs, args.handleTimeoutMs)
   if (args.signal?.aborted) return { outcome: "cancelled", record: null }
   const key: InboxKey = { consumerKey: consumer.key, messageId: envelope.messageId, scopeId: envelope.scopeId }

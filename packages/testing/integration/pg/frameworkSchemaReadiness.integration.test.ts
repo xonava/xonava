@@ -32,11 +32,11 @@ describe("PostgreSQL: READY requires the framework schema version check", () => 
     migrated: (datasourceKey) => createPgFrameworkSchemaCheck(pool, { schema: MIGRATED, ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     legacyScopes: (datasourceKey) => createPgLegacyIdempotencyScopeCheck(pool, { schema: MIGRATED, ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     missingRows: (datasourceKey) => createPgFrameworkSchemaCheck(pool, { schema: MISSING_ROWS, ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
-    missingRowsError: `PostgreSQL framework schema is missing reference migrations: 0003_job_partition_head_index, 0006_schema_version (not recorded in ${MISSING_ROWS}.xonava_schema_version)`,
+    missingRowsError: `PostgreSQL framework schema is missing reference migrations: 0003_job_partition_head_index, 0006_schema_version (not recorded in ${MISSING_ROWS}.xonava_schema_version). Fix: apply the reference migrations.`,
     beforeVersionTable: (datasourceKey) => createPgFrameworkSchemaCheck(pool, { schema: BEFORE_VERSION_TABLE, ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     migratedGuard: (datasourceKey) => createPgSchemaGuard(pool, { schema: MIGRATED, ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     beforeVersionTableGuard: (datasourceKey) => createPgSchemaGuard(pool, { schema: BEFORE_VERSION_TABLE, ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
-    beforeVersionTableError: `PostgreSQL framework schema version table ${BEFORE_VERSION_TABLE}.xonava_schema_version is missing; apply the reference migrations (missing: ${PG_FRAMEWORK_MIGRATIONS.join(", ")})`,
+    beforeVersionTableError: `PostgreSQL framework schema version table ${BEFORE_VERSION_TABLE}.xonava_schema_version is missing, so the schema version cannot be verified (missing: ${PG_FRAMEWORK_MIGRATIONS.join(", ")}). Fix: apply the reference migrations.`,
     applyVersionMigration: () => applyShippedPgMigrations(pool, BEFORE_VERSION_TABLE),
   })
 })

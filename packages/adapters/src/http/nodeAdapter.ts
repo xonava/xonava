@@ -27,7 +27,7 @@ export async function readNodeBody(request: IncomingMessage, parsedBody: unknown
     return parsedBody
   }
   if (request.readableEnded) {
-    if (Number(request.headers['content-length'] ?? 0) > 0 || request.headers['transfer-encoding']) throw new ConfigurationError("HTTP request body was consumed before the adapter")
+    if (Number(request.headers['content-length'] ?? 0) > 0 || request.headers['transfer-encoding']) throw new ConfigurationError("HTTP request body was consumed before the adapter, so it cannot be read again. Fix: remove body-parsing middleware before the framework handler, or pass the parsed body explicitly.")
     return undefined
   }
   if (request.destroyed) throw new Error("HTTP request aborted")

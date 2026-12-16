@@ -40,7 +40,7 @@ function consistencyParameters(resource: CrudClientResources[string], action: "l
   try {
     resolveRequestedReadConsistency(params, readConsistencyRouteFor(resource.definition.readConsistency, action, isPublic))
   } catch (cause) {
-    throw new CrudClientMisuseError(`${cause instanceof Error ? cause.message : "consistency is not accepted by this route"} (${action})`)
+    throw new CrudClientMisuseError(`${cause instanceof Error ? cause.message : "Consistency is not accepted by this route"} (${action}). Fix: send a consistency class the route allows, or change the entity readConsistency.`)
   }
   return params
 }
@@ -122,7 +122,7 @@ function buildClient(resources: CrudClientResources, options: CrudClientOptions,
   const call = (name: string, action: CrudAction, input: Call): Promise<unknown> => {
     const operation = operations.find((candidate) => candidate.resource === name && candidate.action === action)
     return operation === undefined
-      ? Promise.reject(new CrudClientMisuseError(`The ${action} route of "${name}" is disabled by its entity`))
+      ? Promise.reject(new CrudClientMisuseError(`The ${action} route of "${name}" is disabled by its entity, so the client will not call it. Fix: enable the ${action} route on the entity, or do not call it.`))
       : run(operation, input)
   }
 

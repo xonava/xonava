@@ -42,25 +42,25 @@ export function isPublicRouteBinding(normalization: FrameworkRequestNormalizatio
 export function assertPublicReadRoute(options: Pick<CrudOptions<any, any, any, any, any>, "moduleKey" | "publicRead" | "adapterDeps" | "rateLimit" | "policy" | "entityScope" | "requestNormalization" | "crud">, route: PublicReadRoute): void {
   const where = `CRUD route "${route}" of "${options.moduleKey}" is bound to a public route`
   if (options.publicRead?.[route] === undefined) {
-    throw new ConfigurationError(`${where}, but the entity declares no public ${route} read (publicRead.${route}); only a route whose entity declares an anonymous read policy, projection and query limits can be public.`)
+    throw new ConfigurationError(`${where}, but the entity declares no public ${route} read (publicRead.${route}); only a route whose entity declares an anonymous read policy, projection and query limits can be public. Fix: declare publicRead.${route} on the entity, or bind this route to a non-public exposure.`)
   }
-  if (options.policy.skipCapabilityCheck !== true) throw new ConfigurationError(`${where}, but the entity is gated by a capability key, which an anonymous caller cannot hold.`)
+  if (options.policy.skipCapabilityCheck !== true) throw new ConfigurationError(`${where}, but the entity is gated by a capability key, which an anonymous caller cannot hold. Fix: set skipCapabilityCheck on the entity policy, or do not expose this route publicly.`)
   if (typeof options.adapterDeps.resolveClientIp !== "function") {
-    throw new ConfigurationError(`${where}, but no resolveClientIp is configured: the anonymous rate-limit key is the client identity, and without a trusted way to derive it the route cannot be limited.`)
+    throw new ConfigurationError(`${where}, but no resolveClientIp is configured: the anonymous rate-limit key is the client identity, and without a trusted way to derive it the route cannot be limited. Fix: pass adapterDeps.resolveClientIp that derives the client identity from a trusted source.`)
   }
-  if (options.rateLimit?.[route] === undefined) throw new ConfigurationError(`${where}, but the entity declares no rateLimit.${route}.`)
+  if (options.rateLimit?.[route] === undefined) throw new ConfigurationError(`${where}, but the entity declares no rateLimit.${route}, so anonymous callers would be unlimited. Fix: declare rateLimit.${route} on the entity.`)
   const binding = options.requestNormalization.routeBindings[route]!
-  if (binding.scopeResolution.kind !== "resolver") throw new ConfigurationError(`${where}, but it does not resolve its scope: a public route takes its scope from a compiled resolver, never from a caller.`)
+  if (binding.scopeResolution.kind !== "resolver") throw new ConfigurationError(`${where}, but it does not resolve its scope: a public route takes its scope from a compiled resolver, never from a caller. Fix: bind the route with a compiled scope resolver.`)
   const kind = options.entityScope?.kind
-  if (kind === undefined || kind === "system") throw new ConfigurationError(`${where}, but the entity scope "${String(kind)}" cannot be read publicly.`)
+  if (kind === undefined || kind === "system") throw new ConfigurationError(`${where}, but the entity scope "${String(kind)}" cannot be read publicly, because there is no single scope to read from. Fix: give the entity a tenant, organization or other non-system scope, or do not expose it publicly.`)
   const targets = binding.scopeResolution.allowedTargetKinds
   if (targets.length !== 1 || targets[0] !== kind) {
-    throw new ConfigurationError(`${where}, but it may resolve a ${targets.join(" or ")} scope and the entity is ${kind}-scoped; a public route of a ${kind}-scoped entity must resolve exactly a ${kind} scope.`)
+    throw new ConfigurationError(`${where}, but it may resolve a ${targets.join(" or ")} scope and the entity is ${kind}-scoped; a public route of a ${kind}-scoped entity must resolve exactly a ${kind} scope. Fix: restrict the route binding scope resolution to the ${kind} scope.`)
   }
-  if (!binding.anonymousPrincipal.allowed || binding.anonymousPrincipal.principal.kind !== "anonymous") throw new ConfigurationError(`${where}, but it has no anonymous principal.`)
+  if (!binding.anonymousPrincipal.allowed || binding.anonymousPrincipal.principal.kind !== "anonymous") throw new ConfigurationError(`${where}, but it has no anonymous principal, so no caller could be identified. Fix: allow the anonymous principal on the route binding.`)
   const hooks = options.crud?.[route]
   if (hooks !== undefined && ((hooks as { projectResult?: unknown }).projectResult !== undefined || (hooks as { transformQuery?: unknown }).transformQuery !== undefined)) {
-    throw new ConfigurationError(`${where}, but the entity declares a ${route} hook; a public read runs none.`)
+    throw new ConfigurationError(`${where}, but the entity declares a ${route} hook; a public read runs none, so the hook would be silently skipped. Fix: remove the ${route} projectResult and transformQuery hooks, or do not expose the route publicly.`)
   }
 }
 
@@ -89,7 +89,7 @@ export function resolvePublicReadAccess(options: Pick<CrudOptions<any, any, any,
     })
     assertVerifiedAbacBundle(bundle)
     if (bundle.policies.length !== config.policies.length || policiesForAction(bundle, "read").length !== config.policies.length) {
-      throw new ConfigurationError(`The public ${route} policies of "${options.moduleKey}" did not all compile to read policies.`)
+      throw new ConfigurationError(`The public ${route} policies of "${options.moduleKey}" did not all compile to read policies, so some would never apply. Fix: declare only allow policies for the read action in publicRead.${route}.policies.`)
     }
     const fields = Object.freeze([...config.fields])
     const projection = await fingerprintJson({ route, fields: [...fields].sort() })

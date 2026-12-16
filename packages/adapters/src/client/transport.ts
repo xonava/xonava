@@ -33,7 +33,7 @@ export function assertIdempotencyKey(key: unknown): string {
 
 function generateIdempotencyKey(): string {
   const randomUUID = (globalThis.crypto as { randomUUID?: () => string } | undefined)?.randomUUID
-  if (typeof randomUUID !== "function") throw new CrudClientMisuseError("crypto.randomUUID is not available here: pass the idempotencyKey option to the client")
+  if (typeof randomUUID !== "function") throw new CrudClientMisuseError("crypto.randomUUID is not available here, so no idempotency key can be generated. Fix: pass the idempotencyKey option to the client.")
   return randomUUID.call(globalThis.crypto)
 }
 

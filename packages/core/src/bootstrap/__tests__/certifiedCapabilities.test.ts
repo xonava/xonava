@@ -301,7 +301,7 @@ describe("production readiness", () => {
     const f = fixture([runner("op", {})], { production: true })
     expect(f.plan.readiness.requirements.map(r => r.key)).toContain(CERTIFIED_OPERATIONS_CHECK_KEY)
     const input = { plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [] as never[] }
-    expect(() => new FrameworkRuntimeRegistry(f.plan, f.registry).ready(new Set([CERTIFIED_OPERATIONS_CHECK_KEY]))).toThrow(/satisfied only by a passed startup check/)
+    expect(() => new FrameworkRuntimeRegistry(f.plan, f.registry).ready(new Set([CERTIFIED_OPERATIONS_CHECK_KEY]))).toThrow('readiness framework-certified-operations cannot be asserted by name: only a passed startup check satisfies it. Fix: pass createCertifiedOperationsStartupCheck to readyAfterStartupChecks.')
     await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version:primary", check: async () => undefined }, { key: "framework-idempotency-scopes:primary", check: async () => undefined }] })).rejects.toThrow(/framework-certified-operations/)
     await expect(new FrameworkRuntimeRegistry(f.plan, f.registry).readyAfterStartupChecks({ startupChecks: [{ key: "framework-schema-version:primary", check: async () => undefined }, { key: "framework-idempotency-scopes:primary", check: async () => undefined }, createCertifiedOperationsStartupCheck(input)] })).rejects.toThrow(/not certified/)
     const passing = fixture([runner("op", {})], { production: true })

@@ -135,9 +135,9 @@ describe("defineEntity audit normalization", () => {
   })
 
   it("rejects a misspelled key in audit, routes or validation instead of dropping it", () => {
-    expect(messageOf(() => define({ audit: { includeValue: false } }))).toBe('Entity "person" audit has unknown key(s): includeValue. Allowed: resource, emitOn, includeValues, readAudit, fieldClassification, required, auditGuarantee, fallbackAuditGuarantee, requiredStateSemantics.')
-    expect(messageOf(() => define({ routes: { remove: false } }))).toBe('Entity "person" routes has unknown key(s): remove. Allowed: list, detail, create, update, delete.')
-    expect(messageOf(() => define({ validation: { idParam: { parse: (v: unknown) => v, parseAsync: async (v: unknown) => v } } }))).toBe('Entity "person" validation has unknown key(s): idParam. Allowed: idParams, createBody, updateBody, listQuery.')
+    expect(messageOf(() => define({ audit: { includeValue: false } }))).toBe('Entity "person" audit has unknown key(s): includeValue. Fix: use only resource, emitOn, includeValues, readAudit, fieldClassification, required, auditGuarantee, fallbackAuditGuarantee, requiredStateSemantics.')
+    expect(messageOf(() => define({ routes: { remove: false } }))).toBe('Entity "person" routes has unknown key(s): remove. Fix: use only list, detail, create, update, delete.')
+    expect(messageOf(() => define({ validation: { idParam: { parse: (v: unknown) => v, parseAsync: async (v: unknown) => v } } }))).toBe('Entity "person" validation has unknown key(s): idParam. Fix: use only idParams, createBody, updateBody, listQuery.')
     expect(define({ audit: { includeValues: false }, routes: { delete: false } }).routes.delete).toBe(false)
   })
 
@@ -271,7 +271,7 @@ describe("defineEntity entity descriptor normalization", () => {
       revision: { type: "number" },
     }
     expect(messageOf(() => define({ optimisticConcurrency: { versionField: "revision" } }, { fields }))).toBe(
-      'Entity "person" has conflicting concurrency version fields.',
+      'Entity "person" names two different version fields in entity.versionField and optimisticConcurrency.versionField. Fix: declare the version field once, or make both name the same field.',
     )
   })
 
@@ -282,7 +282,7 @@ describe("defineEntity entity descriptor normalization", () => {
     const noId = {
       fields: { key: { type: "string" }, tenantId: { type: "string" }, version: { type: "number" } },
     }
-    expect(messageOf(() => define({}, { primaryKey: undefined, ...noId }))).toBe('Entity "person" has an invalid primary key.')
+    expect(messageOf(() => define({}, { primaryKey: undefined, ...noId }))).toBe('Entity "person" has an empty or non-string primary key. Fix: set primary key to a non-empty string.')
     expect(define({}, { primaryKey: "key", ...noId }).primaryKey).toBe("key")
   })
 

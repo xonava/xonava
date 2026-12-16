@@ -92,10 +92,10 @@ describe("assertPrincipal", () => {
 
   it("rejects non-object principals and unknown kinds", () => {
     for (const bad of [null, undefined, "u1", 5, true]) {
-      expectConfig(() => assertPrincipal(bad as never), "principal.kind is invalid")
+      expectConfig(() => assertPrincipal(bad as never), "Principal refused: principal.kind is not recognised. Fix: use user, service or anonymous.")
     }
-    expectConfig(() => assertPrincipal({ ...valid, kind: "robot" } as never), "principal.kind is invalid")
-    expectConfig(() => assertPrincipal({ id: "u1", authentication: authenticated } as never), "principal.kind is invalid")
+    expectConfig(() => assertPrincipal({ ...valid, kind: "robot" } as never), "Principal refused: principal.kind is not recognised. Fix: use user, service or anonymous.")
+    expectConfig(() => assertPrincipal({ id: "u1", authentication: authenticated } as never), "Principal refused: principal.kind is not recognised. Fix: use user, service or anonymous.")
   })
 
   it("rejects a non-string or blank id", () => {
@@ -107,7 +107,7 @@ describe("assertPrincipal", () => {
 
   it("rejects missing or non-object authentication", () => {
     for (const bad of [undefined, null, "session", 1]) {
-      expectConfig(() => assertPrincipal({ ...valid, authentication: bad } as never), "principal.authentication is invalid")
+      expectConfig(() => assertPrincipal({ ...valid, authentication: bad } as never), "Principal refused: principal.authentication is not recognised. Fix: use authenticated or anonymous.")
     }
   })
 

@@ -45,7 +45,7 @@ export function isFrameworkIdempotencyScopesCheckKey(key: string): boolean {
 
 export function assertFrameworkReady(plan: CompiledFrameworkPlan, satisfied: ReadonlySet<string>): void {
   const missing = plan.readiness.requirements.filter((requirement) => !satisfied.has(requirement.key))
-  if (missing.length) throw new ConfigurationError(`framework readiness requirements missing: ${missing.map((item) => item.key).join(", ")}`)
+  if (missing.length) throw new ConfigurationError(`Framework is not ready: readiness requirements are unmet (${missing.map((item) => item.key).join(", ")}). Fix: run the startup checks for these requirements and pass them to readyAfterStartupChecks.`)
 }
 
 export function requiredReadinessKeys(plan: CompiledFrameworkPlan): ReadonlySet<string> {
@@ -71,7 +71,7 @@ export async function runFrameworkStartupChecks(checks: readonly FrameworkStartu
   const keys = new Set<string>()
   for (const item of checks) {
     if (typeof item?.key !== "string" || !item.key.trim() || typeof item.check !== "function") throw new ConfigurationError("framework startup check needs a non-empty key and a check function")
-    if (keys.has(item.key)) throw new ConfigurationError(`duplicate framework startup check ${item.key}`)
+    if (keys.has(item.key)) throw new ConfigurationError(`Startup check ${item.key} is registered twice, so one result would hide the other. Fix: register each startup check key once.`)
     keys.add(item.key)
   }
   for (const item of checks) await item.check()

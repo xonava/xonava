@@ -287,7 +287,7 @@ export function assertRequestBoundToOperation(
   if (!route) return
   if (route.operationKey !== operationKey) {
     throw new ConfigurationError(
-      `Request route "${route.routeKey}" is bound to operation "${route.operationKey}", not "${operationKey}".`,
+      `Request route "${route.routeKey}" is bound to operation "${route.operationKey}" and cannot run operation "${operationKey}". Fix: invoke the operation the route is bound to, or bind the route to "${operationKey}".`,
     )
   }
 }
@@ -328,7 +328,7 @@ function createRunContext<TPersistence extends PersistenceProvider>(
     },
     addBestEffortEffect: (name, execute) => {
       if (environment.strictEffectTyping !== false) {
-        throw new UntypedEffectError("Strict effect typing refuses an untyped effect: issue it with commitOnlyEffect or retrySafeEffect and register it with addEffect", { effectName: typeof name === "string" ? name.slice(0, 128) : "" })
+        throw new UntypedEffectError("Strict effect typing refuses an effect that has no core-issued kind, because the framework cannot tell whether it is safe to run again after a retry. Fix: create it with commitOnlyEffect or retrySafeEffect and register it with addEffect.", { effectName: typeof name === "string" ? name.slice(0, 128) : "" })
       }
       requireCapability(environment.runtimeCapabilities, "deferredExecution")
       collector.addBestEffortEffect(name, execute)
@@ -361,7 +361,7 @@ function createRunContext<TPersistence extends PersistenceProvider>(
     withSavepoint: (persistence) => {
       assertMatchingPersistenceScope(context.persistence, persistence)
       if (environment.nestingDepth + 1 > environment.executionBudget.maxNestingDepth) {
-        throw new ConfigurationError(`Savepoint nesting depth exceeds ${environment.executionBudget.maxNestingDepth}`)
+        throw new ConfigurationError(`Savepoint refused: nesting depth exceeds the execution budget of ${environment.executionBudget.maxNestingDepth}. Fix: flatten the nested savepoints, or raise executionBudget.maxNestingDepth.`)
       }
       return createRunContext(
         { ...environment, persistence, nestingDepth: environment.nestingDepth + 1 },
@@ -384,11 +384,11 @@ function createRunContext<TPersistence extends PersistenceProvider>(
  */
 function deferCommitOnly(environment: OperationEnvironment, collector: OperationEffectCollector, effect: CommitOnlyEffect): void {
   if (environment.runtimeCapabilities.deferredExecution !== true) {
-    throw new EffectNotDeferrableError("A commit-only effect needs the deferredExecution runtime capability to be deferred to commit", { reason: "deferred-execution-unavailable", effectName: effect.name })
+    throw new EffectNotDeferrableError("A commit-only effect cannot be deferred to commit because the runtime lacks the deferredExecution capability, and running it early could run it twice after a retry. Fix: provide the deferredExecution runtime capability, or register a retrySafeEffect instead.", { reason: "deferred-execution-unavailable", effectName: effect.name })
   }
   if (collector.isDisposed) throw new EffectCollectorDisposedError("Operation run has been disposed; late effect registration is not allowed.")
   if (collector.deferredBudgetExhausted) {
-    throw new EffectNotDeferrableError("A commit-only effect cannot be deferred: the deferred effect budget is spent", { reason: "deferred-budget-exhausted", effectName: effect.name })
+    throw new EffectNotDeferrableError("A commit-only effect cannot be deferred: the deferred effect budget is spent, and running it now could run it twice after a retry. Fix: register fewer deferred effects in this operation, or raise the deferred effect budget.", { reason: "deferred-budget-exhausted", effectName: effect.name })
   }
   collector.addBestEffortEffect(effect.name, postCommitRunner(effect))
 }
@@ -396,7 +396,7 @@ function deferCommitOnly(environment: OperationEnvironment, collector: Operation
 /** The pipeline always hands a deferred effect its post-commit context; a missing one is a core bug and fails closed. */
 function postCommitRunner(effect: CommitOnlyEffect): (context?: PostCommitContext) => Promise<void> {
   return async (context) => {
-    if (context === undefined) throw new ConfigurationError(`Commit-only effect ${effect.name} ran without a post-commit context.`)
+    if (context === undefined) throw new ConfigurationError(`Commit-only effect ${effect.name} ran without a post-commit context, so it has nothing to commit against. Fix: run it only from the post-commit phase the framework opens after commit.`)
     await effect.run(context)
   }
 }
@@ -453,7 +453,7 @@ export function createReadOperationContext(operation: InternalOperationRunContex
   })
 }
 
-const unavailableInvoke: NestedOperationInvoke = () => Promise.reject(new ConfigurationError("Nested operations are not available in this context."))
+const unavailableInvoke: NestedOperationInvoke = () => Promise.reject(new ConfigurationError("Nested operation refused: this context cannot invoke other operations. Fix: invoke nested operations only from an operation's execute function."))
 
 export function createReadExecutionContext(operation: InternalOperationRunContext, invoke: NestedOperationInvoke = unavailableInvoke): ReadExecutionContext {
   return Object.freeze({ ...createReadOperationContext(operation), invoke })
@@ -495,7 +495,7 @@ export interface SavepointFrameHooks {
   holdRetrySafe?(effect: RetrySafeEffect): void
 }
 
-const unavailableSavepoint: MutationOperationContext["savepoint"] = () => Promise.reject(new ConfigurationError("Savepoints are not available to this operation: declare atomicity.savepoints on its definition (mutations with required atomicity only)."))
+const unavailableSavepoint: MutationOperationContext["savepoint"] = () => Promise.reject(new ConfigurationError("Savepoints are not available to this operation, because savepoints are opt-in per definition. Fix: declare atomicity.savepoints on a mutation operation with required atomicity."))
 
 export function createMutationOperationContext(operation: InternalOperationRunContext, invoke: NestedOperationInvoke = unavailableInvoke, plan?: AuthorizedExecutionPlan, frame?: SavepointFrameHooks): MutationOperationContext {
   const active = frame?.assertActive.bind(frame)

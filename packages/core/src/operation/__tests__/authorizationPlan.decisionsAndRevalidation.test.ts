@@ -59,9 +59,9 @@ function run(decision: unknown, extra: Record<string, unknown> = {}, operation =
 describe("authorization decision validation", () => {
   it("rejects authorizers that are null or lack an authorize function", async () => {
     await expect(authorizeOperation({ operation: operationWith(), definition: { key: "op", kind: "read", exposure: "protected", authorization: null } as never, input: {}, requireMutationPlan: false }))
-      .rejects.toThrow("Operation op authorization is invalid.")
+      .rejects.toThrow('Operation op refused: its authorizer returned something that is neither an allow nor a deny decision. Fix: return { allowed: true, plan? } or { allowed: false, reason? } from the authorizer.')
     await expect(authorizeOperation({ operation: operationWith(), definition: { key: "op", kind: "read", exposure: "protected", authorization: { authorize: 1 } } as never, input: {}, requireMutationPlan: false }))
-      .rejects.toThrow("Operation op authorization is invalid.")
+      .rejects.toThrow('Operation op refused: its authorizer returned something that is neither an allow nor a deny decision. Fix: return { allowed: true, plan? } or { allowed: false, reason? } from the authorizer.')
   })
 
   it("requires an explicit object decision", async () => {
@@ -98,17 +98,17 @@ describe("authorization decision validation", () => {
 
   it("rejects an execution plan attached to a denial", async () => {
     await expect(run({ allowed: false, plan: plan() })).rejects.toThrow(
-      "Operation op denied authorization cannot include an execution plan.",
+      'Operation op refused: a denied authorization decision carries an execution plan, which would be ambiguous. Fix: return a plan only with { allowed: true }.',
     )
   })
 
   it("requires decision fields to be own data properties", async () => {
     const inheritedPlan = Object.create({ plan: plan() })
     inheritedPlan.allowed = true
-    await expect(run(inheritedPlan)).rejects.toThrow("Operation op authorization decision must use own data properties.")
+    await expect(run(inheritedPlan)).rejects.toThrow('Operation op authorization decision must use own data properties, not accessors or inherited values')
     const inheritedReason = Object.create({ reason: "x" })
     inheritedReason.allowed = true
-    await expect(run(inheritedReason)).rejects.toThrow("Operation op authorization decision must use own data properties.")
+    await expect(run(inheritedReason)).rejects.toThrow('Operation op authorization decision must use own data properties, not accessors or inherited values')
   })
 
   it("returns undefined for an allowed decision without a plan and the plan otherwise", async () => {
@@ -136,13 +136,13 @@ describe("authorization obligations", () => {
   it("enforces audit obligations only when the definition declares the same action", async () => {
     const auditPlan = plan({ obligations: [{ kind: "audit", action: "records.read" }] })
     await expect(run({ allowed: true, plan: auditPlan })).rejects.toThrow(
-      "Authorization plan audit obligation is not enforced by operation op.",
+      'Operation op refused: its authorization plan demands an audit entry that the operation does not write. Fix: declare audit on the operation, or drop the audit obligation from the plan.',
     )
     await expect(run({ allowed: true, plan: auditPlan }, { audit: { action: "records.read", required: false } })).rejects.toThrow(
-      "Authorization plan audit obligation is not enforced by operation op.",
+      'Operation op refused: its authorization plan demands an audit entry that the operation does not write. Fix: declare audit on the operation, or drop the audit obligation from the plan.',
     )
     await expect(run({ allowed: true, plan: auditPlan }, { audit: { action: "records.write" } })).rejects.toThrow(
-      "Authorization plan audit obligation is not enforced by operation op.",
+      'Operation op refused: its authorization plan demands an audit entry that the operation does not write. Fix: declare audit on the operation, or drop the audit obligation from the plan.',
     )
     await expect(run({ allowed: true, plan: auditPlan }, { audit: { action: "records.read" } })).resolves.toMatchObject({ operationKind: "read" })
     await expect(run({ allowed: true, plan: auditPlan }, { audit: { action: "records.read", required: true } })).resolves.toMatchObject({ operationKind: "read" })
@@ -199,7 +199,7 @@ describe("authorization obligations", () => {
 describe("atomic-batch plan support", () => {
   it("names the operation in the rejection", () => {
     expect(() => assertAtomicBatchPlanSupported(plan({ operationKind: "mutation", dynamicFacts: [] }) as never, "batch-op")).toThrow(
-      "Atomic-batch operation batch-op cannot execute a mutation authorization plan without an adapter-bound command plan.",
+      'Atomic-batch operation batch-op refused: it received a mutation authorization plan but no adapter-bound command plan, so the plan could not constrain the commands. Fix: declare commands: "semantic" so the adapter binds the plan.',
     )
     expect(() => assertAtomicBatchPlanSupported(undefined, "batch-op")).not.toThrow()
   })

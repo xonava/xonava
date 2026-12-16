@@ -155,7 +155,7 @@ describe("header and precondition errors", () => {
 
   it("accepts header names up to 100 characters and rejects invalid names", () => {
     expect(new RequiredHeaderMissingError("a".repeat(100)).safeMetadata.header).toBe("a".repeat(100))
-    expect(() => new RequiredHeaderMissingError("a".repeat(101))).toThrow(new ConfigurationError("Header name is invalid"))
+    expect(() => new RequiredHeaderMissingError("a".repeat(101))).toThrow(new ConfigurationError('Header name is invalid: it must be 1 to 100 letters, digits or hyphens. Fix: pass a header name such as Idempotency-Key.'))
     expect(() => new PreconditionRequiredError("bad header")).toThrow("Header name is invalid")
     expect(() => new PreconditionRequiredError("" )).toThrow("Header name is invalid")
     expect(() => new RequiredHeaderMissingError(123 as never)).toThrow("Header name is invalid")

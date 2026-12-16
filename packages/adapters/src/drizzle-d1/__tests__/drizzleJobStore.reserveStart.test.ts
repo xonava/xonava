@@ -125,7 +125,7 @@ describe("D1 job store: start", () => {
 
   it("validates the worker id before touching the database", async () => {
     const f = build(() => [])
-    await expect(f.store.start!({ jobId: "j1", fence: jobFence("j1", "w".repeat(101), "t")})).rejects.toThrow("workerId exceeds the maximum of 100 bytes")
+    await expect(f.store.start!({ jobId: "j1", fence: jobFence("j1", "w".repeat(101), "t")})).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
     expect(f.ops).toEqual([])
   })
 })

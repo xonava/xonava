@@ -186,12 +186,12 @@ describe("idempotency port contract", () => {
       complete: vi.fn(async () => undefined),
       markCommittedInTransaction,
       createCommitBatchItem,
-    }, "tenant-a")
+    }, 'Idempotency scope refused: it does not belong to the current tenant. Fix: derive the scope with the framework scope encoder from the current request context.')
     const foreign = { scope: "tenant:8:tenant-b:orders:create", key: "key", fingerprint: "fp" }
 
-    await expect(port.acquire(foreign)).rejects.toThrow("tenant-a")
-    await expect(port.markCommittedInTransaction({ ...foreign, token: "token" }, {} as never)).rejects.toThrow("tenant-a")
-    expect(() => port.createCommitBatchItem({ ...foreign, token: "token" })).toThrow("tenant-a")
+    await expect(port.acquire(foreign)).rejects.toThrow('Idempotency scope refused: it does not belong to the current tenant. Fix: derive the scope with the framework scope encoder from the current request context.')
+    await expect(port.markCommittedInTransaction({ ...foreign, token: "token" }, {} as never)).rejects.toThrow('Idempotency scope refused: it does not belong to the current tenant. Fix: derive the scope with the framework scope encoder from the current request context.')
+    expect(() => port.createCommitBatchItem({ ...foreign, token: "token" })).toThrow('Idempotency scope refused: it does not belong to the current tenant. Fix: derive the scope with the framework scope encoder from the current request context.')
     expect(acquire).not.toHaveBeenCalled()
     expect(markCommittedInTransaction).not.toHaveBeenCalled()
     expect(createCommitBatchItem).not.toHaveBeenCalled()
@@ -203,18 +203,18 @@ describe("idempotency port contract", () => {
       acquire,
       renew: async () => undefined,
       complete: async () => undefined,
-    }, "tenant-a")
+    }, 'Idempotency scope refused: it does not belong to the current tenant. Fix: derive the scope with the framework scope encoder from the current request context.')
 
-    await expect(port.acquire({ scope: `${encodeExecutionScopeId({ kind: "tenant", tenantId: "tenant-a" })}:orders:create`, key: "key", fingerprint: "fp" }))
+    await expect(port.acquire({ scope: `${encodeExecutionScopeId({ kind: "tenant", tenantId: 'Idempotency scope refused: it does not belong to the current tenant. Fix: derive the scope with the framework scope encoder from the current request context.' })}:orders:create`, key: "key", fingerprint: "fp" }))
       .resolves.toEqual({ outcome: "acquired", token: "token" })
     await expect(port.acquire({ scope: "platform:orders:create", key: "key", fingerprint: "fp" }))
-      .rejects.toThrow("tenant-a")
+      .rejects.toThrow('Idempotency scope refused: it does not belong to the current tenant. Fix: derive the scope with the framework scope encoder from the current request context.')
   })
 
   it("does not expose unattenuable finalizer methods on tenant ports", () => {
     const port = createTenantScopedIdempotencyPort<string, IdempotencyPort<string> & {
       claimPendingInvalidations: (...args: never[]) => Promise<unknown>
-    }>({ acquire: async () => ({ outcome: "in-progress" }), renew: async () => undefined, complete: async () => undefined, claimPendingInvalidations: async () => [] }, "tenant-a")
+    }>({ acquire: async () => ({ outcome: "in-progress" }), renew: async () => undefined, complete: async () => undefined, claimPendingInvalidations: async () => [] }, 'Idempotency scope refused: it does not belong to the current tenant. Fix: derive the scope with the framework scope encoder from the current request context.')
     expect((port as unknown as { claimPendingInvalidations?: unknown }).claimPendingInvalidations).toBeUndefined()
   })
 })

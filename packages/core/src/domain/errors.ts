@@ -83,7 +83,16 @@ export interface FrameworkErrorOptions {
   readonly cause?: unknown
 }
 
+/** The change a refusal message asks for: the text after its `Fix:` clause (`<what and why>. Fix: <change>.`). */
+const REMEDY = /\bFix: ([^]+?)\.?\s*$/
+
 export class FrameworkCoreError extends Error {
+  /**
+   * The change that resolves a refusal, taken from the `Fix:` clause of the message; absent when the message has none.
+   * For developers and operators reading logs and exceptions. Like `message` and `details`, it is not a public
+   * response field: transports answer with `safeMessage`.
+   */
+  declare public readonly remedy?: string
   public readonly code: FrameworkCoreErrorCode
   public readonly details?: unknown
   public readonly safeMessage: string
@@ -100,6 +109,9 @@ export class FrameworkCoreError extends Error {
     // rather than crashing while the original error is being reported.
     const known = Object.hasOwn(ERROR_DEFAULTS, code)
     this.code = known ? code : "CONFIGURATION_ERROR"
+    const remedy = REMEDY.exec(message)
+    // Non-enumerable so it never rides along in JSON or structured-clone output of the error.
+    if (remedy !== null) Object.defineProperty(this, "remedy", { value: remedy[1], enumerable: false, writable: false, configurable: false })
     // Details may hold sensitive input; keep them off JSON/structured-clone output.
     Object.defineProperty(this, "details", { value: details, enumerable: false, writable: false, configurable: false })
     const defaults = ERROR_DEFAULTS[this.code]
@@ -112,7 +124,7 @@ export class FrameworkCoreError extends Error {
 }
 
 function assertSafeHeaderName(header: string): void {
-  if (typeof header !== "string" || !/^[A-Za-z0-9-]{1,100}$/.test(header)) throw new ConfigurationError("Header name is invalid")
+  if (typeof header !== "string" || !/^[A-Za-z0-9-]{1,100}$/.test(header)) throw new ConfigurationError("Header name is invalid: it must be 1 to 100 letters, digits or hyphens. Fix: pass a header name such as Idempotency-Key.")
 }
 
 /** A required request header (for example `Idempotency-Key`) was not supplied. Public metadata carries the header name. */

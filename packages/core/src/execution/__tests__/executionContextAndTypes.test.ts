@@ -43,13 +43,13 @@ describe("execution context and scope helpers", () => {
 
     const tenant: JobRequester = { scope: "tenant", tenantId: "tenant-1", actorId: "actor" }
     expect(() => assertJobRequesterCanEnqueue(tenant, "tenant-1")).not.toThrow()
-    expect(() => assertJobRequesterCanEnqueue(tenant, null)).toThrow("its tenant")
+    expect(() => assertJobRequesterCanEnqueue(tenant, null)).toThrow('Enqueue refused: a tenant requester may only enqueue jobs for its own tenant. Fix: enqueue with a requester of the target tenant, or from a platform operation with the enqueue capability')
     expect(() => assertJobRequesterCanEnqueue({ scope: "platform", actorId: "platform" }, "other")).not.toThrow()
     expect(() => assertJobRequesterCanEnqueue({ scope: "system" }, "other")).not.toThrow()
     expect(() => assertRequesterCanEnqueueScope({ scope: "platform", actorId: "platform" }, "platform", null)).not.toThrow()
     expect(() => assertRequesterCanEnqueueScope({ scope: "platform", actorId: "platform" }, "system", null)).toThrow("cannot enqueue system")
     expect(() => assertRequesterCanEnqueueScope({ scope: "platform", actorId: "platform", capabilities: ["enqueue:system"] }, "system", null)).not.toThrow()
-    expect(() => assertRequesterCanEnqueueScope(tenant, "system", null)).toThrow("its tenant")
+    expect(() => assertRequesterCanEnqueueScope(tenant, "system", null)).toThrow('Enqueue refused: a tenant requester may only enqueue jobs for its own tenant. Fix: enqueue with a requester of the target tenant, or from a platform operation with the enqueue capability')
     expect(requesterTenantId(tenant)).toBe("tenant-1")
     expect(requesterTenantId({ scope: "system" })).toBeNull()
     expect(isSystemOrPlatform({ scope: "platform", actorId: "a" })).toBe(true)
@@ -129,7 +129,7 @@ describe("durable job payload validation", () => {
   it("rejects payloads that exceed the maximum nesting depth", () => {
     let nested: unknown = {}
     for (let i = 0; i < 60; i++) nested = { next: nested }
-    expect(() => assertDurableJob({ ...valid, payload: { nested } })).toThrow(/nesting depth/)
+    expect(() => assertDurableJob({ ...valid, payload: { nested } })).toThrow('Job payload refused: it nests deeper than the maximum of 50. Fix: flatten the value.')
   })
 
   it("rejects an oversized string value", () => {
@@ -151,9 +151,9 @@ describe("durable job payload validation", () => {
   })
 
   it("rejects undefined, NaN, and Infinity values", () => {
-    expect(() => assertDurableJob({ ...valid, payload: { value: undefined } })).toThrow(/non-durable/)
-    expect(() => assertDurableJob({ ...valid, payload: { value: Number.NaN } })).toThrow(/non-durable/)
-    expect(() => assertDurableJob({ ...valid, payload: { value: Number.POSITIVE_INFINITY } })).toThrow(/non-durable/)
+    expect(() => assertDurableJob({ ...valid, payload: { value: undefined } })).toThrow('Job payload refused: it contains a value that cannot be stored durably (undefined, bigint, function, symbol or a non-finite number). Fix: use plain JSON values only.')
+    expect(() => assertDurableJob({ ...valid, payload: { value: Number.NaN } })).toThrow('Job payload refused: it contains a value that cannot be stored durably (undefined, bigint, function, symbol or a non-finite number). Fix: use plain JSON values only.')
+    expect(() => assertDurableJob({ ...valid, payload: { value: Number.POSITIVE_INFINITY } })).toThrow('Job payload refused: it contains a value that cannot be stored durably (undefined, bigint, function, symbol or a non-finite number). Fix: use plain JSON values only.')
   })
 
   it("bounds durable identifiers by UTF-8 byte length", () => {

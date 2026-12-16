@@ -543,7 +543,7 @@ describe("validatePayloadAgainstCatalog outcomes", () => {
       systemScope: { logic: "AND", conditions: [{ field: "tags", operator: "in", values: [1] }] },
     }
     expect(validatePayloadAgainstCatalog(payloadWith(badList), catalog)).toEqual([
-      { path: "systemScope.conditions[0].values", message: "Expected string, got number", value: undefined },
+      { path: "systemScope.conditions[0].values", message: "Policy value refused: a string-array policy holds a number. Fix: list only strings.", value: undefined },
     ])
     const goodList: ParsedPolicyPayload["conditions"] = {
       ...emptyConditions,

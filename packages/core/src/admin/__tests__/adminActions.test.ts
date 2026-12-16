@@ -349,7 +349,7 @@ describe("authorization", () => {
 describe("audit", () => {
   it("refuses a mutation when the environment has no audit sink, and applies nothing", async () => {
     const h = harness({ auditSink: false, jobSeed: [job("j1", { status: "failed" })] })
-    await expect(run(h, { action: "jobs.retry", jobId: "j1", confirm: true })).rejects.toThrow("Transactional audit sink missing for operation: admin.jobs.retry")
+    await expect(run(h, { action: "jobs.retry", jobId: "j1", confirm: true })).rejects.toThrow('Audit "admin.jobs.retry" refused: no transactional audit sink is bound, so the entry could not commit with the change. Fix: bind a transactional audit sink factory when composing the runtime.')
     expect(h.jobs.admin.requeue).not.toHaveBeenCalled()
   })
 
@@ -381,7 +381,7 @@ describe("audit", () => {
     const h = harness({ jobSeed: [job("j1", { status: "dead_letter" })], workflowSeed: [workflow("w1", { status: "compensation_failed", compensationStack: ["a"] as never })] })
     const config = { ...h.config, jobs: patched(h.config.jobs, {}, false), workflows: patched(h.config.workflows, {}, false), outbox: patched(h.config.outbox, {}, false) } as typeof h.config
     const runner = createAdminRunner(config)
-    await expect(runner.run({ action: "jobs.retry", jobId: "j1", confirm: true })).rejects.toThrow("The job ports of this operations config do not join the operation's transaction, so jobs.retry could not commit atomically with its audit record; it is refused. Bind the stores to the operation's persistence (see the adapter's operation binding).")
+    await expect(runner.run({ action: "jobs.retry", jobId: "j1", confirm: true })).rejects.toThrow("The job ports of this operations config do not join the operation's transaction, so jobs.retry could not commit atomically with its audit record; it is refused. Fix: bind the stores to the operation's persistence (see the adapter's operation binding).")
     await expect(runner.run({ action: "workflows.cancel", instanceId: "w1", confirm: true })).rejects.toThrow("The workflow ports of this operations config do not join")
     await expect(runner.run({ action: "outbox.prune", publishedTtlMs: 86_400_000, confirm: true })).rejects.toThrow("The outbox ports of this operations config do not join")
     await expect(runner.run({ action: "jobs.retry", jobId: "j1", confirm: true })).rejects.toBeInstanceOf(ConfigurationError)

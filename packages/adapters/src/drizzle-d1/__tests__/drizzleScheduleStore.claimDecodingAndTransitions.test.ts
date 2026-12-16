@@ -191,6 +191,6 @@ describe("d1 schedule consecutive-failure counter", () => {
 
   it("requires the failureCount column", () => {
     const { failureCount: _failureCount, ...withoutFailureCount } = required
-    expect(() => build(() => [], withoutFailureCount)).toThrow(new ConfigurationError("Schedule store is missing the required 'failureCount' column in its column map"))
+    expect(() => build(() => [], withoutFailureCount)).toThrow(new ConfigurationError("Schedule store is missing the required 'failureCount' column in its column map, so schedules could not be stored. Fix: map 'failureCount' to a table column (see the reference schema)."))
   })
 })

@@ -131,7 +131,7 @@ describe("public includes", () => {
 
   it("refuses at startup an include of an entity that declares no public read", () => {
     const graph = entities({ authorPublic: false })
-    expect(() => app({ graph })).toThrow(new ConfigurationError('Entity "pub_article" public list route includes "author", which reads entity "pub_author"; that entity declares no public detail read, so a public route cannot include it.'))
+    expect(() => app({ graph })).toThrow(new ConfigurationError('Entity "pub_article" public list route includes "author", which reads entity "pub_author"; that entity declares no public detail read, so a public route cannot include it. Fix: declare publicRead.detail on "pub_author" or remove "author" from the includes.'))
   })
 
   it("refuses when the entity is defined a public projection that omits the key of an included relation", () => {

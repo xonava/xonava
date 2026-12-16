@@ -41,7 +41,7 @@ export async function authorizeOperation<TInput>(args: {
   const authorizer = args.definition.authorization
   if (authorizer === undefined) return undefined
   if (!authorizer || typeof authorizer.authorize !== "function") {
-    throw new ConfigurationError(`Operation ${args.definition.key} authorization is invalid.`)
+    throw new ConfigurationError(`Operation ${args.definition.key} refused: its authorizer returned something that is neither an allow nor a deny decision. Fix: return { allowed: true, plan? } or { allowed: false, reason? } from the authorizer.`)
   }
   const span = args.traceParent === undefined ? undefined : startSpan(args.operation.services.tracing, SPAN_NAMES.authorize, {
     kind: "internal",
@@ -88,10 +88,10 @@ function validateAuthorizationDecision(value: unknown, operationKey: string): Au
     throw new ConfigurationError(`Operation ${operationKey} authorization decision.plan must be a framework authorization plan.`)
   }
   if (allowed.value !== true && plan?.value !== undefined) {
-    throw new ConfigurationError(`Operation ${operationKey} denied authorization cannot include an execution plan.`)
+    throw new ConfigurationError(`Operation ${operationKey} refused: a denied authorization decision carries an execution plan, which would be ambiguous. Fix: return a plan only with { allowed: true }.`)
   }
   if (("plan" in value && !plan) || ("reason" in value && !reason)) {
-    throw new ConfigurationError(`Operation ${operationKey} authorization decision must use own data properties.`)
+    throw new ConfigurationError(`Operation ${operationKey} authorization decision must use own data properties, not accessors or inherited values`)
   }
   return { allowed: allowed.value, ...(reason?.value !== undefined ? { reason: reason.value as string } : {}), ...(plan ? { plan: plan.value as AuthorizedExecutionPlan } : {}) }
 }
@@ -102,10 +102,10 @@ function assertPlanMatchesOperation<TInput>(
   operation: AuthorizationOperationContext,
 ): void {
   if (plan.operationKind !== definition.kind) {
-    throw new ConfigurationError(`Authorization plan kind does not match operation ${definition.key}.`)
+    throw new ConfigurationError(`Operation ${definition.key} refused: the authorization plan was issued for a different kind of operation (read versus mutation). Fix: issue the plan with the factory that matches the operation kind.`)
   }
   const request = operation.request
-  if (!request) throw new ConfigurationError(`Authorization plan for operation ${definition.key} requires a verified request context.`)
+  if (!request) throw new ConfigurationError(`Authorization plan for operation ${definition.key} requires a verified request context, which this run does not have`)
   if (!executionScopesEqual(plan.scope, request.scope) ||
     plan.identity.actor.id !== request.identity.actor.id || plan.identity.actor.kind !== request.identity.actor.kind ||
     plan.identity.subject.id !== request.identity.subject.id || plan.identity.subject.kind !== request.identity.subject.kind) {
@@ -123,7 +123,7 @@ function assertObligationBeforeExecution<TInput>(
   if (obligation.kind === "mask") return
   if (obligation.kind === "audit") {
     if (!definition.audit || definition.audit.required === false || definition.audit.action !== obligation.action) {
-      throw new ConfigurationError(`Authorization plan audit obligation is not enforced by operation ${definition.key}.`)
+      throw new ConfigurationError(`Operation ${definition.key} refused: its authorization plan demands an audit entry that the operation does not write. Fix: declare audit on the operation, or drop the audit obligation from the plan.`)
     }
     return
   }
@@ -156,7 +156,7 @@ function assertObligationBeforeExecution<TInput>(
  */
 export function assertAtomicBatchPlanSupported(plan: AuthorizedExecutionPlan | undefined, operationKey: string): void {
   if (!plan || plan.operationKind !== "mutation") return
-  throw new ConfigurationError(`Atomic-batch operation ${operationKey} cannot execute a mutation authorization plan without an adapter-bound command plan.`)
+  throw new ConfigurationError(`Atomic-batch operation ${operationKey} refused: it received a mutation authorization plan but no adapter-bound command plan, so the plan could not constrain the commands. Fix: declare commands: "semantic" so the adapter binds the plan.`)
 }
 
 /**
@@ -267,8 +267,8 @@ function assertEvaluableRecordPermitted(record: unknown, predicate: PredicateNod
   if (!evaluatePredicate(record as Record<string, unknown>, predicate)) throw new PersistenceError(RECHECK_DISAGREEMENT)
 }
 
-const RECHECK_UNAVAILABLE = "Repository result cannot be rechecked against the authorization predicate."
-const RECHECK_DISAGREEMENT = "Repository returned a row that fails the authorization predicate."
+const RECHECK_UNAVAILABLE = "Repository result refused: the row lacks the fields needed to recheck it against the authorization predicate. Fix: include every field the authorization predicate reads in the projection."
+const RECHECK_DISAGREEMENT = "Repository result refused: a returned row fails the authorization predicate, so the adapter did not apply it. Fix: make the adapter filter by the plan predicate, and run the adapter conformance tests."
 
 function assertWritableFields(data: unknown, plan: AuthorizedExecutionPlan): void {
   if (!data || typeof data !== "object" || Array.isArray(data)) {

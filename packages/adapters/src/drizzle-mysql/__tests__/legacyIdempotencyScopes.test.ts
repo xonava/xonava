@@ -78,7 +78,7 @@ describe("MySQL legacy idempotency scopes", () => {
     const dirty = client(() => ({ rows: [{ present: 1 }] }))
     const check = createMySqlLegacyIdempotencyScopeCheck(dirty, { datasourceKey: "primary" })
     expect(check.key).toBe("framework-idempotency-scopes:primary")
-    await expect(check.check()).rejects.toThrow("framework schema check failed for datasource primary: MySQL tables still hold idempotency scopes in the removed pre-0.5.0 encoding (idempotency, jobs); run migrateLegacyIdempotencyScopes")
+    await expect(check.check()).rejects.toThrow('framework schema check failed for datasource primary: MySQL tables still hold idempotency scopes in the removed pre-0.5.0 encoding (idempotency, jobs). Fix: for datasource primary, run migrateLegacyIdempotencyScopes once during a maintenance window, resolve the conflicts it reports, then start again.')
     const clean = client(() => ({ rows: [] }))
     await expect(createMySqlLegacyIdempotencyScopeCheck(clean, { datasourceKey: "primary" }).check()).resolves.toBeUndefined()
     expect(createMySqlLegacyIdempotencyScopeCheck(clean).key).toBe("framework-idempotency-scopes")

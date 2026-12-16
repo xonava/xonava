@@ -23,11 +23,11 @@ const withoutColumn = (table: string, column: string): Edit => (columns) => colu
 const withoutTable = (table: string): Edit => (columns) => columns.filter((item) => item.table !== table)
 const changed = (table: string, column: string, change: Partial<CatalogColumn>): Edit => (columns) => columns.map((item) => item.table === table && item.column === column ? { ...item, ...change } : item)
 const DEFAULT_EDITS: readonly { name: string; edit: Edit; message: (database: string) => string }[] = [
-  { name: "a dropped column", edit: withoutColumn("schedules", "last_error"), message: (db) => `${db} framework schema differs from the shipped schema (missing columns: schedules.last_error)` },
-  { name: "a dropped table", edit: withoutTable("schedules"), message: (db) => `${db} framework schema differs from the shipped schema (missing tables: schedules)` },
-  { name: "a changed type", edit: changed("schedules", "last_error", { type: "interval" }), message: (db) => `${db} framework schema differs from the shipped schema (column types differ: schedules.last_error)` },
-  { name: "a changed nullability", edit: changed("schedules", "last_error", { notNull: true }), message: (db) => `${db} framework schema differs from the shipped schema (column nullability differs: schedules.last_error)` },
-  { name: "a lost primary key", edit: changed("schedules", "id", { primaryKey: false }), message: (db) => `${db} framework schema differs from the shipped schema (primary keys differ: schedules)` },
+  { name: "a dropped column", edit: withoutColumn("schedules", "last_error"), message: (db) => `${db} framework schema differs from the shipped schema (missing columns: schedules.last_error). Fix: apply the reference migrations, or correct the datasource configuration.` },
+  { name: "a dropped table", edit: withoutTable("schedules"), message: (db) => `${db} framework schema differs from the shipped schema (missing tables: schedules). Fix: apply the reference migrations, or correct the datasource configuration.` },
+  { name: "a changed type", edit: changed("schedules", "last_error", { type: "interval" }), message: (db) => `${db} framework schema differs from the shipped schema (column types differ: schedules.last_error). Fix: apply the reference migrations, or correct the datasource configuration.` },
+  { name: "a changed nullability", edit: changed("schedules", "last_error", { notNull: true }), message: (db) => `${db} framework schema differs from the shipped schema (column nullability differs: schedules.last_error). Fix: apply the reference migrations, or correct the datasource configuration.` },
+  { name: "a lost primary key", edit: changed("schedules", "id", { primaryKey: false }), message: (db) => `${db} framework schema differs from the shipped schema (primary keys differ: schedules). Fix: apply the reference migrations, or correct the datasource configuration.` },
 ]
 const expectMessage = async (promise: Promise<unknown>, message: string) => {
   const error = await promise.then(() => undefined, (caught: unknown) => caught)
@@ -68,12 +68,12 @@ describe("PostgreSQL column comparison", () => {
     const withColumns: { text: string; values: unknown[] | undefined }[] = []
     await assertPgFrameworkSchemaVersion(pgClient(intact, withColumns), { columns: true })
     expect(withColumns.some((entry) => entry.text.includes("pg_attribute"))).toBe(true)
-    await expectMessage(assertPgFrameworkSchemaVersion(pgClient(withoutColumn("schedules", "last_error")(intact)), { columns: true }), "PostgreSQL framework schema differs from the shipped schema (missing columns: schedules.last_error)")
+    await expectMessage(assertPgFrameworkSchemaVersion(pgClient(withoutColumn("schedules", "last_error")(intact)), { columns: true }), "PostgreSQL framework schema differs from the shipped schema (missing columns: schedules.last_error). Fix: apply the reference migrations, or correct the datasource configuration.")
   })
   it("compares renamed tables and a renamed version table", async () => {
     const renamed = columnsOf(pgTables("app", { schedules: "my_schedules", schemaVersion: "my_version" }))
     await expect(assertPgFrameworkSchemaColumns(pgClient(renamed), { schema: "app", tables: { schedules: "my_schedules" }, table: "my_version" })).resolves.toBeUndefined()
-    await expectMessage(assertPgFrameworkSchemaColumns(pgClient(renamed), { schema: "app" }), "PostgreSQL framework schema differs from the shipped schema (missing tables: schedules, xonava_schema_version)")
+    await expectMessage(assertPgFrameworkSchemaColumns(pgClient(renamed), { schema: "app" }), "PostgreSQL framework schema differs from the shipped schema (missing tables: schedules, xonava_schema_version). Fix: apply the reference migrations, or correct the datasource configuration.")
   })
   it("ignores sizes and precisions in the live type", async () => {
     const timestamp = intact.find((item) => item.type.toLowerCase().startsWith("timestamp"))!
@@ -120,18 +120,18 @@ describe("MySQL column comparison", () => {
     const without: { sql: string; values: unknown[] | undefined }[] = []
     await assertMySqlFrameworkSchemaVersion(mysqlClient(intact, without))
     expect(without.some((entry) => entry.sql.includes("information_schema.COLUMNS"))).toBe(false)
-    await expectMessage(assertMySqlFrameworkSchemaVersion(mysqlClient(withoutColumn("schedules", "last_error")(intact)), { columns: true }), "MySQL framework schema differs from the shipped schema (missing columns: schedules.last_error)")
+    await expectMessage(assertMySqlFrameworkSchemaVersion(mysqlClient(withoutColumn("schedules", "last_error")(intact)), { columns: true }), "MySQL framework schema differs from the shipped schema (missing columns: schedules.last_error). Fix: apply the reference migrations, or correct the datasource configuration.")
   })
   it("treats boolean as tinyint(1) and integer as int, and compares sizes", async () => {
     const boolean = intact.find((item) => item.type.toLowerCase().startsWith("tinyint") || item.type.toLowerCase() === "boolean")
     if (boolean !== undefined) await expect(assertMySqlFrameworkSchemaColumns(mysqlClient(changed(boolean.table, boolean.column, { type: "tinyint(1)" })(intact)))).resolves.toBeUndefined()
     const sized = intact.find((item) => /^varchar\(\d+\)/i.test(item.type))!
-    await expectMessage(assertMySqlFrameworkSchemaColumns(mysqlClient(changed(sized.table, sized.column, { type: "varchar(7)" })(intact))), `MySQL framework schema differs from the shipped schema (column types differ: ${sized.table}.${sized.column})`)
+    await expectMessage(assertMySqlFrameworkSchemaColumns(mysqlClient(changed(sized.table, sized.column, { type: "varchar(7)" })(intact))), `MySQL framework schema differs from the shipped schema (column types differ: ${sized.table}.${sized.column}). Fix: apply the reference migrations, or correct the datasource configuration.`)
   })
   it("compares renamed tables and a renamed version table", async () => {
     const renamed = columnsOf(mysqlTables("app", { schedules: "my_schedules", schemaVersion: "my_version" }))
     await expect(assertMySqlFrameworkSchemaColumns(mysqlClient(renamed), { database: "app", tables: { schedules: "my_schedules" }, table: "my_version" })).resolves.toBeUndefined()
-    await expectMessage(assertMySqlFrameworkSchemaColumns(mysqlClient(renamed), { database: "app" }), "MySQL framework schema differs from the shipped schema (missing tables: schedules, xonava_schema_version)")
+    await expectMessage(assertMySqlFrameworkSchemaColumns(mysqlClient(renamed), { database: "app" }), "MySQL framework schema differs from the shipped schema (missing tables: schedules, xonava_schema_version). Fix: apply the reference migrations, or correct the datasource configuration.")
   })
   it("rejects unsafe names before querying", async () => {
     await expectMessage(assertMySqlFrameworkSchemaColumns(mysqlClient(intact), { database: "a;b" }), "Unsafe MySQL database name")
@@ -183,12 +183,12 @@ describe("D1 column comparison", () => {
     const withColumns: { sql: string; values: unknown[] }[] = []
     await assertD1FrameworkSchemaVersion(d1Database(intact, withColumns), { columns: true })
     expect(withColumns.some((entry) => entry.sql.includes("pragma_table_info"))).toBe(true)
-    await expectMessage(assertD1FrameworkSchemaVersion(d1Database(withoutColumn("schedules", "last_error")(intact)), { columns: true }), "D1 framework schema differs from the shipped schema (missing columns: schedules.last_error)")
+    await expectMessage(assertD1FrameworkSchemaVersion(d1Database(withoutColumn("schedules", "last_error")(intact)), { columns: true }), "D1 framework schema differs from the shipped schema (missing columns: schedules.last_error). Fix: apply the reference migrations, or correct the datasource configuration.")
   })
   it("compares renamed tables and a renamed version table", async () => {
     const renamed = columnsOf(d1Tables({ schedules: "my_schedules", schemaVersion: "my_version" }))
     await expect(assertD1FrameworkSchemaColumns(d1Database(renamed), { tables: { schedules: "my_schedules" }, table: "my_version" })).resolves.toBeUndefined()
-    await expectMessage(assertD1FrameworkSchemaColumns(d1Database(renamed)), "D1 framework schema differs from the shipped schema (missing tables: schedules, xonava_schema_version)")
+    await expectMessage(assertD1FrameworkSchemaColumns(d1Database(renamed)), "D1 framework schema differs from the shipped schema (missing tables: schedules, xonava_schema_version). Fix: apply the reference migrations, or correct the datasource configuration.")
   })
   it("rejects unsafe names before querying", async () => {
     await expectMessage(assertD1FrameworkSchemaColumns(d1Database(intact), { table: "a-b" }), "Unsafe D1 table name")
@@ -196,7 +196,7 @@ describe("D1 column comparison", () => {
 })
 
 describe("MySQL and D1 checks and guards", () => {
-  const behind = (database: string) => `framework schema check failed for datasource reporting: ${database} framework schema differs from the shipped schema (missing columns: schedules.last_error)`
+  const behind = (database: string) => `framework schema check failed for datasource reporting: ${database} framework schema differs from the shipped schema (missing columns: schedules.last_error). Fix: for datasource reporting, apply the reference migrations, or correct the datasource configuration.`
   it("key the check per datasource, and the legacy key without one", () => {
     expect(createMySqlFrameworkSchemaCheck(mysqlClient([]), { datasourceKey: "reporting" }).key).toBe("framework-schema-version:reporting")
     expect(createMySqlFrameworkSchemaCheck(mysqlClient([])).key).toBe("framework-schema-version")

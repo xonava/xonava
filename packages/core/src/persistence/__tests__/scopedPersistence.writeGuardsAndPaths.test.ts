@@ -148,7 +148,7 @@ describe("scoped persistence write guard messages", () => {
     const tenant = await caught(scoped.update("1", { tenantId: "tenant-b" }, occ))
     expect(tenant).toBeInstanceOf(TenantScopeViolationError)
     expect((tenant as Error).message).toBe(
-      'Cannot mutate tenant field "tenantId" on entity "ver" through update operations. Tenant assignment is managed by the framework.',
+      'Update refused: it writes the tenant field "tenantId" of entity "ver", which the framework assigns and never lets an update change. Fix: remove "tenantId" from the update values.',
     )
 
     const immutable = await caught(scoped.update("1", { createdBy: "x" }, occ))
@@ -177,7 +177,7 @@ describe("scoped persistence write guard messages", () => {
     const error = await caught(scoped.insert({ tenantId: "tenant-b", name: "x" }))
     expect(error).toBeInstanceOf(TenantScopeViolationError)
     expect((error as Error).message).toBe(
-      'Cannot insert into "plain" with tenant field "tenantId" set to "tenant-b" for tenant "tenant-a". Tenant assignment is managed by the framework.',
+      'Insert into "plain" refused: tenant field "tenantId" was set to a value other than the current tenant, and the framework assigns that field. Fix: omit "tenantId" from the insert values, or write through the persistence provider of the owning tenant.',
     )
     expect(insert).not.toHaveBeenCalled()
 
@@ -189,7 +189,7 @@ describe("scoped persistence write guard messages", () => {
 
     const error = await caught(scoped.findById("1"))
     expect(error).toBeInstanceOf(TenantScopeViolationError)
-    expect((error as Error).message).toBe('Persistence adapter returned a row outside tenant "tenant-a" for entity "plain".')
+    expect((error as Error).message).toBe('Result refused: the persistence adapter returned a row of entity "plain" outside the current tenant, so tenant isolation cannot be proven. Fix: make the adapter filter every query by the tenant field, and run the adapter conformance tests.')
   })
 
   it("rejects global entities with an exact message", () => {
@@ -197,14 +197,14 @@ describe("scoped persistence write guard messages", () => {
     const error = caughtSync(() => testRepositoryForDescriptor<Row>(scopedProvider, globalEntity))
     expect(error).toBeInstanceOf(TenantScopeViolationError)
     expect((error as Error).message).toBe(
-      'Global entity "globalThing" cannot be accessed through tenant-scoped persistence. Use an explicit platform-scoped provider and authorize the required global capability.',
+      'Access refused: global entity "globalThing" cannot be accessed through tenant-scoped persistence. Fix: use an explicit platform-scoped provider and authorize the required global capability.',
     )
   })
 
   it("reports the rescoping tenants in the error message and freezes a tenant scope descriptor", () => {
     const base = createTenantScopedPersistenceProvider(provider(repo()), "tenant-a")
     const error = caughtSync(() => createTenantScopedPersistenceProvider(base, "tenant-b"))
-    expect((error as Error).message).toBe('Cannot rescope tenant persistence from "tenant-a" to "tenant-b".')
+    expect((error as Error).message).toBe('Rescope refused: tenant persistence cannot move from one tenant to another. Fix: create a new tenant-scoped provider from the unscoped base persistence for the other tenant.')
 
     expect(base.scope).toEqual({ kind: "tenant", tenantId: "tenant-a" })
     expect(Object.isFrozen(base.scope)).toBe(true)
@@ -242,7 +242,7 @@ describe("scoped persistence update paths", () => {
 
     const unsupported = await caught(scopedRepo(repo(), plain).updateOneWhere!(filter, { name: "b" }))
     expect(unsupported).toBeInstanceOf(UnsupportedCapabilityError)
-    expect((unsupported as Error).message).toBe("updateOneWhere is not supported by the plain repository adapter.")
+    expect((unsupported as Error).message).toBe("updateOneWhere is not supported by the plain repository adapter. Fix: implement it on the adapter, or update by id with optimistic concurrency.")
   })
 
   it("scopes updateOneWhereReturning and verifies the returned row", async () => {
@@ -258,14 +258,14 @@ describe("scoped persistence update paths", () => {
 
     updateOneWhereReturning.mockResolvedValueOnce({ id: "1", tenantId: "tenant-b" } as never)
     const foreign = await caught(scoped.updateOneWhereReturning!(filter, { name: "b" }, occ))
-    expect((foreign as Error).message).toBe('Persistence adapter returned a row outside tenant "tenant-a" for entity "ver".')
+    expect((foreign as Error).message).toBe('Result refused: the persistence adapter returned a row of entity "ver" outside the current tenant, so tenant isolation cannot be proven. Fix: make the adapter filter every query by the tenant field, and run the adapter conformance tests.')
 
     const tenantMutation = await caught(scoped.updateOneWhereReturning!(filter, { tenantId: "tenant-b" }, occ))
     expect(tenantMutation).toBeInstanceOf(TenantScopeViolationError)
 
     const unsafe = await caught(scoped.updateOneWhereReturning!(Predicate.alwaysTrue(), { name: "b" }, occ))
     expect(unsafe).toBeInstanceOf(ConfigurationError)
-    expect((unsafe as Error).message).toBe("Destructive operations on ver cannot target every row.")
+    expect((unsafe as Error).message).toBe("Destructive operation refused: it would target every row of ver. Fix: add a filter that selects the rows to change.")
 
     const missingVersion = await caught(scoped.updateOneWhereReturning!(filter, { name: "b" }))
     expect((missingVersion as Error).message).toBe('Versioned entity "ver" requires optimisticConcurrency.expectedVersion')
@@ -273,7 +273,7 @@ describe("scoped persistence update paths", () => {
 
     const unsupported = await caught(scopedRepo(repo(), plain).updateOneWhereReturning!(filter, { name: "b" }))
     expect(unsupported).toBeInstanceOf(UnsupportedCapabilityError)
-    expect((unsupported as Error).message).toBe("updateOneWhereReturning is not supported by the plain repository adapter.")
+    expect((unsupported as Error).message).toBe("updateOneWhereReturning is not supported by the plain repository adapter. Fix: implement it on the adapter, or update by id and read the row back.")
   })
 
   it("scopes updateManyWhere and rejects invalid data, unsafe filters and unsupported adapters", async () => {
@@ -287,14 +287,14 @@ describe("scoped persistence update paths", () => {
     const tenantMutation = await caught(scoped.updateManyWhere!(filter, { tenantId: "tenant-b" }))
     expect(tenantMutation).toBeInstanceOf(TenantScopeViolationError)
     const unsafe = await caught(scoped.updateManyWhere!(Predicate.alwaysTrue(), { name: "b" }))
-    expect((unsafe as Error).message).toBe("Destructive operations on plain cannot target every row.")
+    expect((unsafe as Error).message).toBe("Destructive operation refused: it would target every row of plain. Fix: add a filter that selects the rows to change.")
     expect(updateManyWhere).toHaveBeenCalledTimes(1)
 
     const unsupported = await caught(scopedRepo(repo(), plain).updateManyWhere!(filter, { name: "b" }))
     expect(unsupported).toBeInstanceOf(UnsupportedCapabilityError)
     expect((unsupported as Error).message).toBe(
       "updateManyWhere is not supported by the plain repository adapter. " +
-        "Use a loop with individual updates or implement updateManyWhere on the adapter.",
+        "Fix: use a loop with individual updates, or implement updateManyWhere on the adapter.",
     )
   })
 
@@ -307,8 +307,8 @@ describe("scoped persistence delete paths", () => {
   it("refuses to delete from an append-only entity through either delete path", async () => {
     const deleteWhere = vi.fn(async () => ({ deletedCount: 1 }))
     const scoped = scopedRepo(repo({ deleteWhere }), { ...plain, deleteStrategy: "forbidden" })
-    expect(((await caught(scoped.delete("1"))) as Error).message).toBe(`Delete is forbidden for append-only entity ${plain.name}`)
-    expect(((await caught(scoped.deleteWhere!(Predicate.eq("name", "a")))) as Error).message).toBe(`Delete is forbidden for append-only entity ${plain.name}`)
+    expect(((await caught(scoped.delete("1"))) as Error).message).toBe(`Delete refused: entity ${plain.name} is append-only, so rows are never removed. Fix: use another lifecycle for the entity, or record a reversing row instead.`)
+    expect(((await caught(scoped.deleteWhere!(Predicate.eq("name", "a")))) as Error).message).toBe(`Delete refused: entity ${plain.name} is append-only, so rows are never removed. Fix: use another lifecycle for the entity, or record a reversing row instead.`)
     expect(deleteWhere).not.toHaveBeenCalled()
     // Other strategies are unaffected.
     await expect(scopedRepo(repo({ deleteWhere }), { ...plain, deleteStrategy: "hard" }).delete("1")).resolves.toBeUndefined()
@@ -334,9 +334,9 @@ describe("scoped persistence delete paths", () => {
     const unsupported = scopedRepo(repo(), plain)
     const byId = await caught(unsupported.delete("1"))
     expect(byId).toBeInstanceOf(UnsupportedCapabilityError)
-    expect((byId as Error).message).toBe("Scoped delete by ID is not supported by the plain repository adapter.")
+    expect((byId as Error).message).toBe("Scoped delete by ID is not supported by the plain repository adapter. Fix: implement it on the adapter, or delete with deleteWhere if the adapter supports it.")
     const where = await caught(unsupported.deleteWhere!(Predicate.eq("name", "a")))
-    expect((where as Error).message).toBe("deleteWhere is not supported by the plain repository adapter.")
+    expect((where as Error).message).toBe("deleteWhere is not supported by the plain repository adapter. Fix: implement deleteWhere on the adapter, or delete by id.")
 
     const none = scopedRepo(repo({ deleteWhere: vi.fn(async () => ({ deletedCount: 0 })) }), plain)
     const notFound = await caught(none.delete("1"))
@@ -361,7 +361,7 @@ describe("scoped persistence bulk insert", () => {
       { name: "b", tenantId: "tenant-a" },
     ])
 
-    expect(((await caught(scoped.bulkInsert!([{ tenantId: "tenant-b" }]))) as Error).message).toContain('set to "tenant-b"')
+    expect(((await caught(scoped.bulkInsert!([{ tenantId: "tenant-b" }]))) as Error).message).toContain('Insert into "ver" refused: tenant field "tenantId" was set to a value other than the current tenant, and the framework assigns that field. Fix: omit "tenantId" from the insert values, or write through the persistence provider of the owning tenant.')
     expect(await caught(scoped.bulkInsert!([{ id: "x" }]))).toBeInstanceOf(ImmutableFieldViolationError)
     expect(await caught(scoped.bulkInsert!([{ version: 1 }]))).toBeInstanceOf(ImmutableFieldViolationError)
     expect(await caught(scoped.bulkInsert!([{ createdBy: "x" }]))).toBeInstanceOf(ImmutableFieldViolationError)
@@ -369,7 +369,7 @@ describe("scoped persistence bulk insert", () => {
 
     bulkInsert.mockResolvedValueOnce([{ id: "1", tenantId: "tenant-b" }])
     const foreign = await caught(scoped.bulkInsert!([{ name: "c" }]))
-    expect((foreign as Error).message).toBe('Persistence adapter returned a row outside tenant "tenant-a" for entity "ver".')
+    expect((foreign as Error).message).toBe('Result refused: the persistence adapter returned a row of entity "ver" outside the current tenant, so tenant isolation cannot be proven. Fix: make the adapter filter every query by the tenant field, and run the adapter conformance tests.')
   })
 
   it("only exposes bulkInsert when the adapter does", () => {
@@ -381,10 +381,10 @@ describe("scoped idempotency and cache tag attenuation", () => {
   it("reports the offending scope and tag in the error message", () => {
     const error = caughtSync(() => assertTenantIdempotencyScope("tenant:1:b", "a"))
     expect(error).toBeInstanceOf(TenantScopeViolationError)
-    expect((error as Error).message).toBe('Cannot use idempotency scope "tenant:1:b" for tenant "a".')
+    expect((error as Error).message).toBe('Idempotency scope refused: it does not belong to the current tenant. Fix: derive the scope with the framework scope encoder from the current request context.')
 
     const tag = caughtSync(() => assertTenantCacheTag("global:x", "a"))
-    expect((tag as Error).message).toBe('Cannot advance cache generation "global:x" for tenant "a".')
+    expect((tag as Error).message).toBe('Cache generation refused: tag "global:x" is not in the current tenant namespace. Fix: build the tag with the framework tenant cache tag helper.')
     expect(() => assertTenantCacheTag(encodeTenantCacheTag("a", "x"), "a")).not.toThrow()
   })
 
@@ -488,9 +488,9 @@ describe("scoped atomic batch normalisation", () => {
     ])
 
     const badTag = await caught(run({ kind: "cache-generation", tag: encodeTenantCacheTag("b", "t") } as never))
-    expect((badTag as Error).message).toBe(`Cannot advance cache generation "${encodeTenantCacheTag("b", "t")}" for tenant "tenant-a".`)
+    expect((badTag as Error).message).toBe(`Cache generation refused: tag "${encodeTenantCacheTag("b", "t")}" is not in the current tenant namespace. Fix: build the tag with the framework tenant cache tag helper.`)
     const badCommit = await caught(run({ kind: "idempotency", commit: { scope: tenantScopeId("b") } } as never))
-    expect((badCommit as Error).message).toContain(`Cannot use idempotency scope "${tenantScopeId("b")}" for tenant "tenant-a".`)
+    expect((badCommit as Error).message).toContain("Idempotency scope refused: it does not belong to the current tenant. Fix: derive the scope with the framework scope encoder from the current request context.")
     expect(execute).toHaveBeenCalledTimes(3)
   })
 
@@ -505,15 +505,15 @@ describe("scoped atomic batch normalisation", () => {
 
     const foreign = await caught(run({ kind: "audit", record: audit("tenant-b") }))
     expect(foreign).toBeInstanceOf(TenantScopeViolationError)
-    expect((foreign as Error).message).toBe('Cannot include audit record for tenant "tenant-b" in a batch for tenant "tenant-a".')
+    expect((foreign as Error).message).toBe('Batch refused: an audit record belongs to a different tenant than the batch. Fix: stage the audit record through the persistence provider of its own tenant.')
   })
 
   it("explains each way an outbox record can leave the tenant", async () => {
     const { run, execute } = atomic()
     const a = scopeAndId("tenant-a")
     const b = scopeAndId("tenant-b")
-    const outside = 'Cannot include an outbox record outside tenant "tenant-a" in a batch for that tenant.'
-    const provenanceMessage = 'Outbox record provenance does not target tenant "tenant-a".'
+    const outside = 'Batch refused: an outbox record belongs to a different tenant than the batch. Fix: stage the outbox record through the persistence provider of its own tenant.'
+    const provenanceMessage = 'Outbox record refused: its authority provenance targets a different tenant than this batch. Fix: build the provenance from the request context of the same tenant.'
 
     const message = async (record: OutboxRecord): Promise<string> => ((await caught(run({ kind: "outbox", record }))) as Error).message
 
@@ -523,7 +523,7 @@ describe("scoped atomic batch normalisation", () => {
     expect(await message(outbox(a, { scope: { kind: "platform", platformKey: "ops" } as never }))).toBe(outside)
     expect(await message(outbox(b))).toBe(outside)
     expect(await message(outbox({ scope: { kind: "platform", tenantId: "tenant-a" } as never, scopeId: a.scopeId }))).toBe(outside)
-    expect(await message(outbox({ scope: a.scope, scopeId: b.scopeId }))).toBe("Outbox record scope identity does not match tenant \"tenant-a\".")
+    expect(await message(outbox({ scope: a.scope, scopeId: b.scopeId }))).toBe("Outbox record refused: its scope identity does not name the tenant of this batch. Fix: build the record from the request context of the same tenant.")
 
     expect(await message(outbox(a, { provenance: null as never }))).toBe(provenanceMessage)
     expect(await message(outbox(a, { provenance: {} as never }))).toBe(provenanceMessage)
@@ -533,7 +533,7 @@ describe("scoped atomic batch normalisation", () => {
     expect(await message(outbox(a, { provenance: { target: { scope: a.scope, scopeId: b.scopeId } } as never }))).toBe(provenanceMessage)
     expect(await message(outbox(a, { provenance: { target: { scope: b.scope, scopeId: a.scopeId } } as never }))).toBe(provenanceMessage)
     expect(await message(outbox(a, { provenance: { target: { scope: a.scope } } as never }))).toBe(provenanceMessage)
-    expect(await message(outbox(a, { tenantId: "tenant-b" }))).toBe('Cannot include outbox record for tenant "tenant-b" in a batch for tenant "tenant-a".')
+    expect(await message(outbox(a, { tenantId: "tenant-b" }))).toBe('Batch refused: an outbox record belongs to a different tenant than the batch. Fix: stage the outbox record through the persistence provider of its own tenant.')
     expect(execute).not.toHaveBeenCalled()
 
     await run({ kind: "outbox", record: outbox(a, { provenance: { target: a } as never }) })
@@ -570,6 +570,6 @@ describe("scoped provider capability surface", () => {
 
     const lost = caughtSync(() => createTenantScopedInteractiveTransactionProvider(provider(repo()) as never, "tenant-a"))
     expect(lost).toBeInstanceOf(ConfigurationError)
-    expect((lost as Error).message).toBe("Interactive transaction capability was lost while attenuating tenant persistence.")
+    expect((lost as Error).message).toBe("Interactive transaction capability was lost while attenuating tenant persistence, so transactions would silently stop. Fix: attenuate a provider that keeps its transaction method.")
   })
 })

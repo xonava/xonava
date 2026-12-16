@@ -71,7 +71,7 @@ function missingSessionError(route: CompiledRouteBinding): Error {
 async function resolveScope(input: NormalizeFrameworkRequestInput): Promise<ExecutionScope> {
   const plan = input.route.scopeResolution
   if (plan.kind === "fixed") {
-    if (input.route.exposure === "public") throw new ConfigurationError("public route cannot use a fixed execution scope")
+    if (input.route.exposure === "public") throw new ConfigurationError("A public route cannot use a fixed execution scope, because its scope must come from a compiled resolver. Fix: bind the public route with a scope resolver.")
     if (!input.session) throw missingSessionError(input.route)
     // A valid session for another scope (for example a tenant user on a platform route) is a caller that may not use
     // this route, not a misconfiguration: refuse it as forbidden instead of answering 500.
@@ -79,14 +79,14 @@ async function resolveScope(input: NormalizeFrameworkRequestInput): Promise<Exec
     return plan.scope
   }
   const binding = input.resolverBindings.get(plan.resolverKey)
-  if (!binding) throw new ConfigurationError(`missing compiled scope resolver binding ${plan.resolverKey}`)
+  if (!binding) throw new ConfigurationError(`The compiled scope resolver binding "${plan.resolverKey}" is missing, so the route scope cannot be resolved. Fix: register a scope resolver with that key when the route bindings are compiled.`)
   return (await resolveVerifiedScope({ route: input.route, input: resolverInput(input), binding })).scope
 }
 
 function resolveIdentity(input: NormalizeFrameworkRequestInput): ExecutionIdentity {
   if (input.route.exposure === "public") {
-    if (input.session) throw new ConfigurationError("public route cannot inherit authenticated session authority")
-    if (!input.route.anonymousPrincipal.allowed) throw new ConfigurationError("public route has no compiled anonymous principal")
+    if (input.session) throw new ConfigurationError("A public route cannot inherit authenticated session authority, because an anonymous read must not widen with a caller session. Fix: resolve the public route without a session, or make the route authenticated.")
+    if (!input.route.anonymousPrincipal.allowed) throw new ConfigurationError("A public route has no compiled anonymous principal, so no caller can be identified. Fix: allow the anonymous principal in the route binding.")
     const actor = input.route.anonymousPrincipal.principal
     if (actor.kind !== "anonymous") throw new ConfigurationError("public route principal must be anonymous")
     return Object.freeze({ actor, subject: actor })
@@ -103,7 +103,7 @@ export async function normalizeFrameworkRequest(input: NormalizeFrameworkRequest
   const target = Object.freeze({ scope: Object.freeze({ ...scope }), scopeId })
   if (input.session && !executionScopesEqual(input.session.scope, scope)) {
     if (!isAuthorityNarrowing(input.session.scope, scope)) {
-      throw new ConfigurationError("trusted session authority cannot widen or rebind to resolved scope")
+      throw new ConfigurationError("The trusted session authority cannot widen or rebind to the resolved scope, which would grant the caller more than their session holds. Fix: resolve a scope the session already covers, or attenuate with delegation evidence.")
     }
     if (!admission.delegationChain?.length) {
       throw new ConfigurationError("scope attenuation requires compiled delegation evidence")

@@ -364,9 +364,9 @@ describe("persistence provider helpers", () => {
 
     const downgrade = thrown(() => assertMatchingPersistenceScope(tenantA, unscopedA))
     expect(downgrade).toBeInstanceOf(TenantScopeViolationError)
-    expect((downgrade as Error).message).toBe('Cannot replace tenant-scoped persistence for "tenant-a" with unscoped persistence.')
+    expect((downgrade as Error).message).toBe('Persistence replacement refused: tenant-scoped persistence cannot be replaced with unscoped persistence, which would drop tenant isolation. Fix: replace it with persistence scoped to the same tenant.')
     const swap = thrown(() => assertMatchingPersistenceScope(tenantA, tenantB))
-    expect((swap as Error).message).toBe('Cannot replace tenant-scoped persistence for "tenant-a" with persistence for "tenant-b".')
+    expect((swap as Error).message).toBe('Persistence replacement refused: the replacement is scoped to a different tenant than the persistence it replaces. Fix: replace it with persistence scoped to the same tenant.')
   })
 
   it("requires a string tenant id on a branded provider to treat it as tenant scoped", () => {

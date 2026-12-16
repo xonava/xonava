@@ -106,7 +106,7 @@ describe("tenant id and route binding", () => {
   it("requires an own route binding for the route", () => {
     const base = canonicalRequestNormalization(trustedSession(), MODULE_KEY)
     expect(() => assertCrudRouteBinding(base, "list", MODULE_KEY)).not.toThrow()
-    expect(() => assertCrudRouteBinding({ ...base, routeBindings: {} }, "list", "m.x")).toThrow(new ConfigurationError('CRUD handler for "m.x" has no route binding "list"'))
+    expect(() => assertCrudRouteBinding({ ...base, routeBindings: {} }, "list", "m.x")).toThrow(new ConfigurationError('CRUD handler for "m.x" has no route binding "list", so no request can reach it. Fix: add a route binding with that key to the normalization, or disable the route.'))
     expect(() => assertCrudRouteBinding({ ...base, routeBindings: { detail: base.routeBindings.detail } } as never, "list", "m.x")).toThrow(ConfigurationError)
     expect(() => assertCrudRouteBinding({ ...base, routeBindings: { list: base.routeBindings.list } } as never, "detail", "m.x")).toThrow('has no route binding "detail"')
     expect(() => assertCrudRouteBinding({ ...base, routeBindings: {} }, "create", "m.x", { required: false })).not.toThrow()
@@ -133,8 +133,8 @@ describe("request normalization", () => {
     normalizeCrudRequest({ request, routeKey: "create", normalization, requestId: "req-1", correlationId: "corr-1", ...over } as never)
 
   it("fails closed for a route without a binding, including inherited names", async () => {
-    await expect(call(trusted(), { routeKey: "missing" })).rejects.toEqual(new ConfigurationError('No route binding is configured for "missing"'))
-    await expect(call(trusted(), { routeKey: "toString" })).rejects.toEqual(new ConfigurationError('No route binding is configured for "toString"'))
+    await expect(call(trusted(), { routeKey: "missing" })).rejects.toEqual(new ConfigurationError('No route binding is configured for "missing", so the session cannot be resolved. Fix: add a route binding with that key to the normalization.'))
+    await expect(call(trusted(), { routeKey: "toString" })).rejects.toEqual(new ConfigurationError('No route binding is configured for "toString", so the session cannot be resolved. Fix: add a route binding with that key to the normalization.'))
   })
 
   it("resolves the trusted session for the route and hands everything to the request normalizer", async () => {
@@ -528,7 +528,7 @@ describe("hook contexts", () => {
     expect(context.persistence).not.toBe(supplied)
     const platform = toCrudContext(platformCtx(), operation({ persistence: undefined }) as never, supplied)
     expect((platform.persistence as unknown as { tenantId?: string }).tenantId).toBeUndefined()
-    expect(() => toCrudContext(platformCtx(), operation({ persistence: undefined }) as never)).toThrow(new ConfigurationError("Mutation hook persistence is unavailable"))
+    expect(() => toCrudContext(platformCtx(), operation({ persistence: undefined }) as never)).toThrow(new ConfigurationError('Mutation hook persistence is unavailable, so the hook cannot read. Fix: pass createPersistence to the handler, or run it inside an operation.'))
   })
 
   it("uses the operation's own persistence as given when no override is supplied", () => {
@@ -579,7 +579,7 @@ describe("hook contexts", () => {
     expect(resolveOperationRequestContext({ request: context } as never)).toBe(context)
     expect(resolveOperationRequestContext({ metadata: { requestContext: context } } as never)).toBe(context)
     expect(resolveOperationRequestContext({ request: undefined, metadata: { requestContext: context } } as never)).toBe(context)
-    expect(() => resolveOperationRequestContext({} as never)).toThrow(new ConfigurationError("Canonical request context metadata missing for CRUD hook context"))
+    expect(() => resolveOperationRequestContext({} as never)).toThrow(new ConfigurationError('Canonical request context metadata is missing for the CRUD hook context, so the hook cannot be attributed. Fix: run the hook through the framework handler, which builds the request context.'))
     expect(() => resolveOperationRequestContext({ metadata: {} } as never)).toThrow(ConfigurationError)
   })
 })

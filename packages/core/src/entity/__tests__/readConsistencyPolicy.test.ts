@@ -4,7 +4,7 @@ import { MAX_BOUNDED_STALE_LAG_MS } from "../../query/readConsistency"
 import { defineEntity } from "../defineEntity"
 import { assertEntityReadConsistency, DEFAULT_READ_CONSISTENCY_ROUTE, resolveReadConsistencyRoute } from "../readConsistencyPolicy"
 
-const bad = (config: unknown, pattern: RegExp) => expect(() => assertEntityReadConsistency("Widget", config), JSON.stringify(config)).toThrow(pattern)
+const bad = (config: unknown, pattern: RegExp | string) => expect(() => assertEntityReadConsistency("Widget", config), JSON.stringify(config)).toThrow(pattern)
 
 describe("readConsistency declaration", () => {
   it("accepts a well-formed policy, and none", () => {
@@ -16,9 +16,9 @@ describe("readConsistency declaration", () => {
   })
 
   it("refuses what an HTTP caller can never ask for or what is not a class", () => {
-    bad({ list: { allow: ["transaction"] } }, /not a class an HTTP caller may request/)
-    bad({ list: { allow: ["STRONG"] } }, /not a class/)
-    bad({ list: { allow: [{ class: "bounded-stale", maxLagMs: 1 }] } }, /not a class/)
+    bad({ list: { allow: ["transaction"] } }, 'Entity "Widget" readConsistency.list.allow lists "transaction", which an HTTP caller may not request. Fix: list only strong, session, eventual, bounded-stale.')
+    bad({ list: { allow: ["STRONG"] } }, 'Entity "Widget" readConsistency.list.allow lists "STRONG", which an HTTP caller may not request. Fix: list only strong, session, eventual, bounded-stale.')
+    bad({ list: { allow: [{ class: "bounded-stale", maxLagMs: 1 }] } }, 'Entity "Widget" readConsistency.list.allow lists "[object Object]", which an HTTP caller may not request. Fix: list only strong, session, eventual, bounded-stale.')
     bad({ list: { allow: ["strong", "strong"] } }, /twice/)
     bad({ list: { allow: "strong" } }, /must be an array/)
     bad({ list: {} }, /must be an array/)
@@ -31,8 +31,8 @@ describe("readConsistency declaration", () => {
     bad({ list: { allow: ["bounded-stale"], minLagMs: MAX_BOUNDED_STALE_LAG_MS + 1 } }, /minLagMs/)
     bad({ list: { allow: ["bounded-stale"], minLagMs: "1000" } }, /minLagMs/)
     bad({ list: { allow: ["bounded-stale"], minLagMs: Number.NaN } }, /minLagMs/)
-    bad({ list: { allow: ["strong"], minLagMs: 1000 } }, /without allowing bounded-stale/)
-    bad({ list: { allow: ["strong"], fallbackToPrimary: true } }, /without allowing bounded-stale/)
+    bad({ list: { allow: ["strong"], minLagMs: 1000 } }, 'Entity "Widget" readConsistency.list sets minLagMs or fallbackToPrimary but does not allow bounded-stale, so they would never apply. Fix: add "bounded-stale" to allow, or remove them.')
+    bad({ list: { allow: ["strong"], fallbackToPrimary: true } }, 'Entity "Widget" readConsistency.list sets minLagMs or fallbackToPrimary but does not allow bounded-stale, so they would never apply. Fix: add "bounded-stale" to allow, or remove them.')
     bad({ list: { allow: ["bounded-stale"], minLagMs: 1, fallbackToPrimary: "yes" } }, /fallbackToPrimary must be a boolean/)
   })
 
@@ -40,9 +40,9 @@ describe("readConsistency declaration", () => {
     bad({ list: { allow: ["strong"], maxLagMs: 1 } }, /unknown key "maxLagMs"/)
     bad({ create: { allow: ["strong"] } }, /unknown route "create"/)
     bad({ __proto__: null, update: { allow: [] } }, /unknown route/)
-    bad([], /invalid readConsistency/)
-    bad("strong", /invalid readConsistency/)
-    bad(null, /invalid readConsistency/)
+    bad([], 'Entity "Widget" has a readConsistency that is not an object. Fix: declare readConsistency as { list?: policy, detail?: policy }.')
+    bad("strong", 'Entity "Widget" has a readConsistency that is not an object. Fix: declare readConsistency as { list?: policy, detail?: policy }.')
+    bad(null, 'Entity "Widget" has a readConsistency that is not an object. Fix: declare readConsistency as { list?: policy, detail?: policy }.')
     bad({ list: [] }, /must be an object/)
     bad({ list: "strong" }, /must be an object/)
   })
@@ -97,7 +97,7 @@ describe("defineEntity readConsistency", () => {
   })
   it("refuses a malformed policy and a policy for a disabled route", () => {
     expect(() => defineEntity(input({ readConsistency: { list: { allow: ["bounded-stale"] } } }))).toThrow(ConfigurationError)
-    expect(() => defineEntity(input({ routes: { update: false, delete: false, detail: false }, readConsistency: { detail: { allow: ["strong"] } } }))).toThrow(/disabled detail route/)
-    expect(() => defineEntity(input({ routes: { update: false, delete: false, list: false }, readConsistency: { list: { allow: [] } } }))).toThrow(/disabled list route/)
+    expect(() => defineEntity(input({ routes: { update: false, delete: false, detail: false }, readConsistency: { detail: { allow: ["strong"] } } }))).toThrow('Entity "widget" declares readConsistency for the detail route, which is disabled, so the setting would never apply. Fix: enable the detail route or remove its readConsistency.')
+    expect(() => defineEntity(input({ routes: { update: false, delete: false, list: false }, readConsistency: { list: { allow: [] } } }))).toThrow('Entity "widget" declares readConsistency for the list route, which is disabled, so the setting would never apply. Fix: enable the list route or remove its readConsistency.')
   })
 })

@@ -40,11 +40,11 @@ describe("MySQL: READY requires the framework schema version check", () => {
     migrated: (datasourceKey) => createMySqlFrameworkSchemaCheck(pool(MIGRATED), { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     legacyScopes: (datasourceKey) => createMySqlLegacyIdempotencyScopeCheck(pool(MIGRATED), { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     missingRows: (datasourceKey) => createMySqlFrameworkSchemaCheck(pool(MISSING_ROWS), { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
-    missingRowsError: "MySQL framework schema is missing reference migrations: 0006_byte_exact_identifiers, 0007_schema_version (not recorded in xonava_schema_version)",
+    missingRowsError: "MySQL framework schema is missing reference migrations: 0006_byte_exact_identifiers, 0007_schema_version (not recorded in xonava_schema_version). Fix: apply the reference migrations.",
     beforeVersionTable: (datasourceKey) => createMySqlFrameworkSchemaCheck(pool(BEFORE_VERSION_TABLE), { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     migratedGuard: (datasourceKey) => createMySqlSchemaGuard(pool(MIGRATED), { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     beforeVersionTableGuard: (datasourceKey) => createMySqlSchemaGuard(pool(BEFORE_VERSION_TABLE), { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
-    beforeVersionTableError: `MySQL framework schema version table xonava_schema_version is missing; apply the reference migrations (missing: ${MYSQL_FRAMEWORK_MIGRATIONS.join(", ")})`,
+    beforeVersionTableError: `MySQL framework schema version table xonava_schema_version is missing, so the schema version cannot be verified (missing: ${MYSQL_FRAMEWORK_MIGRATIONS.join(", ")}). Fix: apply the reference migrations.`,
     // The version migration and every later reference file (each records itself).
     applyVersionMigration: () => applyShippedMySqlMigrations(pool(BEFORE_VERSION_TABLE), Number.POSITIVE_INFINITY, LAST_BEFORE_VERSION_TABLE),
   })

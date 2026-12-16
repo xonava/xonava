@@ -74,7 +74,7 @@ export function validateWorkflowList(args: ListWorkflowsArgs): ValidatedWorkflow
   if (args.workflowType !== undefined && (typeof args.workflowType !== "string" || args.workflowType.length === 0)) throw new ConfigurationError("Workflow type filter must be a non-empty string")
   let scope: WorkflowScopeMatch | undefined
   if (args.scope !== undefined) {
-    try { scope = workflowScopeMatch(validateExecutionScope(args.scope)) } catch (error) { throw new ConfigurationError("Workflow scope filter is not a valid execution scope", { cause: error }) }
+    try { scope = workflowScopeMatch(validateExecutionScope(args.scope)) } catch (error) { throw new ConfigurationError("Workflow scope filter is not a valid execution scope. Fix: pass { kind: \"tenant\", tenantId } or { kind: \"platform\" }", { cause: error }) }
   }
   return Object.freeze({ ...page, ...(args.status === undefined ? {} : { status: args.status }), ...(args.workflowType === undefined ? {} : { workflowType: args.workflowType }), ...(scope === undefined ? {} : { scope }) })
 }

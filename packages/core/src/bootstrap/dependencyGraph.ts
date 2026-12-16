@@ -22,10 +22,10 @@ export function resolveDependencyOrder(definitions: readonly FrameworkDefinition
     if (visiting.has(id)) {
       const start = stack.findIndex((frame) => frame.id === id)
       if (incomingAllowsCycle && stack.slice(start + 1).every((frame) => frame.incomingAllowsCycle)) return
-      throw new ConfigurationError(`unsupported definition dependency cycle at ${id}`)
+      throw new ConfigurationError(`Definition dependency cycle detected at ${id}, so no valid load order exists. Fix: remove one of the references that make ${id} depend on itself.`)
     }
     const definition = byId.get(id)
-    if (!definition) throw new ConfigurationError(`missing definition reference ${id}`)
+    if (!definition) throw new ConfigurationError(`Definition ${id} is referenced but not registered. Fix: register ${id}, or remove the reference to it.`)
     visiting.add(id)
     stack.push({ id, incomingAllowsCycle, references: definition.references ?? [], next: 0 })
   }
@@ -37,9 +37,9 @@ export function resolveDependencyOrder(definitions: readonly FrameworkDefinition
         const reference = frame.references[frame.next++]!
         const targetId = `${reference.kind}:${reference.key}`
         const target = byId.get(targetId)
-        if (!target) throw new ConfigurationError(`missing definition reference ${targetId} from ${frame.id}`)
+        if (!target) throw new ConfigurationError(`Definition ${frame.id} references ${targetId}, which is not registered. Fix: register ${targetId}, or remove the reference.`)
         if (reference.minimumVersion !== undefined && target.definitionVersion < reference.minimumVersion) {
-          throw new ConfigurationError(`definition ${targetId} version ${target.definitionVersion} is below required ${reference.minimumVersion}`)
+          throw new ConfigurationError(`Definition ${targetId} is at version ${target.definitionVersion}, below the version ${reference.minimumVersion} that a dependent requires. Fix: register ${targetId} at version ${reference.minimumVersion} or later, or lower the minimumVersion of the dependent.`)
         }
         enter(targetId, reference.allowCycle === true)
         continue
