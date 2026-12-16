@@ -29,7 +29,7 @@ function base() {
 describe("P1-14 hook lifecycle hardening", () => {
   it("rejects unknown hook names", () => {
     const input = { ...base(), crud: { list: { before: async () => undefined, after: async ({ result }: never) => result } as never } }
-    expect(() => validateEntity(input as never, routes)).toThrow(/invalid hook/)
+    expect(() => validateEntity(input as never, routes)).toThrow(/declares hook "\w+", which route "\w+" does not support/)
   })
 
   it("accepts canonical lifecycle hook names", () => {
@@ -53,7 +53,7 @@ describe("P1-14 hook lifecycle hardening", () => {
 
   it("rejects unknown hook name for route", () => {
     const input = { ...base(), crud: { list: { transform: async () => undefined } } }
-    expect(() => validateEntity(input as never, routes)).toThrow(/invalid hook/)
+    expect(() => validateEntity(input as never, routes)).toThrow(/declares hook "\w+", which route "\w+" does not support/)
   })
 
   it("rejects non-function hook value", () => {
@@ -66,7 +66,7 @@ describe("P1-14 hook lifecycle hardening", () => {
       ...base(),
       crud: { list: { before: async () => undefined, transformQuery: async () => undefined } as never },
     }
-    expect(() => validateEntity(input as never, routes)).toThrow(/invalid hook/)
+    expect(() => validateEntity(input as never, routes)).toThrow(/declares hook "\w+", which route "\w+" does not support/)
   })
 
   it("rejects unknown after hook name", () => {
@@ -74,12 +74,12 @@ describe("P1-14 hook lifecycle hardening", () => {
       ...base(),
       crud: { create: { after: async () => undefined, projectCommittedResult: async () => undefined } as never },
     }
-    expect(() => validateEntity(input as never, routes)).toThrow(/invalid hook/)
+    expect(() => validateEntity(input as never, routes)).toThrow(/declares hook "\w+", which route "\w+" does not support/)
   })
 
   it("rejects invalid hook name afterCommit on read routes", () => {
     const input = { ...base(), crud: { list: { afterCommit: async () => undefined } } }
-    expect(() => validateEntity(input as never, routes)).toThrow(/invalid hook/)
+    expect(() => validateEntity(input as never, routes)).toThrow(/declares hook "\w+", which route "\w+" does not support/)
   })
 
   it("defineEntity integration rejects invalid hook name", () => {
@@ -88,7 +88,7 @@ describe("P1-14 hook lifecycle hardening", () => {
         ...base(),
         crud: { list: { invalidHook: async () => undefined } as never },
       } as never),
-    ).toThrow(/invalid hook/)
+    ).toThrow(/declares hook "\w+", which route "\w+" does not support/)
   })
 
   it("validateEntity rejects invalid crud shape (non-object)", () => {

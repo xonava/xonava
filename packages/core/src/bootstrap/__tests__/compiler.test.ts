@@ -55,7 +55,7 @@ describe("bootstrap compiler", () => {
     expect(plan.readiness.requirements.map((requirement) => requirement.key)).toEqual(["database", "framework-schema-version:primary", "framework-idempotency-scopes:primary"])
     const runtime = new FrameworkRuntimeRegistry(plan, registry).bind("clock", {})
     expect(() => runtime.ready()).toThrow('Framework is not ready: readiness requirements are unmet (database, framework-schema-version:primary, framework-idempotency-scopes:primary). Fix: run the startup checks for these requirements and pass them to readyAfterStartupChecks.')
-    expect(() => runtime.ready(new Set(["database"]))).toThrow("framework readiness requirements missing: framework-schema-version:primary, framework-idempotency-scopes:primary")
+    expect(() => runtime.ready(new Set(["database"]))).toThrow('Framework is not ready: readiness requirements are unmet (framework-schema-version:primary, framework-idempotency-scopes:primary). Fix: run the startup checks for these requirements and pass them to readyAfterStartupChecks.')
     await runtime.readyAfterStartupChecks({ satisfiedReadiness: new Set(["database"]), startupChecks: [{ key: frameworkSchemaCheckKey("primary"), check: async () => undefined }, { key: "framework-idempotency-scopes:primary", check: async () => undefined }] })
     expect(registry.state).toBe("READY")
   })

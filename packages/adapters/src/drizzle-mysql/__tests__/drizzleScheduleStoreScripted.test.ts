@@ -50,7 +50,7 @@ describe("MySQL schedule store", () => {
     await expect(failing.store.claimDueSchedules(claimArgs)).rejects.toBe(boom)
     expect(failing.events).toEqual(["begin", "rollback", "release"])
     const { store, calls } = build(() => [])
-    await expect(store.claimDueSchedules({ ...claimArgs, workerId: "w".repeat(101) })).rejects.toThrow("workerId exceeds")
+    await expect(store.claimDueSchedules({ ...claimArgs, workerId: "w".repeat(101) })).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
     for (const patch of [{ limit: 0 }, { limit: 1.5 }, { leaseDurationMs: -1 }, { leaseDurationMs: Number.NaN }]) expect(await store.claimDueSchedules({ ...claimArgs, ...patch })).toEqual([])
     expect(calls).toEqual([])
   })
@@ -75,7 +75,7 @@ describe("MySQL schedule store", () => {
     expect(await store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), extendByMs: 500 })).toBe(true)
     expect(await store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), extendByMs: 0 })).toBe(false)
     expect(await store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), extendByMs: Number.POSITIVE_INFINITY })).toBe(false)
-    await expect(store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w".repeat(101), "ct"), extendByMs: 1 })).rejects.toThrow("workerId exceeds")
+    await expect(store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w".repeat(101), "ct"), extendByMs: 1 })).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
     expect(await build(() => header(0)).store.renewScheduleLease({ now: new Date(), scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), extendByMs: 500 })).toBe(false)
   })
 

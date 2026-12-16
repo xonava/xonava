@@ -136,7 +136,7 @@ describe("defineDrizzleEntity: field types", () => {
   it("leaves a decimal column without precision to defineEntity's own check", () => {
     const table = pg.pgTable("decimals", { id: pg.text("id").primaryKey(), amount: pg.numeric("amount") })
     expect(configurationError(() => definePg(table, { ...READ_ONLY, entity: { name: "decimals" } })).message)
-      .toBe('Entity "decimals" has invalid decimal precision/scale for "amount".')
+      .toBe('Entity "decimals" decimal field "amount" has an invalid precision or scale. Fix: declare precision of at least 1 and a scale between 0 and the precision.')
   })
 })
 
@@ -168,7 +168,7 @@ describe("defineDrizzleEntity: primary key, tenant and version fields", () => {
   it("leaves an entity.primaryKey that is not a column to defineEntity's own check", () => {
     const table = pg.pgTable("bad_key", { id: pg.text("id").primaryKey() })
     expect(configurationError(() => definePg(table, { ...READ_ONLY, entity: { name: "badKey", primaryKey: "nope" as never } })).message)
-      .toBe('Entity "badKey" references unknown primary key "nope".')
+      .toBe('Entity "badKey" references unknown primary key "nope", which is not a declared field. Fix: use a field name from entity.fields.')
   })
 
   const tenantTable = pg.pgTable("tenant_rows", { id: pg.text("id").primaryKey(), tenantId: pg.text("tenant_id").notNull(), ownerId: pg.text("owner_id").notNull() })
@@ -192,12 +192,12 @@ describe("defineDrizzleEntity: primary key, tenant and version fields", () => {
   it("leaves a tenant-scoped table without tenantId to defineEntity's own check", () => {
     const table = pg.pgTable("no_tenant", { id: pg.text("id").primaryKey() })
     expect(configurationError(() => definePg(table, { ...READ_ONLY, entityScope: { kind: "tenant" }, entity: { name: "noTenant" } })).message)
-      .toBe('Entity "noTenant" requests tenant scoping but declares no tenantField.')
+      .toBe('Entity "noTenant" requests tenant scoping but declares no tenantField, so rows could not be tied to a tenant. Fix: set entity.tenantField to the tenant column, or use another entityScope.')
   })
 
   it("leaves an explicit tenant field on an entity that is not tenant-scoped to defineEntity's own check", () => {
     expect(configurationError(() => definePg(tenantTable, { ...READ_ONLY, entity: { name: "tenantRows", tenantField: "tenantId" } })).message)
-      .toBe('Entity "tenantRows" declares tenantField "tenantId" but entityScope is not tenant. Remove tenantField if this entity is not tenant-scoped.')
+      .toBe('Entity "tenantRows" declares tenantField "tenantId" but entityScope is not tenant, so the field would never be enforced. Fix: remove tenantField, or set entityScope to tenant.')
   })
 
   const versioned = pg.pgTable("versioned", { id: pg.text("id").primaryKey(), version: pg.integer("version").notNull(), rev: pg.integer("rev").notNull() })
@@ -230,7 +230,7 @@ describe("defineDrizzleEntity: primary key, tenant and version fields", () => {
 
   it("leaves conflicting version fields to defineEntity's own check", () => {
     expect(configurationError(() => definePg(versioned, { ...READ_ONLY, optimisticConcurrency: { versionField: "rev" }, entity: { name: "versioned", versionField: "version" } })).message)
-      .toBe('Entity "versioned" has conflicting concurrency version fields.')
+      .toBe('Entity "versioned" names two different version fields in entity.versionField and optimisticConcurrency.versionField. Fix: declare the version field once, or make both name the same field.')
   })
 
   it("passes descriptor options other than fields and keys through to the entity", () => {
@@ -307,7 +307,7 @@ describe("defineDrizzleEntity: result and registration", () => {
     const registry = new PgRegistry()
     definePg(table, { ...options, registry, entity: { name: "project" } })
     expect(configurationError(() => definePg(table, { ...options, cache: false, registry, entity: { name: "project" } })).message)
-      .toBe('Entity "project" is already registered in the Drizzle entity registry.')
+      .toBe('Entity "project" is already registered in the Drizzle entity registry, so a second registration would replace its mapping. Fix: register each entity key once.')
   })
 })
 

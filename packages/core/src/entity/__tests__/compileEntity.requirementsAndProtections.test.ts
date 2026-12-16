@@ -170,7 +170,7 @@ describe("dependency assertion", () => {
 
   it("lists every missing dependency in declaration order", () => {
     expect(missing({})).toBe(
-      'Entity "person" is missing runtime dependencies: cacheAdapter, auditSinkFactory, outboxSinkFactory, rateLimitStore, idempotencyPort, searchPorts.search, runtimeCapabilities.cache.',
+      'Entity "person" is missing runtime dependencies: cacheAdapter, auditSinkFactory, outboxSinkFactory, rateLimitStore, idempotencyPort, searchPorts.search, runtimeCapabilities.cache. Fix: bind them when composing the runtime.',
     )
   })
 
@@ -183,21 +183,21 @@ describe("dependency assertion", () => {
     ["searchPorts", "searchPorts.search"],
     ["runtimeCapabilities", "runtimeCapabilities.cache"],
   ] as const)("reports only %s when only it is missing", (key, label) => {
-    expect(missing(without(key))).toBe(`Entity "person" is missing runtime dependencies: ${label}.`)
+    expect(missing(without(key))).toBe(`Entity "person" is missing runtime dependencies: ${label}. Fix: bind them when composing the runtime.`)
   })
 
   it("treats falsy dependencies as missing", () => {
     for (const key of ["cacheAdapter", "auditSinkFactory", "outboxSinkFactory", "rateLimitStore", "idempotencyPort"] as const) {
-      expect(missing({ ...complete(), [key]: undefined })).toBe(`Entity "person" is missing runtime dependencies: ${key}.`)
-      expect(missing({ ...complete(), [key]: null })).toBe(`Entity "person" is missing runtime dependencies: ${key}.`)
+      expect(missing({ ...complete(), [key]: undefined })).toBe(`Entity "person" is missing runtime dependencies: ${key}. Fix: bind them when composing the runtime.`)
+      expect(missing({ ...complete(), [key]: null })).toBe(`Entity "person" is missing runtime dependencies: ${key}. Fix: bind them when composing the runtime.`)
     }
     expect(missing({ ...complete(), runtimeCapabilities: { deferredExecution: true, cache: false } })).toBe(
-      'Entity "person" is missing runtime dependencies: runtimeCapabilities.cache.',
+      'Entity "person" is missing runtime dependencies: runtimeCapabilities.cache. Fix: bind them when composing the runtime.',
     )
   })
 
   it("requires a search port whose capability key matches", () => {
-    const expected = 'Entity "person" is missing runtime dependencies: searchPorts.search.'
+    const expected = 'Entity "person" is missing runtime dependencies: searchPorts.search. Fix: bind them when composing the runtime.'
     expect(missing({ ...complete(), searchPorts: {} })).toBe(expected)
     expect(missing({ ...complete(), searchPorts: { search: { capability: { portKey: "other" } } as never } })).toBe(expected)
     expect(missing({ ...complete(), searchPorts: { other: searchPort } })).toBe(expected)
@@ -305,7 +305,7 @@ describe("compiled audit", () => {
           audit: { resource: "p", fieldClassification: { name: "hide" } },
         }),
       ),
-    ).toBe('Entity "person" has an invalid audit classification for "name".')
+    ).toBe('Entity "person" audit configuration has an unknown classification for "name". Fix: use public, internal, confidential or restricted.')
   })
 
   it("keeps the audit definition free of a classification map when nothing is classified", () => {
@@ -421,7 +421,7 @@ describe("compiled cache, idempotency, pagination and rate quota", () => {
   })
 
   it("rejects invalid query limits with a configuration error before the budget is compiled", () => {
-    expect(messageOf(() => define({ queryLimits: { maxPredicateDepth: 0 } }))).toBe('Entity "person" has an invalid query limit for maxPredicateDepth.')
-    expect(messageOf(() => define({ queryLimits: { unknown: 1 } }))).toBe('Entity "person" declares unknown query limit unknown.')
+    expect(messageOf(() => define({ queryLimits: { maxPredicateDepth: 0 } }))).toBe('Entity "person" query limit "maxPredicateDepth" is not a positive safe integer. Fix: set it to a whole number of at least 1.')
+    expect(messageOf(() => define({ queryLimits: { unknown: 1 } }))).toBe('Entity "person" declares unknown query limit "unknown". Fix: remove it or use a limit the framework defines (see DEFAULT_QUERY_BUDGET, maxSearchableColumns, maxOffset).')
   })
 })

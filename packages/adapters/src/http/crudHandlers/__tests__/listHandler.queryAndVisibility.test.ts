@@ -142,7 +142,7 @@ describe("list route availability and wiring", () => {
   it("requires the list route binding when the route is enabled", () => {
     const base = canonicalRequestNormalization(trustedSession(), MODULE_KEY)
     const options = baseOptions({ requestNormalization: { ...base, routeBindings: {} } })
-    expect(() => createListHandler(sharedOf(options, { routes: { list: true } }))).toThrow(new ConfigurationError(`CRUD handler for "${MODULE_KEY}" has no route binding "list"`))
+    expect(() => createListHandler(sharedOf(options, { routes: { list: true } }))).toThrow(new ConfigurationError(`CRUD handler for "${MODULE_KEY}" has no route binding "list", so no request can reach it. Fix: add a route binding with that key to the normalization, or disable the route.`))
   })
 
   it("validates the cursor lifetime at construction", () => {

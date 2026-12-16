@@ -108,10 +108,10 @@ export function validateEntity<
       throw new ConfigurationError(`Entity "${entityName}" references unknown ${label} "${String(value)}", which is not a declared field. Fix: use a field name from entity.fields.`)
     }
   }
-  const validateFieldList = (values: readonly string[] | undefined, label: string) => {
+  const validateFieldList = (values: readonly string[] | undefined, label: string, listName: string) => {
     if (!values) return
     if (new Set(values).size !== values.length) {
-      throw new ConfigurationError(`Entity "${entityName}" lists the same ${label} more than once. Fix: list each ${label} once.`)
+      throw new ConfigurationError(`Entity "${entityName}" lists a field more than once in ${listName}. Fix: list each field in ${listName} once.`)
     }
     for (const value of values) requireField(value, `${label} field`)
   }
@@ -174,10 +174,10 @@ export function validateEntity<
     }
   }
   if (input.entityScope.kind === "application") requireField(input.entityScope.field, "application scope field")
-  validateFieldList(input.entity.immutableFields, "immutable fields")
-  validateFieldList(input.searchableColumns, "searchable")
-  validateFieldList(input.filterableColumns, "filterable")
-  validateFieldList(input.sortableColumns, "sortable")
+  validateFieldList(input.entity.immutableFields, "immutable", "entity.immutableFields")
+  validateFieldList(input.searchableColumns, "searchable", "searchableColumns")
+  validateFieldList(input.filterableColumns, "filterable", "filterableColumns")
+  validateFieldList(input.sortableColumns, "sortable", "sortableColumns")
   requireText(input.persistenceSource ?? "primary", "persistence source")
   for (const [field, classification] of Object.entries(input.dataClassification ?? {})) {
     requireField(field, "data classification field")

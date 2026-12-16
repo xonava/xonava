@@ -64,7 +64,7 @@ describe("validateEntity", () => {
   })
 
   it("validates rate-limit shape and field lists", () => {
-    expect(() => validateEntity({ ...validInput(), searchableColumns: ["name", "name"] }, { list: true, detail: true, create: true, update: true, delete: true })).toThrow('Entity "person" lists the same searchable more than once. Fix: list each searchable once.')
-    expect(() => validateEntity({ ...validInput(), rateLimit: { list: { max: 0, timeWindow: 60, consistency: "atomic" } } }, { list: true, detail: true, create: true, update: true, delete: true })).toThrow("rate-limit max")
+    expect(() => validateEntity({ ...validInput(), searchableColumns: ["name", "name"] }, { list: true, detail: true, create: true, update: true, delete: true })).toThrow('Entity "person" lists a field more than once in searchableColumns. Fix: list each field in searchableColumns once.')
+    expect(() => validateEntity({ ...validInput(), rateLimit: { list: { max: 0, timeWindow: 60, consistency: "atomic" } } }, { list: true, detail: true, create: true, update: true, delete: true })).toThrow('Entity "person" rate limit for list has an invalid max. Fix: set max to a positive integer.')
   })
 })

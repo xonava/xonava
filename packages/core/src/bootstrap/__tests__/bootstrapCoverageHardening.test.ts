@@ -37,7 +37,7 @@ describe("bootstrap boundary hardening", () => {
     expect(() => compiledRouteBindingRef({ ...route, routeKey: " " })).toThrow('Compiled route binding refused: its routeKey is empty or its definitionVersion is not a positive integer, so the route cannot be identified. Fix: give the binding a non-empty routeKey and a definitionVersion of at least 1.')
     expect(() => compiledRouteBindingRef({ ...route, definitionVersion: 0 })).toThrow('Compiled route binding refused: its routeKey is empty or its definitionVersion is not a positive integer, so the route cannot be identified. Fix: give the binding a non-empty routeKey and a definitionVersion of at least 1.')
     expect(() => compiledRouteBindingRef({ ...route, definitionVersion: 1.5 })).toThrow('Compiled route binding refused: its routeKey is empty or its definitionVersion is not a positive integer, so the route cannot be identified. Fix: give the binding a non-empty routeKey and a definitionVersion of at least 1.')
-    expect(() => compiledRouteBindingRef({ ...route, operationKey: " " })).toThrow(/operation identity is invalid/)
+    expect(() => compiledRouteBindingRef({ ...route, operationKey: " " })).toThrow('Compiled route binding refused: its operationKey is empty, so no operation can be bound. Fix: set operationKey to the key of a registered operation.')
   })
 
   it("reports readiness requirements without exposing mutable plan state", () => {
@@ -60,11 +60,11 @@ describe("bootstrap boundary hardening", () => {
     expect(() => runtime.bind("clock", null)).toThrow(/provide a value/)
     expect(() => runtime.ready(new Set(["database"]))).toThrow('Runtime cannot become READY: required binding clock is missing. Fix: bind clock before calling ready, or mark the requirement optional.')
     runtime.bind("clock", { now: 1 })
-    expect(() => runtime.bind("clock", {})).toThrow(/duplicate/)
+    expect(() => runtime.bind("clock", {})).toThrow('Runtime binding clock is bound twice. Fix: bind each port key once.')
     expect(() => runtime.ready()).toThrow(/readiness/)
     runtime.ready(new Set(["database"]))
     expect(runtime.get<{ now: number }>("clock")).toEqual({ now: 1 })
-    expect(() => runtime.get("telemetry")).toThrow(/unknown runtime binding/)
+    expect(() => runtime.get("telemetry")).toThrow('Runtime binding telemetry was requested but never bound. Fix: bind telemetry during bootstrap.')
     expect(() => runtime.bind("late", {})).toThrow(/bindings are sealed/)
     expect(registry.state).toBe("READY")
   })
@@ -81,10 +81,10 @@ describe("bootstrap boundary hardening", () => {
     const snapshot = registry.snapshot()
     expect(Object.isFrozen(snapshot)).toBe(true)
     expect(Object.isFrozen(snapshot[0])).toBe(true)
-    expect(() => registry.transition("RESOLVING", "COMPILING")).toThrow(/expected RESOLVING, found OPEN/)
-    expect(() => registry.transition("OPEN", "SEALED")).toThrow(/illegal registry transition/)
+    expect(() => registry.transition("RESOLVING", "COMPILING")).toThrow('Registry transition refused: it expected state RESOLVING but the registry is OPEN. Fix: run bootstrap phases in order (normalize, resolve, compile, seal, ready) and only once.')
+    expect(() => registry.transition("OPEN", "SEALED")).toThrow('Registry transition OPEN -> SEALED is not allowed, because phases only advance one step. Fix: run bootstrap phases in order.')
     registry.transition("OPEN", "NORMALIZING")
-    expect(() => registry.register(definition("late"))).toThrow(/registration is closed/)
+    expect(() => registry.register(definition("late"))).toThrow('Definition registration refused: the registry is NORMALIZING and only accepts definitions while it is OPEN. Fix: register every definition before the runtime is compiled and sealed.')
   })
 
   it("orders dependency graphs and rejects missing, stale, and unsafe cyclic references", () => {
@@ -97,11 +97,11 @@ describe("bootstrap boundary hardening", () => {
     expect(() => resolveDependencyOrder([
       definition("a", [{ kind: "entity", key: "b", minimumVersion: 2 }]),
       definition("b"),
-    ])).toThrow(/below required 2/)
+    ])).toThrow('Definition entity:b is at version 1, below the version 2 that a dependent requires. Fix: register entity:b at version 2 or later, or lower the minimumVersion of the dependent.')
     expect(() => resolveDependencyOrder([
       definition("a", [{ kind: "entity", key: "b" }]),
       definition("b", [{ kind: "entity", key: "a" }]),
-    ])).toThrow(/unsupported definition dependency cycle/)
+    ])).toThrow('Definition dependency cycle detected at entity:a, so no valid load order exists. Fix: remove one of the references that make entity:a depend on itself.')
     expect(resolveDependencyOrder([
       definition("a", [{ kind: "entity", key: "b", allowCycle: true }]),
       definition("b", [{ kind: "entity", key: "a", allowCycle: true }]),

@@ -48,7 +48,7 @@ describe("EV1 event contracts", () => {
     expect(() => defineEvent({ type: " ", versions: [{ version: 1, validate: value => value }] })).toThrow(/non-empty/)
     expect(() => defineEvent({ type: "invoice.created", versions: [] })).toThrow(/declare a version/)
     expect(() => defineEvent({ type: "invoice.created", versions: [{ version: 0, validate: value => value }] })).toThrow('Event invoice.created declares a version that is not a positive integer or is listed twice. Fix: give each version a unique positive integer.')
-    expect(() => defineEvent({ type: "invoice.created", versions: [{ version: 1, validate: value => value }, { version: 1, validate: value => value }] })).toThrow(/duplicate/)
+    expect(() => defineEvent({ type: "invoice.created", versions: [{ version: 1, validate: value => value }, { version: 1, validate: value => value }] })).toThrow('Event invoice.created declares a version that is not a positive integer or is listed twice. Fix: give each version a unique positive integer.')
   })
   it("rejects malformed consumer definitions and deduplicates accepted versions", () => {
     const valid = { key: "ledger", definitionVersion: 1, eventType: "invoice.created", acceptedPayloadVersions: [1, 1, 2], authority: "event-provenance" as const, retry: { maxAttempts: 2, delayMs: () => 0 }, transaction: { mode: "at-least-once-idempotent" as const } }
@@ -63,10 +63,10 @@ describe("EV1 event contracts", () => {
     const definition = defineEvent({ type: "invoice.created", versions: [{ version: 1, validate: value => value }, { version: 2, validate: value => value }] })
     const registry = new EventRegistry().register(definition)
     expect(() => registry.register(definition)).toThrow('Event type invoice.created is registered twice. Fix: register each event type once.')
-    expect(() => registry.validate({ ...base, eventType: "unknown", payload: {} } as never)).toThrow(/Unknown/)
-    expect(() => registry.validate({ ...base, payloadVersion: 3, payload: {} } as never)).toThrow(/Unsupported/)
+    expect(() => registry.validate({ ...base, eventType: "unknown", payload: {} } as never)).toThrow('Event type unknown is not registered, so it cannot be decoded. Fix: register its definition with the event registry.')
+    expect(() => registry.validate({ ...base, payloadVersion: 3, payload: {} } as never)).toThrow('Event invoice.created version 3 is not supported by its definition. Fix: add that version to the definition, with an upcaster to the current one.')
     expect(() => registry.upcast({ ...base, payload: {} } as never, 3)).toThrow(/target version/)
-    expect(() => registry.upcast({ ...base, payload: {} } as never, 2)).toThrow(/Missing event upcaster/)
-    expect(() => registry.upcast({ ...base, payloadVersion: 2, payload: {} } as never, 1)).toThrow(/downcast/)
+    expect(() => registry.upcast({ ...base, payload: {} } as never, 2)).toThrow('Event upcast refused: there is no upcaster for 1->2, so the payload cannot move forward. Fix: register an upcaster for that step.')
+    expect(() => registry.upcast({ ...base, payloadVersion: 2, payload: {} } as never, 1)).toThrow('Event upcast refused: payload version 2 cannot move down to 1, because upcasters only go forward. Fix: request a version at or above the payload version.')
   })
 })

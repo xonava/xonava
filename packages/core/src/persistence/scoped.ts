@@ -172,7 +172,7 @@ function normalizeTenantRecord<T extends { tenantId?: string | null }>(
 ): T & { tenantId: string } {
   if (record.tenantId != null && record.tenantId !== tenantId) {
     throw new TenantScopeViolationError(
-      `Batch refused: a ${kind} belongs to a different tenant than the batch. Fix: stage the ${kind} through the persistence provider of its own tenant.`,
+      `Batch refused: ${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind} belongs to a different tenant than the batch. Fix: stage the ${kind} through the persistence provider of its own tenant.`,
     )
   }
   return { ...record, tenantId }
@@ -186,7 +186,7 @@ function normalizeTenantRecord<T extends { tenantId?: string | null }>(
 function normalizeTenantOutboxRecord(record: OutboxRecord, tenantId: string): OutboxRecord & { tenantId: string } {
   const scope: unknown = record.scope
   if (!scope || typeof scope !== "object" || (scope as { kind?: unknown }).kind !== "tenant" || (scope as { tenantId?: unknown }).tenantId !== tenantId) {
-    throw new TenantScopeViolationError(`Batch refused: an outbox record belongs to a different tenant than the batch. Fix: stage the record through the persistence provider of its own tenant.`)
+    throw new TenantScopeViolationError(`Batch refused: an outbox record belongs to a different tenant than the batch. Fix: stage the outbox record through the persistence provider of its own tenant.`)
   }
   const expectedScopeId = encodeExecutionScopeId({ kind: "tenant", tenantId })
   if (record.scopeId !== expectedScopeId) {

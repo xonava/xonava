@@ -32,7 +32,7 @@ describe("assertObjectRequestActive", () => {
     for (const deadline of [Number.NaN, Number.POSITIVE_INFINITY]) {
       try { assertObjectRequestActive({ deadline }) } catch (e) {
         expect(e).toBeInstanceOf(RuntimeCapabilityError)
-        expect((e as RuntimeCapabilityError).message).toBe("Object request deadline is invalid")
+        expect((e as RuntimeCapabilityError).message).toBe("Object request deadline is invalid: it must be a finite timestamp. Fix: pass a deadline in epoch milliseconds.")
         expect((e as RuntimeCapabilityError).details).toEqual({ deadline })
         continue
       }
@@ -67,7 +67,7 @@ describe("validateObjectKey and requireObjectStore", () => {
     const bad = (value: unknown) => {
       try { requireObjectStore(value as never) } catch (e) {
         expect(e).toBeInstanceOf(RuntimeCapabilityError)
-        expect((e as RuntimeCapabilityError).message).toBe("ObjectStore capability is not available")
+        expect((e as RuntimeCapabilityError).message).toBe("ObjectStore capability is not available, so the object operation is refused. Fix: bind an object store when composing the runtime.")
         expect((e as RuntimeCapabilityError).details).toEqual({ capability: "objectStore" })
         return
       }

@@ -65,13 +65,13 @@ describe("planWorkflowMigration", () => {
   })
 
   it("refuses a target that is not registered, even when an upcaster chain exists", () => {
-    expect(() => planWorkflowMigration({ instance: instance(), registry: registry([1]), toVersion: 2 })).toThrow(/Unknown workflow definition: order@2/)
+    expect(() => planWorkflowMigration({ instance: instance(), registry: registry([1]), toVersion: 2 })).toThrow(/Workflow migration refused: order@2 is not registered\. Fix: register that definition version/)
   })
 
   it("refuses a migration without an upcaster", () => {
     expect(() => planWorkflowMigration({ instance: instance(), registry: registry([1, 2], []), toVersion: 2 })).toThrow('Workflow upcast refused: there is no upcaster for order@1->2, so stored state cannot move forward. Fix: register an upcaster for that step.')
     // A gap in the chain is refused as well: 1->2 exists but 2->3 does not.
-    expect(() => planWorkflowMigration({ instance: instance(), registry: registry([1, 2, 3], [toCents]), toVersion: 3 })).toThrow(/Missing workflow upcaster: order@2->3/)
+    expect(() => planWorkflowMigration({ instance: instance(), registry: registry([1, 2, 3], [toCents]), toVersion: 3 })).toThrow('Workflow upcast refused: there is no upcaster for order@2->3, so stored state cannot move forward. Fix: register an upcaster for that step.')
   })
 
   it("refuses upcast state the target does not decode", () => {
@@ -91,8 +91,8 @@ describe("planWorkflowMigration", () => {
     narrow.register(defineWorkflow({ type: "order", version: 1, initialStep: "pay", steps: { pay: step("pay") }, decodeVariables: decode }))
     narrow.register(defineWorkflow({ type: "order", version: 2, initialStep: "ship", steps: { ship: step("ship"), audit: step("audit") }, decodeVariables: decode }))
     expect(() => planWorkflowMigration({ instance: instance({ currentStep: "pay" }), registry: narrow, toVersion: 2 })).toThrow('Workflow migration refused: order@2 does not define the current step "pay", so the instance could not continue. Fix: keep the step in the new version, or move the instance when it is at a step both versions define.')
-    expect(() => planWorkflowMigration({ instance: instance({ currentStep: "ship", compensationStack: ["ship"] }), registry: narrow, toVersion: 2 })).toThrow(/cannot compensate step: ship/)
-    expect(() => planWorkflowMigration({ instance: instance({ currentStep: "ship", compensationStack: ["gone"] }), registry: narrow, toVersion: 2 })).toThrow(/cannot compensate step: gone/)
+    expect(() => planWorkflowMigration({ instance: instance({ currentStep: "ship", compensationStack: ["ship"] }), registry: narrow, toVersion: 2 })).toThrow('Workflow migration refused: order@2 cannot compensate step "ship", which the instance already ran. Fix: keep the step with a compensate handler in the new version.')
+    expect(() => planWorkflowMigration({ instance: instance({ currentStep: "ship", compensationStack: ["gone"] }), registry: narrow, toVersion: 2 })).toThrow('Workflow migration refused: order@2 cannot compensate step "gone", which the instance already ran. Fix: keep the step with a compensate handler in the new version.')
     // An inherited property is not a step.
     expect(() => planWorkflowMigration({ instance: instance({ currentStep: "constructor" }), registry: narrow, toVersion: 2 })).toThrow(/does not define the current step/)
   })
@@ -205,7 +205,7 @@ describe("startRegisteredWorkflow", () => {
   })
   it("refuses an unregistered version or type and an undefined initial step before the store is called", async () => {
     const store = { start: vi.fn(async () => instance()) }
-    await expect(startRegisteredWorkflow({ store, registry: registry([1]) }, input())).rejects.toThrow(/Unknown workflow definition: order@2/)
+    await expect(startRegisteredWorkflow({ store, registry: registry([1]) }, input())).rejects.toThrow(/Workflow start refused: order@2 is not registered\. Fix: register that definition version/)
     await expect(startRegisteredWorkflow({ store, registry: registry() }, input({ workflowType: "other" }))).rejects.toThrow(WorkflowVersionError)
     await expect(startRegisteredWorkflow({ store, registry: registry() }, input({ initialStep: "constructor" }))).rejects.toThrow(/does not define the initial step/)
     await expect(startRegisteredWorkflow({ store, registry: registry() }, input({ initialStep: "nope" }))).rejects.toThrow(WorkflowVersionError)

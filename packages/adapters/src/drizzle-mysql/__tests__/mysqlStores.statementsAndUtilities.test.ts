@@ -452,9 +452,9 @@ describe("MySQL collation and session assertions", () => {
   it("skips columns without a collation and names the failing column and collation", async () => {
     await expect(assertMySqlBinaryCollation(recording([{ name: "n" }]).db, "tbl", ["n"])).resolves.toBeUndefined()
     await expect(assertMySqlBinaryCollation(recording([{ name: "n", collation: null, pad: null }]).db, "tbl", ["n"])).resolves.toBeUndefined()
-    await expect(assertMySqlBinaryCollation(recording([]).db, "tbl", ["gone"])).rejects.toThrow(new ConfigurationError("Column tbl.gone does not exist"))
-    await expect(assertMySqlBinaryCollation(recording([{ name: "a", collation: "utf8mb4_general_ci", pad: "NO PAD" }]).db, "tbl", ["a"])).rejects.toThrow(new ConfigurationError("Column tbl.a uses non-binary collation utf8mb4_general_ci; predicates would ignore case"))
-    await expect(assertMySqlBinaryCollation(recording([{ name: "a", collation: "utf8mb4_bin", pad: "PAD SPACE" }]).db, "tbl", ["a"])).rejects.toThrow(new ConfigurationError("Column tbl.a uses PAD SPACE collation utf8mb4_bin; predicates would ignore trailing spaces (use utf8mb4_0900_bin)"))
+    await expect(assertMySqlBinaryCollation(recording([]).db, "tbl", ["gone"])).rejects.toThrow(new ConfigurationError("Column tbl.gone does not exist, so predicates on it cannot run. Fix: create the column, or correct the column map."))
+    await expect(assertMySqlBinaryCollation(recording([{ name: "a", collation: "utf8mb4_general_ci", pad: "NO PAD" }]).db, "tbl", ["a"])).rejects.toThrow(new ConfigurationError("Column tbl.a uses non-binary collation utf8mb4_general_ci; predicates would ignore case. Fix: alter the column to a binary collation such as utf8mb4_0900_bin."))
+    await expect(assertMySqlBinaryCollation(recording([{ name: "a", collation: "utf8mb4_bin", pad: "PAD SPACE" }]).db, "tbl", ["a"])).rejects.toThrow(new ConfigurationError("Column tbl.a uses PAD SPACE collation utf8mb4_bin; predicates would ignore trailing spaces. Fix: alter the column to utf8mb4_0900_bin."))
     await expect(assertMySqlBinaryCollation(recording([{ name: "a", collation: "utf8mb4_bin", pad: null }]).db, "tbl", ["a"])).rejects.toThrow("PAD SPACE")
   })
 

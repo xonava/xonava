@@ -47,13 +47,13 @@ describe("framework startup checks", () => {
     for (const invalid of [null, {}, { key: "b" }, { key: " ", check: async () => undefined }, { key: 1, check: async () => undefined }, { key: "b", check: "no" }]) {
       await rejection(runFrameworkStartupChecks([valid, invalid as never]), "framework startup check needs a non-empty key and a check function")
     }
-    await rejection(runFrameworkStartupChecks([valid, recording(log, "a")]), "duplicate framework startup check a")
+    await rejection(runFrameworkStartupChecks([valid, recording(log, "a")]), "Startup check a is registered twice, so one result would hide the other. Fix: register each startup check key once.")
     expect(log).toEqual([])
   })
 
   it("without checks, readyAfterStartupChecks applies the readiness rules of ready()", async () => {
     const { runtime, registry } = sealedRuntime(["database"])
-    await rejection(runtime.readyAfterStartupChecks(), "framework readiness requirements missing: database")
+    await rejection(runtime.readyAfterStartupChecks(), "Framework is not ready: readiness requirements are unmet (database). Fix: run the startup checks for these requirements and pass them to readyAfterStartupChecks.")
     expect(registry.state).toBe("SEALED")
     await runtime.readyAfterStartupChecks({ satisfiedReadiness: new Set(["database"]) })
     expect(registry.state).toBe("READY")

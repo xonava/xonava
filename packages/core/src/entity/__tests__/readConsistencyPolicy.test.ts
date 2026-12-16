@@ -4,7 +4,7 @@ import { MAX_BOUNDED_STALE_LAG_MS } from "../../query/readConsistency"
 import { defineEntity } from "../defineEntity"
 import { assertEntityReadConsistency, DEFAULT_READ_CONSISTENCY_ROUTE, resolveReadConsistencyRoute } from "../readConsistencyPolicy"
 
-const bad = (config: unknown, pattern: RegExp) => expect(() => assertEntityReadConsistency("Widget", config), JSON.stringify(config)).toThrow(pattern)
+const bad = (config: unknown, pattern: RegExp | string) => expect(() => assertEntityReadConsistency("Widget", config), JSON.stringify(config)).toThrow(pattern)
 
 describe("readConsistency declaration", () => {
   it("accepts a well-formed policy, and none", () => {
@@ -17,8 +17,8 @@ describe("readConsistency declaration", () => {
 
   it("refuses what an HTTP caller can never ask for or what is not a class", () => {
     bad({ list: { allow: ["transaction"] } }, 'Entity "Widget" readConsistency.list.allow lists "transaction", which an HTTP caller may not request. Fix: list only strong, session, eventual, bounded-stale.')
-    bad({ list: { allow: ["STRONG"] } }, /not a class/)
-    bad({ list: { allow: [{ class: "bounded-stale", maxLagMs: 1 }] } }, /not a class/)
+    bad({ list: { allow: ["STRONG"] } }, 'Entity "Widget" readConsistency.list.allow lists "STRONG", which an HTTP caller may not request. Fix: list only strong, session, eventual, bounded-stale.')
+    bad({ list: { allow: [{ class: "bounded-stale", maxLagMs: 1 }] } }, 'Entity "Widget" readConsistency.list.allow lists "[object Object]", which an HTTP caller may not request. Fix: list only strong, session, eventual, bounded-stale.')
     bad({ list: { allow: ["strong", "strong"] } }, /twice/)
     bad({ list: { allow: "strong" } }, /must be an array/)
     bad({ list: {} }, /must be an array/)
@@ -98,6 +98,6 @@ describe("defineEntity readConsistency", () => {
   it("refuses a malformed policy and a policy for a disabled route", () => {
     expect(() => defineEntity(input({ readConsistency: { list: { allow: ["bounded-stale"] } } }))).toThrow(ConfigurationError)
     expect(() => defineEntity(input({ routes: { update: false, delete: false, detail: false }, readConsistency: { detail: { allow: ["strong"] } } }))).toThrow('Entity "widget" declares readConsistency for the detail route, which is disabled, so the setting would never apply. Fix: enable the detail route or remove its readConsistency.')
-    expect(() => defineEntity(input({ routes: { update: false, delete: false, list: false }, readConsistency: { list: { allow: [] } } }))).toThrow(/disabled list route/)
+    expect(() => defineEntity(input({ routes: { update: false, delete: false, list: false }, readConsistency: { list: { allow: [] } } }))).toThrow('Entity "widget" declares readConsistency for the list route, which is disabled, so the setting would never apply. Fix: enable the list route or remove its readConsistency.')
   })
 })

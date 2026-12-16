@@ -56,7 +56,7 @@ describe("job dispatcher authority revalidation", () => {
     await expect(t.run({ revalidate: async () => { throw new UnavailableError("facts store is down") } })).resolves.toMatchObject({ retried: 1, deadLettered: 0 })
     expect(t.execute).not.toHaveBeenCalled()
     expect(t.markFailed).not.toHaveBeenCalled()
-    expect(t.markRetrying).toHaveBeenCalledWith(expect.objectContaining({ jobId: "j", attempt: 1, error: "AUTHORITY_REVALIDATION_UNAVAILABLE: revalidation (authorizer) failed: facts store is down" }))
+    expect(t.markRetrying).toHaveBeenCalledWith(expect.objectContaining({ jobId: "j", attempt: 1, error: "AUTHORITY_REVALIDATION_UNAVAILABLE: revalidation (authorizer) failed: facts store is down. Fix: check that the authorityRevalidator can reach its source and answers for this authority" }))
   })
 
   it("dead-letters once the retry budget is spent, so an unavailable revalidator cannot retry forever", async () => {
@@ -73,6 +73,6 @@ describe("job dispatcher authority revalidation", () => {
     expect(result).toMatchObject({ retried: 1, deadLettered: 0 })
     expect(seen?.aborted).toBe(true)
     expect(t.execute).not.toHaveBeenCalled()
-    expect(t.markRetrying).toHaveBeenCalledWith(expect.objectContaining({ error: "AUTHORITY_REVALIDATION_UNAVAILABLE: revalidation did not answer in time" }))
+    expect(t.markRetrying).toHaveBeenCalledWith(expect.objectContaining({ error: "AUTHORITY_REVALIDATION_UNAVAILABLE: revalidation did not answer in time, so nothing is known about the authority and the work is retried. Fix: make the authorityRevalidator answer faster, or raise its deadline" }))
   })
 })

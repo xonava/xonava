@@ -505,7 +505,7 @@ describe("semantic atomic batch: markers, outbox and results", () => {
       const spy = vi.spyOn(over.provider, "executeSemanticAtomicBatch")
       const error = await over.run().catch((e: unknown) => e) as ConfigurationError
       expect(error).toBeInstanceOf(ConfigurationError)
-      expect(error.message).toBe("Atomic batch exceeds maxBatchItems: 2 > 1")
+      expect(error.message).toBe("Atomic batch refused: it holds 2 commands and the limit is 1. Fix: split the work into smaller batches, or raise maxBatchItems.")
       expect(error.details).toEqual({ limit: "maxBatchItems", actual: 2, maximum: 1 })
       expect(spy).not.toHaveBeenCalled()
     })

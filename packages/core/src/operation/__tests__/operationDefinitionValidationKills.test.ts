@@ -180,7 +180,7 @@ describe("standard atomicity", () => {
   })
 
   it("refuses the removed retryable-transaction execution mode and names the replacement", () => {
-    const REPLACEMENT = 'Declare atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } } instead.'
+    const REPLACEMENT = 'Fix: declare atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } } instead.'
     const removed = (overrides: Record<string, unknown> = {}) => ({ kind: "retryable-transaction", maxAttempts: 3, delay: 10, backoff: 2, maxDelay: 100, ...overrides })
     const failure = (definition: never): ConfigurationError => {
       try { validateOperationDefinition(definition) } catch (error) { return error as ConfigurationError }
@@ -288,7 +288,7 @@ describe("atomic-batch fallback", () => {
     expect(() => validateOperationDefinition(mutation({
       atomicBatch: { prepare },
       audit: audit({ auditGuarantee: "durable" }),
-    }))).toThrow("Atomic-batch fallback cannot enforce durable standard audit delivery.")
+    }))).toThrow('Atomic-batch fallback refused: it cannot enforce durable standard audit delivery. Fix: use the atomic audit guarantee, or remove the atomicBatch fallback.')
   })
 })
 
@@ -323,7 +323,7 @@ describe("data access declarations", () => {
     )
     expect(() => validateOperationDefinition(mutation({
       dataAccess: { kind: "declared", datasourceKey: "primary", resources: [writeTo(undefined), writeTo("b")] },
-    }))).toThrow("cannot mutate more than one datasource")
+    }))).toThrow('Mutation operation m refused: it mutates more than one datasource; a local transaction cannot span datasources. Fix: split the work with a workflow or an event boundary.')
   })
 
   it("permits writes that share one datasource and reads elsewhere", () => {
@@ -353,7 +353,7 @@ describe("data access definitions", () => {
     const declare = (resource: unknown) => defineOperationDataAccess({ kind: "declared", datasourceKey: "p", resources: [resource as never] })
     expect(() => declare(null)).toThrow(new ConfigurationError("Operation resource must be an object."))
     expect(() => declare({ kind: "table", key: "a", access: "read" })).toThrow('Operation resource declaration refused: its kind is not a known resource kind. Fix: declare a kind the framework defines (for example datasource).')
-    expect(() => declare({ kind: "entity", key: "a", access: "delete" })).toThrow("Operation resource access is invalid.")
+    expect(() => declare({ kind: "entity", key: "a", access: "delete" })).toThrow('Operation resource declaration refused: its access is not recognised. Fix: use access "read" or "write".')
     expect(() => declare({ kind: "entity", key: " ", access: "read" })).toThrow("Operation resource key must be non-empty.")
     expect(() => declare({ kind: "entity", key: "a", access: "read", source: "" })).toThrow("Operation resource datasource must be non-empty.")
   })

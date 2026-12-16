@@ -86,7 +86,7 @@ describe("trusted scope normalization", () => {
 
   it("rejects a spoofed resolver binding identity", async () => {
     const resolver: ScopeResolver = { key: "spoof", resolve: async () => createVerifiedScopeResolution("spoof", { kind: "tenant", tenantId: "t" }) }
-    await expect(normalizeFrameworkRequest({ ...base(resolver), resolverBindings: new Map([["directory", { key: "directory", definitionVersion: 1, resolver, allowedTargetKinds: ["tenant"] }]]) })).rejects.toThrow(/binding identity mismatch/)
+    await expect(normalizeFrameworkRequest({ ...base(resolver), resolverBindings: new Map([["directory", { key: "directory", definitionVersion: 1, resolver, allowedTargetKinds: ["tenant"] }]]) })).rejects.toThrow("Scope resolution refused: the resolver binding does not match the route, so another route's resolver could answer. Fix: bind the resolver compiled for this route.")
   })
 
   it("rejects an unbranded resolver result even when its fields look valid", async () => {

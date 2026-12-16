@@ -42,7 +42,6 @@
   "packages/adapters/src/drizzle-shared/fencedDeliveryStateMachine.ts|ConfigurationError|This delivery record backend cannot list",
   "packages/adapters/src/drizzle-shared/fencedDeliveryStateMachine.ts|ConfigurationError|This delivery record backend cannot prune",
   "packages/adapters/src/drizzle-shared/fencedDeliveryStateMachine.ts|ConfigurationError|Transactional inbox acknowledgement is unsupported by this backend",
-  "packages/adapters/src/drizzle-shared/frameworkColumns.ts|ConfigurationError|… framework schema differs from the shipped schema (…)",
   "packages/adapters/src/drizzle-shared/frameworkSchema.ts|ConfigurationError|Unknown … framework table \"…\"",
   "packages/adapters/src/drizzle-shared/frameworkSchema.ts|ConfigurationError|Unsafe … …",
   "packages/adapters/src/drizzle-shared/jobScope.ts|ConfigurationError|Persisted tenant job carries a platform/system key",

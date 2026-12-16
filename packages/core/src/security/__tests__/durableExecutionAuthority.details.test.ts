@@ -260,7 +260,7 @@ describe("run authority details", () => {
     expect(missing.message).toMatch(/never run/)
     expect(missing.message).not.toMatch(/legacyAuthority/)
     expect(fail({ stored: { nope: true } as never })).toMatchObject({ code: "AUTHORITY_INVALID" })
-    expect(fail({ stored: { nope: true } as never }).message).toMatch(/the stored execution authority is invalid: /)
+    expect(fail({ stored: { nope: true } as never }).message).toMatch(/the stored execution authority is invalid \(.+\), so the record is never run\. Fix: re-enqueue/)
     const wrongScope = fail({ stored: testAuthority(TENANT), recordScope: { kind: "tenant", tenantId: "b" } })
     expect(wrongScope).toMatchObject({ code: "AUTHORITY_SCOPE_MISMATCH" })
     expect(wrongScope.message).toMatch(/different scope than the record/)
@@ -299,7 +299,7 @@ describe("revalidation details", () => {
   it("reports a revalidator that could not answer as retryable, and every real denial as permanent", async () => {
     const unavailable = await denial(revalidateStoredExecutionAuthority(context(policy), work, { revalidate: async () => { throw new UnavailableError("facts store is down") } }))
     expect(unavailable).toMatchObject({ code: "AUTHORITY_REVALIDATION_UNAVAILABLE", kind: "retryable" })
-    expect(unavailable.message).toBe("AUTHORITY_REVALIDATION_UNAVAILABLE: revalidation (authorizer) failed: facts store is down")
+    expect(unavailable.message).toBe("AUTHORITY_REVALIDATION_UNAVAILABLE: revalidation (authorizer) failed: facts store is down. Fix: check that the authorityRevalidator can reach its source and answers for this authority")
     const aborted = new AbortController()
     aborted.abort()
     expect(await denial(revalidateStoredExecutionAuthority(context(policy), work, { revalidate: async () => { throw new Error("cancelled") } }, aborted.signal))).toMatchObject({ code: "AUTHORITY_REVALIDATION_UNAVAILABLE", kind: "retryable" })

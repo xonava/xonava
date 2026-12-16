@@ -25,10 +25,10 @@ describe("validateEntity uncovered configuration paths", () => {
     [{ entity: { fields: {} } }, "must declare fields"],
     [{ entity: { primaryKey: "missing" } }, "unknown primary key"],
     [{ entity: { versionField: "name" } }, "type \"number\""],
-    [{ entity: { immutableFields: ["name", "name"] } }, 'Entity "person" lists the same immutable fields more than once. Fix: list each immutable fields once.'],
+    [{ entity: { immutableFields: ["name", "name"] } }, 'Entity "person" lists a field more than once in entity.immutableFields. Fix: list each field in entity.immutableFields once.'],
     [{ searchableColumns: ["unknown"] }, "unknown searchable"],
     [{ filterableColumns: ["unknown"] }, "unknown filterable"],
-    [{ sortableColumns: ["name", "name"] }, 'Entity "person" lists the same sortable more than once. Fix: list each sortable once.'],
+    [{ sortableColumns: ["name", "name"] }, 'Entity "person" lists a field more than once in sortableColumns. Fix: list each field in sortableColumns once.'],
     [{ sortableColumns: ["unknown"] }, "unknown sortable"],
     [{ sortableColumns: ["name", 42 as never] }, 'Entity "person" has an empty or non-string sortable field. Fix: set sortable field to a non-empty string.'],
     [{ policy: { skipCapabilityCheck: true, customCapabilityKey: "manage" } }, "capability"],
@@ -78,8 +78,8 @@ describe("validateEntity uncovered configuration paths", () => {
   it("rejects malformed rate-limit maxima and accepts disabled route schemas", () => {
     expectInvalid({ rateLimit: { list: { max: 0, timeWindow: "1 minute", consistency: "best-effort" } } }, 'Entity "person" rate limit for list has an invalid max. Fix: set max to a positive integer.')
     expectInvalid({ rateLimit: { list: { max: 1.5, timeWindow: "1 minute", consistency: "best-effort" } } }, 'Entity "person" rate limit for list has an invalid max. Fix: set max to a positive integer.')
-    expectInvalid({ rateLimit: { list: { max: 1, timeWindow: "1 minute", consistency: "best-effort", algorithm: "unknown" } } }, "rate-limit algorithm")
-    expectInvalid({ rateLimit: { list: { max: 1, timeWindow: "1 minute", consistency: "best-effort", cost: 0 } } }, "rate-limit cost")
+    expectInvalid({ rateLimit: { list: { max: 1, timeWindow: "1 minute", consistency: "best-effort", algorithm: "unknown" } } }, 'Entity "person" rate limit for list has an unknown algorithm. Fix: use fixed-window, sliding-window or token-bucket.')
+    expectInvalid({ rateLimit: { list: { max: 1, timeWindow: "1 minute", consistency: "best-effort", cost: 0 } } }, 'Entity "person" rate limit for list has an invalid cost. Fix: set cost to a positive safe integer.')
     expect(() => validateEntity({ ...base(), validation: {} } as never, { ...routes, create: false, update: false })).not.toThrow()
   })
 })

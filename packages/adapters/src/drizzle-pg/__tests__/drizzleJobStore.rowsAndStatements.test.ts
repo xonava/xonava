@@ -56,13 +56,13 @@ describe("job store construction messages", () => {
   it("reports exact configuration errors", () => {
     expect(() => build(() => [], { history: "required" })).toThrow("executionHistory 'required' requires a session that provides atomicJobTransition")
     const { id: _id, ...noId } = jobColumns
-    expect(() => build(() => [], { jobsMap: noId })).toThrow(new ConfigurationError("Job store is missing the required 'id' column in its column map"))
+    expect(() => build(() => [], { jobsMap: noId })).toThrow(new ConfigurationError("Job store is missing the required 'id' column in its column map, so jobs could not be stored. Fix: map 'id' to a table column (see the reference schema)."))
     const { partitionKey: _p, ...noPartition } = jobColumns
     expect(() => build(() => [], { jobsMap: noPartition })).toThrow("required 'partitionKey' column")
     const { finishedAt: _f, ...noFinished } = execColumns
-    expect(() => build(() => [], { execMap: noFinished })).toThrow(new ConfigurationError("Job store is missing the required 'finishedAt' column in its executions column map"))
+    expect(() => build(() => [], { execMap: noFinished })).toThrow(new ConfigurationError("Job store is missing the required 'finishedAt' column in its executions column map, so job history could not be stored. Fix: map 'finishedAt' to a table column (see the reference schema)."))
     const foreign = pgTable("other", { x: text("x") })
-    expect(() => build(() => [], { execMap: { ...execColumns, workerId: foreign.x } })).toThrow(new ConfigurationError("Job store 'workerId' column does not belong to the executions table"))
+    expect(() => build(() => [], { execMap: { ...execColumns, workerId: foreign.x } })).toThrow(new ConfigurationError("Job store 'workerId' column does not belong to the executions table. Fix: map 'workerId' to a column of the executions table."))
   })
 
   it("keys history inserts by the property that owns the column, by identity first and by physical name second", async () => {

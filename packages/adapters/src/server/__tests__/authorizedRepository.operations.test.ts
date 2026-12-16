@@ -384,7 +384,7 @@ describe("update", () => {
     delete (mutable as { versionField?: string }).versionField
     const withVersion = await errorOf(repo.update("1", { name: "n" }, { expectedVersion: 1 }))
     expect(withVersion).toBeInstanceOf(ConfigurationError)
-    expect(withVersion.message).toBe('Entity "widget" has no versionField declared. Add versionField to the entity descriptor to use expectedVersion.')
+    expect(withVersion.message).toBe('Entity "widget" has no versionField declared. Fix: add versionField to the entity descriptor to use expectedVersion.')
     const withoutVersion = await errorOf(repo.update("1", { name: "n" }, { expectedVersion: undefined } as never))
     expect(withoutVersion).toBeInstanceOf(ConfigurationError)
     expect(withoutVersion.message).toBe('Authorized update for "widget" requires versionField optimistic concurrency')

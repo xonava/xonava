@@ -82,17 +82,17 @@ describe("assertEntityQueryLimits", () => {
 describe("validateEntity text requirements", () => {
   it("rejects empty, blank and non-string persistence sources", () => {
     for (const source of ["", "   ", 5]) {
-      expect(failure(make({ persistenceSource: source }))).toBe(ent("has an invalid persistence source."))
+      expect(failure(make({ persistenceSource: source }))).toBe(ent("has an empty or non-string persistence source. Fix: set persistence source to a non-empty string."))
     }
     expect(() => run(make({ persistenceSource: "replica" }))).not.toThrow()
   })
 
   it("reports an invalid module key, name and fields exactly", () => {
-    expect(failure(make({ moduleKey: "bad key" }))).toBe(ent("has an invalid module key."))
-    expect(failure(make({ moduleKey: undefined }))).toBe(ent("has an invalid module key."))
-    expect(failure(make({}, { name: "" }))).toBe('Entity "" has an invalid name.')
-    expect(failure(make({}, { name: "1abc" }))).toBe('Entity "1abc" has an invalid name.')
-    expect(failure(make({}, { name: "   " }))).toBe('Entity "   " has an invalid name.')
+    expect(failure(make({ moduleKey: "bad key" }))).toBe(ent("has an invalid module key: it must be dot-separated segments that start with a letter and contain letters and digits. Fix: use a key such as \"crm.contacts\"."))
+    expect(failure(make({ moduleKey: undefined }))).toBe(ent("has an invalid module key: it must be dot-separated segments that start with a letter and contain letters and digits. Fix: use a key such as \"crm.contacts\"."))
+    expect(failure(make({}, { name: "" }))).toBe('Entity "" has an empty or non-string name. Fix: set name to a non-empty string.')
+    expect(failure(make({}, { name: "1abc" }))).toBe('Entity "1abc" has an invalid name: it must be a non-empty string. Fix: set entity.name.')
+    expect(failure(make({}, { name: "   " }))).toBe('Entity "   " has an empty or non-string name. Fix: set name to a non-empty string.')
     expect(failure(make({}, { fields: {} }))).toBe(ent("must declare fields."))
     expect(failure(make({}, { fields: undefined }))).toBe(ent("must declare fields."))
     expect(failure(make({}, { fields: null }))).toBe(ent("must declare fields."))
@@ -108,11 +108,11 @@ describe("validateEntity text requirements", () => {
 
 describe("validateEntity field descriptors", () => {
   it.each([[[]], [null], ["string"], [5]])("rejects the descriptor %j", (descriptor) => {
-    expect(failure(make({}, {}, { extra: descriptor }))).toBe(ent(`has an invalid field descriptor for "extra".`))
+    expect(failure(make({}, {}, { extra: descriptor }))).toBe(ent(`field "extra" is not a field descriptor object. Fix: declare it as an object such as { type: "string" }.`))
   })
 
   it.each([[{}], [{ type: 5 }], [{ type: "bogus" }], [{ type: "" }]])("rejects the field type of %j", (descriptor) => {
-    expect(failure(make({}, {}, { extra: descriptor }))).toBe(ent(`has an invalid field type for "extra".`))
+    expect(failure(make({}, {}, { extra: descriptor }))).toBe(ent(`field "extra" has an unknown type. Fix: use one of string, number, boolean, date, json, integer, decimal, datetime, uuid, enum, custom.`))
   })
 
   it("accepts every allowed type", () => {
@@ -138,8 +138,8 @@ describe("validateEntity field descriptors", () => {
   })
 
   it("validates the nullable flag", () => {
-    expect(failure(make({}, {}, { extra: { type: "string", nullable: "yes" } }))).toBe(ent(`has an invalid nullable flag for "extra".`))
-    expect(failure(make({}, {}, { extra: { type: "string", nullable: null } }))).toBe(ent(`has an invalid nullable flag for "extra".`))
+    expect(failure(make({}, {}, { extra: { type: "string", nullable: "yes" } }))).toBe(ent(`field "extra" has a nullable value that is not a boolean. Fix: set nullable to true or false, or remove it.`))
+    expect(failure(make({}, {}, { extra: { type: "string", nullable: null } }))).toBe(ent(`field "extra" has a nullable value that is not a boolean. Fix: set nullable to true or false, or remove it.`))
     expect(() => run(make({}, {}, { a: { type: "string", nullable: true }, b: { type: "string", nullable: false } }))).not.toThrow()
   })
 
@@ -148,18 +148,18 @@ describe("validateEntity field descriptors", () => {
       expect(() => run(make({}, {}, { extra: { type: "string", format } })), format).not.toThrow()
     }
     for (const format of ["", "bogus", 5, null]) {
-      expect(failure(make({}, {}, { extra: { type: "string", format } }))).toBe(ent(`has an invalid field format for "extra".`))
+      expect(failure(make({}, {}, { extra: { type: "string", format } }))).toBe(ent(`field "extra" has an unknown format. Fix: use one of text, email, phone, date, identifier, json, or remove the format.`))
     }
   })
 
   it("lets an integer omit but not declare a format", () => {
     expect(() => run(make({}, {}, { extra: { type: "integer" } }))).not.toThrow()
-    expect(failure(make({}, {}, { extra: { type: "integer", format: "text" } }))).toBe(ent(`integer field "extra" cannot declare a string format.`))
+    expect(failure(make({}, {}, { extra: { type: "integer", format: "text" } }))).toBe(ent(`integer field "extra" declares a string format, which an integer cannot honour. Fix: remove the format, or change the field type.`))
     expect(() => run(make({}, {}, { extra: { type: "number", format: "text" } }))).not.toThrow()
   })
 
   it("validates decimal precision and scale on each side", () => {
-    const bad = ent(`has invalid decimal precision/scale for "price".`)
+    const bad = ent(`decimal field "price" has an invalid precision or scale. Fix: declare precision of at least 1 and a scale between 0 and the precision.`)
     for (const descriptor of [
       { type: "decimal" },
       { type: "decimal", precision: undefined, scale: 0 },
@@ -186,7 +186,7 @@ describe("validateEntity field descriptors", () => {
   })
 
   it("validates enum values", () => {
-    const bad = ent(`has invalid enum values for "kind".`)
+    const bad = ent(`enum field "kind" has no usable enumValues. Fix: declare a non-empty list of distinct, non-empty strings.`)
     for (const descriptor of [
       { type: "enum" },
       { type: "enum", enumValues: "abc" },
@@ -219,7 +219,7 @@ describe("validateEntity field descriptors", () => {
     expect(failure(make({ durableCodecs: { k: { encode, decode: "y" } } }, {}, custom("k")))).toBe(needsCodec)
     expect(failure(make({ durableCodecs: { k: undefined } }, {}, custom("k")))).toBe(needsCodec)
     expect(() => run(make({ durableCodecs: { k: { encode, decode } } }, {}, custom("k")))).not.toThrow()
-    expect(failure(make({ durableCodecs: { k: { encode, decode } } }, {}, { c: { type: "string", durableCodec: "k" } }))).toBe(ent(`field "c" names a durable codec but is not a custom field.`))
+    expect(failure(make({ durableCodecs: { k: { encode, decode } } }, {}, { c: { type: "string", durableCodec: "k" } }))).toBe(ent(`field "c" names a durable codec but is not a custom field, so the codec would never run. Fix: set type to "custom", or remove durableCodec.`))
   })
 
   it("accepts every data classification and rejects unknown ones on a descriptor", () => {
@@ -227,26 +227,26 @@ describe("validateEntity field descriptors", () => {
       expect(() => run(make({}, {}, { extra: { type: "string", classification } })), classification).not.toThrow()
     }
     for (const classification of ["", "secret", 5, null]) {
-      expect(failure(make({}, {}, { extra: { type: "string", classification } }))).toBe(ent(`has invalid data classification for "extra".`))
+      expect(failure(make({}, {}, { extra: { type: "string", classification } }))).toBe(ent(`field "extra" has an unknown data classification. Fix: use public, internal, confidential or restricted.`))
     }
   })
 })
 
 describe("validateEntity keys and scope", () => {
   it("names the referenced field in each key error", () => {
-    expect(failure(make({}, { tenantField: "ghost" }))).toBe(ent(`references unknown tenant field "ghost".`))
-    expect(failure(make({}, { versionField: "ghost" }))).toBe(ent(`references unknown version field "ghost".`))
-    expect(failure(make({}, { primaryKey: "ghost" }))).toBe(ent(`references unknown primary key "ghost".`))
-    expect(failure(make({}, { primaryKey: undefined }))).toBe(ent("has an invalid primary key."))
-    expect(failure(make({}, { primaryKey: "" }))).toBe(ent("has an invalid primary key."))
+    expect(failure(make({}, { tenantField: "ghost" }))).toBe(ent(`references unknown tenant field "ghost", which is not a declared field. Fix: use a field name from entity.fields.`))
+    expect(failure(make({}, { versionField: "ghost" }))).toBe(ent(`references unknown version field "ghost", which is not a declared field. Fix: use a field name from entity.fields.`))
+    expect(failure(make({}, { primaryKey: "ghost" }))).toBe(ent(`references unknown primary key "ghost", which is not a declared field. Fix: use a field name from entity.fields.`))
+    expect(failure(make({}, { primaryKey: undefined }))).toBe(ent("has an empty or non-string primary key. Fix: set primary key to a non-empty string."))
+    expect(failure(make({}, { primaryKey: "" }))).toBe(ent("has an empty or non-string primary key. Fix: set primary key to a non-empty string."))
     expect(failure(make({}, { versionField: "name" }))).toBe(ent(`requires version field "name" to have type "number".`))
-    expect(() => run(make({}, { tenantField: undefined }, {}), {})).toThrowError(new ConfigurationError(`Entity "person" requests tenant scoping but declares no tenantField.`))
+    expect(() => run(make({}, { tenantField: undefined }, {}), {})).toThrowError(new ConfigurationError(`Entity "person" requests tenant scoping but declares no tenantField, so rows could not be tied to a tenant. Fix: set entity.tenantField to the tenant column, or use another entityScope.`))
   })
 
   it("validates the application scope field", () => {
     const app = (field: unknown) => make({ entityScope: field === undefined ? { kind: "application" } : { kind: "application", field } }, { tenantField: undefined })
-    expect(failure(app("ghost"))).toBe(ent(`references unknown application scope field "ghost".`))
-    expect(failure(app(undefined))).toBe(ent("has an invalid application scope field."))
+    expect(failure(app("ghost"))).toBe(ent(`references unknown application scope field "ghost", which is not a declared field. Fix: use a field name from entity.fields.`))
+    expect(failure(app(undefined))).toBe(ent("has an empty or non-string application scope field. Fix: set application scope field to a non-empty string."))
     expect(() => run(app("name"))).not.toThrow()
   })
 
@@ -260,14 +260,14 @@ describe("validateEntity keys and scope", () => {
 
   it("reports tenant field and scope mismatches", () => {
     expect(failure(make({ entityScope: { kind: "platform", acknowledged: true } }))).toBe(
-      'Entity "person" declares tenantField "tenantId" but entityScope is not tenant. Remove tenantField if this entity is not tenant-scoped.',
+      'Entity "person" declares tenantField "tenantId" but entityScope is not tenant, so the field would never be enforced. Fix: remove tenantField, or set entityScope to tenant.',
     )
   })
 
   it("validates the data classification map", () => {
-    expect(failure(make({ dataClassification: { ghost: "public" } }))).toBe(ent(`references unknown data classification field "ghost".`))
-    expect(failure(make({ dataClassification: { name: "secret" } }))).toBe(ent(`has invalid data classification for "name".`))
-    expect(failure(make({ dataClassification: { name: 5 } }))).toBe(ent(`has invalid data classification for "name".`))
+    expect(failure(make({ dataClassification: { ghost: "public" } }))).toBe(ent(`references unknown data classification field "ghost", which is not a declared field. Fix: use a field name from entity.fields.`))
+    expect(failure(make({ dataClassification: { name: "secret" } }))).toBe(ent(`field "name" has an unknown data classification. Fix: use public, internal, confidential or restricted.`))
+    expect(failure(make({ dataClassification: { name: 5 } }))).toBe(ent(`field "name" has an unknown data classification. Fix: use public, internal, confidential or restricted.`))
     for (const classification of ["public", "internal", "confidential", "restricted"]) {
       expect(() => run(make({ dataClassification: { name: classification } })), classification).not.toThrow()
     }
@@ -280,8 +280,8 @@ describe("validateEntity lifecycle", () => {
   it("validates the soft-delete field", () => {
     const soft = (deletedAtField: unknown, extra: Loose = softFields, entityOver: Loose = {}) =>
       make({ lifecycle: { kind: "soft-delete", deletedAtField } }, entityOver, extra)
-    expect(failure(soft("ghost"))).toBe(ent(`references unknown soft-delete field "ghost".`))
-    expect(failure(soft(undefined))).toBe(ent("has an invalid soft-delete field."))
+    expect(failure(soft("ghost"))).toBe(ent(`references unknown soft-delete field "ghost", which is not a declared field. Fix: use a field name from entity.fields.`))
+    expect(failure(soft(undefined))).toBe(ent("has an empty or non-string soft-delete field. Fix: set soft-delete field to a non-empty string."))
     const notNullable = ent("soft-delete field must be a nullable date or datetime.")
     expect(failure(soft("deletedAt", { deletedAt: { type: "datetime" } }))).toBe(notNullable)
     expect(failure(soft("deletedAt", { deletedAt: { type: "datetime", nullable: false } }))).toBe(notNullable)
@@ -301,7 +301,7 @@ describe("validateEntity lifecycle", () => {
   })
 
   it("lets an append-only entity keep only read and create routes", () => {
-    const message = ent("append-only lifecycle cannot enable update or delete routes.")
+    const message = ent("has an append-only lifecycle but enables an update or delete route, which would rewrite history. Fix: disable the update and delete routes, or use the hard-delete lifecycle.")
     const appendOnly = make({ lifecycle: { kind: "append-only" } })
     expect(failure(appendOnly)).toBe(message)
     expect(failure(appendOnly, { update: false })).toBe(message)
@@ -311,20 +311,20 @@ describe("validateEntity lifecycle", () => {
 
   it("accepts hard-delete and rejects unknown lifecycle kinds", () => {
     expect(() => run(make({ lifecycle: { kind: "hard-delete" } }))).not.toThrow()
-    expect(failure(make({ lifecycle: { kind: "weird" } }))).toBe(ent("has an invalid lifecycle policy."))
-    expect(failure(make({ lifecycle: { kind: "weird" } }), { update: false, delete: false })).toBe(ent("has an invalid lifecycle policy."))
+    expect(failure(make({ lifecycle: { kind: "weird" } }))).toBe(ent("has an unknown lifecycle policy. Fix: use kind \"hard-delete\" or \"append-only\"."))
+    expect(failure(make({ lifecycle: { kind: "weird" } }), { update: false, delete: false })).toBe(ent("has an unknown lifecycle policy. Fix: use kind \"hard-delete\" or \"append-only\"."))
   })
 })
 
 describe("validateEntity capability policy", () => {
   it.each([[undefined], [null], ["policy"], [5], [[]]])("rejects the policy %j", (policy) => {
-    expect(failure(make({ policy }))).toBe(ent("has an invalid capability configuration."))
+    expect(failure(make({ policy }))).toBe(ent("has a policy that is not a capability configuration object. Fix: declare policy as an object with the capability settings."))
   })
 
   it("rejects framework-reserved capability keys but not other keys", () => {
     for (const key of ["cache", "objectStore", "deferredExecution", "bypassAuthority"]) {
       expect(failure(make({ policy: { customCapabilityKey: key } }))).toBe(
-        `Entity "person" declares capability key "${key}" which collides with a framework-reserved capability name.`,
+        `Entity "person" declares capability key "${key}", which is a framework-reserved capability name. Fix: choose another capability key.`,
       )
     }
     expect(() => run(make({ policy: { customCapabilityKey: "manage" } }))).not.toThrow()
@@ -334,14 +334,14 @@ describe("validateEntity capability policy", () => {
 
 describe("validateEntity list defaults and concurrency", () => {
   it("validates the default sort direction", () => {
-    expect(failure(make({ listDefaults: { sortDesc: "yes" } }))).toBe(ent("has an invalid default sort direction."))
+    expect(failure(make({ listDefaults: { sortDesc: "yes" } }))).toBe(ent("has a listDefaults.sortDesc that is not a boolean. Fix: set sortDesc to true or false."))
     expect(() => run(make({ listDefaults: { sortDesc: true } }))).not.toThrow()
     expect(() => run(make({ listDefaults: { sortDesc: false } }))).not.toThrow()
     expect(() => run(make({ listDefaults: {} }))).not.toThrow()
   })
 
   it("validates the default sort column", () => {
-    expect(failure(make({ listDefaults: { sortColumn: "ghost" } }))).toBe(ent(`references unknown default sort "ghost".`))
+    expect(failure(make({ listDefaults: { sortColumn: "ghost" } }))).toBe(ent(`references unknown default sort "ghost", which is not a declared field. Fix: use a field name from entity.fields.`))
     expect(failure(make({ listDefaults: { sortColumn: "name" }, sortableColumns: ["id"] }))).toBe(
       ent(`default sort column "name" must be declared in sortableColumns and be queryable under its data classification.`),
     )
@@ -354,14 +354,14 @@ describe("validateEntity list defaults and concurrency", () => {
 
   it("validates the concurrency version field", () => {
     expect(failure(make({ optimisticConcurrency: { versionField: "ghost" } }, { versionField: undefined }))).toBe(
-      ent(`references unknown concurrency version "ghost".`),
+      ent(`references unknown concurrency version "ghost", which is not a declared field. Fix: use a field name from entity.fields.`),
     )
-    expect(failure(make({ optimisticConcurrency: {} }, { versionField: undefined }))).toBe(ent("has an invalid concurrency version."))
+    expect(failure(make({ optimisticConcurrency: {} }, { versionField: undefined }))).toBe(ent("has an empty or non-string concurrency version. Fix: set concurrency version to a non-empty string."))
     expect(failure(make({ optimisticConcurrency: { versionField: "name" } }, { versionField: undefined }))).toBe(
       ent(`requires concurrency version field "name" to have type "number".`),
     )
     expect(failure(make({ optimisticConcurrency: { versionField: "other" } }, {}, { other: { type: "number" } }))).toBe(
-      ent("has conflicting concurrency version fields."),
+      ent("names two different version fields in entity.versionField and optimisticConcurrency.versionField. Fix: declare the version field once, or make both name the same field."),
     )
     expect(() => run(make({ optimisticConcurrency: {} }))).not.toThrow()
     expect(() => run(make({ optimisticConcurrency: { versionField: "version" } }))).not.toThrow()
@@ -370,7 +370,7 @@ describe("validateEntity list defaults and concurrency", () => {
 
   it("requires a version field when update or delete is enabled", () => {
     const message =
-      'Entity "person" enables update or delete routes but declares no version field. Optimistic concurrency is mandatory for mutating routes: declare entity.versionField or optimisticConcurrency.versionField as a numeric field.'
+      'Entity "person" enables update or delete routes but declares no version field. Optimistic concurrency is mandatory for mutating routes. Fix: declare entity.versionField or optimisticConcurrency.versionField as a numeric field, or disable the update and delete routes.'
     const unversioned = make({}, { versionField: undefined })
     expect(failure(unversioned)).toBe(message)
     expect(failure(unversioned, { update: false })).toBe(message)
@@ -387,16 +387,16 @@ describe("validateEntity rate limits", () => {
     for (const route of ["list", "detail", "create", "update", "delete"]) {
       expect(() => run(rate(limit(), route)), route).not.toThrow()
     }
-    expect(failure(rate(limit(), "bogus"))).toBe(ent("has an invalid rate-limit route."))
-    expect(failure(rate(limit(), ""))).toBe(ent("has an invalid rate-limit route."))
+    expect(failure(rate(limit(), "bogus"))).toBe(ent("configures a rate limit for an unknown route. Fix: use list, detail, create, update or delete."))
+    expect(failure(rate(limit(), ""))).toBe(ent("configures a rate limit for an unknown route. Fix: use list, detail, create, update or delete."))
   })
 
   it("validates max", () => {
     for (const max of [0, -1, 1.5, Number.NaN, "1", undefined]) {
-      expect(failure(rate(limit({ max })))).toBe(ent("has an invalid rate-limit max for list."))
+      expect(failure(rate(limit({ max })))).toBe(ent("rate limit for list has an invalid max. Fix: set max to a positive integer."))
     }
-    expect(failure(rate(null))).toBe(ent("has an invalid rate-limit max for list."))
-    expect(failure(rate(limit({ max: 0 }), "detail"))).toBe(ent("has an invalid rate-limit max for detail."))
+    expect(failure(rate(null))).toBe(ent("rate limit for list has an invalid max. Fix: set max to a positive integer."))
+    expect(failure(rate(limit({ max: 0 }), "detail"))).toBe(ent("rate limit for detail has an invalid max. Fix: set max to a positive integer."))
   })
 
   it("requires atomic or best-effort consistency", () => {
@@ -412,13 +412,13 @@ describe("validateEntity rate limits", () => {
       expect(() => run(rate(limit({ algorithm }))), String(algorithm)).not.toThrow()
     }
     for (const algorithm of ["leaky", "", null, 5]) {
-      expect(failure(rate(limit({ algorithm })))).toBe(ent("has an invalid rate-limit algorithm for list."))
+      expect(failure(rate(limit({ algorithm })))).toBe(ent("rate limit for list has an unknown algorithm. Fix: use fixed-window, sliding-window or token-bucket."))
     }
   })
 
   it("validates the cost", () => {
     for (const cost of [0, -1, 1.5, Number.NaN, "1", null, Number.MAX_SAFE_INTEGER + 1]) {
-      expect(failure(rate(limit({ cost })))).toBe(ent("has an invalid rate-limit cost for list."))
+      expect(failure(rate(limit({ cost })))).toBe(ent("rate limit for list has an invalid cost. Fix: set cost to a positive safe integer."))
     }
     expect(() => run(rate(limit({ cost: 1 })))).not.toThrow()
     expect(() => run(rate(limit({ cost: 7 })))).not.toThrow()
@@ -426,7 +426,7 @@ describe("validateEntity rate limits", () => {
 
   it("validates numeric windows", () => {
     for (const timeWindow of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-      expect(failure(rate(limit({ timeWindow })))).toBe(ent("has an invalid rate-limit window for list."))
+      expect(failure(rate(limit({ timeWindow })))).toBe(ent("rate limit for list has an invalid timeWindow. Fix: use a positive number of milliseconds or a string such as \"1 minute\"."))
     }
     expect(() => run(rate(limit({ timeWindow: 0.5 })))).not.toThrow()
     expect(() => run(rate(limit({ timeWindow: 1 })))).not.toThrow()
@@ -441,15 +441,15 @@ describe("validateEntity rate limits", () => {
     for (const timeWindow of [
       "", "second", "0 seconds", "01 seconds", "1 day", "1.5 hours", "x1 second", "1 secondx", "1abc second", "1 x seconds", "-1 hours", "1 hour 1 hour", undefined, null, {}, [],
     ]) {
-      expect(failure(rate(limit({ timeWindow }))), JSON.stringify(timeWindow)).toBe(ent("has an invalid rate-limit window for list."))
+      expect(failure(rate(limit({ timeWindow }))), JSON.stringify(timeWindow)).toBe(ent("rate limit for list has an invalid timeWindow. Fix: use a positive number of milliseconds or a string such as \"1 minute\"."))
     }
   })
 })
 
 describe("validateEntity audit, search, cache and validation schemas", () => {
   it("requires an audit resource name", () => {
-    expect(failure(make({ audit: {} }))).toBe('Entity "person" has audit enabled but no resource name.')
-    expect(failure(make({ audit: { resource: "" } }))).toBe('Entity "person" has audit enabled but no resource name.')
+    expect(failure(make({ audit: {} }))).toBe('Entity "person" has audit enabled but no resource name, so audit records could not be attributed. Fix: set audit.resource.')
+    expect(failure(make({ audit: { resource: "" } }))).toBe('Entity "person" has audit enabled but no resource name, so audit records could not be attributed. Fix: set audit.resource.')
     expect(() => run(make({ audit: { resource: "person" } }))).not.toThrow()
     expect(() => run(make({ audit: false }))).not.toThrow()
     expect(() => run(make({}))).not.toThrow()
@@ -457,9 +457,9 @@ describe("validateEntity audit, search, cache and validation schemas", () => {
 
   it("validates the audit field classification", () => {
     const audit = (fieldClassification: unknown) => make({ audit: { resource: "person", fieldClassification } })
-    expect(failure(audit({ ghost: "mask" }))).toBe(ent(`references unknown audit classification field "ghost".`))
-    expect(failure(audit({ name: "hide" }))).toBe(ent(`has an invalid audit classification for "name".`))
-    expect(failure(audit({ name: undefined }))).toBe(ent(`has an invalid audit classification for "name".`))
+    expect(failure(audit({ ghost: "mask" }))).toBe(ent(`references unknown audit classification field "ghost", which is not a declared field. Fix: use a field name from entity.fields.`))
+    expect(failure(audit({ name: "hide" }))).toBe(ent(`audit configuration has an unknown classification for "name". Fix: use public, internal, confidential or restricted.`))
+    expect(failure(audit({ name: undefined }))).toBe(ent(`audit configuration has an unknown classification for "name". Fix: use public, internal, confidential or restricted.`))
     for (const classification of ["include", "mask", "omit"]) {
       expect(() => run(audit({ name: classification })), classification).not.toThrow()
     }
@@ -467,19 +467,19 @@ describe("validateEntity audit, search, cache and validation schemas", () => {
   })
 
   it("validates the search strategy", () => {
-    expect(failure(make({ searchStrategy: { kind: "bogus" } }))).toBe(ent("has an invalid search strategy."))
-    expect(failure(make({ searchStrategy: { kind: "" } }))).toBe(ent("has an invalid search strategy."))
+    expect(failure(make({ searchStrategy: { kind: "bogus" } }))).toBe(ent("has an unknown search strategy. Fix: use kind \"contains\", \"prefix\" or \"fullText\"."))
+    expect(failure(make({ searchStrategy: { kind: "" } }))).toBe(ent("has an unknown search strategy. Fix: use kind \"contains\", \"prefix\" or \"fullText\"."))
     expect(() => run(make({ searchStrategy: { kind: "contains" } }))).not.toThrow()
     expect(() => run(make({ searchStrategy: { kind: "prefix" } }))).not.toThrow()
     expect(() => run(make({ searchStrategy: { kind: "fullText", portKey: "search" } }))).not.toThrow()
-    const portless = ent("uses fullText search without a compiled SearchPort key.")
+    const portless = ent("uses fullText search without a SearchPort key, so no provider can be bound. Fix: set searchStrategy.portKey to the key of a registered SearchPort.")
     expect(failure(make({ searchStrategy: { kind: "fullText" } }))).toBe(portless)
     expect(failure(make({ searchStrategy: { kind: "fullText", portKey: "" } }))).toBe(portless)
     expect(failure(make({ searchStrategy: { kind: "fullText", portKey: "   " } }))).toBe(portless)
   })
 
   it("requires both a cache tag and a key prefix", () => {
-    const message = 'Entity "person" has cache enabled but no cache tag/keyPrefix.'
+    const message = 'Entity "person" has cache enabled but no cache tag or keyPrefix, so cached rows could not be invalidated. Fix: set cache.tag and cache.keyPrefix, or set cache to false.'
     expect(failure(make({ cache: {} }))).toBe(message)
     expect(failure(make({ cache: { tag: "t" } }))).toBe(message)
     expect(failure(make({ cache: { keyPrefix: "p" } }))).toBe(message)
@@ -489,8 +489,8 @@ describe("validateEntity audit, search, cache and validation schemas", () => {
   })
 
   it("requires body schemas for the enabled mutating routes", () => {
-    const create = 'Entity "person" enables create but provides no createBody validation schema.'
-    const update = 'Entity "person" enables update but provides no updateBody validation schema.'
+    const create = 'Entity "person" enables create but provides no createBody validation schema, so request bodies would be unchecked. Fix: provide createBody, or disable the create route.'
+    const update = 'Entity "person" enables update but provides no updateBody validation schema, so request bodies would be unchecked. Fix: provide updateBody, or disable the update route.'
     expect(failure(make({ validation: undefined }))).toBe(create)
     expect(failure(make({ validation: undefined }), { create: false })).toBe(update)
     expect(failure(make({ validation: { createBody: schema } }))).toBe(update)
@@ -500,21 +500,21 @@ describe("validateEntity audit, search, cache and validation schemas", () => {
   })
 
   it("rejects invalid query limits and names the entity", () => {
-    expect(failure(make({ queryLimits: null }))).toBe(ent("has invalid query limits."))
-    expect(failure(make({ queryLimits: { bogus: 1 } }))).toBe(ent("declares unknown query limit bogus."))
-    expect(failure(make({ queryLimits: { maxCount: 0 } }))).toBe(ent("has an invalid query limit for maxCount."))
+    expect(failure(make({ queryLimits: null }))).toBe(ent("has invalid query limits: queryLimits must be an object of positive integers. Fix: declare queryLimits as { <limit>: <positive integer> }."))
+    expect(failure(make({ queryLimits: { bogus: 1 } }))).toBe(ent("declares unknown query limit \"bogus\". Fix: remove it or use a limit the framework defines (see DEFAULT_QUERY_BUDGET, maxSearchableColumns, maxOffset)."))
+    expect(failure(make({ queryLimits: { maxCount: 0 } }))).toBe(ent('query limit "maxCount" is not a positive safe integer. Fix: set it to a whole number of at least 1.'))
     expect(() => run(make({ queryLimits: { maxCount: 10, maxOffset: 5, maxSearchableColumns: 2, maxPredicateDepth: 3 } }))).not.toThrow()
   })
 
   it("rejects duplicate field lists with their label", () => {
-    expect(failure(make({ searchableColumns: ["name", "name"] }))).toBe(ent("has duplicate searchable."))
-    expect(failure(make({ filterableColumns: ["name", "name"] }))).toBe(ent("has duplicate filterable."))
-    expect(failure(make({ sortableColumns: ["name", "name"] }))).toBe(ent("has duplicate sortable."))
-    expect(failure(make({}, { immutableFields: ["name", "name"] }))).toBe(ent("has duplicate immutable fields."))
-    expect(failure(make({ searchableColumns: ["ghost"] }))).toBe(ent(`references unknown searchable field "ghost".`))
-    expect(failure(make({ filterableColumns: ["ghost"] }))).toBe(ent(`references unknown filterable field "ghost".`))
-    expect(failure(make({ sortableColumns: ["ghost"] }))).toBe(ent(`references unknown sortable field "ghost".`))
-    expect(failure(make({}, { immutableFields: ["ghost"] }))).toBe(ent(`references unknown immutable fields field "ghost".`))
+    expect(failure(make({ searchableColumns: ["name", "name"] }))).toBe(ent("lists a field more than once in searchableColumns. Fix: list each field in searchableColumns once."))
+    expect(failure(make({ filterableColumns: ["name", "name"] }))).toBe(ent("lists a field more than once in filterableColumns. Fix: list each field in filterableColumns once."))
+    expect(failure(make({ sortableColumns: ["name", "name"] }))).toBe(ent("lists a field more than once in sortableColumns. Fix: list each field in sortableColumns once."))
+    expect(failure(make({}, { immutableFields: ["name", "name"] }))).toBe(ent("lists a field more than once in entity.immutableFields. Fix: list each field in entity.immutableFields once."))
+    expect(failure(make({ searchableColumns: ["ghost"] }))).toBe(ent(`references unknown searchable field "ghost", which is not a declared field. Fix: use a field name from entity.fields.`))
+    expect(failure(make({ filterableColumns: ["ghost"] }))).toBe(ent(`references unknown filterable field "ghost", which is not a declared field. Fix: use a field name from entity.fields.`))
+    expect(failure(make({ sortableColumns: ["ghost"] }))).toBe(ent(`references unknown sortable field "ghost", which is not a declared field. Fix: use a field name from entity.fields.`))
+    expect(failure(make({}, { immutableFields: ["ghost"] }))).toBe(ent(`references unknown immutable field "ghost", which is not a declared field. Fix: use a field name from entity.fields.`))
   })
 })
 
@@ -533,7 +533,7 @@ describe("validateEntity crud lifecycle", () => {
     expect(() => run(make({ crud: undefined }))).not.toThrow()
     expect(() => run(crud({}))).not.toThrow()
     for (const value of [null, "x", 5, true, []]) {
-      expect(failure(crud(value)), JSON.stringify(value)).toBe(ent("has an invalid crud configuration."))
+      expect(failure(crud(value)), JSON.stringify(value)).toBe(ent("has a crud configuration that is not an object. Fix: declare crud as an object keyed by route, with hooks per route."))
     }
   })
 
@@ -544,14 +544,14 @@ describe("validateEntity crud lifecycle", () => {
       }
       expect(() => run(crud({ [route]: Object.fromEntries(hooks.map((hook) => [hook, fn])) })), route).not.toThrow()
       expect(failure(crud({ [route]: { bogus: fn } }))).toBe(
-        `Entity "person" has invalid hook "bogus" for route "${route}". Allowed hooks: ${hooks.join(", ")}.`,
+        `Entity "person" declares hook "bogus", which route "${route}" does not support. Fix: use one of the hooks this route allows (${hooks.join(", ")}).`,
       )
     }
     for (const [route, hooks] of Object.entries(HOOKS)) {
       const foreign = Object.values(HOOKS).flat().filter((hook) => !hooks.includes(hook))
       for (const hook of foreign) {
         expect(failure(crud({ [route]: { [hook]: fn } })), `${route}.${hook}`).toBe(
-          `Entity "person" has invalid hook "${hook}" for route "${route}". Allowed hooks: ${hooks.join(", ")}.`,
+          `Entity "person" declares hook "${hook}", which route "${route}" does not support. Fix: use one of the hooks this route allows (${hooks.join(", ")}).`,
         )
       }
     }
@@ -573,14 +573,14 @@ describe("validateEntity crud lifecycle", () => {
     for (const route of Object.keys(HOOKS)) {
       for (const value of ["x", 5, true, []]) {
         expect(failure(crud({ [route]: value })), `${route} ${JSON.stringify(value)}`).toBe(
-          `Entity "person" has an invalid crud hooks configuration for route "${route}".`,
+          `Entity "person" crud hooks for route "${route}" are not an object. Fix: declare them as an object of hook functions.`,
         )
       }
     }
   })
 
   it("rejects unknown routes that look like hook objects or functions but tolerates plain data", () => {
-    const unknown = (route: string) => ent(`has an invalid crud route "${route}".`)
+    const unknown = (route: string) => ent(`configures crud hooks for unknown route "${route}". Fix: use list, detail, create, update or delete, each with an object of hooks.`)
     for (const hook of new Set(Object.values(HOOKS).flat())) {
       expect(failure(crud({ extra: { [hook]: fn } })), hook).toBe(unknown("extra"))
       expect(failure(crud({ extra: { other: 1, [hook]: fn } })), hook).toBe(unknown("extra"))

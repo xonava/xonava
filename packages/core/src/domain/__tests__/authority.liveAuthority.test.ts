@@ -96,7 +96,7 @@ describe("live authority: required text fields and identity", () => {
   })
 
   it("rejects an invalid validation time", () => {
-    expectFailure(live(provenanceOf(), undefined, new Date(Number.NaN)), ConfigurationError, "authority validation time is invalid")
+    expectFailure(live(provenanceOf(), undefined, new Date(Number.NaN)), ConfigurationError, "Authority validation refused: the validation time is not a valid instant. Fix: pass the framework clock time.")
   })
 
   it("treats same id with different kind as different principals", () => {
@@ -108,17 +108,17 @@ describe("live authority: required text fields and identity", () => {
 describe("live authority: targets and origins", () => {
   it("names the failing target", () => {
     const broken: ScopedAuthorityTarget = { scope: tenant1.scope, scopeId: tenant2.scopeId }
-    expectFailure(live(provenanceOf({ target: broken })), ConfigurationError, "grant.target scope identity mismatch")
-    expectFailure(live(provenanceOf({ source: { kind: "authority", target: broken } })), ConfigurationError, "grant.source.target scope identity mismatch")
-    expectFailure(live(delegated(hopOf({ target: broken }))), ConfigurationError, "delegation.target scope identity mismatch")
+    expectFailure(live(provenanceOf({ target: broken })), ConfigurationError, "Authority refused: grant.target scope identity does not match its scope, so it may have been altered. Fix: derive the authority from the verified request context.")
+    expectFailure(live(provenanceOf({ source: { kind: "authority", target: broken } })), ConfigurationError, "Authority refused: grant.source.target scope identity does not match its scope, so it may have been altered. Fix: derive the authority from the verified request context.")
+    expectFailure(live(delegated(hopOf({ target: broken }))), ConfigurationError, "Authority refused: delegation.target scope identity does not match its scope, so it may have been altered. Fix: derive the authority from the verified request context.")
     expectFailure(
       live(provenanceOf({ source: { kind: "route", routeKey: "r" }, delegationChain: [hopOf({ source: { kind: "route", routeKey: "r" }, target: broken })] })),
-      ConfigurationError, "delegation.target scope identity mismatch",
+      ConfigurationError, "Authority refused: delegation.target scope identity does not match its scope, so it may have been altered. Fix: derive the authority from the verified request context.",
     )
   })
 
   it("rejects a request whose scope id is not canonical", () => {
-    expectFailure(() => assertAuthorityProvenance(provenanceOf(), tenant1.scope, tenant2.scopeId, now), ConfigurationError, "request scope identity mismatch")
+    expectFailure(() => assertAuthorityProvenance(provenanceOf(), tenant1.scope, tenant2.scopeId, now), ConfigurationError, "Request refused: its scope identity does not match its scope, so it may have been altered. Fix: resolve the scope with the framework scope resolver.")
   })
 
   it("rejects a request target that differs from the grant target", () => {
@@ -140,7 +140,7 @@ describe("live authority: targets and origins", () => {
     const sourceBroken: ScopedAuthorityTarget = { scope: platform.scope, scopeId: tenant2.scopeId }
     const hop = hopOf({ source: { kind: "authority", target: sourceBroken } })
     // The grant source is checked first with the grant prefix.
-    expectFailure(live(delegated(hop)), ConfigurationError, "grant.source.target scope identity mismatch")
+    expectFailure(live(delegated(hop)), ConfigurationError, "Authority refused: grant.source.target scope identity does not match its scope, so it may have been altered. Fix: derive the authority from the verified request context.")
   })
 
   it("compares delegation sources to the grant source by kind and value", () => {
@@ -181,7 +181,7 @@ describe("live authority: targets and origins", () => {
 
   it("rejects a delegation that widens authority", () => {
     const hop = hopOf({ source: { kind: "authority", target: tenant2 }, target: tenant1 })
-    expectFailure(live(delegated(hop)), ForbiddenError, "delegation cannot widen or rebind authority")
+    expectFailure(live(delegated(hop)), ForbiddenError, "Delegation refused: it would widen or rebind the authority it derives from. Fix: delegate the same or a narrower authority.")
     const sameScope = hopOf({ source: { kind: "authority", target: tenant1 }, target: tenant1 })
     expect(live(delegated(sameScope))).not.toThrow()
     const system = target({ kind: "system", systemKey: "scheduler" })
@@ -242,14 +242,14 @@ describe("live authority: validity window", () => {
   it("distinguishes delegation expiry and delegation validity messages", () => {
     expectFailure(live(delegated(hopOf({ issuedAt: "2026-09-09T00:00:00.000Z", expiresAt: withIso(0) }))), UnauthorizedError, "delegation has expired")
     expectFailure(live(delegated(hopOf({ issuedAt: withIso(31_000), expiresAt: withIso(60_000) }))), UnauthorizedError, "delegation.issuedAt is in the future")
-    expectFailure(live(delegated(hopOf({ expiresAt: instant }))), ConfigurationError, "delegation has an invalid expiry")
-    expectFailure(live(provenanceOf({ expiresAt: "bad" })), ConfigurationError, "grant has an invalid expiry")
+    expectFailure(live(delegated(hopOf({ expiresAt: instant }))), ConfigurationError, "Authority refused: delegation has an expiry that is not an RFC 3339 UTC instant. Fix: set expiresAt as an ISO 8601 UTC timestamp.")
+    expectFailure(live(provenanceOf({ expiresAt: "bad" })), ConfigurationError, "Authority refused: grant has an expiry that is not an RFC 3339 UTC instant. Fix: set expiresAt as an ISO 8601 UTC timestamp.")
   })
 
   it("caps a delegation expiry at the grant expiry, inclusive", () => {
     const grantExpiry = "2026-09-11T00:00:00.000Z"
     expect(live(delegated(hopOf({ expiresAt: grantExpiry }), { expiresAt: grantExpiry }))).not.toThrow()
-    expectFailure(live(delegated(hopOf({ expiresAt: "2026-09-11T00:00:00.001Z" }), { expiresAt: grantExpiry })), ForbiddenError, "delegation expiry cannot exceed grant expiry")
+    expectFailure(live(delegated(hopOf({ expiresAt: "2026-09-11T00:00:00.001Z" }), { expiresAt: grantExpiry })), ForbiddenError, "Delegation refused: its expiry is later than the grant that allows it. Fix: set the delegation expiry at or before the grant expiry.")
     expect(live(delegated(hopOf({ expiresAt: "2030-01-01T00:00:00.000Z" }), { expiresAt: undefined }))).not.toThrow()
     expect(live(delegated(hopOf({ expiresAt: undefined }), { expiresAt: grantExpiry }))).not.toThrow()
   })
@@ -261,8 +261,8 @@ describe("live authority: delegation revocation and restrictions", () => {
     expect(live(delegated(hopOf({ revocation: base })))).not.toThrow()
     expectFailure(live(delegated(hopOf({ revocation: { ...base, verifierKey: " " } }))), ConfigurationError, "delegation.revocation.verifierKey must be non-empty")
     expectFailure(live(delegated(hopOf({ revocation: { ...base, grantVersion: " " } }))), ConfigurationError, "delegation.revocation.grantVersion must be non-empty")
-    expectFailure(live(delegated(hopOf({ revocation: { kind: "other" } as never }))), ConfigurationError, "delegation revocation mode is invalid")
-    expectFailure(live(delegated(hopOf({ revocation: undefined as never }))), ConfigurationError, "delegation revocation mode is invalid")
+    expectFailure(live(delegated(hopOf({ revocation: { kind: "other" } as never }))), ConfigurationError, "Delegation refused: its revocation mode is not recognised. Fix: use the revocation modes the framework documents.")
+    expectFailure(live(delegated(hopOf({ revocation: undefined as never }))), ConfigurationError, "Delegation refused: its revocation mode is not recognised. Fix: use the revocation modes the framework documents.")
   })
 
   it("rejects malformed restriction lists naming the field", () => {
@@ -337,7 +337,7 @@ describe("live authority: impersonation", () => {
 describe("live authority: delegation depth", () => {
   it("allows exactly one hop and rejects two", () => {
     expect(live(delegated(hopOf()))).not.toThrow()
-    expectFailure(live(delegated(hopOf(), { delegationChain: [hopOf(), hopOf({ grantId: "hop-2" })] })), ForbiddenError, "maximum delegation depth is one")
+    expectFailure(live(delegated(hopOf(), { delegationChain: [hopOf(), hopOf({ grantId: "hop-2" })] })), ForbiddenError, "Delegation refused: the maximum delegation depth is one, and this chain is longer. Fix: delegate once from the original authority.")
   })
 })
 
@@ -368,7 +368,7 @@ describe("durable authority provenance", () => {
   })
 
   it("rejects a foreign format or version", () => {
-    const message = "durable authority provenance format is invalid"
+    const message = "Authority provenance refused: it is not in the durable format, so it cannot be trusted. Fix: issue the provenance from a trusted operation."
     expectFailure(durable(durableOf({ format: "other" as never })), ConfigurationError, message)
     expectFailure(durable(durableOf({ formatVersion: 2 as never })), ConfigurationError, message)
     expectFailure(durable(durableOf({ format: "other" as never, formatVersion: 2 as never })), ConfigurationError, message)
@@ -394,16 +394,16 @@ describe("durable authority provenance", () => {
 
   it("names the failing target, source and policy", () => {
     const broken: ScopedAuthorityTarget = { scope: tenant1.scope, scopeId: tenant2.scopeId }
-    expectFailure(durable(durableOf({ target: broken })), ConfigurationError, "durable authority target scope identity mismatch")
+    expectFailure(durable(durableOf({ target: broken })), ConfigurationError, "Authority refused: durable authority target scope identity does not match its scope, so it may have been altered. Fix: derive the authority from the verified request context.")
     expectFailure(durable(durableOf({ source: { kind: "bootstrap", bootstrapKey: " " } })), ConfigurationError, "durable authority source.bootstrapKey must be non-empty")
     expectFailure(durable(durableOf({ policy: { ...policy, policyDigest: " " } })), ConfigurationError, "policy.policyDigest must be non-empty")
   })
 
   it("limits the chain to one hop that starts at the record source", () => {
     expect(durable(durableOf({ source: hopOf().source, delegationChain: [hopOf()] }))).not.toThrow()
-    expectFailure(durable(durableOf({ source: hopOf().source, delegationChain: [hopOf(), hopOf()] })), ConfigurationError, "maximum delegation depth is one")
-    expectFailure(durable(durableOf({ delegationChain: [hopOf()] })), ConfigurationError, "first delegation source does not match durable authority source")
-    expectFailure(durable(durableOf({ delegationChain: [hopOf()], source: { kind: "authority", target: platform2 } })), ConfigurationError, "first delegation source does not match durable authority source")
+    expectFailure(durable(durableOf({ source: hopOf().source, delegationChain: [hopOf(), hopOf()] })), ConfigurationError, "Delegation refused: the maximum delegation depth is one, and this chain is longer. Fix: delegate once from the original authority.")
+    expectFailure(durable(durableOf({ delegationChain: [hopOf()] })), ConfigurationError, "Delegation refused: its first source does not match the durable authority source, so it could carry another principal\'s authority. Fix: delegate from the identity that holds the authority.")
+    expectFailure(durable(durableOf({ delegationChain: [hopOf()], source: { kind: "authority", target: platform2 } })), ConfigurationError, "Delegation refused: its first source does not match the durable authority source, so it could carry another principal\'s authority. Fix: delegate from the identity that holds the authority.")
   })
 
   it("names each failing hop field", () => {
@@ -412,18 +412,18 @@ describe("durable authority provenance", () => {
     expectFailure(durable(record({ purpose: " " })), ConfigurationError, "delegation.purpose must be non-empty")
     expectFailure(durable(record({ reason: " " })), ConfigurationError, "delegation.reason must be non-empty")
     expectFailure(durable(record({ issuer: { id: "", kind: "human", authentication: { kind: "anonymous" } } as never })), ConfigurationError, "principal.id must be non-empty")
-    expectFailure(durable(record({ target: { scope: tenant1.scope, scopeId: tenant2.scopeId } })), ConfigurationError, "delegation.target scope identity mismatch")
+    expectFailure(durable(record({ target: { scope: tenant1.scope, scopeId: tenant2.scopeId } })), ConfigurationError, "Authority refused: delegation.target scope identity does not match its scope, so it may have been altered. Fix: derive the authority from the verified request context.")
     const routeSource = { kind: "route", routeKey: "r" } as const
-    expectFailure(durable(durableOf({ source: routeSource, delegationChain: [hopOf({ source: routeSource, target: tenant2 })] })), ConfigurationError, "delegation chain target does not match durable authority target")
+    expectFailure(durable(durableOf({ source: routeSource, delegationChain: [hopOf({ source: routeSource, target: tenant2 })] })), ConfigurationError, "Delegation refused: its chain target does not match the durable authority target. Fix: end the chain at the identity the authority names.")
     expect(durable(durableOf({ source: routeSource, delegationChain: [hopOf({ source: routeSource })] }))).not.toThrow()
     expectFailure(durable(record({ source: { kind: "authority", target: platform }, policy: { ...policy, policyKey: " " } })), ConfigurationError, "policy.policyKey must be non-empty")
-    expectFailure(durable(record({ source: { kind: "authority", target: tenant2 } })), ConfigurationError, "delegation cannot widen or rebind authority")
+    expectFailure(durable(record({ source: { kind: "authority", target: tenant2 } })), ConfigurationError, "Delegation refused: it would widen or rebind the authority it derives from. Fix: delegate the same or a narrower authority.")
     expectFailure(durable(record({ source: { kind: "bootstrap", bootstrapKey: " " } })), ConfigurationError, "durable authority source.bootstrapKey must be non-empty")
   })
 
   it("validates hop revocation, restrictions and instants", () => {
     const record = (overrides: Loose<DelegationHop>, grant: Loose<DurableAuthorityProvenanceV1> = {}) => durableOf({ source: hopOf(overrides).source, delegationChain: [hopOf(overrides)], ...grant })
-    expectFailure(durable(record({ revocation: { kind: "x" } as never })), ConfigurationError, "delegation revocation mode is invalid")
+    expectFailure(durable(record({ revocation: { kind: "x" } as never })), ConfigurationError, "Delegation refused: its revocation mode is not recognised. Fix: use the revocation modes the framework documents.")
     expectFailure(durable(record({ revocation: { kind: "authoritative-store", verifierKey: " ", grantVersion: "1" } })), ConfigurationError, "delegation.revocation.verifierKey must be non-empty")
     for (const name of ["permittedOperationKeys", "permittedActions", "permittedResourceIds"] as const) {
       expectFailure(durable(record({ [name]: [" "] } as never)), ConfigurationError, `delegation.${name} must contain only non-empty strings`)
@@ -439,7 +439,7 @@ describe("durable authority provenance", () => {
 
   it("caps the hop expiry at the record expiry, inclusive", () => {
     const record = (hopExpiry: string | undefined, grantExpiry: string | undefined) => durableOf({ source: hopOf().source, delegationChain: [hopOf({ expiresAt: hopExpiry })], expiresAt: grantExpiry })
-    const message = "delegation expiry cannot exceed grant expiry"
+    const message = "Delegation refused: its expiry is later than the grant that allows it. Fix: set the delegation expiry at or before the grant expiry."
     expect(durable(record("2026-09-11T00:00:00.000Z", "2026-09-11T00:00:00.000Z"))).not.toThrow()
     expect(durable(record("2026-09-10T12:00:00.000Z", "2026-09-11T00:00:00.000Z"))).not.toThrow()
     expectFailure(durable(record("2026-09-11T00:00:00.001Z", "2026-09-11T00:00:00.000Z")), ConfigurationError, message)

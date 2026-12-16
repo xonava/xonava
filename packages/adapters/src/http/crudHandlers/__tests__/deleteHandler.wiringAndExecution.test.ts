@@ -210,7 +210,7 @@ describe("delete execute: lookup", () => {
 
   it("refuses to delete from an append-only entity", async () => {
     const h = await ready({ entity: widgetEntity({ deleteStrategy: "forbidden" }) })
-    await expect(run(h)).rejects.toEqual(new ConfigurationError("Delete is forbidden for append-only entity widget"))
+    await expect(run(h)).rejects.toEqual(new ConfigurationError("Delete refused: entity widget is append-only, so rows are never removed. Fix: use another lifecycle, or disable the delete route."))
     expect(h.repo.deleteWhere).not.toHaveBeenCalled()
   })
 
@@ -410,7 +410,7 @@ describe("delete atomic batch", () => {
     it("fails when no driver metadata is present", async () => {
       const verify = await verifyOf()
       for (const commandResults of [[], [{}], [{ meta: {} }], [undefined]]) {
-        expect(() => verify({ commandResults } as never)).toThrow(new ConfigurationError("Atomic delete did not return affected-row metadata"))
+        expect(() => verify({ commandResults } as never)).toThrow(new ConfigurationError('Atomic delete did not return affected-row metadata, so the write cannot be confirmed. Fix: make the adapter report affected rows for atomic deletes.'))
       }
     })
 

@@ -250,19 +250,19 @@ describe("schedule fenced transitions", () => {
     expect(renderedSet(ops[0], "leaseExpiresAt")).toEqual({ sql: `GREATEST("schedules"."lease_expires_at", now() + ($1 * interval '1 millisecond'))`, params: [500] })
     for (const extendByMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) expect(await store.renewScheduleLease({ scheduleId: "s1", fence: scheduleFence("s1", "w1", "ct"), extendByMs } as never)).toBe(false)
     expect(ops).toHaveLength(1)
-    await expect(store.renewScheduleLease({ scheduleId: "s1", fence: scheduleFence("s1", "x".repeat(101), "ct"), extendByMs: 5 } as never)).rejects.toThrow("workerId exceeds")
+    await expect(store.renewScheduleLease({ scheduleId: "s1", fence: scheduleFence("s1", "x".repeat(101), "ct"), extendByMs: 5 } as never)).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
   })
 
   it("names the missing column in the construction error", () => {
     const { enabled: _enabled, ...withoutEnabled } = allColumns
     expect(() => createDrizzleScheduleStore(createScriptedDb("pg", () => []).db as never, { schedulesTable: schedules as never, columnMap: { schedules: withoutEnabled as never } }))
-      .toThrow(new ConfigurationError("Schedule store is missing the required 'enabled' column in its column map"))
+      .toThrow(new ConfigurationError("Schedule store is missing the required 'enabled' column in its column map, so schedules could not be stored. Fix: map 'enabled' to a table column (see the reference schema)."))
   })
 
   it("requires the failureCount column: there is no backoff without the persisted counter", () => {
     const { failureCount: _failureCount, ...withoutFailureCount } = allColumns
     expect(() => createDrizzleScheduleStore(createScriptedDb("pg", () => []).db as never, { schedulesTable: schedules as never, columnMap: { schedules: withoutFailureCount as never } }))
-      .toThrow(new ConfigurationError("Schedule store is missing the required 'failureCount' column in its column map"))
+      .toThrow(new ConfigurationError("Schedule store is missing the required 'failureCount' column in its column map, so schedules could not be stored. Fix: map 'failureCount' to a table column (see the reference schema)."))
   })
 })
 

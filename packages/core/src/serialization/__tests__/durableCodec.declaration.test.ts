@@ -12,7 +12,7 @@ describe("assertDurableCodecDeclaration", () => {
   })
 
   it("refuses order without equality, unknown or non-boolean properties and a malformed preserves or schema", () => {
-    const refusals: Array<[Record<string, unknown>, RegExp]> = [
+    const refusals: Array<[Record<string, unknown>, RegExp | string]> = [
       [{ preserves: { order: true } }, /order without preserved equality/],
       [{ preserves: { order: true, equality: false } }, /order without preserved equality/],
       [{ preserves: { equality: "yes" } }, /must be a boolean/],
@@ -21,9 +21,9 @@ describe("assertDurableCodecDeclaration", () => {
       [{ preserves: true }, "Durable codec 'k' declares a preserves value that is not an object. Fix: declare preserves as { equality?: boolean, order?: boolean }."],
       [{ preserves: null }, "Durable codec 'k' declares a preserves value that is not an object. Fix: declare preserves as { equality?: boolean, order?: boolean }."],
       [{ preserves: [] }, "Durable codec 'k' declares a preserves value that is not an object. Fix: declare preserves as { equality?: boolean, order?: boolean }."],
-      [{ encodedSchema: "string" }, /invalid encodedSchema/],
-      [{ encodedSchema: null }, /invalid encodedSchema/],
-      [{ encodedSchema: [] }, /invalid encodedSchema/],
+      [{ encodedSchema: "string" }, "Durable codec 'k' declares an encodedSchema that is not an object. Fix: declare a JSON schema object, or remove it."],
+      [{ encodedSchema: null }, "Durable codec 'k' declares an encodedSchema that is not an object. Fix: declare a JSON schema object, or remove it."],
+      [{ encodedSchema: [] }, "Durable codec 'k' declares an encodedSchema that is not an object. Fix: declare a JSON schema object, or remove it."],
     ]
     for (const [extra, message] of refusals) {
       expect(() => assertDurableCodecDeclaration(codec(extra), "k"), JSON.stringify(extra)).toThrow(ConfigurationError)

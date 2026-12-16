@@ -565,7 +565,7 @@ describe("missing ports are refused before anything runs, naming what is missing
     it(`${name} without its ${label}`, async () => {
       const h = harness()
       const config = { ...h.config, [group]: patched((h.config as never as Record<string, never>)[group], { [key]: undefined }) } as unknown as OperationsConfig
-      await expect(createAdminRunner(config).run({ action: name, ...args, ...confirm })).rejects.toThrow(`The operations config exposes no ${label}; ${name} is unavailable`)
+      await expect(createAdminRunner(config).run({ action: name, ...args, ...confirm })).rejects.toThrow(`The operations config exposes no ${label}, so ${name} is unavailable. Fix: add the ${label} to the operations config.`)
     })
   }
 })

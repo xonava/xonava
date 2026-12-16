@@ -145,7 +145,7 @@ describe("checkedSemanticMapping", () => {
   })
 
   it("refuses a missing registration, naming the entity and its namespace", () => {
-    expect(() => checkedSemanticMapping(insertCommand({ entity: { ...ref, namespace: "crm" }, values: { id: "a" } }).entity, undefined)).toThrow(new ConfigurationError('Entity "crm:rows" is not registered in the Drizzle entity registry.'))
+    expect(() => checkedSemanticMapping(insertCommand({ entity: { ...ref, namespace: "crm" }, values: { id: "a" } }).entity, undefined)).toThrow(new ConfigurationError('Entity "crm:rows" is not registered in the Drizzle entity registry, so the command has no table mapping. Fix: register the entity with the persistence provider registry before use.'))
     expect(() => checkedSemanticMapping(insertCommand({ entity: ref, values: { id: "a" } }).entity, undefined)).toThrow('Entity "rows" is not registered')
   })
 

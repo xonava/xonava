@@ -15,7 +15,7 @@ describe("rate-limit and resilience contracts",()=>{
   it("does not emulate weighted or advanced algorithms when capabilities are not advertised",async()=>{
     const store:AtomicRateLimitStore={increment:async()=>({count:1,resetAt:1000}),incrementAtomically:async()=>({count:1,resetAt:1000})}
     await expect(checkRateLimit({store,key:"write",limit:5,windowMs:1000,cost:2})).rejects.toThrow('The rate-limit store does not support a cost other than 1. Fix: use cost 1, or bind a store with weighted cost support.')
-    await expect(checkRateLimit({store,key:"write",limit:5,windowMs:1000,algorithm:"token-bucket"})).rejects.toThrow("rateLimitConsume")
+    await expect(checkRateLimit({store,key:"write",limit:5,windowMs:1000,algorithm:"token-bucket"})).rejects.toThrow('The rate-limit store cannot consume for this algorithm or cost. Fix: bind a store that implements consume (or consumeAtomically for atomic consistency).')
   })
 
   it("derives quota identities only from canonical trusted facts",()=>{

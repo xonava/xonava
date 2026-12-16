@@ -476,7 +476,7 @@ export function resolveRunAuthority(args: ResolveRunAuthorityArgs): ExecutionAut
   // A stored authority is read from the record's own column, so it is validated structurally (a store or a snapshot may have
   // copied it, which would lose a decode-time brand) rather than trusted by identity.
   try { validateDurableExecutionAuthority(stored) } catch (error) {
-    throw new DurableExecutionAuthorityError("AUTHORITY_INVALID", `the stored execution authority is invalid, so the record is never run: ${error instanceof Error ? error.message : String(error)}. Fix: re-enqueue the record from a trusted operation so it gets fresh authority`, { cause: error })
+    throw new DurableExecutionAuthorityError("AUTHORITY_INVALID", `the stored execution authority is invalid (${(error instanceof Error ? error.message : String(error)).replace(/\.?\s*Fix: [^]*$/, "")}), so the record is never run. Fix: re-enqueue the record from a trusted operation so it gets fresh authority`, { cause: error })
   }
   if (stored.scopeId !== recordScopeId || !executionScopesEqual(stored.scope, recordScope)) {
     throw new DurableExecutionAuthorityError("AUTHORITY_SCOPE_MISMATCH", "the stored execution authority belongs to a different scope than the record, so it is never run. Fix: re-enqueue the record from an operation in the record's own scope")

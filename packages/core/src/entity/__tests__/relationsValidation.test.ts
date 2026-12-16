@@ -92,8 +92,8 @@ describe("compileIncludeBudget messages", () => {
     expect(() => compileIncludeBudget("thing", { bogus: 1 } as never)).toThrow('Entity "thing" declares unknown include limit "bogus". Fix: use only the limits the framework defines (maxDepth and the other include budget keys).')
     for (const key of Object.keys(MAX_INCLUDE_BUDGET) as Array<keyof typeof MAX_INCLUDE_BUDGET>) {
       expect(() => compileIncludeBudget("thing", { [key]: MAX_INCLUDE_BUDGET[key] + 1 })).toThrow(new RegExp(`include limit ${key} exceeds the maximum of ${String(MAX_INCLUDE_BUDGET[key])}`))
-      expect(() => compileIncludeBudget("thing", { [key]: 0 })).toThrow(new RegExp(`invalid include limit for ${key}`))
-      expect(() => compileIncludeBudget("thing", { [key]: 1.5 })).toThrow(/invalid include limit/)
+      expect(() => compileIncludeBudget("thing", { [key]: 0 })).toThrow(new RegExp(`include limit "${key}" is not a positive integer`))
+      expect(() => compileIncludeBudget("thing", { [key]: 1.5 })).toThrow(/include limit "\w+" is not a positive integer/)
       expect(compileIncludeBudget("thing", { [key]: MAX_INCLUDE_BUDGET[key] })[key]).toBe(MAX_INCLUDE_BUDGET[key])
     }
   })

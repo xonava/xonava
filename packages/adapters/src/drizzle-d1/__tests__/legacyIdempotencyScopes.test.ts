@@ -62,7 +62,7 @@ describe("D1 legacy idempotency scopes", () => {
     const dirty = database(() => ({ results: [{ present: 1 }] }))
     const check = createD1LegacyIdempotencyScopeCheck(dirty, { datasourceKey: "primary" })
     expect(check.key).toBe("framework-idempotency-scopes:primary")
-    await expect(check.check()).rejects.toThrow("framework schema check failed for datasource primary: D1 tables still hold idempotency scopes in the removed pre-0.5.0 encoding (idempotency_receipts, jobs); run migrateLegacyIdempotencyScopes")
+    await expect(check.check()).rejects.toThrow('framework schema check failed for datasource primary: D1 tables still hold idempotency scopes in the removed pre-0.5.0 encoding (idempotency_receipts, jobs). Fix: for datasource primary, run migrateLegacyIdempotencyScopes once during a maintenance window, resolve the conflicts it reports, then start again.')
     const clean = database(() => ({}))
     await expect(createD1LegacyIdempotencyScopeCheck(clean, { datasourceKey: "primary" }).check()).resolves.toBeUndefined()
     expect(createD1LegacyIdempotencyScopeCheck(clean).key).toBe("framework-idempotency-scopes")

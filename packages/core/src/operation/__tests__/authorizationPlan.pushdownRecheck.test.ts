@@ -76,11 +76,11 @@ describe("findMany fail-closed recheck", () => {
     const missing = setup([{ id: "a" }], Predicate.eq("ownerField", secret))
     const missingError = await missing.repository.findMany({ projection: { fields: ["id"] } }).catch((error: Error) => error)
     expect(missingError).toBeInstanceOf(ConfigurationError)
-    expect((missingError as Error).message).toBe("Repository result cannot be rechecked against the authorization predicate.")
+    expect((missingError as Error).message).toBe("Repository result refused: the row lacks the fields needed to recheck it against the authorization predicate. Fix: include every field the authorization predicate reads in the projection.")
     const disagree = setup([{ id: "a", ownerField: "other" }], Predicate.eq("ownerField", secret))
     const disagreeError = await disagree.repository.findMany({}).catch((error: Error) => error)
     expect(disagreeError).toBeInstanceOf(PersistenceError)
-    expect((disagreeError as Error).message).toBe("Repository returned a row that fails the authorization predicate.")
+    expect((disagreeError as Error).message).toBe("Repository result refused: a returned row fails the authorization predicate, so the adapter did not apply it. Fix: make the adapter filter by the plan predicate, and run the adapter conformance tests.")
     for (const error of [missingError, disagreeError] as Error[]) {
       expect(error.message).not.toContain("ownerField")
       expect(error.message).not.toContain(secret)

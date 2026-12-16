@@ -36,7 +36,7 @@ describe("getCacheAdapter engine dispatch", () => {
     const config = { engine: "redis" } as unknown as CacheProviderConfig
     const failure = await getCacheAdapter(config, factories).catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(ConfigurationError)
-    expect((failure as Error).message).toBe("Unknown cache engine: redis")
+    expect((failure as Error).message).toBe("Unknown cache engine \"redis\". Fix: use one of the engines the cache provider factory supports.")
     expect(memory).not.toHaveBeenCalled()
     expect(kv).not.toHaveBeenCalled()
   })

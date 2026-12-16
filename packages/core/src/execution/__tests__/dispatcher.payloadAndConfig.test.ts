@@ -216,7 +216,7 @@ describe("dispatcher configuration validation", () => {
   it("enforces the claim limit at the exact bounds with the exact messages", async () => {
     await expect(call({ claimLimit: 0 })).rejects.toThrow(new ConfigurationError("claimLimit must be a positive integer"))
     await expect(call({ claimLimit: 1.5 })).rejects.toThrow("claimLimit must be a positive integer")
-    await expect(call({ claimLimit: 101 })).rejects.toThrow(new ConfigurationError("Claim limit 101 exceeds maximum 100"))
+    await expect(call({ claimLimit: 101 })).rejects.toThrow(new ConfigurationError("Claim limit 101 exceeds the maximum 100. Fix: set claimLimit to 100 or less."))
     await expect(call({ claimLimit: 100 })).resolves.toMatchObject({ claimed: 0 })
     await expect(call({ claimLimit: 1 })).resolves.toMatchObject({ claimed: 0 })
   })

@@ -261,7 +261,7 @@ describe("context projections", () => {
     const run = createOperationRunContext(environment())
     const mutation = createMutationOperationContext(run)
     await expect(mutation.invoke({} as never, {} as never)).rejects.toThrow(
-      new ConfigurationError("Nested operations are not available in this context."),
+      new ConfigurationError("Nested operation refused: this context cannot invoke other operations. Fix: invoke nested operations only from an operation's execute function."),
     )
     const invoke = vi.fn(async () => "nested")
     const supplied = createMutationOperationContext(run, invoke as never)

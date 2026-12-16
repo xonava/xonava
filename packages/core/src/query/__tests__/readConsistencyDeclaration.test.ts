@@ -39,7 +39,7 @@ describe("read consistency declarations", () => {
   it("the refusal is a typed configuration error carrying the class and reason", () => {
     const error = new ReadConsistencyUnprovableError("bounded-stale", "lag-exceeded", "r is 9s behind")
     expect(error).toMatchObject({ name: "ReadConsistencyUnprovableError", code: "CONFIGURATION_ERROR", requested: "bounded-stale", reason: "lag-exceeded" })
-    expect(error.message).toBe("read consistency bounded-stale is not proven for the selected datasource topology (lag-exceeded: r is 9s behind)")
-    expect(new ReadConsistencyUnprovableError("strong", "no-source").message).toBe("read consistency strong is not proven for the selected datasource topology (no-source)")
+    expect(error.message).toBe("Read refused: consistency \"bounded-stale\" is not proven for the selected datasource (lag-exceeded: r is 9s behind), and a read never degrades to a weaker class. Fix: raise maxLagMs, set fallbackToPrimary: true, or read from the primary.")
+    expect(new ReadConsistencyUnprovableError("strong", "no-source").message).toBe("Read refused: consistency \"strong\" is not proven for the selected datasource (no-source), and a read never degrades to a weaker class. Fix: bind at least one readable datasource to the runtime.")
   })
 })

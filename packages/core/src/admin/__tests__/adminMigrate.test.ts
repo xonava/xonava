@@ -138,7 +138,7 @@ describe("workflows.migrate", () => {
     const base = harness({ workflowSeed: [pinned()], registry: registry(), authorize })
     const { migrateVersion: _drop, ...admin } = base.workflows.admin
     const config = defineOperationsConfig({ ...base.config, workflows: patched(base.config.workflows, { admin }) })
-    await expect(createAdminRunner(config).run({ action: "workflows.migrate", instanceId: "w1", toVersion: 2, confirm: true })).rejects.toThrow("The operations config exposes no workflow migration port; workflows.migrate is unavailable")
+    await expect(createAdminRunner(config).run({ action: "workflows.migrate", instanceId: "w1", toVersion: 2, confirm: true })).rejects.toThrow('The operations config exposes no workflow migration port, so workflows.migrate is unavailable. Fix: use workflow admin ports that implement migrateVersion.')
     expect(base.operators).toHaveLength(0)
     expect(authorize).not.toHaveBeenCalled()
   })

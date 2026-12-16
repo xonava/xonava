@@ -40,7 +40,7 @@ describe("resolveDurableCodec", () => {
   it("rejects unknown keys with the exact ConfigurationError", () => {
     const error = caught(() => resolveDurableCodec({}, "missing"))
     expect(error).toBeInstanceOf(ConfigurationError)
-    expect((error as ConfigurationError).message).toBe("durable codec 'missing' is not registered")
+    expect((error as ConfigurationError).message).toBe("Durable codec 'missing' is not registered, so the field cannot be encoded. Fix: add the codec to the durableCodecs registry under that key.")
   })
 
   it("does not resolve inherited properties", () => {
@@ -55,8 +55,8 @@ describe("resolveDurableCodec", () => {
     const registry: DurableCodecRegistry = { "5": identity("five") }
     const error = caught(() => resolveDurableCodec(registry, 5 as never))
     expect(error).toBeInstanceOf(ConfigurationError)
-    expect((error as ConfigurationError).message).toBe("durable codec '5' is not registered")
-    expect((caught(() => resolveDurableCodec(registry, undefined as never)) as ConfigurationError).message).toBe("durable codec 'undefined' is not registered")
+    expect((error as ConfigurationError).message).toBe("Durable codec '5' is not registered, so the field cannot be encoded. Fix: add the codec to the durableCodecs registry under that key.")
+    expect((caught(() => resolveDurableCodec(registry, undefined as never)) as ConfigurationError).message).toBe("Durable codec 'undefined' is not registered, so the field cannot be encoded. Fix: add the codec to the durableCodecs registry under that key.")
   })
 
   it("requires both encode and decode functions", () => {
@@ -66,7 +66,7 @@ describe("resolveDurableCodec", () => {
     for (const [name, codec] of [["e", onlyEncode], ["d", onlyDecode], ["n", notFunctions], ["z", undefined as never]] as const) {
       const error = caught(() => resolveDurableCodec({ [name]: codec }, name))
       expect(error).toBeInstanceOf(ConfigurationError)
-      expect((error as ConfigurationError).message).toBe(`durable codec '${name}' is not registered`)
+      expect((error as ConfigurationError).message).toBe(`Durable codec '${name}' is not registered, so the field cannot be encoded. Fix: add the codec to the durableCodecs registry under that key.`)
     }
   })
 })
@@ -86,7 +86,7 @@ describe("encodeDurableValue and decodeDurableValue", () => {
 
   it("fails for unregistered codec keys on both directions", () => {
     expect(caught(() => encodeDurableValue({}, "nope", 1))).toBeInstanceOf(ConfigurationError)
-    expect((caught(() => decodeDurableValue({}, { codec: "nope", value: 1 })) as ConfigurationError).message).toBe("durable codec 'nope' is not registered")
+    expect((caught(() => decodeDurableValue({}, { codec: "nope", value: 1 })) as ConfigurationError).message).toBe("Durable codec 'nope' is not registered, so the field cannot be encoded. Fix: add the codec to the durableCodecs registry under that key.")
   })
 })
 

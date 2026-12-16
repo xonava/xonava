@@ -175,7 +175,7 @@ describe("PostgreSQL job store: claiming and leases", () => {
 
   it("rejects bad worker ids and claims nothing for non-positive limits", async () => {
     const { store, ops } = build(() => [])
-    await expect(store.claimDue({ workerId: "w".repeat(101), leaseDurationMs: 1, limit: 1, requester: system })).rejects.toThrow("workerId exceeds")
+    await expect(store.claimDue({ workerId: "w".repeat(101), leaseDurationMs: 1, limit: 1, requester: system })).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
     expect(await store.claimDue({ workerId: "w", leaseDurationMs: 1, limit: -1, requester: system })).toEqual([])
     expect(await store.claimDue({ workerId: "w", leaseDurationMs: 1, limit: 1.5, requester: system })).toEqual([])
     expect(ops).toEqual([])
@@ -187,7 +187,7 @@ describe("PostgreSQL job store: claiming and leases", () => {
     expect(ops[0]!.set).toBeDefined()
     expect(await store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: -1 })).toBe(false)
     expect(await store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: Number.NaN })).toBe(false)
-    await expect(store.renewLease({ jobId: "j", fence: jobFence("j", "x".repeat(101), "t"), extendByMs: 1 })).rejects.toThrow("workerId exceeds")
+    await expect(store.renewLease({ jobId: "j", fence: jobFence("j", "x".repeat(101), "t"), extendByMs: 1 })).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
     expect(ops).toHaveLength(1)
     expect(await build(() => affected(0)).store.renewLease({ jobId: "j", fence: jobFence("j", "w", "t"), extendByMs: 100 })).toBe(false)
   })

@@ -93,7 +93,7 @@ describe("scalar operators and value coercion", () => {
   it("keeps booleans and coerces their string spellings", () => {
     expect(compile({ field: "flag", operator: "equals", value: true })).toEqual(ok(Predicate.eq("flag", true)))
     expect(compile({ field: "flag", operator: "equals", value: "false" })).toEqual(ok(Predicate.eq("flag", false)))
-    expect(compile({ field: "flag", operator: "equals", value: "maybe" })).toEqual(fail('Cannot coerce value for field "flag": Invalid boolean value: maybe'))
+    expect(compile({ field: "flag", operator: "equals", value: "maybe" })).toEqual(fail('Cannot coerce value for field "flag": Policy value refused: it is not a boolean. Fix: declare the policy value as true or false.'))
   })
 
   it("requires string values for the text operators", () => {
@@ -104,7 +104,7 @@ describe("scalar operators and value coercion", () => {
 
   it("compiles a null value to a null comparison and an absent value to a null-safe predicate", () => {
     expect(compile({ field: "text", operator: "equals", value: null as never })).toEqual(ok(Predicate.eq("text", null)))
-    expect(compile({ field: "text", operator: "equals" })).toEqual(fail('Cannot coerce value for field "text": Invalid string value of type undefined'))
+    expect(compile({ field: "text", operator: "equals" })).toEqual(fail('Cannot coerce value for field "text": Policy value refused: a value of type undefined cannot be used as string. Fix: declare the policy value as a string.'))
   })
 
   it("reports a non-primitive coercion result as always false", () => {
@@ -124,7 +124,7 @@ describe("scalar operators and value coercion", () => {
       fail('Cannot coerce value for field "day": not a calendar date: +010000-01-01T00:00:00.000Z'),
     )
     expect(compile({ field: "at", operator: "equals", value: "2026-01-02T03:04:05Z" })).toEqual(ok(Predicate.eq("at", new Date("2026-01-02T03:04:05.000Z"))))
-    expect(compile({ field: "day", operator: "equals", value: "not-a-date" })).toEqual(fail('Cannot coerce value for field "day": Invalid date value: not-a-date'))
+    expect(compile({ field: "day", operator: "equals", value: "not-a-date" })).toEqual(fail('Cannot coerce value for field "day": Policy value refused: it is not a valid RFC 3339 date. Fix: declare a YYYY-MM-DD date.'))
   })
 })
 
@@ -156,7 +156,7 @@ describe("list operators", () => {
   })
 
   it("reports a failing list member from the scalar coercion", () => {
-    expect(compile({ field: "num", operator: "in", values: [1, "abc"] })).toEqual(fail('Cannot coerce value for field "num": Invalid number value: abc'))
+    expect(compile({ field: "num", operator: "in", values: [1, "abc"] })).toEqual(fail('Cannot coerce value for field "num": Policy value refused: it is not a finite number. Fix: declare the policy value as a number, or a numeric string.'))
   })
 
   it("string-array fields use list coercion", () => {
@@ -165,7 +165,7 @@ describe("list operators", () => {
     expect(compile({ field: "tags", operator: "in", values: ["a"] })).toEqual(ok(Predicate.in("tags", ["a"])))
     expect(compile({ field: "tags", operator: "in", values: [] })).toEqual(ok(Predicate.alwaysFalse()))
     expect(compile({ field: "tags", operator: "in", values: ["user.id"] })).toEqual(ok(Predicate.in("tags", ["u1"])))
-    expect(compile({ field: "tags", operator: "includesAny", values: [1 as never, 2 as never] })).toEqual(fail("Expected string, got number"))
+    expect(compile({ field: "tags", operator: "includesAny", values: [1 as never, 2 as never] })).toEqual(fail("Policy value refused: a string-array policy holds a number. Fix: list only strings."))
   })
 })
 
@@ -189,10 +189,10 @@ describe("between", () => {
   })
 
   it("reports which bound failed to coerce", () => {
-    expect(compile({ field: "num", operator: "between", value: ["abc", 5] as never })).toEqual(fail('Cannot coerce value for field "num": Invalid number value: abc'))
-    expect(compile({ field: "num", operator: "between", value: [1, "abc"] as never })).toEqual(fail('Cannot coerce value for field "num": Invalid number value: abc'))
-    expect(compile({ field: "num", operator: "between", value: { from: "abc" } as never })).toEqual(fail('Cannot coerce value for field "num": Invalid number value: abc'))
-    expect(compile({ field: "num", operator: "between", value: { to: "abc" } as never })).toEqual(fail('Cannot coerce value for field "num": Invalid number value: abc'))
+    expect(compile({ field: "num", operator: "between", value: ["abc", 5] as never })).toEqual(fail('Cannot coerce value for field "num": Policy value refused: it is not a finite number. Fix: declare the policy value as a number, or a numeric string.'))
+    expect(compile({ field: "num", operator: "between", value: [1, "abc"] as never })).toEqual(fail('Cannot coerce value for field "num": Policy value refused: it is not a finite number. Fix: declare the policy value as a number, or a numeric string.'))
+    expect(compile({ field: "num", operator: "between", value: { from: "abc" } as never })).toEqual(fail('Cannot coerce value for field "num": Policy value refused: it is not a finite number. Fix: declare the policy value as a number, or a numeric string.'))
+    expect(compile({ field: "num", operator: "between", value: { to: "abc" } as never })).toEqual(fail('Cannot coerce value for field "num": Policy value refused: it is not a finite number. Fix: declare the policy value as a number, or a numeric string.'))
   })
 
   it("an unresolved attribute short-circuits before the range", () => {

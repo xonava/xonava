@@ -95,7 +95,7 @@ describe("D1 schedule store on a real SQLite engine", () => {
     insert("a")
     insert("b", { next_run_at: PAST + 1 })
     expect(await store.claimDueSchedules({ ...claimArgs, limit: 1 })).toHaveLength(1)
-    await expect(store.claimDueSchedules({ ...claimArgs, workerId: "w".repeat(101) })).rejects.toThrow("workerId exceeds")
+    await expect(store.claimDueSchedules({ ...claimArgs, workerId: "w".repeat(101) })).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
     for (const patch of [{ limit: 0 }, { limit: 1.5 }, { leaseDurationMs: -1 }, { leaseDurationMs: Number.NaN }]) expect(await store.claimDueSchedules({ ...claimArgs, ...patch })).toEqual([])
   })
 
@@ -186,7 +186,7 @@ describe("D1 schedule store on a real SQLite engine", () => {
     expect(await store.renewScheduleLease({ now: new Date(), ...lease, extendByMs: 0 })).toBe(false)
     expect(await store.renewScheduleLease({ now: new Date(), ...lease, extendByMs: Number.NaN })).toBe(false)
     expect(await store.renewScheduleLease({ now: new Date(), ...lease, fence: { ...lease.fence, token: "stale" }, extendByMs: 10 })).toBe(false)
-    await expect(store.renewScheduleLease({ now: new Date(), ...lease, fence: { ...lease.fence, owner: "w".repeat(101) }, extendByMs: 10 })).rejects.toThrow("workerId exceeds")
+    await expect(store.renewScheduleLease({ now: new Date(), ...lease, fence: { ...lease.fence, owner: "w".repeat(101) }, extendByMs: 10 })).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
     expect(await store.releaseSchedule({ ...lease, fence: { ...lease.fence, token: "" } })).toBe(false)
     expect(await store.releaseSchedule({ ...lease, fence: { ...lease.fence, token: "stale" } })).toBe(false)
     expect(await store.releaseSchedule(lease)).toBe(true)

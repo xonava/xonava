@@ -239,7 +239,7 @@ describe("D1 provider repositories and registry", () => {
     const column = { id: plainItems.id, label: plainItems.label }
     expect(() => fresh().register({ name: " ", fields: { id: {} } } as never, plainItems, column)).toThrow("non-empty entity name")
     expect(() => fresh().register({ name: "E", fields: {} } as never, plainItems, column)).toThrow("must declare fields")
-    expect(() => fresh().register(plainEntity, plainItems, { ...column, "": plainItems.id })).toThrow("empty column map key")
+    expect(() => fresh().register(plainEntity, plainItems, { ...column, "": plainItems.id })).toThrow('Entity "DxPlain" declares a column map entry with an empty field or column name. Fix: map every field to a non-empty column key.')
     expect(() => fresh().register(plainEntity, plainItems, { id: plainItems.id })).toThrow("missing fields: label")
     expect(() => fresh().register({ name: "E", fields: { label: {} } } as never, plainItems, column)).toThrow('primary key "id" is not a declared field')
     expect(() => fresh().register({ name: "E", fields: { id: {} }, versionField: "v" } as never, plainItems, { id: plainItems.id })).toThrow('version field "v"')
@@ -261,7 +261,7 @@ describe("D1 provider command encoders", () => {
     const encoder = provider.createTenantScopedCommandEncoder("t1")
     await provider.executeAtomicBatch({ items: [{ kind: "command", command: encoder.encode({ kind: "insert", entity: "DxItem", values: { id: "n1", name: "N1" } } as never) }] })
     expect(row("SELECT tenant_id, version FROM dx_items WHERE id = 'n1'")).toEqual({ tenant_id: "t1", version: 1 })
-    expect(() => encoder.encode({ kind: "insert", entity: "DxItem", values: { id: "n2", name: "N2", tenantId: "t2" } } as never)).toThrow("targets another tenant")
+    expect(() => encoder.encode({ kind: "insert", entity: "DxItem", values: { id: "n2", name: "N2", tenantId: "t2" } } as never)).toThrow('Tenant-scoped insert for "DxItem" refused: it names another tenant than the current one. Fix: omit the tenant field, which the framework assigns.')
     expect(() => encoder.encode({ kind: "update", entity: "DxItem", filter: Predicate.eq("id", "a"), values: { tenantId: "t2" }, expectedVersion: 1 } as never)).toThrow(TenantScopeViolationError)
     expect(() => encoder.encode({ kind: "update", entity: "DxItem", filter: Predicate.eq("id", "a"), values: { version: 7 }, expectedVersion: 1 } as never)).toThrow(ImmutableFieldViolationError)
     expect(() => encoder.encode({ kind: "update", entity: "DxItem", filter: Predicate.eq("id", "a"), values: { name: "x" } } as never)).toThrow("requires expectedVersion")

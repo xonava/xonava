@@ -84,21 +84,21 @@ describe("assertMySqlFrameworkSchemaVersion", () => {
 
   it("names the missing table and every required migration without reading it", async () => {
     const client = scripted(false)
-    await rejection(assertMySqlFrameworkSchemaVersion(client), `MySQL framework schema version table xonava_schema_version is missing; apply the reference migrations (missing: ${allMissing})`)
-    await rejection(assertMySqlFrameworkSchemaVersion(client, { database: "framework_alt" }), `MySQL framework schema version table framework_alt.xonava_schema_version is missing; apply the reference migrations (missing: ${allMissing})`)
+    await rejection(assertMySqlFrameworkSchemaVersion(client), `MySQL framework schema version table xonava_schema_version is missing, so the schema version cannot be verified (missing: ${allMissing}). Fix: apply the reference migrations.`)
+    await rejection(assertMySqlFrameworkSchemaVersion(client, { database: "framework_alt" }), `MySQL framework schema version table framework_alt.xonava_schema_version is missing, so the schema version cannot be verified (missing: ${allMissing}). Fix: apply the reference migrations.`)
     expect(client.calls.map((call) => call.sql)).toEqual([EXISTS, EXISTS])
-    await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, all, () => ({}))), `MySQL framework schema version table xonava_schema_version is missing; apply the reference migrations (missing: ${allMissing})`)
+    await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, all, () => ({}))), `MySQL framework schema version table xonava_schema_version is missing, so the schema version cannot be verified (missing: ${allMissing}). Fix: apply the reference migrations.`)
   })
 
   it("names the migrations that are not recorded", async () => {
-    await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, all.slice(0, 5))), "MySQL framework schema is missing reference migrations: 0006_byte_exact_identifiers, 0007_schema_version, 0008_schedule_failure_count, 0009_workflow_signal_scope, 0010_durable_execution_authority, 0011_utc_timestamp_defaults, 0012_quarantine_and_retention, 0013_idempotency_scope_width, 0014_workflow_children (not recorded in xonava_schema_version)")
-    await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, [])), `MySQL framework schema is missing reference migrations: ${allMissing} (not recorded in xonava_schema_version)`)
-    await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, all, (rows) => [rows.length === 1 ? rows : "not rows", []])), `MySQL framework schema is missing reference migrations: ${allMissing} (not recorded in xonava_schema_version)`)
+    await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, all.slice(0, 5))), "MySQL framework schema is missing reference migrations: 0006_byte_exact_identifiers, 0007_schema_version, 0008_schedule_failure_count, 0009_workflow_signal_scope, 0010_durable_execution_authority, 0011_utc_timestamp_defaults, 0012_quarantine_and_retention, 0013_idempotency_scope_width, 0014_workflow_children (not recorded in xonava_schema_version). Fix: apply the reference migrations.")
+    await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, [])), `MySQL framework schema is missing reference migrations: ${allMissing} (not recorded in xonava_schema_version). Fix: apply the reference migrations.`)
+    await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, all, (rows) => [rows.length === 1 ? rows : "not rows", []])), `MySQL framework schema is missing reference migrations: ${allMissing} (not recorded in xonava_schema_version). Fix: apply the reference migrations.`)
   })
 
   it("checks an explicit list of required migrations", async () => {
     await expect(assertMySqlFrameworkSchemaVersion(scripted(true, [{ migration_id: "0001_framework" }]), { requiredMigrations: ["0001_framework"] })).resolves.toBeUndefined()
-    await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, all), { requiredMigrations: ["0009_next"] }), "MySQL framework schema is missing reference migrations: 0009_next (not recorded in xonava_schema_version)")
+    await rejection(assertMySqlFrameworkSchemaVersion(scripted(true, all), { requiredMigrations: ["0009_next"] }), "MySQL framework schema is missing reference migrations: 0009_next (not recorded in xonava_schema_version). Fix: apply the reference migrations.")
   })
 
   it("rejects unsafe names and malformed required lists before querying", async () => {
@@ -116,6 +116,6 @@ describe("assertMySqlFrameworkSchemaVersion", () => {
     expect(passing.calls).toEqual([])
     await expect(check.check()).resolves.toBeUndefined()
     expect(passing.calls[0]!.values).toEqual(["framework_alt", "xonava_schema_version"])
-    await rejection(createMySqlFrameworkSchemaCheck(scripted(false)).check(), `MySQL framework schema version table xonava_schema_version is missing; apply the reference migrations (missing: ${allMissing})`)
+    await rejection(createMySqlFrameworkSchemaCheck(scripted(false)).check(), `MySQL framework schema version table xonava_schema_version is missing, so the schema version cannot be verified (missing: ${allMissing}). Fix: apply the reference migrations.`)
   })
 })

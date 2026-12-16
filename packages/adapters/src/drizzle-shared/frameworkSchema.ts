@@ -79,7 +79,11 @@ export function assertAppliedFrameworkMigrations(database: string, table: string
  */
 export async function runNamedSchemaCheck(datasourceKey: string | undefined, run: () => Promise<void>): Promise<void> {
   try { await run() } catch (error) {
-    if (datasourceKey !== undefined && error instanceof ConfigurationError) throw new ConfigurationError(`framework schema check failed for datasource ${datasourceKey}: ${error.message} Fix: apply the reference migrations, or correct the datasource configuration.`)
+    if (datasourceKey !== undefined && error instanceof ConfigurationError) {
+      // Re-state the failure with the datasource named, keeping the fix the check itself gave.
+      const [, what = error.message, fix = "apply the reference migrations, or correct the datasource configuration"] = /^([^]*?)\.?\s*Fix: ([^]*?)\.?\s*$/.exec(error.message) ?? []
+      throw new ConfigurationError(`framework schema check failed for datasource ${datasourceKey}: ${what}. Fix: for datasource ${datasourceKey}, ${fix}.`)
+    }
     throw error
   }
 }

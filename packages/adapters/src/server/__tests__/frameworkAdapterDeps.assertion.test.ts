@@ -33,10 +33,10 @@ describe("assertFrameworkAdapterDeps", () => {
   it("lists every obsolete decision key in declaration order", () => {
     const keys = ["isOwnerBypass", "ownerBypass", "ownerAuthority", "impersonated", "resolveSession", "hasCapability", "assertModuleEnabled", "assertModuleActionEnabled", "assertModuleCapabilityEnabled"]
     for (const key of keys) {
-      expect(message({ ...valid(), [key]: fn })).toBe(`Framework adapter dependencies contain obsolete authorization decision key(s): ${key}. Provide entitlements only; authorization decisions remain in packages/core.`)
+      expect(message({ ...valid(), [key]: fn })).toBe(`Framework adapter dependencies contain obsolete authorization decision key(s): ${key}. Fix: provide entitlements only; authorization decisions remain in packages/core.`)
     }
     const all = Object.fromEntries(keys.map((key) => [key, true]))
-    expect(message({ ...valid(), ...all })).toBe(`Framework adapter dependencies contain obsolete authorization decision key(s): ${keys.join(", ")}. Provide entitlements only; authorization decisions remain in packages/core.`)
+    expect(message({ ...valid(), ...all })).toBe(`Framework adapter dependencies contain obsolete authorization decision key(s): ${keys.join(", ")}. Fix: provide entitlements only; authorization decisions remain in packages/core.`)
     expect(message({ ...valid(), ownerBypass: undefined })).toContain("ownerBypass")
   })
 

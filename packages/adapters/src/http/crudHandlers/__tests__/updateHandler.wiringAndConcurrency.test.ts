@@ -513,7 +513,7 @@ describe("update atomic batch", () => {
     it("fails when no driver metadata is present", async () => {
       const verify = await verifyOf()
       for (const commandResults of [[], [{}], [{ meta: {} }], [undefined]]) {
-        expect(() => verify({ commandResults } as never)).toThrow(new ConfigurationError("Atomic update did not return affected-row metadata"))
+        expect(() => verify({ commandResults } as never)).toThrow(new ConfigurationError('Atomic update did not return affected-row metadata, so the write cannot be confirmed. Fix: make the adapter report affected rows for atomic updates.'))
       }
     })
 
@@ -551,7 +551,7 @@ describe("update after", () => {
     const gone = await ready({}, { findMany: vi.fn(async () => rowsOf()) })
     const executed = await run(gone)
     expect(await gone.capture.definition.after?.({ operation: gone.operation, input: input(), result: executed } as never)).toEqual({ success: true, reason: "UPDATED_OUTSIDE_READ_SCOPE" })
-    await expect(gone.capture.definition.after?.({ operation: gone.operation, input: input(), result: { success: true } } as never)).rejects.toEqual(new ConfigurationError("Mutation result record is unavailable"))
+    await expect(gone.capture.definition.after?.({ operation: gone.operation, input: input(), result: { success: true } } as never)).rejects.toEqual(new ConfigurationError("Mutation result record is unavailable, so the response cannot be built. Fix: make the persistence adapter return the written record."))
   })
 
   it("reads under the entity's structural scope", async () => {

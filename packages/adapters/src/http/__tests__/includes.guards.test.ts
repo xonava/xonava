@@ -74,20 +74,20 @@ describe("buildCrudIncludeConfig", () => {
 
   it("checks every distinct target for a representation hook on either route handler", () => {
     for (const option of ["orgHook", "orgListHook"] as const) {
-      expect(() => buildCrudIncludeConfig(entities({ [option]: true }).user, noSink, optionsFor())).toThrow(/includes entity "organization", which declares a representation hook \(projectResult\); an included row cannot reproduce it\. Remove the hook or the include\./)
+      expect(() => buildCrudIncludeConfig(entities({ [option]: true }).user, noSink, optionsFor())).toThrow('Entity "user" includes entity "organization", which declares a representation hook (projectResult); an included row cannot reproduce it. Fix: remove the hook or the include.')
     }
     const listOnlyHook = entities({ orgListHook: true })
     expect(() => buildCrudIncludeConfig(listOnlyHook.user, noSink, optionsFor())).toThrow(ConfigurationError)
   })
 
   it("names the include path and the disabled route", () => {
-    expect(() => buildCrudIncludeConfig(entities({ orgDetailDisabled: true }).user, noSink, optionsFor())).toThrow('Entity "user" include path "org" reads entity "organization", whose detail route is disabled.')
-    expect(() => buildCrudIncludeConfig(entities({ postListDisabled: true }).user, noSink, optionsFor())).toThrow('Entity "user" include path "posts" reads entity "post", whose list route is disabled.')
+    expect(() => buildCrudIncludeConfig(entities({ orgDetailDisabled: true }).user, noSink, optionsFor())).toThrow('Entity "user" include path "org" reads entity "organization", whose detail route is disabled, so related rows could not be read. Fix: enable that route on the target entity, or remove the include.')
+    expect(() => buildCrudIncludeConfig(entities({ postListDisabled: true }).user, noSink, optionsFor())).toThrow('Entity "user" include path "posts" reads entity "post", whose list route is disabled, so related rows could not be read. Fix: enable that route on the target entity, or remove the include.')
   })
 
   it("requires an audit sink only for a target that audits reads", () => {
     const sink = { auditSinkFactory: () => undefined }
-    expect(() => buildCrudIncludeConfig(entities({ readAudit: true }).user, noSink, optionsFor())).toThrow('Entity "user" includes entity "organization", which audits reads, but no auditSinkFactory was provided to CRUD().')
+    expect(() => buildCrudIncludeConfig(entities({ readAudit: true }).user, noSink, optionsFor())).toThrow('Entity "user" includes entity "organization", which audits reads, but no auditSinkFactory was provided to CRUD(), so the read could not be audited. Fix: pass an auditSinkFactory, or disable read audit on the target.')
     expect(() => buildCrudIncludeConfig(entities({ readAudit: true }).user, sink, optionsFor())).not.toThrow()
     expect(() => buildCrudIncludeConfig(entities({ orgAudit: "no-read" }).user, noSink, optionsFor())).not.toThrow()
     expect(() => buildCrudIncludeConfig(entities().user, noSink, optionsFor())).not.toThrow()
@@ -104,7 +104,7 @@ describe("the include reader's guards", () => {
   it("refuses to read a target before it was authorized", async () => {
     const { config, request, context, persistence, h } = await capture()
     const reader = new CrudIncludeReader(config, request, context, persistence)
-    await expect(reader.readPage(readRequest(h.graph.organization))).rejects.toThrow('Entity "organization" was read before it was authorized.')
+    await expect(reader.readPage(readRequest(h.graph.organization))).rejects.toThrow('Entity "organization" was read before it was authorized, which would skip its authorization. Fix: authorize every include target before reading it.')
   })
 })
 

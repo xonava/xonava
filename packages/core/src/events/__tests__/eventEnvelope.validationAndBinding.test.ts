@@ -43,7 +43,7 @@ describe("createEventEnvelope validation messages", () => {
 })
 
 describe("createEventEnvelope provenance target binding", () => {
-  const mismatch = "event provenance target scope does not match envelope scope"
+  const mismatch = "Event envelope refused: its provenance target scope differs from the envelope scope, so it could cross scopes. Fix: build the provenance and the envelope from the same request context."
   const other = { kind: "tenant", tenantId: "t2" } as const
   const otherId = encodeExecutionScopeId(other)
 
@@ -95,14 +95,14 @@ describe("outbox record to envelope", () => {
   })
 
   it("fails closed without provenance, producer or a usable correlation id", () => {
-    expect(messageOf(() => createEnvelopeFromOutboxRecord(record({ provenance: undefined })))).toBe("Outbox record has no authority provenance; it cannot be published as an event envelope")
-    expect(messageOf(() => createEnvelopeFromOutboxRecord(record({ producer: undefined })))).toBe("Outbox record has no producer identity")
-    expect(messageOf(() => createEnvelopeFromOutboxRecord(record({ correlationId: "" })))).toBe("Outbox record has no correlation id")
-    expect(messageOf(() => createEnvelopeFromOutboxRecord(record({ correlationId: 5 })))).toBe("Outbox record has no correlation id")
+    expect(messageOf(() => createEnvelopeFromOutboxRecord(record({ provenance: undefined })))).toBe("Outbox record has no authority provenance, so it cannot be published as an event envelope. Fix: stage it as a durable record built from the request context.")
+    expect(messageOf(() => createEnvelopeFromOutboxRecord(record({ producer: undefined })))).toBe("Outbox record has no producer identity, so its source cannot be attributed. Fix: stage it with the producer identity from the request context.")
+    expect(messageOf(() => createEnvelopeFromOutboxRecord(record({ correlationId: "" })))).toBe("Outbox record has no correlation id, so it cannot be traced. Fix: stage it with the correlation id from the request context.")
+    expect(messageOf(() => createEnvelopeFromOutboxRecord(record({ correlationId: 5 })))).toBe("Outbox record has no correlation id, so it cannot be traced. Fix: stage it with the correlation id from the request context.")
     const { correlationId: _c, ...noCorrelationProvenance } = provenanceRecord
     const bare = { ...record({ provenance: noCorrelationProvenance }) } as Record<string, unknown>
     delete bare.correlationId
-    expect(messageOf(() => createEnvelopeFromOutboxRecord(bare as unknown as OutboxRecord))).toBe("Outbox record has no correlation id")
+    expect(messageOf(() => createEnvelopeFromOutboxRecord(bare as unknown as OutboxRecord))).toBe("Outbox record has no correlation id, so it cannot be traced. Fix: stage it with the correlation id from the request context.")
   })
 
   it("rejects a record whose scope and scopeId disagree when normalizing", () => {

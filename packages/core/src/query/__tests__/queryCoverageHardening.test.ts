@@ -34,8 +34,8 @@ describe("search request and provider-result coverage", () => {
     expect(() => validateSearchRequest({ ...capability, portKey: " " }, request)).toThrow(/portKey/)
     expect(() => validateSearchRequest({ ...capability, maxQueryBytes: 0 }, request)).toThrow('Search capability maxQueryBytes and maxResults must be positive safe integers')
     expect(() => validateSearchRequest({ ...capability, maxResults: 1.5 }, request)).toThrow('Search capability maxQueryBytes and maxResults must be positive safe integers')
-    expect(() => validateSearchRequest({ ...capability, searchableFields: [] as never }, request)).toThrow(/declarations/)
-    expect(() => validateSearchRequest({ ...capability, consistency: {} as never }, request)).toThrow(/declarations/)
+    expect(() => validateSearchRequest({ ...capability, searchableFields: [] as never }, request)).toThrow('Search capability must declare searchableFields, filterableFields and sortableFields sets and a consistency list')
+    expect(() => validateSearchRequest({ ...capability, consistency: {} as never }, request)).toThrow('Search capability must declare searchableFields, filterableFields and sortableFields sets and a consistency list')
   })
 
   it("rejects malformed, cancelled, expired, oversized, and unauthorized requests", () => {

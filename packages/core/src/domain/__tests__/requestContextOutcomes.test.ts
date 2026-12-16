@@ -161,14 +161,14 @@ describe("request context snapshot validation", () => {
     const withSymbol = { ...context(), [Symbol("s")]: 1 }
     expect(() => freezeRequestContext(withSymbol as never, now)).toThrow(new ConfigurationError('Request context refused: it contains a symbol key, which cannot be validated. Fix: remove the symbol keys.'))
     expect(() => freezeRequestContext({ ...context(), extra: 1 } as never, now)).toThrow(
-      new ConfigurationError("unknown request context field: extra"),
+      new ConfigurationError('Request context refused: it has unknown field "extra". Fix: remove it; only the documented fields are accepted.'),
     )
   })
 
   it("requires the mandatory fields", () => {
     expect(() => freezeRequestContext(without("requestId"), now)).toThrow(new ConfigurationError('Request context field requestId is required'))
-    expect(() => freezeRequestContext(without("signal"), now)).toThrow(new ConfigurationError("request context field signal is required"))
-    expect(() => freezeRequestContext(without("route"), now)).toThrow(new ConfigurationError("request context field route is required"))
+    expect(() => freezeRequestContext(without("signal"), now)).toThrow(new ConfigurationError('Request context field signal is required'))
+    expect(() => freezeRequestContext(without("route"), now)).toThrow(new ConfigurationError('Request context field route is required'))
   })
 
   it("requires an AbortSignal", () => {

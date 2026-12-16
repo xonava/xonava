@@ -67,7 +67,7 @@ describe("canonical principal and authority", () => {
     expect(() => assertPrincipal({ id: "x", kind: "human", authentication: { kind: "anonymous" } })).toThrow(/authenticated/)
     expect(() => assertPrincipal({ id: "x", kind: "anonymous", authentication: { kind: "authenticated", method: "none", authenticatedAt: instant } })).toThrow(/anonymous authentication/)
     expect(() => assertPrincipal({ id: "x", kind: "operator", authentication: { kind: "authenticated", method: "session", authenticatedAt: instant } } as never)).toThrow('Principal refused: principal.kind is not recognised. Fix: use user, service or anonymous.')
-    expect(() => assertPrincipal({ id: "x", kind: "human", authentication: null } as never)).toThrow(/authentication is invalid/)
+    expect(() => assertPrincipal({ id: "x", kind: "human", authentication: null } as never)).toThrow('Principal refused: principal.authentication is not recognised. Fix: use authenticated or anonymous.')
   })
 
   it("accepts actor equals subject without impersonation", () => {
@@ -89,7 +89,7 @@ describe("canonical principal and authority", () => {
   it("rejects a mismatched request target and noncanonical target ID", () => {
     const value = provenance()
     const other = target({ kind: "tenant", tenantId: "tenant-2" })
-    expect(() => assertAuthorityProvenance(value, other.scope, other.scopeId, now)).toThrow('Authority refused: grant.target scope identity does not match its scope, so it may have been altered. Fix: derive the authority from the verified request context.')
+    expect(() => assertAuthorityProvenance(value, other.scope, other.scopeId, now)).toThrow('request and authority target scope identity mismatch')
     const malformed = provenance({ target: { scope: value.grant.target.scope, scopeId: other.scopeId } })
     expect(() => assertAuthorityProvenance(malformed, malformed.grant.target.scope, malformed.grant.target.scopeId, now)).toThrow('Authority refused: grant.target scope identity does not match its scope, so it may have been altered. Fix: derive the authority from the verified request context.')
   })
@@ -270,6 +270,6 @@ describe("canonical request context", () => {
   it("rejects non-UTC deadlines and identity/correlation mismatches", () => {
     expect(() => assertRequestContext({ ...context(), deadline: "2026-09-11T05:30:00+05:30" }, now)).toThrow(/RFC 3339 UTC/)
     expect(() => assertRequestContext({ ...context(), correlationId: "other" }, now)).toThrow('Request context refused: the request and its authority carry different correlation ids, so they may belong to different requests. Fix: build both from the same request.')
-    expect(() => assertRequestContext({ ...context(), identity: { actor: human("other"), subject: human("other") } }, now)).toThrow(/identity mismatch/)
+    expect(() => assertRequestContext({ ...context(), identity: { actor: human("other"), subject: human("other") } }, now)).toThrow('Request context refused: the request and its authority name different identities, so authority could be borrowed. Fix: build both from the same verified identity.')
   })
 })

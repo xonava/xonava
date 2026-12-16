@@ -40,7 +40,7 @@ describe("MySQL repository reads", () => {
     expect(ops[0]!.where).toEqual({ sql: "`widgets`.`id` = ?", params: ["w1"] })
     expect((await repo.findOneWhere!(Predicate.eq("name", "alpha")))?.id).toBe("w1")
     await expect(repo.findOneWhere!(undefined)).rejects.toBeInstanceOf(ValidationError)
-    await expect(repo.findOneWhere!(allRows)).rejects.toThrow("All-row findOneWhere is forbidden")
+    await expect(repo.findOneWhere!(allRows)).rejects.toThrow('All-row findOneWhere refused: it would change every row of the table. Fix: pass a filter that selects the rows to change.')
     expect(await build(() => []).repo.findById!("none")).toBeNull()
   })
 
@@ -111,7 +111,7 @@ describe("MySQL repository reads", () => {
 
   it("validates the constraint map and primary key at construction", () => {
     expect(() => build(() => [], { constraintMap: [] })).toThrow("constraintMap must be an object")
-    expect(() => createDrizzleMySqlRepository({ db: createScriptedDb("mysql", () => []).db as never, table: widgets as never, entity: widgetEntity as never, columnMap: { name: widgets.name } })).toThrow("missing its primary-key mapping")
+    expect(() => createDrizzleMySqlRepository({ db: createScriptedDb("mysql", () => []).db as never, table: widgets as never, entity: widgetEntity as never, columnMap: { name: widgets.name } })).toThrow('Entity widget has no primary-key column mapping, so rows cannot be addressed. Fix: map the primary key field to a column.')
   })
 })
 
@@ -225,7 +225,7 @@ describe("MySQL repository writes", () => {
     expect(await repo.deleteWhere!(Predicate.eq("name", "alpha"), opts)).toEqual({ deletedCount: 2 })
     expect(ops[0]!.where!.sql).toContain("`version` =")
     await expect(repo.deleteWhere!(undefined, opts)).rejects.toBeInstanceOf(ValidationError)
-    await expect(repo.deleteWhere!(allRows, opts)).rejects.toThrow("All-row deleteWhere is forbidden")
+    await expect(repo.deleteWhere!(allRows, opts)).rejects.toThrow('All-row deleteWhere refused: it would change every row of the table. Fix: pass a filter that selects the rows to change.')
     const mismatch = build((op) => (op.kind === "delete" ? changed(0) : [row()]))
     await expect(mismatch.repo.deleteWhere!(Predicate.eq("name", "alpha"), opts)).rejects.toBeInstanceOf(OptimisticConcurrencyError)
     const none = build(noRows)

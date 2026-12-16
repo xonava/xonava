@@ -30,8 +30,8 @@ describe("core hostile-boundary hardening", () => {
     expect(() => validateSearchRequest({ ...capability, maxResults: Number.NaN }, request)).toThrow('Search capability maxQueryBytes and maxResults must be positive safe integers')
     expect(() => validateSearchRequest(capability, { ...request, fields: ["name", "name"] })).toThrow("unique")
     expect(() => validateSearchRequest(capability, { ...request, sort: [{ field: "name", direction: "sideways" }] } as never)).toThrow(ValidationError)
-    expect(() => validateSearchResult(capability, request, { consistency: "eventual", hits: [{ id: "1", score: 1, fields: { secret: "x" } }] })).toThrow("unauthorized")
-    expect(() => validateSearchResult(capability, request, { consistency: "eventual", hits: [{ id: "1", score: Number.NaN, fields: { name: "x" } }] })).toThrow("invalid hit")
+    expect(() => validateSearchResult(capability, request, { consistency: "eventual", hits: [{ id: "1", score: 1, fields: { secret: "x" } }] })).toThrow('Search result refused: the provider returned field "secret", which was not requested or is not searchable. Fix: return only requested searchable fields.')
+    expect(() => validateSearchResult(capability, request, { consistency: "eventual", hits: [{ id: "1", score: Number.NaN, fields: { name: "x" } }] })).toThrow('Search result refused: the provider returned a hit with a missing or duplicate id, a non-finite score or no fields. Fix: return each hit once, with a string id, a finite score and a fields object.')
     expect(validateSearchResult(capability, request, { consistency: "eventual", total: 1, hits: [{ id: "1", score: 1, fields: { name: "x" } }] }).hits).toHaveLength(1)
   })
 

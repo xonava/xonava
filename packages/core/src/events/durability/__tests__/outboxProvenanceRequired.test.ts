@@ -56,11 +56,11 @@ describe("durable outbox record construction", () => {
 
   it("throws a ConfigurationError at construction when provenance is invalid", () => {
     expect(messageOf(() => createDurableOutboxRecord({ ...common, provenance: { ...provenance, grantId: " " } as never }))).toBe("durable authority grantId must be non-empty")
-    expect(messageOf(() => createDurableOutboxRecord({ ...common, provenance: { ...provenance, formatVersion: 2 } as never }))).toBe("durable authority provenance format is invalid")
+    expect(messageOf(() => createDurableOutboxRecord({ ...common, provenance: { ...provenance, formatVersion: 2 } as never }))).toBe("Authority provenance refused: it is not in the durable format, so it cannot be trusted. Fix: issue the provenance from a trusted operation.")
   })
 
   it("rejects a scope identity mismatch at construction", () => {
-    expect(messageOf(() => createDurableOutboxRecord({ ...common, scopeId: encodeExecutionScopeId({ kind: "tenant", tenantId: "other" }), provenance: durableProvenance }))).toBe("outbox scope identity mismatch")
+    expect(messageOf(() => createDurableOutboxRecord({ ...common, scopeId: encodeExecutionScopeId({ kind: "tenant", tenantId: "other" }), provenance: durableProvenance }))).toBe("Outbox record refused: its scope identity does not match its scope, so it may have been altered. Fix: build the record from the request context.")
   })
 })
 
@@ -77,12 +77,12 @@ describe("internal outbox record construction", () => {
   })
 
   it("rejects a scope identity mismatch at construction", () => {
-    expect(messageOf(() => createInternalOutboxRecord({ ...common, scopeId: encodeExecutionScopeId({ kind: "tenant", tenantId: "other" }) }))).toBe("outbox scope identity mismatch")
+    expect(messageOf(() => createInternalOutboxRecord({ ...common, scopeId: encodeExecutionScopeId({ kind: "tenant", tenantId: "other" }) }))).toBe("Outbox record refused: its scope identity does not match its scope, so it may have been altered. Fix: build the record from the request context.")
   })
 
   it("can never be rebuilt into a publishable envelope", () => {
     const stored = normalizeOutboxRecord(createInternalOutboxRecord(common), defaults)
-    expect(messageOf(() => createEnvelopeFromOutboxRecord(stored))).toBe("An internal outbox record cannot be published as an event envelope")
+    expect(messageOf(() => createEnvelopeFromOutboxRecord(stored))).toBe("An internal outbox record cannot be published as an event envelope, because internal records carry no authority. Fix: stage a durable record with provenance for events that leave the service.")
   })
 })
 
