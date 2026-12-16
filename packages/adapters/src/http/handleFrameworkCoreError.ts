@@ -20,23 +20,6 @@ export interface FrameworkErrorHandlerOptions {
   reportError?: (error: unknown) => void | PromiseLike<void>
 }
 
-/** The application's reporter for the request being served, set by the server adapter that received it. */
-const requestReporters = new WeakMap<Request, NonNullable<FrameworkErrorHandlerOptions["reportError"]>>()
-
-/** Called by the adapters (through invokeHttpHandler) so CRUD and write handlers report through the app's `reportError`. */
-export function setRequestErrorReporter(request: Request, reportError: FrameworkErrorHandlerOptions["reportError"]): void {
-  if (reportError) requestReporters.set(request, reportError)
-}
-
-/**
- * Maps an error to the framework's error response using the reporter of the adapter that received `request`.
- * Every handler that answers errors itself goes through here; there is no handler-level default reporter.
- */
-export function frameworkErrorResponse(error: unknown, request: Request, metadata?: FrameworkResponseMetadata): Response {
-  const reportError = requestReporters.get(request)
-  return createFrameworkErrorHandler(reportError ? { reportError } : {})(error, metadata)
-}
-
 function safeReport(reportError: (error: unknown) => void | PromiseLike<void>, error: unknown): void {
   try {
     void Promise.resolve(reportError(error)).catch(() => {})

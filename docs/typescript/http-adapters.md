@@ -126,7 +126,7 @@ Node adapters require an explicit HTTP(S) `origin` without credentials, a path, 
 
 Statuses, binary bodies, repeated Set-Cookie headers, idempotency headers, If-Match, request/correlation IDs, and Retry-After are preserved. Node response bridges strip hop-by-hop headers and suppress HEAD bodies. Socket disconnects abort the Fetch request signal and cancel streamed responses. A failure after response streaming begins terminates the stream; it cannot become a new JSON response.
 
-Handler and conversion errors are answered by `createFrameworkErrorHandler()`. Every adapter (Hono, Fetch, Next.js, Express, Fastify) passes its `reportError` callback to the CRUD and write handlers it serves, so errors those handlers answer themselves (list, detail, create, update, delete, custom write handlers) reach it as well as errors thrown past them. A handler used without an adapter has no reporter.
+Handler and conversion errors are answered by `createFrameworkErrorHandler()`. Every adapter (Hono, Fetch, Next.js, Express, Fastify) passes its `reportError` callback to the CRUD and write handlers it serves, so errors those handlers answer themselves (list, detail, create, update, delete, custom write handlers) reach it as well as errors thrown past them. A handler used without an adapter has no reporter. The reporter is bound to the request by the first adapter that receives it and cannot be replaced afterwards; the registry is internal and not part of the public API.
 
 `reportError` receives the original error for:
 

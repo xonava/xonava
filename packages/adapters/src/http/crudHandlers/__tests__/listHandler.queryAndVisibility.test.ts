@@ -26,8 +26,8 @@ const spy = vi.hoisted(() => ({
   denialArgs: [] as Array<Record<string, unknown>>,
 }))
 
-vi.mock("../../handleFrameworkCoreError", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../handleFrameworkCoreError")>()
+vi.mock("../../requestErrorReporter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../requestErrorReporter")>()
   return {
     ...actual,
     frameworkErrorResponse: (error: unknown, request: Request, metadata?: Parameters<typeof actual.frameworkErrorResponse>[2]) => {

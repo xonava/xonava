@@ -12,10 +12,8 @@ import {
   resolveFieldReadOverrides,
   NotFoundError,
 } from "@xonava/core/domain"
-import {
-  frameworkJson,
-  frameworkErrorResponse,
-} from "../handleFrameworkCoreError"
+import { frameworkJson } from "../handleFrameworkCoreError"
+import { frameworkErrorResponse } from "../requestErrorReporter"
 import { resolveRequestMetadata } from "../requestBody"
 import { resolveReadConsistencyRoute } from "@xonava/core/entity"
 import { assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"

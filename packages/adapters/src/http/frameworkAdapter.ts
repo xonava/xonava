@@ -1,5 +1,6 @@
 import type { HttpRequestMetadata } from "./trustedClientIp"
-import { createFrameworkErrorHandler, setRequestErrorReporter, type FrameworkErrorHandlerOptions } from "./handleFrameworkCoreError"
+import { createFrameworkErrorHandler, type FrameworkErrorHandlerOptions } from "./handleFrameworkCoreError"
+import { setRequestErrorReporter } from "./requestErrorReporter"
 
 export interface HttpHandlerContext {
   params?: Promise<unknown>

@@ -20,10 +20,8 @@ import {
 import { DEFAULT_MAX_QUERY_JSON_BYTES, filtersToPredicate, parseSortString } from "../filterInterop"
 import { fingerprintJson } from "../idempotency"
 import { parseUniqueQueryParameters, resolveRequestMetadata } from "../requestBody"
-import {
-  frameworkJson,
-  frameworkErrorResponse,
-} from "../handleFrameworkCoreError"
+import { frameworkJson } from "../handleFrameworkCoreError"
+import { frameworkErrorResponse } from "../requestErrorReporter"
 import { resolveReadConsistencyRoute } from "@xonava/core/entity"
 import { assertDurablePredicate, assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
 import type { ReadSourceReport } from "@xonava/core/query"

@@ -9,8 +9,8 @@ const spy = vi.hoisted(() => ({
   fingerprintFailure: undefined as unknown,
 }))
 
-vi.mock("../handleFrameworkCoreError", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../handleFrameworkCoreError")>()
+vi.mock("../requestErrorReporter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../requestErrorReporter")>()
   return {
     ...actual,
     frameworkErrorResponse: (error: unknown, request: Request, metadata?: Parameters<typeof actual.frameworkErrorResponse>[2]) => {

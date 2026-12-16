@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest"
 import { ZodError } from "zod"
 import { CapabilityError, ForbiddenError, OptimisticConcurrencyError, PreconditionRequiredError, PublicBusinessError, RequiredHeaderMissingError, RetryablePersistenceError, UnauthorizedError, ValidationError, SchemaValidationError } from "@xonava/core/domain"
-import { createFrameworkErrorHandler, frameworkErrorResponse, setRequestErrorReporter } from "../handleFrameworkCoreError"
+import { createFrameworkErrorHandler } from "../handleFrameworkCoreError"
+import { frameworkErrorResponse, setRequestErrorReporter } from "../requestErrorReporter"
+import * as publicHttp from "../index"
 import { ReadConsistencyUnprovableError } from "@xonava/core/query"
 import { RequestBodyNotAcceptedError, RequestBodyTooLargeError, UnsupportedMediaTypeError } from "../requestBody"
 
@@ -238,6 +240,22 @@ describe("reporter containment and request-scoped reporters", () => {
     expect(frameworkErrorResponse(error, other).status).toBe(403)
     expect(reportError).toHaveBeenCalledTimes(1)
     expect(reportError).toHaveBeenCalledWith(error)
+  })
+
+  it("keeps the first reporter registered for a request and ignores a later one", () => {
+    const first = vi.fn()
+    const second = vi.fn()
+    const request = new Request("https://x.test/a")
+    setRequestErrorReporter(request, first)
+    setRequestErrorReporter(request, second)
+    frameworkErrorResponse(new ForbiddenError("nope"), request)
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(second).not.toHaveBeenCalled()
+  })
+
+  it("does not expose the request reporter registry from the public http export", () => {
+    expect(Object.keys(publicHttp)).not.toContain("setRequestErrorReporter")
+    expect(Object.keys(publicHttp)).not.toContain("frameworkErrorResponse")
   })
 
   it("carries response metadata and never reports a 4xx refusal", () => {
