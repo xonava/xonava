@@ -1,6 +1,6 @@
 # Contributing
 
-This repository is a TypeScript npm workspace with three packages: `packages/core`, `packages/adapters`, and `packages/testing`. Before changing code, read the [architecture rules](docs/architecture.md#contributor-rules). They define where code belongs and what it must not import.
+This repository is a TypeScript npm workspace with three packages: `packages/core`, `packages/adapters`, and `packages/testing`, plus two private example applications under `examples/`. To build an application with Xonava rather than change Xonava, start with [getting started](docs/guides/getting-started.md). Before changing code, read the [architecture rules](docs/architecture.md#contributor-rules). They define where code belongs and what it must not import.
 
 ## Prerequisites
 
@@ -28,6 +28,8 @@ repository needs (`esbuild`, and `workerd` for the local D1 runtime) are approve
 | `npm run test:coverage -w @xonava/core` | Runs core unit tests with coverage thresholds |
 | `npm run test:mutation` | Stryker mutation testing of core and adapters. Enforcing: exits non-zero below the gate (core 80 %, adapters 70 %). It is not part of `npm test` or any verify script |
 | `npm run verify:docs` | Checks documentation links, public import paths, and canonical references |
+| `npm run verify:examples` | Checks that the examples import only public exports, are private and pinned, and that every code block of the getting-started guide is copied from them |
+| `npm run build:examples`, `typecheck:examples`, `lint:examples`, `test:examples` | Build, type-check, lint and test the applications under `examples/`. Run `npm run build` first: they consume the built packages. `test:examples` needs `DATABASE_URL` (a throwaway PostgreSQL database) |
 | `npm run bench` | Runs the hot-path benchmarks and fails when one is more than 25 % slower than `benchmarks/baseline.json`. Not part of `npm test`. |
 
 There is no code formatter: ESLint enforces the rules that matter, and adopting a formatter would rewrite every file. Follow the style of the file you are editing.
@@ -37,6 +39,25 @@ Mutation testing runs one package at a time (`npm run test:mutation -w @xonava/c
 The `Nightly` workflow (started by hand; it has no schedule) does not run the whole-package command (it would outgrow GitHub's 6-hour job limit). It mutates each package in slices, one parallel job per slice, defined in `.github/mutation-slices.json` (core: domain, operation and execution, query/serialization/security/entity/events/workflow, the rest; adapters: http, drizzle-pg, drizzle-mysql and drizzle-d1, the rest) and measures only (`XONAVA_MUTATION_BREAK=0`), uploading each slice's `mutation.json` as an artifact. `node scripts/ci/mutationSlices.mjs` fails if a module under `src/` of either package is in no slice or in two, so add a new module to a slice when you create it.
 
 Tests that depend on elapsed time scale their budgets and vitest timeouts by `XONAVA_TIMING_SCALE` (default 1, 4 under `--coverage`), so run tests on a loaded machine with `XONAVA_TIMING_SCALE=4`.
+
+## Working on the packages
+
+These rules apply to every change in this repository (they used to open the getting-started guide, which is now for application developers):
+
+1. Run `npm run typecheck`, `npm run lint`, `npm run build` and `npm test` before you open a pull request.
+2. Select capability imports from the public exports in [`docs/reference/package-exports.md`](docs/reference/package-exports.md). Never import private source paths, from code, tests or documentation.
+3. Supply an adapter for external behavior instead of reaching into a provider.
+4. For database work, configure real provider URLs and run the matching integration, conformance, race and crash suites (see [Database test suites](#database-test-suites)).
+5. A capability stands alone: applications may start with one and add orchestration later, so no change may require unrelated capability initialization.
+
+## Examples
+
+`examples/hono-postgres` and `examples/cloudflare-d1` are npm workspaces that consume `packages/*` the way an installed application does, and [getting started](docs/guides/getting-started.md) quotes them. Keep them in step with the packages:
+
+- A change to a public API that the examples use must update them in the same pull request. A guide block that no longer matches an example fails `npm run verify:examples`: change the example, then copy the code into the guide.
+- Add a code block to the guide by marking a region in the example (`// --8<-- name` ... `// --8<-- end`) and putting `<!-- example: <file>#<name> -->` above the block.
+- The examples are private (`@xonava-examples/*`), are listed in the changeset `ignore` and have no `build`, `test`, `typecheck` or `lint` script, only `:example` ones, so the workspace-wide commands skip them. They are not published and need no changeset.
+- `src/authorization.ts`, `src/session.ts` and `src/completeTask.ts` must stay identical in both examples.
 
 ## Performance benchmarks
 
@@ -81,7 +102,7 @@ npm run test:crash:d1
 
 ### When CI runs
 
-- `CI` (lint, typecheck, build, unit tests, docs and D1 checks) runs on every pull request into `dev` or `main`. Each merge runs it once, on the pull request.
+- `CI` (lint, typecheck, build, unit tests, docs and D1 checks, and an `examples` job that builds, type-checks and tests both examples with a PostgreSQL service) runs on every pull request into `dev` or `main`. Each merge runs it once, on the pull request.
 - The database suites (`Databases` workflow: PostgreSQL and MySQL integration, conformance, race and crash) run on pull requests into `main` and on manual dispatch, not on feature pull requests into `dev`. `Security` (gitleaks secret scan, Semgrep static analysis, and an `npm audit` of production dependencies) runs on every pull request into `dev` or `main`; the branch rules require it. Dependabot raises dependency alerts. For a change that touches database code, run the relevant integration tests locally with the commands above before opening the pull request.
 - `Nightly` (coverage, mutation slices, benchmarks, release-volume differentials) has no schedule: start it by hand before a release. `Release check` is manual only.
 - Superseded runs on a pull request are cancelled when you push again; runs on `dev` and `main` are never cancelled.

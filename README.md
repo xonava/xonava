@@ -208,7 +208,7 @@ Typechecking an adapter does not show that it meets the contract. Behavior is ch
 
 - [Documentation index](docs/README.md)
 - [Installing the packages](docs/guides/installing.md) from GitHub Packages, with authentication and CI access
-- [Getting started](docs/guides/getting-started.md) and [using capabilities independently](docs/guides/independent-capabilities.md)
+- [Getting started](docs/guides/getting-started.md): an empty folder to a tested API, with [two runnable examples](examples/README.md) (Hono on PostgreSQL, and a Cloudflare Worker on D1); see also [using capabilities independently](docs/guides/independent-capabilities.md)
 - [Architecture overview](docs/architecture.md) and [principles](docs/architecture.md#principles)
 - [Specification](docs/spec/README.md) and [TypeScript profile](docs/typescript/README.md)
 - Guides: [persistence setup](docs/guides/persistence-setup.md), [events, jobs and workflows](docs/guides/events-and-workflows.md), [create an operation](docs/guides/create-an-operation.md), [transactions and OCC](docs/guides/transactions-and-occ.md), [understanding errors](docs/guides/understanding-errors.md), [ownership for non-staff users](docs/guides/ownership.md), [standalone applications](docs/guides/standalone-application.md), [durable uploads](docs/guides/durable-uploads.md), [supporting reads](docs/guides/supporting-reads.md)
