@@ -11,3 +11,5 @@ export { resolveEndpointRequestContext, admitModuleAction } from "./customEndpoi
 export type { ResolveEndpointRequestContextArgs, AdmitModuleActionArgs, EndpointRequestMetadata } from "./customEndpoint"
 export { resolveAdapterHttpMetadata } from "./frameworkAdapter"
 export type { HttpHandler, HttpHandlerContext, HttpCrudHandlers, HttpAdapterOptions } from "./frameworkAdapter"
+export { createApiDocsHandlers, API_DOCS_JSON_PATH, API_DOCS_PAGE_PATH } from "./apiDocs"
+export type { ApiDocsAccess, ApiDocsOptions, ApiDocsHandlers } from "./apiDocs"

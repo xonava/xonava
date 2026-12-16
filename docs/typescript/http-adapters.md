@@ -294,6 +294,14 @@ await writeFile("openapi.json", `${JSON.stringify(document, null, 2)}\n`)
 
 A route the entity disables is not documented, and a binding that does not match its handler (the wrong method, an operation key other than `<moduleKey>.<action>`, a record path that does not end in `/:id`) or a field type that has no JSON Schema is a `ConfigurationError`. Request bodies are built from the entity fields, not from your validation schemas: hold the document to your handlers with `assertOpenApiMatchesHandlers` from `@xonava/testing/openapi` (see [testing](testing.md#holding-an-openapi-document-to-the-handlers)).
 
+### Serving the document and a docs page
+
+Each adapter can serve the document and a self-contained docs page: `createHonoApiDocsApp`, `createExpressApiDocsRouter`, `fastifyApiDocsPlugin`, `createFetchApiDocsHandler` and `createNextApiDocsRoutes`, all over the shared `createApiDocsHandlers` in `@xonava/adapters/http`. The docs are off unless you call one. `access` is required: `{ authenticate }` (return exactly `true` to admit a request; anything else is 401) or `{ public: true }`. The page contains no script and loads nothing external, and both routes send `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and a Content-Security-Policy of `default-src 'none'`. See [serve your API docs](../guides/serve-api-docs.md) and [served documentation](../spec/openapi.md#served-documentation).
+
+### Comparing two documents
+
+`diffOpenApiDocuments(base, next)` in `@xonava/adapters/openapi` returns `{ changes, breaking, additive }`, each change `{ kind, code, location, message }`, ordered so the same two documents always give the same list. `formatOpenApiDiff` prints it. The rules are in [comparing documents](../spec/openapi.md#comparing-documents); CI runs it through `npm run verify:openapi` ([release checks](../guides/release-checks.md#openapi-contract-check)).
+
 ## Typed client
 
 `createCrudClient` in `@xonava/adapters/client` is a typed Fetch client for the same routes. See [typed client](client.md).

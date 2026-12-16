@@ -1,5 +1,6 @@
 import type { HttpRequestMetadata } from "../http/trustedClientIp"
 import { createFrameworkErrorHandler, frameworkJson } from "../http/handleFrameworkCoreError"
+import { API_DOCS_JSON_PATH, createApiDocsHandlers, type ApiDocsOptions } from "../http/apiDocs"
 import { crudHttpRoutes, invokeHttpHandler, setAdapterHttpMetadata, type HttpAdapterOptions, type HttpCrudHandlers, type HttpHandler } from "../http/frameworkAdapter"
 
 export interface FetchAdapterOptions extends HttpAdapterOptions {
@@ -82,5 +83,28 @@ export function createFetchCrudRouter(resources: Readonly<Record<string, HttpCru
       return dispatch(routes.item, request, { id })
     }
     return notFound()
+  }
+}
+
+export interface FetchApiDocsOptions extends ApiDocsOptions, FetchAdapterOptions {
+  /** Where the docs are mounted. Defaults to "/docs": the page is served there and the document at "<mount>/openapi.json". */
+  mount?: string
+}
+
+/**
+ * Serves the OpenAPI document and a docs page. Off unless the application routes requests to it; it answers 404 for every other path.
+ * `access` is required: `{ authenticate }` (the API's own check) or `{ public: true }`.
+ */
+export function createFetchApiDocsHandler(options: FetchApiDocsOptions): (request: Request) => Promise<Response> {
+  const mount = options.mount ?? "/docs"
+  assertMountPath(mount)
+  const handlers = createApiDocsHandlers(options)
+  const page = createFetchHandler(handlers.page, options)
+  const json = createFetchHandler(handlers.json, options)
+  return async request => {
+    const pathname = new URL(request.url).pathname
+    if (pathname === mount || pathname === `${mount}/`) return page(request)
+    if (pathname === `${mount}${API_DOCS_JSON_PATH}`) return json(request)
+    return frameworkJson({ error: "Not found", code: "NOT_FOUND" }, { status: 404 })
   }
 }
