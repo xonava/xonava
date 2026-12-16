@@ -15,6 +15,7 @@ const minimal: Record<string, Record<string, unknown>> = {
   "jobs.list": {}, "jobs.get": { jobId: "j" }, "jobs.retry": { jobId: "j" }, "jobs.cancel": { jobId: "j" }, "jobs.prune": { olderThanMs: 86_400_000 }, "jobs.prune-progress": {},
   "workflows.list": {}, "workflows.get": { instanceId: "w" }, "workflows.retry": { instanceId: "w" }, "workflows.cancel": { instanceId: "w" }, "workflows.migrate": { instanceId: "w", toVersion: 2 }, "workflows.prune-signals": { olderThanMs: 86_400_000 },
   "outbox.list": {}, "outbox.get": { messageId: "m", scopeId }, "outbox.retry": { messageId: "m", scopeId }, "outbox.prune": { publishedTtlMs: 1 }, "outbox.prune-table": { olderThanMs: 1 },
+  "schema.status": {}, "schema.apply": {},
 }
 
 describe("parseAdminAction workflows.migrate target", () => {
@@ -29,7 +30,7 @@ describe("parseAdminAction workflows.migrate target", () => {
 describe("parseAdminAction", () => {
   it("knows every action and classifies exactly the state-changing ones as destructive", () => {
     expect([...ADMIN_ACTION_NAMES].sort()).toEqual(Object.keys(minimal).sort())
-    expect([...DESTRUCTIVE_ADMIN_ACTIONS].sort()).toEqual(ADMIN_ACTION_NAMES.filter((name) => !/\.(list|get)$/.test(name)).sort())
+    expect([...DESTRUCTIVE_ADMIN_ACTIONS].sort()).toEqual(ADMIN_ACTION_NAMES.filter((name) => !/\.(list|get|status)$/.test(name)).sort())
     for (const name of ADMIN_ACTION_NAMES) expect(isDestructiveAdminAction(name)).toBe(DESTRUCTIVE_ADMIN_ACTIONS.includes(name))
   })
 

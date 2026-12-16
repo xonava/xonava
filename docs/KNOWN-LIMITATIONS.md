@@ -94,6 +94,17 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
 
+### Framework schema commands
+
+`xonava migrate apply` applies only the framework's shipped migrations; the limits of what it can promise:
+
+- **D1 has no session lock.** The migrator takes a lease row (`xonava_schema_apply_lock`, one atomic compare-and-set, renewed before each migration, 10 minutes by default). It excludes other `migrate apply` runs, not someone running the files by hand or with wrangler. A crashed applier's lease blocks the next run until it expires. Each D1 file runs as one atomic batch, so a failed file changes nothing.
+- **MySQL files are not atomic.** DDL commits implicitly, so a file that fails midway leaves its earlier statements applied and the file unrecorded. The migrator stops and names the migration; inspect the database before running it again, because MySQL files are not safe to re-run. `migrate apply` refuses a MySQL or D1 database with framework tables but no version records (`SCHEMA_UNVERSIONED`) rather than guess what ran.
+- **PostgreSQL fixture schema name.** The shipped PostgreSQL files name the schema `framework_test`; the migrator rewrites it to its `schema` (default `public`). Table or column renames you made in your own copies are not supported by the migrator.
+- **Audit after the change.** The migrator runs on its own connection, so the `admin.schema.apply` audit record is written after the schema changed. If that write fails, the command exits 1 although the schema changed. Run `xonava migrate status`. The first apply on an empty database is audited normally (the framework audit table exists once apply ran); only a custom audit sink table that the framework migrations do not create can fail there.
+- **D1 fresh databases.** D1 `0003`, `0005`, `0007` and `0009` alter or index `jobs` and `schedules`, which `0010` creates (with every column those files add). The migrator skips exactly those statements while the table does not exist, using a reviewed list in code (`D1_DEFERRED_TABLES`: migration id, table, columns, the later migration that creates it, and the reason). A test holds each entry to the shipped files: the later migration must create the table with those columns. Nothing else is skipped: any other statement on a missing table, including one in a future migration, fails the apply and is reported by migration id. The rule never matches an error message. Applying the raw D1 files by hand to an empty database in order fails on those statements; SQLite has no `ALTER ... IF EXISTS`, and a published migration is not rewritten. PostgreSQL files are guarded and MySQL `0001` creates the tables first, so neither has the problem; the fresh-database integration scenarios run on all three.
+- `xonava doctor` compares what the project declares in the config module's `project` export; it cannot see features the code uses but the export omits.
+
 ### Migration operations
 
 - **Apply each statement exactly once.** MySQL `0002` is not idempotent after a partial failure, and
@@ -851,6 +862,10 @@ None at present.
 ## Tooling
 
 - **npm 10 crash on the Vitest peer.** npm 10.9 can crash with `Cannot read properties of null (reading 'edgesOut')` while it resolves the `vitest` 4 peer of `@xonava/testing`. `--legacy-peer-deps` avoids the crash, but it also skips the peer, so install `vitest` explicitly.
+
+## HTTP adapters
+
+- **`reportError` is request-scoped to an adapter.** The reporter is read from the adapter that received the request. A CRUD or write handler called directly (not through the Hono, Fetch, Next.js, Express or Fastify adapter) answers its own errors without reporting them. Errors that a reporter itself throws or rejects with are dropped, not logged.
 
 ## Idempotency policy
 

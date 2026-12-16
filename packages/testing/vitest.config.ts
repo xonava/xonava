@@ -40,6 +40,7 @@ export default defineConfig({
     "@xonava/adapters/cache": path.resolve(import.meta.dirname, "../adapters/src/cache/index.ts"),
     "@xonava/adapters/opentelemetry": path.resolve(import.meta.dirname, "../adapters/src/opentelemetry/index.ts"),
     "@xonava/adapters/drizzle-mysql": path.resolve(import.meta.dirname, "../adapters/src/drizzle-mysql/index.ts"),
+    "@xonava/adapters/migrate": path.resolve(import.meta.dirname, "../adapters/src/migrate/index.ts"),
     "@xonava/adapters": path.resolve(import.meta.dirname, "../adapters/src/index.ts"),
   }},
   test: {

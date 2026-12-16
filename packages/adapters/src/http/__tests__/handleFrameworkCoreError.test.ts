@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest"
 import { ZodError } from "zod"
 import { CapabilityError, ForbiddenError, OptimisticConcurrencyError, PreconditionRequiredError, PublicBusinessError, RequiredHeaderMissingError, RetryablePersistenceError, UnauthorizedError, ValidationError, SchemaValidationError } from "@xonava/core/domain"
 import { createFrameworkErrorHandler } from "../handleFrameworkCoreError"
+import { frameworkErrorResponse, setRequestErrorReporter } from "../requestErrorReporter"
+import * as publicHttp from "../index"
 import { ReadConsistencyUnprovableError } from "@xonava/core/query"
 import { RequestBodyNotAcceptedError, RequestBodyTooLargeError, UnsupportedMediaTypeError } from "../requestBody"
 
@@ -211,5 +213,58 @@ describe("read consistency refusals", () => {
     expect(response.headers.get("retry-after")).toBeNull()
     expect(reportError).toHaveBeenCalledTimes(1)
     expect(JSON.stringify(await responseBody(response))).not.toContain("not proven")
+  })
+})
+
+describe("reporter containment and request-scoped reporters", () => {
+  it.each([
+    ["throws", () => { throw new Error("reporter detail") }],
+    ["rejects", () => Promise.reject(new Error("reporter detail"))],
+    ["returns a non-thenable value", () => 42 as unknown as void],
+  ] as const)("answers the same response when the reporter %s", async (_how, report) => {
+    const reportError = vi.fn(report)
+    const response = createFrameworkErrorHandler({ reportError })(new Error("boom"))
+    expect(response.status).toBe(500)
+    expect(await responseBody(response)).toEqual({ error: "Internal Server Error", code: "INTERNAL_SERVER_ERROR" })
+    expect(reportError).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports through the reporter set for the request and through none for another", async () => {
+    const reportError = vi.fn()
+    const mine = new Request("https://x.test/a")
+    const other = new Request("https://x.test/a")
+    setRequestErrorReporter(mine, reportError)
+    setRequestErrorReporter(other, undefined)
+    const error = new ForbiddenError("nope")
+    expect(frameworkErrorResponse(error, mine).status).toBe(403)
+    expect(frameworkErrorResponse(error, other).status).toBe(403)
+    expect(reportError).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledWith(error)
+  })
+
+  it("keeps the first reporter registered for a request and ignores a later one", () => {
+    const first = vi.fn()
+    const second = vi.fn()
+    const request = new Request("https://x.test/a")
+    setRequestErrorReporter(request, first)
+    setRequestErrorReporter(request, second)
+    frameworkErrorResponse(new ForbiddenError("nope"), request)
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(second).not.toHaveBeenCalled()
+  })
+
+  it("does not expose the request reporter registry from the public http export", () => {
+    expect(Object.keys(publicHttp)).not.toContain("setRequestErrorReporter")
+    expect(Object.keys(publicHttp)).not.toContain("frameworkErrorResponse")
+  })
+
+  it("carries response metadata and never reports a 4xx refusal", () => {
+    const reportError = vi.fn()
+    const request = new Request("https://x.test/a")
+    setRequestErrorReporter(request, reportError)
+    const response = frameworkErrorResponse(new ValidationError("bad"), request, { requestId: "r9", correlationId: "c9" })
+    expect(response.status).toBe(400)
+    expect(response.headers.get("x-request-id")).toBe("r9")
+    expect(reportError).not.toHaveBeenCalled()
   })
 })

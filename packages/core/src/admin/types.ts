@@ -42,7 +42,16 @@ export interface OutboxRetryAction extends AdminConfirmation { readonly action: 
 export interface OutboxPruneAction extends AdminConfirmation, AdminPruneBounds { readonly action: "outbox.prune"; readonly publishedTtlMs: number }
 export interface OutboxPruneTableAction extends AdminConfirmation, AdminPruneBounds { readonly action: "outbox.prune-table"; readonly olderThanMs: number }
 
+/** Reports the framework's own schema migrations and which are applied. A read. */
+export interface SchemaStatusAction { readonly action: "schema.status" }
+/**
+ * Applies the framework's missing schema migrations in order. Framework migrations only, never the application's. It changes the
+ * database schema, so it is a mutation (the authorizer must return a mutation plan) and needs `confirm: true`.
+ */
+export interface SchemaApplyAction extends AdminConfirmation { readonly action: "schema.apply" }
+
 export type AdminAction =
+  | SchemaStatusAction | SchemaApplyAction
   | JobsListAction | JobsGetAction | JobsRetryAction | JobsCancelAction | JobsPruneAction | JobsPruneProgressAction
   | WorkflowsListAction | WorkflowsGetAction | WorkflowsRetryAction | WorkflowsCancelAction | WorkflowsMigrateAction | WorkflowsPruneSignalsAction
   | OutboxListAction | OutboxGetAction | OutboxRetryAction | OutboxPruneAction | OutboxPruneTableAction
@@ -152,4 +161,47 @@ export interface AdminPruneResult {
   readonly error?: string
 }
 
-export type AdminResult = AdminPage<JobView> | AdminPage<WorkflowView> | AdminPage<OutboxView> | JobView | WorkflowView | OutboxView | AdminChangeResult | AdminPruneResult
+/**
+ * How the database stands against the migrations this build ships.
+ * `current`: every shipped migration is recorded. `pending`: some are missing and none is recorded out of order. `uninitialised`: no
+ * framework table exists yet (a fresh database). `unversioned`: framework tables exist but no schema version table records them, so
+ * which migrations ran is unknown. `ahead`: the database records a migration this build does not ship (a newer framework schema).
+ * `inconsistent`: a migration is recorded although an earlier one is not.
+ */
+export type SchemaState = "current" | "pending" | "uninitialised" | "unversioned" | "ahead" | "inconsistent"
+
+export interface SchemaMigrationView {
+  readonly id: string
+  readonly applied: boolean
+}
+
+export interface SchemaStatusView {
+  readonly dialect: string
+  readonly state: SchemaState
+  /** Every migration this build ships, in order. */
+  readonly migrations: readonly SchemaMigrationView[]
+  /** The ids that are not recorded, in the order they would be applied. */
+  readonly pending: readonly string[]
+  /** Recorded ids this build does not ship (a newer schema than this CLI knows). */
+  readonly unknown: readonly string[]
+  /** The live columns compared with the shipped schema: names only, never values. Absent when the comparison cannot run (no tables yet). */
+  readonly columns?: { readonly ok: boolean; readonly problem?: string }
+  /** Whether `schema.apply` would run. `reason` says why it would not, or notes how it will run. */
+  readonly canApply: boolean
+  readonly reason?: string
+}
+
+/** What an apply did. `applied: false` carries a stable `reason` (`SCHEMA_AHEAD`, `SCHEMA_UNVERSIONED`, `SCHEMA_INCONSISTENT`, `SCHEMA_LOCKED`, `MIGRATION_FAILED`). */
+export interface SchemaApplyResult {
+  readonly applied: boolean
+  readonly reason?: string
+  readonly state?: SchemaState
+  /** The migrations this run applied, in order. */
+  readonly migrations: readonly string[]
+  /** The migrations still missing after the run (after a failure, the failed one and every later one). */
+  readonly remaining: readonly string[]
+  /** The migration that failed and why (the message names no value). The run stopped there. */
+  readonly failed?: { readonly id: string; readonly message: string }
+}
+
+export type AdminResult = SchemaStatusView | SchemaApplyResult | AdminPage<JobView> | AdminPage<WorkflowView> | AdminPage<OutboxView> | JobView | WorkflowView | OutboxView | AdminChangeResult | AdminPruneResult

@@ -1,4 +1,5 @@
-import type { AdminResult } from "@xonava/core/admin"
+import type { AdminResult, SchemaApplyResult, SchemaStatusView } from "@xonava/core/admin"
+import type { DoctorReport } from "./doctor"
 
 type Row = Readonly<Record<string, unknown>>
 
@@ -33,8 +34,46 @@ function isPage(result: AdminResult): result is Extract<AdminResult, { readonly 
   return typeof result === "object" && result !== null && Array.isArray((result as { rows?: unknown }).rows)
 }
 
+function statusText(view: SchemaStatusView, dryRun: boolean): string {
+  const width = Math.max(...view.migrations.map((m) => m.id.length))
+  const lines = [`dialect: ${view.dialect}`, `state: ${view.state}`, "migrations:", ...view.migrations.map((m) => `  ${m.id.padEnd(width)}  ${m.applied ? "applied" : "pending"}`)]
+  if (view.unknown.length > 0) lines.push(`unknown to this version: ${view.unknown.join(", ")}`)
+  if (view.columns !== undefined) lines.push(view.columns.ok ? "columns: match the shipped schema" : `columns: differ from the shipped schema: ${view.columns.problem ?? "see the migrations"}`)
+  if (dryRun) {
+    lines.unshift("dry run: nothing is applied")
+    lines.push(!view.canApply ? `apply would be refused: ${view.reason ?? view.state}` : view.pending.length === 0 ? "apply would do nothing: every migration is applied" : `apply would run ${view.pending.length} migration(s) in this order: ${view.pending.join(", ")}`)
+    if (view.canApply && view.reason !== undefined) lines.push(`note: ${view.reason}`)
+  } else if (!view.canApply) lines.push(`apply is refused: ${view.reason ?? view.state}`)
+  else if (view.pending.length > 0) lines.push("run `xonava migrate apply --yes` to apply the pending migrations")
+  return lines.join("\n")
+}
+
+function applyText(result: SchemaApplyResult): string {
+  if (result.applied) return result.migrations.length === 0 ? "nothing to apply: every framework migration is already applied" : `applied ${result.migrations.length} migration(s): ${result.migrations.join(", ")}`
+  const lines: string[] = []
+  if (result.failed !== undefined) lines.push(`migration ${result.failed.id} failed: ${result.failed.message}`, "the run stopped there; later migrations were not tried")
+  else lines.push(`not applied (${cell(result.reason)})${result.reason === "SCHEMA_LOCKED" ? ": another apply is running against this database" : result.reason === "SCHEMA_AHEAD" ? ": the database holds a newer framework schema than this version knows" : result.reason === "SCHEMA_UNVERSIONED" ? ": framework tables exist without a schema version record; run `xonava migrate status` for the fix" : result.reason === "SCHEMA_INCONSISTENT" ? ": the schema version records are out of order; run `xonava migrate status`" : ""}`)
+  if (result.migrations.length > 0) lines.push(`applied before the stop: ${result.migrations.join(", ")}`)
+  if (result.remaining.length > 0) lines.push(`not applied: ${result.remaining.join(", ")}`)
+  return lines.join("\n")
+}
+
+/** The text of a doctor run: one line per check, the fix under each failure, then the totals. */
+export function renderDoctor(report: DoctorReport): string {
+  const mark = { pass: "PASS", fail: "FAIL", skip: "SKIP" } as const
+  const lines = ["xonava doctor"]
+  for (const check of report.checks) {
+    lines.push(`  ${mark[check.status]}  ${check.title}: ${check.detail}`)
+    if (check.fix !== undefined) lines.push(`        fix: ${check.fix}`)
+  }
+  lines.push(`${report.passed} passed, ${report.failed} failed, ${report.skipped} skipped`)
+  return lines.join("\n")
+}
+
 /** The text an operator reads. `--json` prints the result itself instead. */
-export function renderResult(action: string, result: AdminResult): string {
+export function renderResult(action: string, result: AdminResult, presentation?: "dry-run"): string {
+  if (action === "schema.status") return statusText(result as SchemaStatusView, presentation === "dry-run")
+  if (action === "schema.apply") return applyText(result as SchemaApplyResult)
   if (isPage(result)) {
     const group = action.split(".")[0]!
     const rows = result.rows as unknown as readonly Row[]

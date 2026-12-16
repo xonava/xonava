@@ -18,15 +18,23 @@ export interface D1SchemaVersionDatabase { prepare(sql: string): { bind(...value
 const rowsOf = async (database: D1SchemaVersionDatabase, sql: string, ...values: unknown[]): Promise<Record<string, unknown>[]> => ((await database.prepare(sql).bind(...values).all()).results ?? []) as Record<string, unknown>[]
 
 /**
+ * The migration ids recorded in the framework schema version table, or null when the table does not exist. This is the one reading
+ * of "applied" that the schema check and `xonava migrate` share.
+ */
+export async function readD1FrameworkMigrations(database: D1SchemaVersionDatabase, options: Pick<D1FrameworkSchemaVersionOptions, "table"> = {}): Promise<readonly string[] | null> {
+  const table = frameworkIdentifier("D1", options.table ?? FRAMEWORK_SCHEMA_VERSION_TABLE, "table name")
+  const found = await rowsOf(database, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table)
+  return found.length > 0 ? (await rowsOf(database, `SELECT migration_id FROM "${table}"`)).map((row) => String(row.migration_id)) : null
+}
+
+/**
  * Reads the framework schema version table and throws a ConfigurationError naming the reference migrations that are not recorded
  * (by default every migration in {@link D1_FRAMEWORK_MIGRATIONS}), or saying that the table itself is missing.
  */
 export async function assertD1FrameworkSchemaVersion(database: D1SchemaVersionDatabase, options: D1FrameworkSchemaVersionOptions = {}): Promise<void> {
   const table = frameworkIdentifier("D1", options.table ?? FRAMEWORK_SCHEMA_VERSION_TABLE, "table name")
   const required = requiredFrameworkMigrations("D1", options.requiredMigrations, D1_FRAMEWORK_MIGRATIONS)
-  const found = await rowsOf(database, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table)
-  const applied = found.length > 0 ? (await rowsOf(database, `SELECT migration_id FROM "${table}"`)).map((row) => row.migration_id) : null
-  assertAppliedFrameworkMigrations("D1", table, required, applied)
+  assertAppliedFrameworkMigrations("D1", table, required, await readD1FrameworkMigrations(database, options))
   if (options.columns === true) await assertD1FrameworkSchemaColumns(database, options)
 }
 

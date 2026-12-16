@@ -1,5 +1,6 @@
 import type { HttpRequestMetadata } from "./trustedClientIp"
 import { createFrameworkErrorHandler, type FrameworkErrorHandlerOptions } from "./handleFrameworkCoreError"
+import { setRequestErrorReporter } from "./requestErrorReporter"
 
 export interface HttpHandlerContext {
   params?: Promise<unknown>
@@ -31,6 +32,7 @@ export function setAdapterHttpMetadata(request: Request, value: HttpRequestMetad
 }
 
 export async function invokeHttpHandler(handler: HttpHandler, request: Request, params: Record<string, string>, options: HttpAdapterOptions): Promise<Response> {
+  setRequestErrorReporter(request, options.reportError)
   try {
     return await handler(request, { params: Promise.resolve(params) })
   } catch (error) {
