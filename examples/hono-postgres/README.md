@@ -27,10 +27,11 @@ npm start
 `alice-token` and `bob-token` are two members of tenant `acme`, `carol-token` belongs to `globex`:
 
 ```sh
+ALICE=alice-token BOB=bob-token
 curl -s -X POST localhost:3000/tasks \
-  -H 'authorization: Bearer alice-token' -H 'content-type: application/json' -H 'idempotency-key: first-task' \
+  -H "authorization: Bearer $ALICE" -H 'content-type: application/json' -H 'idempotency-key: first-task' \
   -d '{"ownerId":"alice","title":"Write the guide"}'
-curl -s localhost:3000/tasks -H 'authorization: Bearer bob-token'
+curl -s localhost:3000/tasks -H "authorization: Bearer $BOB"
 ```
 
 ## Test it

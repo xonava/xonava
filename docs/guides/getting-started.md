@@ -625,15 +625,16 @@ npm start
 Create a task as Alice, then ask for the list as Bob:
 
 ```sh
+ALICE=alice-token BOB=bob-token
 curl -s -X POST localhost:3000/tasks \
-  -H 'authorization: Bearer alice-token' -H 'content-type: application/json' -H 'idempotency-key: first-task' \
+  -H "authorization: Bearer $ALICE" -H 'content-type: application/json' -H 'idempotency-key: first-task' \
   -d '{"ownerId":"alice","title":"Write the guide"}'
 # {"id":"<uuid>","tenantId":"acme","ownerId":"alice","title":"Write the guide","done":false,"version":1}
 
-curl -s localhost:3000/tasks -H 'authorization: Bearer bob-token'
+curl -s localhost:3000/tasks -H "authorization: Bearer $BOB"
 # {"rows":[],"rowCount":0,"page":1,"pageSize":10}
 
-curl -s -X POST localhost:3000/tasks/<uuid>/complete -H 'authorization: Bearer alice-token' -H 'content-type: application/json' -d '{}'
+curl -s -X POST localhost:3000/tasks/<uuid>/complete -H "authorization: Bearer $ALICE" -H 'content-type: application/json' -d '{}'
 # {"id":"<uuid>","tenantId":"acme","ownerId":"alice","title":"Write the guide","done":true,"version":2}
 ```
 
