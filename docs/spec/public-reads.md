@@ -34,3 +34,7 @@ The rate-limit key is the client identity from `resolveClientIp`, namespaced `pu
 ## OpenAPI and client
 
 Public operations carry `security: []`, separate `...Public...` response schemas with only projected fields, and no 401. The typed client sends no default headers and omits credentials for them.
+
+## Cursors
+
+Cursor pagination is not wired through `CRUD()`; where a handler is built with it, a cursor of a public list holds sort values of projected fields only and is bound to the route, the query, the resolved scope and the digest of the public policy bundle. It is refused on an authenticated route of the same entity, on another tenant, on another public route and after any tampering. An empty cursor value is no cursor.

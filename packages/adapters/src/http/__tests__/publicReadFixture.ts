@@ -7,7 +7,8 @@ import { InMemoryCacheAdapter } from "../../cache/inMemoryCacheAdapter"
 import { CRUD, type CrudRuntime } from "../crud"
 import type { CrudRouteBindings, FrameworkRequestNormalization } from "../../server"
 import { allowAllAbacBundle, allowAllModuleFacts, trustedSession } from "./canonicalRequest"
-import { memoryPersistence, type Row } from "./includeFixture"
+import { Predicate } from "@xonava/core/domain"
+import { bundle, memoryPersistence, type Row } from "./includeFixture"
 
 export const TENANT = "t1"
 export const SESSION_HEADER = "x-test-session"
@@ -145,6 +146,11 @@ export const seed = (): Record<string, Row[]> => ({
 })
 
 let nextClient = 0
+/** A client address no earlier request used, so the rate limit never couples requests (within 16 million). */
+function clientIp(): string {
+  nextClient += 1
+  return `10.${(nextClient >> 16) & 255}.${(nextClient >> 8) & 255}.${nextClient & 255}`
+}
 
 export interface AppOptions extends FixtureOptions {
   readonly graph?: ReturnType<typeof entities>
@@ -154,6 +160,8 @@ export interface AppOptions extends FixtureOptions {
   /** Mount the same entities on authenticated routes too (a twin), to compare what each kind of caller sees. */
   readonly twin?: boolean
   readonly kinds?: readonly ExecutionScope["kind"][]
+  /** The twin authenticated routes read under the anonymous-equivalent policy (published rows only) instead of allow-all. */
+  readonly twinPolicy?: "published"
 }
 
 /** Public and (optionally) authenticated mounts of the article and author entities over one in-memory store and one cache. */
@@ -169,7 +177,7 @@ export function app(options: AppOptions = {}) {
       adapterDeps: {
         assertValidCsrf: () => undefined,
         resolveModuleAuthorizationFacts: allowAllModuleFacts,
-        resolveAbacBundle: ({ moduleKey: asked }: { moduleKey: string }) => allowAllAbacBundle(asked),
+        resolveAbacBundle: ({ moduleKey: asked }: { moduleKey: string }) => exposure === "authenticated" && options.twinPolicy === "published" && asked === "pub.article" ? bundle(asked, { rows: Predicate.eq("status", "published") }) : allowAllAbacBundle(asked),
         ...(options.resolveClientIp === null ? {} : { resolveClientIp: options.resolveClientIp ?? ((request: Request) => request.headers.get("x-client-ip") ?? undefined) }),
       } as never,
       requestNormalization,
@@ -187,7 +195,7 @@ export function app(options: AppOptions = {}) {
   return {
     graph, store, cacheAdapter, publicArticles, publicAuthors, privateArticles,
     // Every request comes from a client of its own unless the test names one, so the rate limit does not couple unrelated requests.
-    request: (path: string, init: RequestInit = {}) => new Request(`https://example.test${path}`, { ...init, headers: { "x-client-ip": `203.0.113.${(nextClient += 1) % 250}`, ...(init.headers as Record<string, string> | undefined) } }),
+    request: (path: string, init: RequestInit = {}) => new Request(`https://example.test${path}`, { ...init, headers: { "x-client-ip": clientIp(), ...(init.headers as Record<string, string> | undefined) } }),
   }
 }
 
