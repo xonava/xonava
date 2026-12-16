@@ -37,7 +37,8 @@
     "verify:isolation": "node scripts/verification/verifyFrameworkIsolation.mjs",
     "verify:core-purity": "node scripts/verification/verifyFrameworkCorePurity.mjs",
     "verify:hardening": "node scripts/verification/verifyFrameworkHardening.mjs",
-    "verify": "npm run verify:version && npm run verify:docs && npm run verify:generated-surface && npm run verify:architecture && npm run verify:ownership && npm run verify:fixtures && npm run verify:core-purity && npm run verify:hardening",
+    "verify:openapi": "node scripts/verification/verifyOpenApiBaseline.mjs",
+    "verify": "npm run verify:version && npm run verify:docs && npm run verify:generated-surface && npm run verify:openapi && npm run verify:architecture && npm run verify:ownership && npm run verify:fixtures && npm run verify:core-purity && npm run verify:hardening",
     "verify:differentials": "node scripts/verification/differentials.mjs",
     "verify:release": "node scripts/verification/runReleaseCheck.mjs",
     "test:integration:pg": "npm run test:integration:pg -w @xonava/testing",
@@ -58,7 +59,7 @@
     "soak": "npm run soak -w @xonava/testing",
     "bench": "node scripts/verification/verifyBenchmarks.mjs",
     "bench:update-baseline": "node scripts/verification/verifyBenchmarks.mjs --update-baseline",
-    "test:verification": "node --test scripts/verification/differentialSupport.test.mjs scripts/verification/frameworkVersionPolicy.test.mjs scripts/verification/benchmarkComparison.test.mjs scripts/certification/adapterBuild.test.mjs scripts/certification/emitCertificateSets.test.mjs scripts/release/assertPrivateRegistry.test.mjs scripts/verification/releaseCheckWorkflow.test.mjs",
+    "test:verification": "node --test scripts/verification/differentialSupport.test.mjs scripts/verification/frameworkVersionPolicy.test.mjs scripts/verification/benchmarkComparison.test.mjs scripts/certification/adapterBuild.test.mjs scripts/certification/emitCertificateSets.test.mjs scripts/release/assertPrivateRegistry.test.mjs scripts/verification/releaseCheckWorkflow.test.mjs scripts/verification/openApiBaseline.test.mjs",
     "changeset": "changeset",
     "release:version": "node scripts/release/versionPackages.mjs"
   },

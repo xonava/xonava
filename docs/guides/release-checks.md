@@ -9,6 +9,7 @@ A green unit and interface suite shows shape, not provider behaviour. A release 
   - `verify:version`: the three packages share one version and pin each other exactly (see [versioning](../governance.md#versioning)), and each package exports exactly the approved public API in `docs/governance/public-api-manifest.json`.
   - `verify:docs`: documentation links and examples.
   - `verify:generated-surface`: the built output contains no removed directories or stale references.
+  - `verify:openapi`: the OpenAPI document generated for a fixture application equals the committed baseline `docs/governance/openapi-baseline.json` (see [the OpenAPI contract check](#openapi-contract-check)).
   - `verify:architecture`: no import cycles, no orphaned modules, no removed legacy names, standalone bundles for the independent capabilities, and one canonical JSON implementation. `verify:ownership` rejects generic module owners such as `utils` or `misc`.
   - `verify:fixtures`: the test fixtures, the published migrations and the conformance vectors agree, and no consumer code leaks into the framework-owned fixtures.
   - `verify:core-purity`: `@xonava/core` stays dependency-free (no runtime package or Node imports, no Node globals, no dependencies).
@@ -16,6 +17,10 @@ A green unit and interface suite shows shape, not provider behaviour. A release 
 - `npm run verify:isolation` runs the D1 integration, conformance, race and crash suites to show that the framework works without any consumer application. It is slow, so it is not part of `verify`.
 - `npm run bench` compares hot-path benchmarks with `benchmarks/baseline.json`; `npm run bench:update-baseline` rewrites it after a reviewed change.
 - `npm run test:verification` tests the verification scripts themselves.
+
+## OpenAPI contract check
+
+`npm run verify:openapi` (also a CI step, after the build) generates the OpenAPI document of a fixture application with the built `@xonava/adapters/openapi` and requires it to be byte-for-byte the committed baseline, `docs/governance/openapi-baseline.json`. When it differs, the check compares the two with `diffOpenApiDocuments`, prints every change marked `BREAKING` or `additive`, and fails. It never accepts a breaking change by itself: the author declares it by running `node scripts/verification/verifyOpenApiBaseline.mjs --update-baseline` and committing the baseline in the same pull request, so the contract diff is part of the review. Additive and metadata-only differences fail too, so the baseline never lags behind the generator. The script's tests (`scripts/verification/openApiBaseline.test.mjs`) run in `npm run test:verification` and need a built workspace. How to use the comparison for your own application is in [serve your API docs and guard the contract](serve-api-docs.md#guard-the-contract-in-ci).
 
 ## Database suites
 
