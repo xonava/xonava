@@ -17,12 +17,13 @@ export interface FrameworkErrorHandlerOptions {
    * that cannot prove a read bound) are expected outcomes and are not reported. A reporter that throws or rejects never
    * changes the response; the failure is dropped. The client never receives the reported error.
    */
-  reportError?: (error: unknown) => void | PromiseLike<void>
+  reportError?: (error: unknown) => void
 }
 
-function safeReport(reportError: (error: unknown) => void | PromiseLike<void>, error: unknown): void {
+function safeReport(reportError: (error: unknown) => void, error: unknown): void {
   try {
-    void Promise.resolve(reportError(error)).catch(() => {})
+    // Typed as returning void so any reporter (e.g. `errors.push`) is accepted; a returned promise is still awaited for rejection.
+    void Promise.resolve(reportError(error) as unknown).catch(() => {})
   } catch {
     // A failing reporter must not change the response or surface its own details.
   }
