@@ -19,3 +19,7 @@ artifacts/
 # Stryker mutation testing: sandbox, reports and the incremental cache
 .stryker-tmp/
 packages/adapters/stryker-setup-*.js
+
+# Example applications: build output and local state
+examples/*/dist/
+examples/*/.state/
