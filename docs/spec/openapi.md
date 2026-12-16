@@ -91,6 +91,23 @@ Every documented route is authenticated and MUST carry a security requirement. B
 
 A difference is a mismatch report that lists every problem, not the first. Passing the check against one real persistence adapter for each CRUD route is the evidence that a document describes that adapter's handlers.
 
+## Served documentation
+
+An adapter MAY serve the document and a docs page. It MUST be off unless the application enables it, and enabling it MUST require an explicit choice between authenticated and public access; there is no default. An authenticated route MUST answer a request the application's check does not admit with 401 and the framework's error body, and MUST NOT send any of the document. Only `GET` and `HEAD` are answered; another method gets 405 before any check.
+
+The page MUST be rendered from the document alone, MUST escape every value taken from it, and MUST NOT contain a script or load a resource from another origin. Every response MUST carry `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and a Content-Security-Policy that forbids scripts and frames. The bytes served are the document as given when the handlers were created.
+
+## Comparing documents
+
+A comparison of a base document with a next document classifies every observable difference as `breaking` (a client or server written against the base can fail against the next) or `additive` (it cannot), and MUST give the same list, in the same order, for the same two documents. Direction decides the class: a request is read by the server, a response is written by it.
+
+- Breaking in both directions: a removed path, operation, response, response header, parameter or property; a removed media type; a changed `format` or `pattern`; a removed or changed server; security added to an operation or an accepted security alternative removed; an `allOf` that changed; a changed schema keyword the comparison does not understand.
+- Breaking in a request only: a field, parameter or body made required or added as required; a narrowed type; a removed enum value; a tightened bound; a closed object (`additionalProperties`); a removed `oneOf`/`anyOf` alternative.
+- Breaking in a response only: a widened type; an added enum value; a loosened bound; a property that may now be absent; an opened object; an added `oneOf`/`anyOf` alternative.
+- Additive: the reverse of each rule above, and an added path, operation, response, optional parameter or optional property.
+
+Descriptions, titles, examples, defaults, `info`, vendor extensions and components no operation reaches are not compared.
+
 ## The typed client
 
 The typed Fetch client (`createCrudClient`, `@xonava/adapters/client`) is derived from the same compiled definitions and route bindings as the document, through the same route resolution, and never reads the document. The client and the document MUST agree. For every route the document lists:

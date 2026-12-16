@@ -1,4 +1,6 @@
 export { generateOpenApiDocument } from "./generateOpenApiDocument"
+export { diffOpenApiDocuments, formatOpenApiDiff } from "./diffOpenApi"
+export type { OpenApiChange, OpenApiChangeKind, OpenApiDiff } from "./diffOpenApi"
 export type {
   OpenApiCompiledInput,
   OpenApiCrudResource,
