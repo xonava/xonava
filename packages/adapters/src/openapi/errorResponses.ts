@@ -52,6 +52,8 @@ export interface ErrorContext {
   readonly rateLimited: boolean
   /** The read route accepts `bounded-stale`, so it can answer 503 `READ_LAG_EXCEEDED` or `READ_LAG_UNKNOWN`. */
   readonly boundedStale?: boolean
+  /** The route is public: there is no session to be missing, so it never answers 401, and it is always rate limited. */
+  readonly public?: boolean
 }
 
 /**
@@ -66,7 +68,7 @@ export function errorShapes(context: ErrorContext): readonly ErrorShape[] {
     ? ["BAD_REQUEST", "INVALID_JSON", "VALIDATION_ERROR", ...(context.idempotencyRequired ? ["REQUIRED_HEADER_MISSING"] : [])]
     : ["VALIDATION_ERROR"]
   shapes.push({ name: !write ? "ValidationFailed" : context.idempotencyRequired ? "InvalidRequestKeyRequired" : "InvalidRequest", status: 400, description: "The request is invalid.", codes: badRequestCodes })
-  shapes.push({ name: "Unauthorized", status: 401, description: "The caller has no session.", codes: ["UNAUTHORIZED"] })
+  if (context.public !== true) shapes.push({ name: "Unauthorized", status: 401, description: "The caller has no session.", codes: ["UNAUTHORIZED"] })
   shapes.push({ name: "Forbidden", status: 403, description: "The caller may not do this.", codes: ["CAPABILITY_REQUIRED", "FORBIDDEN"] })
   if (action !== "list" && action !== "create") shapes.push({ name: "NotFound", status: 404, description: "The record does not exist in the caller's scope.", codes: ["NOT_FOUND"] })
   if (write) {

@@ -399,7 +399,7 @@ describe("security", () => {
 
   it("refuses a public route, which CRUD handlers cannot serve", () => {
     for (const action of ["list", "detail", "create", "update", "delete"] as const) {
-      expect(() => gen({ routeBindings: bindings("/orders", undefined, { [action]: { exposure: "public" } }) })).toThrow("CRUD routes require an authenticated route because list and detail need the caller's ABAC policy set")
+      expect(() => gen({ routeBindings: bindings("/orders", undefined, { [action]: { exposure: "public" } }) })).toThrow("is public")
     }
   })
 

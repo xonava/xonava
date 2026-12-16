@@ -169,6 +169,8 @@ export interface CrudOptions<
   resolveReadPersistence?: ResolveReadPersistence
   /** The entities this entity's `include` allowlists read; present only when an allowlist is non-empty. */
   includes?: import("./includes").CrudIncludeConfig
+  /** Declared by the entity: the anonymous reads a route bound public may serve. Never taken from a request. */
+  publicRead?: import("@xonava/core/entity").EntityPublicReadConfig
 }
 
 /** Upper bound on the offset page number accepted from callers. */
@@ -229,7 +231,9 @@ export type CrudShared<
   ) => Promise<void>
   enforceReadAccess: (
     request: Request,
-    context: RequestContext
+    context: RequestContext,
+    /** Present for a public route: the read runs as the anonymous principal under the declared public policies. */
+    publicAccess?: import("./publicRead").PublicReadAccess,
   ) => Promise<import("../../server").AbacBundle | undefined>
   buildReadScope: (bundle: import("../../server").AbacBundle | undefined) => {
     filter:

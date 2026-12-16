@@ -17,10 +17,10 @@ import {
   createFrameworkErrorHandler,
 } from "../handleFrameworkCoreError"
 import { resolveRequestMetadata } from "../requestBody"
-import { resolveReadConsistencyRoute } from "@xonava/core/entity"
 import { assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
 import type { ReadSourceReport } from "@xonava/core/query"
 import { applyReadSourceHeaders, resolveRequestedReadConsistency } from "./readConsistency"
+import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess } from "./publicRead"
 import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
 import { listCacheScope } from "./list"
 import type { CrudShared, SelectableRow } from "./types"
@@ -44,8 +44,11 @@ export function createDetailHandler<
   D extends SelectableRow,
 >(shared: CrudShared<TRow, A, B, L, D>) {
   const { options, entity } = shared
-  if (shared.routes.detail) assertCrudRouteBinding(options.requestNormalization, "detail", options.moduleKey)
-  const consistencyRoute = resolveReadConsistencyRoute(options.readConsistency, "detail")
+  if (shared.routes.detail) assertCrudRouteBinding(options.requestNormalization, "detail", options.moduleKey, { publicRead: options.publicRead?.detail !== undefined })
+  // A route compiled public runs as the anonymous principal under the entity's declared public policies and projection.
+  const publicRoute = shared.routes.detail && isPublicRouteBinding(options.requestNormalization, "detail")
+  if (publicRoute) assertPublicReadRoute(options, "detail")
+  const consistencyRoute = readConsistencyRouteFor(options.readConsistency, "detail", publicRoute)
   return async (
     request: Request,
     params: Record<string, string>
@@ -66,12 +69,14 @@ export function createDetailHandler<
         request,
         routeKey: "detail",
         normalization: options.requestNormalization,
+        expectPublic: publicRoute,
         requestId: requestMetadata.requestId,
         correlationId: requestMetadata.correlationId,
         pathParameters: { id },
         metadata: { requestId: requestMetadata.requestId, ipAddress: requestMetadata.ipAddress, userAgent: requestMetadata.userAgent },
       })
-      const abacBundle = await shared.enforceReadAccess(request, requestContext)
+      const publicAccess = publicRoute ? await resolvePublicReadAccess(options, "detail") : undefined
+      const abacBundle = await shared.enforceReadAccess(request, requestContext, publicAccess)
       const readScope = shared.buildReadScope(abacBundle)
       await shared.enforceReadRateLimit(
         "detail",
@@ -89,7 +94,7 @@ export function createDetailHandler<
       const readPersistence = routed?.persistence ?? basePersistence
       // Every included entity is authorized by its own read policy before the root is read, and is read through the same
       // persistence and under the same declared class as the root, so the whole response comes from one source.
-      const includes = includePlan ? await prepareRequestedIncludes({ config: options.includes!, plan: includePlan, request, context: requestContext, persistence: readPersistence, ...(declaredConsistency !== undefined ? { consistency: declaredConsistency } : {}) }) : undefined
+      const includes = includePlan ? await prepareRequestedIncludes({ config: options.includes!, plan: includePlan, request, context: requestContext, persistence: readPersistence, publicRoute, ...(declaredConsistency !== undefined ? { consistency: declaredConsistency } : {}) }) : undefined
       const persistence = entity.tenantField
         ? withScopedPersistence(requestContext, readPersistence)
         : readPersistence
@@ -154,11 +159,13 @@ export function createDetailHandler<
                  context: toCrudReadContext(requestContext, operation),
               })
             : projectedRow
-          return projectResponseRecord({
+          const final = projectResponseRecord({
             entity,
             record: enriched,
             ...(overrides ? { overrides } : {}),
           })
+          // A public route returns the declared projection and nothing else.
+          return publicAccess ? pickPublicFields(final, publicAccess) : final
         },
       }
 
@@ -175,6 +182,7 @@ export function createDetailHandler<
           hasRepresentationHook: typeof options.crud?.detail?.projectResult === "function",
         deps: options.adapterDeps,
         scope: options.scope.scope,
+        publicPartition: publicAccess?.partition,
       })
       // A read that declares a class is never served from the cache: a cached row cannot prove its freshness or say what served it.
       const useCache =
