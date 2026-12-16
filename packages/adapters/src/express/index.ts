@@ -3,6 +3,7 @@ import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import type { ReadableStream } from "node:stream/web"
 import { createFrameworkErrorHandler } from "../http/handleFrameworkCoreError"
+import { API_DOCS_JSON_PATH, API_DOCS_PAGE_PATH, createApiDocsHandlers, type ApiDocsOptions } from "../http/apiDocs"
 import { crudHttpRoutes, invokeHttpHandler, type HttpHandler, type HttpCrudHandlers } from "../http/frameworkAdapter"
 import { nodeAbortSignal, nodeRequest, readNodeBody, responseHeaders, validateNodeOptions, type NodeHttpAdapterOptions } from "../http/nodeAdapter"
 
@@ -48,5 +49,18 @@ export function createExpressCrudRouter(handlers: HttpCrudHandlers, options: Exp
       case 'DELETE': router.delete(route.path, handler); break
     }
   }
+  return router
+}
+
+/**
+ * Serves the OpenAPI document and a docs page. Off unless mounted: app.use('/docs', createExpressApiDocsRouter({ origin, document, access })).
+ * `access` is required: `{ authenticate }` (the API's own check) or `{ public: true }`.
+ */
+export function createExpressApiDocsRouter(options: ApiDocsOptions & ExpressAdapterOptions): Router {
+  validateNodeOptions(options)
+  const handlers = createApiDocsHandlers(options)
+  const router = Router()
+  router.get(API_DOCS_PAGE_PATH, createExpressHandler(handlers.page, options))
+  router.get(API_DOCS_JSON_PATH, createExpressHandler(handlers.json, options))
   return router
 }
