@@ -24,7 +24,7 @@ const testingManifest = JSON.parse(await readFile("packages/testing/package.json
 const workspaceManifest = JSON.parse(await readFile("package.json", "utf8"))
 if (coreManifest.sideEffects !== false) failures.push("core/package.json must declare sideEffects:false")
 if (Object.hasOwn(coreManifest.exports, "./" + "ports")) failures.push("obsolete broad port subpath must not be public")
-if (JSON.stringify(workspaceManifest.workspaces) !== JSON.stringify(["packages/core", "packages/adapters", "packages/testing"])) failures.push("workspace list is not canonical")
+if (JSON.stringify(workspaceManifest.workspaces) !== JSON.stringify(["packages/core", "packages/adapters", "packages/testing", "examples/hono-postgres", "examples/cloudflare-d1"])) failures.push("workspace list is not canonical")
 if (coreManifest.name !== "@xonava/core" || adapterManifest.name !== "@xonava/adapters" || testingManifest.name !== "@xonava/testing") failures.push("package identities are not canonical")
 if (Object.keys(coreManifest.dependencies ?? {}).length !== 0) failures.push("core must have zero runtime dependencies")
 // Dependency direction: testing -> adapters -> core. Versions are pinned by verify:version.

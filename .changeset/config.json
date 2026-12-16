@@ -7,7 +7,7 @@
   "access": "restricted",
   "baseBranch": "dev",
   "updateInternalDependencies": "patch",
-  "ignore": [],
+  "ignore": ["@xonava-examples/*"],
   "privatePackages": {
     "version": true,
     "tag": false
