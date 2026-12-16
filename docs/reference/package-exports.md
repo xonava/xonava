@@ -42,14 +42,14 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | Subpath | Purpose |
 |---|---|
 | `@xonava/adapters` | Deliberately small shared adapter surface |
-| `@xonava/adapters/http` | HTTP parsing/handler/error integration |
+| `@xonava/adapters/http` | HTTP parsing/handler/error integration; `createApiDocsHandlers`, `ApiDocsOptions`, `ApiDocsAccess` (the shared implementation behind the served API docs) |
 | `@xonava/adapters/migrate` | Framework schema migrators (`createPgSchemaMigrator`, `createMySqlSchemaMigrator`, `createD1SchemaMigrator`) behind `xonava migrate` and `xonava doctor`; Node only (reads the shipped migration files) |
-| `@xonava/adapters/fastify` | Fastify 5 bindings for Fetch handlers and compiled CRUD routes |
-| `@xonava/adapters/hono` | Hono 4 bindings for Fetch handlers and compiled CRUD routes |
-| `@xonava/adapters/fetch` | Dependency-free Fetch router for Bun, Deno and Cloudflare Workers |
-| `@xonava/adapters/next` | Next.js App Router route handlers (no `next` dependency) |
-| `@xonava/adapters/express` | Express 5 bindings for Fetch handlers and compiled CRUD routes |
-| `@xonava/adapters/openapi` | `generateOpenApiDocument`: an OpenAPI 3.1 document for the CRUD routes of compiled entity definitions |
+| `@xonava/adapters/fastify` | Fastify 5 bindings for Fetch handlers and compiled CRUD routes; `fastifyApiDocsPlugin` (served API docs) |
+| `@xonava/adapters/hono` | Hono 4 bindings for Fetch handlers and compiled CRUD routes; `createHonoApiDocsApp` (served API docs) |
+| `@xonava/adapters/fetch` | Dependency-free Fetch router for Bun, Deno and Cloudflare Workers; `createFetchApiDocsHandler` (served API docs) |
+| `@xonava/adapters/next` | Next.js App Router route handlers (no `next` dependency); `createNextApiDocsRoutes` (served API docs) |
+| `@xonava/adapters/express` | Express 5 bindings for Fetch handlers and compiled CRUD routes; `createExpressApiDocsRouter` (served API docs) |
+| `@xonava/adapters/openapi` | `generateOpenApiDocument`: an OpenAPI 3.1 document for the CRUD routes of compiled entity definitions; `diffOpenApiDocuments`, `formatOpenApiDiff`: classify the differences between two documents as breaking or additive |
 | `@xonava/adapters/cli` | The `xonava` command: `runCli`, `parseCommandLine`, `loadConfigModule`, `EXIT` codes; the package `bin` is `xonava` ([CLI reference](cli.md)) |
 | `@xonava/adapters/client` | `createCrudClient`: a typed Fetch client for the CRUD routes of compiled entity definitions, with automatic idempotency keys and `If-Match` versions and a typed `consistency` read option |
 | `@xonava/adapters/server` | Server-side composition/finalization; `TrustedPersistenceRouter` (`resolve`, `resolveRead`, `resolveSelected`) |
