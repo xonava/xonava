@@ -47,10 +47,12 @@ export interface HeaderPlan {
   readonly key: string | undefined
   readonly versioned: boolean
   readonly version: unknown
+  /** A public operation is anonymous: the client's default headers are not sent. */
+  readonly anonymous?: boolean
 }
 
 export async function resolveHeaders(options: CrudClientOptions, plan: HeaderPlan): Promise<Headers> {
-  const configured = typeof options.headers === "function" ? await options.headers() : options.headers
+  const configured = plan.anonymous === true ? undefined : typeof options.headers === "function" ? await options.headers() : options.headers
   const headers = new Headers(configured)
   // The operation's policy decides this header: a default header must not send a key the operation refuses.
   headers.delete("Idempotency-Key")

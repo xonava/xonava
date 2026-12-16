@@ -655,10 +655,14 @@ existing `signal` and numeric `deadline` options. The atomic-batch execution met
   under strict mode with a `ConfigurationError` that names `commands: "semantic"`; `unconstrainedCommands`
   was removed, and a definition that still declares it is refused. With `requireMutationPlan: false` an
   opaque batch still runs, and any plan is still rejected for it.
-- **CRUD routes are authenticated-only; anonymous reads are not supported.** The built-in list and detail handlers
-  authorize with the caller's ABAC policy set, which only a caller with a session has. Binding any CRUD route to a
-  route compiled `public` is a `ConfigurationError` when `CRUD()` builds its handlers, and `generateOpenApiDocument`
-  refuses such a binding too. Serve a public read through a hand-written endpoint.
+- **Public reads are list and detail only, and strictly opt-in.** An entity can serve an anonymous list or detail
+  through `publicRead` (see [public reads](spec/public-reads.md)). What remains refused: create, update and delete on
+  a public route; a public route for a system-scoped entity or one whose policy needs a capability key, a role, a
+  user attribute or a validity window; a public route without `resolveClientIp`, a rate limit for the route or with
+  a `fail-open` rate limit; `fullText` search and the `transformQuery`/`projectResult` hooks on a public read; fixed
+  scope resolution (a public route resolves its scope from its compiled resolver only); an include whose target
+  entity does not itself declare a public read. Cursor pagination is not wired through `CRUD()`. Public
+  list and detail accept a read-consistency class only when the entity declares `readConsistency` for the route.
 - **Semantic atomic batches.** `commands: "semantic"` (0.6) is translated by the PostgreSQL, MySQL and D1
   adapters, and the built-in CRUD handlers' atomic-batch fallback (D1) uses it with the unrestricted plan, so
   D1 CRUD now enforces writable fields like every other provider. An update's `values` cannot set the primary

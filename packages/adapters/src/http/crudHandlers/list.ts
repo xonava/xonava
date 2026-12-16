@@ -22,12 +22,12 @@ import { fingerprintJson } from "../idempotency"
 import { parseUniqueQueryParameters, resolveRequestMetadata } from "../requestBody"
 import { frameworkJson } from "../handleFrameworkCoreError"
 import { frameworkErrorResponse } from "../requestErrorReporter"
-import { resolveReadConsistencyRoute } from "@xonava/core/entity"
 import { assertDurablePredicate, assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
 import type { ReadSourceReport } from "@xonava/core/query"
 import { applyReadSourceHeaders, READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAMETER, resolveRequestedReadConsistency } from "./readConsistency"
+import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess } from "./publicRead"
 import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
-import { defaultListQuerySchema, type CrudShared, type ReadQuery, type SelectableRow } from "./types"
+import { defaultListQuerySchema, type CrudOptions, type CrudShared, type ReadQuery, type SelectableRow } from "./types"
 import { assertCursorBinding, assertStableCursorSort, compileQueryBudget, decodeCursor, encodeCursor, validateQueryPlan, type CursorPageInfo, type CursorPayloadV1, type ProjectionSpec } from "@xonava/core/query"
 import {
   buildStructuralScope,
@@ -98,15 +98,26 @@ export function createListHandler<
   D extends SelectableRow,
 >(shared: CrudShared<TRow, A, B, L, D>) {
   const { options, entity } = shared
-  if (shared.routes.list) assertCrudRouteBinding(options.requestNormalization, "list", options.moduleKey)
+  if (shared.routes.list) assertCrudRouteBinding(options.requestNormalization, "list", options.moduleKey, { publicRead: options.publicRead?.list !== undefined })
+  // A route compiled public runs as the anonymous principal under the entity's declared public policies, projection and limits.
+  const publicRoute = shared.routes.list && isPublicRouteBinding(options.requestNormalization, "list")
+  if (publicRoute) assertPublicReadRoute(options, "list")
+  // The tightest of the entity's limits and the public ones; an anonymous caller has no looser budget.
+  const publicLimits = publicRoute ? options.publicRead!.list!.limits : undefined
+  const queryLimits: CrudOptions<TRow, A, B, L, D>["queryLimits"] = publicLimits === undefined ? options.queryLimits : {
+    ...options.queryLimits,
+    maxOffset: Math.min(options.queryLimits?.maxOffset ?? publicLimits.maxOffset, publicLimits.maxOffset),
+    maxPredicateNodes: Math.min(options.queryLimits?.maxPredicateNodes ?? publicLimits.maxPredicateNodes, publicLimits.maxPredicateNodes),
+    maxSortFields: Math.min(options.queryLimits?.maxSortFields ?? publicLimits.maxSortFields, publicLimits.maxSortFields),
+  }
   const cursorTtlMs = options.pagination?.strategy === "cursor" ? options.pagination.cursorTtlMs : undefined
   if (cursorTtlMs !== undefined && !(Number.isSafeInteger(cursorTtlMs) && cursorTtlMs > 0))
     throw new ConfigurationError(`cursorTtlMs for ${options.moduleKey}.list must be a positive safe integer (milliseconds)`)
   // Query limits also carry pagination, count, search-fanout and JSON byte
   // limits, which are enforced separately below; the strict plan budget is
   // compiled once from the budget keys only.
-  const queryBudget = compileQueryBudget(options.queryLimits)
-  const consistencyRoute = resolveReadConsistencyRoute(options.readConsistency, "list")
+  const queryBudget = compileQueryBudget(queryLimits)
+  const consistencyRoute = readConsistencyRouteFor(options.readConsistency, "list", publicRoute)
   return async (request: Request): Promise<Response> => {
     let requestMetadata: ReturnType<typeof resolveRequestMetadata> | undefined
     try {
@@ -117,11 +128,13 @@ export function createListHandler<
         request,
         routeKey: "list",
         normalization: options.requestNormalization,
+        expectPublic: publicRoute,
         requestId: requestMetadata.requestId,
         correlationId: requestMetadata.correlationId,
         metadata: { requestId: requestMetadata.requestId, ipAddress: requestMetadata.ipAddress, userAgent: requestMetadata.userAgent },
       })
-      const abacBundle = await shared.enforceReadAccess(request, requestContext)
+      const publicAccess = publicRoute ? await resolvePublicReadAccess(options, "list") : undefined
+      const abacBundle = await shared.enforceReadAccess(request, requestContext, publicAccess)
       const readScope = shared.buildReadScope(abacBundle)
       await shared.enforceReadRateLimit(
         "list",
@@ -151,9 +164,12 @@ export function createListHandler<
       // prototype keys can never reach a predicate, sort, or column lookup.
       const effectiveAllowlist = (declared: readonly string[] | undefined, denied: readonly string[] | undefined) =>
         [...new Set(declared ?? [])].filter((field) => isEntityField(field) && !(denied ?? []).includes(field))
-      const effectiveFilterableColumns = effectiveAllowlist(options.filterableColumns, queryDenials?.filter)
-      const effectiveSearchableColumns = effectiveAllowlist(options.searchableColumns, queryDenials?.search)
-      const effectiveSortableColumns = effectiveAllowlist(options.sortableColumns, queryDenials?.sort)
+      // A public route never lets a caller reach past its projection: a field outside it cannot be filtered, searched, sorted by
+      // or asked for, so no query can probe it (the order, the count and the cursor of a page only ever depend on projected fields).
+      const outsideProjection = (field: string) => publicAccess !== undefined && !publicAccess.fieldSet.has(field)
+      const effectiveFilterableColumns = effectiveAllowlist(options.filterableColumns, queryDenials?.filter).filter((field) => !outsideProjection(field))
+      const effectiveSearchableColumns = effectiveAllowlist(options.searchableColumns, queryDenials?.search).filter((field) => !outsideProjection(field))
+      const effectiveSortableColumns = effectiveAllowlist(options.sortableColumns, queryDenials?.sort).filter((field) => !outsideProjection(field))
       const defaultSortFields = (shared.resolveDefaultSort() ?? []).map((item) => item.field)
       const rawQuery = parseUniqueQueryParameters(request)
       // `include` is not a list-query field: it is read here, validated against the route's allowlist, and kept out of
@@ -169,7 +185,7 @@ export function createListHandler<
       assertHttpPaginationParameters(rawQuery, options.pagination?.strategy ?? "offset")
       const query: ReadQuery = {
         page: parsed.page ?? 1,
-        pageSize: parsed.pageSize ?? 10,
+        pageSize: parsed.pageSize ?? Math.min(10, publicLimits?.maxPageSize ?? 10),
         ...(parsed.sorting !== undefined ? { sorting: parsed.sorting } : {}),
         ...(parsed.filters !== undefined ? { filters: parsed.filters } : {}),
         ...(parsed.cursor !== undefined ? { cursor: parsed.cursor } : {}),
@@ -177,6 +193,10 @@ export function createListHandler<
         ...(parsed.limit !== undefined ? { limit: parsed.limit } : {}),
         ...(parsed.fields !== undefined ? { fields: parsed.fields } : {}),
         ...(declaredConsistency !== undefined ? { consistency: declaredConsistency } : {}),
+      }
+      // An anonymous caller never asks for more than the route allows, whichever parameter names the size.
+      if (publicLimits !== undefined && (query.pageSize > publicLimits.maxPageSize || (query.limit ?? 0) > publicLimits.maxPageSize)) {
+        throw new ValidationError(`page size exceeds the configured maximum of ${publicLimits.maxPageSize}`)
       }
       if (includePlan && query.fields !== undefined) {
         // A relation is keyed by a field of this row; a projection that drops the key would silently drop the relation.
@@ -194,7 +214,7 @@ export function createListHandler<
       const readPersistence = routed?.persistence ?? basePersistence
       // Every included entity is authorized by its own read policy before the root is read, and is read through the same
       // persistence and under the same declared class as the root, so the whole response comes from one source.
-      const includes = includePlan ? await prepareRequestedIncludes({ config: options.includes!, plan: includePlan, request, context: requestContext, persistence: readPersistence, ...(declaredConsistency !== undefined ? { consistency: declaredConsistency } : {}) }) : undefined
+      const includes = includePlan ? await prepareRequestedIncludes({ config: options.includes!, plan: includePlan, request, context: requestContext, persistence: readPersistence, publicRoute, ...(declaredConsistency !== undefined ? { consistency: declaredConsistency } : {}) }) : undefined
       const persistence = entity.tenantField
         ? withScopedPersistence(requestContext, readPersistence)
         : readPersistence
@@ -236,7 +256,7 @@ export function createListHandler<
               effectiveSearchableColumns,
               effectiveFilterableColumns,
               options.filterFieldMeta,
-              options.queryLimits,
+              queryLimits,
               options.searchStrategy,
             )
             // A comparison the codec of a field does not preserve is the caller's to correct here: its entity declaration is fine.
@@ -247,7 +267,7 @@ export function createListHandler<
           const sort =
             parseSortString(input.query.sorting, {
               allowedFields: effectiveSortableColumns,
-              ...(options.queryLimits?.maxSortJsonBytes !== undefined ? { maxBytes: options.queryLimits.maxSortJsonBytes } : {}),
+              ...(queryLimits?.maxSortJsonBytes !== undefined ? { maxBytes: queryLimits.maxSortJsonBytes } : {}),
             }) ?? shared.resolveDefaultSort()
           const cursorConfig = options.pagination?.strategy === "cursor" ? options.pagination : undefined
           let cursorPayload: CursorPayloadV1 | undefined
@@ -294,12 +314,12 @@ export function createListHandler<
           }
           const requestedProjection = parseProjection(input.query.fields)
           validateQueryPlan({ ...(filter ? { filter } : {}), ...(sort ? { sort } : {}), ...(requestedProjection ? { projection: requestedProjection } : {}), ...(input.query.consistency ? { consistency: input.query.consistency } : {}) }, queryBudget)
-          if (requestedProjection && requestedProjection.fields.some(field => !isEntityField(field) || queryDenials?.filter.includes(field) || queryDenials?.search.includes(field) || queryDenials?.sort.includes(field))) throw new ValidationError("projection contains a forbidden, hidden, or non-queryable field")
+          if (requestedProjection && requestedProjection.fields.some(field => !isEntityField(field) || outsideProjection(field) || queryDenials?.filter.includes(field) || queryDenials?.search.includes(field) || queryDenials?.sort.includes(field))) throw new ValidationError("projection contains a forbidden, hidden, or non-queryable field")
           const repositoryProjection = requestedProjection && !abacBundle && typeof options.crud?.list?.projectResult !== "function"
             ? { fields: [...new Set([...requestedProjection.fields, ...(cursorConfig ? (sort ?? []).map(item => item.field) : [])])] }
             : undefined
           const listRepository = internalRepositoryForDescriptor(operation.persistence, entity)
-          const maxCount = options.queryLimits?.maxCount
+          const maxCount = queryLimits?.maxCount
           if (maxCount !== undefined) {
             // Bounded probe BEFORE the page query: at most maxCount + 1 rows are read, so an oversized result is
             // rejected without running the page query or an unbounded COUNT. It counts the caller's filter only
@@ -349,7 +369,7 @@ export function createListHandler<
         },
         after: async ({ operation, input: _input, result }) => {
           const requestedProjection = parseProjection(_input.query.fields)
-          if (requestedProjection && requestedProjection.fields.some(field => !isEntityField(field) || queryDenials?.filter.includes(field) || queryDenials?.search.includes(field) || queryDenials?.sort.includes(field))) {
+          if (requestedProjection && requestedProjection.fields.some(field => !isEntityField(field) || outsideProjection(field) || queryDenials?.filter.includes(field) || queryDenials?.search.includes(field) || queryDenials?.sort.includes(field))) {
             throw new ValidationError("projection contains a forbidden, hidden, or non-queryable field")
           }
           const primaryKey = entity.primaryKey ?? "id"
@@ -362,8 +382,8 @@ export function createListHandler<
           // projection, so the order/cardinality contract never depends on
           // whether the ABAC plan happens to leave the primary key visible.
           const durableKeys = durableRows.map((row) => String(row[primaryKey]))
-          const projectedRows = durableRows.map((durableRow) =>
-            projectResponseRecord({
+          const projectedRows = durableRows.map((durableRow) => {
+            const projected = projectResponseRecord({
               entity,
               record: durableRow,
               // The visibility plan is decided against the trusted durable row.
@@ -377,7 +397,9 @@ export function createListHandler<
                   }
                 : {}),
             })
-          )
+            // A public route returns the declared projection and nothing else.
+            return publicAccess ? pickPublicFields(projected, publicAccess) : projected
+          })
            if (!options.crud?.list?.projectResult) {
             return { ...result, rows: projectedRows.map(row => applyProjection(row, requestedProjection)) }
           }
@@ -422,8 +444,8 @@ export function createListHandler<
           }
         },
       }
-      if (options.queryLimits?.maxOffset !== undefined && (query.page - 1) * query.pageSize > options.queryLimits.maxOffset) {
-        throw new ValidationError(`pagination offset exceeds the configured maximum of ${options.queryLimits.maxOffset}`)
+      if (queryLimits?.maxOffset !== undefined && (query.page - 1) * query.pageSize > queryLimits.maxOffset) {
+        throw new ValidationError(`pagination offset exceeds the configured maximum of ${queryLimits.maxOffset}`)
       }
 
         const transformedQuery = options.crud?.list?.transformQuery
@@ -466,16 +488,16 @@ export function createListHandler<
       }
       parseProjection(validatedTransformedQuery.fields)
       if (
-        options.queryLimits?.maxOffset !== undefined
-        && (validatedTransformedQuery.page - 1) * validatedTransformedQuery.pageSize > options.queryLimits.maxOffset
+        queryLimits?.maxOffset !== undefined
+        && (validatedTransformedQuery.page - 1) * validatedTransformedQuery.pageSize > queryLimits.maxOffset
       ) {
-        throw new ValidationError(`pagination offset exceeds the configured maximum of ${options.queryLimits.maxOffset}`)
+        throw new ValidationError(`pagination offset exceeds the configured maximum of ${queryLimits.maxOffset}`)
       }
-      const maxFilterBytes = options.queryLimits?.maxFilterJsonBytes ?? DEFAULT_MAX_QUERY_JSON_BYTES
+      const maxFilterBytes = queryLimits?.maxFilterJsonBytes ?? DEFAULT_MAX_QUERY_JSON_BYTES
       if (validatedTransformedQuery.filters !== undefined && new TextEncoder().encode(validatedTransformedQuery.filters).byteLength > maxFilterBytes) {
         throw new ValidationError(`Filters JSON exceeds the maximum of ${maxFilterBytes} UTF-8 bytes`)
       }
-      const maxSortBytes = options.queryLimits?.maxSortJsonBytes ?? DEFAULT_MAX_QUERY_JSON_BYTES
+      const maxSortBytes = queryLimits?.maxSortJsonBytes ?? DEFAULT_MAX_QUERY_JSON_BYTES
       if (validatedTransformedQuery.sorting !== undefined && new TextEncoder().encode(validatedTransformedQuery.sorting).byteLength > maxSortBytes) {
         throw new ValidationError(`Sorting JSON exceeds the maximum of ${maxSortBytes} UTF-8 bytes`)
       }
@@ -493,6 +515,7 @@ export function createListHandler<
           hasRepresentationHook: typeof options.crud?.list?.projectResult === "function",
         deps: options.adapterDeps,
         scope: options.scope.scope,
+        publicPartition: publicAccess?.partition,
       })
       // A read that declares a class is never served from the cache: a cached page cannot prove its freshness or say what served it.
       const useCache =

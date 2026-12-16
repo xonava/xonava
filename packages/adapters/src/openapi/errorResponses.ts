@@ -52,6 +52,8 @@ export interface ErrorContext {
   readonly rateLimited: boolean
   /** The read route accepts `bounded-stale`, so it can answer 503 `READ_LAG_EXCEEDED` or `READ_LAG_UNKNOWN`. */
   readonly boundedStale?: boolean
+  /** The route is public: there is no session to be missing, so it never answers 401, and it is always rate limited. */
+  readonly public?: boolean
 }
 
 function shape(name: string, status: number, description: string, codes: readonly string[], retryAfter?: ErrorShape["retryAfter"]): ErrorShape {
@@ -89,7 +91,7 @@ export function errorShapes(context: ErrorContext): readonly ErrorShape[] {
   const write = action === "create" || action === "update" || action === "delete"
   const shapes: ErrorShape[] = []
   shapes.push(knownShape(!write ? "ValidationFailed" : context.idempotencyRequired ? "InvalidRequestKeyRequired" : "InvalidRequest"))
-  shapes.push(knownShape("Unauthorized"))
+  if (context.public !== true) shapes.push(knownShape("Unauthorized"))
   shapes.push(knownShape("Forbidden"))
   if (action !== "list" && action !== "create") shapes.push(knownShape("NotFound"))
   if (write) {

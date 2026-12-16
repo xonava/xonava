@@ -839,7 +839,7 @@ describe("list caching", () => {
     expect(await run({ bundle, cacheScopeKey: "k", options: cacheOptions(cache) })).toBe(1)
   })
 
-  it("requires a shared linearizable cache for authorized reads but not for public ones", async () => {
+  it("requires a shared linearizable cache for authorized reads, and never caches an anonymous read of a route that is not public", async () => {
     const weak = memoryCache()
     ;(weak.adapter as { capabilities: unknown }).capabilities = { tagGenerationConsistency: "eventual", coherenceScope: "local" }
     const bundle = await allowAllAbacBundle(MODULE_KEY)
@@ -850,7 +850,7 @@ describe("list caching", () => {
     const publicRead = setup({ options: cacheOptions(weak) })
     expect((await get(publicRead.handler)).status).toBe(200)
     expect((await get(publicRead.handler)).status).toBe(200)
-    expect(publicRead.repo.findMany).toHaveBeenCalledTimes(1)
+    expect(publicRead.repo.findMany).toHaveBeenCalledTimes(2)
   })
 })
 

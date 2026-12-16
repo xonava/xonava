@@ -3,7 +3,7 @@ import type { CrudAction } from "../openapi/errorResponses"
 import { CrudClientMisuseError } from "./errors"
 import { describeCrudClient, type CrudClientOperation } from "./operations"
 import { MAX_BOUNDED_STALE_LAG_MS } from "@xonava/core/query"
-import { resolveReadConsistencyRoute } from "@xonava/core/entity"
+import { readConsistencyRouteFor } from "../http/crudHandlers/publicRead"
 import { READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAMETER, resolveRequestedReadConsistency } from "../http/crudHandlers/readConsistency"
 import { decodeFailure, exchange, isObject, malformedResponse, normalizeBaseUrl, resolveHeaders, resolveIdempotencyKey } from "./transport"
 import type { CrudClient, CrudClientOptions, CrudClientResources, CrudDefaultListQuery, CrudReadConsistency, CrudReadOptions, CrudVersionedWriteOptions, CrudWriteOptions } from "./types"
@@ -26,7 +26,7 @@ export function serializeListQuery(query: object | undefined): string {
  * The `consistency` (and `maxLagMs`) parameters of a read, checked against the route's own policy before anything is sent:
  * the same function the handler runs, so the client refuses exactly what the route would answer with 400.
  */
-function consistencyParameters(resource: CrudClientResources[string], action: "list" | "detail", consistency: CrudReadConsistency | undefined): URLSearchParams {
+function consistencyParameters(resource: CrudClientResources[string], action: "list" | "detail", consistency: CrudReadConsistency | undefined, isPublic: boolean): URLSearchParams {
   const params = new URLSearchParams()
   if (consistency === undefined) return params
   if (typeof consistency === "string") params.set(READ_CONSISTENCY_PARAMETER, consistency)
@@ -38,7 +38,7 @@ function consistencyParameters(resource: CrudClientResources[string], action: "l
     params.set(READ_MAX_LAG_PARAMETER, String(consistency.maxLagMs))
   } else throw new CrudClientMisuseError("consistency must be strong, session, eventual or { class: \"bounded-stale\", maxLagMs }")
   try {
-    resolveRequestedReadConsistency(params, resolveReadConsistencyRoute(resource.definition.readConsistency, action))
+    resolveRequestedReadConsistency(params, readConsistencyRouteFor(resource.definition.readConsistency, action, isPublic))
   } catch (cause) {
     throw new CrudClientMisuseError(`${cause instanceof Error ? cause.message : "consistency is not accepted by this route"} (${action})`)
   }
@@ -86,14 +86,16 @@ function buildClient(resources: CrudClientResources, options: CrudClientOptions,
       path = path.replace("{id}", encodeURIComponent(String(call.id)))
     }
     const key = resolveIdempotencyKey(options, operation.idempotency, call.key)
-    const headers = await resolveHeaders(options, { hasBody: call.body !== undefined, key, versioned: operation.versioned, version: call.version })
-    const queryString = operation.action === "list" || operation.action === "detail" ? serializeReadQuery(operation.action === "list" ? call.query : undefined, includeOf(resources[operation.resource]!, operation.action, call.include), consistencyParameters(resources[operation.resource]!, operation.action, call.consistency)) : ""
+    // A public route is anonymous: the default headers (an `Authorization` token, a CSRF token) are never sent to it.
+    const headers = await resolveHeaders(options, { hasBody: call.body !== undefined, key, versioned: operation.versioned, version: call.version, anonymous: operation.exposure === "public" })
+    const queryString = operation.action === "list" || operation.action === "detail" ? serializeReadQuery(operation.action === "list" ? call.query : undefined, includeOf(resources[operation.resource]!, operation.action, call.include), consistencyParameters(resources[operation.resource]!, operation.action, call.consistency, operation.exposure === "public")) : ""
     const url = `${baseUrl}${path}${queryString === "" ? "" : `?${queryString}`}`
     const init: RequestInit = {
       method: operation.httpMethod,
       headers,
       ...(call.body === undefined ? {} : { body: JSON.stringify(call.body) }),
-      ...(options.credentials === undefined ? {} : { credentials: options.credentials }),
+      // Never a cookie to a public route, whatever the client's default.
+      ...(operation.exposure === "public" ? { credentials: "omit" as const } : options.credentials === undefined ? {} : { credentials: options.credentials }),
       ...(call.signal === undefined ? {} : { signal: call.signal }),
     }
     const withKey = <T extends object>(result: T): T => (write && key !== undefined ? { ...result, idempotencyKey: key } : result)

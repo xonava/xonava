@@ -540,6 +540,57 @@
           }
         }
       },
+      "TooManyRequests": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "RATE_LIMIT_EXCEEDED"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The rate limit is exceeded.",
+        "headers": {
+          "Retry-After": {
+            "description": "Seconds to wait before retrying.",
+            "required": false,
+            "schema": {
+              "pattern": "^\\d+$",
+              "type": "string"
+            }
+          },
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "Unauthorized": {
         "content": {
           "application/json": {
@@ -836,6 +887,54 @@
         ],
         "type": "object"
       },
+      "articlePublicList": {
+        "additionalProperties": false,
+        "description": "One page of records, as an anonymous caller sees them.",
+        "properties": {
+          "page": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "pageSize": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "rowCount": {
+            "description": "The total number of matching rows.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/articlePublicListRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows",
+          "page",
+          "pageSize"
+        ],
+        "type": "object"
+      },
+      "articlePublicListRecord": {
+        "additionalProperties": false,
+        "description": "A record as the public list route returns it: only the fields the entity declares for anonymous reads, and no property is required.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "order": {
         "additionalProperties": false,
         "description": "A record as the handlers return it. A field the caller may not read is left out or masked, and `fields` narrows the list to the fields asked for, so no property is required.",
@@ -1075,6 +1174,230 @@
     }
   },
   "paths": {
+    "/articles": {
+      "get": {
+        "operationId": "shop.articles.list",
+        "parameters": [
+          {
+            "description": "Comma-separated, unique field names to return, from: id, name, quantity; the response rows carry only these.",
+            "in": "query",
+            "name": "fields",
+            "required": false,
+            "schema": {
+              "maxLength": 16384,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "A JSON object with `logic`, `conditions` and `search`.",
+            "in": "query",
+            "name": "filters",
+            "required": false,
+            "schema": {
+              "contentMediaType": "application/json",
+              "contentSchema": {
+                "properties": {
+                  "conditions": {
+                    "items": {
+                      "properties": {
+                        "conditions": {
+                          "type": "array"
+                        },
+                        "field": {
+                          "enum": [
+                            "quantity"
+                          ],
+                          "type": "string"
+                        },
+                        "logic": {
+                          "enum": [
+                            "AND",
+                            "OR"
+                          ]
+                        },
+                        "operator": {
+                          "enum": [
+                            "between",
+                            "contains",
+                            "endsWith",
+                            "eq",
+                            "gt",
+                            "gte",
+                            "in",
+                            "isEmpty",
+                            "isFalse",
+                            "isNotEmpty",
+                            "isNotNull",
+                            "isNull",
+                            "isTrue",
+                            "lt",
+                            "lte",
+                            "neq",
+                            "startsWith"
+                          ],
+                          "type": "string"
+                        },
+                        "value": {}
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "logic": {
+                    "enum": [
+                      "AND",
+                      "OR"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "maxLength": 65536,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The 1-based page number.",
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The number of rows per page, at most 25. A page deeper than 100 rows is refused with 400.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 25,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "A JSON array of `{ id, desc? }` sort keys.",
+            "in": "query",
+            "name": "sorting",
+            "required": false,
+            "schema": {
+              "contentMediaType": "application/json",
+              "contentSchema": {
+                "items": {
+                  "properties": {
+                    "desc": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "enum": [
+                        "name",
+                        "quantity"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 3,
+                "type": "array"
+              },
+              "maxLength": 65536,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/articlePublicList"
+                }
+              }
+            },
+            "description": "One page of records, as an anonymous caller sees them.",
+            "headers": {
+              "x-correlation-id": {
+                "description": "The caller's x-correlation-id, or the request id.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-request-id": {
+                "description": "The request id assigned to this request.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-fallback": {
+                "description": "`primary` when no replica could prove the bound and the route allowed the primary to serve it.",
+                "required": false,
+                "schema": {
+                  "enum": [
+                    "primary"
+                  ],
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-lag-ms": {
+                "description": "The lag in milliseconds the serving source was proven to be within. Sent for a `bounded-stale` read.",
+                "required": false,
+                "schema": {
+                  "pattern": "^\\d+$",
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-source": {
+                "description": "What served the read. Sent only when the request declared a `consistency`.",
+                "required": false,
+                "schema": {
+                  "enum": [
+                    "primary",
+                    "replica"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        },
+        "security": [],
+        "summary": "List article",
+        "tags": [
+          "article"
+        ],
+        "x-xonava-route": "public.list"
+      }
+    },
     "/catalog": {
       "get": {
         "operationId": "shop.catalog.list",
@@ -2487,6 +2810,9 @@
     }
   ],
   "tags": [
+    {
+      "name": "article"
+    },
     {
       "name": "order"
     },
