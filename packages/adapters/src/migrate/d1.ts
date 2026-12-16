@@ -30,23 +30,61 @@ export interface D1SchemaMigratorOptions {
 export const D1_APPLY_LOCK_TABLE = "xonava_schema_apply_lock"
 const PROBE_TABLE = "framework_records"
 const DEFAULT_LOCK_TTL_MS = 10 * 60 * 1000
-/** Tables of the deployment: the shipped files alter them before `0010` creates them on a new database, where those statements have nothing to act on. */
-const DEPLOYMENT_OWNED = ["jobs", "schedules"] as const
-const TARGET = /^(?:ALTER TABLE|CREATE (?:UNIQUE )?INDEX (?:IF NOT EXISTS )?\S+ ON)\s+(\w+)/i
+/**
+ * The reviewed list of statements a fresh database cannot run in file order, and only these. Each entry says: the statements of migration
+ * `migration` that add `columns` to (or index) `table` have nothing to act on while `table` does not exist, because a later migration
+ * (`createdBy`) creates it with those columns already in. A test holds each entry to that claim against the shipped files.
+ *
+ * Nothing else is ever skipped: any other statement on a missing table, in any migration (including one added later), fails the apply.
+ * Adding an entry is a reviewed change to this list, with its reason.
+ */
+export interface D1DeferredTable {
+  readonly migration: string
+  readonly table: string
+  /** The columns the migration adds to, or indexes on, the table. */
+  readonly columns: readonly string[]
+  /** The later migration that creates the table with those columns. */
+  readonly createdBy: string
+  readonly reason: string
+}
+const FRESH_DATABASE = "a new database has no jobs/schedules tables until 0010 creates them, and 0010 creates them with this column already"
+export const D1_DEFERRED_TABLES: readonly D1DeferredTable[] = Object.freeze([
+  { migration: "0003_job_partition_head_index", table: "jobs", columns: ["partition_key", "scope", "tenant_id", "status"], createdBy: "0010_remaining_framework_tables", reason: `the partition-head index: ${FRESH_DATABASE}'s index list` },
+  { migration: "0005_job_scope_key", table: "jobs", columns: ["scope_key"], createdBy: "0010_remaining_framework_tables", reason: FRESH_DATABASE },
+  { migration: "0005_job_scope_key", table: "schedules", columns: ["scope_key"], createdBy: "0010_remaining_framework_tables", reason: FRESH_DATABASE },
+  { migration: "0007_schedule_failure_count", table: "schedules", columns: ["failure_count"], createdBy: "0010_remaining_framework_tables", reason: FRESH_DATABASE },
+  { migration: "0009_durable_execution_authority", table: "jobs", columns: ["authority"], createdBy: "0010_remaining_framework_tables", reason: FRESH_DATABASE },
+  { migration: "0009_durable_execution_authority", table: "schedules", columns: ["authority"], createdBy: "0010_remaining_framework_tables", reason: FRESH_DATABASE },
+].map((entry) => Object.freeze({ ...entry, columns: Object.freeze([...entry.columns]) })))
+
+const ADD_COLUMN = /^ALTER TABLE\s+(\w+)\s+ADD COLUMN\s+(\w+)/i
+const INDEX = /^CREATE (?:UNIQUE )?INDEX (?:IF NOT EXISTS )?\S+ ON\s+(\w+)\s*\(([^)]*)\)/i
+
+/** The table a statement acts on and the columns it names, for the two statement forms the list can cover. */
+function deferrable(statement: string): { table: string; columns: string[] } | undefined {
+  const add = ADD_COLUMN.exec(statement)
+  if (add !== null) return { table: add[1]!.toLowerCase(), columns: [add[2]!.toLowerCase()] }
+  const index = INDEX.exec(statement)
+  if (index !== null) return { table: index[1]!.toLowerCase(), columns: index[2]!.split(",").map((part) => part.trim().split(/\s+/)[0]!.toLowerCase()) }
+  return undefined
+}
 
 const rows = async (database: D1MigrationDatabase, sql: string, ...values: unknown[]): Promise<Record<string, unknown>[]> =>
   ((await database.prepare(sql).bind(...values).all()).results ?? []) as Record<string, unknown>[]
 
 /**
- * The statements of a file that apply to this database: a statement on a deployment-owned table (`jobs`, `schedules`) that does not
- * exist yet is dropped when the same file does not create it (`0010` creates them with every column the earlier files add).
+ * The statements of migration `id` to run on this database: a statement that `D1_DEFERRED_TABLES` lists for this migration is dropped
+ * while its table does not exist; every other statement runs, and fails the apply if it cannot.
  */
-export async function applicableD1Statements(database: D1MigrationDatabase, source: string): Promise<string[]> {
-  const statements = d1Statements(source)
-  const created = new Set(statements.flatMap((statement) => { const m = /^CREATE TABLE IF NOT EXISTS (\w+)/i.exec(statement); return m === null ? [] : [m[1]!.toLowerCase()] }))
+export async function applicableD1Statements(database: D1MigrationDatabase, id: string, source: string): Promise<string[]> {
+  const listed = D1_DEFERRED_TABLES.filter((entry) => entry.migration === id)
   const missing = new Set<string>()
-  for (const table of DEPLOYMENT_OWNED) if ((await rows(database, "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?", table)).length === 0 && !created.has(table)) missing.add(table)
-  return statements.filter((statement) => { const target = TARGET.exec(statement)?.[1]?.toLowerCase(); return target === undefined || !missing.has(target) })
+  for (const entry of listed) if ((await rows(database, "SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?", entry.table)).length === 0) missing.add(entry.table)
+  return d1Statements(source).filter((statement) => {
+    const target = deferrable(statement)
+    if (target === undefined || !missing.has(target.table)) return true
+    return !listed.some((entry) => entry.table === target.table && target.columns.every((column) => entry.columns.includes(column)))
+  })
 }
 
 /**
@@ -84,8 +122,8 @@ export function createD1SchemaMigrator(options: D1SchemaMigratorOptions): AdminS
           },
           columns: () => assertD1FrameworkSchemaColumns(database, {}),
           async apply(id) {
-            const statements = await applicableD1Statements(database, readShippedMigration("d1", id, shipped))
-            // D1 refuses an empty batch: a file whose every statement targets a table this database does not hold has nothing to run.
+            const statements = await applicableD1Statements(database, id, readShippedMigration("d1", id, shipped))
+            // D1 refuses an empty batch: a file whose every statement is a listed deferral on a table this database does not hold has nothing to run.
             if (statements.length > 0) await database.batch(statements.map((statement) => database.prepare(statement)))
           },
           holdsLock: renew,

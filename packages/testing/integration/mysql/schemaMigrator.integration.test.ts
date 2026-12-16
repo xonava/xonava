@@ -1,4 +1,10 @@
 import mysql from "mysql2/promise"
+import { drizzle } from "drizzle-orm/mysql2"
+import { createAdminRunner, defineOperationsConfig } from "@xonava/core/admin"
+import { createOperationContext } from "@xonava/core/operation"
+import { DrizzleMySqlEntityRegistry, createDrizzleMySqlAuditSinkFactory, createDrizzleMySqlPersistenceProvider } from "@xonava/adapters/drizzle-mysql"
+import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
+import { allowAll, requestFor } from "../../../core/src/admin/__tests__/adminFixtures.js"
 import type { Pool, PoolConnection } from "mysql2/promise"
 import { afterAll, describe, expect, it } from "vitest"
 import { MYSQL_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-mysql/schema"
@@ -84,5 +90,23 @@ describe("MySQL schema migrator", () => {
       await sabotage.end()
       expect(await f.migrator.apply()).toMatchObject({ applied: true, migrations: MYSQL_FRAMEWORK_MIGRATIONS.slice(MYSQL_FRAMEWORK_MIGRATIONS.indexOf(failing)) })
     } finally { await f.dispose() }
+  })
+
+  it("the first apply on an empty database succeeds and writes its audit record to the table that apply created", async () => {
+    const database = `mig_my_audit_${process.pid}`
+    await admin.query(`DROP DATABASE IF EXISTS \`${database}\``)
+    await admin.query(`CREATE DATABASE \`${database}\``)
+    const pool = mysqlPoolFor(database)
+    try {
+      const environment = createOperationContext({
+        persistence: createDrizzleMySqlPersistenceProvider({ db: drizzle(pool) as never, registry: new DrizzleMySqlEntityRegistry() }) as never, runtimeCapabilities: { deferredExecution: false, cache: false },
+        clock: { now: () => new Date() }, idGenerator: (() => { let n = 0; return () => `first-apply-${++n}` })(),
+        auditSinkFactory: createDrizzleMySqlAuditSinkFactory(createMySqlFrameworkSchema().audit) as never,
+      } as never)
+      const config = defineOperationsConfig({ environment, operator: (request) => requestFor(request, undefined, "2020-01-01T00:00:00.000Z"), authorize: allowAll, schema: createMySqlSchemaMigrator({ pool: pool as unknown as MySqlMigrationPool }) })
+      expect(await createAdminRunner(config).run({ action: "schema.apply", confirm: true })).toMatchObject({ applied: true, remaining: [] })
+      const [rows] = await pool.query("SELECT action, resource_type FROM audit")
+      expect(rows).toEqual([{ action: "admin.schema.apply", resource_type: "framework-schema" }])
+    } finally { await pool.end(); await admin.query(`DROP DATABASE IF EXISTS \`${database}\``) }
   })
 })

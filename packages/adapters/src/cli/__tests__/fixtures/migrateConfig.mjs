@@ -1,6 +1,7 @@
 // A config module for the real-process `migrate` and `doctor` tests. Its schema migrator runs on a real SQLite database file
 // (XONAVA_FIXTURE_DB, through node:sqlite behind a D1-shaped binding); its audit sink appends one JSON line per audit record to
 // XONAVA_FIXTURE_AUDIT, so a test can read what the process audited.
+import { randomUUID } from "node:crypto"
 import { appendFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { defineOperationsConfig } from "@xonava/core/admin"
@@ -34,8 +35,8 @@ const capabilities = {
 const persistence = { dialect: "test", capabilities, repository: () => { throw new Error("unused") }, runInTransaction: async (work) => work(persistence) }
 const environment = createOperationContext({
   persistence, runtimeCapabilities: { deferredExecution: false, cache: false },
-  clock: { now: () => new Date("2030-01-01T00:00:00.000Z") }, idGenerator: (() => { let n = 0; return () => `id-${++n}` })(),
-  ...(process.env.XONAVA_FIXTURE_NO_AUDIT === "1" ? {} : { auditSinkFactory: { create: () => ({ write: async (record) => { appendFileSync(process.env.XONAVA_FIXTURE_AUDIT, `${JSON.stringify({ action: record.action, resourceType: record.resourceType, newValue: record.newValue })}\n`) } }) } }),
+  clock: { now: () => new Date("2030-01-01T00:00:00.000Z") }, idGenerator: () => randomUUID(),
+  ...(process.env.XONAVA_FIXTURE_NO_AUDIT === "1" ? {} : { auditSinkFactory: { create: () => ({ write: async (record) => { sqlite.prepare("INSERT INTO audit_records (id, created_at, action, resource_type, resource_id, actor_id, actor_type) VALUES (?, ?, ?, ?, ?, ?, ?)").run(record.id, 1, record.action, record.resourceType, record.resourceId, record.actor.id, record.actor.kind); appendFileSync(process.env.XONAVA_FIXTURE_AUDIT, `${JSON.stringify({ action: record.action, resourceType: record.resourceType, newValue: record.newValue })}\n`) } }) } }),
 })
 
 const issuedAt = "2029-12-31T00:00:00.000Z"

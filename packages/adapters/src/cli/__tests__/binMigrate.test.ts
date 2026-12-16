@@ -45,6 +45,9 @@ describe("xonava migrate and doctor as a real process", { timeout: 60_000 }, () 
     expect(applied.out).toMatch(/^applied \d+ migration\(s\): 0001_/)
     expect(audits().filter((a) => a.action === "admin.schema.apply")).toHaveLength(1)
     expect(tables()).toContain("xonava_schema_version")
+    // The audit record went to the framework audit table the apply itself created: a first apply on an empty database is audited and succeeds.
+    const rows = (() => { const s = new DatabaseSync(db); try { return s.prepare("SELECT action, resource_type FROM audit_records").all() } finally { s.close() } })()
+    expect(rows).toEqual([{ action: "admin.schema.apply", resource_type: "framework-schema" }])
 
     const current = xonava(["migrate", "status"])
     expect(current.code).toBe(0)

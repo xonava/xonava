@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest"
-import { applicableD1Statements, createD1SchemaMigrator, D1_APPLY_LOCK_TABLE, type D1MigrationDatabase } from "../d1"
+import { applicableD1Statements, createD1SchemaMigrator, D1_APPLY_LOCK_TABLE, D1_DEFERRED_TABLES, type D1MigrationDatabase } from "../d1"
+import { d1Statements } from "../sources"
 import { createFakeD1, type FakeD1 } from "../../__tests__/support/fakeD1"
 import { D1_FRAMEWORK_MIGRATIONS } from "../../drizzle-d1/schema/frameworkSchema"
 
@@ -65,20 +66,63 @@ describe("D1 schema migrator", () => {
 
   describe("applicableD1Statements", () => {
     const database = () => fresh() as unknown as D1MigrationDatabase
-    it("drops a statement on a deployment-owned table that does not exist, unless the same file creates it", async () => {
-      const db = database()
-      const kept = await applicableD1Statements(db, "ALTER TABLE jobs ADD COLUMN a TEXT;\nCREATE INDEX IF NOT EXISTS i ON schedules (x);\nCREATE UNIQUE INDEX u ON jobs (x);\nALTER TABLE framework_workflows ADD COLUMN b TEXT;")
+    const L = "0005_job_scope_key"
+    it("drops a listed statement while its table does not exist", async () => {
+      const kept = await applicableD1Statements(database(), L, "ALTER TABLE jobs ADD COLUMN scope_key TEXT;\nALTER TABLE schedules ADD COLUMN scope_key TEXT;\nALTER TABLE framework_workflows ADD COLUMN b TEXT;")
       expect(kept).toEqual(["ALTER TABLE framework_workflows ADD COLUMN b TEXT;"])
-      const created = await applicableD1Statements(db, "CREATE TABLE IF NOT EXISTS jobs (id TEXT);\nCREATE INDEX IF NOT EXISTS i ON jobs (id);")
-      expect(created).toHaveLength(2)
+      expect(await applicableD1Statements(database(), "0003_job_partition_head_index", "CREATE INDEX IF NOT EXISTS jobs_partition_head_idx ON jobs (partition_key, scope, tenant_id, status) WHERE partition_key IS NOT NULL;")).toEqual([])
     })
     it("keeps them once the table exists", async () => {
       const d1 = fresh()
       d1.sqlite.exec("CREATE TABLE jobs (id TEXT)")
-      expect(await applicableD1Statements(d1 as unknown as D1MigrationDatabase, "ALTER TABLE jobs ADD COLUMN a TEXT;\nALTER TABLE schedules ADD COLUMN a TEXT;")).toEqual(["ALTER TABLE jobs ADD COLUMN a TEXT;"])
+      expect(await applicableD1Statements(d1 as unknown as D1MigrationDatabase, L, "ALTER TABLE jobs ADD COLUMN scope_key TEXT;\nALTER TABLE schedules ADD COLUMN scope_key TEXT;")).toEqual(["ALTER TABLE jobs ADD COLUMN scope_key TEXT;"])
     })
-    it("never drops a statement that is not an ALTER or CREATE INDEX on those tables", async () => {
-      expect(await applicableD1Statements(database(), "INSERT INTO jobs VALUES (1);\nDROP INDEX IF EXISTS jobs_x;")).toHaveLength(2)
+    it("never drops a statement of a migration the list does not name, so a new migration altering a missing table is refused", async () => {
+      const d1 = fresh()
+      const source = "ALTER TABLE jobs ADD COLUMN scope_key TEXT;"
+      const kept = await applicableD1Statements(d1 as unknown as D1MigrationDatabase, "0014_new_thing", source)
+      expect(kept).toEqual([source])
+      await expect((d1 as unknown as D1MigrationDatabase).batch(kept.map((statement) => (d1 as unknown as D1MigrationDatabase).prepare(statement)))).rejects.toThrow(/no such table/i)
+    })
+    it("never drops a listed migration's statement on another table, another column or another kind", async () => {
+      const db = database()
+      expect(await applicableD1Statements(db, L, "ALTER TABLE jobs ADD COLUMN other TEXT;")).toHaveLength(1)
+      expect(await applicableD1Statements(db, L, "ALTER TABLE outbox_events ADD COLUMN scope_key TEXT;")).toHaveLength(1)
+      expect(await applicableD1Statements(db, L, "INSERT INTO jobs VALUES (1);\nDROP INDEX IF EXISTS jobs_x;\nALTER TABLE jobs RENAME TO x;\nCREATE TABLE y (scope_key TEXT);")).toHaveLength(4)
+      expect(await applicableD1Statements(db, "0003_job_partition_head_index", "CREATE INDEX i ON jobs (partition_key, tenant_id, secret);")).toHaveLength(1)
+    })
+  })
+
+  describe("the reviewed deferral list", () => {
+    const shippedFile = async (id: string) => (await import("node:fs/promises")).readFile(new URL(`../../../migrations/d1/${id}.sql`, import.meta.url), "utf8")
+    it("names only shipped migrations, and the table is created by a LATER migration", () => {
+      expect(D1_DEFERRED_TABLES.length).toBeGreaterThan(0)
+      for (const entry of D1_DEFERRED_TABLES) {
+        const at = D1_FRAMEWORK_MIGRATIONS.indexOf(entry.migration), created = D1_FRAMEWORK_MIGRATIONS.indexOf(entry.createdBy)
+        expect(at, entry.migration).toBeGreaterThanOrEqual(0)
+        expect(created, entry.createdBy).toBeGreaterThan(at)
+        expect(entry.reason.length).toBeGreaterThan(10)
+      }
+    })
+    it("each entry's later migration creates the table with the columns the earlier one adds", async () => {
+      for (const entry of D1_DEFERRED_TABLES) {
+        const create = new RegExp(`CREATE TABLE IF NOT EXISTS ${entry.table} \\(([^;]*)\\);`, "i").exec(await shippedFile(entry.createdBy))
+        expect(create, `${entry.createdBy} creates ${entry.table}`).not.toBeNull()
+        for (const column of entry.columns) expect(create![1]!.toLowerCase(), `${entry.table}.${column}`).toMatch(new RegExp(`(^|[ ,(])${column} `))
+      }
+    })
+    it("covers exactly the statements of the entry's migration that act on the table (nothing listed is unused, nothing else is skipped)", async () => {
+      for (const entry of D1_DEFERRED_TABLES) {
+        const statements = d1Statements(await shippedFile(entry.migration)).filter((statement) => new RegExp(`^(ALTER TABLE|CREATE (UNIQUE )?INDEX .* ON)\\s+${entry.table}\\b`, "i").test(statement))
+        expect(statements.length, `${entry.migration} acts on ${entry.table}`).toBeGreaterThan(0)
+        const kept = await applicableD1Statements(fresh() as unknown as D1MigrationDatabase, entry.migration, statements.join("\n"))
+        expect(kept, `${entry.migration} on a database without ${entry.table}`).toEqual([])
+      }
+    })
+    it("the migrations after the list's own statements need no deferral: on a fresh database the whole set applies and the schema check passes", async () => {
+      const d1 = fresh()
+      expect(await createD1SchemaMigrator({ database: d1 as unknown as D1MigrationDatabase }).apply()).toMatchObject({ applied: true })
+      expect(await createD1SchemaMigrator({ database: d1 as unknown as D1MigrationDatabase }).status()).toMatchObject({ state: "current", columns: { ok: true } })
     })
   })
 

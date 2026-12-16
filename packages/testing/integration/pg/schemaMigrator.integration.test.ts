@@ -1,4 +1,10 @@
 import pg from "pg"
+import { drizzle } from "drizzle-orm/node-postgres"
+import { createAdminRunner, defineOperationsConfig } from "@xonava/core/admin"
+import { createOperationContext } from "@xonava/core/operation"
+import { createDrizzleAuditSinkFactory, createDrizzlePersistenceProvider } from "@xonava/adapters/drizzle-pg"
+import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
+import { allowAll, requestFor } from "../../../core/src/admin/__tests__/adminFixtures.js"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { PG_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-pg/schema"
 import { createPgSchemaMigrator, pgSchemaLockKey, type PgMigrationConnection, type PgMigrationPool } from "@xonava/adapters/migrate"
@@ -74,5 +80,23 @@ describe("PostgreSQL schema migrator", () => {
       const tables = (await pool.query("SELECT table_name FROM information_schema.tables WHERE table_schema = $1", [`mig_pg_${process.pid}_${counter}`])).rows.map((row: { table_name: string }) => row.table_name)
       expect(tables).toEqual(expect.arrayContaining(["xonava_schema_version", "workflows", "jobs", "audit_records"]))
     } finally { await f.dispose() }
+  })
+
+  it("the first apply on an empty schema succeeds and writes its audit record to the table that apply created", async () => {
+    const schema = `mig_pg_audit_${process.pid}`
+    await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
+    try {
+      const { auditRecords } = createPgFrameworkSchema({ schema })
+      const environment = createOperationContext({
+        persistence: createDrizzlePersistenceProvider({ db: drizzle(pool) as never, registry: { get: () => undefined } as never }) as never, runtimeCapabilities: { deferredExecution: false, cache: false },
+        clock: { now: () => new Date() }, idGenerator: (() => { let n = 0; return () => `first-apply-${++n}` })(),
+        auditSinkFactory: createDrizzleAuditSinkFactory(auditRecords) as never,
+      } as never)
+      const config = defineOperationsConfig({ environment, operator: (request) => requestFor(request, undefined, "2020-01-01T00:00:00.000Z"), authorize: allowAll, schema: createPgSchemaMigrator({ pool, schema }) })
+      const result = await createAdminRunner(config).run({ action: "schema.apply", confirm: true })
+      expect(result).toMatchObject({ applied: true, remaining: [] })
+      const rows = await pool.query(`SELECT action, resource_type FROM ${schema}.audit_records`)
+      expect(rows.rows).toEqual([{ action: "admin.schema.apply", resource_type: "framework-schema" }])
+    } finally { await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`) }
   })
 })

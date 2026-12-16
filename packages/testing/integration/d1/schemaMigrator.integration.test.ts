@@ -1,4 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest"
+import { drizzle } from "drizzle-orm/d1"
+import { createAdminRunner, defineOperationsConfig, isDestructiveAdminAction, type AdminAuthorizer } from "@xonava/core/admin"
+import { createUnrestrictedMutationPlan } from "@xonava/core/security"
+import { createOperationContext } from "@xonava/core/operation"
+import { D1_ADMIN_WRITABLE_FIELDS, DrizzleEntityRegistry, createDrizzleD1Adapter, createDrizzlePersistenceProvider } from "@xonava/adapters/drizzle-d1"
+import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
+import { requestFor } from "../../../core/src/admin/__tests__/adminFixtures.js"
 import { D1_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-d1/schema"
 import { createD1SchemaMigrator, D1_APPLY_LOCK_TABLE, type D1MigrationDatabase, type D1MigrationStatement } from "@xonava/adapters/migrate"
 import { openBareD1, type D1Fixture } from "./database.js"
@@ -13,7 +20,7 @@ afterEach(async () => { for (const fixture of opened.splice(0)) await fixture.cl
 function failing(db: D1MigrationDatabase, poisoned: ReadonlySet<string>): D1MigrationDatabase {
   const sqlOf = new WeakMap<object, string>()
   return {
-    prepare: (sql) => { const statement = db.prepare(sql); sqlOf.set(statement, sql); return statement },
+    prepare: (sql: string) => { const statement = db.prepare(sql); sqlOf.set(statement, sql); return statement },
     batch: async (statements: D1MigrationStatement[]) => {
       if (statements.some((statement) => poisoned.has(sqlOf.get(statement) ?? ""))) throw new Error("injected failure")
       return db.batch(statements)
@@ -83,5 +90,24 @@ describe("D1 schema migrator", () => {
 
   it("lists the same ids the files on disk carry", async () => {
     expect((await readShippedMigrations("d1")).map((file) => file.name.replace(/\.sql$/, ""))).toEqual([...D1_FRAMEWORK_MIGRATIONS])
+  })
+
+  it("the first apply on an empty database succeeds and its batch writes the audit record to the table that apply created", async () => {
+    const fixture = await openBareD1()
+    opened.push(fixture)
+    const schema = createD1FrameworkSchema()
+    const persistence = createDrizzlePersistenceProvider({ db: createDrizzleD1Adapter(drizzle(fixture.db as never) as never), registry: new DrizzleEntityRegistry(), auditTable: schema.auditRecords, mutationAssertionTable: schema.idempotencyAssertions })
+    const environment = createOperationContext({
+      persistence: persistence as never, runtimeCapabilities: { deferredExecution: false, cache: false },
+      clock: { now: () => new Date() }, idGenerator: (() => { let n = 0; return () => `first-apply-${++n}` })(),
+      auditSinkFactory: { create: () => ({ write: async () => undefined }) },
+    } as never)
+    const authorize: AdminAuthorizer = ({ action, operation }) => isDestructiveAdminAction(action)
+      ? { allowed: true, plan: createUnrestrictedMutationPlan({ identity: operation.request!.identity, scope: operation.request!.scope, writableFields: new Set(D1_ADMIN_WRITABLE_FIELDS) }) }
+      : { allowed: true }
+    const config = defineOperationsConfig({ environment, operator: (request) => requestFor(request, undefined, "2020-01-01T00:00:00.000Z"), authorize, schema: createD1SchemaMigrator({ database: fixture.db as unknown as D1MigrationDatabase }) })
+    expect(await createAdminRunner(config).run({ action: "schema.apply", confirm: true })).toMatchObject({ applied: true, remaining: [] })
+    const rows = (await (fixture.db as unknown as D1MigrationDatabase).prepare("SELECT action, resource_type FROM audit_records").bind().all()).results
+    expect(rows).toEqual([{ action: "admin.schema.apply", resource_type: "framework-schema" }])
   })
 })
