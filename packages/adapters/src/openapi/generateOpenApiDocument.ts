@@ -18,7 +18,7 @@ const RESERVED_SCHEMA_NAMES: ReadonlySet<string> = new Set([ERROR_SCHEMA_NAME, "
 
 type Mutable = Record<string, OpenApiJson>
 
-function fail(message: string): never { throw new ConfigurationError(message) }
+function fail(message: string): never { throw new ConfigurationError(`The OpenAPI document cannot be generated: ${message.replace(/\.$/, "")}. Fix: correct the entity, route binding or generation option the message names, then generate again.`) }
 
 /** Object keys in code-unit order, recursively: the document is byte-identical for the same input. */
 function sortKeys(value: OpenApiJson): OpenApiJson {

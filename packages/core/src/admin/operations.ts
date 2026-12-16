@@ -368,7 +368,7 @@ function definitionFor(name: AdminActionName, config: OperationsConfig): Operati
 
 function requirePorts(config: OperationsConfig, action: AdminAction): void {
   if (action.action === "schema.status" || action.action === "schema.apply") {
-    if (config.schema === undefined) throw new ConfigurationError(`The operations config exposes no schema migrator; ${action.action} is unavailable`)
+    if (config.schema === undefined) throw new ConfigurationError(`The operations config exposes no schema migrator; ${action.action} is unavailable. Fix: pass a schema migrator in the operations config.`)
     return
   }
   const group = action.action.split(".")[0] as "jobs" | "workflows" | "outbox"

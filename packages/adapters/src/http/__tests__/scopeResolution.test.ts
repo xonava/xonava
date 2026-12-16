@@ -75,7 +75,7 @@ describe("trusted scope normalization", () => {
   it("rejects forged directory keys and missing compiled bindings", async () => {
     const resolver: ScopeResolver = { key: "directory", resolve: async () => { throw new Error("unknown tenant") } }
     await expect(normalizeFrameworkRequest({ ...base(resolver), host: "forged.example" })).rejects.toThrow(/unknown tenant/)
-    await expect(normalizeFrameworkRequest({ ...base(resolver), resolverBindings: new Map() })).rejects.toThrow(/missing compiled scope resolver binding/)
+    await expect(normalizeFrameworkRequest({ ...base(resolver), resolverBindings: new Map() })).rejects.toThrow(/The compiled scope resolver binding "[^"]*" is missing, so the route scope cannot be resolved\. Fix: register a scope resolver/)
   })
 
   it("rejects resolver and route target-kind widening", async () => {

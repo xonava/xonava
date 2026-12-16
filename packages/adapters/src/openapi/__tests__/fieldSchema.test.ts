@@ -46,10 +46,10 @@ describe("field type to JSON Schema", () => {
   })
 
   it("refuses a type that cannot be described, naming the entity and the field", () => {
-    expect(() => fieldSchema("order", "blob", { type: "custom" })).toThrow(new ConfigurationError('Entity "order" field "blob" uses durable codec "undefined", which declares no encodedSchema; it cannot be described in an OpenAPI document.'))
+    expect(() => fieldSchema("order", "blob", { type: "custom" })).toThrow(new ConfigurationError('Entity "order" field "blob" uses durable codec "undefined", which declares no encodedSchema; it cannot be described in an OpenAPI document. Fix: declare encodedSchema on the codec.'))
     expect(() => fieldSchema("order", "blob", { type: "bytes" as never })).toThrow('field type "bytes"')
-    expect(() => fieldSchema("order", "money", { type: "string", scalar: { type: "custom", durableCodec: "money" } })).toThrow(new ConfigurationError('Entity "order" field "money" has a custom scalar that has no JSON Schema; it cannot be described in an OpenAPI document.'))
-    expect(() => fieldSchema("order", "kind", { type: "enum" })).toThrow(new ConfigurationError('Entity "order" field "kind" is an enum without values; it cannot be described in an OpenAPI document.'))
+    expect(() => fieldSchema("order", "money", { type: "string", scalar: { type: "custom", durableCodec: "money" } })).toThrow(new ConfigurationError('Entity "order" field "money" has a custom scalar that has no JSON Schema; it cannot be described in an OpenAPI document. Fix: give the custom scalar a JSON Schema, or leave the entity out of the document.'))
+    expect(() => fieldSchema("order", "kind", { type: "enum" })).toThrow(new ConfigurationError('Entity "order" field "kind" is an enum without values; it cannot be described in an OpenAPI document. Fix: declare at least one enum value.'))
     expect(() => fieldSchema("order", "kind", { type: "enum", enumValues: [] })).toThrow("enum without values")
   })
 })

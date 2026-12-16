@@ -9,14 +9,14 @@ const DECIMAL_PATTERN = "^-?\\d+(?:\\.\\d+)?$"
 function baseSchema(entity: string, field: string, descriptor: FieldDescriptor, codecs: DurableCodecRegistry | undefined): { schema: Record<string, OpenApiJson>; jsonType: string | undefined } {
   const where = `Entity "${entity}" field "${field}"`
   if (descriptor.scalar?.type === "custom") {
-    throw new ConfigurationError(`${where} has a custom scalar that has no JSON Schema; it cannot be described in an OpenAPI document.`)
+    throw new ConfigurationError(`${where} has a custom scalar that has no JSON Schema; it cannot be described in an OpenAPI document. Fix: give the custom scalar a JSON Schema, or leave the entity out of the document.`)
   }
   switch (descriptor.type) {
     // A durable-codec field travels in its encoded form, which the codec describes: no codec schema, no document.
     case "custom": {
       const key = descriptor.durableCodec
       const encoded = typeof key === "string" && codecs !== undefined && Object.hasOwn(codecs, key) ? codecs[key]?.encodedSchema : undefined
-      if (encoded === undefined) throw new ConfigurationError(`${where} uses durable codec "${String(key)}", which declares no encodedSchema; it cannot be described in an OpenAPI document.`)
+      if (encoded === undefined) throw new ConfigurationError(`${where} uses durable codec "${String(key)}", which declares no encodedSchema; it cannot be described in an OpenAPI document. Fix: declare encodedSchema on the codec.`)
       const schema = { ...encoded } as Record<string, OpenApiJson>
       return { schema, jsonType: typeof schema.type === "string" ? schema.type : undefined }
     }
@@ -36,12 +36,12 @@ function baseSchema(entity: string, field: string, descriptor: FieldDescriptor, 
     case "date": return { schema: { type: "string", description: "ISO 8601 date (YYYY-MM-DD) or date-time." }, jsonType: "string" }
     case "enum": {
       const values = descriptor.enumValues
-      if (!Array.isArray(values) || values.length === 0) throw new ConfigurationError(`${where} is an enum without values; it cannot be described in an OpenAPI document.`)
+      if (!Array.isArray(values) || values.length === 0) throw new ConfigurationError(`${where} is an enum without values; it cannot be described in an OpenAPI document. Fix: declare at least one enum value.`)
       return { schema: { type: "string", enum: [...values] }, jsonType: "string" }
     }
     // Any JSON value, null included.
     case "json": return { schema: {}, jsonType: undefined }
-    default: throw new ConfigurationError(`${where} has field type "${String(descriptor.type)}", which cannot be described in an OpenAPI document.`)
+    default: throw new ConfigurationError(`${where} has field type "${String(descriptor.type)}", which cannot be described in an OpenAPI document. Fix: use a field type the document supports.`)
   }
 }
 

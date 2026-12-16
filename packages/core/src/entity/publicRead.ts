@@ -110,10 +110,10 @@ export function assertEntityPublicRead(input: PublicReadValidationInput, publicR
   const where = `Entity "${input.entityName}" publicRead`
   if (!isPlainObject(publicRead)) throw new ConfigurationError(`${where} must be an object.`)
   for (const key of Object.keys(publicRead)) {
-    if (key !== "catalog" && key !== "list" && key !== "detail") throw new ConfigurationError(`${where} has unknown key "${key}". Allowed: catalog, list, detail.`)
+    if (key !== "catalog" && key !== "list" && key !== "detail") throw new ConfigurationError(`${where} has unknown key "${key}". Allowed: catalog, list, detail. Fix: remove "${key}" from publicRead.`)
   }
-  if (publicRead.list === undefined && publicRead.detail === undefined) throw new ConfigurationError(`${where} declares neither a list nor a detail read.`)
-  if (input.entityScope.kind === "system") throw new ConfigurationError(`${where} cannot be declared for a system-scoped entity.`)
+  if (publicRead.list === undefined && publicRead.detail === undefined) throw new ConfigurationError(`${where} declares neither a list nor a detail read, so it would expose nothing. Fix: declare publicRead.list, publicRead.detail or both, or remove publicRead.`)
+  if (input.entityScope.kind === "system") throw new ConfigurationError(`${where} cannot be declared for a system-scoped entity, because an anonymous read needs a scope to resolve. Fix: give the entity a tenant or other non-system scope, or remove publicRead.`)
   if (input.policy.skipCapabilityCheck !== true || input.policy.customCapabilityKey !== undefined) {
     throw new ConfigurationError(`${where} requires policy.skipCapabilityCheck: an anonymous caller holds no module capability, so an entity gated by a capability key cannot be read publicly.`)
   }
@@ -121,10 +121,10 @@ export function assertEntityPublicRead(input: PublicReadValidationInput, publicR
   if (!isPlainObject(catalog) || typeof catalog.moduleKey !== "string" || !isPlainObject(catalog.fields) || !Array.isArray(catalog.actions)) {
     throw new ConfigurationError(`${where}.catalog must be an ABAC module catalog (see defineAbacModule).`)
   }
-  if (catalog.moduleKey !== input.moduleKey) throw new ConfigurationError(`${where}.catalog is for module "${catalog.moduleKey}", not "${input.moduleKey}".`)
-  if (!catalog.actions.includes("read")) throw new ConfigurationError(`${where}.catalog does not list the "read" action.`)
+  if (catalog.moduleKey !== input.moduleKey) throw new ConfigurationError(`${where}.catalog is for module "${catalog.moduleKey}", not "${input.moduleKey}", so its policies would not apply. Fix: build the catalog with defineAbacModule("${input.moduleKey}").`)
+  if (!catalog.actions.includes("read")) throw new ConfigurationError(`${where}.catalog does not list the "read" action, so no policy could allow it. Fix: add "read" to the catalog actions.`)
   for (const field of Object.keys(catalog.fields)) {
-    if (!Object.hasOwn(input.fields, field)) throw new ConfigurationError(`${where}.catalog lists "${field}", which is not a field of the entity.`)
+    if (!Object.hasOwn(input.fields, field)) throw new ConfigurationError(`${where}.catalog lists "${field}", which is not a field of the entity. Fix: remove "${field}" from the catalog or add the field to the entity.`)
   }
   const structural = new Set([input.entity.tenantField, input.entity.versionField, input.optimisticVersionField, input.entity.deletedAtField, input.softDeleteField, (input.entityScope as { readonly field?: string }).field].filter((field): field is string => typeof field === "string"))
   const expected = publicReadPolicyScope(input.entityScope)
@@ -133,39 +133,39 @@ export function assertEntityPublicRead(input: PublicReadValidationInput, publicR
     const declared = publicRead[route]
     if (declared === undefined) continue
     const label = `${where}.${route}`
-    if (!input.routes[route]) throw new ConfigurationError(`${label} is declared but the entity disables the ${route} route.`)
+    if (!input.routes[route]) throw new ConfigurationError(`${label} is declared but the entity disables the ${route} route, so the declaration could never be served. Fix: enable the ${route} route or remove publicRead.${route}.`)
     if (!isPlainObject(declared)) throw new ConfigurationError(`${label} must be an object.`)
     const allowedKeys = route === "list" ? ["policies", "fields", "limits"] : ["policies", "fields"]
-    for (const key of Object.keys(declared)) if (!allowedKeys.includes(key)) throw new ConfigurationError(`${label} has unknown key "${key}". Allowed: ${allowedKeys.join(", ")}.`)
+    for (const key of Object.keys(declared)) if (!allowedKeys.includes(key)) throw new ConfigurationError(`${label} has unknown key "${key}". Allowed: ${allowedKeys.join(", ")}. Fix: remove "${key}" from ${label}.`)
 
     const fields = declared.fields
     if (!Array.isArray(fields) || fields.length === 0) throw new ConfigurationError(`${label}.fields must list the fields an anonymous response carries; there is no "all fields" form.`)
-    if (new Set(fields).size !== fields.length) throw new ConfigurationError(`${label}.fields lists a field twice.`)
+    if (new Set(fields).size !== fields.length) throw new ConfigurationError(`${label}.fields lists a field twice, so the projection is ambiguous. Fix: list each field once.`)
     for (const field of fields) {
-      if (typeof field !== "string" || !Object.hasOwn(input.fields, field)) throw new ConfigurationError(`${label}.fields lists "${String(field)}", which is not a field of the entity.`)
-      if (structural.has(field)) throw new ConfigurationError(`${label}.fields cannot list "${field}": it is a tenant, scope, version or soft-delete field.`)
+      if (typeof field !== "string" || !Object.hasOwn(input.fields, field)) throw new ConfigurationError(`${label}.fields lists "${String(field)}", which is not a field of the entity. Fix: list only fields the entity declares.`)
+      if (structural.has(field)) throw new ConfigurationError(`${label}.fields cannot list "${field}": it is a tenant, scope, version or soft-delete field that an anonymous response must not carry. Fix: remove "${field}" from ${label}.fields.`)
       const classification = Object.hasOwn(input.classifications, field) ? input.classifications[field] : undefined
       if (classification === "confidential" || classification === "restricted") {
-        throw new ConfigurationError(`${label}.fields cannot list "${field}": it is classified ${classification}.`)
+        throw new ConfigurationError(`${label}.fields cannot list "${field}": it is classified ${classification} and must not reach an anonymous caller. Fix: remove "${field}" from ${label}.fields or reclassify the field.`)
       }
     }
 
     const policies = declared.policies
     if (!Array.isArray(policies) || policies.length === 0) throw new ConfigurationError(`${label}.policies must hold at least one policy.`)
     for (const policy of policies as AbacPolicy[]) {
-      if (!isPlainObject(policy) || !isPlainObject(policy.source) || !isPlainObject(policy.payload)) throw new ConfigurationError(`${label}.policies holds a value that is not a policy.`)
+      if (!isPlainObject(policy) || !isPlainObject(policy.source) || !isPlainObject(policy.payload)) throw new ConfigurationError(`${label}.policies holds a value that is not a policy, so it cannot be enforced. Fix: build each policy with the ABAC policy helpers.`)
       const id = String(policy.source.policyId)
-      if (policy.moduleKey !== input.moduleKey) throw new ConfigurationError(`${label} policy "${id}" is for module "${String(policy.moduleKey)}", not "${input.moduleKey}".`)
-      if (policy.source.scopeType !== expected.scopeType) throw new ConfigurationError(`${label} policy "${id}" has scope type "${String(policy.source.scopeType)}"; an anonymous principal has no user, role, branch or department, so only "${expected.scopeType}" applies to this entity.`)
-      if ((policy.source.startsAt ?? null) !== null || (policy.source.endsAt ?? null) !== null) throw new ConfigurationError(`${label} policy "${id}" declares an activity window; public policies are evaluated without a clock.`)
-      if (policy.effect !== "allow" && policy.effect !== "deny") throw new ConfigurationError(`${label} policy "${id}" has an invalid effect.`)
+      if (policy.moduleKey !== input.moduleKey) throw new ConfigurationError(`${label} policy "${id}" is for module "${String(policy.moduleKey)}", not "${input.moduleKey}", so it would not apply to this entity. Fix: build the policy for module "${input.moduleKey}".`)
+      if (policy.source.scopeType !== expected.scopeType) throw new ConfigurationError(`${label} policy "${id}" has scope type "${String(policy.source.scopeType)}"; an anonymous principal has no user, role, branch or department, so only "${expected.scopeType}" applies to this entity. Fix: set the policy scope type to "${expected.scopeType}".`)
+      if ((policy.source.startsAt ?? null) !== null || (policy.source.endsAt ?? null) !== null) throw new ConfigurationError(`${label} policy "${id}" declares an activity window; public policies are evaluated without a clock. Fix: remove startsAt and endsAt from the policy.`)
+      if (policy.effect !== "allow" && policy.effect !== "deny") throw new ConfigurationError(`${label} policy "${id}" has an invalid effect, so it would be neither allowed nor denied. Fix: set the effect to "allow" or "deny".`)
       const { actions, capabilities, fieldAccess } = policy.payload
       if (!Array.isArray(actions) || actions.length !== 1 || actions[0] !== "read") throw new ConfigurationError(`${label} policy "${id}" must govern exactly the "read" action.`)
-      if (!Array.isArray(capabilities) || capabilities.length !== 0) throw new ConfigurationError(`${label} policy "${id}" cannot grant capabilities to an anonymous principal.`)
-      if (fieldAccess?.write !== undefined && fieldAccess.write.length > 0) throw new ConfigurationError(`${label} policy "${id}" cannot grant write access.`)
-      if (containsUserAttribute((policy.payload as { conditions?: unknown }).conditions)) throw new ConfigurationError(`${label} policy "${id}" reads a user attribute; an anonymous principal has none.`)
+      if (!Array.isArray(capabilities) || capabilities.length !== 0) throw new ConfigurationError(`${label} policy "${id}" cannot grant capabilities to an anonymous principal, which holds none. Fix: declare the policy with an empty capabilities list.`)
+      if (fieldAccess?.write !== undefined && fieldAccess.write.length > 0) throw new ConfigurationError(`${label} policy "${id}" cannot grant write access, because a public read is read-only. Fix: remove fieldAccess.write from the policy.`)
+      if (containsUserAttribute((policy.payload as { conditions?: unknown }).conditions)) throw new ConfigurationError(`${label} policy "${id}" reads a user attribute; an anonymous principal has none. Fix: condition the policy on record fields only.`)
     }
-    if (!(policies as AbacPolicy[]).some((policy) => policy.effect === "allow")) throw new ConfigurationError(`${label}.policies holds no allow policy, so nothing would ever be readable.`)
+    if (!(policies as AbacPolicy[]).some((policy) => policy.effect === "allow")) throw new ConfigurationError(`${label}.policies holds no allow policy, so nothing would ever be readable. Fix: add a policy with effect "allow".`)
     assertAbacPoliciesMatchCatalog({ moduleKey: input.moduleKey, catalog, policies: policies as AbacPolicy[], context: {} })
 
     const limit = rateLimit[route]
@@ -175,20 +175,20 @@ export function assertEntityPublicRead(input: PublicReadValidationInput, publicR
     if (route === "list") {
       const limits = (declared as { limits?: unknown }).limits
       if (!isPlainObject(limits)) throw new ConfigurationError(`${label}.limits is required: ${LIMIT_KEYS.join(", ")}.`)
-      for (const key of Object.keys(limits)) if (!(LIMIT_KEYS as readonly string[]).includes(key)) throw new ConfigurationError(`${label}.limits has unknown key "${key}".`)
+      for (const key of Object.keys(limits)) if (!(LIMIT_KEYS as readonly string[]).includes(key)) throw new ConfigurationError(`${label}.limits has unknown key "${key}", which no limit reads. Fix: use only ${LIMIT_KEYS.join(", ")}.`)
       for (const key of LIMIT_KEYS) {
         const value = limits[key]
         if (!Number.isSafeInteger(value) || (value as number) <= 0) throw new ConfigurationError(`${label}.limits.${key} must be a positive safe integer.`)
       }
-      if ((limits.maxPageSize as number) > 100) throw new ConfigurationError(`${label}.limits.maxPageSize cannot exceed 100.`)
+      if ((limits.maxPageSize as number) > 100) throw new ConfigurationError(`${label}.limits.maxPageSize cannot exceed 100, the most an anonymous page may carry. Fix: set maxPageSize to 100 or less.`)
       const sortColumn = input.listDefaults?.sortColumn
-      if (sortColumn !== undefined && !fields.includes(sortColumn)) throw new ConfigurationError(`${label} default sort column "${sortColumn}" is not in the public fields; the order of rows would reveal it.`)
-      if (input.searchStrategy?.kind === "fullText") throw new ConfigurationError(`${label} cannot use a fullText search strategy: the index may cover fields the projection hides.`)
+      if (sortColumn !== undefined && !fields.includes(sortColumn)) throw new ConfigurationError(`${label} default sort column "${sortColumn}" is not in the public fields; the order of rows would reveal it. Fix: sort by a public field or list the sort column in fields.`)
+      if (input.searchStrategy?.kind === "fullText") throw new ConfigurationError(`${label} cannot use a fullText search strategy: the index may cover fields the projection hides. Fix: use another search strategy, or remove the public list.`)
       if ((input.crud as { list?: { transformQuery?: unknown; projectResult?: unknown } } | undefined)?.list?.transformQuery !== undefined || (input.crud as { list?: { projectResult?: unknown } } | undefined)?.list?.projectResult !== undefined) {
-        throw new ConfigurationError(`${label} cannot be combined with a list transformQuery or projectResult hook.`)
+        throw new ConfigurationError(`${label} cannot be combined with a list transformQuery or projectResult hook, because they run caller-influenced code. Fix: remove the hook or the public list.`)
       }
     } else if ((input.crud as { detail?: { projectResult?: unknown } } | undefined)?.detail?.projectResult !== undefined) {
-      throw new ConfigurationError(`${label} cannot be combined with a detail projectResult hook.`)
+      throw new ConfigurationError(`${label} cannot be combined with a detail projectResult hook, because it runs caller-influenced code. Fix: remove the hook or the public detail.`)
     }
     // The first level of an include allowlist is checkable now; deeper levels and the targets' own declarations are checked
     // when the relation targets can be resolved (CRUD() and OpenAPI generation, see assertPublicReadIncludes).

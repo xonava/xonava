@@ -73,7 +73,7 @@ export interface OpenApiHarnessReport {
 
 export class OpenApiMismatchError extends Error {
   constructor(readonly problems: readonly string[]) {
-    super(`The OpenAPI document does not match the handlers (${String(problems.length)} problem${problems.length === 1 ? "" : "s"}):\n- ${problems.join("\n- ")}`)
+    super(`The OpenAPI document does not match the handlers (${String(problems.length)} problem${problems.length === 1 ? "" : "s"}):\n- ${problems.join("\n- ")}\nFix: change the handlers or the document so they agree, then run the check again.`)
     this.name = "OpenApiMismatchError"
   }
 }

@@ -137,7 +137,7 @@ export function isRouteContract(value: unknown): value is RouteContract {
 }
 
 function fail(operationId: string, message: string): never {
-  throw new ConfigurationError(`Route contract "${operationId}": ${message}`)
+  throw new ConfigurationError(`Route contract "${operationId}": ${message.replace(/\.$/, "")}. Fix: correct this in the object passed to defineRouteContract.`)
 }
 
 function assertJson(operationId: string, value: unknown, where: string, depth = 0): void {

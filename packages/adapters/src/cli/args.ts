@@ -138,8 +138,8 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
   if (values.help === true || positionals.length === 0) return { kind: "help", text: usage() }
   const [group, name, ...rest] = positionals
   if (group === "doctor") {
-    if (positionals.length !== 1) throw new UsageError("doctor takes no arguments")
-    for (const flag of Object.keys(values)) if (!GLOBAL_FLAGS.includes(flag)) throw new UsageError(`--${flag} does not apply to doctor`)
+    if (positionals.length !== 1) throw new UsageError("doctor takes no arguments, because it checks the whole configuration. Fix: run xonava doctor with only the global flags.")
+    for (const flag of Object.keys(values)) if (!GLOBAL_FLAGS.includes(flag)) throw new UsageError(`--${flag} does not apply to doctor, which only reads the configuration. Fix: remove --${flag} from the doctor command.`)
     return { kind: "doctor", globals: globalsOf(values, env) }
   }
   const spec = group === undefined || name === undefined ? undefined : Object.hasOwn(COMMANDS, group) ? COMMANDS[group]![name] : undefined

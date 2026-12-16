@@ -16,7 +16,7 @@ export interface PlannedRoute {
 }
 
 function fail(contract: RouteContract, message: string): never {
-  throw new ConfigurationError(`Route contract "${contract.operationId}": ${message}`)
+  throw new ConfigurationError(`Route contract "${contract.operationId}": ${message.replace(/\.$/, "")}. Fix: make the route binding and the route contract declare the same method, path, exposure and parameters.`)
 }
 
 /** `/orders/:id` (a route binding) as `/orders/{id}` (a document path). */

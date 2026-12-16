@@ -15,13 +15,13 @@ const routeOf = (kind: string): PublicReadRoute => (kind === "one-to-many" ? "li
 export function assertPublicReadIncludes(definition: RelationTargetDefinition, route: IncludeRoute): void {
   const name = definition.entity.name
   if (definition.publicRead?.[route] === undefined) {
-    throw new ConfigurationError(`Entity "${name}" ${route} route is bound to a public route, but the entity declares no public ${route} read (publicRead.${route}); only a route whose entity declares an anonymous read policy, projection and query limits can be public.`)
+    throw new ConfigurationError(`Entity "${name}" ${route} route is bound to a public route, but the entity declares no public ${route} read (publicRead.${route}); only a route whose entity declares an anonymous read policy, projection and query limits can be public. Fix: declare publicRead.${route} on the entity, or bind this route to a non-public exposure.`)
   }
   const steps = resolveIncludeAllowlist(definition, route).steps
   for (const [path, step] of steps) {
     const needed = routeOf(step.kind)
     if (step.target.publicRead?.[needed] === undefined) {
-      throw new ConfigurationError(`Entity "${name}" public ${route} route includes "${path}", which reads entity "${step.target.entity.name}"; that entity declares no public ${needed} read, so a public route cannot include it.`)
+      throw new ConfigurationError(`Entity "${name}" public ${route} route includes "${path}", which reads entity "${step.target.entity.name}"; that entity declares no public ${needed} read, so a public route cannot include it. Fix: declare publicRead.${needed} on "${step.target.entity.name}" or remove "${path}" from the includes.`)
     }
     const parent = path.includes(".") ? steps.get(path.slice(0, path.lastIndexOf(".")))! : undefined
     const owner = parent === undefined ? definition : parent.target

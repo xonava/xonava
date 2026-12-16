@@ -623,7 +623,7 @@ export function createShared<
     const anonymous = context.identity.actor.kind === "anonymous"
     // An anonymous read is always limited per client; a route without a limit was refused when it was built, and this is the backstop.
     if (!config) {
-      if (anonymous) throw new ConfigurationError(`Public route "${route}" of "${options.moduleKey}" has no rate limit`)
+      if (anonymous) throw new ConfigurationError(`Public route "${route}" of "${options.moduleKey}" has no rate limit, so anonymous callers would be unlimited. Fix: declare rateLimit.${route} on the entity.`)
       return
     }
     const ip = getRequestIp(request, deps.resolveClientIp, deps.resolveHttpMetadata)
@@ -647,7 +647,7 @@ export function createShared<
     if (publicAccess !== undefined) {
       // The same module authorization as an authenticated read (entitlements of the resolved scope, ABAC bundle), with the
       // verified bundle of the declared public policies and the action evaluated, so an entity whose policies grant no read is refused.
-      if (context.identity.actor.kind !== "anonymous") throw new ConfigurationError("A public read runs only as the anonymous principal")
+      if (context.identity.actor.kind !== "anonymous") throw new ConfigurationError("A public read runs only as the anonymous principal, and this caller is not one. Fix: route authenticated callers to the non-public route.")
       authorizeFrameworkModule({ deps, moduleKey: options.moduleKey, action: "read", context, bundle: publicAccess.bundle, evaluateAbacAction: true })
       return publicAccess.bundle
     }
