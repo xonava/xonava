@@ -9,6 +9,6 @@
     { "name": "adapters-http", "modules": ["http"] },
     { "name": "adapters-drizzle-pg-shared", "modules": ["drizzle-pg", "drizzle-shared"] },
     { "name": "adapters-drizzle-mysql-d1", "modules": ["drizzle-mysql", "drizzle-d1"] },
-    { "name": "adapters-rest", "modules": ["cache", "cli", "express", "fastify", "fetch", "hono", "index.ts", "next", "openfeature", "repository", "server", "storage"] }
+    { "name": "adapters-rest", "modules": ["cache", "cli", "migrate", "express", "fastify", "fetch", "hono", "index.ts", "next", "openfeature", "repository", "server", "storage"] }
   ]
 }

@@ -43,6 +43,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 |---|---|
 | `@xonava/adapters` | Deliberately small shared adapter surface |
 | `@xonava/adapters/http` | HTTP parsing/handler/error integration |
+| `@xonava/adapters/migrate` | Framework schema migrators (`createPgSchemaMigrator`, `createMySqlSchemaMigrator`, `createD1SchemaMigrator`) behind `xonava migrate` and `xonava doctor`; Node only (reads the shipped migration files) |
 | `@xonava/adapters/fastify` | Fastify 5 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/hono` | Hono 4 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/fetch` | Dependency-free Fetch router for Bun, Deno and Cloudflare Workers |
