@@ -300,7 +300,7 @@ const document = generateOpenApiDocument(
 await writeFile("openapi.json", `${JSON.stringify(document, null, 2)}\n`)
 ```
 
-A route the entity disables is not documented, and a binding that does not match its handler (the wrong method, an operation key other than `<moduleKey>.<action>`, a record path that does not end in `/:id`) or a field type that has no JSON Schema is a `ConfigurationError`. Request bodies are built from the entity fields, not from your validation schemas: hold the document to your handlers with `assertOpenApiMatchesHandlers` from `@xonava/testing/openapi` (see [testing](testing.md#holding-an-openapi-document-to-the-handlers)).
+Custom operations and hand-written endpoints are documented by passing `operations` (routes declared with `defineRouteContract`, see [declare route contracts](../guides/declare-route-contracts.md)) next to `resources`. A route the entity disables is not documented, and a binding that does not match its handler (the wrong method, an operation key other than `<moduleKey>.<action>`, a record path that does not end in `/:id`) or a field type that has no JSON Schema is a `ConfigurationError`. Request bodies are built from the entity fields, not from your validation schemas: hold the document to your handlers with `assertOpenApiMatchesHandlers` from `@xonava/testing/openapi` (see [testing](testing.md#holding-an-openapi-document-to-the-handlers)).
 
 ### Serving the document and a docs page
 

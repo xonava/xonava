@@ -727,6 +727,16 @@ None at present.
     with codec fields. The three Drizzle providers declare it.
   - A codec field in OpenAPI needs the codec's `encodedSchema`; without it document generation fails. The
     `scalar: custom` descriptor path stays unsupported.
+- **Route contracts describe what you declare, not what the handler does.** A custom operation or hand-written endpoint
+  (`defineRouteContract`) is documented and typed from its declaration; nothing infers it from handler code. The
+  behaviour check (`operations` in `assertOpenApiMatchesHandlers`) holds a handler to the contract only through the
+  requests you supply, and reports declared statuses it did not provoke. Contract schemas are a small subset: scalar
+  path and query parameters (no arrays), one JSON object body, one JSON success body (200, 201 or 202; no 204, no
+  streaming or non-JSON media), no `oneOf`, per-status error bodies other than the standard envelope, response headers
+  beyond the request ids, or cookies. The client does not re-validate success bodies. A contract's 403 documents the
+  framework's `FORBIDDEN` and `CAPABILITY_REQUIRED` for every authenticated route, and an application error with a
+  custom code is a 400 (`PublicBusinessError`) unless the handler answers another status itself. Examples are checked
+  against the schema at generation, not against a running handler.
 - **List totals are opt-in.** Offset pagination returns `rowCount` only when the plan sets `includeTotal: true`;
   cursor pages never carry a total (use `pageInfo.hasNextPage` and `pageInfo.hasPreviousPage`). Repositories may
   offer `countUpTo(filter, limit)`, and the HTTP list handler uses it to check `queryLimits.maxCount` with a

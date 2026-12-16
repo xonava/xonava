@@ -48,7 +48,37 @@ function entity(moduleKey, name, overrides = {}) {
   })
 }
 
-/** @param {{ generateOpenApiDocument: Function }} library `@xonava/adapters/openapi` */
+const ID = "00000000-0000-4000-8000-000000000001"
+
+/** Declared operations: a versioned idempotent write, and a read with query parameters and examples. */
+function operations(library) {
+  const s = library.contractSchema
+  const assignWarehouse = library.defineRouteContract({
+    operationId: "shop.orders.assignWarehouse",
+    method: "POST",
+    path: "/orders/{id}/assign-warehouse",
+    summary: "Assign a warehouse to an order",
+    tags: ["order"],
+    params: { id: s.uuid() },
+    body: s.object({ warehouseId: s.uuid(), note: s.string({ maxLength: 200 }).nullable().optional() }),
+    output: s.object({ id: s.uuid(), warehouseId: s.uuid(), version: s.integer({ minimum: 0 }) }),
+    errors: { 404: ["ORDER_NOT_FOUND"], 400: ["WAREHOUSE_INACTIVE"] },
+    idempotency: "required",
+    versioned: true,
+    examples: [{ name: "assign", request: { params: { id: ID }, body: { warehouseId: ID } }, response: { id: ID, warehouseId: ID, version: 2 } }],
+  })
+  const warehouseOptions = library.defineRouteContract({
+    operationId: "shop.orders.warehouseOptions",
+    method: "GET",
+    path: "/orders/warehouse-options",
+    query: { q: s.string({ maxLength: 50 }).optional(), limit: s.integer({ minimum: 1, maximum: 100 }) },
+    output: s.object({ items: s.array(s.object({ id: s.uuid(), label: s.string() })), truncated: s.boolean() }),
+    examples: [{ name: "first", request: { query: { q: "north", limit: 5 } }, response: { items: [{ id: ID, label: "North" }], truncated: false } }],
+  })
+  return [{ contract: assignWarehouse }, { contract: warehouseOptions }]
+}
+
+/** @param {{ generateOpenApiDocument: Function }} library `@xonava/adapters/openapi` (with defineRouteContract and contractSchema) */
 export function generateFixtureDocument(library) {
   const all = ["list", "detail", "create", "update", "delete"]
   const orders = { definition: entity("shop.orders", "order"), routeBindings: bindings("/orders", "shop.orders", all), scope: { scope: "tenant" } }
@@ -57,7 +87,7 @@ export function generateFixtureDocument(library) {
     routeBindings: bindings("/catalog", "shop.catalog", ["list", "detail"]),
     scope: { scope: "tenant" },
   }
-  return library.generateOpenApiDocument({ resources: [orders, catalog] }, {
+  return library.generateOpenApiDocument({ resources: [orders, catalog], operations: operations(library) }, {
     title: "Fixture API",
     version: "1.0.0",
     description: "The contract the OpenAPI baseline check holds the framework to.",

@@ -1,5 +1,5 @@
 export { assertOpenApiMatchesHandlers, OpenApiMismatchError } from "./harness"
-export type { OpenApiHarnessCompiled, OpenApiHarnessFixture, OpenApiHarnessOptions, OpenApiHarnessReport, OpenApiHarnessResource } from "./harness"
+export type { OpenApiHarnessCompiled, OpenApiHarnessFixture, OpenApiHarnessOperationFixture, OpenApiHarnessOptions, OpenApiHarnessRequest, OpenApiHarnessReport, OpenApiHarnessResource } from "./harness"
 export { validateOpenApiDocument } from "./document"
 export { unsupportedSchemaKeywords, validateJsonSchema } from "./jsonSchema"
 export type { JsonSchema, JsonSchemaContext } from "./jsonSchema"
