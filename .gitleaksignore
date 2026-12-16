@@ -1,0 +1,6 @@
+# Findings accepted after review. Each line is a gitleaks fingerprint (commit:file:rule:line).
+# Demo bearer values ("alice-token", "bob-token") in example curl commands; not secrets. The text was
+# changed to shell variables in a later commit, but the earlier commit stays in history.
+f52934dc4ff183ad11b924451a18767ab1a31c11:examples/hono-postgres/README.md:curl-auth-header:30
+f52934dc4ff183ad11b924451a18767ab1a31c11:docs/guides/getting-started.md:curl-auth-header:628
+f52934dc4ff183ad11b924451a18767ab1a31c11:docs/guides/getting-started.md:curl-auth-header:636
