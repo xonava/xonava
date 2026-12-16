@@ -73,7 +73,7 @@ function containsUserAttribute(node: unknown): boolean {
   if (typeof node !== "object" || node === null) return false
   if (Array.isArray(node)) return node.some(containsUserAttribute)
   const record = node as Record<string, unknown>
-  return Object.hasOwn(record, "userAttr") || containsUserAttribute(record.conditions)
+  return Object.hasOwn(record, "userAttr") || Object.values(record).some(containsUserAttribute)
 }
 
 export interface PublicReadValidationInput {
