@@ -7,14 +7,14 @@
 export type JsonSchema = boolean | { readonly [keyword: string]: unknown }
 
 /** Keywords that describe but never constrain an instance. */
-const ANNOTATIONS: ReadonlySet<string> = new Set(["description", "title", "default", "example", "examples", "contentMediaType", "contentSchema", "$comment"])
-const ASSERTIONS: ReadonlySet<string> = new Set([
+const annotations = (): ReadonlySet<string> => new Set(["description", "title", "default", "example", "examples", "contentMediaType", "contentSchema", "$comment"])
+const assertions = (): ReadonlySet<string> => new Set([
   "$ref", "type", "enum", "const", "properties", "required", "additionalProperties", "items", "oneOf", "allOf",
   "minimum", "maximum", "minLength", "maxLength", "pattern", "format", "minItems", "maxItems",
 ])
 /** `format` values that are asserted; the others are annotations. */
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i
+const uuidPattern = (): RegExp => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const dateTimePattern = (): RegExp => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i
 
 export interface JsonSchemaContext {
   /** Resolves a local `$ref` (`#/components/schemas/Name`). */
@@ -46,7 +46,7 @@ export function unsupportedSchemaKeywords(schema: JsonSchema, path = "#"): strin
   if (typeof schema === "boolean") return []
   const problems: string[] = []
   for (const [keyword, value] of Object.entries(schema)) {
-    if (ASSERTIONS.has(keyword) || ANNOTATIONS.has(keyword) || keyword.startsWith("x-")) {
+    if (assertions().has(keyword) || annotations().has(keyword) || keyword.startsWith("x-")) {
       const sub = keyword === "properties" && isObject(value) ? Object.entries(value).map(([name, child]) => [`${path}/properties/${name}`, child] as const)
         : keyword === "items" || keyword === "additionalProperties" ? [[`${path}/${keyword}`, value] as const]
         : (keyword === "oneOf" || keyword === "allOf") && Array.isArray(value) ? value.map((child, index) => [`${path}/${keyword}/${String(index)}`, child] as const)
@@ -62,7 +62,7 @@ export function unsupportedSchemaKeywords(schema: JsonSchema, path = "#"): strin
 /** The reasons `instance` does not satisfy `schema`; empty when it does. */
 export function validateJsonSchema(schema: JsonSchema, instance: unknown, context: JsonSchemaContext, path = "$"): string[] {
   if (typeof schema === "boolean") return schema ? [] : [`${path}: no value is allowed here`]
-  const unsupported = Object.keys(schema).filter((keyword) => !ASSERTIONS.has(keyword) && !ANNOTATIONS.has(keyword) && !keyword.startsWith("x-"))
+  const unsupported = Object.keys(schema).filter((keyword) => !assertions().has(keyword) && !annotations().has(keyword) && !keyword.startsWith("x-"))
   if (unsupported.length > 0) throw new Error(`${path}: schema keyword "${unsupported[0]!}" is not supported by the harness`)
   const problems: string[] = []
   if (typeof schema.$ref === "string") {
@@ -84,8 +84,8 @@ export function validateJsonSchema(schema: JsonSchema, instance: unknown, contex
     if (typeof schema.minLength === "number" && instance.length < schema.minLength) problems.push(`${path}: shorter than ${String(schema.minLength)}`)
     if (typeof schema.maxLength === "number" && instance.length > schema.maxLength) problems.push(`${path}: longer than ${String(schema.maxLength)}`)
     if (typeof schema.pattern === "string" && !new RegExp(schema.pattern, "u").test(instance)) problems.push(`${path}: does not match ${schema.pattern}`)
-    if (schema.format === "uuid" && !UUID.test(instance)) problems.push(`${path}: not a UUID`)
-    if (schema.format === "date-time" && !DATE_TIME.test(instance)) problems.push(`${path}: not a date-time`)
+    if (schema.format === "uuid" && !uuidPattern().test(instance)) problems.push(`${path}: not a UUID`)
+    if (schema.format === "date-time" && !dateTimePattern().test(instance)) problems.push(`${path}: not a date-time`)
   }
   if (Array.isArray(instance)) {
     if (typeof schema.minItems === "number" && instance.length < schema.minItems) problems.push(`${path}: fewer than ${String(schema.minItems)} items`)
