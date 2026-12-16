@@ -2,6 +2,7 @@
 // from the built packages, with every route kind, an authenticated surface, optimistic concurrency, search and rate limits. Changing the
 // framework's generated contract changes this document, and the baseline must change with it.
 import { z } from "zod"
+import { createAnonymousPrincipal, defineAbacModule } from "@xonava/core/domain"
 import { defineEntity } from "@xonava/core/entity"
 
 const FIELDS = {
@@ -30,6 +31,22 @@ function bindings(path, moduleKey, actions) {
       authorizationPlanKey: "policy",
     }]
   }))
+}
+
+/** A route compiled `public`: anonymous, with the scope taken from a compiled resolver. */
+function publicBindings(path, moduleKey, actions) {
+  return Object.fromEntries(actions.map((action) => [action, {
+    routeKey: `public.${action}`, definitionVersion: 1, transport: "http", method: ACTIONS[action],
+    pathTemplate: action === "detail" ? `${path}/:id` : path, exposure: "public", operationKey: `${moduleKey}.${action}`,
+    scopeResolution: { kind: "resolver", resolverKey: "directory", allowedTargetKinds: ["tenant"] },
+    anonymousPrincipal: { allowed: true, principal: createAnonymousPrincipal() }, inputPolicy: {}, outputPolicy: {},
+    mutation: { allowed: false }, authorizationPlanKey: "policy",
+  }]))
+}
+
+const PUBLIC_POLICY = {
+  source: { policyId: "published", scopeType: "tenant_default" }, moduleKey: "shop.articles", effect: "allow", priority: 1,
+  payload: { actions: ["read"], capabilities: [], conditions: { version: 2, systemScope: { logic: "AND", conditions: [{ field: "status", operator: "equals", value: "open" }] }, userFilters: { logic: "AND", conditions: [] } } },
 }
 
 function entity(moduleKey, name, overrides = {}) {
@@ -87,7 +104,22 @@ export function generateFixtureDocument(library) {
     routeBindings: bindings("/catalog", "shop.catalog", ["list", "detail"]),
     scope: { scope: "tenant" },
   }
-  return library.generateOpenApiDocument({ resources: [orders, catalog], operations: operations(library) }, {
+  // A public list: an anonymous policy, an explicit projection and query limits; nothing else of the entity is documented for it.
+  const rateLimit = { max: 60, timeWindow: "1 minute", consistency: "best-effort" }
+  const articles = {
+    definition: entity("shop.articles", "article", {
+      routes: { detail: false, create: false, update: false, delete: false },
+      rateLimit: { list: rateLimit },
+      publicRead: {
+        catalog: defineAbacModule({ moduleKey: "shop.articles", actions: ["read"], capabilities: [], fields: { status: { key: "status", type: "string", operators: ["equals"] } } }),
+        list: { policies: [PUBLIC_POLICY], fields: ["id", "name", "quantity"], limits: { maxPageSize: 25, maxOffset: 100, maxPredicateNodes: 8, maxSortFields: 2 } },
+      },
+      searchableColumns: undefined,
+    }),
+    routeBindings: publicBindings("/articles", "shop.articles", ["list"]),
+    scope: { scope: "tenant" },
+  }
+  return library.generateOpenApiDocument({ resources: [orders, catalog, articles], operations: operations(library) }, {
     title: "Fixture API",
     version: "1.0.0",
     description: "The contract the OpenAPI baseline check holds the framework to.",
