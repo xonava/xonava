@@ -63,3 +63,4 @@ jobs:
       - run: npm run typecheck:examples
       - run: npm run build:examples
       - run: npm run test:examples
+      - run: npm run test:examples:installed

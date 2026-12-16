@@ -47,6 +47,7 @@
     "typecheck:examples": "npm run typecheck:example --workspaces --if-present",
     "lint:examples": "npm run lint:example --workspaces --if-present",
     "test:examples": "npm run test:example --workspaces --if-present",
+    "test:examples:installed": "node scripts/verification/verifyInstalledExample.mjs",
     "test:integration:pg": "npm run test:integration:pg -w @xonava/testing",
     "test:integration:d1": "npm run test:integration:d1 -w @xonava/testing",
     "test:integration:mysql": "npm run test:integration:mysql -w @xonava/testing",

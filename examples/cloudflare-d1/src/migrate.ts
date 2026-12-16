@@ -15,6 +15,8 @@ async function sqlFiles(directory: string): Promise<string[]> {
 // D1 runs one statement per `exec`, and the migration files hold one statement per line.
 const statements = (sql: string): string[] => sql.split("\n").map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("--"))
 
+// TEMPORARY workaround: it goes away when the framework's D1 migrations stop altering tables that a later file creates, and
+// this whole file is replaced by `xonava migrate apply`.
 // 0003, 0005 and 0007 alter the `jobs` and `schedules` tables, which 0010 creates later with those changes already in place.
 const TABLE_NOT_YET_CREATED = /no such table: (main\.)?(jobs|schedules)/i
 

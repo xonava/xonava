@@ -29,6 +29,7 @@ repository needs (`esbuild`, and `workerd` for the local D1 runtime) are approve
 | `npm run test:mutation` | Stryker mutation testing of core and adapters. Enforcing: exits non-zero below the gate (core 80 %, adapters 70 %). It is not part of `npm test` or any verify script |
 | `npm run verify:docs` | Checks documentation links, public import paths, and canonical references |
 | `npm run verify:examples` | Checks that the examples import only public exports, are private and pinned, and that every code block of the getting-started guide is copied from them |
+| `npm run test:examples:installed` | Packs the three packages, installs the tarballs with a copy of `examples/hono-postgres` into a fresh directory outside the workspace, then typechecks and tests it there. Fails if a package's `files` or `exports` omit something the example needs. Needs `DATABASE_URL` |
 | `npm run build:examples`, `typecheck:examples`, `lint:examples`, `test:examples` | Build, type-check, lint and test the applications under `examples/`. Run `npm run build` first: they consume the built packages. `test:examples` needs `DATABASE_URL` (a throwaway PostgreSQL database) |
 | `npm run bench` | Runs the hot-path benchmarks and fails when one is more than 25 % slower than `benchmarks/baseline.json`. Not part of `npm test`. |
 
