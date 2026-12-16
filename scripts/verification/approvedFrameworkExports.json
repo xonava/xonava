@@ -54,6 +54,7 @@
       "./fetch",
       "./hono",
       "./http",
+      "./migrate",
       "./mysql-certificate",
       "./next",
       "./openapi",
