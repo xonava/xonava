@@ -77,3 +77,7 @@ The override is a second overload: `include` is then a plain string list, checke
 ## What the client needs at runtime
 
 The client reads compiled definitions and route bindings, the same objects the server mounts. Import them from a module the browser can load, or build the client on the server or in a worker. `describeCrudClient(resources)` lists the operations the client exposes (path, method, idempotency policy, version header, outcomes), which is what the agreement test compares with the document.
+
+## Custom operations and hand-written endpoints
+
+`createOperationClient` in `@xonava/adapters/client` is the same client for routes declared with `defineRouteContract` (see [declare route contracts](../guides/declare-route-contracts.md)). It shares the transport, the `Idempotency-Key` and `If-Match` behaviour and the error handling above; each method takes `{ params, query, body }` as the contract declares them and `{ signal, idempotencyKey?, version? }`, and its input, output and error codes are inferred from the contract.

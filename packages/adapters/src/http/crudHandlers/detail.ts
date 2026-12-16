@@ -12,10 +12,8 @@ import {
   resolveFieldReadOverrides,
   NotFoundError,
 } from "@xonava/core/domain"
-import {
-  frameworkJson,
-  createFrameworkErrorHandler,
-} from "../handleFrameworkCoreError"
+import { frameworkJson } from "../handleFrameworkCoreError"
+import { frameworkErrorResponse } from "../requestErrorReporter"
 import { resolveRequestMetadata } from "../requestBody"
 import { resolveReadConsistencyRoute } from "@xonava/core/entity"
 import { assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
@@ -34,7 +32,6 @@ import {
   withScopedPersistence,
 } from "./shared"
 
-const frameworkErrorHandler = createFrameworkErrorHandler()
 
 export function createDetailHandler<
   TRow extends SelectableRow,
@@ -222,7 +219,7 @@ export function createDetailHandler<
         : result
       return applyReadSourceHeaders(withReadMetadata(frameworkJson(body), requestMetadata), readReport)
     } catch (error) {
-      return frameworkErrorHandler(error, requestMetadata)
+      return frameworkErrorResponse(error, request, requestMetadata)
     }
   }
 }

@@ -18,6 +18,18 @@ export interface PgFrameworkSchemaVersionOptions extends FrameworkSchemaVersionO
 }
 
 /**
+ * The migration ids recorded in the framework schema version table, or null when the table does not exist. This is the one reading
+ * of "applied" that the schema check and `xonava migrate` share.
+ */
+export async function readPgFrameworkMigrations(client: PgSchemaVersionClient, options: Pick<PgFrameworkSchemaVersionOptions, "schema" | "table"> = {}): Promise<readonly string[] | null> {
+  const schema = frameworkIdentifier("PostgreSQL", options.schema ?? "public", "schema name")
+  const table = frameworkIdentifier("PostgreSQL", options.table ?? FRAMEWORK_SCHEMA_VERSION_TABLE, "table name")
+  const found = await client.query("SELECT to_regclass(format('%I.%I', $1::text, $2::text)) IS NOT NULL AS present", [schema, table])
+  const present = (found.rows[0] as { present?: unknown } | undefined)?.present === true
+  return present ? (await client.query(`SELECT migration_id FROM "${schema}"."${table}"`)).rows.map((row) => String((row as { migration_id: unknown }).migration_id)) : null
+}
+
+/**
  * Reads the framework schema version table and throws a ConfigurationError naming the reference migrations that are not recorded
  * (by default every migration in {@link PG_FRAMEWORK_MIGRATIONS}), or saying that the table itself is missing.
  */
@@ -25,11 +37,7 @@ export async function assertPgFrameworkSchemaVersion(client: PgSchemaVersionClie
   const schema = frameworkIdentifier("PostgreSQL", options.schema ?? "public", "schema name")
   const table = frameworkIdentifier("PostgreSQL", options.table ?? FRAMEWORK_SCHEMA_VERSION_TABLE, "table name")
   const required = requiredFrameworkMigrations("PostgreSQL", options.requiredMigrations, PG_FRAMEWORK_MIGRATIONS)
-  const qualified = `${schema}.${table}`
-  const found = await client.query("SELECT to_regclass(format('%I.%I', $1::text, $2::text)) IS NOT NULL AS present", [schema, table])
-  const present = (found.rows[0] as { present?: unknown } | undefined)?.present === true
-  const applied = present ? (await client.query(`SELECT migration_id FROM "${schema}"."${table}"`)).rows.map((row) => (row as { migration_id: unknown }).migration_id) : null
-  assertAppliedFrameworkMigrations("PostgreSQL", qualified, required, applied)
+  assertAppliedFrameworkMigrations("PostgreSQL", `${schema}.${table}`, required, await readPgFrameworkMigrations(client, options))
   if (options.columns === true) await assertPgFrameworkSchemaColumns(client, options)
 }
 

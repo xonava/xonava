@@ -1,5 +1,6 @@
 import type { HttpRequestMetadata } from "../http/trustedClientIp"
 import { createFrameworkErrorHandler, frameworkJson } from "../http/handleFrameworkCoreError"
+import { createApiDocsHandlers, type ApiDocsOptions } from "../http/apiDocs"
 import { crudHttpRoutes, invokeHttpHandler, setAdapterHttpMetadata, type HttpAdapterOptions, type HttpCrudHandlers, type HttpHandler } from "../http/frameworkAdapter"
 
 /** Structural match for the second argument Next.js 15+ passes to App Router route handlers. */
@@ -63,4 +64,19 @@ export function createNextCrudRoutes(handlers: HttpCrudHandlers, options: NextCr
     collection: { GET: collection.GET!, POST: collection.POST! },
     item: { GET: item.GET!, PATCH: item.PATCH!, DELETE: item.DELETE! },
   }
+}
+
+export interface NextApiDocsRoutes {
+  page: { GET: NextRouteHandler }
+  json: { GET: NextRouteHandler }
+}
+
+/**
+ * Serves the OpenAPI document and a docs page. Off unless the route files exist and export these handlers.
+ * app/docs/route.ts: export const { GET } = docs.page. app/docs/openapi.json/route.ts: export const { GET } = docs.json.
+ * `access` is required: `{ authenticate }` (the API's own check) or `{ public: true }`.
+ */
+export function createNextApiDocsRoutes(options: ApiDocsOptions & NextAdapterOptions): NextApiDocsRoutes {
+  const handlers = createApiDocsHandlers(options)
+  return { page: { GET: createNextRouteHandler(handlers.page, options) }, json: { GET: createNextRouteHandler(handlers.json, options) } }
 }

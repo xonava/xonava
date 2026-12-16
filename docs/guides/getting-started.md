@@ -745,6 +745,7 @@ const idempotency = <TResult>() => createDrizzleD1IdempotencyStore<TResult>(crea
 
 - [Ownership for non-staff users](ownership.md): field projection, write allowlists and what `skipCapabilityCheck` skips
 - [Build a standalone application without tenants](standalone-application.md): platform scope, fixed route scope, ABAC, jobs and workflows
+- [Serve your API docs and guard the contract](serve-api-docs.md): serve the OpenAPI document and a docs page behind one opt-in, and fail CI on an undeclared breaking change
 - [Store uploaded files without orphans](durable-uploads.md): reservation, upload, finalize and cleanup across the database and the object store
 - [Fill a form with data from another module](supporting-reads.md): a read-only supporting endpoint admitted by the parent action
 - [Declare an entity once](declare-an-entity-once.md): every part `defineDrizzleEntity` derives, and the hand-written form

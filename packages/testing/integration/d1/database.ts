@@ -18,7 +18,7 @@ export interface D1Fixture {
 }
 
 /** A local D1 database on Miniflare with nothing applied to it yet. */
-async function openBareD1(persistPath?: string): Promise<D1Fixture> {
+export async function openBareD1(persistPath?: string): Promise<D1Fixture> {
   const mf = new Miniflare({
     modules: true,
     script: ASYNC_D1_WORKER_SCRIPT,

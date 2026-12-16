@@ -11,6 +11,7 @@ An operator action lists, inspects, retries, cancels or prunes jobs, workflow in
 | jobs | `jobs.list`, `jobs.get` | `jobs.retry`, `jobs.cancel`, `jobs.prune`, `jobs.prune-progress` |
 | workflows | `workflows.list`, `workflows.get` | `workflows.retry`, `workflows.cancel`, `workflows.migrate`, `workflows.prune-signals` |
 | outbox | `outbox.list`, `outbox.get` | `outbox.retry`, `outbox.prune`, `outbox.prune-table` |
+| schema | `schema.status` | `schema.apply` |
 
 An action is a plain object with an `action` name and the fields of that action. An implementation MUST validate it before anything runs and MUST refuse, with a validation failure, an unknown action, an unknown or missing field, a malformed value, and a changing action whose `confirm` is not exactly `true`. Confirmation is part of the action, not of a front end: a caller that omits it is refused whatever tool it is.
 
@@ -52,3 +53,13 @@ A changing action writes an audit record (`admin.<action>`) in the operation's o
 ## Deadlines and cancellation
 
 Each action has a deadline (the configuration default or the caller's) and an abort signal. Both are checked before the store is called, between prune batches, and by drivers that honour them. A run cut short before a change leaves nothing changed; a prune that is cut short reports how far it got (`stoppedBy`), and the batches it had finished stay committed.
+
+## Framework schema actions
+
+`schema.status` and `schema.apply` administer the framework's own tables (the migrations shipped in `@xonava/adapters`), never the application's. They are operator actions like the rest: authorized by the application, run as `xonava.admin.schema.status` and `xonava.admin.schema.apply`, and `schema.apply` needs `confirm: true` and a mutation authority plan.
+
+- Both take no fields (`schema.apply` takes `confirm`). The resource is `framework-schema`.
+- `schema.status` returns the dialect, a state (`current`, `pending`, `uninitialised`, `unversioned`, `ahead`, `inconsistent`), every shipped migration with whether it is recorded in `xonava_schema_version`, the pending and unknown ids, and, for a current schema, whether the live columns match. The recorded versions are the only notion of "applied".
+- `schema.apply` applies the pending migrations in order and stops at the first failure. It MUST refuse (`applied: false`, nothing changed) when another applier holds the lock (`SCHEMA_LOCKED`), when the database holds a migration this version does not ship (`SCHEMA_AHEAD`, a downgrade), when framework tables exist with no version record on a database whose files are not re-runnable (`SCHEMA_UNVERSIONED`), or when the records are out of order (`SCHEMA_INCONSISTENT`). A failed migration returns `MIGRATION_FAILED` with the id and message; a signal or deadline between migrations stops with `ABORTED` or `DEADLINE`. It never throws after it has changed something.
+- The migrator runs on its own connection, outside the operation's transaction: DDL is not transactional on MySQL, and a pool connection in a transaction cannot hold a session lock. The audit record is therefore written after the apply, in the operation's transaction (on D1, as the atomic batch), and carries the result. If that audit write fails the command fails although the schema changed; run `migrate status` to see it.
+- On an empty database the first apply is audited too: the sink writes after the apply, and the framework audit table (`audit_records`, `audit` on MySQL) now exists. A sink that writes to a table the framework migrations do not create (a custom audit table) fails on a database that does not hold it yet; create that table first.

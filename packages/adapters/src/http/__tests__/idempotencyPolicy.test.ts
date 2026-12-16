@@ -4,13 +4,13 @@ import { MAX_IDEMPOTENCY_KEY_LENGTH } from "../idempotency"
 import { bodyOf, idempotentConfig, makeWrite, passthroughSchema, scriptedPort } from "./writeHandlerHarness"
 
 const spy = vi.hoisted(() => ({ errors: [] as unknown[] }))
-vi.mock("../handleFrameworkCoreError", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../handleFrameworkCoreError")>()
+vi.mock("../requestErrorReporter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../requestErrorReporter")>()
   return {
     ...actual,
-    createFrameworkErrorHandler: (options?: Parameters<typeof actual.createFrameworkErrorHandler>[0]) => {
-      const inner = actual.createFrameworkErrorHandler(options)
-      return (error: unknown, metadata?: Parameters<typeof inner>[1]) => { spy.errors.push(error); return inner(error, metadata) }
+    frameworkErrorResponse: (error: unknown, request: Request, metadata?: Parameters<typeof actual.frameworkErrorResponse>[2]) => {
+      spy.errors.push(error)
+      return actual.frameworkErrorResponse(error, request, metadata)
     },
   }
 })

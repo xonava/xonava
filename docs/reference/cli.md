@@ -1,6 +1,6 @@
 # The `xonava` CLI
 
-`xonava` is the operations command line for jobs, workflows and outbox deliveries. It ships in `@xonava/adapters` (the `xonava` bin and the `@xonava/adapters/cli` subpath) and has no dependencies beyond Node 22: arguments are parsed with `node:util`. Core stays zero-dependency; the actions themselves live in [`@xonava/core/admin`](../spec/admin.md) and are runtime-neutral.
+`xonava` is the operations command line for jobs, workflows and outbox deliveries, and for the framework's own database schema (`migrate`, `doctor`). It ships in `@xonava/adapters` (the `xonava` bin and the `@xonava/adapters/cli` subpath) and has no dependencies beyond Node 22: arguments are parsed with `node:util`. Core stays zero-dependency; the actions themselves live in [`@xonava/core/admin`](../spec/admin.md) and are runtime-neutral.
 
 The CLI never talks to a database. It loads a config module that exports your composed application (its stores, operation environment, operator identity and authorization), and runs each command as an operation through those. Your authorization policies decide, your stores' fencing applies, and the action is audited.
 
@@ -59,8 +59,45 @@ Global flags: `--config <module>`, `--json`, `--timeout <duration>` (`500ms`, `3
 | `outbox retry <message-id>` | `--scope-id`, `--yes` | **confirm**; only `dead_lettered` deliveries; there is no outbox cancel |
 | `outbox prune` | `--ttl`, `--limit`, `--max-batches`, `--yes` | **confirm**; published delivery records |
 | `outbox prune-table` | `--older-than`, `--limit`, `--max-batches`, `--yes` | **confirm**; delivered rows of the outbox table |
+| `migrate status` | | lists the framework migrations and which are applied; exit 0 only when current, else 5 |
+| `migrate apply` | `--yes`, `--dry-run` | **confirm unless `--dry-run`**; applies the missing framework migrations, in order |
+| `doctor` | | checks the project's wiring; read-only; exit 0 when every check passes, 6 otherwise |
 
 Scopes: for jobs `--scope` is `tenant:<id>`, `platform` or `system` (a tenant operator is restricted to its own tenant); for workflows it is `tenant:<id>`, `platform:<key>`, `system:<key>` or `application:<key>`; outbox deliveries are filtered by `--scope-id` (`fscope:v1:...`).
+
+## Framework schema commands
+
+`migrate` and `doctor` administer the framework's own tables (the migrations shipped in `@xonava/adapters/migrations/<postgres|mysql|d1>`). They never apply your application's migrations. Add the migrator for your database to the config:
+
+```ts
+import { createPgSchemaMigrator } from "@xonava/adapters/migrate" // or createMySqlSchemaMigrator, createD1SchemaMigrator
+
+export default defineOperationsConfig({
+  // ...
+  schema: createPgSchemaMigrator({ pool: app.pgPool, schema: "public" }),
+})
+// What the code needs from the stores, for `xonava doctor` (all optional):
+export const project = { features: { jobs: true, workflows: true, childWorkflows: false, outbox: true }, entities: [Invoice], operations: [approveInvoice], readSources: [replica] }
+```
+
+`createMySqlSchemaMigrator({ pool, database? })` takes a `mysql2/promise` pool; `createD1SchemaMigrator({ database })` takes the D1 binding (use the same database as your D1 stores).
+
+**`migrate status`** prints each shipped migration as `applied` or `pending`, from the `xonava_schema_version` records (the records the compiled plan's schema check reads; there is no second notion of "applied"), and for a current schema compares the live columns with the shipped ones. States: `current`, `pending`, `uninitialised` (no framework tables), `unversioned` (framework tables but no version records), `ahead` (the database records a migration this CLI does not ship) and `inconsistent` (records out of order or with gaps). It exits 0 only when the schema is current, so a deploy script can gate on it.
+
+**`migrate apply --yes`** applies the pending migrations in order and stops at the first failure, naming the migration (`migration 0004_x failed: ...`, exit 1) and listing what was applied and what was not. Run it again after fixing the cause: only the pending migrations run. Without `--yes` it is refused (exit 2) before anything runs. `--dry-run` (with or without `--yes`) is a read: it prints the plan, applies nothing and writes no audit record for a change; it exits 0 when an apply would run (or has nothing to do) and 5 when it would be refused. Apply refuses (exit 5, nothing changed) when:
+
+- another applier holds the lock (`SCHEMA_LOCKED`);
+- the database holds a migration this CLI does not know (`SCHEMA_AHEAD`): a downgrade. Upgrade `@xonava/adapters` instead;
+- framework tables exist with no version record (`SCHEMA_UNVERSIONED`) on MySQL and D1, whose files cannot be re-run. Record the migrations the database already ran, then apply. PostgreSQL files are idempotent, so it re-runs them;
+- the records are out of order (`SCHEMA_INCONSISTENT`).
+
+A signal stops it between migrations (exit 130), a deadline likewise (exit 7). Each migration is applied once: PostgreSQL files are guarded and re-runnable; a MySQL file is not atomic (DDL commits implicitly), so after a failure in the middle of a file inspect the database before re-running (see [known limitations](../KNOWN-LIMITATIONS.md#framework-schema-commands)); a D1 file runs as one atomic batch. On PostgreSQL the shipped fixture schema name `framework_test` is replaced by the migrator's `schema`.
+
+**Locking.** PostgreSQL holds a session advisory lock (`pg_try_advisory_lock`) keyed by the schema; MySQL holds `GET_LOCK` keyed by the database; both are released when the apply ends and die with the connection if the process does. D1 has no session or advisory lock: the migrator takes a lease row in `xonava_schema_apply_lock` (one atomic compare-and-set, renewed before each migration, expiring after 10 minutes by default), which excludes other `xonava migrate apply` runs but not someone applying files by hand.
+
+**Authorization and audit.** `migrate status` and `migrate apply` are operator actions (`schema.status`, `schema.apply`), decided by your `authorize` policy like every other command. `apply` is privileged: it is a destructive mutation that needs `--yes` and a mutation authority plan, and it is audited as `admin.schema.apply` with the result (what was applied, what failed). A denied command exits 3 and the migrator is never called; a config without an audit sink refuses `apply` (exit 6) before anything changes. The migrator runs on its own connection, so the audit record is written after the schema changed, in the operation's transaction: if that write really fails, the command exits 1 although the schema changed. Run `migrate status`. The first apply on an empty database is audited and exits 0: the framework audit table is created by the apply, before the record is written. (Only a sink that writes to a table the framework migrations do not create, for example a custom audit table, fails there; create that table first.)
+
+**`doctor`** checks, in order: the config loads (`config`), the database answers and the schema status can be read (`database`), the framework schema is current (`schema`), the environment has an audit sink (`audit`), the provider's capabilities cover the entities and operations in `project` (durable codecs, atomic batch, interactive transactions, savepoints; `capabilities`), the read sources prove the read classes entities accept (`read-sources`), and the ports and sinks that jobs, workflows, child workflows and the outbox need exist (`features`). Each check prints `PASS`, `FAIL` or `SKIP` (nothing to compare), and every failure prints its fix. The database is read through `schema.status`, so the operator must be authorized for it. `doctor` never writes and never calls `schema.apply`. A config that cannot be loaded is the first failed check. It exits 0 when no check failed and 6 otherwise.
 
 ## Output and exit codes
 
@@ -78,8 +115,8 @@ Text output is a table or `key: value` lines. With `--json` exactly one JSON doc
 | 2 | usage or validation, including a missing `--yes` |
 | 3 | denied by the application's authorization |
 | 4 | not found |
-| 5 | not applied (the target was not in a state the change applies to) or conflict (for example a leased job without `--force`) |
-| 6 | configuration (the config module, a missing port, a missing audit sink) |
+| 5 | not applied (the target was not in a state the change applies to) or conflict (for example a leased job without `--force`); for `migrate`, a schema that is not current, or an apply that was refused |
+| 6 | configuration (the config module, a missing port, a missing audit sink); for `doctor`, any failed check |
 | 7 | deadline exceeded |
 | 8 | the operation pipeline reports a step failing after its transaction committed; do not retry blindly, `result` carries the outcome. A failed audit write is exit 1 and changes nothing |
 | 130 | interrupted |

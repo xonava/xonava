@@ -105,6 +105,11 @@ npm run test:crash:d1
 
 - `CI` (lint, typecheck, build, unit tests, docs and D1 checks, and an `examples` job that builds, type-checks and tests both examples with a PostgreSQL service) runs on every pull request into `dev` or `main`. Each merge runs it once, on the pull request.
 - The database suites (`Databases` workflow: PostgreSQL and MySQL integration, conformance, race and crash) run on pull requests into `main` and on manual dispatch, not on feature pull requests into `dev`. `Security` (gitleaks secret scan, Semgrep static analysis, and an `npm audit` of production dependencies) runs on every pull request into `dev` or `main`; the branch rules require it. Dependabot raises dependency alerts. For a change that touches database code, run the relevant integration tests locally with the commands above before opening the pull request.
+- The gitleaks scan reads every branch's full history, so a secret-looking value in any pushed commit fails every
+  pull request until it is resolved. Use low-entropy placeholders in code, tests and docs (pass demo tokens through
+  shell variables in `curl` examples). A real secret must be rotated, not ignored. A finding that is reviewed and
+  is not a secret, and that cannot be removed from history, is listed by fingerprint in `.gitleaksignore` with the
+  reason, in its own pull request.
 - `Nightly` (coverage, mutation slices, benchmarks, release-volume differentials) has no schedule: start it by hand before a release. `Release check` is manual only.
 - Superseded runs on a pull request are cancelled when you push again; runs on `dev` and `main` are never cancelled.
 
