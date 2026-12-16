@@ -8,6 +8,7 @@
   "adapters": [
     { "name": "adapters-http", "modules": ["http"] },
     { "name": "adapters-openapi", "modules": ["openapi"] },
+    { "name": "adapters-client-opentelemetry", "modules": ["client", "opentelemetry"] },
     { "name": "adapters-drizzle-pg-shared", "modules": ["drizzle-pg", "drizzle-shared"] },
     { "name": "adapters-drizzle-mysql-d1", "modules": ["drizzle-mysql", "drizzle-d1"] },
     { "name": "adapters-rest", "modules": ["cache", "cli", "express", "fastify", "fetch", "hono", "index.ts", "next", "openfeature", "repository", "server", "storage"] }
