@@ -1,10 +1,31 @@
 export { generateOpenApiDocument } from "./generateOpenApiDocument"
+export { contractSchema, compileContractSchema, isContractSchema } from "./contractSchema"
+export type { ContractJson, ContractNode, ContractSchema, ContractSchemaLike, InferContractObject, InferContractSchema } from "./contractSchema"
+export { defineRouteContract, isRouteContract } from "./routeContract"
+export type {
+  ContractErrors,
+  ContractParameters,
+  RouteBody,
+  RouteCodes,
+  RouteContract,
+  RouteContractInput,
+  RouteContractTypes,
+  RouteExample,
+  RouteExposure,
+  RouteMethod,
+  RouteOutput,
+  RouteParams,
+  RouteQuery,
+} from "./routeContract"
 export type {
   OpenApiCompiledInput,
+  OpenApiCrudExamples,
   OpenApiCrudResource,
   OpenApiDocument,
+  OpenApiExampleSet,
   OpenApiJson,
   OpenApiJsonObject,
+  OpenApiOperationInput,
   OpenApiOptions,
   OpenApiSecurityScheme,
   OpenApiServer,

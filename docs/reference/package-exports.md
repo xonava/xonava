@@ -35,7 +35,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/security` | Scope resolution and authorized execution plans (`createAuthorizedExecutionPlan`, `createUnrestrictedMutationPlan`); durable execution authority for deferred work (`DurableExecutionAuthorityV1`, `createDurableExecutionAuthority`, `deriveDurableExecutionAuthority`, `validateDurableExecutionAuthority`, `encodeDurableExecutionAuthority`, `decodeDurableExecutionAuthority`, `resolveRunAuthority`, `ExecutionAuthorityRevalidator`, `createFactBackedAuthorityRevalidator`) |
 | `@xonava/core/storage` | Attachment contract |
 | `@xonava/core/bootstrap` | Definition compilation, dependency/readiness/runtime plan, startup checks (`FrameworkStartupCheck`, `frameworkSchemaCheckKey`, `FRAMEWORK_SCHEMA_VERSION_CHECK_KEY`, the prefix of the per-datasource keys; `frameworkIdempotencyScopesCheckKey`, `isFrameworkIdempotencyScopesCheckKey`, `FRAMEWORK_IDEMPOTENCY_SCOPES_CHECK_KEY` for the legacy idempotency scope check), schema guards (`createSchemaGuard`, `withSchemaGuard`, `SchemaGuard`) |
-| `@xonava/core/serialization` | Canonical JSON, fingerprints, envelopes, codecs, versions |
+| `@xonava/core/serialization` | Canonical JSON, fingerprints, envelopes, codecs, versions, and `validateJsonSchema` / `unsupportedSchemaKeywords`: the validator of the JSON Schema subset that OpenAPI documents and route contracts use |
 
 ## Adapters
 
@@ -48,9 +48,9 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/adapters/fetch` | Dependency-free Fetch router for Bun, Deno and Cloudflare Workers |
 | `@xonava/adapters/next` | Next.js App Router route handlers (no `next` dependency) |
 | `@xonava/adapters/express` | Express 5 bindings for Fetch handlers and compiled CRUD routes |
-| `@xonava/adapters/openapi` | `generateOpenApiDocument`: an OpenAPI 3.1 document for the CRUD routes of compiled entity definitions |
+| `@xonava/adapters/openapi` | `generateOpenApiDocument`: an OpenAPI 3.1 document for the CRUD routes of compiled entity definitions and for the custom operations and hand-written endpoints declared with `defineRouteContract` (with `contractSchema`, `isRouteContract`, `compileContractSchema`), with checked `examples` |
 | `@xonava/adapters/cli` | The `xonava` command: `runCli`, `parseCommandLine`, `loadConfigModule`, `EXIT` codes; the package `bin` is `xonava` ([CLI reference](cli.md)) |
-| `@xonava/adapters/client` | `createCrudClient`: a typed Fetch client for the CRUD routes of compiled entity definitions, with automatic idempotency keys and `If-Match` versions and a typed `consistency` read option |
+| `@xonava/adapters/client` | `createCrudClient`: a typed Fetch client for the CRUD routes of compiled entity definitions, with automatic idempotency keys and `If-Match` versions and a typed `consistency` read option; `createOperationClient`: the same transport for routes declared with `defineRouteContract`, typed from the contract |
 | `@xonava/adapters/server` | Server-side composition/finalization; `TrustedPersistenceRouter` (`resolve`, `resolveRead`, `resolveSelected`) |
 | `@xonava/adapters/drizzle-pg` | PostgreSQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createPgLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `createPgReplicationLagPort`, `pgDatasourceCapabilities`, provider `readSource`; `bindPgAdminPorts` (operator-CLI ports over the operation's transaction) |
 | `@xonava/adapters/drizzle-mysql` | MySQL reference persistence/durability implementation; `defineDrizzleEntity`; `migrateLegacyIdempotencyScopes`, `createMySqlLegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `createMySqlReplicationLagPort`, `mySqlDatasourceCapabilities`, provider `readSource`; `bindMySqlAdminPorts` (operator-CLI ports over the operation's transaction) |

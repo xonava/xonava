@@ -54,6 +54,32 @@ export interface ErrorContext {
   readonly boundedStale?: boolean
 }
 
+function shape(name: string, status: number, description: string, codes: readonly string[], retryAfter?: ErrorShape["retryAfter"]): ErrorShape {
+  return retryAfter === undefined ? { name, status, description, codes } : { name, status, description, codes, retryAfter }
+}
+
+/** Every named error response the document knows. One name always means one status with one set of codes (sorted); `routeErrorShapes` reuses them by status and codes. */
+const KNOWN_SHAPES: readonly ErrorShape[] = [
+  shape("ValidationFailed", 400, "The request is invalid.", ["VALIDATION_ERROR"]),
+  shape("InvalidRequestKeyRequired", 400, "The request is invalid.", ["BAD_REQUEST", "INVALID_JSON", "REQUIRED_HEADER_MISSING", "VALIDATION_ERROR"]),
+  shape("InvalidRequest", 400, "The request is invalid.", ["BAD_REQUEST", "INVALID_JSON", "VALIDATION_ERROR"]),
+  shape("Unauthorized", 401, "The caller has no session.", ["UNAUTHORIZED"]),
+  shape("Forbidden", 403, "The caller may not do this.", ["CAPABILITY_REQUIRED", "FORBIDDEN"]),
+  shape("NotFound", 404, "The record does not exist in the caller's scope.", ["NOT_FOUND"]),
+  shape("Conflict", 409, "The write conflicts with the stored state or with an earlier use of the Idempotency-Key.", ["CONFLICT"]),
+  shape("VersionConflict", 409, "The write conflicts with the stored state or with an earlier use of the Idempotency-Key.", ["CONFLICT", "OPTIMISTIC_CONCURRENCY_FAILED"]),
+  shape("PayloadTooLarge", 413, "The request body is too large.", ["REQUEST_BODY_TOO_LARGE"]),
+  shape("BodyNotAccepted", 415, "The request has a body, which a delete does not accept.", ["BODY_NOT_ACCEPTED"]),
+  shape("UnsupportedMediaType", 415, "The request body is not UTF-8 JSON.", ["UNSUPPORTED_MEDIA_TYPE"]),
+  shape("PreconditionRequired", 428, "The If-Match header is required.", ["PRECONDITION_REQUIRED"]),
+  shape("TooManyRequests", 429, "The rate limit is exceeded.", ["RATE_LIMIT_EXCEEDED"], "sometimes"),
+  shape("InternalServerError", 500, "The server failed.", ["INTERNAL_SERVER_ERROR"]),
+  shape("ReadServiceUnavailable", 503, "The service is temporarily unavailable, or no replica can prove the requested lag bound right now. Retry after the delay.", ["CANCELLED", "READ_LAG_EXCEEDED", "READ_LAG_UNKNOWN", "SERVICE_UNAVAILABLE"], "always"),
+  shape("ServiceUnavailable", 503, "The service is temporarily unavailable.", ["CANCELLED", "SERVICE_UNAVAILABLE"], "always"),
+  shape("GatewayTimeout", 504, "The operation timed out.", ["TIMEOUT"]),
+]
+const knownShape = (name: string): ErrorShape => KNOWN_SHAPES.find((candidate) => candidate.name === name)!
+
 /**
  * The error statuses a CRUD handler can answer with for one action, each with the public codes it carries. This is the table
  * `docs/spec/openapi.md` states; the OpenAPI behaviour check in `@xonava/testing` holds the handlers to it.
@@ -62,32 +88,71 @@ export function errorShapes(context: ErrorContext): readonly ErrorShape[] {
   const { action } = context
   const write = action === "create" || action === "update" || action === "delete"
   const shapes: ErrorShape[] = []
-  const badRequestCodes = write
-    ? ["BAD_REQUEST", "INVALID_JSON", "VALIDATION_ERROR", ...(context.idempotencyRequired ? ["REQUIRED_HEADER_MISSING"] : [])]
-    : ["VALIDATION_ERROR"]
-  shapes.push({ name: !write ? "ValidationFailed" : context.idempotencyRequired ? "InvalidRequestKeyRequired" : "InvalidRequest", status: 400, description: "The request is invalid.", codes: badRequestCodes })
-  shapes.push({ name: "Unauthorized", status: 401, description: "The caller has no session.", codes: ["UNAUTHORIZED"] })
-  shapes.push({ name: "Forbidden", status: 403, description: "The caller may not do this.", codes: ["CAPABILITY_REQUIRED", "FORBIDDEN"] })
-  if (action !== "list" && action !== "create") shapes.push({ name: "NotFound", status: 404, description: "The record does not exist in the caller's scope.", codes: ["NOT_FOUND"] })
+  shapes.push(knownShape(!write ? "ValidationFailed" : context.idempotencyRequired ? "InvalidRequestKeyRequired" : "InvalidRequest"))
+  shapes.push(knownShape("Unauthorized"))
+  shapes.push(knownShape("Forbidden"))
+  if (action !== "list" && action !== "create") shapes.push(knownShape("NotFound"))
   if (write) {
-    const conflictCodes = action === "create" ? ["CONFLICT"] : ["CONFLICT", "OPTIMISTIC_CONCURRENCY_FAILED"]
-    shapes.push({ name: action === "create" ? "Conflict" : "VersionConflict", status: 409, description: "The write conflicts with the stored state or with an earlier use of the Idempotency-Key.", codes: conflictCodes })
-    shapes.push({ name: "PayloadTooLarge", status: 413, description: "The request body is too large.", codes: ["REQUEST_BODY_TOO_LARGE"] })
-    shapes.push({
-      name: action === "delete" ? "BodyNotAccepted" : "UnsupportedMediaType",
-      status: 415,
-      description: action === "delete" ? "The request has a body, which a delete does not accept." : "The request body is not UTF-8 JSON.",
-      codes: [action === "delete" ? "BODY_NOT_ACCEPTED" : "UNSUPPORTED_MEDIA_TYPE"],
-    })
+    shapes.push(knownShape(action === "create" ? "Conflict" : "VersionConflict"))
+    shapes.push(knownShape("PayloadTooLarge"))
+    shapes.push(knownShape(action === "delete" ? "BodyNotAccepted" : "UnsupportedMediaType"))
   }
-  if ((action === "update" || action === "delete") && context.versioned) shapes.push({ name: "PreconditionRequired", status: 428, description: "The If-Match header is required.", codes: ["PRECONDITION_REQUIRED"] })
-  if (context.rateLimited) shapes.push({ name: "TooManyRequests", status: 429, description: "The rate limit is exceeded.", codes: ["RATE_LIMIT_EXCEEDED"], retryAfter: "sometimes" })
-  shapes.push({ name: "InternalServerError", status: 500, description: "The server failed.", codes: ["INTERNAL_SERVER_ERROR"] })
-  shapes.push(context.boundedStale === true && !write
-    ? { name: "ReadServiceUnavailable", status: 503, description: "The service is temporarily unavailable, or no replica can prove the requested lag bound right now. Retry after the delay.", codes: ["CANCELLED", "READ_LAG_EXCEEDED", "READ_LAG_UNKNOWN", "SERVICE_UNAVAILABLE"], retryAfter: "always" }
-    : { name: "ServiceUnavailable", status: 503, description: "The service is temporarily unavailable.", codes: ["CANCELLED", "SERVICE_UNAVAILABLE"], retryAfter: "always" })
-  shapes.push({ name: "GatewayTimeout", status: 504, description: "The operation timed out.", codes: ["TIMEOUT"] })
+  if ((action === "update" || action === "delete") && context.versioned) shapes.push(knownShape("PreconditionRequired"))
+  if (context.rateLimited) shapes.push(knownShape("TooManyRequests"))
+  shapes.push(knownShape("InternalServerError"))
+  shapes.push(context.boundedStale === true && !write ? knownShape("ReadServiceUnavailable") : knownShape("ServiceUnavailable"))
+  shapes.push(knownShape("GatewayTimeout"))
   return shapes
+}
+
+/** What a declared route contract (a custom operation or a hand-written endpoint) says about the errors its route can answer with. */
+export interface RouteErrorContext {
+  /** The route is secured: a request without a session is refused with 401, and admission can refuse with 403. */
+  readonly authenticated: boolean
+  /** The route reads a path parameter, a query parameter or a body: a request that does not match is refused with 400 `VALIDATION_ERROR`. */
+  readonly hasInput: boolean
+  /** The route takes a JSON body: it can answer 400 `INVALID_JSON` and `BAD_REQUEST`, 413 and 415. */
+  readonly hasBody: boolean
+  readonly idempotencyRequired: boolean
+  /** The route needs `If-Match`: 428 without it, 409 `OPTIMISTIC_CONCURRENCY_FAILED` for a stale version. */
+  readonly versioned: boolean
+  readonly rateLimited: boolean
+  /** The codes the contract declares, by status. */
+  readonly declared: Readonly<Record<string, readonly string[]>>
+}
+
+const GENERIC_DESCRIPTIONS: Readonly<Record<number, string>> = {
+  404: "The resource does not exist.", 409: "The request conflicts with the stored state.", 422: "The request is well formed but the operation refuses it.",
+}
+
+/**
+ * The error responses of one declared route: the framework's own statuses for what the contract declares (a session, a body, an
+ * idempotency key, a version, a rate limit) plus the codes the contract adds. A status with the same codes as a CRUD response
+ * shares its name; any other combination is named after its status and codes, so one name always means one set of codes.
+ */
+export function routeErrorShapes(context: RouteErrorContext): readonly ErrorShape[] {
+  const codes = new Map<number, Set<string>>()
+  const add = (status: number, values: readonly string[]): void => {
+    const set = codes.get(status) ?? new Set<string>()
+    for (const value of values) set.add(value)
+    codes.set(status, set)
+  }
+  if (context.hasInput) add(400, knownShape("ValidationFailed").codes)
+  if (context.hasBody) { add(400, ["BAD_REQUEST", "INVALID_JSON"]); add(413, knownShape("PayloadTooLarge").codes); add(415, knownShape("UnsupportedMediaType").codes) }
+  if (context.idempotencyRequired) add(400, ["REQUIRED_HEADER_MISSING"])
+  if (context.authenticated) { add(401, knownShape("Unauthorized").codes); add(403, knownShape("Forbidden").codes) }
+  if (context.versioned) { add(409, knownShape("VersionConflict").codes); add(428, knownShape("PreconditionRequired").codes) }
+  if (context.rateLimited) add(429, knownShape("TooManyRequests").codes)
+  add(500, knownShape("InternalServerError").codes)
+  add(503, knownShape("ServiceUnavailable").codes)
+  add(504, knownShape("GatewayTimeout").codes)
+  for (const [status, declared] of Object.entries(context.declared)) add(Number(status), declared)
+  return [...codes.entries()].sort(([left], [right]) => left - right).map(([status, set]) => {
+    const sorted = [...set].sort()
+    const known = KNOWN_SHAPES.find((candidate) => candidate.status === status && candidate.codes.length === sorted.length && candidate.codes.every((code, index) => code === sorted[index]))
+    if (known !== undefined) return known
+    return shape(`Error${String(status)}_${sorted.join("_")}`, status, GENERIC_DESCRIPTIONS[status] ?? "The request failed.", sorted, status === 503 ? "always" : status === 429 ? "sometimes" : undefined)
+  })
 }
 
 const REQUEST_ID_HEADERS: OpenApiJsonObject = {

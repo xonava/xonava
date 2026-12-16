@@ -1,4 +1,6 @@
 export { createCrudClient, serializeListQuery } from "./createCrudClient"
+export { createOperationClient } from "./createOperationClient"
+export type { OperationArgs, OperationCallOptions, OperationClient, OperationContracts, OperationFailure, OperationInput, OperationMethod, OperationResult, OperationStandardCode } from "./operationTypes"
 export { CrudClientMisuseError, CrudClientTransportError } from "./errors"
 export { describeCrudClient } from "./operations"
 export type { CrudClientOperation, CrudClientOutcome } from "./operations"
