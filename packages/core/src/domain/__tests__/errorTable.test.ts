@@ -131,6 +131,31 @@ describe("the remedy property", () => {
   })
 })
 
+describe("PublicBusinessError overrides", () => {
+  it("makes the application values read-only, enumerable own properties", () => {
+    const error = new PublicBusinessError({ publicCode: "OUT_OF_STOCK", publicMessage: "Out of stock" })
+    for (const key of ["safeMessage", "publicCode"] as const) {
+      expect(Object.getOwnPropertyDescriptor(error, key)).toMatchObject({ enumerable: true, writable: false, configurable: false })
+    }
+  })
+
+  it("refuses a code that is not a string even when it prints like a valid one", () => {
+    const lookalike = { toString: () => "OUT_OF_STOCK" }
+    expect(() => new PublicBusinessError({ publicCode: lookalike as never, publicMessage: "Out of stock" })).toThrow(/publicCode must match/)
+  })
+})
+
+describe("InvalidPolicyConfigurationError", () => {
+  it("carries the optional catalog fields only when given", () => {
+    const bare = new errors.InvalidPolicyConfigurationError("bad", { moduleKey: "m", policyId: null, issues: [] })
+    expect(bare.catalogModuleKey).toBeUndefined()
+    expect(bare.missingFields).toBeUndefined()
+    const full = new errors.InvalidPolicyConfigurationError("bad", { moduleKey: "m", policyId: "p", issues: [], catalogModuleKey: "c", missingFields: ["f"] })
+    expect(full.catalogModuleKey).toBe("c")
+    expect(full.missingFields).toStrictEqual(["f"])
+  })
+})
+
 describe("PublicBusinessError input", () => {
   const ok = { publicCode: "OUT_OF_STOCK", publicMessage: "Out of stock" }
   it("accepts the shortest and longest allowed codes and rejects outside them", () => {
