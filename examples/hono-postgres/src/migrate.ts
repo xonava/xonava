@@ -1,27 +1,22 @@
 // --8<-- migrate
 import { readdir, readFile } from "node:fs/promises"
-import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { createPgSchemaMigrator } from "@xonava/adapters/migrate"
 import type { Pool } from "pg"
 
-// The framework's reference migrations ship inside @xonava/adapters, next to its compiled code.
-const frameworkMigrations = join(dirname(createRequire(import.meta.url).resolve("@xonava/adapters")), "..", "migrations", "postgres")
 const appMigrations = join(dirname(fileURLToPath(import.meta.url)), "..", "migrations")
 
-async function sqlFiles(directory: string): Promise<string[]> {
-  return (await readdir(directory)).filter((name) => name.endsWith(".sql")).sort().map((name) => join(directory, name))
-}
-
 /**
- * Applies the framework's migrations, then the application's, in file order. Every statement is safe to re-run.
- * The shipped files are written against the schema `framework_test`; this application keeps everything in `schema`
- * (default `public`), which the connection's `search_path` must also name for the application's own table.
+ * Applies the framework's own migrations with its migrator (the same one `xonava migrate apply` runs), then this
+ * application's. The migrator takes a lock, applies only what is missing and never touches your tables.
+ * `schema` is where everything lives (default `public`); the connection's `search_path` must name it for the application's table.
  */
 export async function migrate(pool: Pool, schema = "public"): Promise<void> {
-  for (const file of await sqlFiles(frameworkMigrations)) {
-    await pool.query((await readFile(file, "utf8")).replaceAll("framework_test", schema))
-  }
-  for (const file of await sqlFiles(appMigrations)) await pool.query(await readFile(file, "utf8"))
+  const result = await createPgSchemaMigrator({ pool, schema }).apply()
+  if (result.failed !== undefined) throw new Error(`framework migration ${result.failed.id} failed: ${result.failed.message}`)
+  if (!result.applied && result.remaining.length > 0) throw new Error(`framework schema not applied: ${result.reason ?? "refused"}`)
+  const files = (await readdir(appMigrations)).filter((name) => name.endsWith(".sql")).sort()
+  for (const file of files) await pool.query(await readFile(join(appMigrations, file), "utf8"))
 }
 // --8<-- end

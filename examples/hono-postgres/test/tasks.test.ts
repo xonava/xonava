@@ -18,8 +18,10 @@ const logins: Record<string, VerifiedLogin> = {
 }
 
 const pool = new pg.Pool({ connectionString, options: `-c search_path=${SCHEMA}` })
+const reported: unknown[] = []
 const app = createApp({
   pool,
+  reportError: (error) => reported.push(error),
   async verifyLogin(request) {
     return logins[request.headers.get("authorization")?.replace(/^Bearer /, "") ?? ""]
   },
@@ -148,5 +150,17 @@ describe("complete operation", () => {
   it("does not find a task of another tenant", async () => {
     const task = await createTask("alice", "acme only")
     expect((await call("carol", "POST", `/tasks/${task.id}/complete`, {})).status).toBe(404)
+  })
+})
+
+describe("error reporting", () => {
+  it("reports a 403 refusal to the application while the client only sees the generic envelope", async () => {
+    const task = await createTask("alice", "reported")
+    reported.length = 0
+    const response = await call("bob", "POST", `/tasks/${task.id}/complete`, {})
+    expect(response.status).toBe(403)
+    expect(reported).toHaveLength(1)
+    expect(reported[0]).toBeInstanceOf(Error)
+    expect(await response.text()).not.toContain((reported[0] as Error).message)
   })
 })

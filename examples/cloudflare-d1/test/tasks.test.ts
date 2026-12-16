@@ -1,3 +1,4 @@
+import type { Readable } from "node:stream"
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { expectAbacDecision } from "@xonava/testing/abac"
@@ -6,7 +7,10 @@ import { migrate } from "../src/migrate.js"
 
 // The Worker is the bundle that `wrangler deploy` ships (dist/worker.js, built by `npm run build:example`), running on
 // Miniflare with a fresh local D1 database. Members are the demo tokens of src/worker.ts; carol belongs to another tenant.
+// The Worker reports with console.error (src/worker.ts); workerd writes that to stderr, which the suite collects.
+const stderr: string[] = []
 const mf = new Miniflare({
+  handleRuntimeStdio: (_stdout: unknown, err: Readable) => { err.on("data", (chunk: Buffer) => stderr.push(String(chunk))) },
   modules: true,
   scriptPath: "dist/worker.js",
   compatibilityDate: "2025-09-01",
@@ -133,5 +137,15 @@ describe("complete operation", () => {
   it("does not find a task of another tenant", async () => {
     const task = await createTask("alice", "acme only")
     expect((await call("carol", "POST", `/tasks/${task.id}/complete`, {})).status).toBe(404)
+  })
+})
+
+describe("error reporting", () => {
+  it("reports a 403 refusal to the application's reporter", async () => {
+    const task = await createTask("alice", "reported")
+    const before = stderr.join("").length
+    expect((await call("bob", "POST", `/tasks/${task.id}/complete`, {})).status).toBe(403)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(stderr.join("").slice(before)).toMatch(/forbidden/i)
   })
 })

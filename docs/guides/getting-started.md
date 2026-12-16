@@ -70,7 +70,7 @@ src/authorization.ts            the ABAC catalog, the ownership policy and the a
 src/session.ts                  the trusted session and the route bindings
 src/completeTask.ts             the custom operation and its HTTP handler
 src/app.ts                      persistence and routes, as a Hono app
-src/migrate.ts                  applies the framework's and your migrations
+src/migrate.ts                  applies the framework's migrations, then yours
 src/server.ts                   starts the app on Node
 test/tasks.test.ts              tests against a real database
 ```
@@ -410,7 +410,7 @@ const runtime = {
 <!-- example: hono-postgres/src/app.ts#crud-routes -->
 ```ts
 // list, detail, create, update and delete under /tasks
-app.route("/tasks", createHonoCrudApp(CRUD(tasks, runtime)))
+app.route("/tasks", createHonoCrudApp(CRUD(tasks, runtime), adapter))
 ```
 
 | Route | What the framework enforces |
@@ -543,45 +543,40 @@ Mount the route next to the CRUD routes:
 
 <!-- example: hono-postgres/src/app.ts#operation-route -->
 ```ts
-app.post("/tasks/:id/complete", createHonoHandler(createCompleteTaskHandler(runtime)))
+app.post("/tasks/:id/complete", createHonoHandler(createCompleteTaskHandler(runtime), adapter))
 ```
 
 ## 8. Run the framework migrations
 
-<!-- changes-with: the `xonava migrate` command. Replace this whole section when it ships; nothing else in the guide depends on it. -->
-
-The framework keeps its own state in tables of your database: idempotency receipts today, and jobs, workflows, the outbox and more when you use them. The reference migrations ship in `@xonava/adapters` under `migrations/postgres/`, next to its compiled code. Apply them in file order, then your own. Every statement in them is safe to re-run. The shipped files are written against the schema `framework_test`; `migrate` replaces that name with the schema your application uses (`public` by default). See [apply the migrations first](../KNOWN-LIMITATIONS.md#apply-the-migrations-first) for what each file adds.
+The framework keeps its own state in tables of your database: idempotency receipts today, and jobs, workflows, the outbox and more when you use them. Its migrations ship in `@xonava/adapters`, and its schema migrator applies the missing ones in order, under a lock, and never touches your own tables. The application's migrations stay a separate step of yours. `migrate` runs the framework's first and then `migrations/0001_tasks.sql`. See [apply the migrations first](../KNOWN-LIMITATIONS.md#apply-the-migrations-first) for what each framework file adds.
 
 <!-- example: hono-postgres/src/migrate.ts#migrate -->
 ```ts
 import { readdir, readFile } from "node:fs/promises"
-import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { createPgSchemaMigrator } from "@xonava/adapters/migrate"
 import type { Pool } from "pg"
 
-// The framework's reference migrations ship inside @xonava/adapters, next to its compiled code.
-const frameworkMigrations = join(dirname(createRequire(import.meta.url).resolve("@xonava/adapters")), "..", "migrations", "postgres")
 const appMigrations = join(dirname(fileURLToPath(import.meta.url)), "..", "migrations")
 
-async function sqlFiles(directory: string): Promise<string[]> {
-  return (await readdir(directory)).filter((name) => name.endsWith(".sql")).sort().map((name) => join(directory, name))
-}
-
 /**
- * Applies the framework's migrations, then the application's, in file order. Every statement is safe to re-run.
- * The shipped files are written against the schema `framework_test`; this application keeps everything in `schema`
- * (default `public`), which the connection's `search_path` must also name for the application's own table.
+ * Applies the framework's own migrations with its migrator (the same one `xonava migrate apply` runs), then this
+ * application's. The migrator takes a lock, applies only what is missing and never touches your tables.
+ * `schema` is where everything lives (default `public`); the connection's `search_path` must name it for the application's table.
  */
 export async function migrate(pool: Pool, schema = "public"): Promise<void> {
-  for (const file of await sqlFiles(frameworkMigrations)) {
-    await pool.query((await readFile(file, "utf8")).replaceAll("framework_test", schema))
-  }
-  for (const file of await sqlFiles(appMigrations)) await pool.query(await readFile(file, "utf8"))
+  const result = await createPgSchemaMigrator({ pool, schema }).apply()
+  if (result.failed !== undefined) throw new Error(`framework migration ${result.failed.id} failed: ${result.failed.message}`)
+  if (!result.applied && result.remaining.length > 0) throw new Error(`framework schema not applied: ${result.reason ?? "refused"}`)
+  const files = (await readdir(appMigrations)).filter((name) => name.endsWith(".sql")).sort()
+  for (const file of files) await pool.query(await readFile(join(appMigrations, file), "utf8"))
 }
 ```
 
-The example wraps it in a one-file command (`src/migrateCli.ts`, run as `npm run migrate`). The migrations are reference DDL, not a managed migration tool: for a long-lived database, keep the files you applied under version control and apply later releases' new files the same way. [Persistence setup](persistence-setup.md) and [known limitations](../KNOWN-LIMITATIONS.md) say what each release adds.
+The example wraps it in a one-file command (`src/migrateCli.ts`, run as `npm run migrate`). Your own migrations are plain SQL files you keep under version control; apply later releases' framework migrations by running the migrator again. [Persistence setup](persistence-setup.md) and [known limitations](../KNOWN-LIMITATIONS.md) say what each release adds.
+
+The migrator is the same one the operations command line runs. Once you add it to an operations config as `schema: createPgSchemaMigrator({ pool })` (see the [CLI reference](../reference/cli.md#framework-schema-commands)), `xonava migrate status` shows what is applied, `xonava migrate apply --yes` applies the rest in a deployment step (add `--dry-run` first to see the plan), and `xonava doctor` checks that the wiring matches the database: the schema is current, the audit sink exists, and the persistence provider can do what your entities and operations need. `doctor` only reads. Run the CLI with a database user that may create tables, and give the application's runtime user less.
 
 ## 9. Run it
 
@@ -603,6 +598,8 @@ const demoMembers: Record<string, VerifiedLogin> = {
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })
 const app = createApp({
   pool,
+  // Send this to your logging or error tracking; the response to the client stays a generic envelope.
+  reportError: (error) => console.error(error),
   async verifyLogin(request) {
     const token = request.headers.get("authorization")?.replace(/^Bearer /, "")
     return token === undefined ? undefined : demoMembers[token]

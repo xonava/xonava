@@ -14,6 +14,8 @@ const demoMembers: Record<string, VerifiedLogin> = {
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL })
 const app = createApp({
   pool,
+  // Send this to your logging or error tracking; the response to the client stays a generic envelope.
+  reportError: (error) => console.error(error),
   async verifyLogin(request) {
     const token = request.headers.get("authorization")?.replace(/^Bearer /, "")
     return token === undefined ? undefined : demoMembers[token]

@@ -11,7 +11,14 @@ import { createRequestNormalization, type VerifiedLogin } from "./session.js"
 import { registry, tasks } from "./task.js"
 // --8<-- end
 
-export function createApp(options: { db: D1Database; verifyLogin: (request: Request) => Promise<VerifiedLogin | undefined> }): Hono {
+export interface AppOptions {
+  db: D1Database
+  verifyLogin: (request: Request) => Promise<VerifiedLogin | undefined>
+  /** Receives unexpected errors, 5xx answers and every 401 and 403 refusal; the client only sees the sanitized response. */
+  reportError?: (error: unknown) => void
+}
+
+export function createApp(options: AppOptions): Hono {
   // --8<-- persistence
   const db = drizzle(options.db)
   const persistence = createDrizzlePersistenceProvider({
@@ -38,12 +45,13 @@ export function createApp(options: { db: D1Database; verifyLogin: (request: Requ
   // --8<-- end
 
   const app = new Hono()
+  const adapter = options.reportError === undefined ? {} : { reportError: options.reportError }
   // --8<-- crud-routes
   // list, detail, create, update and delete under /tasks
-  app.route("/tasks", createHonoCrudApp(CRUD(tasks, runtime)))
+  app.route("/tasks", createHonoCrudApp(CRUD(tasks, runtime), adapter))
   // --8<-- end
   // --8<-- operation-route
-  app.post("/tasks/:id/complete", createHonoHandler(createCompleteTaskHandler(runtime)))
+  app.post("/tasks/:id/complete", createHonoHandler(createCompleteTaskHandler(runtime), adapter))
   // --8<-- end
   return app
 }
