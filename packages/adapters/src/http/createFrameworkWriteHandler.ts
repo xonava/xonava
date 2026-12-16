@@ -18,14 +18,13 @@ import { createTenantScopedIdempotencyPort, createTenantScopedPersistenceProvide
 import type { RuntimeCapabilities } from "@xonava/core/bootstrap"
 import { CacheBackedRateLimitStore } from "../cache"
 import { CacheService } from "@xonava/core/cache"
-import { createFrameworkErrorHandler, frameworkJson } from "./handleFrameworkCoreError"
+import { frameworkErrorResponse, frameworkJson } from "./handleFrameworkCoreError"
 import { parseJsonBodySafely, parseUniqueQueryParameters, resolveRequestMetadata } from "./requestBody"
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { AuditSink, OutboxSink } from "@xonava/core/events"
 import { IdempotencyPayloadTooLargeError, boundRateLimitKeyMaterial, buildIdempotencyScopeIdentity, buildIdempotencySecurityContext, deserializeResponse, fingerprintJson, MAX_IDEMPOTENCY_KEY_LENGTH, serializeResponse, type SerializedResponse, type SerializedResponseIdempotencyPort } from "./idempotency"
 import { authorizeFrameworkModule, normalizeCrudRequest, tenantIdFromContext } from "./crudHandlers/shared"
 
-const frameworkErrorHandler = createFrameworkErrorHandler()
 const IDEMPOTENCY_IO = IO_PORT_SPECS.idempotency
 
 type InternalCommitMarker = {
@@ -532,8 +531,8 @@ export function createFrameworkWriteHandler<
               // A null result is a terminal, authorized recovery outcome (for
               // example, the committed resource was deleted). Persist a stable
               // response so this receipt is replayable on every later retry.
-              const terminalResponse = frameworkErrorHandler(
-                new ConflictError("The committed resource is no longer available"),
+              const terminalResponse = frameworkErrorResponse(new ConflictError("The committed resource is no longer available"),
+                request,
                 requestMetadata,
               )
               const serialized = await serializeResponse(terminalResponse.clone())
@@ -706,7 +705,7 @@ export function createFrameworkWriteHandler<
           const response = serializedResponse ? deserializeResponse(serializedResponse) : businessResponse ?? (args.toResponse ? args.toResponse(result) : frameworkJson(result))
           return responseWithMetadata(response, requestMetadata)
      } catch (error) {
-       return frameworkErrorHandler(error, requestMetadata)
+       return frameworkErrorResponse(error, request, requestMetadata)
     }
   }
 }

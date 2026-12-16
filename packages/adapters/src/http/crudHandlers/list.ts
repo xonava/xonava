@@ -22,7 +22,7 @@ import { fingerprintJson } from "../idempotency"
 import { parseUniqueQueryParameters, resolveRequestMetadata } from "../requestBody"
 import {
   frameworkJson,
-  createFrameworkErrorHandler,
+  frameworkErrorResponse,
 } from "../handleFrameworkCoreError"
 import { resolveReadConsistencyRoute } from "@xonava/core/entity"
 import { assertDurablePredicate, assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
@@ -41,7 +41,6 @@ import {
   withScopedPersistence,
 } from "./shared"
 
-const frameworkErrorHandler = createFrameworkErrorHandler()
 
 type ListReadResult<TRow> = {
   rows: TRow[]
@@ -560,7 +559,7 @@ export function createListHandler<
         if (requestMetadata?.correlationId) response.headers.set("x-correlation-id", requestMetadata.correlationId)
         return response
       }
-      return frameworkErrorHandler(error, requestMetadata)
+      return frameworkErrorResponse(error, request, requestMetadata)
     }
   }
 }

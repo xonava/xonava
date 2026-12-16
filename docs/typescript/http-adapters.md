@@ -126,7 +126,15 @@ Node adapters require an explicit HTTP(S) `origin` without credentials, a path, 
 
 Statuses, binary bodies, repeated Set-Cookie headers, idempotency headers, If-Match, request/correlation IDs, and Retry-After are preserved. Node response bridges strip hop-by-hop headers and suppress HEAD bodies. Socket disconnects abort the Fetch request signal and cancel streamed responses. A failure after response streaming begins terminates the stream; it cannot become a new JSON response.
 
-Uncaught handler/conversion errors use `createFrameworkErrorHandler()`. The optional `reportError` callback receives errors reported by that boundary; errors already handled inside CRUD retain CRUD's own reporting behavior. Fastify parser errors and router-level errors stay under the framework's error handling.
+Handler and conversion errors are answered by `createFrameworkErrorHandler()`. Every adapter (Hono, Fetch, Next.js, Express, Fastify) passes its `reportError` callback to the CRUD and write handlers it serves, so errors those handlers answer themselves (list, detail, create, update, delete, custom write handlers) reach it as well as errors thrown past them. A handler used without an adapter has no reporter.
+
+`reportError` receives the original error for:
+
+- every unexpected error (anything that is not a framework error), answered as a generic 500;
+- framework errors answered 5xx (persistence, configuration, timeout, unavailable and similar);
+- 401 `UNAUTHORIZED` and 403 `FORBIDDEN`/`CAPABILITY_REQUIRED` refusals.
+
+It does not receive expected outcomes: validation and body/media-type refusals (400, 413, 415), 404, 409, 428, 429 and a read replica that is behind (503 `READ_LAG_*`, a retry condition). A stored idempotent response that is replayed is not reported again. The callback may be synchronous or return a promise; a throw or rejection is dropped and never changes the HTTP response. The client only ever receives the sanitized envelope, never the reported error. Fastify parser errors and router-level errors stay under the framework's error handling.
 
 `requestNormalization.resolveTrustedSession` returns `undefined` when the request has no login. On a route whose binding is authenticated and has no anonymous principal, every CRUD and write handler then answers 401 `UNAUTHORIZED` before scope resolution, admission, the repository, audit or the business action run; there is no need to throw from the resolver. Routes that allow an anonymous principal keep their existing behaviour, and an inconsistent binding stays a configuration error (500).
 
