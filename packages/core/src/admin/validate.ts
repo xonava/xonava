@@ -13,6 +13,7 @@ export const DESTRUCTIVE_ADMIN_ACTIONS: readonly AdminActionName[] = Object.free
   "jobs.retry", "jobs.cancel", "jobs.prune", "jobs.prune-progress",
   "workflows.retry", "workflows.cancel", "workflows.migrate", "workflows.prune-signals",
   "outbox.retry", "outbox.prune", "outbox.prune-table",
+  "schema.apply",
 ])
 
 type Shape = { readonly required: readonly string[]; readonly optional: readonly string[] }
@@ -35,6 +36,8 @@ const SHAPES: Readonly<Record<AdminActionName, Shape>> = Object.freeze({
   "outbox.retry": { required: ["messageId", "scopeId"], optional: ["confirm"] },
   "outbox.prune": { required: ["publishedTtlMs"], optional: PRUNE_OPTIONAL },
   "outbox.prune-table": { required: ["olderThanMs"], optional: PRUNE_OPTIONAL },
+  "schema.status": { required: [], optional: [] },
+  "schema.apply": { required: [], optional: ["confirm"] },
 })
 
 /** Whether an action changes or deletes data: it runs as a mutation (the authorizer must return a mutation plan) and needs `confirm: true`. */

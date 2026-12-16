@@ -1,7 +1,6 @@
 import { ConfigurationError } from "@xonava/core/domain"
 import { assertPublicReadIncludes, isCompiledEntityDefinition, resolveIncludeAllowlist, type IncludeRoute, type RelationTargetDefinition } from "@xonava/core/entity"
 import { readConsistencyRouteFor } from "../http/crudHandlers/publicRead"
-import { MAX_IDEMPOTENCY_KEY_LENGTH } from "../http/idempotency"
 import { MAX_BOUNDED_STALE_LAG_MS } from "@xonava/core/query"
 import { MAX_LIST_PAGE } from "../http/crudHandlers/types"
 import { DEFAULT_MAX_QUERY_JSON_BYTES, DEFAULT_MAX_SORT_KEYS } from "../http/filterInterop"
@@ -9,11 +8,13 @@ import { DEFAULT_MAX_QUERY_PARAMETER_BYTES } from "../http/requestBody"
 import { crudIdempotencyMode, crudVersionField, resolveCrudRoutes, type ResolvedCrudRoute } from "./crudRoutes"
 import { ERROR_ISSUE_SCHEMA, ERROR_SCHEMA, ERROR_SCHEMA_NAME, errorResponse, errorShapes, readSourceHeaders, successHeaders, type CrudAction, type ErrorShape } from "./errorResponses"
 import { fieldSchema } from "./fieldSchema"
-import type { OpenApiCompiledInput, OpenApiCrudResource, OpenApiDocument, OpenApiJson, OpenApiJsonObject, OpenApiOptions } from "./types"
+import { validateJsonSchema, type JsonSchema } from "@xonava/core/serialization"
+import { buildRouteOperation, planRoute } from "./operationRoutes"
+import { idempotencyParameter, ifMatchParameter, jsonContent, sortParameters } from "./parameters"
+import type { OpenApiCompiledInput, OpenApiCrudExamples, OpenApiCrudResource, OpenApiDocument, OpenApiExampleSet, OpenApiJson, OpenApiJsonObject, OpenApiOptions } from "./types"
 
 const FILTER_OPERATORS = ["between", "contains", "endsWith", "eq", "gt", "gte", "in", "isEmpty", "isFalse", "isNotEmpty", "isNotNull", "isNull", "isTrue", "lt", "lte", "neq", "startsWith"]
 const RESERVED_SCHEMA_NAMES: ReadonlySet<string> = new Set([ERROR_SCHEMA_NAME, "ErrorIssue", "Deleted", "CreatedOutsideReadScope", "UpdatedOutsideReadScope"])
-const IF_MATCH_PATTERN = "^(?:\"(0|[1-9]\\d*)\"|(0|[1-9]\\d*))$"
 
 type Mutable = Record<string, OpenApiJson>
 
@@ -240,30 +241,49 @@ function versionFieldOf(resource: OpenApiCrudResource): string | undefined {
   return crudVersionField(resource.definition)
 }
 
-function idempotencyParameter(required: boolean): OpenApiJsonObject {
-  return {
-    name: "Idempotency-Key", in: "header", required,
-    description: "Makes the write replay-safe: the same key with the same request returns the first result.",
-    schema: { type: "string", minLength: 1, maxLength: MAX_IDEMPOTENCY_KEY_LENGTH },
-    ...(required ? { "x-xonava-missing-response": { status: 400, code: "REQUIRED_HEADER_MISSING" } } : {}),
-  }
-}
-
-function ifMatchParameter(): OpenApiJsonObject {
-  return {
-    name: "If-Match", in: "header", required: true,
-    description: "The record version the caller read, as a strong entity tag (`\"3\"` or `3`). A stale version is refused with 409.",
-    schema: { type: "string", pattern: IF_MATCH_PATTERN },
-    "x-xonava-missing-response": { status: 428, code: "PRECONDITION_REQUIRED" },
-  }
-}
-
-function jsonContent(schema: OpenApiJsonObject): OpenApiJsonObject {
-  return { "application/json": { schema } }
-}
-
 function ref(name: string): OpenApiJsonObject {
   return { $ref: `#/components/schemas/${name}` }
+}
+
+/** The named examples of a resource, as media-type `examples`, once they have been checked against their schemas. */
+interface CheckedExamples {
+  readonly record?: Mutable
+  readonly create?: Mutable
+  readonly update?: Mutable
+}
+
+/**
+ * Checks each example of a resource against the schema it illustrates and returns it as OpenAPI media-type examples. An example
+ * that does not match, or one for a route the entity disables, is a `ConfigurationError`: the document never carries a wrong example.
+ */
+function checkExamples(resource: OpenApiCrudResource, routes: readonly ResolvedCrudRoute[], schemas: Record<string, OpenApiJsonObject>): CheckedExamples {
+  const examples: OpenApiCrudExamples | undefined = resource.examples
+  if (examples === undefined) return {}
+  const module = resource.definition.moduleKey
+  const name = resource.definition.entity.name
+  const unknown = Object.keys(examples).find((key) => key !== "record" && key !== "create" && key !== "update")
+  if (unknown !== undefined) fail(`Module "${module}": examples has the unknown key "${unknown}".`)
+  const has = (action: string): boolean => routes.some((route) => route.action === action)
+  const check = (kind: "record" | "create" | "update", set: OpenApiExampleSet | undefined, schema: string | undefined): Mutable | undefined => {
+    if (set === undefined) return undefined
+    const names = Object.keys(set)
+    if (names.length === 0) return undefined
+    if (schema === undefined) fail(`Module "${module}": examples.${kind} is given, but the entity disables the route it illustrates.`)
+    const result: Mutable = {}
+    for (const exampleName of names.sort()) {
+      if (!/^[A-Za-z0-9._-]{1,64}$/.test(exampleName)) fail(`Module "${module}": the example name "${exampleName}" must be letters, digits, ".", "_" or "-".`)
+      const value = set[exampleName]
+      let problems: string[]
+      try { problems = validateJsonSchema(schemas[schema]! as JsonSchema, value, { resolve: (ref) => schemas[ref.slice("#/components/schemas/".length)] as JsonSchema | undefined }) } catch (error) { return fail(`Module "${module}": example "${exampleName}" cannot be checked: ${error instanceof Error ? error.message : String(error)}`) }
+      if (problems.length > 0) fail(`Module "${module}": example "${exampleName}" of ${kind} does not match the ${schema} schema: ${problems.join("; ")}`)
+      result[exampleName] = { value: value as OpenApiJson }
+    }
+    return result
+  }
+  const record = check("record", examples.record, routes.some((route) => route.action === "detail" || route.action === "create" || route.action === "update") ? name : undefined)
+  const create = check("create", examples.create, has("create") ? `${name}CreateInput` : undefined)
+  const update = check("update", examples.update, has("update") ? `${name}UpdateInput` : undefined)
+  return { ...(record === undefined ? {} : { record }), ...(create === undefined ? {} : { create }), ...(update === undefined ? {} : { update }) }
 }
 
 interface PlannedOperation {
@@ -280,7 +300,7 @@ function planOperation(resource: OpenApiCrudResource, route: ResolvedCrudRoute):
   }
 }
 
-function buildOperation(planned: PlannedOperation, security: readonly OpenApiJson[], seenOperations: Set<string>): OpenApiJsonObject {
+function buildOperation(planned: PlannedOperation, security: readonly OpenApiJson[], seenOperations: Set<string>, examples: CheckedExamples = {}): OpenApiJsonObject {
   const { resource, route } = planned
   const { definition } = resource
   const name = definition.entity.name
@@ -299,11 +319,7 @@ function buildOperation(planned: PlannedOperation, security: readonly OpenApiJso
   if (action === "create" || action === "update" || action === "delete") parameters.push(idempotencyParameter(idempotency))
   if (action === "update" && versionField !== undefined) parameters.push(ifMatchParameter())
   if (action === "delete" && versionField !== undefined) parameters.push(ifMatchParameter())
-  const rank = (parameter: OpenApiJson): string => {
-    const { in: where, name: parameterName } = parameter as { in: string; name: string }
-    return `${where === "path" ? 0 : where === "query" ? 1 : 2}:${parameterName}`
-  }
-  parameters.sort((left, right) => (rank(left) < rank(right) ? -1 : 1))
+  sortParameters(parameters)
 
   // A public route has its own schemas, which carry only the projection the entity declares for anonymous reads.
   const infix = isPublic ? "Public" : ""
@@ -314,8 +330,13 @@ function buildOperation(planned: PlannedOperation, security: readonly OpenApiJso
     update: { status: "200", description: "The updated record, or `UPDATED_OUTSIDE_READ_SCOPE` when the caller may not read it back.", schema: { oneOf: [ref(name), ref("UpdatedOutsideReadScope")] } },
     delete: { status: "200", description: "The record is deleted.", schema: ref("Deleted") },
   }
+  const recordExamples = action === "detail" || action === "create" || action === "update" ? examples.record : undefined
   const responses: Mutable = {
-    [success[action].status]: { description: success[action].description, headers: action === "list" || action === "detail" ? { ...successHeaders(), ...readSourceHeaders() } : successHeaders(), content: jsonContent(success[action].schema) },
+    [success[action].status]: {
+      description: success[action].description,
+      headers: action === "list" || action === "detail" ? { ...successHeaders(), ...readSourceHeaders() } : successHeaders(),
+      content: recordExamples === undefined ? jsonContent(success[action].schema) : { "application/json": { schema: success[action].schema, examples: recordExamples } },
+    },
   }
   for (const shape of planned.shapes) responses[String(shape.status)] = { $ref: `#/components/responses/${shape.name}` }
   const summaries: Record<CrudAction, string> = { list: "List", detail: "Get", create: "Create", update: "Update", delete: "Delete" }
@@ -326,7 +347,9 @@ function buildOperation(planned: PlannedOperation, security: readonly OpenApiJso
     ...(csrf ? { description: "Requires a valid CSRF token, as the application's `assertValidCsrf` defines it." } : {}),
     tags: [name],
     parameters,
-    ...(action === "create" || action === "update" ? { requestBody: { required: true, content: jsonContent(ref(`${name}${action === "create" ? "Create" : "Update"}Input`)) } } : {}),
+    ...(action === "create" || action === "update"
+      ? { requestBody: { required: true, content: { "application/json": { schema: ref(`${name}${action === "create" ? "Create" : "Update"}Input`), ...(examples[action] === undefined ? {} : { examples: examples[action] }) } } } }
+      : {}),
     responses,
     // A public route has no requirement: an empty list says it needs no credentials, whatever the document's default.
     security: isPublic ? [] : security,
@@ -352,6 +375,20 @@ function resolveSecurity(options: OpenApiOptions, anyAuthenticated: boolean): { 
   return { schemes: Object.fromEntries(declared.map((name) => [name, options.securitySchemes![name] as OpenApiJsonObject])), requirement }
 }
 
+/** `/orders/{id}` and `/orders/{orderId}` are one route to OpenAPI: two operations may not answer the same method on one template. */
+function assertDistinctRoutes(paths: Record<string, Record<string, OpenApiJsonObject>>): void {
+  const seen = new Map<string, string>()
+  for (const [path, item] of Object.entries(paths)) {
+    const shape = path.replaceAll(/\{[^}]*\}/g, "{}")
+    for (const method of Object.keys(item)) {
+      const key = `${method} ${shape}`
+      const other = seen.get(key)
+      if (other !== undefined) fail(`Two routes answer ${method.toUpperCase()} ${other} and ${path}: they differ only in the name of a path parameter.`)
+      seen.set(key, path)
+    }
+  }
+}
+
 function requireText(value: unknown, name: string): string {
   if (typeof value !== "string" || value.trim() === "") fail(`OpenAPI option "${name}" must be a non-empty string.`)
   return value
@@ -371,7 +408,8 @@ export function generateOpenApiDocument(compiled: OpenApiCompiledInput, options:
     if (!isCompiledEntityDefinition(resource.definition)) fail("OpenAPI generation requires entity definitions created by defineEntity().")
     return resolveCrudRoutes(resource)
   })
-  const anyAuthenticated = routesByResource.some((routes) => routes.some((route) => route.exposure === "authenticated"))
+  const plannedRoutes = (compiled.operations ?? []).map(planRoute)
+  const anyAuthenticated = routesByResource.some((routes) => routes.some((route) => route.exposure === "authenticated")) || plannedRoutes.some((route) => route.contract.exposure === "authenticated")
   const { schemes, requirement } = resolveSecurity(options, anyAuthenticated)
 
   const schemas: Record<string, OpenApiJsonObject> = {
@@ -388,6 +426,7 @@ export function generateOpenApiDocument(compiled: OpenApiCompiledInput, options:
   const planned = compiled.resources.map((resource, index) => routesByResource[index]!.map((route) => planOperation(resource, route)))
   const responses: Record<string, OpenApiJsonObject> = {}
   for (const operation of planned.flat()) for (const shape of operation.shapes) responses[shape.name] = errorResponse(shape)
+  for (const route of plannedRoutes) for (const shape of route.shapes) responses[shape.name] = errorResponse(shape)
   const paths: Record<string, Record<string, OpenApiJsonObject>> = {}
   const seenOperations = new Set<string>()
   const tags = new Set<string>()
@@ -452,16 +491,24 @@ export function generateOpenApiDocument(compiled: OpenApiCompiledInput, options:
     if (routes.some((route) => route.action === "create")) schemas[`${name}CreateInput`] = inputSchema(resource, "create")
     if (routes.some((route) => route.action === "update")) schemas[`${name}UpdateInput`] = inputSchema(resource, "update")
     tags.add(name)
+    const examples = checkExamples(resource, routes, schemas)
     for (const operation of planned[index]!) {
       const { route } = operation
       const item = paths[route.path] ?? (paths[route.path] = {})
       const method = route.method.toLowerCase()
       if (Object.hasOwn(item, method)) fail(`Two routes answer ${route.method} ${route.path}.`)
-      item[method] = buildOperation(operation, requirement!, seenOperations)
+      item[method] = buildOperation(operation, requirement!, seenOperations, examples)
     }
   })
-
-
+  for (const route of plannedRoutes) {
+    const { contract } = route
+    const item = paths[contract.path] ?? (paths[contract.path] = {})
+    const method = contract.method.toLowerCase()
+    if (Object.hasOwn(item, method)) fail(`Two routes answer ${contract.method} ${contract.path}.`)
+    item[method] = buildRouteOperation(route, requirement ?? [], seenOperations)
+    for (const tag of contract.tags) tags.add(tag)
+  }
+  assertDistinctRoutes(paths)
 
   const document: Mutable = {
     openapi: "3.1.0",

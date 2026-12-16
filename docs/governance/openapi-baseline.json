@@ -1,0 +1,2497 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "description": "The contract the OpenAPI baseline check holds the framework to.",
+    "title": "Fixture API",
+    "version": "1.0.0"
+  },
+  "components": {
+    "responses": {
+      "BodyNotAccepted": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "BODY_NOT_ACCEPTED"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The request has a body, which a delete does not accept.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "CONFLICT"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The write conflicts with the stored state or with an earlier use of the Idempotency-Key.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Error400_BAD_REQUEST_INVALID_JSON_REQUIRED_HEADER_MISSING_VALIDATION_ERROR_WAREHOUSE_INACTIVE": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "BAD_REQUEST",
+                        "INVALID_JSON",
+                        "REQUIRED_HEADER_MISSING",
+                        "VALIDATION_ERROR",
+                        "WAREHOUSE_INACTIVE"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The request failed.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Error404_ORDER_NOT_FOUND": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "ORDER_NOT_FOUND"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The resource does not exist.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "CAPABILITY_REQUIRED",
+                        "FORBIDDEN"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The caller may not do this.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "GatewayTimeout": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "TIMEOUT"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The operation timed out.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "InternalServerError": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "INTERNAL_SERVER_ERROR"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The server failed.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "InvalidRequestKeyRequired": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "BAD_REQUEST",
+                        "INVALID_JSON",
+                        "REQUIRED_HEADER_MISSING",
+                        "VALIDATION_ERROR"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The request is invalid.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "NOT_FOUND"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The record does not exist in the caller's scope.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "REQUEST_BODY_TOO_LARGE"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The request body is too large.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "PreconditionRequired": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "PRECONDITION_REQUIRED"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The If-Match header is required.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ServiceUnavailable": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "CANCELLED",
+                        "SERVICE_UNAVAILABLE"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The service is temporarily unavailable.",
+        "headers": {
+          "Retry-After": {
+            "description": "Seconds to wait before retrying.",
+            "required": true,
+            "schema": {
+              "pattern": "^\\d+$",
+              "type": "string"
+            }
+          },
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "UNAUTHORIZED"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The caller has no session.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "UnsupportedMediaType": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "UNSUPPORTED_MEDIA_TYPE"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The request body is not UTF-8 JSON.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ValidationFailed": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "VALIDATION_ERROR"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The request is invalid.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "VersionConflict": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "CONFLICT",
+                        "OPTIMISTIC_CONCURRENCY_FAILED"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The write conflicts with the stored state or with an earlier use of the Idempotency-Key.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "CreatedOutsideReadScope": {
+        "additionalProperties": false,
+        "description": "The record was created; the caller's read scope does not include it.",
+        "properties": {
+          "reason": {
+            "const": "CREATED_OUTSIDE_READ_SCOPE"
+          },
+          "success": {
+            "const": true
+          }
+        },
+        "required": [
+          "success",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "Deleted": {
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "const": "Deleted"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "Error": {
+        "additionalProperties": false,
+        "description": "The error envelope: a safe message, a stable code and, for some errors, details.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "details": {
+            "oneOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ErrorIssue"
+                },
+                "type": "array"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "header": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "header"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "fields": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "fields"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "code"
+        ],
+        "type": "object"
+      },
+      "ErrorIssue": {
+        "additionalProperties": false,
+        "description": "One validation issue.",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "path",
+          "message"
+        ],
+        "type": "object"
+      },
+      "UpdatedOutsideReadScope": {
+        "additionalProperties": false,
+        "description": "The record was updated; the caller's read scope does not include it.",
+        "properties": {
+          "reason": {
+            "const": "UPDATED_OUTSIDE_READ_SCOPE"
+          },
+          "success": {
+            "const": true
+          }
+        },
+        "required": [
+          "success",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "order": {
+        "additionalProperties": false,
+        "description": "A record as the handlers return it. A field the caller may not read is left out or masked, and `fields` narrows the list to the fields asked for, so no property is required.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "placedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "price": {
+            "description": "Decimal(10,2) as a string.",
+            "pattern": "^-?\\d+(?:\\.\\d+)?$",
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "closed"
+            ],
+            "type": "string"
+          },
+          "tenantId": {
+            "type": "string"
+          },
+          "version": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "orderCreateInput": {
+        "additionalProperties": false,
+        "description": "The fields a client may set when creating a record. The primary key, tenant, version and immutable fields are assigned or refused by the handler.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "placedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "price": {
+            "description": "Decimal(10,2) as a string.",
+            "pattern": "^-?\\d+(?:\\.\\d+)?$",
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "closed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "placedAt",
+          "price",
+          "quantity",
+          "status"
+        ],
+        "type": "object"
+      },
+      "orderList": {
+        "additionalProperties": false,
+        "description": "One page of records.",
+        "properties": {
+          "page": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "pageSize": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "rowCount": {
+            "description": "The total number of matching rows.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/order"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows",
+          "page",
+          "pageSize"
+        ],
+        "type": "object"
+      },
+      "orderUpdateInput": {
+        "additionalProperties": false,
+        "description": "The fields a client may change in an update: any subset of the writable fields.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "placedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "price": {
+            "description": "Decimal(10,2) as a string.",
+            "pattern": "^-?\\d+(?:\\.\\d+)?$",
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "closed"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "product": {
+        "additionalProperties": false,
+        "description": "A record as the handlers return it. A field the caller may not read is left out or masked, and `fields` narrows the list to the fields asked for, so no property is required.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "placedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "price": {
+            "description": "Decimal(10,2) as a string.",
+            "pattern": "^-?\\d+(?:\\.\\d+)?$",
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "closed"
+            ],
+            "type": "string"
+          },
+          "tenantId": {
+            "type": "string"
+          },
+          "version": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "productList": {
+        "additionalProperties": false,
+        "description": "One page of records.",
+        "properties": {
+          "page": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "pageSize": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "rowCount": {
+            "description": "The total number of matching rows.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/product"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows",
+          "page",
+          "pageSize"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "session": {
+        "in": "cookie",
+        "name": "sid",
+        "type": "apiKey"
+      }
+    }
+  },
+  "paths": {
+    "/catalog": {
+      "get": {
+        "operationId": "shop.catalog.list",
+        "parameters": [
+          {
+            "description": "The read consistency the caller asks for. `transaction` is not available over HTTP.",
+            "in": "query",
+            "name": "consistency",
+            "required": false,
+            "schema": {
+              "enum": [
+                "eventual",
+                "session",
+                "strong"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Comma-separated, unique field names to return; the response rows carry only these.",
+            "in": "query",
+            "name": "fields",
+            "required": false,
+            "schema": {
+              "maxLength": 16384,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "A JSON object with `logic`, `conditions` and `search`.",
+            "in": "query",
+            "name": "filters",
+            "required": false,
+            "schema": {
+              "contentMediaType": "application/json",
+              "contentSchema": {
+                "properties": {
+                  "conditions": {
+                    "items": {
+                      "properties": {
+                        "conditions": {
+                          "type": "array"
+                        },
+                        "field": {
+                          "enum": [
+                            "quantity",
+                            "status"
+                          ],
+                          "type": "string"
+                        },
+                        "logic": {
+                          "enum": [
+                            "AND",
+                            "OR"
+                          ]
+                        },
+                        "operator": {
+                          "enum": [
+                            "between",
+                            "contains",
+                            "endsWith",
+                            "eq",
+                            "gt",
+                            "gte",
+                            "in",
+                            "isEmpty",
+                            "isFalse",
+                            "isNotEmpty",
+                            "isNotNull",
+                            "isNull",
+                            "isTrue",
+                            "lt",
+                            "lte",
+                            "neq",
+                            "startsWith"
+                          ],
+                          "type": "string"
+                        },
+                        "value": {}
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "logic": {
+                    "enum": [
+                      "AND",
+                      "OR"
+                    ]
+                  },
+                  "search": {
+                    "description": "Substring search over: name.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "maxLength": 65536,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The 1-based page number.",
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The number of rows per page.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "A JSON array of `{ id, desc? }` sort keys.",
+            "in": "query",
+            "name": "sorting",
+            "required": false,
+            "schema": {
+              "contentMediaType": "application/json",
+              "contentSchema": {
+                "items": {
+                  "properties": {
+                    "desc": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "enum": [
+                        "name",
+                        "quantity"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 3,
+                "type": "array"
+              },
+              "maxLength": 65536,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/productList"
+                }
+              }
+            },
+            "description": "One page of records.",
+            "headers": {
+              "x-correlation-id": {
+                "description": "The caller's x-correlation-id, or the request id.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-request-id": {
+                "description": "The request id assigned to this request.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-fallback": {
+                "description": "`primary` when no replica could prove the bound and the route allowed the primary to serve it.",
+                "required": false,
+                "schema": {
+                  "enum": [
+                    "primary"
+                  ],
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-lag-ms": {
+                "description": "The lag in milliseconds the serving source was proven to be within. Sent for a `bounded-stale` read.",
+                "required": false,
+                "schema": {
+                  "pattern": "^\\d+$",
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-source": {
+                "description": "What served the read. Sent only when the request declared a `consistency`.",
+                "required": false,
+                "schema": {
+                  "enum": [
+                    "primary",
+                    "replica"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "List product",
+        "tags": [
+          "product"
+        ],
+        "x-xonava-route": "route.list"
+      }
+    },
+    "/catalog/{id}": {
+      "get": {
+        "operationId": "shop.catalog.detail",
+        "parameters": [
+          {
+            "description": "The record id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The read consistency the caller asks for. `transaction` is not available over HTTP.",
+            "in": "query",
+            "name": "consistency",
+            "required": false,
+            "schema": {
+              "enum": [
+                "eventual",
+                "session",
+                "strong"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/product"
+                }
+              }
+            },
+            "description": "The record.",
+            "headers": {
+              "x-correlation-id": {
+                "description": "The caller's x-correlation-id, or the request id.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-request-id": {
+                "description": "The request id assigned to this request.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-fallback": {
+                "description": "`primary` when no replica could prove the bound and the route allowed the primary to serve it.",
+                "required": false,
+                "schema": {
+                  "enum": [
+                    "primary"
+                  ],
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-lag-ms": {
+                "description": "The lag in milliseconds the serving source was proven to be within. Sent for a `bounded-stale` read.",
+                "required": false,
+                "schema": {
+                  "pattern": "^\\d+$",
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-source": {
+                "description": "What served the read. Sent only when the request declared a `consistency`.",
+                "required": false,
+                "schema": {
+                  "enum": [
+                    "primary",
+                    "replica"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Get product",
+        "tags": [
+          "product"
+        ],
+        "x-xonava-route": "route.detail"
+      }
+    },
+    "/orders": {
+      "get": {
+        "operationId": "shop.orders.list",
+        "parameters": [
+          {
+            "description": "The read consistency the caller asks for. `transaction` is not available over HTTP.",
+            "in": "query",
+            "name": "consistency",
+            "required": false,
+            "schema": {
+              "enum": [
+                "eventual",
+                "session",
+                "strong"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Comma-separated, unique field names to return; the response rows carry only these.",
+            "in": "query",
+            "name": "fields",
+            "required": false,
+            "schema": {
+              "maxLength": 16384,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "A JSON object with `logic`, `conditions` and `search`.",
+            "in": "query",
+            "name": "filters",
+            "required": false,
+            "schema": {
+              "contentMediaType": "application/json",
+              "contentSchema": {
+                "properties": {
+                  "conditions": {
+                    "items": {
+                      "properties": {
+                        "conditions": {
+                          "type": "array"
+                        },
+                        "field": {
+                          "enum": [
+                            "quantity",
+                            "status"
+                          ],
+                          "type": "string"
+                        },
+                        "logic": {
+                          "enum": [
+                            "AND",
+                            "OR"
+                          ]
+                        },
+                        "operator": {
+                          "enum": [
+                            "between",
+                            "contains",
+                            "endsWith",
+                            "eq",
+                            "gt",
+                            "gte",
+                            "in",
+                            "isEmpty",
+                            "isFalse",
+                            "isNotEmpty",
+                            "isNotNull",
+                            "isNull",
+                            "isTrue",
+                            "lt",
+                            "lte",
+                            "neq",
+                            "startsWith"
+                          ],
+                          "type": "string"
+                        },
+                        "value": {}
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "logic": {
+                    "enum": [
+                      "AND",
+                      "OR"
+                    ]
+                  },
+                  "search": {
+                    "description": "Substring search over: name.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "maxLength": 65536,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The 1-based page number.",
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The number of rows per page.",
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "A JSON array of `{ id, desc? }` sort keys.",
+            "in": "query",
+            "name": "sorting",
+            "required": false,
+            "schema": {
+              "contentMediaType": "application/json",
+              "contentSchema": {
+                "items": {
+                  "properties": {
+                    "desc": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "enum": [
+                        "name",
+                        "quantity"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 3,
+                "type": "array"
+              },
+              "maxLength": 65536,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/orderList"
+                }
+              }
+            },
+            "description": "One page of records.",
+            "headers": {
+              "x-correlation-id": {
+                "description": "The caller's x-correlation-id, or the request id.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-request-id": {
+                "description": "The request id assigned to this request.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-fallback": {
+                "description": "`primary` when no replica could prove the bound and the route allowed the primary to serve it.",
+                "required": false,
+                "schema": {
+                  "enum": [
+                    "primary"
+                  ],
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-lag-ms": {
+                "description": "The lag in milliseconds the serving source was proven to be within. Sent for a `bounded-stale` read.",
+                "required": false,
+                "schema": {
+                  "pattern": "^\\d+$",
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-source": {
+                "description": "What served the read. Sent only when the request declared a `consistency`.",
+                "required": false,
+                "schema": {
+                  "enum": [
+                    "primary",
+                    "replica"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "List order",
+        "tags": [
+          "order"
+        ],
+        "x-xonava-route": "route.list"
+      },
+      "post": {
+        "description": "Requires a valid CSRF token, as the application's `assertValidCsrf` defines it.",
+        "operationId": "shop.orders.create",
+        "parameters": [
+          {
+            "description": "Makes the write replay-safe: the same key with the same request returns the first result.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "x-xonava-missing-response": {
+              "code": "REQUIRED_HEADER_MISSING",
+              "status": 400
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/orderCreateInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/order"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CreatedOutsideReadScope"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The created record, or `CREATED_OUTSIDE_READ_SCOPE` when the caller may not read it back.",
+            "headers": {
+              "x-correlation-id": {
+                "description": "The caller's x-correlation-id, or the request id.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-request-id": {
+                "description": "The request id assigned to this request.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequestKeyRequired"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Create order",
+        "tags": [
+          "order"
+        ],
+        "x-xonava-route": "route.create"
+      }
+    },
+    "/orders/warehouse-options": {
+      "get": {
+        "operationId": "shop.orders.warehouseOptions",
+        "parameters": [
+          {
+            "examples": {
+              "first": {
+                "value": 5
+              }
+            },
+            "in": "query",
+            "name": "limit",
+            "required": true,
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "x-xonava-missing-response": {
+              "code": "VALIDATION_ERROR",
+              "status": 400
+            }
+          },
+          {
+            "examples": {
+              "first": {
+                "value": "north"
+              }
+            },
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "maxLength": 50,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "first": {
+                    "value": {
+                      "items": [
+                        {
+                          "id": "00000000-0000-4000-8000-000000000001",
+                          "label": "North"
+                        }
+                      ],
+                      "truncated": false
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "items",
+                    "truncated"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The operation succeeded.",
+            "headers": {
+              "x-correlation-id": {
+                "description": "The caller's x-correlation-id, or the request id.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-request-id": {
+                "description": "The request id assigned to this request.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "shop.orders.warehouseOptions",
+        "tags": []
+      }
+    },
+    "/orders/{id}": {
+      "delete": {
+        "description": "Requires a valid CSRF token, as the application's `assertValidCsrf` defines it.",
+        "operationId": "shop.orders.delete",
+        "parameters": [
+          {
+            "description": "The record id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes the write replay-safe: the same key with the same request returns the first result.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "x-xonava-missing-response": {
+              "code": "REQUIRED_HEADER_MISSING",
+              "status": 400
+            }
+          },
+          {
+            "description": "The record version the caller read, as a strong entity tag (`\"3\"` or `3`). A stale version is refused with 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "pattern": "^(?:\"(0|[1-9]\\d*)\"|(0|[1-9]\\d*))$",
+              "type": "string"
+            },
+            "x-xonava-missing-response": {
+              "code": "PRECONDITION_REQUIRED",
+              "status": 428
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
+              }
+            },
+            "description": "The record is deleted.",
+            "headers": {
+              "x-correlation-id": {
+                "description": "The caller's x-correlation-id, or the request id.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-request-id": {
+                "description": "The request id assigned to this request.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequestKeyRequired"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/VersionConflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/BodyNotAccepted"
+          },
+          "428": {
+            "$ref": "#/components/responses/PreconditionRequired"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Delete order",
+        "tags": [
+          "order"
+        ],
+        "x-xonava-route": "route.delete"
+      },
+      "get": {
+        "operationId": "shop.orders.detail",
+        "parameters": [
+          {
+            "description": "The record id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The read consistency the caller asks for. `transaction` is not available over HTTP.",
+            "in": "query",
+            "name": "consistency",
+            "required": false,
+            "schema": {
+              "enum": [
+                "eventual",
+                "session",
+                "strong"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/order"
+                }
+              }
+            },
+            "description": "The record.",
+            "headers": {
+              "x-correlation-id": {
+                "description": "The caller's x-correlation-id, or the request id.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-request-id": {
+                "description": "The request id assigned to this request.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-fallback": {
+                "description": "`primary` when no replica could prove the bound and the route allowed the primary to serve it.",
+                "required": false,
+                "schema": {
+                  "enum": [
+                    "primary"
+                  ],
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-lag-ms": {
+                "description": "The lag in milliseconds the serving source was proven to be within. Sent for a `bounded-stale` read.",
+                "required": false,
+                "schema": {
+                  "pattern": "^\\d+$",
+                  "type": "string"
+                }
+              },
+              "x-xonava-read-source": {
+                "description": "What served the read. Sent only when the request declared a `consistency`.",
+                "required": false,
+                "schema": {
+                  "enum": [
+                    "primary",
+                    "replica"
+                  ],
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Get order",
+        "tags": [
+          "order"
+        ],
+        "x-xonava-route": "route.detail"
+      },
+      "patch": {
+        "description": "Requires a valid CSRF token, as the application's `assertValidCsrf` defines it.",
+        "operationId": "shop.orders.update",
+        "parameters": [
+          {
+            "description": "The record id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes the write replay-safe: the same key with the same request returns the first result.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "x-xonava-missing-response": {
+              "code": "REQUIRED_HEADER_MISSING",
+              "status": 400
+            }
+          },
+          {
+            "description": "The record version the caller read, as a strong entity tag (`\"3\"` or `3`). A stale version is refused with 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "pattern": "^(?:\"(0|[1-9]\\d*)\"|(0|[1-9]\\d*))$",
+              "type": "string"
+            },
+            "x-xonava-missing-response": {
+              "code": "PRECONDITION_REQUIRED",
+              "status": 428
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/orderUpdateInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/order"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UpdatedOutsideReadScope"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The updated record, or `UPDATED_OUTSIDE_READ_SCOPE` when the caller may not read it back.",
+            "headers": {
+              "x-correlation-id": {
+                "description": "The caller's x-correlation-id, or the request id.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-request-id": {
+                "description": "The request id assigned to this request.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidRequestKeyRequired"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/VersionConflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "428": {
+            "$ref": "#/components/responses/PreconditionRequired"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Update order",
+        "tags": [
+          "order"
+        ],
+        "x-xonava-route": "route.update"
+      }
+    },
+    "/orders/{id}/assign-warehouse": {
+      "post": {
+        "description": "Requires a valid CSRF token, as the application's `assertValidCsrf` defines it.",
+        "operationId": "shop.orders.assignWarehouse",
+        "parameters": [
+          {
+            "examples": {
+              "assign": {
+                "value": "00000000-0000-4000-8000-000000000001"
+              }
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes the write replay-safe: the same key with the same request returns the first result.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "x-xonava-missing-response": {
+              "code": "REQUIRED_HEADER_MISSING",
+              "status": 400
+            }
+          },
+          {
+            "description": "The record version the caller read, as a strong entity tag (`\"3\"` or `3`). A stale version is refused with 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "pattern": "^(?:\"(0|[1-9]\\d*)\"|(0|[1-9]\\d*))$",
+              "type": "string"
+            },
+            "x-xonava-missing-response": {
+              "code": "PRECONDITION_REQUIRED",
+              "status": 428
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "assign": {
+                  "value": {
+                    "warehouseId": "00000000-0000-4000-8000-000000000001"
+                  }
+                }
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "note": {
+                    "maxLength": 200,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "warehouseId": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "warehouseId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "assign": {
+                    "value": {
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "version": 2,
+                      "warehouseId": "00000000-0000-4000-8000-000000000001"
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "version": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "warehouseId": {
+                      "format": "uuid",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "version",
+                    "warehouseId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The operation succeeded.",
+            "headers": {
+              "x-correlation-id": {
+                "description": "The caller's x-correlation-id, or the request id.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-request-id": {
+                "description": "The request id assigned to this request.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400_BAD_REQUEST_INVALID_JSON_REQUIRED_HEADER_MISSING_VALIDATION_ERROR_WAREHOUSE_INACTIVE"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404_ORDER_NOT_FOUND"
+          },
+          "409": {
+            "$ref": "#/components/responses/VersionConflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "428": {
+            "$ref": "#/components/responses/PreconditionRequired"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Assign a warehouse to an order",
+        "tags": [
+          "order"
+        ]
+      }
+    }
+  },
+  "servers": [
+    {
+      "description": "fixture",
+      "url": "https://api.example.test"
+    }
+  ],
+  "tags": [
+    {
+      "name": "order"
+    },
+    {
+      "name": "product"
+    }
+  ]
+}

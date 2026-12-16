@@ -28,7 +28,7 @@ const METHOD_BY_ACTION: Readonly<Record<CrudAction, string>> = { list: "GET", de
 const ITEM_ACTIONS: ReadonlySet<CrudAction> = new Set(["detail", "update", "delete"])
 const ID_SEGMENT = "/:id"
 /** The literal path characters the framework compiler accepts in a route segment. */
-const PATH_LITERAL = /^[A-Za-z0-9._~!$&'()*+,;=@%-]+$/
+export const PATH_LITERAL = /^[A-Za-z0-9._~!$&'()*+,;=@%-]+$/
 
 export interface ResolvedCrudRoute {
   readonly action: CrudAction

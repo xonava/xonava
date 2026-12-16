@@ -12,7 +12,7 @@ import { guardIo, type IoGuardBinding } from "../operation/ioGuard"
 import { IO_PORT_SPECS } from "../operation/ioPorts"
 import type { AtomicBatchPreparationContext, OperationDefinition } from "../operation/operationDefinition"
 import type { AtomicBatchCommand, PersistenceProvider } from "../persistence"
-import { DEFAULT_ADMIN_TIMEOUT_MS, MAX_ADMIN_TIMEOUT_MS, checkJobPorts, checkOutboxPorts, checkWorkflowPorts, type AdminBatchPlan, type AdminJobPorts, type AdminOutboxPorts, type AdminWorkflowPorts, type OperationsConfig } from "./config"
+import { DEFAULT_ADMIN_TIMEOUT_MS, MAX_ADMIN_TIMEOUT_MS, SCHEMA_ADMIN_IO, checkJobPorts, checkOutboxPorts, checkSchemaPorts, checkWorkflowPorts, type AdminBatchPlan, type AdminJobPorts, type AdminOutboxPorts, type AdminSchemaPorts, type AdminWorkflowPorts, type OperationsConfig } from "./config"
 import type { AdminAction, AdminActionName, AdminChangeResult, AdminJobScope, AdminPage, AdminPruneResult, AdminResult, JobView, OutboxView, WorkflowView } from "./types"
 import { DESTRUCTIVE_ADMIN_ACTIONS, isDestructiveAdminAction, parseAdminAction } from "./validate"
 import { PRUNE_ADMIN_ACTIONS, runPruneInBatches } from "./pruneBatches"
@@ -129,7 +129,13 @@ function jobPorts(config: OperationsConfig, run: Run): AdminJobPorts { return ch
 function workflowPorts(config: OperationsConfig, run: Run): AdminWorkflowPorts { return checkWorkflowPorts((config.workflows ?? noPorts("workflow")).bind(run.persistence)) }
 function outboxPorts(config: OperationsConfig, run: Run): AdminOutboxPorts { return checkOutboxPorts((config.outbox ?? noPorts("outbox")).bind(run.persistence)) }
 
+function schemaPorts(config: OperationsConfig): AdminSchemaPorts { return checkSchemaPorts(config.schema ?? noPorts("schema")) }
+
 const handlers: Handlers = {
+  // The migrator runs on a connection of its own, so a schema change never joins the operation's transaction. The audit record of
+  // `schema.apply` is written after the change, in the operation's transaction (see docs/reference/cli.md, "Audit").
+  async "schema.status"(_action, config, run) { return guard(schemaPorts(config), SCHEMA_ADMIN_IO, run).status() },
+  async "schema.apply"(_action, config, run) { return guard(schemaPorts(config), SCHEMA_ADMIN_IO, run).apply() },
   async "jobs.list"(action, config, run) {
     const ports = jobPorts(config, run)
     const page = validateAdminPage(action)
@@ -300,11 +306,11 @@ const handlers: Handlers = {
   },
 }
 
-const RESOURCE_TYPES: Readonly<Record<string, string>> = Object.freeze({ jobs: "job", workflows: "workflow", outbox: "outbox" })
+const RESOURCE_TYPES: Readonly<Record<string, string>> = Object.freeze({ schema: "framework-schema", jobs: "job", workflows: "workflow", outbox: "outbox" })
 
 function resourceId(action: AdminAction): string {
   const record = action as unknown as Record<string, unknown>
-  return String(record.jobId ?? record.instanceId ?? record.messageId ?? `retention:${action.action}`)
+  return String(record.jobId ?? record.instanceId ?? record.messageId ?? (action.action.startsWith("schema.") ? "framework-schema" : `retention:${action.action}`))
 }
 
 /** What the audit record keeps of the request: the action's own fields, without the confirmation flag. */
@@ -318,7 +324,7 @@ function definitionFor(name: AdminActionName, config: OperationsConfig): Operati
   const destructive = DESTRUCTIVE_ADMIN_ACTIONS.includes(name)
   const resourceType = RESOURCE_TYPES[name.split(".")[0]!]!
   const authorization = { authorize: async ({ operation, input }: { operation: import("../operation/operationContext").AuthorizationOperationContext; input: AdminAction }) => config.authorize({ action: input, operation }) }
-  const group = name.split(".")[0] as "jobs" | "workflows" | "outbox"
+  const group = name.split(".")[0] as "schema" | "jobs" | "workflows" | "outbox"
   const runOf = (context: { readonly request?: RequestContext | undefined; readonly signal: AbortSignal; readonly deadline: ExecutionDeadline; readonly persistence: unknown; readonly services: { readonly clock: { now(): Date } } }, plan?: AtomicBatchCommand[]): Run => {
     if (context.request === undefined) throw new ConfigurationError("An admin action runs only under an operator request")
     const clock = context.services.clock
@@ -340,10 +346,12 @@ function definitionFor(name: AdminActionName, config: OperationsConfig): Operati
     audit: { ...audit, auditGuarantee: "atomic" },
     execute: ({ operation, input }) => {
       // Ports that are not on this operation's transaction would write apart from the audit record: the batch fallback below is their only way.
-      if (!config[group]!.joinsOperationTransaction) throw new ConfigurationError(unjoinedPortsMessage(group, name))
+      if (group !== "schema" && !config[group]!.joinsOperationTransaction) throw new ConfigurationError(unjoinedPortsMessage(group, name))
       return perform(input, operation)
     },
-    ...(config[group]?.atomicBatch === true ? {
+    // The schema migrator has no planned commands: on a provider without interactive transactions (D1) the apply runs when the batch
+    // is prepared, and the batch then carries the audit record alone.
+    ...(group === "schema" || (config[group]?.atomicBatch === true) ? {
       // A persistence provider without interactive transactions commits the planned commands and the audit record as one batch.
       atomicBatch: {
         commands: "semantic" as const,
@@ -359,6 +367,10 @@ function definitionFor(name: AdminActionName, config: OperationsConfig): Operati
 }
 
 function requirePorts(config: OperationsConfig, action: AdminAction): void {
+  if (action.action === "schema.status" || action.action === "schema.apply") {
+    if (config.schema === undefined) throw new ConfigurationError(`The operations config exposes no schema migrator; ${action.action} is unavailable`)
+    return
+  }
   const group = action.action.split(".")[0] as "jobs" | "workflows" | "outbox"
   const binding = config[group]
   const noun = group.replace(/s$/, "")

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { z } from "zod"
 import { generateOpenApiDocument } from "../generateOpenApiDocument"
+import { archive, assignWarehouse, health, warehouseOptions } from "./contractFixtures"
 import { bindings, compiled, FIELDS, OPTIONS, resource } from "./openapiFixtures"
 
 // The whole document, key for key: a change to anything the generator writes shows here, and is reviewed as a change to the contract.
@@ -43,5 +44,10 @@ describe("golden documents", () => {
     })
     const document = generateOpenApiDocument(compiled({ ...invoices, routeBindings: bindings("/invoices", undefined, undefined, "shop.invoices"), update: { protectedFields: ["score"] } }), { ...OPTIONS, security: [{ session: [] }] })
     await expect(text(document)).toMatchFileSnapshot("./golden/invoices.openapi.json")
+  })
+
+  it("declared routes beside a CRUD module: a versioned idempotent write, reads, a public route and a derived key", async () => {
+    const document = generateOpenApiDocument({ ...compiled(resource()), operations: [assignWarehouse, warehouseOptions, health, archive] }, OPTIONS)
+    await expect(text(document)).toMatchFileSnapshot("./golden/operations.openapi.json")
   })
 })

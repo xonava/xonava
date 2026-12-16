@@ -18,3 +18,4 @@ artifacts/
 
 # Stryker mutation testing: sandbox, reports and the incremental cache
 .stryker-tmp/
+packages/adapters/stryker-setup-*.js

@@ -11,7 +11,22 @@ export function frameworkJson<T>(data: T, init: ResponseInit = {}) {
 }
 
 export interface FrameworkErrorHandlerOptions {
+  /**
+   * Receives unexpected errors (anything that is not a framework error, answered 500) and framework errors answered
+   * 5xx, 401 or 403. Other refusals (validation, conflict, not found, rate limit, body and media-type refusals, a replica
+   * that cannot prove a read bound) are expected outcomes and are not reported. A reporter that throws or rejects never
+   * changes the response; the failure is dropped. The client never receives the reported error.
+   */
   reportError?: (error: unknown) => void
+}
+
+function safeReport(reportError: (error: unknown) => void, error: unknown): void {
+  try {
+    // Typed as returning void so any reporter (e.g. `errors.push`) is accepted; a returned promise is still awaited for rejection.
+    void Promise.resolve(reportError(error) as unknown).catch(() => {})
+  } catch {
+    // A failing reporter must not change the response or surface its own details.
+  }
 }
 
 export type FrameworkResponseMetadata = { requestId: string; correlationId: string }
@@ -51,8 +66,6 @@ function sanitizeIssue(issue: unknown) {
   }
 }
 
-function defaultReportError(_error: unknown) {}
-
 const HTTP_STATUS_BY_FRAMEWORK_CODE: Readonly<Record<FrameworkCoreErrorCode, number>> = Object.freeze({
   UNAUTHORIZED: 401, FORBIDDEN: 403, CAPABILITY_REQUIRED: 403,
   VALIDATION_ERROR: 400, BAD_REQUEST: 400,
@@ -87,7 +100,7 @@ function retryAfterHeader(error: FrameworkCoreError, status: number): Record<str
 }
 
 export function createFrameworkErrorHandler(options: FrameworkErrorHandlerOptions = {}) {
-  const { reportError = defaultReportError } = options
+  const report = (error: unknown) => { if (options.reportError) safeReport(options.reportError, error) }
   return (error: unknown, metadata?: FrameworkResponseMetadata): Response => {
     const finish = (response: Response): Response => {
       if (metadata?.requestId) response.headers.set("x-request-id", metadata.requestId)
@@ -130,7 +143,7 @@ export function createFrameworkErrorHandler(options: FrameworkErrorHandlerOption
 
     if (error instanceof FrameworkCoreError) {
       const status = frameworkErrorHttpStatus(error.code)
-      if (status >= 500 || status === 401 || status === 403) reportError(error)
+      if (status >= 500 || status === 401 || status === 403) report(error)
       const headers = status === 429 || status === 503 ? retryAfterHeader(error, status) : undefined
       const details = error instanceof PublicBusinessError
         ? { fields: [...error.fields] }
@@ -148,7 +161,7 @@ export function createFrameworkErrorHandler(options: FrameworkErrorHandlerOption
       }, { status: 400 })
     }
 
-    reportError(error)
+    report(error)
     return json({ error: "Internal Server Error", code: "INTERNAL_SERVER_ERROR" }, { status: 500 })
   }
 }

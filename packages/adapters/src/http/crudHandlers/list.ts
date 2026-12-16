@@ -20,10 +20,8 @@ import {
 import { DEFAULT_MAX_QUERY_JSON_BYTES, filtersToPredicate, parseSortString } from "../filterInterop"
 import { fingerprintJson } from "../idempotency"
 import { parseUniqueQueryParameters, resolveRequestMetadata } from "../requestBody"
-import {
-  frameworkJson,
-  createFrameworkErrorHandler,
-} from "../handleFrameworkCoreError"
+import { frameworkJson } from "../handleFrameworkCoreError"
+import { frameworkErrorResponse } from "../requestErrorReporter"
 import { assertDurablePredicate, assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
 import type { ReadSourceReport } from "@xonava/core/query"
 import { applyReadSourceHeaders, READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAMETER, resolveRequestedReadConsistency } from "./readConsistency"
@@ -41,7 +39,6 @@ import {
   withScopedPersistence,
 } from "./shared"
 
-const frameworkErrorHandler = createFrameworkErrorHandler()
 
 type ListReadResult<TRow> = {
   rows: TRow[]
@@ -583,7 +580,7 @@ export function createListHandler<
         if (requestMetadata?.correlationId) response.headers.set("x-correlation-id", requestMetadata.correlationId)
         return response
       }
-      return frameworkErrorHandler(error, requestMetadata)
+      return frameworkErrorResponse(error, request, requestMetadata)
     }
   }
 }
