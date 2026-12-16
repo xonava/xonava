@@ -179,6 +179,8 @@ export interface Harness {
   readonly workflows: ReturnType<typeof memoryWorkflows>
   readonly outbox: ReturnType<typeof memoryOutbox>
   readonly operators: OperatorRequest[]
+  /** The persistence the environment runs on (the semantic provider records its batches in `received`). */
+  readonly persistence: PersistenceProvider
 }
 
 export function harness(options: { scope?: ExecutionScope; authorize?: AdminAuthorizer; semantic?: boolean; auditSink?: boolean; jobSeed?: StoredJob[]; workflowSeed?: WorkflowInstance[]; outboxSeed?: OutboxDeliveryRecord[]; actor?: Principal; registry?: WorkflowRegistry } = {}): Harness {
@@ -199,7 +201,7 @@ export function harness(options: { scope?: ExecutionScope; authorize?: AdminAuth
     workflows: bound({ store: workflows.store, admin: workflows.admin, signalRetention: workflows.signalRetention, ...(options.registry === undefined ? {} : { registry: options.registry }) }),
     outbox: bound({ store: outbox.store, admin: outbox.admin, retention: outbox.retention, tableRetention: outbox.tableRetention }),
   })
-  return { config, audits, jobs, workflows, outbox, operators }
+  return { config, audits, jobs, workflows, outbox, operators, persistence: persistence as PersistenceProvider }
 }
 
 export { createAuthorizedExecutionPlan }

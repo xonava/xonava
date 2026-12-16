@@ -10,6 +10,7 @@ import { createCrudHandlersInternal, type CrudOptions } from "./createCrudHandle
 import type { ResolveReadPersistence } from "./crudHandlers/types"
 export type { ResolveReadPersistence, ResolvedReadPersistence } from "./crudHandlers/types"
 import { buildCrudIncludeConfig } from "./crudHandlers/includes"
+import { isPublicRouteBinding } from "./crudHandlers/publicRead"
 import { withDurableAbacGuard } from "./durableAbac"
 import type { CrudScopeConfig } from "./createFrameworkWriteHandler"
 
@@ -107,7 +108,9 @@ export function CRUD<
   // Same check the Drizzle registries run at registration; one set, one function.
   assertUniqueEntityCachePrefixes(new Set<CompiledEntityDefinition<any, any, any, any, any, any, any>>([compiled, ...resources]))
 
-  const includes = buildCrudIncludeConfig(compiled, runtime, (target) => crudOptionsFor(target, runtime, undefined))
+  // A route bound public may include only entities that declare a public read (checked here, at startup, not on a request).
+  const publicRoutes = (["list", "detail"] as const).filter((route) => compiled.routes[route] !== false && isPublicRouteBinding(runtime.requestNormalization, route))
+  const includes = buildCrudIncludeConfig(compiled, runtime, (target) => crudOptionsFor(target, runtime, undefined), publicRoutes)
   const handlers = createCrudHandlersInternal({
     ...crudOptionsFor(compiled, runtime, protectedFields),
     ...(includes ? { includes } : {}),
@@ -161,6 +164,7 @@ function crudOptionsFor(
       ...(compiled.readConsistency ? { readConsistency: compiled.readConsistency } : {}),
       ...(runtime.resolveReadPersistence ? { resolveReadPersistence: runtime.resolveReadPersistence } : {}),
       ...(compiled.optimisticConcurrency ? { optimisticConcurrency: compiled.optimisticConcurrency } : {}),
+      ...(compiled.publicRead ? { publicRead: compiled.publicRead } : {}),
       ...(protectedFields !== undefined ? { update: { protectedFields: [...protectedFields] } } : {}),
   }
 }

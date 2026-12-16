@@ -28,7 +28,7 @@ const METHOD_BY_ACTION: Readonly<Record<CrudAction, string>> = { list: "GET", de
 const ITEM_ACTIONS: ReadonlySet<CrudAction> = new Set(["detail", "update", "delete"])
 const ID_SEGMENT = "/:id"
 /** The literal path characters the framework compiler accepts in a route segment. */
-const PATH_LITERAL = /^[A-Za-z0-9._~!$&'()*+,;=@%-]+$/
+export const PATH_LITERAL = /^[A-Za-z0-9._~!$&'()*+,;=@%-]+$/
 
 export interface ResolvedCrudRoute {
   readonly action: CrudAction
@@ -36,6 +36,8 @@ export interface ResolvedCrudRoute {
   readonly method: string
   /** The path template with `{id}` for the record id. */
   readonly path: string
+  /** `public` only for a list or detail route whose entity declares the anonymous read and whose binding is compiled public. */
+  readonly exposure: "authenticated" | "public"
 }
 
 function validateCollectionPath(where: string, path: string): void {
@@ -57,7 +59,7 @@ function validateCollectionPath(where: string, path: string): void {
 export function resolveCrudRoutes(resource: CrudRouteSource): readonly ResolvedCrudRoute[] {
   const { definition, routeBindings } = resource
   const module = definition.moduleKey
-  const resolved: Array<{ action: CrudAction; routeKey: string; method: string; path: string }> = []
+  const resolved: Array<{ action: CrudAction; routeKey: string; method: string; path: string; exposure: "authenticated" | "public" }> = []
   for (const action of CRUD_ACTIONS) {
     const binding = Object.hasOwn(routeBindings, action) ? routeBindings[action] : undefined
     const where = `Module "${module}" route "${action}"`
@@ -79,7 +81,12 @@ export function resolveCrudRoutes(resource: CrudRouteSource): readonly ResolvedC
       throw new ConfigurationError(`${where}: route binding "${binding.routeKey}" has an unknown exposure.`)
     }
     if (binding.exposure === "public") {
-      throw new ConfigurationError(`${where}: route binding "${binding.routeKey}" is public; CRUD routes require an authenticated route because list and detail need the caller's ABAC policy set, and anonymous reads are not supported.`)
+      // Only a read the entity declares as an anonymous read may be public, and a write never may.
+      if ((action !== "list" && action !== "detail") || definition.publicRead?.[action] === undefined) {
+        throw new ConfigurationError(action === "list" || action === "detail"
+          ? `${where}: route binding "${binding.routeKey}" is public, but the entity declares no public ${action} read (publicRead.${action}).`
+          : `${where}: route binding "${binding.routeKey}" is public; only list and detail can be public, a write needs an authenticated route.`)
+      }
     }
     const template = binding.pathTemplate
     const item = ITEM_ACTIONS.has(action)
@@ -88,7 +95,7 @@ export function resolveCrudRoutes(resource: CrudRouteSource): readonly ResolvedC
     }
     const collection = item ? template.slice(0, -ID_SEGMENT.length) : template
     validateCollectionPath(where, collection)
-    resolved.push({ action, routeKey: binding.routeKey, method, path: collection })
+    resolved.push({ action, routeKey: binding.routeKey, method, path: collection, exposure: binding.exposure })
   }
   const collectionPaths = new Set(resolved.map((route) => route.path))
   if (collectionPaths.size > 1) {

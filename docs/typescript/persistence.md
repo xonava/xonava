@@ -20,7 +20,7 @@ import { createDrizzleJobStore, createDrizzlePgIdempotencyStore, createDrizzleAu
 import { xonavaJobs, xonavaJobExecutions, xonavaIdempotencyReceipts, xonavaAuditRecords } from "@xonava/adapters/drizzle-pg/schema"
 
 const jobStore = createDrizzleJobStore(createPgSession(db), { jobsTable: xonavaJobs, executionsTable: xonavaJobExecutions, columnMap: { jobs: getTableColumns(xonavaJobs), executions: getTableColumns(xonavaJobExecutions) } })
-const idempotency = createDrizzlePgIdempotencyStore(db, xonavaIdempotencyReceipts)
+const idempotency = createDrizzlePgIdempotencyStore(createPgSession(db), xonavaIdempotencyReceipts)
 const auditSinks = createDrizzleAuditSinkFactory(xonavaAuditRecords)
 ```
 

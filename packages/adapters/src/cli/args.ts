@@ -8,7 +8,7 @@ export class UsageError extends Error {
 
 type FlagName =
   | "status" | "type" | "scope" | "scope-id" | "limit" | "cursor" | "include-payload" | "include-variables"
-  | "yes" | "force" | "reason" | "older-than" | "ttl" | "max-batches" | "to-version"
+  | "yes" | "force" | "reason" | "older-than" | "ttl" | "max-batches" | "to-version" | "dry-run"
 
 interface CommandSpec {
   readonly action: AdminActionName
@@ -43,6 +43,10 @@ const COMMANDS: Readonly<Record<string, Readonly<Record<string, CommandSpec>>>> 
     prune: { action: "outbox.prune", positionals: [], flags: ["ttl", ...PRUNE_FLAGS], summary: "Delete published delivery records older than a window" },
     "prune-table": { action: "outbox.prune-table", positionals: [], flags: ["older-than", ...PRUNE_FLAGS], summary: "Delete delivered rows of the outbox table" },
   },
+  migrate: {
+    status: { action: "schema.status", positionals: [], flags: [], summary: "List the framework's schema migrations and which are applied" },
+    apply: { action: "schema.apply", positionals: [], flags: ["yes", "dry-run"], summary: "Apply the missing framework schema migrations, in order" },
+  },
 }
 
 export interface CliGlobals {
@@ -53,13 +57,19 @@ export interface CliGlobals {
 
 export type ParsedCommand =
   | { readonly kind: "help"; readonly text: string }
-  | { readonly kind: "run"; readonly globals: CliGlobals; readonly action: Readonly<Record<string, unknown>> }
+  | {
+    readonly kind: "run"; readonly globals: CliGlobals; readonly action: Readonly<Record<string, unknown>>
+    /** `dry-run`: the action is a read that reports what `migrate apply` would do; nothing is applied. */
+    readonly presentation?: "dry-run"
+  }
+  | { readonly kind: "doctor"; readonly globals: CliGlobals }
 
 const OPTIONS = {
   config: { type: "string" }, json: { type: "boolean" }, timeout: { type: "string" }, help: { type: "boolean", short: "h" },
   status: { type: "string" }, type: { type: "string" }, scope: { type: "string" }, "scope-id": { type: "string" },
   limit: { type: "string" }, cursor: { type: "string" }, "include-payload": { type: "boolean" }, "include-variables": { type: "boolean" },
   yes: { type: "boolean" }, force: { type: "boolean" }, reason: { type: "string" }, "older-than": { type: "string" }, ttl: { type: "string" }, "max-batches": { type: "string" }, "to-version": { type: "string" },
+  "dry-run": { type: "boolean" },
 } as const
 const GLOBAL_FLAGS: readonly string[] = ["config", "json", "timeout", "help"]
 
@@ -105,15 +115,17 @@ export function usage(): string {
     "  --json               One JSON document on stdout instead of text",
     "  --timeout <duration> Deadline of the action, such as 30s or 5m (default: the config's defaultTimeoutMs, else 60s)",
     "  --yes                Confirms an action that changes or deletes data (required for every command marked [confirm])",
+    "  --dry-run            migrate apply only: report what would be applied and change nothing (no --yes needed)",
     "",
     "Commands:",
   ]
   for (const [group, commands] of Object.entries(COMMANDS)) {
     for (const [name, spec] of Object.entries(commands)) {
-      const confirm = spec.flags.includes("yes") ? " [confirm]" : ""
+      const confirm = spec.flags.includes("yes") && !spec.flags.includes("dry-run") ? " [confirm]" : spec.flags.includes("dry-run") ? " [confirm unless --dry-run]" : ""
       lines.push(`  ${`${group} ${name} ${spec.positionals.map((p) => `<${p}>`).join(" ")}`.trim().padEnd(28)} ${spec.summary}${confirm}`)
     }
   }
+  lines.push(`  ${"doctor".padEnd(28)} Check the project's wiring: database, framework schema, provider capabilities, adapters (read-only)`)
   lines.push("", "Exit codes: 0 ok, 1 failure, 2 usage or validation, 3 denied, 4 not found, 5 not applied or conflict, 6 configuration, 7 timeout, 8 committed but failed, 130 interrupted")
   return lines.join("\n")
 }
@@ -125,6 +137,11 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
   const { values, positionals } = parsed
   if (values.help === true || positionals.length === 0) return { kind: "help", text: usage() }
   const [group, name, ...rest] = positionals
+  if (group === "doctor") {
+    if (positionals.length !== 1) throw new UsageError("doctor takes no arguments")
+    for (const flag of Object.keys(values)) if (!GLOBAL_FLAGS.includes(flag)) throw new UsageError(`--${flag} does not apply to doctor`)
+    return { kind: "doctor", globals: globalsOf(values, env) }
+  }
   const spec = group === undefined || name === undefined ? undefined : Object.hasOwn(COMMANDS, group) ? COMMANDS[group]![name] : undefined
   if (spec === undefined || !Object.hasOwn(COMMANDS[group!]!, name!)) throw new UsageError(`Unknown command "${positionals.slice(0, 2).join(" ")}". Fix: run xonava --help to list the commands.`)
   if (rest.length !== spec.positionals.length) throw new UsageError(`${group} ${name} was given the wrong number of arguments. Fix: pass ${spec.positionals.length === 0 ? "no arguments" : spec.positionals.map((p) => `<${p}>`).join(" ")}.`)
@@ -154,12 +171,14 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
   if (text("ttl") !== undefined) set("publishedTtlMs", parseDuration(text("ttl")!, "ttl"))
   set("reason", text("reason"))
   for (const [flag, key] of [["include-payload", "includePayload"], ["include-variables", "includeVariables"], ["force", "force"]] as const) if (values[flag] === true) action[key] = true
+  const globals = globalsOf(values, env)
+  // A dry run is a read of the status: it asks the core for nothing that changes data, so it needs no confirmation and cannot apply.
+  if (values["dry-run"] === true) return { kind: "run", globals, action: Object.freeze({ action: "schema.status" }), presentation: "dry-run" }
   // Only an explicit --yes confirms; the core refuses a destructive action without it, whatever this layer passes.
   if (spec.flags.includes("yes")) action.confirm = values.yes === true
-  const timeout = values.timeout
-  return {
-    kind: "run",
-    globals: { config: values.config ?? env.XONAVA_CONFIG, json: values.json === true, timeoutMs: timeout === undefined ? undefined : parseDuration(timeout, "timeout") },
-    action: Object.freeze(action),
-  }
+  return { kind: "run", globals, action: Object.freeze(action) }
+}
+
+function globalsOf(values: { readonly config?: string | undefined; readonly json?: boolean | undefined; readonly timeout?: string | undefined }, env: Readonly<Record<string, string | undefined>>): CliGlobals {
+  return { config: values.config ?? env.XONAVA_CONFIG, json: values.json === true, timeoutMs: values.timeout === undefined ? undefined : parseDuration(values.timeout, "timeout") }
 }

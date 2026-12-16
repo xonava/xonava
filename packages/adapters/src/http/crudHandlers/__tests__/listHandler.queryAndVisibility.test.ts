@@ -26,16 +26,13 @@ const spy = vi.hoisted(() => ({
   denialArgs: [] as Array<Record<string, unknown>>,
 }))
 
-vi.mock("../../handleFrameworkCoreError", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../handleFrameworkCoreError")>()
+vi.mock("../../requestErrorReporter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../requestErrorReporter")>()
   return {
     ...actual,
-    createFrameworkErrorHandler: (options?: Parameters<typeof actual.createFrameworkErrorHandler>[0]) => {
-      const inner = actual.createFrameworkErrorHandler(options)
-      return (error: unknown, metadata?: Parameters<typeof inner>[1]) => {
-        spy.errors.push(error)
-        return inner(error, metadata)
-      }
+    frameworkErrorResponse: (error: unknown, request: Request, metadata?: Parameters<typeof actual.frameworkErrorResponse>[2]) => {
+      spy.errors.push(error)
+      return actual.frameworkErrorResponse(error, request, metadata)
     },
   }
 })
@@ -842,7 +839,7 @@ describe("list caching", () => {
     expect(await run({ bundle, cacheScopeKey: "k", options: cacheOptions(cache) })).toBe(1)
   })
 
-  it("requires a shared linearizable cache for authorized reads but not for public ones", async () => {
+  it("requires a shared linearizable cache for authorized reads, and never caches an anonymous read of a route that is not public", async () => {
     const weak = memoryCache()
     ;(weak.adapter as { capabilities: unknown }).capabilities = { tagGenerationConsistency: "eventual", coherenceScope: "local" }
     const bundle = await allowAllAbacBundle(MODULE_KEY)
@@ -853,7 +850,7 @@ describe("list caching", () => {
     const publicRead = setup({ options: cacheOptions(weak) })
     expect((await get(publicRead.handler)).status).toBe(200)
     expect((await get(publicRead.handler)).status).toBe(200)
-    expect(publicRead.repo.findMany).toHaveBeenCalledTimes(1)
+    expect(publicRead.repo.findMany).toHaveBeenCalledTimes(2)
   })
 })
 

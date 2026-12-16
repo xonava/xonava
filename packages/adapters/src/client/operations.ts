@@ -17,6 +17,8 @@ export interface CrudClientOperation {
   /** `<moduleKey>.<action>`: the document's `operationId`. */
   readonly operationId: string
   readonly routeKey: string
+  /** `public`: the route is anonymous, so the client sends no credentials or default headers to it. */
+  readonly exposure: "authenticated" | "public"
   readonly httpMethod: string
   /** The path template, with `{id}` for the record id: the document's path key. */
   readonly path: string
@@ -51,6 +53,7 @@ export function describeCrudClient(resources: CrudClientResources, idempotencyMo
         method: METHOD_NAME[action],
         operationId: `${mounted.definition.moduleKey}.${action}`,
         routeKey: route.routeKey,
+        exposure: route.exposure,
         httpMethod: route.method,
         path: route.path,
         idempotency: idempotencyModeOf(action),

@@ -4,6 +4,10 @@ Choose `@xonava/adapters/drizzle-pg`, `@xonava/adapters/drizzle-mysql`, or `@xon
 
 Do not claim capabilities from driver presence alone. Verify interactive transaction or atomic-batch behavior, conditional OCC, authorized predicates, atomic idempotency/audit/outbox/cache generation, race behavior, and process-crash recovery as applicable. Provider operational tuning, migrations, credentials, pooling, and availability remain adapter/operator responsibilities.
 
+## Applying the framework schema
+
+The framework's own tables ship as migrations in `@xonava/adapters/migrations/<postgres|mysql|d1>`. Instead of running the files by hand you can use the CLI: `xonava migrate status` shows which are applied, `xonava migrate apply --yes` applies the missing ones in order under a lock (add `--dry-run` first to see the plan), and `xonava doctor` checks that the rest of your wiring matches. Add `schema: createPgSchemaMigrator({ pool })` (or the MySQL or D1 migrator from `@xonava/adapters/migrate`) to your operations config; see the [CLI reference](../reference/cli.md#framework-schema-commands). It applies only the framework's migrations, never yours, and refuses a database whose framework schema is newer than the installed package. Run it with a database user that may create tables and indexes; the application's runtime user usually should not be allowed to.
+
 ## Identifier columns compare byte-for-byte
 
 Scope ids, tenant ids, keys, names, tokens, record keys, resource keys and tags are compared byte-for-byte (see `spec/sequence.md`). Define every such column so the database does the same.

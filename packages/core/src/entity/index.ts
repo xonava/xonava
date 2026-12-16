@@ -4,6 +4,8 @@ export * from "./lifecycle"
 export * from "./scalars/index"
 export * from "./readModelDefinition"
 export * from "./readConsistencyPolicy"
+export * from "./publicRead"
+export { assertPublicReadIncludes } from "./publicReadIncludes"
 export type {
   CrudMutationHookContext,
   CrudMutationHookOperation,

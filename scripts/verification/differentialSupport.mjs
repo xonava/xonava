@@ -43,7 +43,7 @@ const HARNESS_SELF_TEST = `${CORE_DIFFERENTIAL_DIR}/harness.test.ts`
 /** HTTP fuzz suites: hostile-input properties over the CRUD and write handlers through the Express, Fastify and Hono adapters. */
 const HTTP_FUZZ_DIRECTORY = "packages/adapters/src/http/__tests__/fuzz"
 const HTTP_FUZZ_TESTS = name => name.endsWith(".test.ts") && name.endsWith("HttpFuzz.test.ts")
-const SHARED_PARITY = ["packages/testing/integration/shared/richParity.ts", "packages/testing/integration/shared/predicateParity.ts"]
+const SHARED_PARITY = ["packages/testing/integration/shared/richParity.ts", "packages/testing/integration/shared/predicateParity.ts", "packages/testing/integration/shared/publicReads.ts"]
 const DATABASE_ADAPTERS = ["pg", "mysql", "d1"]
 /**
  * Real-database lifecycle-store differentials (each store area versus the core reference) and the workflow
@@ -171,6 +171,7 @@ export async function differentialSuites(repositoryRoot) {
     const testFiles = [
       `packages/testing/integration/${adapter}/richParity.integration.test.ts`,
       `packages/testing/integration/${adapter}/predicateParity.integration.test.ts`,
+      `packages/testing/integration/${adapter}/publicReads.integration.test.ts`,
       ...units.map(unit => storeUnitFiles(unit, adapter).test),
     ]
     suites.push({

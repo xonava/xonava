@@ -1,6 +1,7 @@
 import type { CompiledEntityDefinition } from "@xonava/core/entity"
 import type { CrudScopeConfig } from "../http/createFrameworkWriteHandler"
 import type { CrudRouteBindings } from "../server"
+import type { RouteContract } from "./routeContract"
 
 /** A JSON value: what an OpenAPI document is made of. */
 export type OpenApiJson = null | boolean | number | string | readonly OpenApiJson[] | { readonly [key: string]: OpenApiJson }
@@ -19,11 +20,37 @@ export interface OpenApiCrudResource {
   readonly scope: CrudScopeConfig
   /** The `update` runtime setting given to `CRUD()`: fields a generic update refuses. */
   readonly update?: { readonly protectedFields?: readonly string[] }
+  /** Named examples, emitted in the document and checked against the schemas they illustrate when it is generated. */
+  readonly examples?: OpenApiCrudExamples
+}
+
+/** An example is a JSON object; each one must satisfy the schema of the record or the body it illustrates, or generation fails. */
+export type OpenApiExampleSet = Readonly<Record<string, Readonly<Record<string, unknown>>>>
+
+/** Examples of one `CRUD()` resource. An example for a route the entity disables is a `ConfigurationError`. */
+export interface OpenApiCrudExamples {
+  /** A record as the detail, create and update routes return it. */
+  readonly record?: OpenApiExampleSet
+  /** A create request body. */
+  readonly create?: OpenApiExampleSet
+  /** An update request body. */
+  readonly update?: OpenApiExampleSet
+}
+
+/**
+ * A declared route (`defineRouteContract`) the document describes next to the CRUD routes. Give the compiled route binding that
+ * serves it (`requestNormalization.routeBindings`) to have the generator check that it serves what the contract says.
+ */
+export type OpenApiOperationInput = RouteContract | {
+  readonly contract: RouteContract
+  readonly binding?: { readonly routeKey: string; readonly transport: string; readonly method: string; readonly pathTemplate: string; readonly exposure: string }
 }
 
 /** The routed surface an OpenAPI document is generated from. */
 export interface OpenApiCompiledInput {
   readonly resources: readonly OpenApiCrudResource[]
+  /** Custom operations and hand-written endpoints, each declared once with `defineRouteContract`. */
+  readonly operations?: readonly OpenApiOperationInput[]
 }
 
 export interface OpenApiServer {

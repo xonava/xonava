@@ -3,6 +3,7 @@ import { Readable } from "node:stream"
 import type { ReadableStream } from "node:stream/web"
 import { createFrameworkErrorHandler } from "../http/handleFrameworkCoreError"
 import { RequestBodyTooLargeError } from "../http/requestBody"
+import { API_DOCS_JSON_PATH, API_DOCS_PAGE_PATH, createApiDocsHandlers, type ApiDocsOptions } from "../http/apiDocs"
 import { crudHttpRoutes, invokeHttpHandler, type HttpHandler, type HttpCrudHandlers } from "../http/frameworkAdapter"
 import { nodeAbortSignal, nodeRequest, readNodeBody, responseHeaders, validateNodeOptions, type NodeHttpAdapterOptions } from "../http/nodeAdapter"
 
@@ -67,4 +68,15 @@ export const fastifyCrudPlugin: FastifyPluginAsync<FastifyAdapterOptions & { han
   for (const route of crudHttpRoutes(options.handlers)) {
     app.route({ method: route.method, url: route.path, handler: createFastifyHandler(route.handler, options) })
   }
+}
+
+/**
+ * Serves the OpenAPI document and a docs page. Off unless registered: app.register(fastifyApiDocsPlugin, { prefix: '/docs', origin, document, access }).
+ * `access` is required: `{ authenticate }` (the API's own check) or `{ public: true }`.
+ */
+export const fastifyApiDocsPlugin: FastifyPluginAsync<FastifyAdapterOptions & ApiDocsOptions> = async (app, options) => {
+  validateNodeOptions(options)
+  const handlers = createApiDocsHandlers(options)
+  app.route({ method: 'GET', url: API_DOCS_PAGE_PATH, handler: createFastifyHandler(handlers.page, options) })
+  app.route({ method: 'GET', url: API_DOCS_JSON_PATH, handler: createFastifyHandler(handlers.json, options) })
 }

@@ -8,6 +8,7 @@ import { entityFieldClassifications, queryableFieldFilter } from "./queryableFie
 import { DEFAULT_QUERY_BUDGET } from "../query/queryBudget"
 import { validateRelationDeclarations } from "./relations"
 import { assertEntityReadConsistency } from "./readConsistencyPolicy"
+import { assertEntityPublicRead } from "./publicRead"
 
 /** Every key an entity may declare in `queryLimits`; anything else is a configuration error. */
 const ENTITY_QUERY_LIMIT_KEYS: ReadonlySet<string> = new Set([
@@ -331,6 +332,24 @@ export function validateEntity<
   }
 
   validateCrudLifecycle(input.crud, entityName)
+  assertEntityPublicRead({
+    entityName,
+    moduleKey: input.moduleKey,
+    fields: fields,
+    entity: { ...(input.entity.primaryKey !== undefined ? { primaryKey: String(input.entity.primaryKey) } : {}), ...(input.entity.tenantField !== undefined ? { tenantField: String(input.entity.tenantField) } : {}), ...(input.entity.versionField !== undefined ? { versionField: String(input.entity.versionField) } : {}), ...(input.entity.deletedAtField !== undefined ? { deletedAtField: String(input.entity.deletedAtField) } : {}) },
+    entityScope: input.entityScope,
+    classifications: entityFieldClassifications(fields, input.dataClassification),
+    routes,
+    rateLimit: input.rateLimit,
+    policy: input.policy,
+    crud: input.crud,
+    searchStrategy: input.searchStrategy,
+    listDefaults: input.listDefaults,
+    ...(input.optimisticConcurrency?.versionField !== undefined ? { optimisticVersionField: String(input.optimisticConcurrency.versionField) } : {}),
+    ...(lifecycle.kind === "soft-delete" ? { softDeleteField: lifecycle.deletedAtField } : {}),
+    relations: input.relations,
+    includes: input.includes,
+  }, input.publicRead)
   validateRelationDeclarations({ entityName, fields: fields, relations: input.relations, includes: input.includes, includeLimits: input.includeLimits, routes })
 }
 

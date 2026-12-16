@@ -21,6 +21,7 @@ import type { FieldDataClassifications } from "../domain/dataClassification"
 import type { DurableCodecRegistry } from "../serialization/durableCodec"
 import { ENTITY_DEFINITION_BRAND, registerEntityDefinition } from "./brands"
 import type { EntityIncludeAllowlist, EntityRelations, IncludeBudget, NoIncludes, NoRelations } from "./relations"
+import type { EntityPublicReadConfig } from "./publicRead"
 
 export type CrudRouteKey = "list" | "detail" | "create" | "update" | "delete"
 
@@ -281,6 +282,11 @@ moduleKey: string
   includes?: TIncludes
   /** Per-entity include budget (depth, relations, lookups, fan-out, rows), counted across the whole include tree. */
   includeLimits?: Partial<IncludeBudget>
+  /**
+   * Opt-in anonymous reads of the list and/or detail route: the ABAC policies an anonymous principal is evaluated against, an
+   * explicit projection and the query limits. Additive: without it a route bound to a public route is refused. See `docs/spec/public-reads.md`.
+   */
+  publicRead?: EntityPublicReadConfig
 }
 
 export interface EntityDefinition<
@@ -319,6 +325,7 @@ export interface EntityDefinition<
   relations?: EntityRelations<TRow>
   includes?: EntityIncludeAllowlist
   includeLimits?: Partial<IncludeBudget>
+  publicRead?: EntityPublicReadConfig
 }
 
 /** Runtime marker preventing CRUD construction from accepting an unvalidated object. */
@@ -478,6 +485,7 @@ export function defineEntity<
     ...(input.relations !== undefined ? { relations: cloneAndFreezeDefinition(input.relations) } : {}),
     ...(input.includes !== undefined ? { includes: cloneAndFreezeDefinition({ ...(input.includes.list !== undefined ? { list: [...input.includes.list] } : {}), ...(input.includes.detail !== undefined ? { detail: [...input.includes.detail] } : {}), ...unknownKeys(input.includes) }) } : {}),
     ...(input.includeLimits !== undefined ? { includeLimits: cloneAndFreezeDefinition({ ...input.includeLimits }) } : {}),
+    ...(input.publicRead !== undefined ? { publicRead: cloneAndFreezeDefinition(input.publicRead) } : {}),
   }
 
   Object.defineProperty(normalized, ENTITY_DEFINITION_BRAND, { value: true, enumerable: false })

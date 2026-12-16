@@ -78,6 +78,6 @@ describe("a missing login answers 401, not 500", () => {
   })
 
   it("a CRUD route bound to a public route is refused when the handlers are built", () => {
-    expect(() => httpCrudFixture({ requestNormalization: noLogin((route) => ({ ...route, exposure: "public" })) })).toThrow(/CRUD routes require an authenticated route because list and detail need the caller's ABAC policy set/)
+    expect(() => httpCrudFixture({ requestNormalization: noLogin((route) => ({ ...route, exposure: "public" })) })).toThrow(/is bound to a public route, but the entity declares no public list read \(publicRead.list\)/)
   })
 })

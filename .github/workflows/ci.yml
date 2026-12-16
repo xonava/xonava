@@ -27,6 +27,41 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run verify:docs
+      - run: npm run verify:openapi
       - run: npm run test:verification
       - run: npm run verify:version
       - run: npm run test:integration:d1 -w @xonava/testing
+  examples:
+    name: examples
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: framework
+          POSTGRES_PASSWORD: framework
+          POSTGRES_DB: examples_test_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U framework -d examples_test_db"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://framework:framework@localhost:5432/examples_test_db
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run verify:examples
+      - run: npm run lint:examples
+      - run: npm run typecheck:examples
+      - run: npm run build:examples
+      - run: npm run test:examples
+      - run: npm run test:examples:installed

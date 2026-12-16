@@ -94,6 +94,17 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
 
+### Framework schema commands
+
+`xonava migrate apply` applies only the framework's shipped migrations; the limits of what it can promise:
+
+- **D1 has no session lock.** The migrator takes a lease row (`xonava_schema_apply_lock`, one atomic compare-and-set, renewed before each migration, 10 minutes by default). It excludes other `migrate apply` runs, not someone running the files by hand or with wrangler. A crashed applier's lease blocks the next run until it expires. Each D1 file runs as one atomic batch, so a failed file changes nothing.
+- **MySQL files are not atomic.** DDL commits implicitly, so a file that fails midway leaves its earlier statements applied and the file unrecorded. The migrator stops and names the migration; inspect the database before running it again, because MySQL files are not safe to re-run. `migrate apply` refuses a MySQL or D1 database with framework tables but no version records (`SCHEMA_UNVERSIONED`) rather than guess what ran.
+- **PostgreSQL fixture schema name.** The shipped PostgreSQL files name the schema `framework_test`; the migrator rewrites it to its `schema` (default `public`). Table or column renames you made in your own copies are not supported by the migrator.
+- **Audit after the change.** The migrator runs on its own connection, so the `admin.schema.apply` audit record is written after the schema changed. If that write fails, the command exits 1 although the schema changed. Run `xonava migrate status`. The first apply on an empty database is audited normally (the framework audit table exists once apply ran); only a custom audit sink table that the framework migrations do not create can fail there.
+- **D1 fresh databases.** D1 `0003`, `0005`, `0007` and `0009` alter or index `jobs` and `schedules`, which `0010` creates (with every column those files add). The migrator skips exactly those statements while the table does not exist, using a reviewed list in code (`D1_DEFERRED_TABLES`: migration id, table, columns, the later migration that creates it, and the reason). A test holds each entry to the shipped files: the later migration must create the table with those columns. Nothing else is skipped: any other statement on a missing table, including one in a future migration, fails the apply and is reported by migration id. The rule never matches an error message. Applying the raw D1 files by hand to an empty database in order fails on those statements; SQLite has no `ALTER ... IF EXISTS`, and a published migration is not rewritten. PostgreSQL files are guarded and MySQL `0001` creates the tables first, so neither has the problem; the fresh-database integration scenarios run on all three.
+- `xonava doctor` compares what the project declares in the config module's `project` export; it cannot see features the code uses but the export omits.
+
 ### Migration operations
 
 - **Apply each statement exactly once.** MySQL `0002` is not idempotent after a partial failure, and
@@ -644,10 +655,14 @@ existing `signal` and numeric `deadline` options. The atomic-batch execution met
   under strict mode with a `ConfigurationError` that names `commands: "semantic"`; `unconstrainedCommands`
   was removed, and a definition that still declares it is refused. With `requireMutationPlan: false` an
   opaque batch still runs, and any plan is still rejected for it.
-- **CRUD routes are authenticated-only; anonymous reads are not supported.** The built-in list and detail handlers
-  authorize with the caller's ABAC policy set, which only a caller with a session has. Binding any CRUD route to a
-  route compiled `public` is a `ConfigurationError` when `CRUD()` builds its handlers, and `generateOpenApiDocument`
-  refuses such a binding too. Serve a public read through a hand-written endpoint.
+- **Public reads are list and detail only, and strictly opt-in.** An entity can serve an anonymous list or detail
+  through `publicRead` (see [public reads](spec/public-reads.md)). What remains refused: create, update and delete on
+  a public route; a public route for a system-scoped entity or one whose policy needs a capability key, a role, a
+  user attribute or a validity window; a public route without `resolveClientIp`, a rate limit for the route or with
+  a `fail-open` rate limit; `fullText` search and the `transformQuery`/`projectResult` hooks on a public read; fixed
+  scope resolution (a public route resolves its scope from its compiled resolver only); an include whose target
+  entity does not itself declare a public read. Cursor pagination is not wired through `CRUD()`. Public
+  list and detail accept a read-consistency class only when the entity declares `readConsistency` for the route.
 - **Semantic atomic batches.** `commands: "semantic"` (0.6) is translated by the PostgreSQL, MySQL and D1
   adapters, and the built-in CRUD handlers' atomic-batch fallback (D1) uses it with the unrestricted plan, so
   D1 CRUD now enforces writable fields like every other provider. An update's `values` cannot set the primary
@@ -716,6 +731,16 @@ None at present.
     with codec fields. The three Drizzle providers declare it.
   - A codec field in OpenAPI needs the codec's `encodedSchema`; without it document generation fails. The
     `scalar: custom` descriptor path stays unsupported.
+- **Route contracts describe what you declare, not what the handler does.** A custom operation or hand-written endpoint
+  (`defineRouteContract`) is documented and typed from its declaration; nothing infers it from handler code. The
+  behaviour check (`operations` in `assertOpenApiMatchesHandlers`) holds a handler to the contract only through the
+  requests you supply, and reports declared statuses it did not provoke. Contract schemas are a small subset: scalar
+  path and query parameters (no arrays), one JSON object body, one JSON success body (200, 201 or 202; no 204, no
+  streaming or non-JSON media), no `oneOf`, per-status error bodies other than the standard envelope, response headers
+  beyond the request ids, or cookies. The client does not re-validate success bodies. A contract's 403 documents the
+  framework's `FORBIDDEN` and `CAPABILITY_REQUIRED` for every authenticated route, and an application error with a
+  custom code is a 400 (`PublicBusinessError`) unless the handler answers another status itself. Examples are checked
+  against the schema at generation, not against a running handler.
 - **List totals are opt-in.** Offset pagination returns `rowCount` only when the plan sets `includeTotal: true`;
   cursor pages never carry a total (use `pageInfo.hasNextPage` and `pageInfo.hasPreviousPage`). Repositories may
   offer `countUpTo(filter, limit)`, and the HTTP list handler uses it to check `queryLimits.maxCount` with a
@@ -842,6 +867,10 @@ None at present.
 
 - **npm 10 crash on the Vitest peer.** npm 10.9 can crash with `Cannot read properties of null (reading 'edgesOut')` while it resolves the `vitest` 4 peer of `@xonava/testing`. `--legacy-peer-deps` avoids the crash, but it also skips the peer, so install `vitest` explicitly.
 
+## HTTP adapters
+
+- **`reportError` is request-scoped to an adapter.** The reporter is read from the adapter that received the request. A CRUD or write handler called directly (not through the Hono, Fetch, Next.js, Express or Fastify adapter) answers its own errors without reporting them. Errors that a reporter itself throws or rejects with are dropped, not logged.
+
 ## Idempotency policy
 
 - **A derived operation cannot read the existing record to build its input.** The derived key is computed before the reservation, so a write handler configured with `resolveExistingRecord` is refused with a `ConfigurationError` when `idempotency` is `derived`; declare `required` for updates and deletes that need the current row.
@@ -882,3 +911,11 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **Not every refusal has a `Fix:` clause yet.** Refusals in configuration and bootstrap, entity definitions, operation definitions and strict mutation authority, effects, read consistency, savepoints, durable codecs, workflows and the CLI name what was refused, why and the change that fixes it. Messages written before the rule in the remaining areas (the rule and sequence engines, temporal stores, rate-limit options, adapter column maps and OpenAPI generation, among others) are listed in `scripts/verification/refusalMessageBaseline.json`. The check blocks new ones and the list only shrinks.
 - **The `Fix:` text is advice for the developer, not a public field.** It is part of the internal message and `remedy`, which transports never expose; the public message and code of an error do not change.
 - **A message that forwards another error's text is not checked.** When a refusal passes an inner error's message through (a nested parse or validation error), the `Fix:` clause belongs on the inner message.
+
+## Served API docs and the breaking-change check (0.9.0, opt-in)
+
+- **The docs page is a static reference, not an explorer.** It shows operations, parameters, request and response schemas as JSON and has no "try it" console, because it loads no script. Serve `openapi.json` to a renderer you host yourself for that. Schemas are shown as written (`$ref`s are not expanded).
+- **Authentication is yours.** `access.authenticate` is called with the `Request` and must return exactly `true`; the framework does not resolve a session for the docs routes, and a docs route you mount `public` is readable by anyone who can reach the server. There is no default access.
+- **The served document is a snapshot** taken when the handlers are created; regenerate and rebuild them to serve a changed document.
+- **The comparison reads what an OpenAPI 3.1 document states, not what handlers do.** It resolves local `$ref`s only, compares `oneOf`/`anyOf` alternatives by their text, treats a changed `allOf` and any changed keyword it does not understand (`const`, `not`, `if`, ...) as breaking, and ignores descriptions, examples, vendor extensions and components no operation reaches. A response enum value added is classified breaking, because a client with an exhaustive switch fails on it.
+- **The baseline check holds the framework's generated contract for a fixture application**, not your application's. Use `diffOpenApiDocuments` against a baseline of your own document for that.

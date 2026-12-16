@@ -113,7 +113,16 @@ describe("tenant id and route binding", () => {
     expect(() => assertCrudRouteBinding({ ...base, routeBindings: {} }, "create", "m.x", { required: true })).toThrow('has no route binding "create"')
     for (const action of ["list", "detail", "create", "update", "delete"] as const) {
       const publicBinding = { ...base.routeBindings[action], exposure: "public" }
-      expect(() => assertCrudRouteBinding({ ...base, routeBindings: { [action]: publicBinding } } as never, action, "m.x", { required: false })).toThrow(`CRUD route "${action}" of "m.x" is bound to a public route; CRUD routes require an authenticated route because list and detail need the caller's ABAC policy set, and anonymous reads are not supported`)
+      const normalization = { ...base, routeBindings: { [action]: publicBinding } } as never
+      // Without a declared anonymous read no route may be public; with one only a list or detail may.
+      expect(() => assertCrudRouteBinding(normalization, action, "m.x", { required: false })).toThrow(ConfigurationError)
+      if (action === "list" || action === "detail") {
+        expect(() => assertCrudRouteBinding(normalization, action, "m.x", { required: false })).toThrow(`is bound to a public route, but the entity declares no public ${action} read (publicRead.${action})`)
+        expect(() => assertCrudRouteBinding(normalization, action, "m.x", { required: false, publicRead: true })).not.toThrow()
+      } else {
+        expect(() => assertCrudRouteBinding(normalization, action, "m.x", { required: false })).toThrow(`CRUD route "${action}" of "m.x" is bound to a public route; only list and detail can be public, a write needs an authenticated route`)
+        expect(() => assertCrudRouteBinding(normalization, action, "m.x", { required: false, publicRead: true })).toThrow("only list and detail can be public")
+      }
     }
   })
 })
@@ -215,8 +224,11 @@ describe("security cache partition", () => {
     expect(deriveSecurityCachePartition(args({ hasRepresentationHook: true, context: anonymous }))).toEqual({ canCache: false, partition: "" })
   })
 
-  it("partitions anonymous reads by scope", () => {
-    expect(deriveSecurityCachePartition(args({ context: asAnonymous(tenantCtx()) }))).toEqual({ canCache: true, partition: `public:${SCOPE_ID}` })
+  it("shares an anonymous read only under a public read's own partition, and never mixes the two kinds of caller", () => {
+    expect(deriveSecurityCachePartition(args({ context: asAnonymous(tenantCtx()), publicPartition: "public:d:p" }))).toEqual({ canCache: true, partition: "public:d:p" })
+    // An anonymous caller of a route that is not public, and an authenticated caller of a public one, share nothing.
+    expect(deriveSecurityCachePartition(args({ context: asAnonymous(tenantCtx()) }))).toEqual({ canCache: false, partition: "" })
+    expect(deriveSecurityCachePartition(args({ context: tenantCtx(), bundle: bundle("d"), cacheScopeKey: "k", publicPartition: "public:d:p" }))).toEqual({ canCache: false, partition: "" })
   })
 
   it("requires a non-blank security digest", () => {
