@@ -63,15 +63,15 @@ export function buildCrudIncludeConfig(
       const target = step.target as AnyCompiled
       const needed = step.kind === "one-to-many" ? "list" : "detail"
       if (target.routes[needed] === false) {
-        throw new ConfigurationError(`Entity "${compiled.entity.name}" include path "${step.path}" reads entity "${target.entity.name}", whose ${needed} route is disabled.`)
+        throw new ConfigurationError(`Entity "${compiled.entity.name}" include path "${step.path}" reads entity "${target.entity.name}", whose ${needed} route is disabled, so related rows could not be read. Fix: enable that route on the target entity, or remove the include.`)
       }
       if (targets.has(target)) continue
       const name = target.entity.name
       if (typeof target.crud.detail?.projectResult === "function" || typeof target.crud.list?.projectResult === "function") {
-        throw new ConfigurationError(`Entity "${compiled.entity.name}" includes entity "${name}", which declares a representation hook (projectResult); an included row cannot reproduce it. Remove the hook or the include.`)
+        throw new ConfigurationError(`Entity "${compiled.entity.name}" includes entity "${name}", which declares a representation hook (projectResult); an included row cannot reproduce it. Fix: remove the hook or the include.`)
       }
       if (target.audit !== false && target.audit.readAudit === true && !runtime.auditSinkFactory) {
-        throw new ConfigurationError(`Entity "${compiled.entity.name}" includes entity "${name}", which audits reads, but no auditSinkFactory was provided to CRUD().`)
+        throw new ConfigurationError(`Entity "${compiled.entity.name}" includes entity "${name}", which audits reads, but no auditSinkFactory was provided to CRUD(), so the read could not be audited. Fix: pass an auditSinkFactory, or disable read audit on the target.`)
       }
       targets.set(target, optionsFor(target))
     }
@@ -113,7 +113,7 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
 
   async authorize(target: RelationTargetDefinition): Promise<void> {
     const options = this.config.targets.get(target)
-    if (!options) throw new ConfigurationError(`Entity "${target.entity.name}" is not an include target of this route.`)
+    if (!options) throw new ConfigurationError(`Entity "${target.entity.name}" is not an include target of this route. Fix: declare it in the includes of the route that reads it.`)
     const routes = crudRoutesOf(options)
     const shared = createShared(options, routes, capabilityModeOf(options))
     const bundle = await shared.enforceReadAccess(this.request, this.context)
@@ -125,7 +125,7 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
   async readPage(request: IncludeReadRequest) {
     const target = request.node.target
     const access = this.access.get(target)
-    if (!access) throw new ConfigurationError(`Entity "${target.entity.name}" was read before it was authorized.`)
+    if (!access) throw new ConfigurationError(`Entity "${target.entity.name}" was read before it was authorized, which would skip its authorization. Fix: authorize every include target before reading it.`)
     const { options, bundle, readScopeFilter, structural } = access
     const entity = options.entity
     // A tenant entity is read through the tenant-scoped provider (which also re-checks every returned row's tenant);
@@ -197,7 +197,7 @@ function assertIncludesAcceptConsistency(config: CrudIncludeConfig, nodes: reado
   const requested = typeof declaration === "string" ? declaration : declaration.class
   for (const node of nodes) {
     const options = config.targets.get(node.target)
-    if (!options) throw new ConfigurationError(`Entity "${node.target.entity.name}" is not an include target of this route.`)
+    if (!options) throw new ConfigurationError(`Entity "${node.target.entity.name}" is not an include target of this route. Fix: declare it in the includes of the route that reads it.`)
     const route = resolveReadConsistencyRoute(options.readConsistency, node.kind === "one-to-many" ? "list" : "detail")
     if (!(route.allow as readonly string[]).includes(requested)) {
       throw new ValidationError(`include ${node.path} is read from the same source as the root, but entity "${node.target.entity.name}" does not accept consistency=${requested}`)

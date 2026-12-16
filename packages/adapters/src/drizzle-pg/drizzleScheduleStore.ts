@@ -55,7 +55,7 @@ export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAd
     const schedules = config.columnMap.schedules
     for (const column of DrizzleScheduleStore.REQUIRED_SCHEDULE_COLUMNS) {
       if (!schedules[column]) {
-        throw new ConfigurationError(`Schedule store is missing the required '${column}' column in its column map`)
+        throw new ConfigurationError(`Schedule store is missing the required '${column}' column in its column map, so schedules could not be stored. Fix: map '${column}' to a table column (see the reference schema).`)
       }
     }
   }

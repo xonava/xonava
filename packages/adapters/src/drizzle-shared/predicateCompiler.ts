@@ -390,7 +390,7 @@ class Comparison {
     switch (this.info.cls) {
       case "number": {
         if (typeof value !== "number" || Number.isNaN(value)) return INCOMPARABLE
-        if (this.holdsWideDecimal()) throw new ConfigurationError(`A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than ${MAX_EXACT_DECIMAL_DIGITS} digits of precision (or none); the predicate is refused`)
+        if (this.holdsWideDecimal()) throw new ConfigurationError(`A number cannot be compared exactly with a DECIMAL or NUMERIC column declared with more than ${MAX_EXACT_DECIMAL_DIGITS} digits of precision (or none); the predicate is refused because the comparison would lose precision. Fix: compare with a decimal string, or declare the column with precision up to ${MAX_EXACT_DECIMAL_DIGITS} digits`)
         // A bigint compares exactly with a bigint or a safe integer number; any other number is not comparable (core).
         if (this.info.hydratesBigint === true && !(Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER)) return INCOMPARABLE
         const range = this.integerRange()
@@ -546,7 +546,7 @@ function compileCondition(columnMap: DrizzleColumnMap, condition: PredicateCondi
   // PostgreSQL text cannot contain U+0000: the server rejects such a value as a parameter. No row can hold it either, but approximating
   // the answer here (an empty or full result) would be a guess, so the predicate is refused outright instead.
   if (dialect === "postgres" && cls !== "number" && cls !== "boolean" && stringValues(condition.value).some((text) => text.includes("\u0000"))) {
-    throw new ConfigurationError(`PostgreSQL text cannot contain U+0000: a ${condition.op} predicate on "${condition.field}" with a value containing it is refused`)
+    throw new ConfigurationError(`PostgreSQL text cannot contain U+0000: a ${condition.op} predicate on "${condition.field}" with a value containing it is refused. Fix: reject or strip U+0000 from the input before it reaches the query`)
   }
   // Equality to no row: FALSE, or UNKNOWN for a NULL value.
   const equalsNothing = () => sql`(${column} is null and null)`

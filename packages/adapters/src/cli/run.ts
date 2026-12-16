@@ -46,7 +46,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     const command = parseCommandLine(argv, io.env ?? {})
     if (command.kind === "help") { io.stdout(`${command.text}\n`); return EXIT.ok }
     json = command.globals.json
-    if (command.globals.config === undefined) throw new UsageError("No config module: pass --config <module> or set XONAVA_CONFIG")
+    if (command.globals.config === undefined) throw new UsageError("No operations config module was given, so there is nothing to act on. Fix: pass --config <module> or set XONAVA_CONFIG.")
     loaded = await io.loadConfig(command.globals.config)
     const config = defineOperationsConfig(loaded.config)
     const result = await createAdminRunner(config).run(command.action, {

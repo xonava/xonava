@@ -245,7 +245,7 @@ describe("compileCacheInvalidationStrategy", () => {
   it("rejects each unavailable guarantee with its own message", () => {
     expect(() => compileCacheInvalidationStrategy({ ...base, requested: "best-effort", correctnessCritical: true })).toThrow(ConfigurationError)
     expect(() => compileCacheInvalidationStrategy({ ...base, requested: "best-effort", correctnessCritical: true })).toThrow(
-      "Correctness-critical cache invalidation cannot use best-effort",
+      'Cache invalidation refused: a correctness-critical invalidation cannot use best-effort delivery, which can drop it. Fix: use a transactional or awaited invalidation.',
     )
     expect(() => compileCacheInvalidationStrategy({ ...base, requested: "atomic-generation" })).toThrow(
       "Atomic cache generation is required but not proven",

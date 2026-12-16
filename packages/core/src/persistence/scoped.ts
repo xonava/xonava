@@ -87,8 +87,8 @@ function getPrimaryKey<T>(entity: EntityDescriptor<T>): keyof T & string {
 function assertTenantFieldUnchanged<T>(data: Partial<T>, tenantField: keyof T & string, entityName: string): void {
   if (Object.prototype.hasOwnProperty.call(data, tenantField)) {
     throw new TenantScopeViolationError(
-      `Cannot mutate tenant field "${String(tenantField)}" on entity "${entityName}" through update operations. ` +
-      `Tenant assignment is managed by the framework.`
+      `Update refused: it writes the tenant field "${String(tenantField)}" of entity "${entityName}", which the framework assigns and never lets an update change. ` +
+      `Fix: remove "${String(tenantField)}" from the update values.`
     )
   }
 }
@@ -134,13 +134,13 @@ function assertUpdateDataValid<T>(data: Partial<T>, entity: EntityDescriptor<T>)
 
 /** An append-only entity is not deletable through any path, not only through the HTTP delete route. */
 function assertDeleteAllowed(entity: { name: string; deleteStrategy?: string }): void {
-  if (entity.deleteStrategy === "forbidden") throw new ConfigurationError(`Delete is forbidden for append-only entity ${entity.name}`)
+  if (entity.deleteStrategy === "forbidden") throw new ConfigurationError(`Delete refused: entity ${entity.name} is append-only, so rows are never removed. Fix: use another lifecycle for the entity, or record a reversing row instead.`)
 }
 
 function assertSafeDestructiveFilter(filter: PredicateNode, entityName: string): void {
   if (isAlwaysTrue(simplifyPredicate(filter))) {
     throw new ConfigurationError(
-      `Destructive operations on ${entityName} cannot target every row.`,
+      `Destructive operation refused: it would target every row of ${entityName}. Fix: add a filter that selects the rows to change.`,
     )
   }
 }
@@ -150,8 +150,8 @@ function assertScopedTenantInsert<T>(data: Partial<T>, tenantField: keyof T & st
     const supplied = (data as Record<string, unknown>)[tenantField]
     if (supplied !== tenantId) {
       throw new TenantScopeViolationError(
-        `Cannot insert into "${entityName}" with tenant field "${String(tenantField)}" set to "${String(supplied)}" for tenant "${tenantId}". ` +
-        "Tenant assignment is managed by the framework.",
+        `Insert into "${entityName}" refused: tenant field "${String(tenantField)}" was set to a value other than the current tenant, and the framework assigns that field. ` +
+        `Fix: omit "${String(tenantField)}" from the insert values, or write through the persistence provider of the owning tenant.`,
       )
     }
   }
@@ -160,7 +160,7 @@ function assertScopedTenantInsert<T>(data: Partial<T>, tenantField: keyof T & st
 function assertReturnedTenantRecord<T>(record: T | null, tenantField: string, tenantId: string, entityName: string): T | null {
   if (record === null) return null
   if (!record || typeof record !== "object" || (record as Record<string, unknown>)[tenantField] !== tenantId) {
-    throw new TenantScopeViolationError(`Persistence adapter returned a row outside tenant "${tenantId}" for entity "${entityName}".`)
+    throw new TenantScopeViolationError(`Result refused: the persistence adapter returned a row of entity "${entityName}" outside the current tenant, so tenant isolation cannot be proven. Fix: make the adapter filter every query by the tenant field, and run the adapter conformance tests.`)
   }
   return record
 }
@@ -172,7 +172,7 @@ function normalizeTenantRecord<T extends { tenantId?: string | null }>(
 ): T & { tenantId: string } {
   if (record.tenantId != null && record.tenantId !== tenantId) {
     throw new TenantScopeViolationError(
-      `Cannot include ${kind} for tenant "${record.tenantId}" in a batch for tenant "${tenantId}".`,
+      `Batch refused: a ${kind} belongs to a different tenant than the batch. Fix: stage the ${kind} through the persistence provider of its own tenant.`,
     )
   }
   return { ...record, tenantId }
@@ -186,11 +186,11 @@ function normalizeTenantRecord<T extends { tenantId?: string | null }>(
 function normalizeTenantOutboxRecord(record: OutboxRecord, tenantId: string): OutboxRecord & { tenantId: string } {
   const scope: unknown = record.scope
   if (!scope || typeof scope !== "object" || (scope as { kind?: unknown }).kind !== "tenant" || (scope as { tenantId?: unknown }).tenantId !== tenantId) {
-    throw new TenantScopeViolationError(`Cannot include an outbox record outside tenant "${tenantId}" in a batch for that tenant.`)
+    throw new TenantScopeViolationError(`Batch refused: an outbox record belongs to a different tenant than the batch. Fix: stage the record through the persistence provider of its own tenant.`)
   }
   const expectedScopeId = encodeExecutionScopeId({ kind: "tenant", tenantId })
   if (record.scopeId !== expectedScopeId) {
-    throw new TenantScopeViolationError(`Outbox record scope identity does not match tenant "${tenantId}".`)
+    throw new TenantScopeViolationError(`Outbox record refused: its scope identity does not name the tenant of this batch. Fix: build the record from the request context of the same tenant.`)
   }
   if (record.provenance !== undefined) {
     const target: unknown = (record.provenance as { target?: unknown } | null)?.target
@@ -202,7 +202,7 @@ function normalizeTenantOutboxRecord(record: OutboxRecord, tenantId: string): Ou
       targetScopeId = undefined
     }
     if (targetScopeId !== expectedScopeId || (target as { scopeId?: unknown }).scopeId !== expectedScopeId) {
-      throw new TenantScopeViolationError(`Outbox record provenance does not target tenant "${tenantId}".`)
+      throw new TenantScopeViolationError(`Outbox record refused: its authority provenance targets a different tenant than this batch. Fix: build the provenance from the request context of the same tenant.`)
     }
   }
   return normalizeTenantRecord<OutboxRecord>(record, tenantId, "outbox record")
@@ -236,7 +236,7 @@ function isOwnedByTenantScope(value: unknown, tenantId: string): boolean {
 export function assertTenantIdempotencyScope(scope: string, tenantId: string): void {
   if (!isOwnedByTenantScope(scope, tenantId)) {
     throw new TenantScopeViolationError(
-      `Cannot use idempotency scope "${scope}" for tenant "${tenantId}".`,
+      `Idempotency scope refused: it does not belong to the current tenant. Fix: derive the scope with the framework scope encoder from the current request context.`,
     )
   }
 }
@@ -253,7 +253,7 @@ export function encodeTenantCacheTag(tenantId: string, tag: string): string {
 export function assertTenantCacheTag(tag: string, tenantId: string): void {
   if (!isOwnedByTenantScope(tag, tenantId)) {
     throw new TenantScopeViolationError(
-      `Cannot advance cache generation "${String(tag)}" for tenant "${tenantId}".`,
+      `Cache generation refused: tag "${String(tag)}" is not in the current tenant namespace. Fix: build the tag with the framework tenant cache tag helper.`,
     )
   }
 }
@@ -329,19 +329,19 @@ function scopeSemanticCommandToTenant(command: AtomicBatchCommand, tenantId: str
     const tenantField = command.entity.tenantField
     if (tenantField === undefined) {
       throw new TenantScopeViolationError(
-        `Global entity "${command.entity.name}" cannot be written through tenant-scoped persistence. ` +
-        "Use an explicit platform-scoped provider and authorize the required global capability.",
+        `Write refused: global entity "${command.entity.name}" cannot be written through tenant-scoped persistence. ` +
+        "Fix: use an explicit platform-scoped provider and authorize the required global capability.",
       )
     }
     if (command.kind === "insert") {
       const supplied = command.values[tenantField]
       if (supplied !== undefined && supplied !== tenantId) {
-        throw new TenantScopeViolationError(`Tenant-scoped insert for "${command.entity.name}" targets another tenant.`)
+        throw new TenantScopeViolationError(`Insert refused: the tenant field of "${command.entity.name}" names another tenant than the current one. Fix: omit the tenant field, which the framework assigns.`)
       }
       return insertCommand({ entity: command.entity, values: { ...command.values, [tenantField]: tenantId } })
     }
     if (command.kind === "update" && Object.prototype.hasOwnProperty.call(command.values, tenantField)) {
-      throw new TenantScopeViolationError(`Cannot mutate tenant field "${tenantField}" on entity "${command.entity.name}" through update operations.`)
+      throw new TenantScopeViolationError(`Update refused: it writes the tenant field "${tenantField}" of entity "${command.entity.name}", which the framework assigns and never lets an update change. Fix: remove "${tenantField}" from the update values.`)
     }
     const own = Predicate.eq(tenantField, tenantId)
     return withAtomicBatchCondition(command, command.condition === undefined ? own : Predicate.and(command.condition, own))
@@ -364,9 +364,8 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
 ): TenantScopedPersistenceProvider<TTenantId> {
   if (isTenantScopedPersistenceProvider(base)) {
     if (base.tenantId !== tenantId) {
-      const currentTenantId = base.tenantId
       throw new TenantScopeViolationError(
-        `Cannot rescope tenant persistence from "${currentTenantId}" to "${tenantId}".`,
+        `Rescope refused: tenant persistence cannot move from one tenant to another. Fix: create a new tenant-scoped provider from the unscoped base persistence for the other tenant.`,
       )
     }
     return base as TenantScopedPersistenceProvider<TTenantId>
@@ -384,8 +383,8 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
 
       if (!tenantField) {
         throw new TenantScopeViolationError(
-          `Global entity "${entity.name}" cannot be accessed through tenant-scoped persistence. ` +
-          "Use an explicit platform-scoped provider and authorize the required global capability.",
+          `Access refused: global entity "${entity.name}" cannot be accessed through tenant-scoped persistence. ` +
+          "Fix: use an explicit platform-scoped provider and authorize the required global capability.",
         )
       }
 
@@ -461,7 +460,7 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
             return repo.updateOneWhere(scopedFilter, data, options, ...ioArgs(io))
           }
           throw new UnsupportedCapabilityError(
-            `updateOneWhere is not supported by the ${entity.name} repository adapter.`,
+            `updateOneWhere is not supported by the ${entity.name} repository adapter. Fix: implement it on the adapter, or update by id with optimistic concurrency.`,
           )
         },
         updateOneWhereReturning: async (filter: PredicateNode, data: Partial<T>, options?: UpdateWhereOptions, io?: IoContext): Promise<T | null> => {
@@ -471,7 +470,7 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
 
             const scopedFilter = withTenantScope(filter, tenantField, tenantId)
             if (!repo.updateOneWhereReturning) {
-              throw new UnsupportedCapabilityError(`updateOneWhereReturning is not supported by the ${entity.name} repository adapter.`)
+              throw new UnsupportedCapabilityError(`updateOneWhereReturning is not supported by the ${entity.name} repository adapter. Fix: implement it on the adapter, or update by id and read the row back.`)
             }
             return assertReturnedTenantRecord(await repo.updateOneWhereReturning(scopedFilter, data, options, ...ioArgs(io)), tenantField, tenantId, entity.name)
         },
@@ -481,7 +480,7 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
           if (entity.versionField) {
             throw new UnsupportedCapabilityError(
               `updateManyWhere is not supported for versioned entity ${entity.name}. ` +
-              "Use individual updates with optimistic concurrency.",
+              "Fix: use individual updates with optimistic concurrency.",
             )
           }
           assertVersionedWriteHasExpectedVersion(entity as EntityDescriptor<unknown>, options)
@@ -492,7 +491,7 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
           }
           throw new UnsupportedCapabilityError(
             `updateManyWhere is not supported by the ${entity.name} repository adapter. ` +
-            "Use a loop with individual updates or implement updateManyWhere on the adapter.",
+            "Fix: use a loop with individual updates, or implement updateManyWhere on the adapter.",
           )
         },
         async delete(id: TId, options?: DeleteOptions, io?: IoContext): Promise<void> {
@@ -500,7 +499,7 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
           assertVersionedWriteHasExpectedVersion(entity as EntityDescriptor<unknown>, options, false)
           if (!repo.deleteWhere) {
             throw new UnsupportedCapabilityError(
-              `Scoped delete by ID is not supported by the ${entity.name} repository adapter.`
+              `Scoped delete by ID is not supported by the ${entity.name} repository adapter. Fix: implement it on the adapter, or delete with deleteWhere if the adapter supports it.`
             )
           }
           const result = await repo.deleteWhere(
@@ -522,7 +521,7 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
             return repo.deleteWhere(scopedFilter, options, ...ioArgs(io))
           }
           throw new UnsupportedCapabilityError(
-            `deleteWhere is not supported by the ${entity.name} repository adapter.`,
+            `deleteWhere is not supported by the ${entity.name} repository adapter. Fix: implement deleteWhere on the adapter, or delete by id.`,
           )
         },
         ...(repo.bulkInsert != null && {
@@ -588,7 +587,7 @@ export function createTenantScopedPersistenceProvider<TTenantId extends string>(
             return { kind: "idempotency", commit: item.commit }
           }
           // An unrecognised item must not be rewritten into another kind and executed.
-          throw new ConfigurationError(`Unknown atomic batch item kind ${JSON.stringify((item as { kind?: unknown }).kind)}`)
+          throw new ConfigurationError(`Atomic batch refused: an item has an unknown kind. Fix: stage only insert, update, delete, audit, outbox, idempotency and cache generation items.`)
         }),
       }
       return atomicBase.executeAtomicBatch!(encodedPlan, ...ioArgs(io))
@@ -646,7 +645,7 @@ export function createTenantScopedInteractiveTransactionProvider(
 ): InteractiveTransactionProvider {
   const scoped = createTenantScopedPersistenceProvider(base, tenantId)
   if (!supportsInteractiveTransactions(scoped)) {
-    throw new ConfigurationError("Interactive transaction capability was lost while attenuating tenant persistence.")
+    throw new ConfigurationError("Interactive transaction capability was lost while attenuating tenant persistence, so transactions would silently stop. Fix: attenuate a provider that keeps its transaction method.")
   }
   return scoped
 }

@@ -20,14 +20,14 @@ const ENTITY_QUERY_LIMIT_KEYS: ReadonlySet<string> = new Set([
 export function assertEntityQueryLimits(entityName: string, limits: unknown): void {
   if (limits === undefined) return
   if (!limits || typeof limits !== "object" || Array.isArray(limits)) {
-    throw new ConfigurationError(`Entity "${entityName}" has invalid query limits.`)
+    throw new ConfigurationError(`Entity "${entityName}" has invalid query limits: queryLimits must be an object of positive integers. Fix: declare queryLimits as { <limit>: <positive integer> }.`)
   }
   for (const [name, value] of Object.entries(limits)) {
     if (!ENTITY_QUERY_LIMIT_KEYS.has(name)) {
-      throw new ConfigurationError(`Entity "${entityName}" declares unknown query limit ${name}.`)
+      throw new ConfigurationError(`Entity "${entityName}" declares unknown query limit "${name}". Fix: remove it or use a limit the framework defines (see DEFAULT_QUERY_BUDGET, maxSearchableColumns, maxOffset).`)
     }
     if (!Number.isSafeInteger(value) || (value as number) <= 0) {
-      throw new ConfigurationError(`Entity "${entityName}" has an invalid query limit for ${name}.`)
+      throw new ConfigurationError(`Entity "${entityName}" query limit "${name}" is not a positive safe integer. Fix: set it to a whole number of at least 1.`)
     }
   }
 }
@@ -61,7 +61,7 @@ function validateDurableFields<TRow, TCreateBody, TUpdateBody, TListRow, TDetail
     ...Object.values((input.relations ?? {}) as Record<string, { localKey?: unknown }>).map((relation): [unknown, string] => [relation?.localKey, "relation key"]),
   ]
   for (const [field, role] of structural) {
-    if (typeof field === "string" && bindings.has(field)) throw new ConfigurationError(`Entity "${entityName}" ${role} field "${field}" cannot use a durable codec.`)
+    if (typeof field === "string" && bindings.has(field)) throw new ConfigurationError(`Entity "${entityName}" ${role} field "${field}" has a durable codec, but the framework must read that field in its stored form. Fix: remove the durable codec from "${field}", or use another field for the ${role} role.`)
   }
   const lists: Array<[readonly string[] | undefined, "equality" | "order" | "never", string]> = [
     [input.searchableColumns, "never", "searchable"],
@@ -72,13 +72,13 @@ function validateDurableFields<TRow, TCreateBody, TUpdateBody, TListRow, TDetail
     for (const column of columns ?? []) {
       const binding = bindings.get(column)
       if (binding === undefined) continue
-      if (requirement === "never") throw new ConfigurationError(`Entity "${entityName}" field "${column}" cannot be searchable: durable codec '${binding.codecKey}' stores an encoded form that has no text to search.`)
-      if (!binding[requirement]) throw new ConfigurationError(`Entity "${entityName}" field "${column}" cannot be ${label}: durable codec '${binding.codecKey}' does not declare preserved ${requirement}.`)
+      if (requirement === "never") throw new ConfigurationError(`Entity "${entityName}" field "${column}" cannot be searchable: durable codec '${binding.codecKey}' stores an encoded form that has no text to search. Fix: remove "${column}" from searchableColumns, or store a plain text field for search.`)
+      if (!binding[requirement]) throw new ConfigurationError(`Entity "${entityName}" field "${column}" cannot be ${label}: durable codec '${binding.codecKey}' does not declare preserved ${requirement}, so the database cannot honour it on encoded values. Fix: declare ${requirement}: true on the codec if it holds, or remove "${column}" from this list.`)
     }
   }
   const defaultSort = input.listDefaults?.sortColumn
   if (defaultSort !== undefined && bindings.get(defaultSort) !== undefined && !bindings.get(defaultSort)!.order) {
-    throw new ConfigurationError(`Entity "${entityName}" default sort field "${defaultSort}" cannot be sorted: durable codec '${bindings.get(defaultSort)!.codecKey}' does not declare preserved order.`)
+    throw new ConfigurationError(`Entity "${entityName}" default sort field "${defaultSort}" cannot be sorted: durable codec '${bindings.get(defaultSort)!.codecKey}' does not declare preserved order, so stored order differs from value order. Fix: sort by another field, or declare order: true on the codec if it preserves order.`)
   }
 }
 
@@ -99,19 +99,19 @@ export function validateEntity<
   const fieldNames = new Set(fields && typeof fields === "object" ? Object.keys(fields) : [])
   const requireText = (value: unknown, label: string) => {
     if (typeof value !== "string" || value.trim() === "") {
-      throw new ConfigurationError(`Entity "${entityName}" has an invalid ${label}.`)
+      throw new ConfigurationError(`Entity "${entityName}" has an empty or non-string ${label}. Fix: set ${label} to a non-empty string.`)
     }
   }
   const requireField = (value: unknown, label: string) => {
     requireText(value, label)
     if (!fieldNames.has(String(value))) {
-      throw new ConfigurationError(`Entity "${entityName}" references unknown ${label} "${String(value)}".`)
+      throw new ConfigurationError(`Entity "${entityName}" references unknown ${label} "${String(value)}", which is not a declared field. Fix: use a field name from entity.fields.`)
     }
   }
   const validateFieldList = (values: readonly string[] | undefined, label: string) => {
     if (!values) return
     if (new Set(values).size !== values.length) {
-      throw new ConfigurationError(`Entity "${entityName}" has duplicate ${label}.`)
+      throw new ConfigurationError(`Entity "${entityName}" lists the same ${label} more than once. Fix: list each ${label} once.`)
     }
     for (const value of values) requireField(value, `${label} field`)
   }
@@ -120,12 +120,12 @@ export function validateEntity<
   if (input.idempotency && Object.hasOwn(input.idempotency, "required")) throw new ConfigurationError(`Entity "${entityName}" idempotency must use false or a configuration object without required.`)
 
   if (typeof input.moduleKey !== "string" || !/^[a-zA-Z][a-zA-Z0-9]*(?:\.[a-zA-Z][a-zA-Z0-9]*)*$/.test(input.moduleKey)) {
-    throw new ConfigurationError(`Entity "${entityName}" has an invalid module key.`)
+    throw new ConfigurationError(`Entity "${entityName}" has an invalid module key: it must be dot-separated segments that start with a letter and contain letters and digits. Fix: use a key such as "crm.contacts".`)
   }
 
   requireText(entityName, "name")
   if (!/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(entityName)) {
-    throw new ConfigurationError(`Entity "${entityName}" has an invalid name.`)
+    throw new ConfigurationError(`Entity "${entityName}" has an invalid name: it must be a non-empty string. Fix: set entity.name.`)
   }
   if (!fields || Object.keys(fields).length === 0) {
     throw new ConfigurationError(`Entity "${entityName}" must declare fields.`)
@@ -136,32 +136,32 @@ export function validateEntity<
   const ALLOWED_FIELD_FORMATS = new Set(["text", "email", "phone", "date", "identifier", "json"])
   for (const [fieldName, descriptor] of Object.entries(fields as Record<string, unknown>)) {
     if (!descriptor || typeof descriptor !== "object" || Array.isArray(descriptor)) {
-      throw new ConfigurationError(`Entity "${entityName}" has an invalid field descriptor for "${fieldName}".`)
+      throw new ConfigurationError(`Entity "${entityName}" field "${fieldName}" is not a field descriptor object. Fix: declare it as an object such as { type: "string" }.`)
     }
     const desc = descriptor as { type?: unknown; nullable?: unknown; format?: unknown; precision?: unknown; scale?: unknown; enumValues?: unknown; durableCodec?: unknown; classification?: unknown }
     if (typeof desc.type !== "string" || !ALLOWED_FIELD_TYPES.has(desc.type)) {
-      throw new ConfigurationError(`Entity "${entityName}" has an invalid field type for "${fieldName}".`)
+      throw new ConfigurationError(`Entity "${entityName}" field "${fieldName}" has an unknown type. Fix: use one of string, number, boolean, date, json, integer, decimal, datetime, uuid, enum, custom.`)
     }
     if (desc.nullable !== undefined && typeof desc.nullable !== "boolean") {
-      throw new ConfigurationError(`Entity "${entityName}" has an invalid nullable flag for "${fieldName}".`)
+      throw new ConfigurationError(`Entity "${entityName}" field "${fieldName}" has a nullable value that is not a boolean. Fix: set nullable to true or false, or remove it.`)
     }
     if (desc.format !== undefined) {
       if (typeof desc.format !== "string" || !ALLOWED_FIELD_FORMATS.has(desc.format)) {
-        throw new ConfigurationError(`Entity "${entityName}" has an invalid field format for "${fieldName}".`)
+        throw new ConfigurationError(`Entity "${entityName}" field "${fieldName}" has an unknown format. Fix: use one of text, email, phone, date, identifier, json, or remove the format.`)
       }
     }
-    if (desc.type === "integer" && desc.format !== undefined) throw new ConfigurationError(`Entity "${entityName}" integer field "${fieldName}" cannot declare a string format.`)
-    if (desc.type === "decimal" && (!Number.isSafeInteger(desc.precision) || !Number.isSafeInteger(desc.scale) || Number(desc.precision) < 1 || Number(desc.scale) < 0 || Number(desc.scale) > Number(desc.precision))) throw new ConfigurationError(`Entity "${entityName}" has invalid decimal precision/scale for "${fieldName}".`)
-    if (desc.type === "enum" && (!Array.isArray(desc.enumValues) || desc.enumValues.length === 0 || new Set(desc.enumValues).size !== desc.enumValues.length || desc.enumValues.some(value => typeof value !== "string" || value.length === 0))) throw new ConfigurationError(`Entity "${entityName}" has invalid enum values for "${fieldName}".`)
+    if (desc.type === "integer" && desc.format !== undefined) throw new ConfigurationError(`Entity "${entityName}" integer field "${fieldName}" declares a string format, which an integer cannot honour. Fix: remove the format, or change the field type.`)
+    if (desc.type === "decimal" && (!Number.isSafeInteger(desc.precision) || !Number.isSafeInteger(desc.scale) || Number(desc.precision) < 1 || Number(desc.scale) < 0 || Number(desc.scale) > Number(desc.precision))) throw new ConfigurationError(`Entity "${entityName}" decimal field "${fieldName}" has an invalid precision or scale. Fix: declare precision of at least 1 and a scale between 0 and the precision.`)
+    if (desc.type === "enum" && (!Array.isArray(desc.enumValues) || desc.enumValues.length === 0 || new Set(desc.enumValues).size !== desc.enumValues.length || desc.enumValues.some(value => typeof value !== "string" || value.length === 0))) throw new ConfigurationError(`Entity "${entityName}" enum field "${fieldName}" has no usable enumValues. Fix: declare a non-empty list of distinct, non-empty strings.`)
     if (desc.type === "custom") {
       const codec = typeof desc.durableCodec === "string" && input.durableCodecs && Object.hasOwn(input.durableCodecs, desc.durableCodec)
         ? input.durableCodecs[desc.durableCodec] as { encode?: unknown; decode?: unknown } | undefined
         : undefined
       if (!codec || typeof codec.encode !== "function" || typeof codec.decode !== "function") throw new ConfigurationError(`Entity "${entityName}" custom field "${fieldName}" requires a registered durable codec.`)
     } else if (desc.durableCodec !== undefined) {
-      throw new ConfigurationError(`Entity "${entityName}" field "${fieldName}" names a durable codec but is not a custom field.`)
+      throw new ConfigurationError(`Entity "${entityName}" field "${fieldName}" names a durable codec but is not a custom field, so the codec would never run. Fix: set type to "custom", or remove durableCodec.`)
     }
-    if (desc.classification !== undefined && !["public", "internal", "confidential", "restricted"].includes(String(desc.classification))) throw new ConfigurationError(`Entity "${entityName}" has invalid data classification for "${fieldName}".`)
+    if (desc.classification !== undefined && !["public", "internal", "confidential", "restricted"].includes(String(desc.classification))) throw new ConfigurationError(`Entity "${entityName}" field "${fieldName}" has an unknown data classification. Fix: use public, internal, confidential or restricted.`)
   }
 
   validateDurableFields(input, entityName)
@@ -181,7 +181,7 @@ export function validateEntity<
   requireText(input.persistenceSource ?? "primary", "persistence source")
   for (const [field, classification] of Object.entries(input.dataClassification ?? {})) {
     requireField(field, "data classification field")
-    if (!["public", "internal", "confidential", "restricted"].includes(String(classification))) throw new ConfigurationError(`Entity "${entityName}" has invalid data classification for "${field}".`)
+    if (!["public", "internal", "confidential", "restricted"].includes(String(classification))) throw new ConfigurationError(`Entity "${entityName}" field "${field}" has an unknown data classification. Fix: use public, internal, confidential or restricted.`)
   }
 
   const lifecycle = input.lifecycle ?? { kind: "hard-delete" as const }
@@ -191,9 +191,9 @@ export function validateEntity<
     if (!descriptor?.nullable || !["date", "datetime"].includes(descriptor.type)) throw new ConfigurationError(`Entity "${entityName}" soft-delete field must be a nullable date or datetime.`)
     if (!input.entity.versionField && !input.optimisticConcurrency?.versionField) throw new ConfigurationError(`Entity "${entityName}" soft-delete lifecycle requires optimistic concurrency.`)
   } else if (lifecycle.kind === "append-only" && (routeRequires("update", routes) || routeRequires("delete", routes))) {
-    throw new ConfigurationError(`Entity "${entityName}" append-only lifecycle cannot enable update or delete routes.`)
+    throw new ConfigurationError(`Entity "${entityName}" has an append-only lifecycle but enables an update or delete route, which would rewrite history. Fix: disable the update and delete routes, or use the hard-delete lifecycle.`)
   } else if (lifecycle.kind !== "hard-delete" && lifecycle.kind !== "append-only") {
-    throw new ConfigurationError(`Entity "${entityName}" has an invalid lifecycle policy.`)
+    throw new ConfigurationError(`Entity "${entityName}" has an unknown lifecycle policy. Fix: use kind "hard-delete" or "append-only".`)
   }
 
   if ((input.entityScope.kind === "platform" || input.entityScope.kind === "system") && input.entityScope.acknowledged !== true) {
@@ -202,14 +202,14 @@ export function validateEntity<
 
   const policy = input.policy
   if (!policy || typeof policy !== "object" || Array.isArray(policy)) {
-    throw new ConfigurationError(`Entity "${entityName}" has an invalid capability configuration.`)
+    throw new ConfigurationError(`Entity "${entityName}" has a policy that is not a capability configuration object. Fix: declare policy as an object with the capability settings.`)
   }
   assertCapabilityConfigValid(policy)
   const resolvedCapability = resolveCapabilityKey(policy)
   if (resolvedCapability.enabled && resolvedCapability.key !== undefined) {
     if (isRuntimeCapability(resolvedCapability.key) || resolvedCapability.key === "bypassAuthority") {
       throw new ConfigurationError(
-        `Entity "${entityName}" declares capability key "${resolvedCapability.key}" which collides with a framework-reserved capability name.`,
+        `Entity "${entityName}" declares capability key "${resolvedCapability.key}", which is a framework-reserved capability name. Fix: choose another capability key.`,
       )
     }
   }
@@ -228,7 +228,7 @@ export function validateEntity<
       }
     }
     if (input.listDefaults.sortDesc !== undefined && typeof input.listDefaults.sortDesc !== "boolean") {
-      throw new ConfigurationError(`Entity "${entityName}" has an invalid default sort direction.`)
+      throw new ConfigurationError(`Entity "${entityName}" has a listDefaults.sortDesc that is not a boolean. Fix: set sortDesc to true or false.`)
     }
   }
 
@@ -236,7 +236,7 @@ export function validateEntity<
   if (input.readConsistency) {
     for (const route of ["list", "detail"] as const) {
       if (input.readConsistency[route] !== undefined && !routeRequires(route, routes)) {
-        throw new ConfigurationError(`Entity "${entityName}" declares readConsistency for the disabled ${route} route.`)
+        throw new ConfigurationError(`Entity "${entityName}" declares readConsistency for the ${route} route, which is disabled, so the setting would never apply. Fix: enable the ${route} route or remove its readConsistency.`)
       }
     }
   }
@@ -249,26 +249,26 @@ export function validateEntity<
       throw new ConfigurationError(`Entity "${entityName}" requires concurrency version field "${String(concurrencyVersionField)}" to have type "number".`)
     }
     if (concurrency.versionField !== undefined && input.entity.versionField !== undefined && concurrency.versionField !== input.entity.versionField) {
-      throw new ConfigurationError(`Entity "${entityName}" has conflicting concurrency version fields.`)
+      throw new ConfigurationError(`Entity "${entityName}" names two different version fields in entity.versionField and optimisticConcurrency.versionField. Fix: declare the version field once, or make both name the same field.`)
     }
   }
 
   for (const [route, config] of Object.entries(input.rateLimit ?? {})) {
     if (!["list", "detail", "create", "update", "delete"].includes(route)) {
-      throw new ConfigurationError(`Entity "${entityName}" has an invalid rate-limit route.`)
+      throw new ConfigurationError(`Entity "${entityName}" configures a rate limit for an unknown route. Fix: use list, detail, create, update or delete.`)
     }
     validateRateLimit(config, entityName, route)
   }
 
   if (input.entity.tenantField && input.entityScope.kind !== "tenant") {
     throw new ConfigurationError(
-      `Entity "${input.entity.name}" declares tenantField "${String(input.entity.tenantField)}" but entityScope is not tenant. Remove tenantField if this entity is not tenant-scoped.`,
+      `Entity "${input.entity.name}" declares tenantField "${String(input.entity.tenantField)}" but entityScope is not tenant, so the field would never be enforced. Fix: remove tenantField, or set entityScope to tenant.`,
     )
   }
 
   if (!input.entity.tenantField && input.entityScope.kind === "tenant") {
     throw new ConfigurationError(
-      `Entity "${input.entity.name}" requests tenant scoping but declares no tenantField.`,
+      `Entity "${input.entity.name}" requests tenant scoping but declares no tenantField, so rows could not be tied to a tenant. Fix: set entity.tenantField to the tenant column, or use another entityScope.`,
     )
   }
 
@@ -281,52 +281,52 @@ export function validateEntity<
     const concurrencyVersionField = input.entity.versionField ?? input.optimisticConcurrency?.versionField
     if (concurrencyVersionField === undefined) {
       throw new ConfigurationError(
-        `Entity "${input.entity.name}" enables update or delete routes but declares no version field. Optimistic concurrency is mandatory for mutating routes: declare entity.versionField or optimisticConcurrency.versionField as a numeric field.`,
+        `Entity "${input.entity.name}" enables update or delete routes but declares no version field. Optimistic concurrency is mandatory for mutating routes. Fix: declare entity.versionField or optimisticConcurrency.versionField as a numeric field, or disable the update and delete routes.`,
       )
     }
   }
 
   if (!input.entity.primaryKey && !Object.prototype.hasOwnProperty.call(input.entity.fields, "id")) {
     throw new ConfigurationError(
-      `Entity "${input.entity.name}" needs an explicit or inferable primary key.`,
+      `Entity "${input.entity.name}" has no primary key: none is declared and there is no "id" field to infer. Fix: set entity.primaryKey or add an "id" field.`,
     )
   }
 
   if (input.audit !== false && input.audit !== undefined && !input.audit.resource) {
     throw new ConfigurationError(
-      `Entity "${input.entity.name}" has audit enabled but no resource name.`,
+      `Entity "${input.entity.name}" has audit enabled but no resource name, so audit records could not be attributed. Fix: set audit.resource.`,
     )
   }
 
   for (const [field, classification] of Object.entries(input.audit === false ? {} : input.audit?.fieldClassification ?? {})) {
     requireField(field, "audit classification field")
     if (classification !== "include" && classification !== "mask" && classification !== "omit") {
-      throw new ConfigurationError(`Entity "${entityName}" has an invalid audit classification for "${field}".`)
+      throw new ConfigurationError(`Entity "${entityName}" audit configuration has an unknown classification for "${field}". Fix: use public, internal, confidential or restricted.`)
     }
   }
   assertEntityQueryLimits(entityName, input.queryLimits)
   if (input.searchStrategy && !["contains", "prefix", "fullText"].includes(input.searchStrategy.kind)) {
-    throw new ConfigurationError(`Entity "${entityName}" has an invalid search strategy.`)
+    throw new ConfigurationError(`Entity "${entityName}" has an unknown search strategy. Fix: use kind "contains", "prefix" or "fullText".`)
   }
   if (input.searchStrategy?.kind === "fullText" && !input.searchStrategy.portKey?.trim()) {
-    throw new ConfigurationError(`Entity "${entityName}" uses fullText search without a compiled SearchPort key.`)
+    throw new ConfigurationError(`Entity "${entityName}" uses fullText search without a SearchPort key, so no provider can be bound. Fix: set searchStrategy.portKey to the key of a registered SearchPort.`)
   }
 
   if (input.cache !== false && input.cache !== undefined && (!input.cache.tag || !input.cache.keyPrefix)) {
     throw new ConfigurationError(
-      `Entity "${input.entity.name}" has cache enabled but no cache tag/keyPrefix.`,
+      `Entity "${input.entity.name}" has cache enabled but no cache tag or keyPrefix, so cached rows could not be invalidated. Fix: set cache.tag and cache.keyPrefix, or set cache to false.`,
     )
   }
 
   if (routeRequires("create", routes) && !input.validation?.createBody) {
     throw new ConfigurationError(
-      `Entity "${input.entity.name}" enables create but provides no createBody validation schema.`,
+      `Entity "${input.entity.name}" enables create but provides no createBody validation schema, so request bodies would be unchecked. Fix: provide createBody, or disable the create route.`,
     )
   }
 
   if (routeRequires("update", routes) && !input.validation?.updateBody) {
     throw new ConfigurationError(
-      `Entity "${input.entity.name}" enables update but provides no updateBody validation schema.`,
+      `Entity "${input.entity.name}" enables update but provides no updateBody validation schema, so request bodies would be unchecked. Fix: provide updateBody, or disable the update route.`,
     )
   }
 
@@ -349,7 +349,7 @@ function validateCrudLifecycle(
 ): void {
   if (crud === undefined) return
   if (!crud || typeof crud !== "object" || Array.isArray(crud)) {
-    throw new ConfigurationError(`Entity "${entityName}" has an invalid crud configuration.`)
+    throw new ConfigurationError(`Entity "${entityName}" has a crud configuration that is not an object. Fix: declare crud as an object keyed by route, with hooks per route.`)
   }
   const ALL_HOOK_NAMES = new Set(Object.values(CRUD_HOOK_ALLOWLIST).flat())
   for (const [route, hooks] of Object.entries(crud as Record<string, unknown>)) {
@@ -361,22 +361,22 @@ function validateCrudLifecycle(
         const keys = Object.keys(hooks)
         const containsHook = keys.some((k) => ALL_HOOK_NAMES.has(k))
         if (containsHook) {
-          throw new ConfigurationError(`Entity "${entityName}" has an invalid crud route "${route}".`)
+          throw new ConfigurationError(`Entity "${entityName}" configures crud hooks for unknown route "${route}". Fix: use list, detail, create, update or delete, each with an object of hooks.`)
         }
       } else if (typeof hooks === "function") {
-        throw new ConfigurationError(`Entity "${entityName}" has an invalid crud route "${route}".`)
+        throw new ConfigurationError(`Entity "${entityName}" configures crud hooks for unknown route "${route}". Fix: use list, detail, create, update or delete, each with an object of hooks.`)
       }
       continue
     }
     if (hooks === undefined || hooks === null) continue
     if (typeof hooks !== "object" || Array.isArray(hooks)) {
-      throw new ConfigurationError(`Entity "${entityName}" has an invalid crud hooks configuration for route "${route}".`)
+      throw new ConfigurationError(`Entity "${entityName}" crud hooks for route "${route}" are not an object. Fix: declare them as an object of hook functions.`)
     }
     const allowed = CRUD_HOOK_ALLOWLIST[route] ?? []
     for (const [hookName, hookFn] of Object.entries(hooks as Record<string, unknown>)) {
       if (!allowed.includes(hookName)) {
         throw new ConfigurationError(
-          `Entity "${entityName}" has invalid hook "${hookName}" for route "${route}". Allowed hooks: ${allowed.join(", ")}.`,
+          `Entity "${entityName}" declares hook "${hookName}", which route "${route}" does not support. Fix: use one of the hooks this route allows (${allowed.join(", ")}).`,
         )
       }
       if (hookFn !== undefined && typeof hookFn !== "function") {
@@ -392,25 +392,25 @@ function validateCrudLifecycle(
 
 function validateRateLimit(config: RateLimitConfig, entityName: string, route: string): void {
   if (!config || !Number.isInteger(config.max) || config.max <= 0) {
-    throw new ConfigurationError(`Entity "${entityName}" has an invalid rate-limit max for ${route}.`)
+    throw new ConfigurationError(`Entity "${entityName}" rate limit for ${route} has an invalid max. Fix: set max to a positive integer.`)
   }
   const consistency = (config as RateLimitPolicy).consistency
   if (consistency !== "atomic" && consistency !== "best-effort") {
     throw new ConfigurationError(`Entity "${entityName}" must declare rate-limit consistency for ${route}.`)
   }
   if (config.algorithm !== undefined && !(["fixed-window", "sliding-window", "token-bucket"] as const).includes(config.algorithm)) {
-    throw new ConfigurationError(`Entity "${entityName}" has an invalid rate-limit algorithm for ${route}.`)
+    throw new ConfigurationError(`Entity "${entityName}" rate limit for ${route} has an unknown algorithm. Fix: use fixed-window, sliding-window or token-bucket.`)
   }
   if (config.cost !== undefined && (!Number.isSafeInteger(config.cost) || config.cost <= 0)) {
-    throw new ConfigurationError(`Entity "${entityName}" has an invalid rate-limit cost for ${route}.`)
+    throw new ConfigurationError(`Entity "${entityName}" rate limit for ${route} has an invalid cost. Fix: set cost to a positive safe integer.`)
   }
   if (typeof config.timeWindow === "number") {
     if (!Number.isFinite(config.timeWindow) || config.timeWindow <= 0) {
-      throw new ConfigurationError(`Entity "${entityName}" has an invalid rate-limit window for ${route}.`)
+      throw new ConfigurationError(`Entity "${entityName}" rate limit for ${route} has an invalid timeWindow. Fix: use a positive number of milliseconds or a string such as "1 minute".`)
     }
     return
   }
   if (typeof config.timeWindow !== "string" || !/^[1-9]\d*\s*(second|seconds|minute|minutes|hour|hours)$/.test(config.timeWindow.trim().toLowerCase())) {
-    throw new ConfigurationError(`Entity "${entityName}" has an invalid rate-limit window for ${route}.`)
+    throw new ConfigurationError(`Entity "${entityName}" rate limit for ${route} has an invalid timeWindow. Fix: use a positive number of milliseconds or a string such as "1 minute".`)
   }
 }

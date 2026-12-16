@@ -89,7 +89,7 @@ describe("nested atomicity contract: abort-parent", () => {
     const provider = recordingProvider()
     const afterCommit: string[] = []
     await expect(run(provider, chain({ name: "parent", catches: true, child: { name: "child", fail: true } }, afterCommit)))
-      .rejects.toThrow("Operation parent cannot complete after a nested operation failed.")
+      .rejects.toThrow('Operation parent cannot complete after a nested operation failed, because a failed child always fails its parent. Fix: let the error propagate, or run the child in a savepoint and handle its failure.')
     expect(provider.durable).toEqual([])
     expect(provider.commits()).toBe(0)
     expect(provider.rollbacks()).toBe(1)

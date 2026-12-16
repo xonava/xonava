@@ -413,7 +413,7 @@ describe("semantic atomic batch: markers, outbox and results", () => {
 
   it("refuses an opaque marker item for a semantic batch before the provider runs", async () => {
     const t = withMarkers([{ name: "x", batchItem: () => ({ kind: "command", command: "raw" }) }])
-    await expect(t.run()).rejects.toThrow("Semantic atomic-batch operation semantic cannot carry an opaque command commit marker.")
+    await expect(t.run()).rejects.toThrow('Semantic atomic-batch operation semantic refused: it carries an opaque command commit marker that no authorization plan can constrain. Fix: stage it with the semantic command for command.')
     expect(t.provider.received).toEqual([])
     const audit = withMarkers([{ name: "y", batchItem: () => ({ kind: "audit", record: {} }) }])
     await expect(audit.run()).rejects.toThrow(/opaque audit commit marker/)
@@ -482,7 +482,7 @@ describe("semantic atomic batch: markers, outbox and results", () => {
 
     it("is a ConfigurationError for another tenant, before authorization", async () => {
       const t = setup({ decision: { allowed: true, plan: unrestricted() }, commands: () => [], provider: scoped("tenant-2") })
-      await expect(t.run()).rejects.toThrow("Operation semantic tenant does not match the persistence provider.")
+      await expect(t.run()).rejects.toThrow('Operation semantic refused: its tenant does not match the persistence provider, so rows of another tenant could be written. Fix: run the operation with persistence scoped to the request tenant.')
       expect(t.authorize).not.toHaveBeenCalled()
     })
   })
@@ -513,7 +513,7 @@ describe("semantic atomic batch: markers, outbox and results", () => {
     it("counts the audit command in the final total", async () => {
       await expect(run(limited(3), audit).run()).resolves.toEqual({ ok: true })
       const over = run(limited(2), audit)
-      await expect(over.run()).rejects.toThrow("3 > 2")
+      await expect(over.run()).rejects.toThrow('Atomic batch refused: it holds 3 commands and the limit is 2. Fix: split the work into smaller batches, or raise maxBatchItems.')
       expect(over.provider.received).toEqual([])
     })
 
@@ -528,7 +528,7 @@ describe("semantic atomic batch: markers, outbox and results", () => {
         })
       }
       await expect(exec(2)).resolves.toBe(1)
-      await expect(exec(1)).rejects.toThrow("2 > 1")
+      await expect(exec(1)).rejects.toThrow('Atomic batch refused: it holds 2 commands and the limit is 1. Fix: split the work into smaller batches, or raise maxBatchItems.')
     })
   })
 })

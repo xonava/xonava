@@ -112,7 +112,7 @@ describe("mandatory OCC for mutating routes (P1-03)", () => {
       entity: { ...versioned().entity, fields: { ...versioned().entity.fields, revision: { type: "number" as const } } },
       optimisticConcurrency: { versionField: "revision" as const },
     }
-    expect(() => validateEntity(input as never, routes)).toThrow("has conflicting concurrency version fields")
+    expect(() => validateEntity(input as never, routes)).toThrow('Entity "person" names two different version fields in entity.versionField and optimisticConcurrency.versionField. Fix: declare the version field once, or make both name the same field.')
   })
 
   it("accepts matching entity and optimisticConcurrency version fields", () => {

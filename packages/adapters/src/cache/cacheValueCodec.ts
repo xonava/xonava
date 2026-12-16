@@ -15,7 +15,7 @@ const TAG = "$cache"
 type Encoded = null | boolean | number | string | Encoded[] | { [key: string]: Encoded }
 
 function reject(message: string): never {
-  throw new ConfigurationError(`Cache value is not serializable: ${message}`)
+  throw new ConfigurationError(`Cache value is not serializable (${message}). Fix: cache only plain JSON values.`)
 }
 
 function isPlainObject(value: object): boolean {

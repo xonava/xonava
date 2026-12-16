@@ -34,7 +34,7 @@ describe("tenant atomic batch cache-generation isolation", () => {
 
   it("rejects an unknown item kind instead of executing it as an idempotency commit", async () => {
     const { scoped, executeAtomicBatch } = atomicBase()
-    await expect(scoped.executeAtomicBatch({ items: [{ kind: "bogus-kind", commit: { scope: "tenant:1:a" } } as never] })).rejects.toThrow('Unknown atomic batch item kind "bogus-kind"')
+    await expect(scoped.executeAtomicBatch({ items: [{ kind: "bogus-kind", commit: { scope: "tenant:1:a" } } as never] })).rejects.toThrow('Atomic batch refused: an item has an unknown kind. Fix: stage only insert, update, delete, audit, outbox, idempotency and cache generation items.')
     expect(executeAtomicBatch).not.toHaveBeenCalled()
   })
 

@@ -31,7 +31,7 @@ function joinKey(value:unknown):unknown {
 }
 
 function joinRows(left:readonly Record<string,Readonly<Record<string,unknown>>>[],right:readonly Readonly<Record<string,unknown>>[],join:CompiledReadJoin,maxOutputRows:number,indexedRows:{value:number}):Record<string,Readonly<Record<string,unknown>>>[]{
-  if(indexedRows.value+right.length>MAX_READ_MODEL_INDEXED_ROWS) throw new ConfigurationError(`Read-model indexed row budget exceeded (${MAX_READ_MODEL_INDEXED_ROWS})`)
+  if(indexedRows.value+right.length>MAX_READ_MODEL_INDEXED_ROWS) throw new ConfigurationError(`Read-model indexed row budget exceeded (${MAX_READ_MODEL_INDEXED_ROWS}), so the join is refused instead of truncated. Fix: filter the sources to fewer rows, or split the read model.`)
   indexedRows.value+=right.length
   const index=new Map<unknown,Readonly<Record<string,unknown>>[]>()
   for(const candidate of right){
@@ -50,9 +50,9 @@ function joinRows(left:readonly Record<string,Readonly<Record<string,unknown>>>[
     const leftKey=joinKey(leftValue)
     const matches=leftKey===undefined?undefined:index.get(leftKey)
     const matchCount=matches?.length??0
-    if(matchCount>join.maxExpansion||(join.cardinality!=="one-to-many"&&matchCount>1)) throw new ConfigurationError("Read-model join expansion budget exceeded")
+    if(matchCount>join.maxExpansion||(join.cardinality!=="one-to-many"&&matchCount>1)) throw new ConfigurationError("Read-model join expansion budget exceeded, so the join is refused instead of truncated. Fix: filter the sources, or raise the join maxExpansion.")
     const appended=Math.max(matchCount,join.type==="left"?1:0)
-    if(output.length+appended>maxOutputRows) throw new ConfigurationError("Read-model output row budget exceeded")
+    if(output.length+appended>maxOutputRows) throw new ConfigurationError("Read-model output row budget exceeded, so the result is refused instead of truncated. Fix: filter the sources, or raise the output row budget.")
     if(!matches){
       if(join.type==="left") output.push({...row,[join.rightSourceKey]:Object.freeze({})})
       continue
@@ -90,7 +90,7 @@ function executionContext(options:ExecuteReadModelOptions):{context:ReadModelExe
   const now=options.now??Date.now
   if(typeof now!=="function") throw new ConfigurationError("Read-model now must be a function")
   const startedAt=now()
-  if(!Number.isFinite(startedAt)) throw new ConfigurationError("Read-model clock returned an invalid time")
+  if(!Number.isFinite(startedAt)) throw new ConfigurationError("Read-model clock returned an invalid time, so deadlines cannot be judged. Fix: pass a now function that returns epoch milliseconds.")
   if(options.signal!==undefined&&(!(options.signal instanceof AbortSignal))) throw new ConfigurationError("Read-model signal must be an AbortSignal")
   if(options.deadline!==undefined&&!Number.isFinite(options.deadline)) throw new ConfigurationError("Read-model deadline must be finite")
   if(options.timeoutMs!==undefined&&(!Number.isSafeInteger(options.timeoutMs)||options.timeoutMs<1||options.timeoutMs>MAX_READ_MODEL_TIMEOUT_MS)) throw new ConfigurationError(`Read-model timeout must be between 1 and ${MAX_READ_MODEL_TIMEOUT_MS} milliseconds`)
@@ -126,8 +126,8 @@ function executionContext(options:ExecuteReadModelOptions):{context:ReadModelExe
 
 export async function executeReadModel(plan:CompiledMultiSourceReadPlan,executors:readonly ReadSourceExecutor[],options:ExecuteReadModelOptions={}):Promise<MultiSourceReadResult>{
   plan=defineReadModel(plan)
-  if(new Set(executors.map(executor=>executor.sourceKey)).size!==executors.length)throw new ConfigurationError("Duplicate source executor")
-  for(const source of plan.sources)if(!executors.some(executor=>executor.sourceKey===source.sourceKey&&typeof executor.execute==="function"))throw new ConfigurationError(`Missing source executor: ${source.sourceKey}`)
+  if(new Set(executors.map(executor=>executor.sourceKey)).size!==executors.length)throw new ConfigurationError("A source executor is registered twice, so one would hide the other. Fix: pass one executor per source key.")
+  for(const source of plan.sources)if(!executors.some(executor=>executor.sourceKey===source.sourceKey&&typeof executor.execute==="function"))throw new ConfigurationError(`Source "${source.sourceKey}" has no executor, so it cannot be read. Fix: pass an executor for every declared source.`)
   const execution=executionContext(options)
   let sourceSettlement:{promise:Promise<PromiseSettledResult<ReadSourceResult>[]>;release:()=>void}|undefined
   try {
@@ -137,7 +137,7 @@ export async function executeReadModel(plan:CompiledMultiSourceReadPlan,executor
     const failed:string[]=[]
     const results=new Map<string,ReadSourceResult>()
     const sourceConsistency:Record<string,"strong"|"session"|"eventual">=Object.create(null)
-    settled.forEach((item,index)=>{const source=plan.sources[index]!;if(item.status==="rejected"){failed.push(source.sourceKey);return}if(!item.value||!Array.isArray(item.value.rows)||!Object.hasOwn(rank,item.value.consistency)||item.value.rows.some(row=>!row||typeof row!=="object"||Array.isArray(row)))throw new ConfigurationError(`Invalid source result or consistency: ${source.sourceKey}`);if(item.value.rows.length>plan.maxSourceRows)throw new ConfigurationError(`Source row budget exceeded: ${source.sourceKey}`);if(rank[item.value.consistency]<rank[source.consistency])throw new ConfigurationError(`Source consistency requirement was not satisfied: ${source.sourceKey}`);results.set(source.sourceKey,item.value);sourceConsistency[source.sourceKey]=item.value.consistency})
+    settled.forEach((item,index)=>{const source=plan.sources[index]!;if(item.status==="rejected"){failed.push(source.sourceKey);return}if(!item.value||!Array.isArray(item.value.rows)||!Object.hasOwn(rank,item.value.consistency)||item.value.rows.some(row=>!row||typeof row!=="object"||Array.isArray(row)))throw new ConfigurationError(`Source "${source.sourceKey}" returned a malformed result or an unproven consistency, so the read is refused. Fix: make the executor return { rows, consistency } proving the declared class.`);if(item.value.rows.length>plan.maxSourceRows)throw new ConfigurationError(`Source "${source.sourceKey}" returned more rows than its budget, so the read is refused instead of truncated. Fix: make the executor honour the row limit, or raise it.`);if(rank[item.value.consistency]<rank[source.consistency])throw new ConfigurationError(`Source "${source.sourceKey}" did not satisfy the required consistency, so the read is refused instead of weakened. Fix: use a source that proves it, or relax the requirement.`);results.set(source.sourceKey,item.value);sourceConsistency[source.sourceKey]=item.value.consistency})
     if(failed.length&&plan.partialFailurePolicy==="fail-whole-read")throw new ConfigurationError(`Read-model source failure: ${failed.join(",")}`)
     // Sources that succeeded must share one snapshot even when others failed.
     if(plan.consistency.kind==="application-defined-snapshot"&&results.size>0){const tokens=[...results.values()].map(value=>value.snapshotToken);if(tokens.some(token=>typeof token!=="string"||!token)||new Set(tokens).size!==1)throw new ConfigurationError("Application-defined snapshot token mismatch")}
@@ -146,7 +146,7 @@ export async function executeReadModel(plan:CompiledMultiSourceReadPlan,executor
     let rows:Record<string,Readonly<Record<string,unknown>>>[]=first?sanitize(results.get(first.sourceKey)!.rows,first).map(row=>({[first.sourceKey]:row})):[]
     const indexedRows={value:0}
     for(const join of plan.joins){if(failed.includes(join.leftSourceKey)||failed.includes(join.rightSourceKey))continue;const rightSource=plan.sources.find(source=>source.sourceKey===join.rightSourceKey)!;rows=joinRows(rows,sanitize(results.get(join.rightSourceKey)!.rows,rightSource),join,plan.maxOutputRows,indexedRows)}
-    if(rows.length>plan.maxOutputRows)throw new ConfigurationError("Read-model output row budget exceeded")
+    if(rows.length>plan.maxOutputRows)throw new ConfigurationError("Read-model output row budget exceeded, so the result is refused instead of truncated. Fix: filter the sources, or raise the output row budget.")
     return Object.freeze({rows:Object.freeze(rows.map(Object.freeze)),metadata:Object.freeze({consistency:plan.consistency,sourceConsistency:Object.freeze(sourceConsistency),failedSources:Object.freeze(failed),missingData:failed.length>0,incompleteAggregates:failed.length>0&&plan.aggregatePermissions.length>0})})
   } finally {
     sourceSettlement?.release()

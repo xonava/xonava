@@ -55,12 +55,12 @@ export async function resolveVerifiedScope(args: {
   readonly binding: BoundScopeResolver
 }): Promise<VerifiedScopeResolution> {
   const plan = args.route.scopeResolution
-  if (plan.kind !== "resolver") throw new ConfigurationError("route does not use resolver scope resolution")
+  if (plan.kind !== "resolver") throw new ConfigurationError("Scope resolution refused: the route does not use resolver scope resolution. Fix: bind a scope resolver to the route, or use the scope plan the route declares.")
   if (args.route.exposure === "public" && args.route.anonymousPrincipal.allowed !== true) {
     throw new ConfigurationError("public route must declare an anonymous principal")
   }
   if (args.binding.key !== plan.resolverKey || args.binding.resolver.key !== plan.resolverKey) {
-    throw new ConfigurationError("scope resolver binding identity mismatch")
+    throw new ConfigurationError("Scope resolution refused: the resolver binding does not match the route, so another route's resolver could answer. Fix: bind the resolver compiled for this route.")
   }
   const verified = await args.binding.resolver.resolve(args.input, {
     routeKey: args.route.routeKey,
@@ -71,7 +71,7 @@ export async function resolveVerifiedScope(args: {
     throw new ForbiddenError("scope resolver returned an unverified or mismatched result")
   }
   if (encodeExecutionScopeId(verified.scope) !== verified.scopeId) {
-    throw new ForbiddenError("verified scope identity mismatch")
+    throw new ForbiddenError("Scope resolution refused: the verified scope identity does not match its scope, so it may have been altered. Fix: return the scope from the framework scope resolver without changing it.")
   }
   if (!args.binding.allowedTargetKinds.includes(verified.scope.kind)) {
     throw new ForbiddenError("resolved scope kind is outside resolver binding")
@@ -84,6 +84,6 @@ export async function resolveVerifiedScope(args: {
 
 export function assertVerifiedScopeIdentity(value: VerifiedScopeResolution): void {
   if (!isVerifiedScopeResolution(value) || encodeExecutionScopeId(value.scope) !== value.scopeId) {
-    throw new ConfigurationError("verified scope identity mismatch")
+    throw new ConfigurationError("Scope resolution refused: the verified scope identity does not match its scope, so it may have been altered. Fix: return the scope from the framework scope resolver without changing it.")
   }
 }

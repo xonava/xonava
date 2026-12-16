@@ -69,8 +69,8 @@ export function requiredFrameworkMigrations(database: string, required: unknown,
 export function assertAppliedFrameworkMigrations(database: string, table: string, required: readonly string[], applied: readonly unknown[] | null): void {
   const recorded = new Set(applied ?? [])
   const missing = required.filter((id) => !recorded.has(id))
-  if (applied === null) throw new ConfigurationError(`${database} framework schema version table ${table} is missing; apply the reference migrations (missing: ${missing.join(", ")})`)
-  if (missing.length > 0) throw new ConfigurationError(`${database} framework schema is missing reference migrations: ${missing.join(", ")} (not recorded in ${table})`)
+  if (applied === null) throw new ConfigurationError(`${database} framework schema version table ${table} is missing, so the schema version cannot be verified (missing: ${missing.join(", ")}). Fix: apply the reference migrations.`)
+  if (missing.length > 0) throw new ConfigurationError(`${database} framework schema is missing reference migrations: ${missing.join(", ")} (not recorded in ${table}). Fix: apply the reference migrations.`)
 }
 
 /**
@@ -79,7 +79,7 @@ export function assertAppliedFrameworkMigrations(database: string, table: string
  */
 export async function runNamedSchemaCheck(datasourceKey: string | undefined, run: () => Promise<void>): Promise<void> {
   try { await run() } catch (error) {
-    if (datasourceKey !== undefined && error instanceof ConfigurationError) throw new ConfigurationError(`framework schema check failed for datasource ${datasourceKey}: ${error.message}`)
+    if (datasourceKey !== undefined && error instanceof ConfigurationError) throw new ConfigurationError(`framework schema check failed for datasource ${datasourceKey}: ${error.message} Fix: apply the reference migrations, or correct the datasource configuration.`)
     throw error
   }
 }

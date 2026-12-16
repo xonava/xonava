@@ -124,12 +124,12 @@ function bytesOf(value: string): number { return new TextEncoder().encode(value)
 
 function identifier(value: unknown, field: string): string {
   if (typeof value !== "string" || value.trim().length === 0) throw new ConfigurationError(`${field} must be a non-empty string`)
-  if (bytesOf(value) > MAX_IDENTIFIER_BYTES) throw new ConfigurationError(`${field} exceeds ${MAX_IDENTIFIER_BYTES} bytes`)
+  if (bytesOf(value) > MAX_IDENTIFIER_BYTES) throw new ConfigurationError(`Execution authority refused: ${field} exceeds ${MAX_IDENTIFIER_BYTES} bytes. Fix: shorten ${field}.`)
   return value
 }
 
 function exactKeys(value: Record<string, unknown>, allowed: readonly string[], field: string): void {
-  for (const key of Object.keys(value)) if (!allowed.includes(key)) throw new ConfigurationError(`${field} has unknown field "${key}"`)
+  for (const key of Object.keys(value)) if (!allowed.includes(key)) throw new ConfigurationError(`Execution authority refused: ${field} has unknown field "${key}". Fix: remove it; only the documented fields are stored.`)
 }
 
 function assertCausation(value: unknown): asserts value is ExecutionAuthorityCausation {
@@ -147,7 +147,7 @@ function assertCausation(value: unknown): asserts value is ExecutionAuthorityCau
       exactKeys(value, ["kind", "consumerKey", "messageId"], "causation")
       identifier(value.consumerKey, "causation.consumerKey"); identifier(value.messageId, "causation.messageId")
       return
-    default: throw new ConfigurationError("execution authority causation kind is invalid")
+    default: throw new ConfigurationError("Execution authority refused: its causation kind is not recognised. Fix: issue the authority from a trusted operation instead of building it by hand.")
   }
 }
 
@@ -168,7 +168,7 @@ function assertBasis(value: unknown): asserts value is ExecutionAuthorityBasis {
       for (const fact of value.dynamicFacts as DynamicFactEvidence[]) assertDynamicFactEvidence(fact, "mutation")
       return
     }
-    default: throw new ConfigurationError("execution authority basis kind is invalid")
+    default: throw new ConfigurationError("Execution authority refused: its basis kind is not recognised. Fix: issue the authority from a trusted operation instead of building it by hand.")
   }
 }
 
@@ -177,9 +177,9 @@ const REVALIDATION_METHODS: readonly string[] = ["authorization-facts", "authori
 function assertRevalidation(value: unknown, basis: ExecutionAuthorityBasis): asserts value is ExecutionAuthorityRevalidation {
   if (!isRecord(value)) throw new ConfigurationError("execution authority revalidation must be an object")
   if (value.kind === "none") { exactKeys(value, ["kind"], "revalidation"); return }
-  if (value.kind !== "revalidate-on-run") throw new ConfigurationError("execution authority revalidation kind is invalid")
+  if (value.kind !== "revalidate-on-run") throw new ConfigurationError("Execution authority refused: its revalidation kind is not recognised. Fix: use the revalidation policy builders the framework exports.")
   exactKeys(value, ["kind", "method"], "revalidation")
-  if (typeof value.method !== "string" || !REVALIDATION_METHODS.includes(value.method)) throw new ConfigurationError("execution authority revalidation method is invalid")
+  if (typeof value.method !== "string" || !REVALIDATION_METHODS.includes(value.method)) throw new ConfigurationError("Execution authority refused: its revalidation method is not recognised. Fix: use the revalidation policy builders the framework exports.")
   if (value.method === "authorization-facts" && basis.kind !== "authorization-plan") {
     throw new ConfigurationError("authorization-facts revalidation requires an authorization-plan basis")
   }
@@ -193,25 +193,25 @@ const AUTHORITY_KEYS = ["format", "formatVersion", "provenance", "scope", "scope
  */
 export function validateDurableExecutionAuthority(value: unknown): asserts value is DurableExecutionAuthorityV1 {
   if (!isRecord(value)) throw new ConfigurationError("execution authority must be an object")
-  if (value.format !== DURABLE_EXECUTION_AUTHORITY_FORMAT) throw new ConfigurationError("execution authority format is invalid")
+  if (value.format !== DURABLE_EXECUTION_AUTHORITY_FORMAT) throw new ConfigurationError("Execution authority refused: the stored value is not in the authority format, so it cannot be trusted. Fix: re-enqueue the record from a trusted operation so it gets fresh authority.")
   if (value.formatVersion !== DURABLE_EXECUTION_AUTHORITY_FORMAT_VERSION) {
-    throw new ConfigurationError(`execution authority format version ${String(value.formatVersion)} is not supported; this build reads version ${DURABLE_EXECUTION_AUTHORITY_FORMAT_VERSION}`)
+    throw new ConfigurationError(`execution authority format version ${String(value.formatVersion)} is not supported, because this build reads version ${DURABLE_EXECUTION_AUTHORITY_FORMAT_VERSION}. Fix: run the build that wrote it, or re-enqueue the record from a trusted operation.`)
   }
   exactKeys(value, AUTHORITY_KEYS, "execution authority")
   const provenance = value.provenance as DurableAuthorityProvenanceV1
   if (!isRecord(provenance)) throw new ConfigurationError("execution authority provenance must be an object")
   assertDurableAuthorityProvenance(provenance)
   const scope = validateExecutionScope(value.scope)
-  if (value.scopeId !== encodeExecutionScopeId(scope)) throw new ConfigurationError("execution authority scope identity mismatch")
-  if (!isAuthorityNarrowing(provenance.target.scope, scope)) throw new ConfigurationError("execution authority scope cannot widen or rebind the provenance target")
+  if (value.scopeId !== encodeExecutionScopeId(scope)) throw new ConfigurationError("Execution authority refused: its scope identity does not match its scope, so it may have been altered. Fix: re-enqueue the record from a trusted operation so it gets fresh authority.")
+  if (!isAuthorityNarrowing(provenance.target.scope, scope)) throw new ConfigurationError("Execution authority refused: its scope would widen or rebind the provenance target, which could raise privileges. Fix: derive the authority for the same target scope as its provenance.")
   assertCausation(value.causation)
   assertBasis(value.basis)
   if (typeof value.issuedAt !== "string" || !isRfc3339UtcInstant(value.issuedAt)) throw new ConfigurationError("execution authority issuedAt must be an RFC 3339 UTC instant")
   assertRevalidation(value.revalidation, value.basis)
   if (!Number.isSafeInteger(value.definitionVersion) || (value.definitionVersion as number) < 1) throw new ConfigurationError("execution authority definitionVersion must be a positive safe integer")
-  if (value.definitionVersionRule !== "exact" && value.definitionVersionRule !== "at-least") throw new ConfigurationError("execution authority definitionVersionRule is invalid")
+  if (value.definitionVersionRule !== "exact" && value.definitionVersionRule !== "at-least") throw new ConfigurationError("Execution authority refused: its definitionVersionRule is not recognised. Fix: use \"exact\" or a rule the framework documents.")
   const size = bytesOf(canonicalJsonString(value))
-  if (size > MAX_DURABLE_EXECUTION_AUTHORITY_BYTES) throw new ConfigurationError(`execution authority is ${size} bytes; the maximum is ${MAX_DURABLE_EXECUTION_AUTHORITY_BYTES}`)
+  if (size > MAX_DURABLE_EXECUTION_AUTHORITY_BYTES) throw new ConfigurationError(`Execution authority refused: it is ${size} bytes and the maximum is ${MAX_DURABLE_EXECUTION_AUTHORITY_BYTES}. Fix: shorten the identity and delegation data it carries.`)
 }
 
 /** The one canonical encoder: validated, canonical JSON (RFC 8785 style), bounded by the registered format limit. */
@@ -230,7 +230,7 @@ function freezeData<T>(value: T): T { return cloneAndFreezeDefinition(value, tru
 export function decodeDurableExecutionAuthority(stored: unknown): DurableExecutionAuthorityV1 {
   let candidate: unknown
   if (typeof stored === "string") {
-    if (bytesOf(stored) > MAX_DURABLE_EXECUTION_AUTHORITY_BYTES) throw new ConfigurationError(`execution authority is larger than ${MAX_DURABLE_EXECUTION_AUTHORITY_BYTES} bytes`)
+    if (bytesOf(stored) > MAX_DURABLE_EXECUTION_AUTHORITY_BYTES) throw new ConfigurationError(`Execution authority refused: it is larger than ${MAX_DURABLE_EXECUTION_AUTHORITY_BYTES} bytes. Fix: shorten the identity and delegation data it carries.`)
     candidate = decodeCanonicalJson(stored)
   } else {
     // A driver-parsed JSON column: normalise through the canonical encoder so it is plain JSON of bounded size.
@@ -251,7 +251,7 @@ export function decodeStoredExecutionAuthority(stored: unknown): DurableExecutio
 /** Maps a live, frozen request context's grant to the durable provenance shape events carry. */
 export function durableProvenanceFromRequest(request: RequestContext): DurableAuthorityProvenanceV1 {
   if (!request || typeof request !== "object" || !Object.isFrozen(request) || !request.authority || !Object.isFrozen(request.authority)) {
-    throw new ConfigurationError("Execution authority can only be captured from a frozen, validated request context")
+    throw new ConfigurationError("Execution authority refused: it can only be captured from a frozen, validated request context, which this value is not. Fix: capture it from the request context the framework passes to the operation.")
   }
   const { authority } = request
   const { grant } = authority
@@ -296,7 +296,7 @@ function assertIssuable(authority: DurableExecutionAuthorityV1, now: Date): void
   const expiresAt = authority.provenance.expiresAt
   // Issuing is a live act: a grant that has expired cannot found new deferred work. (A stored authority later running past the
   // grant's expiry is a different question, answered by its revalidation policy.)
-  if (expiresAt !== undefined && Date.parse(expiresAt) <= now.getTime()) throw new ConfigurationError("The originating authority grant has expired; it cannot issue deferred execution authority")
+  if (expiresAt !== undefined && Date.parse(expiresAt) <= now.getTime()) throw new ConfigurationError("The originating authority grant has expired, so it cannot issue deferred execution authority. Fix: enqueue the work from a request whose grant is still valid.")
 }
 
 /** A recorded fact the worker can recheck. `mutation-predicate` facts constrain writes inside the originating transaction only. */
@@ -326,7 +326,7 @@ function issue(candidate: DurableExecutionAuthorityV1, now: Date | "inherited"):
 /** Captures a new authority from a trusted context. The result is the only value stores accept as an authority to persist. */
 export function createDurableExecutionAuthority(args: CreateDurableExecutionAuthorityArgs): DurableExecutionAuthorityV1 {
   const now = args.now ?? new Date()
-  if (!Number.isFinite(now.getTime())) throw new ConfigurationError("execution authority issue time is invalid")
+  if (!Number.isFinite(now.getTime())) throw new ConfigurationError("Execution authority refused: its issue time is not a valid instant. Fix: issue the authority with the framework clock.")
   const provenance = "request" in args.from ? durableProvenanceFromRequest(args.from.request) : args.from.provenance
   assertDurableAuthorityProvenance(provenance)
   const scope = validateExecutionScope(args.scope ?? provenance.target.scope)
@@ -368,13 +368,13 @@ export interface DeriveDurableExecutionAuthorityArgs {
 export function deriveDurableExecutionAuthority(parent: DurableExecutionAuthorityV1, args: DeriveDurableExecutionAuthorityArgs): DurableExecutionAuthorityV1 {
   validateDurableExecutionAuthority(parent)
   const now = args.now ?? new Date()
-  if (!Number.isFinite(now.getTime())) throw new ConfigurationError("execution authority issue time is invalid")
+  if (!Number.isFinite(now.getTime())) throw new ConfigurationError("Execution authority refused: its issue time is not a valid instant. Fix: issue the authority with the framework clock.")
   if (parent.revalidation.kind === "revalidate-on-run" && args.revalidation !== undefined
     && (args.revalidation.kind !== "revalidate-on-run" || args.revalidation.method !== parent.revalidation.method)) {
-    throw new ConfigurationError("A derived execution authority cannot drop or change its parent's revalidation")
+    throw new ConfigurationError("A derived execution authority cannot drop or change its parent's revalidation, because that would weaken it. Fix: derive it with the same revalidation policy, or a stricter one.")
   }
   if (parent.definitionVersionRule === "exact" && args.definitionVersionRule === "at-least") {
-    throw new ConfigurationError("A derived execution authority cannot relax its parent's exact definition version rule")
+    throw new ConfigurationError("A derived execution authority cannot relax its parent's exact definition version rule, because that would widen what may run it. Fix: derive it with the same exact rule.")
   }
   return issue({
     format: DURABLE_EXECUTION_AUTHORITY_FORMAT,
@@ -471,22 +471,22 @@ export function resolveRunAuthority(args: ResolveRunAuthorityArgs): ExecutionAut
   const recordScopeId = encodeExecutionScopeId(recordScope)
   const stored = args.stored
   if (stored === null || stored === undefined) {
-    throw new DurableExecutionAuthorityError("AUTHORITY_MISSING", "the record has no stored execution authority (written before 0.4.3 or enqueued without one); it is never run: backfill its authority column or re-enqueue it from a trusted operation")
+    throw new DurableExecutionAuthorityError("AUTHORITY_MISSING", "the record has no stored execution authority (written before 0.4.3 or enqueued without one); it is never run. Fix: backfill its authority column, or re-enqueue it from a trusted operation")
   }
   // A stored authority is read from the record's own column, so it is validated structurally (a store or a snapshot may have
   // copied it, which would lose a decode-time brand) rather than trusted by identity.
   try { validateDurableExecutionAuthority(stored) } catch (error) {
-    throw new DurableExecutionAuthorityError("AUTHORITY_INVALID", `the stored execution authority is invalid: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+    throw new DurableExecutionAuthorityError("AUTHORITY_INVALID", `the stored execution authority is invalid, so the record is never run: ${error instanceof Error ? error.message : String(error)}. Fix: re-enqueue the record from a trusted operation so it gets fresh authority`, { cause: error })
   }
   if (stored.scopeId !== recordScopeId || !executionScopesEqual(stored.scope, recordScope)) {
-    throw new DurableExecutionAuthorityError("AUTHORITY_SCOPE_MISMATCH", "the stored execution authority belongs to a different scope than the record")
+    throw new DurableExecutionAuthorityError("AUTHORITY_SCOPE_MISMATCH", "the stored execution authority belongs to a different scope than the record, so it is never run. Fix: re-enqueue the record from an operation in the record's own scope")
   }
   if (args.recordDefinitionVersion !== undefined && stored.definitionVersion !== args.recordDefinitionVersion) {
-    throw new DurableExecutionAuthorityError("AUTHORITY_DEFINITION_VERSION_MISMATCH", `the authority was issued for definition version ${stored.definitionVersion}, but the record is version ${args.recordDefinitionVersion}`)
+    throw new DurableExecutionAuthorityError("AUTHORITY_DEFINITION_VERSION_MISMATCH", `the authority was issued for definition version ${stored.definitionVersion}, but the record is version ${args.recordDefinitionVersion}, so it is never run. Fix: re-enqueue the record under the current definition version`)
   }
   const allowed = stored.definitionVersionRule === "exact" ? args.runDefinitionVersion === stored.definitionVersion : args.runDefinitionVersion >= stored.definitionVersion
   if (!allowed) {
-    throw new DurableExecutionAuthorityError("AUTHORITY_DEFINITION_VERSION_MISMATCH", `the authority was issued for definition version ${stored.definitionVersion} (${stored.definitionVersionRule}); definition version ${args.runDefinitionVersion} may not run it`)
+    throw new DurableExecutionAuthorityError("AUTHORITY_DEFINITION_VERSION_MISMATCH", `the authority was issued for definition version ${stored.definitionVersion} (${stored.definitionVersionRule}); definition version ${args.runDefinitionVersion} may not run it, so the record is never run. Fix: register a definition version the authority allows, or re-enqueue the record`)
   }
   return Object.freeze({
     source: "stored" as const,
@@ -529,15 +529,15 @@ export function requiresExecutionAuthorityRevalidation(context: ExecutionAuthori
 export async function revalidateStoredExecutionAuthority(context: ExecutionAuthorityContext, work: ExecutionAuthorityWork, revalidator: ExecutionAuthorityRevalidator | undefined, signal?: AbortSignal): Promise<void> {
   const authority = context.authority
   if (authority.revalidation.kind === "none") return
-  if (!revalidator) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATOR_MISSING", `the authority requires ${authority.revalidation.method} revalidation but no authorityRevalidator is configured`)
+  if (!revalidator) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATOR_MISSING", `the authority requires ${authority.revalidation.method} revalidation but no authorityRevalidator is configured, so the work cannot start. Fix: configure an authorityRevalidator for this runtime`)
   let allowed: boolean
   try {
     allowed = await revalidator.revalidate({ authority, method: authority.revalidation.method, work, ...(signal ? { signal } : {}) })
   } catch (error) {
     const unavailable = signal?.aborted === true || (error instanceof FrameworkCoreError && error.retryable === true)
-    throw new DurableExecutionAuthorityError(unavailable ? "AUTHORITY_REVALIDATION_UNAVAILABLE" : "AUTHORITY_REVALIDATION_DENIED", `revalidation (${authority.revalidation.method}) failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+    throw new DurableExecutionAuthorityError(unavailable ? "AUTHORITY_REVALIDATION_UNAVAILABLE" : "AUTHORITY_REVALIDATION_DENIED", `revalidation (${authority.revalidation.method}) failed: ${error instanceof Error ? error.message : String(error)}. Fix: check that the authorityRevalidator can reach its source and answers for this authority`, { cause: error })
   }
-  if (allowed !== true) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATION_DENIED", `revalidation (${authority.revalidation.method}) denied the authority`)
+  if (allowed !== true) throw new DurableExecutionAuthorityError("AUTHORITY_REVALIDATION_DENIED", `revalidation (${authority.revalidation.method}) denied the authority, so the work is not run. Fix: restore the access that the authority needs, or enqueue the work again under current authority`)
 }
 
 /**

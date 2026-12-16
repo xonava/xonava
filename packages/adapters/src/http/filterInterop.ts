@@ -280,7 +280,7 @@ export function searchToPredicate(
   // a contains/%term% probe. Refuse to run rather than weaken the search.
   if (strategy?.kind === "fullText") {
     throw new ConfigurationError(
-      `Search strategy "fullText"${strategy.indexName ? ` (index "${strategy.indexName}")` : ""} is not supported by this handler; configure a "contains" or "prefix" search strategy`
+      `Search strategy "fullText"${strategy.indexName ? ` (index "${strategy.indexName}")` : ""} is not supported by this handler. Fix: configure a "contains" or "prefix" search strategy`
     )
   }
   const build = strategy?.kind === "prefix" ? Predicate.startsWith : Predicate.contains

@@ -24,9 +24,9 @@ export function validateSearchRequest(capability:SearchCapability,request:Search
 }
 
 function validateSearchRequestShape(capability:SearchCapability,request:SearchRequest):void {
-  if(!capability||typeof capability!=="object"||typeof capability.portKey!=="string"||!capability.portKey.trim())throw new ConfigurationError("Search capability portKey is required")
-  if(!Number.isSafeInteger(capability.maxQueryBytes)||capability.maxQueryBytes<1||!Number.isSafeInteger(capability.maxResults)||capability.maxResults<1)throw new ConfigurationError("Search capability budgets must be positive safe integers")
-  if(typeof capability.searchableFields?.has!=="function"||typeof capability.filterableFields?.has!=="function"||typeof capability.sortableFields?.has!=="function"||!Array.isArray(capability.consistency))throw new ConfigurationError("Search capability field and consistency declarations are invalid")
+  if(!capability||typeof capability!=="object"||typeof capability.portKey!=="string"||!capability.portKey.trim())throw new ConfigurationError("Search capability portKey is required to bind a SearchPort")
+  if(!Number.isSafeInteger(capability.maxQueryBytes)||capability.maxQueryBytes<1||!Number.isSafeInteger(capability.maxResults)||capability.maxResults<1)throw new ConfigurationError("Search capability maxQueryBytes and maxResults must be positive safe integers")
+  if(typeof capability.searchableFields?.has!=="function"||typeof capability.filterableFields?.has!=="function"||typeof capability.sortableFields?.has!=="function"||!Array.isArray(capability.consistency))throw new ConfigurationError("Search capability must declare searchableFields, filterableFields and sortableFields sets and a consistency list")
   if(!request||typeof request!=="object"||typeof request.text!=="string"||!Array.isArray(request.fields))throw new ValidationError("Search request is invalid")
   validateExecutionScope(request.scope)
   if(request.deadline!==undefined&&!Number.isFinite(request.deadline))throw new ValidationError("Search request deadline is invalid")
@@ -47,17 +47,17 @@ export function validateSearchResult(capability:SearchCapability,request:SearchR
   // only the request shape is re-checked; result faults are provider contract
   // violations (server-side), not client input problems.
   validateSearchRequestShape(capability,request)
-  if(!result||typeof result!=="object"||!Array.isArray(result.hits)||result.hits.length>request.limit)throw new ConfigurationError("Search provider returned an invalid or excessive result")
-  if(result.consistency!==request.consistency)throw new ConfigurationError("Search provider did not satisfy requested consistency")
-  if(result.total!==undefined&&(!Number.isSafeInteger(result.total)||result.total<result.hits.length))throw new ConfigurationError("Search provider returned an invalid total")
+  if(!result||typeof result!=="object"||!Array.isArray(result.hits)||result.hits.length>request.limit)throw new ConfigurationError("Search result refused: the provider returned a malformed result or more hits than the limit. Fix: make the provider return at most request.limit hits in the documented shape.")
+  if(result.consistency!==request.consistency)throw new ConfigurationError("Search result refused: the provider did not satisfy the requested consistency, and a search never degrades to a weaker class. Fix: use a provider that proves the requested class, or request a class it proves.")
+  if(result.total!==undefined&&(!Number.isSafeInteger(result.total)||result.total<result.hits.length))throw new ConfigurationError("Search result refused: the provider returned a total that is not a safe integer of at least the hit count. Fix: return an exact total, or omit it.")
   const ids=new Set<string>()
   const requested=new Set(request.fields)
   const hits=result.hits.map(hit=>{
-    if(!hit||typeof hit!=="object"||typeof hit.id!=="string"||!hit.id.trim()||ids.has(hit.id)||typeof hit.score!=="number"||!Number.isFinite(hit.score)||!hit.fields||typeof hit.fields!=="object"||Array.isArray(hit.fields))throw new ConfigurationError("Search provider returned an invalid hit")
+    if(!hit||typeof hit!=="object"||typeof hit.id!=="string"||!hit.id.trim()||ids.has(hit.id)||typeof hit.score!=="number"||!Number.isFinite(hit.score)||!hit.fields||typeof hit.fields!=="object"||Array.isArray(hit.fields))throw new ConfigurationError("Search result refused: the provider returned a hit with a missing or duplicate id, a non-finite score or no fields. Fix: return each hit once, with a string id, a finite score and a fields object.")
     ids.add(hit.id)
     const fields:Record<string,unknown>={}
     for(const [field,value] of Object.entries(hit.fields)){
-      if(!requested.has(field)||!capability.searchableFields.has(field))throw new ConfigurationError(`Search provider returned an unauthorized field: ${field}`)
+      if(!requested.has(field)||!capability.searchableFields.has(field))throw new ConfigurationError(`Search result refused: the provider returned field "${field}", which was not requested or is not searchable. Fix: return only requested searchable fields.`)
       fields[field]=cloneAndFreezeDefinition(value,true)
     }
     return Object.freeze({id:hit.id,score:hit.score,fields:Object.freeze(fields)})

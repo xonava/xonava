@@ -170,7 +170,7 @@ describe("request route binding", () => {
     const bound = request({ route: { routeKey: "orders.create", definitionVersion: 1, operationKey: "orders.create" } })
     expect(() => assertRequestBoundToOperation({ request: bound } as never, "orders.create")).not.toThrow()
     expect(() => assertRequestBoundToOperation({ request: bound } as never, "orders.cancel")).toThrow(
-      new ConfigurationError('Request route "orders.create" is bound to operation "orders.create", not "orders.cancel".'),
+      new ConfigurationError('Request route "orders.create" is bound to operation "orders.create" and cannot run operation "orders.cancel". Fix: invoke the operation the route is bound to, or bind the route to "orders.cancel".'),
     )
   })
 })
@@ -199,7 +199,7 @@ describe("run context effects", () => {
     const { kind: _kind, ...unclassified } = outbox({ type: "orders.created", version: 1 })
     expect(() => run.addOutboxRecord(unclassified as never)).toThrow(/requires authority provenance/)
     expect(() => run.addDurableEffect({ name: "notify", outbox: unclassified } as never)).toThrow(/requires authority provenance/)
-    expect(() => run.addOutboxRecord(outbox({ type: "bad", version: 1, kind: "durable", provenance: { format: "x" } }) as never)).toThrow(/durable authority provenance format is invalid/)
+    expect(() => run.addOutboxRecord(outbox({ type: "bad", version: 1, kind: "durable", provenance: { format: "x" } }) as never)).toThrow('Authority provenance refused: it is not in the durable format, so it cannot be trusted. Fix: issue the provenance from a trusted operation.')
     expect(() => run.addOutboxRecord(outbox({ type: "bad", version: 1, provenance: { format: "x" } }) as never)).toThrow(/must not carry authority provenance/)
     expect(run.outboxRecords).toEqual([])
   })

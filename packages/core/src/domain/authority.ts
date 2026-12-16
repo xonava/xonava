@@ -81,7 +81,7 @@ function nonBlank(value: string, field: string): void {
 }
 
 function assertTarget(target: ScopedAuthorityTarget, field: string): void {
-  if (encodeExecutionScopeId(target.scope) !== target.scopeId) throw new ConfigurationError(`${field} scope identity mismatch`)
+  if (encodeExecutionScopeId(target.scope) !== target.scopeId) throw new ConfigurationError(`Authority refused: ${field} scope identity does not match its scope, so it may have been altered. Fix: derive the authority from the verified request context.`)
 }
 
 function assertAuthorityOrigin(origin: AuthorityOrigin, field: string): void {
@@ -152,14 +152,14 @@ function resolveSkew(options: AuthorityValidationOptions | undefined): number {
 
 function assertValidityWindow(issuedAt: string, expiresAt: string | undefined, now: number, skew: number, field: "grant" | "delegation"): void {
   if (!isRfc3339UtcInstant(issuedAt)) throw new ConfigurationError(`${field}.issuedAt must be an RFC 3339 UTC instant`)
-  if (expiresAt !== undefined && (!isRfc3339UtcInstant(expiresAt) || Date.parse(expiresAt) <= Date.parse(issuedAt))) throw new ConfigurationError(`${field} has an invalid expiry`)
+  if (expiresAt !== undefined && (!isRfc3339UtcInstant(expiresAt) || Date.parse(expiresAt) <= Date.parse(issuedAt))) throw new ConfigurationError(`Authority refused: ${field} has an expiry that is not an RFC 3339 UTC instant. Fix: set expiresAt as an ISO 8601 UTC timestamp.`)
   if (Date.parse(issuedAt) > now + skew) throw new UnauthorizedError(`${field}.issuedAt is in the future`)
   if (expiresAt !== undefined && Date.parse(expiresAt) <= now) throw new UnauthorizedError(field === "grant" ? "authority grant has expired" : "delegation has expired")
 }
 
 function assertDelegationRevocation(revocation: DelegationHop["revocation"]): void {
   if (!revocation || (revocation.kind !== "authoritative-store" && revocation.kind !== "not-revocable-before-expiry")) {
-    throw new ConfigurationError("delegation revocation mode is invalid")
+    throw new ConfigurationError("Delegation refused: its revocation mode is not recognised. Fix: use the revocation modes the framework documents.")
   }
   if (revocation.kind === "authoritative-store") {
     nonBlank(revocation.verifierKey, "delegation.revocation.verifierKey")
@@ -215,7 +215,7 @@ export function assertAuthorityProvenance(
   nonBlank(grant.reason, "grant.reason")
   const skew = resolveSkew(options)
   const nowMs = now.getTime()
-  if (!Number.isFinite(nowMs)) throw new ConfigurationError("authority validation time is invalid")
+  if (!Number.isFinite(nowMs)) throw new ConfigurationError("Authority validation refused: the validation time is not a valid instant. Fix: pass the framework clock time.")
   assertValidityWindow(grant.issuedAt, grant.expiresAt, nowMs, skew, "grant")
   if (options?.routeKey !== undefined && grant.source.kind === "route" && grant.source.routeKey !== options.routeKey) {
     throw new ForbiddenError("authority grant source route does not match request route")
@@ -224,9 +224,9 @@ export function assertAuthorityProvenance(
   assertAuthorityOrigin(grant.source, "grant.source")
   assertTarget(grant.target, "grant.target")
   const requestTarget = { scope, scopeId }
-  if (scopeId !== encodeExecutionScopeId(scope)) throw new ConfigurationError("request scope identity mismatch")
+  if (scopeId !== encodeExecutionScopeId(scope)) throw new ConfigurationError("Request refused: its scope identity does not match its scope, so it may have been altered. Fix: resolve the scope with the framework scope resolver.")
   if (!targetsEqual(grant.target, requestTarget)) throw new ForbiddenError("request and authority target scope identity mismatch")
-  if (grant.delegationChain.length > 1) throw new ForbiddenError("maximum delegation depth is one")
+  if (grant.delegationChain.length > 1) throw new ForbiddenError("Delegation refused: the maximum delegation depth is one, and this chain is longer. Fix: delegate once from the original authority.")
   if (grant.delegationChain[0] && !originsEqual(grant.delegationChain[0].source, grant.source)) throw new ForbiddenError("first delegation source does not match grant source")
   let preceding: ScopedAuthorityTarget | undefined
   for (const hop of grant.delegationChain) {
@@ -239,10 +239,10 @@ export function assertAuthorityProvenance(
     assertPolicy(hop.policy)
     assertDelegationRevocation(hop.revocation)
     assertValidityWindow(hop.issuedAt, hop.expiresAt, nowMs, skew, "delegation")
-    if (hop.expiresAt && grant.expiresAt && Date.parse(hop.expiresAt) > Date.parse(grant.expiresAt)) throw new ForbiddenError("delegation expiry cannot exceed grant expiry")
+    if (hop.expiresAt && grant.expiresAt && Date.parse(hop.expiresAt) > Date.parse(grant.expiresAt)) throw new ForbiddenError("Delegation refused: its expiry is later than the grant that allows it. Fix: set the delegation expiry at or before the grant expiry.")
     assertDelegationRestrictions(hop, options)
-    if (preceding && (hop.source.kind !== "authority" || !targetsEqual(hop.source.target, preceding))) throw new ForbiddenError("delegation chain is discontinuous")
-    if (hop.source.kind === "authority" && !isAuthorityNarrowing(hop.source.target.scope, hop.target.scope)) throw new ForbiddenError("delegation cannot widen or rebind authority")
+    if (preceding && (hop.source.kind !== "authority" || !targetsEqual(hop.source.target, preceding))) throw new ForbiddenError("Delegation refused: the chain is discontinuous, so one hop does not start where the previous ended. Fix: make each hop start at the previous hop target.")
+    if (hop.source.kind === "authority" && !isAuthorityNarrowing(hop.source.target.scope, hop.target.scope)) throw new ForbiddenError("Delegation refused: it would widen or rebind the authority it derives from. Fix: delegate the same or a narrower authority.")
     preceding = hop.target
   }
   if (preceding && !targetsEqual(preceding, grant.target)) throw new ForbiddenError("delegation chain target does not match grant target")
@@ -263,7 +263,7 @@ export function assertAuthorityProvenance(
  */
 export function assertDurableAuthorityProvenance(provenance: DurableAuthorityProvenanceV1): void {
   if (provenance.format !== "framework.authority-provenance" || provenance.formatVersion !== 1) {
-    throw new ConfigurationError("durable authority provenance format is invalid")
+    throw new ConfigurationError("Authority provenance refused: it is not in the durable format, so it cannot be trusted. Fix: issue the provenance from a trusted operation.")
   }
   assertPrincipal(provenance.actor)
   assertPrincipal(provenance.subject)
@@ -277,9 +277,9 @@ export function assertDurableAuthorityProvenance(provenance: DurableAuthorityPro
   assertTarget(provenance.target, "durable authority target")
   assertAuthorityOrigin(provenance.source, "durable authority source")
   assertPolicy(provenance.policy)
-  if (provenance.delegationChain.length > 1) throw new ConfigurationError("maximum delegation depth is one")
+  if (provenance.delegationChain.length > 1) throw new ConfigurationError("Delegation refused: the maximum delegation depth is one, and this chain is longer. Fix: delegate once from the original authority.")
   if (provenance.delegationChain[0] && !originsEqual(provenance.delegationChain[0].source, provenance.source)) {
-    throw new ConfigurationError("first delegation source does not match durable authority source")
+    throw new ConfigurationError("Delegation refused: its first source does not match the durable authority source, so it could carry another principal's authority. Fix: delegate from the identity that holds the authority.")
   }
   let preceding: ScopedAuthorityTarget | undefined
   for (const hop of provenance.delegationChain) {
@@ -298,18 +298,18 @@ export function assertDurableAuthorityProvenance(provenance: DurableAuthorityPro
     if (hop.expiresAt && !isRfc3339UtcInstant(hop.expiresAt)) throw new ConfigurationError("delegation.expiresAt must be an RFC 3339 UTC instant")
     if (hop.expiresAt && Date.parse(hop.expiresAt) <= Date.parse(hop.issuedAt)) throw new ConfigurationError("delegation.expiresAt must be after issuedAt")
     if (hop.expiresAt && provenance.expiresAt && Date.parse(hop.expiresAt) > Date.parse(provenance.expiresAt)) {
-      throw new ConfigurationError("delegation expiry cannot exceed grant expiry")
+      throw new ConfigurationError("Delegation refused: its expiry is later than the grant that allows it. Fix: set the delegation expiry at or before the grant expiry.")
     }
     if (preceding && (hop.source.kind !== "authority" || !targetsEqual(hop.source.target, preceding))) {
-      throw new ConfigurationError("delegation chain is discontinuous")
+      throw new ConfigurationError("Delegation refused: the chain is discontinuous, so one hop does not start where the previous ended. Fix: make each hop start at the previous hop target.")
     }
     if (hop.source.kind === "authority" && !isAuthorityNarrowing(hop.source.target.scope, hop.target.scope)) {
-      throw new ConfigurationError("delegation cannot widen or rebind authority")
+      throw new ConfigurationError("Delegation refused: it would widen or rebind the authority it derives from. Fix: delegate the same or a narrower authority.")
     }
     preceding = hop.target
   }
   if (preceding && !targetsEqual(preceding, provenance.target)) {
-    throw new ConfigurationError("delegation chain target does not match durable authority target")
+    throw new ConfigurationError("Delegation refused: its chain target does not match the durable authority target. Fix: end the chain at the identity the authority names.")
   }
 }
 

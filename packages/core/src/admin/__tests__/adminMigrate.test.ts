@@ -132,7 +132,7 @@ describe("workflows.migrate", () => {
   it("refuses an unavailable migration before the operator is resolved or the authorizer is asked", async () => {
     const authorize = vi.fn(() => ({ allowed: true as const }))
     const noRegistry = harness({ workflowSeed: [pinned()], authorize })
-    await expect(migrate(noRegistry)).rejects.toThrow("The operations config exposes no workflow registry; workflows.migrate is unavailable")
+    await expect(migrate(noRegistry)).rejects.toThrow('The operations config exposes no workflow registry, so workflows.migrate is unavailable. Fix: add the workflow registry to the operations config.')
     expect(noRegistry.operators).toHaveLength(0)
     expect(authorize).not.toHaveBeenCalled()
     const base = harness({ workflowSeed: [pinned()], registry: registry(), authorize })
@@ -156,7 +156,7 @@ describe("workflows.migrate", () => {
 
   it("carries the refusal message to the operator and reports the instance's own status", async () => {
     const h = harness({ workflowSeed: [pinned("w1", { workflowVersion: 2 })], registry: registry() })
-    await expect(migrate(h, { toVersion: 1 })).rejects.toThrow("cannot be downcast: order@2->1")
+    await expect(migrate(h, { toVersion: 1 })).rejects.toThrow('Workflow migration refused: order@2 cannot move down to 1, because upcasters only go forward. Fix: choose a higher target version.')
     const exact = harness({ workflowSeed: [pinned("w1", { status: "running", authority: testAuthority(scope, { definitionVersionRule: "exact" }) })], registry: registry() })
     expect(await migrate(exact)).toEqual({ applied: false, reason: "AUTHORITY_DEFINITION_VERSION_MISMATCH", status: "running" })
   })

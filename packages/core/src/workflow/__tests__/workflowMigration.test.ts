@@ -56,7 +56,7 @@ describe("planWorkflowMigration", () => {
 
   it("refuses to migrate to an older version or to the version it is on", () => {
     const current = instance({ workflowVersion: 2, variables: { amountCents: 1 } })
-    expect(() => planWorkflowMigration({ instance: current, registry: registry(), toVersion: 1 })).toThrow(/cannot be downcast/)
+    expect(() => planWorkflowMigration({ instance: current, registry: registry(), toVersion: 1 })).toThrow('Workflow migration refused: order@2 cannot move down to 1, because upcasters only go forward. Fix: choose a higher target version.')
     expect(() => planWorkflowMigration({ instance: current, registry: registry(), toVersion: 2 })).toThrow(/already on order@2/)
   })
 
@@ -69,7 +69,7 @@ describe("planWorkflowMigration", () => {
   })
 
   it("refuses a migration without an upcaster", () => {
-    expect(() => planWorkflowMigration({ instance: instance(), registry: registry([1, 2], []), toVersion: 2 })).toThrow(/Missing workflow upcaster: order@1->2/)
+    expect(() => planWorkflowMigration({ instance: instance(), registry: registry([1, 2], []), toVersion: 2 })).toThrow('Workflow upcast refused: there is no upcaster for order@1->2, so stored state cannot move forward. Fix: register an upcaster for that step.')
     // A gap in the chain is refused as well: 1->2 exists but 2->3 does not.
     expect(() => planWorkflowMigration({ instance: instance(), registry: registry([1, 2, 3], [toCents]), toVersion: 3 })).toThrow(/Missing workflow upcaster: order@2->3/)
   })
@@ -90,7 +90,7 @@ describe("planWorkflowMigration", () => {
     const narrow = createWorkflowRegistry([identity(1)])
     narrow.register(defineWorkflow({ type: "order", version: 1, initialStep: "pay", steps: { pay: step("pay") }, decodeVariables: decode }))
     narrow.register(defineWorkflow({ type: "order", version: 2, initialStep: "ship", steps: { ship: step("ship"), audit: step("audit") }, decodeVariables: decode }))
-    expect(() => planWorkflowMigration({ instance: instance({ currentStep: "pay" }), registry: narrow, toVersion: 2 })).toThrow(/does not define the current step: pay/)
+    expect(() => planWorkflowMigration({ instance: instance({ currentStep: "pay" }), registry: narrow, toVersion: 2 })).toThrow('Workflow migration refused: order@2 does not define the current step "pay", so the instance could not continue. Fix: keep the step in the new version, or move the instance when it is at a step both versions define.')
     expect(() => planWorkflowMigration({ instance: instance({ currentStep: "ship", compensationStack: ["ship"] }), registry: narrow, toVersion: 2 })).toThrow(/cannot compensate step: ship/)
     expect(() => planWorkflowMigration({ instance: instance({ currentStep: "ship", compensationStack: ["gone"] }), registry: narrow, toVersion: 2 })).toThrow(/cannot compensate step: gone/)
     // An inherited property is not a step.
@@ -137,12 +137,12 @@ describe("planWorkflowMigration refusal details", () => {
 
   it("refuses a downcast to exactly the previous version", () => {
     const current = instance({ workflowVersion: 3, variables: { amountCents: 1 } })
-    expect(() => planWorkflowMigration({ instance: current, registry: registry([1, 2, 3]), toVersion: 2 })).toThrow("cannot be downcast: order@3->2")
+    expect(() => planWorkflowMigration({ instance: current, registry: registry([1, 2, 3]), toVersion: 2 })).toThrow('Workflow migration refused: order@3 cannot move down to 2, because upcasters only go forward. Fix: choose a higher target version.')
   })
 
   it("reports an unregistered target before the authority is consulted", () => {
     const exact = instance({ authority: testAuthority(scope, { definitionVersionRule: "exact" }) })
-    expect(() => planWorkflowMigration({ instance: exact, registry: registry([1]), toVersion: 2 })).toThrow("Unknown workflow definition: order@2")
+    expect(() => planWorkflowMigration({ instance: exact, registry: registry([1]), toVersion: 2 })).toThrow('Workflow migration refused: order@2 is not registered. Fix: register that definition version before migrating to it.')
   })
 
   it("refuses a registry that resolves a different definition than it holds", () => {
@@ -154,7 +154,7 @@ describe("planWorkflowMigration refusal details", () => {
   it("accepts a compensation stack the target can compensate", () => {
     const plan = planWorkflowMigration({ instance: instance({ currentStep: "ship", compensationStack: ["pay"] }), registry: registry(), toVersion: 2 })
     expect(plan.toVersion).toBe(2)
-    expect(() => planWorkflowMigration({ instance: instance({ currentStep: "ship", compensationStack: ["ship"] }), registry: registry(), toVersion: 2 })).toThrow("cannot compensate step: ship")
+    expect(() => planWorkflowMigration({ instance: instance({ currentStep: "ship", compensationStack: ["ship"] }), registry: registry(), toVersion: 2 })).toThrow('Workflow migration refused: order@2 cannot compensate step "ship", which the instance already ran. Fix: keep the step with a compensate handler in the new version.')
   })
 
   it("only snapshots plain data: a decoded value that is not plain data is refused", () => {

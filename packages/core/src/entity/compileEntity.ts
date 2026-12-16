@@ -137,7 +137,7 @@ function assertDependencies(name: string, requirements: EntityRuntimeRequirement
   for (const capability of requirements.runtimeCapabilities) {
     if (!dependencies.runtimeCapabilities?.[capability]) missing.push(`runtimeCapabilities.${capability}`)
   }
-  if (missing.length > 0) throw new ConfigurationError(`Entity "${name}" is missing runtime dependencies: ${missing.join(", ")}.`)
+  if (missing.length > 0) throw new ConfigurationError(`Entity "${name}" is missing runtime dependencies: ${missing.join(", ")}. Fix: bind them when composing the runtime.`)
 }
 
 const AUDIT_CLASSIFICATION_RANK: Readonly<Record<AuditFieldClassification, number>> = Object.freeze({ include: 0, mask: 1, omit: 2 })

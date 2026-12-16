@@ -68,7 +68,7 @@ describe("aggregate snapshots", () => {
   const run = (value: unknown) => assertAggregateInvariants(compiled, value as never, "before")
   it("requires a record with exactly the declared members", () => {
     for (const v of [null, undefined, "x", 5, [1, 2]]) expect(() => run(v)).toThrow(new ConfigurationError("Aggregate snapshot must be a record"))
-    expect(() => run({ a: 1 })).toThrow(new ConfigurationError('Aggregate snapshot is missing member "b"'))
+    expect(() => run({ a: 1 })).toThrow(new ConfigurationError('Aggregate snapshot refused: it is missing member "b", so its invariants cannot be judged. Fix: load every declared member before evaluating.'))
     expect(() => run({ a: 1, b: 2, c: 3 })).toThrow(new ConfigurationError('Aggregate snapshot contains undeclared member "c"'))
   })
   it("deep-freezes copies of primitive, array and plain-record members", () => {

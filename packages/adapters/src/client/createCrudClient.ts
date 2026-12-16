@@ -42,7 +42,7 @@ function consistencyParameters(resource: CrudClientResources[string], action: "l
   try {
     resolveRequestedReadConsistency(params, resolveReadConsistencyRoute(resource.definition.readConsistency, action))
   } catch (cause) {
-    throw new CrudClientMisuseError(`${cause instanceof Error ? cause.message : "consistency is not accepted by this route"} (${action})`)
+    throw new CrudClientMisuseError(`${cause instanceof Error ? cause.message : "Consistency is not accepted by this route"} (${action}). Fix: send a consistency class the route allows, or change the entity readConsistency.`)
   }
   return params
 }
@@ -89,7 +89,7 @@ function assertIdempotencyKey(key: unknown): string {
 
 function generateIdempotencyKey(): string {
   const randomUUID = (globalThis.crypto as { randomUUID?: () => string } | undefined)?.randomUUID
-  if (typeof randomUUID !== "function") throw new CrudClientMisuseError("crypto.randomUUID is not available here: pass the idempotencyKey option to createCrudClient")
+  if (typeof randomUUID !== "function") throw new CrudClientMisuseError("crypto.randomUUID is not available here, so no idempotency key can be generated. Fix: pass the idempotencyKey option to createCrudClient.")
   return randomUUID.call(globalThis.crypto)
 }
 
@@ -199,7 +199,7 @@ function buildClient(resources: CrudClientResources, options: CrudClientOptions,
   const call = (name: string, action: CrudAction, input: Call): Promise<unknown> => {
     const operation = operations.find((candidate) => candidate.resource === name && candidate.action === action)
     return operation === undefined
-      ? Promise.reject(new CrudClientMisuseError(`The ${action} route of "${name}" is disabled by its entity`))
+      ? Promise.reject(new CrudClientMisuseError(`The ${action} route of "${name}" is disabled by its entity, so the client will not call it. Fix: enable the ${action} route on the entity, or do not call it.`))
       : run(operation, input)
   }
 

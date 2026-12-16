@@ -33,7 +33,7 @@ describe("E1 entity compiler expansion", () => {
     expect(() => defineEntity<Record<string, unknown>>({ ...base(), entity: unscopedEntity, entityScope: { kind: "platform", acknowledged: true } })).not.toThrow()
   })
   it("rejects invalid lifecycle and scalar cross-feature configurations", () => {
-    expect(() => defineEntity<Record<string, unknown>>({ ...base(), entity: { ...base().entity, fields: { ...base().entity.fields, amount: { type: "decimal" as const, precision: 2, scale: 3 } } } })).toThrow(/precision\/scale/)
+    expect(() => defineEntity<Record<string, unknown>>({ ...base(), entity: { ...base().entity, fields: { ...base().entity.fields, amount: { type: "decimal" as const, precision: 2, scale: 3 } } } })).toThrow('Entity "document" decimal field "amount" has an invalid precision or scale. Fix: declare precision of at least 1 and a scale between 0 and the precision.')
     expect(() => defineEntity<Record<string, unknown>>({ ...base(), lifecycle: { kind: "append-only" } })).toThrow(/cannot enable update or delete/)
   })
   it("uses registered codecs for custom durable values", () => {

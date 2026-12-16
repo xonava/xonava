@@ -174,14 +174,14 @@ export function validateQueryPlan(plan: QueryPlan, budget: QueryBudget = DEFAULT
       try {
         visitPredicate(value, 1, nesting, trustedWalk)
       } catch (error) {
-        if (error instanceof ValidationError) throw new ConfigurationError(`Trusted query scope is invalid: ${error.message}`)
+        if (error instanceof ValidationError) throw new ConfigurationError(`Trusted query scope refused: ${error.message} Fix: build the trusted scope predicate from valid fields and operators.`)
         throw error
       }
       return
     }
     if (nesting > MAX_PREDICATE_EVALUATION_DEPTH) {
       if (walk.trusted) fail(`query predicate nesting exceeds ${MAX_PREDICATE_EVALUATION_DEPTH} levels`)
-      throw new ConfigurationError(`Query predicate combined with trusted scopes exceeds ${MAX_PREDICATE_EVALUATION_DEPTH} levels`)
+      throw new ConfigurationError(`Query refused: its predicate combined with trusted scopes exceeds ${MAX_PREDICATE_EVALUATION_DEPTH} levels. Fix: flatten the filter, or reduce the nesting of the trusted scopes.`)
     }
     enter(value)
     try {

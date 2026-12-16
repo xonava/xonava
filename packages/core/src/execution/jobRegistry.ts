@@ -40,7 +40,7 @@ export function createJobRegistry(options?: { now?: () => Date; upcasters?: read
       const k = key(definition.type, definition.version)
       if (entries.has(k)) {
         throw new ConfigurationError(
-          `Job definition already registered: ${definition.type}@${definition.version}`,
+          `Job definition ${definition.type}@${definition.version} is registered twice. Fix: register each job type and version once, or raise the version for a changed definition.`,
         )
       }
       entries.set(k, { definition: cloneAndFreezeDefinition(definition), registeredAt: options?.now?.() ?? new Date() })

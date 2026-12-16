@@ -50,11 +50,11 @@ export function parseTimeWindowMs(value: string | number): number {
   if (typeof value !== "string") throw new ConfigurationError("Rate-limit time window must be a string or number.")
   const input = value.trim().toLowerCase()
   const match = input.match(/^(\d{1,9})\s*(ms|millisecond|milliseconds|s|second|seconds|m|minute|minutes|h|hour|hours|d|day|days)$/)
-  if (!match) throw new ConfigurationError(`Invalid rate-limit time window: ${value}`)
+  if (!match) throw new ConfigurationError(`Rate-limit time window is not valid. Fix: use a positive number of milliseconds, or a string such as "1 minute" or "30s".`)
 
   const countText = match[1]
   const unit = match[2]
-  if (countText === undefined || unit === undefined) throw new ConfigurationError(`Invalid rate-limit time window: ${value}`)
+  if (countText === undefined || unit === undefined) throw new ConfigurationError(`Rate-limit time window is not valid. Fix: use a positive number of milliseconds, or a string such as "1 minute" or "30s".`)
   const count = Number.parseInt(countText, 10)
   const unitMs = unit === "ms" || unit.startsWith("millisecond") ? 1 : unit === "s" || unit.startsWith("second") ? 1000 : unit === "m" || unit.startsWith("minute") ? 60_000 : unit === "h" || unit.startsWith("hour") ? 3_600_000 : 86_400_000
   const result = count * unitMs
@@ -64,10 +64,10 @@ export function parseTimeWindowMs(value: string | number): number {
 
 function resolveConsistency(args: { consistency?: RateLimitConsistency; policy?: RateLimitPolicy }): RateLimitConsistency {
   if (args.consistency !== undefined && args.policy?.consistency !== undefined && args.consistency !== args.policy.consistency) {
-    throw new ConfigurationError("Rate-limit consistency and policy options conflict.")
+    throw new ConfigurationError("Rate-limit consistency and policy options conflict, so the limit would behave differently from what was asked. Fix: set the consistency in one place.")
   }
   const consistency = args.consistency ?? args.policy?.consistency
-  if (consistency !== undefined && consistency !== "atomic" && consistency !== "best-effort") throw new ConfigurationError("Rate-limit consistency is invalid.")
+  if (consistency !== undefined && consistency !== "atomic" && consistency !== "best-effort") throw new ConfigurationError("Rate-limit consistency is not recognised. Fix: use atomic or best-effort.")
   return consistency ?? "atomic"
 }
 
@@ -96,12 +96,12 @@ export async function checkRateLimit(args: {
   if (!Number.isSafeInteger(args.windowMs) || args.windowMs <= 0) throw new ConfigurationError("Rate-limit window must be a positive safe integer of milliseconds.")
   const algorithm = args.algorithm ?? "fixed-window"
   const cost = args.cost ?? 1
-  if (!(["fixed-window", "sliding-window", "token-bucket"] as const).includes(algorithm)) throw new ConfigurationError("Rate-limit algorithm is invalid.")
+  if (!(["fixed-window", "sliding-window", "token-bucket"] as const).includes(algorithm)) throw new ConfigurationError("Rate-limit algorithm is not recognised. Fix: use fixed-window, sliding-window or token-bucket.")
   if (!Number.isSafeInteger(cost) || cost <= 0) throw new ConfigurationError("Rate-limit cost must be a positive safe integer.")
   const consistency = resolveConsistency(args)
   const failureMode = args.failureMode ?? args.policy?.failureMode ?? "fail-closed"
-  if (failureMode !== "fail-open" && failureMode !== "fail-closed") throw new ConfigurationError("Rate-limit failure mode is invalid.")
-  if (args.failureMode !== undefined && args.policy?.failureMode !== undefined && args.failureMode !== args.policy.failureMode) throw new ConfigurationError("Rate-limit failure mode options conflict.")
+  if (failureMode !== "fail-open" && failureMode !== "fail-closed") throw new ConfigurationError("Rate-limit failure mode is not recognised. Fix: use fail-open or fail-closed.")
+  if (args.failureMode !== undefined && args.policy?.failureMode !== undefined && args.failureMode !== args.policy.failureMode) throw new ConfigurationError("Rate-limit failure mode options conflict, so it is unclear whether to fail open. Fix: set the failure mode in one place.")
   // Fail-open is an availability trade-off that only makes sense for an
   // approximate limiter. An atomic (security) limit always fails closed, so
   // requesting both is a configuration error rather than a silent downgrade.
@@ -113,13 +113,13 @@ export async function checkRateLimit(args: {
   try {
     const atomicStore = isAtomicRateLimitStore(args.store) ? args.store : undefined
     if (consistency === "atomic" && !atomicStore) {
-      throw new RuntimeCapabilityError("atomicIncrement")
+      throw new RuntimeCapabilityError("Atomic rate limiting needs a store with atomic increment, which this store lacks. Fix: bind an atomic rate-limit store, or declare consistency best-effort.", { capability: "atomicIncrement" })
     }
 
     const capabilities = args.store.capabilities
-    if (capabilities && !capabilities.algorithms.includes(algorithm)) throw new RuntimeCapabilityError(`rateLimitAlgorithm:${algorithm}`)
-    if (cost !== 1 && capabilities?.weightedCost !== true) throw new RuntimeCapabilityError("weightedRateLimitCost")
-    if ((algorithm !== "fixed-window" || cost !== 1) && (consistency === "atomic" ? !atomicStore!.consumeAtomically : !args.store.consume)) throw new RuntimeCapabilityError("rateLimitConsume")
+    if (capabilities && !capabilities.algorithms.includes(algorithm)) throw new RuntimeCapabilityError(`The rate-limit store does not support the ${algorithm} algorithm. Fix: use an algorithm the store lists in its capabilities, or bind another store.`, { capability: `rateLimitAlgorithm:${algorithm}` })
+    if (cost !== 1 && capabilities?.weightedCost !== true) throw new RuntimeCapabilityError("The rate-limit store does not support a cost other than 1. Fix: use cost 1, or bind a store with weighted cost support.", { capability: "weightedRateLimitCost" })
+    if ((algorithm !== "fixed-window" || cost !== 1) && (consistency === "atomic" ? !atomicStore!.consumeAtomically : !args.store.consume)) throw new RuntimeCapabilityError("The rate-limit store cannot consume for this algorithm or cost. Fix: bind a store that implements consume (or consumeAtomically for atomic consistency).", { capability: "rateLimitConsume" })
     const request = { key: args.key, windowMs: args.windowMs, algorithm, cost }
     const bucket = consistency === "atomic"
       ? atomicStore!.consumeAtomically ? await atomicStore!.consumeAtomically(request, ...ioArgs(args.io)) : await atomicStore!.incrementAtomically(args.key, args.windowMs, ...ioArgs(args.io))
@@ -159,7 +159,7 @@ export async function enforceRateLimit(args: {
 }): Promise<RateLimitCheckResult> {
   if (!Number.isSafeInteger(args.config.max) || args.config.max <= 0) throw new ConfigurationError("Rate-limit max must be a positive safe integer.")
   for (const key of ["consistency", "failureMode"] as const) {
-    if (args.config[key] !== undefined && ((args[key] !== undefined && args[key] !== args.config[key]) || (args.policy?.[key] !== undefined && args.policy[key] !== args.config[key]))) throw new ConfigurationError(`Rate-limit ${key} configuration conflicts with explicit options.`)
+    if (args.config[key] !== undefined && ((args[key] !== undefined && args[key] !== args.config[key]) || (args.policy?.[key] !== undefined && args.policy[key] !== args.config[key]))) throw new ConfigurationError(`Rate-limit ${key} configuration conflicts with explicit options, so one would silently win. Fix: set it in one place.`)
   }
   const windowMs = parseTimeWindowMs(args.config.timeWindow)
   const result = await checkRateLimit({

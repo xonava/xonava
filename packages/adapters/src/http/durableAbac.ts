@@ -21,7 +21,7 @@ export function withDurableAbacGuard(entity: DurableCodecEntity, deps: Framework
             assertDurablePredicate(entity, policy.compiledConditions)
           } catch (error) {
             // A malformed literal in a stored policy is a configuration fault, not a bad request.
-            throw error instanceof ValidationError ? new ConfigurationError(`ABAC policy ${policy.source.policyId} compares a durable-codec field with a value that is not in its encoded form.`) : error
+            throw error instanceof ValidationError ? new ConfigurationError(`ABAC policy ${policy.source.policyId} compares a durable-codec field with a value that is not in its encoded form. Fix: compare against the encoded value, or compare a field without a durable codec.`) : error
           }
         }
         return bundle

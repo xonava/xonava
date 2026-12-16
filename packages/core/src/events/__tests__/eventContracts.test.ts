@@ -47,7 +47,7 @@ describe("EV1 event contracts", () => {
   it("rejects malformed event definitions", () => {
     expect(() => defineEvent({ type: " ", versions: [{ version: 1, validate: value => value }] })).toThrow(/non-empty/)
     expect(() => defineEvent({ type: "invoice.created", versions: [] })).toThrow(/declare a version/)
-    expect(() => defineEvent({ type: "invoice.created", versions: [{ version: 0, validate: value => value }] })).toThrow(/invalid/)
+    expect(() => defineEvent({ type: "invoice.created", versions: [{ version: 0, validate: value => value }] })).toThrow('Event invoice.created declares a version that is not a positive integer or is listed twice. Fix: give each version a unique positive integer.')
     expect(() => defineEvent({ type: "invoice.created", versions: [{ version: 1, validate: value => value }, { version: 1, validate: value => value }] })).toThrow(/duplicate/)
   })
   it("rejects malformed consumer definitions and deduplicates accepted versions", () => {
@@ -56,13 +56,13 @@ describe("EV1 event contracts", () => {
     expect(() => defineConsumer({ ...valid, key: "" })).toThrow(/non-empty/)
     expect(() => defineConsumer({ ...valid, definitionVersion: 0 })).toThrow(/definitionVersion/)
     expect(() => defineConsumer({ ...valid, retry: { ...valid.retry, maxAttempts: 0 } })).toThrow(/maxAttempts/)
-    expect(() => defineConsumer({ ...valid, acceptedPayloadVersions: [0] })).toThrow(/accepted versions/)
+    expect(() => defineConsumer({ ...valid, acceptedPayloadVersions: [0] })).toThrow('Consumer acceptedVersions must be a non-empty list of positive integers')
     expect(() => defineConsumer({ ...valid, retry: { ...valid.retry, maxAttempts: 1 } })).toThrow(/redelivery/)
   })
   it("fails closed for duplicate, unknown, unsupported, missing-upcast, and downcast paths", () => {
     const definition = defineEvent({ type: "invoice.created", versions: [{ version: 1, validate: value => value }, { version: 2, validate: value => value }] })
     const registry = new EventRegistry().register(definition)
-    expect(() => registry.register(definition)).toThrow(/Duplicate/)
+    expect(() => registry.register(definition)).toThrow('Event type invoice.created is registered twice. Fix: register each event type once.')
     expect(() => registry.validate({ ...base, eventType: "unknown", payload: {} } as never)).toThrow(/Unknown/)
     expect(() => registry.validate({ ...base, payloadVersion: 3, payload: {} } as never)).toThrow(/Unsupported/)
     expect(() => registry.upcast({ ...base, payload: {} } as never, 3)).toThrow(/target version/)

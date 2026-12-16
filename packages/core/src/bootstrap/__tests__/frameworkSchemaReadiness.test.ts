@@ -113,7 +113,7 @@ describe("READY with the framework schema version requirement", () => {
     const log: string[] = []
     const both = (key: string) => [forDatasource(key, log), scopes(key)]
     expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: both("primary") }))).toEqual(new ConfigurationError("framework readiness requirements missing: framework-schema-version:reporting, framework-idempotency-scopes:reporting"))
-    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: both("reporting") }))).toEqual(new ConfigurationError("framework readiness requirements missing: framework-schema-version:primary, framework-idempotency-scopes:primary"))
+    expect(await failure(runtime.readyAfterStartupChecks({ startupChecks: both("reporting") }))).toEqual(new ConfigurationError('Framework is not ready: readiness requirements are unmet (framework-schema-version:primary, framework-idempotency-scopes:primary). Fix: run the startup checks for these requirements and pass them to readyAfterStartupChecks.'))
     expect(await failure(runtime.readyAfterStartupChecks())).toEqual(new ConfigurationError("framework readiness requirements missing: framework-schema-version:primary, framework-idempotency-scopes:primary, framework-schema-version:reporting, framework-idempotency-scopes:reporting"))
     expect(registry.state).toBe("SEALED")
     await runtime.readyAfterStartupChecks({ startupChecks: [...both("primary"), ...both("reporting")] })

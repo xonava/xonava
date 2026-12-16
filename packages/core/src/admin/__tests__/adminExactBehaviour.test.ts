@@ -535,15 +535,15 @@ describe("prune arguments and results", () => {
 
 describe("missing ports are refused before anything runs, naming what is missing", () => {
   const cases: [string, Record<string, unknown>, string, string][] = [
-    ["jobs.list", {}, "jobs", "The operations config exposes no job ports; jobs.list is unavailable"],
-    ["jobs.get", { jobId: "j" }, "jobs", "The operations config exposes no job ports; jobs.get is unavailable"],
-    ["workflows.get", { instanceId: "w" }, "workflows", "The operations config exposes no workflow ports; workflows.get is unavailable"],
-    ["outbox.list", {}, "outbox", "The operations config exposes no outbox ports; outbox.list is unavailable"],
-    ["jobs.prune", { olderThanMs: 5000, ...confirm }, "jobs", "The operations config exposes no job ports; jobs.prune is unavailable"],
-    ["jobs.prune-progress", confirm, "jobs", "The operations config exposes no job ports; jobs.prune-progress is unavailable"],
-    ["workflows.prune-signals", { olderThanMs: 5000, ...confirm }, "workflows", "The operations config exposes no workflow ports; workflows.prune-signals is unavailable"],
-    ["outbox.prune", { publishedTtlMs: 5000, ...confirm }, "outbox", "The operations config exposes no outbox ports; outbox.prune is unavailable"],
-    ["outbox.prune-table", { olderThanMs: 5000, ...confirm }, "outbox", "The operations config exposes no outbox ports; outbox.prune-table is unavailable"],
+    ["jobs.list", {}, "jobs", 'The operations config exposes no job ports, so jobs.list is unavailable. Fix: add the job ports to the operations config.'],
+    ["jobs.get", { jobId: "j" }, "jobs", 'The operations config exposes no job ports, so jobs.get is unavailable. Fix: add the job ports to the operations config.'],
+    ["workflows.get", { instanceId: "w" }, "workflows", 'The operations config exposes no workflow ports, so workflows.get is unavailable. Fix: add the workflow ports to the operations config.'],
+    ["outbox.list", {}, "outbox", 'The operations config exposes no outbox ports, so outbox.list is unavailable. Fix: add the outbox ports to the operations config.'],
+    ["jobs.prune", { olderThanMs: 5000, ...confirm }, "jobs", 'The operations config exposes no job ports, so jobs.prune is unavailable. Fix: add the job ports to the operations config.'],
+    ["jobs.prune-progress", confirm, "jobs", 'The operations config exposes no job ports, so jobs.prune-progress is unavailable. Fix: add the job ports to the operations config.'],
+    ["workflows.prune-signals", { olderThanMs: 5000, ...confirm }, "workflows", 'The operations config exposes no workflow ports, so workflows.prune-signals is unavailable. Fix: add the workflow ports to the operations config.'],
+    ["outbox.prune", { publishedTtlMs: 5000, ...confirm }, "outbox", 'The operations config exposes no outbox ports, so outbox.prune is unavailable. Fix: add the outbox ports to the operations config.'],
+    ["outbox.prune-table", { olderThanMs: 5000, ...confirm }, "outbox", 'The operations config exposes no outbox ports, so outbox.prune-table is unavailable. Fix: add the outbox ports to the operations config.'],
   ]
   for (const [name, args, group, message] of cases) {
     it(`${name} without ${group}`, async () => {

@@ -51,7 +51,7 @@ export class OperationEffectCollector {
     }
     this.deferredEffectCount = this.effectsState.bestEffortEffects.length
     if (this.deferredEffectCount > OperationEffectCollector.defaultMaxDeferredEffects) {
-      throw new ConfigurationError("Initial deferred effects exceed the configured budget.")
+      throw new ConfigurationError("Deferred effect budget exceeded: the effects carried into this run are more than the budget allows. Fix: register fewer deferred effects, or raise the deferred effect budget.")
     }
   }
 
@@ -108,7 +108,7 @@ export class OperationEffectCollector {
   rewindTo(mark: EffectCollectorMark): void {
     this.assertPreCommit()
     if (mark.outboxRecords > this.effectsState.outboxRecords.length || mark.bestEffortEffects > this.effectsState.bestEffortEffects.length) {
-      throw new ConfigurationError("A savepoint mark was rewound twice or does not belong to this collector.")
+      throw new ConfigurationError("Savepoint rewind refused: the mark was already rewound or belongs to another collector, so effects could be dropped twice. Fix: rewind each savepoint mark once, on the collector that created it.")
     }
     this.effectsState.outboxRecords.length = mark.outboxRecords
     const dropped = this.effectsState.bestEffortEffects.length - mark.bestEffortEffects
@@ -191,7 +191,7 @@ export class OperationEffectCollector {
       throw new EffectCollectorDisposedError("Operation run has been disposed; late effect registration is not allowed.")
     }
     if (this.deferredBudgetExhausted) {
-      throw new ConfigurationError("Deferred effect budget exceeded.")
+      throw new ConfigurationError("Deferred effect budget exceeded: this run already holds the maximum number of deferred effects. Fix: register fewer deferred effects, or raise the deferred effect budget.")
     }
     if (this.lifecycle === "deferred-taken") this.lifecycle = "post-commit"
     this.deferredEffectCount += 1

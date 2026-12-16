@@ -25,7 +25,7 @@ describe("bootstrap compiler", () => {
   it("fails closed on missing references, cycles, capabilities, and guarantee evidence", () => {
     const missing = new FrameworkDefinitionRegistry()
     missing.register({ kind: "operation", key: "bad", definitionVersion: 1, references: [{ kind: "entity", key: "absent" }] })
-    expect(() => compileFramework(missing, { frameworkVersion: "2", sourceRevision: "x" })).toThrow(/missing definition/)
+    expect(() => compileFramework(missing, { frameworkVersion: "2", sourceRevision: "x" })).toThrow('Definition operation:bad references entity:absent, which is not registered. Fix: register entity:absent, or remove the reference.')
 
     const capability = new FrameworkDefinitionRegistry()
     capability.register({ kind: "entity", key: "secured", definitionVersion: 1, requiredCapabilities: ["transactions"] })
@@ -54,7 +54,7 @@ describe("bootstrap compiler", () => {
     expect(plan.runtimeBindings.workerBindings).toEqual([{ key: "order-consumer", definitionKey: "consumer:order-consumer", kind: "consumer" }])
     expect(plan.readiness.requirements.map((requirement) => requirement.key)).toEqual(["database", "framework-schema-version:primary", "framework-idempotency-scopes:primary"])
     const runtime = new FrameworkRuntimeRegistry(plan, registry).bind("clock", {})
-    expect(() => runtime.ready()).toThrow("framework readiness requirements missing: database, framework-schema-version:primary, framework-idempotency-scopes:primary")
+    expect(() => runtime.ready()).toThrow('Framework is not ready: readiness requirements are unmet (database, framework-schema-version:primary, framework-idempotency-scopes:primary). Fix: run the startup checks for these requirements and pass them to readyAfterStartupChecks.')
     expect(() => runtime.ready(new Set(["database"]))).toThrow("framework readiness requirements missing: framework-schema-version:primary, framework-idempotency-scopes:primary")
     await runtime.readyAfterStartupChecks({ satisfiedReadiness: new Set(["database"]), startupChecks: [{ key: frameworkSchemaCheckKey("primary"), check: async () => undefined }, { key: "framework-idempotency-scopes:primary", check: async () => undefined }] })
     expect(registry.state).toBe("READY")
@@ -63,7 +63,7 @@ describe("bootstrap compiler", () => {
   it("rejects route, resolver, datasource and policy authority mismatches", () => {
     const missingOperation = new FrameworkDefinitionRegistry()
     missingOperation.register({ kind: "route", key: "r", definitionVersion: 1, method: "GET", path: "/", operationKey: "missing", exposure: "authenticated", scopeResolution: { kind: "fixed", scope: { kind: "tenant", tenantId: "t" } }, authorizationPlanKey: "p" })
-    expect(() => compileFramework(missingOperation, { frameworkVersion: "2", sourceRevision: "x" })).toThrow(/missing definition reference operation:missing/)
+    expect(() => compileFramework(missingOperation, { frameworkVersion: "2", sourceRevision: "x" })).toThrow('Definition route:r references operation:missing, which is not registered. Fix: register operation:missing, or remove the reference.')
 
     const datasource = new FrameworkDefinitionRegistry()
     datasource.register({ kind: "datasource", key: "d", definitionVersion: 1, adapter: "d", capabilities: [] })

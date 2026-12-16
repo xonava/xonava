@@ -63,19 +63,19 @@ describe("assertEntityQueryLimits", () => {
   })
 
   it.each([[null], [0], [5], ["abc"], [true], [[]], [[1]]])("rejects the non-object limits %j", (limits) => {
-    expect(() => assertEntityQueryLimits("person", limits)).toThrowError(new ConfigurationError(`Entity "person" has invalid query limits.`))
+    expect(() => assertEntityQueryLimits("person", limits)).toThrowError(new ConfigurationError('Entity "person" has invalid query limits: queryLimits must be an object of positive integers. Fix: declare queryLimits as { <limit>: <positive integer> }.'))
   })
 
   it("rejects unknown keys by name", () => {
-    expect(() => assertEntityQueryLimits("person", { bogus: 1 })).toThrowError(new ConfigurationError(`Entity "person" declares unknown query limit bogus.`))
+    expect(() => assertEntityQueryLimits("person", { bogus: 1 })).toThrowError(new ConfigurationError('Entity "person" declares unknown query limit "bogus". Fix: remove it or use a limit the framework defines (see DEFAULT_QUERY_BUDGET, maxSearchableColumns, maxOffset).'))
   })
 
   it.each([[0], [-1], [1.5], [Number.NaN], ["5"], [Number.MAX_SAFE_INTEGER + 1], [null], [undefined]])("rejects the value %j for a known key", (value) => {
-    expect(() => assertEntityQueryLimits("person", { maxCount: value })).toThrowError(new ConfigurationError(`Entity "person" has an invalid query limit for maxCount.`))
+    expect(() => assertEntityQueryLimits("person", { maxCount: value })).toThrowError(new ConfigurationError('Entity "person" query limit "maxCount" is not a positive safe integer. Fix: set it to a whole number of at least 1.'))
   })
 
   it("names the entity and the offending key", () => {
-    expect(() => assertEntityQueryLimits("order", { maxOffset: 0 })).toThrowError(new ConfigurationError(`Entity "order" has an invalid query limit for maxOffset.`))
+    expect(() => assertEntityQueryLimits("order", { maxOffset: 0 })).toThrowError(new ConfigurationError('Entity "order" query limit "maxOffset" is not a positive safe integer. Fix: set it to a whole number of at least 1.'))
   })
 })
 

@@ -107,7 +107,7 @@ describe("outbox record to envelope", () => {
 
   it("rejects a record whose scope and scopeId disagree when normalizing", () => {
     const stored = { kind: "internal" as const, type: "created", version: 1, scope: eventScope, scopeId: otherScopeId(), aggregateType: "row", aggregateId: "1", payload: {}, idempotencyKey: "1" }
-    expect(() => normalizeOutboxRecord(stored, { id: "g", occurredAt: new Date(0) })).toThrow("outbox scope identity mismatch")
+    expect(() => normalizeOutboxRecord(stored, { id: "g", occurredAt: new Date(0) })).toThrow('Outbox record refused: its scope identity does not match its scope, so it may have been altered. Fix: build the record from the request context.')
   })
 })
 

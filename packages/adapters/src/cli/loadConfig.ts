@@ -11,7 +11,7 @@ import type { LoadedOperations } from "./run"
  */
 export async function loadConfigModule(path: string): Promise<LoadedOperations> {
   let module: Record<string, unknown>
-  try { module = await import(pathToFileURL(resolve(path)).href) as Record<string, unknown> } catch (error) { throw new ConfigurationError(`Cannot load the operations config module "${path}"`, error) }
+  try { module = await import(pathToFileURL(resolve(path)).href) as Record<string, unknown> } catch (error) { throw new ConfigurationError(`Cannot load the operations config module "${path}", so no ports are available. Fix: check the path, and that the module imports without error (it is loaded as ESM).`, error) }
   const exported = module.default
   const config = typeof exported === "function" ? await (exported as () => unknown)() : exported
   if (typeof config !== "object" || config === null) throw new ConfigurationError(`The operations config module "${path}" must default-export the result of defineOperationsConfig(...) or a function returning it`)

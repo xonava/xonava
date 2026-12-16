@@ -50,7 +50,7 @@ export function resolveTransactionRetry(config: unknown, operationKey: string): 
   const label = `Transaction retry for operation ${operationKey}`
   if (!isRecord(config)) throw new ConfigurationError(`${label} must be an object.`)
   for (const key of Object.keys(config)) {
-    if (key !== "maxAttempts" && key !== "on" && key !== "backoff") throw new ConfigurationError(`${label} has unknown property "${key}".`)
+    if (key !== "maxAttempts" && key !== "on" && key !== "backoff") throw new ConfigurationError(`${label} has unknown property "${key}". Fix: use only maxAttempts, on and backoff.`)
   }
   const { maxAttempts, on, backoff } = config
   if (!Number.isSafeInteger(maxAttempts) || (maxAttempts as number) < 1 || (maxAttempts as number) > MAX_TRANSACTION_RETRY_ATTEMPTS) {
@@ -60,14 +60,14 @@ export function resolveTransactionRetry(config: unknown, operationKey: string): 
   const triggers = new Set<PersistenceFailureClassification>()
   for (const entry of on as unknown[]) {
     if (!RETRYABLE_TRANSACTION_CLASSIFICATIONS.includes(entry as RetryableTransactionClassification)) {
-      throw new ConfigurationError(`${label} cannot retry on ${typeof entry === "string" ? `"${entry}"` : "a non-string classification"}; allowed: ${RETRYABLE_TRANSACTION_CLASSIFICATIONS.join(", ")}.`)
+      throw new ConfigurationError(`${label} cannot retry on ${typeof entry === "string" ? `"${entry}"` : "a non-string classification"}. Fix: use only ${RETRYABLE_TRANSACTION_CLASSIFICATIONS.join(", ")}.`)
     }
     triggers.add(entry as PersistenceFailureClassification)
   }
   if (backoff !== undefined && !isRecord(backoff)) throw new ConfigurationError(`${label} backoff must be an object.`)
   const given = (backoff ?? {})
   for (const key of Object.keys(given)) {
-    if (key !== "initialMs" && key !== "maxMs" && key !== "multiplier" && key !== "jitter") throw new ConfigurationError(`${label} backoff has unknown property "${key}".`)
+    if (key !== "initialMs" && key !== "maxMs" && key !== "multiplier" && key !== "jitter") throw new ConfigurationError(`${label} backoff has unknown property "${key}". Fix: use only initialMs, maxMs, multiplier and jitter.`)
   }
   const initialDelayMs = (given.initialMs ?? DEFAULT_BACKOFF.initialMs) as number
   const policy = validateBackoffPolicy({

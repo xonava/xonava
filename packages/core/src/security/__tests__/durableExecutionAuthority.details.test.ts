@@ -106,8 +106,8 @@ describe("revalidation validation", () => {
     }
     expect(() => validateDurableExecutionAuthority(withField("revalidation", { kind: "none", method: "authorizer" }))).toThrow(/unknown field/)
     expect(() => validateDurableExecutionAuthority(withField("revalidation", { kind: "revalidate-on-run", method: "authorizer", extra: 1 }))).toThrow(/unknown field/)
-    expect(() => validateDurableExecutionAuthority(withField("revalidation", { kind: "revalidate-on-run" }))).toThrow(/method is invalid/)
-    expect(() => validateDurableExecutionAuthority(withField("revalidation", { kind: "revalidate-on-run", method: 5 }))).toThrow(/method is invalid/)
+    expect(() => validateDurableExecutionAuthority(withField("revalidation", { kind: "revalidate-on-run" }))).toThrow('Execution authority refused: its revalidation method is not recognised. Fix: use the revalidation policy builders the framework exports.')
+    expect(() => validateDurableExecutionAuthority(withField("revalidation", { kind: "revalidate-on-run", method: 5 }))).toThrow('Execution authority refused: its revalidation method is not recognised. Fix: use the revalidation policy builders the framework exports.')
     expect(() => validateDurableExecutionAuthority(withField("revalidation", "none"))).toThrow(/revalidation must be an object/)
     expect(() => validateDurableExecutionAuthority(withField("revalidation", { kind: "revalidate-on-run", method: "authorization-facts" }))).toThrow(/requires an authorization-plan basis/)
   })
@@ -136,7 +136,7 @@ describe("top-level validation", () => {
     expect(() => validateDurableExecutionAuthority(raw(testAuthority(TENANT, { provenanceScope: platform })))).not.toThrow()
     const reversed = raw(testAuthority(platform, { provenanceScope: platform }))
     const tenantProvenance = raw(testAuthority(TENANT))
-    expect(() => validateDurableExecutionAuthority({ ...reversed, provenance: tenantProvenance.provenance })).toThrow(/cannot widen or rebind/)
+    expect(() => validateDurableExecutionAuthority({ ...reversed, provenance: tenantProvenance.provenance })).toThrow('Execution authority refused: its scope would widen or rebind the provenance target, which could raise privileges. Fix: derive the authority for the same target scope as its provenance.')
   })
   it("decodes strings and objects alike, and checks the size of text before parsing", () => {
     const text = encodeDurableExecutionAuthority(testAuthority(TENANT))

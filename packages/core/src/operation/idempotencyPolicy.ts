@@ -22,7 +22,7 @@ export function resolveOperationIdempotencyPolicy(definition: { readonly key: st
   }
   const mode = (policy as { mode?: unknown }).mode
   if (typeof mode !== "string" || !(IDEMPOTENCY_MODES as readonly string[]).includes(mode)) {
-    throw new ConfigurationError(`Mutation operation ${definition.key} declares an invalid idempotency mode; use one of ${allowed}.`)
+    throw new ConfigurationError(`Mutation operation ${definition.key} declares an invalid idempotency mode. Fix: use one of ${allowed}.`)
   }
   const allowedKeys = mode === "derived" ? ["mode", "key"] : ["mode"]
   for (const name of Object.keys(policy)) {

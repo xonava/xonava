@@ -55,7 +55,7 @@ export class InMemoryRateLimitStore implements AtomicRateLimitStore {
   // A synchronous map update is atomic inside this reference adapter's process.
   // eslint-disable-next-line @typescript-eslint/require-await
   async consumeAtomically(request: RateLimitConsumeRequest): Promise<{ count: number; resetAt: number }> {
-    if (request.algorithm !== "fixed-window") throw new ConfigurationError(`Unsupported rate-limit algorithm: ${String(request.algorithm)}`)
+    if (request.algorithm !== "fixed-window") throw new ConfigurationError(`Rate-limit algorithm "${String(request.algorithm)}" is not supported by the in-memory store. Fix: use fixed-window, sliding-window or token-bucket.`)
     const now = this.nowMs()
     this.sweep(now, SWEEP_BATCH)
     const current = this.buckets.get(request.key)

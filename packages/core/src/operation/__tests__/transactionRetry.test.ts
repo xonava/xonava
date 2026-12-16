@@ -475,7 +475,7 @@ describe("transaction retry configuration", () => {
     await expect(run(define(retry(), { execution: { kind: "retryable-transaction", maxAttempts: 2, delay: 0, backoff: 1, maxDelay: 0 } }))).rejects.toThrow(/retryable-transaction.*removed in 0\.5\.0.*atomicity: \{ kind: "standard", mode: "required", retry/)
     await expect(run(define(retry(), { atomicBatch: { prepare: async () => ({ commands: [], result: "ok" }) } }))).rejects.toThrow(/atomic-batch fallback/)
     const batch = { key: "batch", kind: "mutation", idempotency: { mode: "forbidden" }, authorization: allow, atomicity: { kind: "atomic-batch", retry: retry() }, prepare: async () => ({ commands: [], result: 1 }) } as never
-    await expect(run(batch)).rejects.toThrow(/not supported for atomic-batch/)
+    await expect(run(batch)).rejects.toThrow('Operation batch refused: transaction retry needs an interactive transaction, which an atomic batch lacks. Fix: remove the retry setting, or use standard atomicity.')
   })
 
   it("refuses retry on a provider without interactive transactions instead of silently ignoring it", async () => {

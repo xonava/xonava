@@ -217,7 +217,7 @@ async function revalidateWithDeadline(authority: ExecutionAuthorityContext, work
   let timeoutId: unknown
   const timeout = new Promise<never>((_resolve, reject) => {
     const callback = () => {
-      const error = new DurableExecutionAuthorityError("AUTHORITY_REVALIDATION_UNAVAILABLE", "revalidation did not answer in time")
+      const error = new DurableExecutionAuthorityError("AUTHORITY_REVALIDATION_UNAVAILABLE", "revalidation did not answer in time, so nothing is known about the authority and the work is retried. Fix: make the authorityRevalidator answer faster, or raise its deadline")
       controller.abort(error)
       reject(error)
     }
@@ -800,7 +800,7 @@ function validateDispatcherConfig(config: DispatcherConfig): void {
   if (typeof config.workerId !== "string" || config.workerId.trim().length === 0) throw new ConfigurationError("workerId must be a non-empty string")
   if (!Number.isInteger(config.claimLimit) || config.claimLimit < 1) throw new ConfigurationError("claimLimit must be a positive integer")
   const MAX_CLAIM_LIMIT = 100
-  if (config.claimLimit > MAX_CLAIM_LIMIT) throw new ConfigurationError(`Claim limit ${config.claimLimit} exceeds maximum ${MAX_CLAIM_LIMIT}`)
+  if (config.claimLimit > MAX_CLAIM_LIMIT) throw new ConfigurationError(`Claim limit ${config.claimLimit} exceeds the maximum ${MAX_CLAIM_LIMIT}. Fix: set claimLimit to ${MAX_CLAIM_LIMIT} or less.`)
   if (!Number.isFinite(config.leaseDurationMs) || config.leaseDurationMs <= 0) throw new ConfigurationError("leaseDurationMs must be positive")
   // leaseDurationMs is the default execution timeout, grace period and heartbeat basis.
   assertTimerDelayWithinLimit("leaseDurationMs", config.leaseDurationMs)

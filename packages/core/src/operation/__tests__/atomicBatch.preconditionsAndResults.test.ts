@@ -106,7 +106,7 @@ describe("atomic-batch preconditions", () => {
   it("requires atomic-batch persistence support", async () => {
     const plain = { dialect: "memory", capabilities: { ...baseCapabilities, atomicBatch: false }, repository: () => { throw new Error("unused") } } as unknown as PersistenceProvider
     await expect(runOperation({ operation: environment({}, plain), definition: batch(), input: {} })).rejects.toThrow(
-      new ConfigurationError("Operation ab requires atomic-batch persistence support."),
+      new ConfigurationError('Operation ab refused: it is an atomic batch and its persistence provider does not support atomic batches. Fix: bind a provider with atomic-batch support (for example the D1 adapter), or declare standard atomicity.'),
     )
   })
 
@@ -114,7 +114,7 @@ describe("atomic-batch preconditions", () => {
     const { provider } = batchProvider()
     const scoped = { ...provider, capabilities: { ...baseCapabilities, atomicBatchScope: "tenant-scoped" } } as unknown as PersistenceProvider
     await expect(runOperation({ operation: environment({}, scoped), definition: batch(), input: {} })).rejects.toThrow(
-      "Operation ab requires atomic-batch persistence support.",
+      'Operation ab refused: it is an atomic batch and its persistence provider does not support atomic batches. Fix: bind a provider with atomic-batch support (for example the D1 adapter), or declare standard atomicity.',
     )
   })
 
@@ -135,7 +135,7 @@ describe("atomic-batch preconditions", () => {
       operation: environment({ request: requestContext("user-1", "tenant-2") }, tenantProvider),
       definition: batch(),
       input: {},
-    })).rejects.toThrow("Operation ab tenant does not match the persistence provider.")
+    })).rejects.toThrow('Operation ab refused: its tenant does not match the persistence provider, so rows of another tenant could be written. Fix: run the operation with persistence scoped to the request tenant.')
     expect(plans).toHaveLength(0)
     await expect(runOperation({
       operation: environment({ request: requestContext("user-1", "tenant-1") }, tenantProvider),
@@ -157,7 +157,7 @@ describe("atomic-batch preconditions", () => {
       operation: environment({}, provider),
       definition: batch({ authorization: { authorize: async () => ({ allowed: true, plan: mutationPlan }) } }),
       input: {},
-    })).rejects.toThrow("Atomic-batch operation ab cannot execute a mutation authorization plan without an adapter-bound command plan.")
+    })).rejects.toThrow('Atomic-batch operation ab refused: it received a mutation authorization plan but no adapter-bound command plan, so the plan could not constrain the commands. Fix: declare commands: "semantic" so the adapter binds the plan.')
     expect(plans).toHaveLength(0)
   })
 

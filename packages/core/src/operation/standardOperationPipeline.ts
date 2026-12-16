@@ -45,13 +45,13 @@ export async function runStandardOperation<TInput, TResult>(args: {
   // An operation that opts in to savepoints on a provider that cannot prove them is refused here, before authorization or any I/O.
   const usesSavepoints = args.definition.kind === "mutation" && args.definition.atomicity?.kind === "standard" && args.definition.atomicity.savepoints === true
   if (usesSavepoints && !declaresSavepoints(args.operation.persistence)) {
-    throw new UnsupportedCapabilityError(`Operation ${args.definition.key} declares atomicity.savepoints, but its persistence provider does not declare transaction.savepoint as proven`)
+    throw new UnsupportedCapabilityError(`Operation ${args.definition.key} declares atomicity.savepoints, but its persistence provider does not declare transaction.savepoint as proven (D1 cannot). Fix: bind a provider that proves savepoints (PostgreSQL or MySQL), or remove atomicity.savepoints.`)
   }
   requireRuntimeCapabilities(args.operation, args.definition.requiredRuntimeCapabilities)
   const joinedParent = args.joinedParent
-  if (joinedParent && args.definition.execution !== undefined) throw new ConfigurationError(`Operation ${args.definition.key} manages its own transaction retries and cannot run inside another transaction.`)
+  if (joinedParent && args.definition.execution !== undefined) throw new ConfigurationError(`Operation ${args.definition.key} refused: it manages its own transaction retries and cannot run inside another transaction, because a retry would replay the parent. Fix: invoke it outside a transaction, or remove its execution/retry settings.`)
   const supportsTransactions = joinedParent !== undefined || supportsInteractiveTransactions(args.operation.persistence)
-  if (!supportsTransactions && args.definition.execution !== undefined) throw new ConfigurationError(`Operation ${args.definition.key} requires interactive transaction execution.`)
+  if (!supportsTransactions && args.definition.execution !== undefined) throw new ConfigurationError(`Operation ${args.definition.key} refused: it declares an execution mode that needs interactive transactions, which its persistence provider lacks. Fix: bind a transactional provider, or remove the execution settings.`)
   // A joined run is inside the parent's transaction whatever its own mode is.
   const inTransaction = joinedParent !== undefined || (mode !== "none" && supportsTransactions)
   if (mode === "required" && !supportsTransactions && args.definition.kind === "mutation" && "atomicBatch" in args.definition && args.definition.atomicBatch) {
@@ -122,7 +122,7 @@ export async function runStandardOperation<TInput, TResult>(args: {
     // Checked after buildAudit: an outbox-delivered audit adds its own outbox record, and it must be refused here too
     // rather than appended outside a transaction.
     if (!inTransaction && operation.outboxRecords.length > 0) {
-      throw new ConfigurationError(`Operation ${args.definition.key} registered durable effects without an active transaction.`)
+      throw new ConfigurationError(`Operation ${args.definition.key} refused: it registered durable effects without an active transaction, so they could be lost. Fix: declare required atomicity, or register best-effort effects only.`)
     }
     if (audit) await writeAudit(operation, audit)
     await persistOutbox(operation, span)
@@ -250,14 +250,14 @@ function resolveAuditDelivery<TInput, TResult>(definition: StandardOperationDefi
 
 function preflight<TInput, TResult>(args: { operation: InternalOperationRunContext; definition: StandardOperationDefinition<TInput, TResult>; mode: StandardAtomicityMode; auditMode: string }) {
   const audit = args.definition.audit
-  if (audit && audit.required === true && args.auditMode === "best-effort") throw new ConfigurationError(`Required audit cannot use best-effort delivery: ${audit.action}`)
-  if (audit && audit.required !== false && !args.operation.request?.identity.actor) throw new AuditActorMissingError(`Audit actor missing for operation: ${audit.action}`)
-  if (audit && audit.required !== false && args.auditMode === "transactional" && args.mode !== "required") throw new ConfigurationError(`Transactional audit requires required standard atomicity: ${audit.action}`)
-  if (audit && audit.required !== false && args.auditMode === "transactional" && !args.operation.auditSinkFactory) throw new AuditSinkMissingError(`Transactional audit sink missing for operation: ${audit.action}`)
-  if (audit && audit.required !== false && args.auditMode === "outbox" && args.mode !== "required") throw new ConfigurationError(`Outbox audit requires required standard atomicity: ${audit.action}`)
-  if (audit && audit.required !== false && args.auditMode === "outbox" && !args.operation.outboxSinkFactory) throw new OutboxSinkMissingError(`Outbox sink missing for operation: ${audit.action}`)
-  if (audit && audit.required !== false && args.auditMode === "best-effort" && !args.operation.auditSink) throw new AuditSinkMissingError(`Audit sink missing for operation: ${audit.action}`)
-  if (args.definition.outbox?.required && (!args.operation.outboxSinkFactory || args.mode !== "required")) throw new ConfigurationError("Required outbox needs a required standard atomicity and an outbox sink.")
+  if (audit && audit.required === true && args.auditMode === "best-effort") throw new ConfigurationError(`Audit "${audit.action}" refused: required audit cannot use best-effort delivery, which can drop entries. Fix: use a transactional or outbox audit guarantee, or set audit.required to false.`)
+  if (audit && audit.required !== false && !args.operation.request?.identity.actor) throw new AuditActorMissingError(`Audit "${audit.action}" refused: the request has no actor to attribute the entry to. Fix: authenticate the request, or set audit.required to false.`)
+  if (audit && audit.required !== false && args.auditMode === "transactional" && args.mode !== "required") throw new ConfigurationError(`Audit "${audit.action}" refused: transactional audit requires required standard atomicity, which this operation lacks. Fix: declare atomicity { kind: "standard", mode: "required" }, or choose another audit guarantee.`)
+  if (audit && audit.required !== false && args.auditMode === "transactional" && !args.operation.auditSinkFactory) throw new AuditSinkMissingError(`Audit "${audit.action}" refused: no transactional audit sink is bound, so the entry could not commit with the change. Fix: bind a transactional audit sink factory when composing the runtime.`)
+  if (audit && audit.required !== false && args.auditMode === "outbox" && args.mode !== "required") throw new ConfigurationError(`Audit "${audit.action}" refused: outbox audit requires required standard atomicity, which this operation lacks. Fix: declare atomicity { kind: "standard", mode: "required" }, or choose another audit guarantee.`)
+  if (audit && audit.required !== false && args.auditMode === "outbox" && !args.operation.outboxSinkFactory) throw new OutboxSinkMissingError(`Audit "${audit.action}" refused: no outbox sink is bound, so the audit message could not be staged. Fix: bind an outbox sink factory when composing the runtime.`)
+  if (audit && audit.required !== false && args.auditMode === "best-effort" && !args.operation.auditSink) throw new AuditSinkMissingError(`Audit "${audit.action}" refused: no audit sink is bound. Fix: bind an audit sink when composing the runtime, or set audit.required to false.`)
+  if (args.definition.outbox?.required && (!args.operation.outboxSinkFactory || args.mode !== "required")) throw new ConfigurationError("Required outbox refused: it needs required standard atomicity and an outbox sink, and one is missing. Fix: declare atomicity { kind: \"standard\", mode: \"required\" } and bind an outbox sink factory.")
 }
 
 function buildAudit<TInput, TResult>(args: { operation: InternalOperationRunContext; definition: StandardOperationDefinition<TInput, TResult>; input: TInput; result: TResult; auditMode: string }): AuditRecord | null {
@@ -283,7 +283,7 @@ function buildAudit<TInput, TResult>(args: { operation: InternalOperationRunCont
 
 async function writeAudit(operation: InternalOperationRunContext, record: AuditRecord) {
   const factory = operation.auditSinkFactory
-  if (!factory) throw new AuditSinkMissingError("Transactional audit sink factory missing.")
+  if (!factory) throw new AuditSinkMissingError("Transactional audit refused: no audit sink factory is bound, so the entry could not commit with the change. Fix: bind a transactional audit sink factory when composing the runtime.")
   await guardIo(factory.create(operation.persistence), AUDIT_SINK_IO, ioBindingOf(operation)).write(record)
 }
 
@@ -291,7 +291,7 @@ async function persistOutbox(operation: InternalOperationRunContext, parent: Spa
   const records = operation.outboxRecords
   if (!records.length) return
   const factory = operation.outboxSinkFactory
-  if (!factory) throw new OutboxSinkMissingError("Outbox sink factory missing.")
+  if (!factory) throw new OutboxSinkMissingError("Outbox write refused: no outbox sink factory is bound, so the message could not be staged. Fix: bind an outbox sink factory when composing the runtime.")
   const sink = guardIo(factory.create(operation.persistence), OUTBOX_SINK_IO, ioBindingOf(operation))
   const tracing = operation.services.tracing
   for (const record of records) {
@@ -404,7 +404,7 @@ async function runTransactionWithRetry<TInput, TResult>(args: {
       await waitForRetry(delayMs, args.operation.signal, args.operation.services.clock)
     }
   }
-  throw new ConfigurationError(`Transaction retry policy for ${args.definition.key} produced no attempt.`)
+  throw new ConfigurationError(`Transaction retry for ${args.definition.key} ran no attempt, so nothing executed. Fix: set transaction retry maxAttempts to at least 1.`)
 }
 
 /**

@@ -46,12 +46,20 @@ export type ReadConsistencyRefusalReason =
   | "no-source"
   | "lag-unknown"
   | "lag-exceeded"
+const READ_CONSISTENCY_REMEDY: Readonly<Record<ReadConsistencyRefusalReason, string>> = Object.freeze({
+  "no-transaction": "run the read inside an operation transaction, or declare a class that does not need one (strong, session, eventual).",
+  "transaction-source-unavailable": "read from the datasource that holds the transaction, and bind it as a primary that proves transaction reads.",
+  "source-not-proven": "bind a datasource that proves this class (a primary proves strong, session and eventual), or declare a class the bound datasources prove.",
+  "no-source": "bind at least one readable datasource to the runtime.",
+  "lag-unknown": "give the replica a lag port that reports its replication lag, or read from the primary.",
+  "lag-exceeded": "raise maxLagMs, set fallbackToPrimary: true, or read from the primary.",
+})
 /** A read declared a class that no configured source can prove. Reads fail closed with this error instead of degrading. */
 export class ReadConsistencyUnprovableError extends ConfigurationError {
   readonly requested: ReadConsistencyClass
   readonly reason: ReadConsistencyRefusalReason
   constructor(requested: ReadConsistencyClass, reason: ReadConsistencyRefusalReason, detail?: string) {
-    super(`read consistency ${requested} is not proven for the selected datasource topology (${reason}${detail ? `: ${detail}` : ""})`)
+    super(`Read refused: consistency "${requested}" is not proven for the selected datasource (${reason}${detail ? `: ${detail}` : ""}), and a read never degrades to a weaker class. Fix: ${READ_CONSISTENCY_REMEDY[reason]}`)
     this.requested = requested
     this.reason = reason
   }
@@ -79,8 +87,8 @@ export function isReadConsistencyDeclaration(value: unknown): value is ReadConsi
 export function normalizeReadConsistency(declaration: unknown): NormalizedReadConsistency {
   if (typeof declaration === "string" && SIMPLE_CLASSES.has(declaration)) return Object.freeze({ class: declaration as ReadConsistencyClass, fallbackToPrimary: false })
   if (isBoundedStaleDeclaration(declaration)) return Object.freeze({ class: "bounded-stale" as const, maxLagMs: declaration.maxLagMs, fallbackToPrimary: declaration.fallbackToPrimary === true })
-  throw new ConfigurationError("read consistency declaration is invalid")
+  throw new ConfigurationError("Read consistency declaration refused: it is neither a known class nor a well-formed bounded-stale object. Fix: use strong, session, eventual or transaction, or { class: \"bounded-stale\", maxLagMs: <integer>, fallbackToPrimary?: boolean }.")
 }
 export function assertReadConsistencySupported(requested: ReadConsistency, proven: readonly ReadConsistency[]): void {
-  if (!proven.includes(requested)) throw new ConfigurationError(`read consistency ${requested} is not proven for the selected datasource topology`)
+  if (!proven.includes(requested)) throw new ConfigurationError(`Read refused: consistency "${requested}" is not proven for the selected datasource topology, and a read never degrades to a weaker class. Fix: bind a datasource that proves ${requested}, or declare a class the bound datasources prove.`)
 }

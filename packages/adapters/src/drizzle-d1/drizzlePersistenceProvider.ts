@@ -120,7 +120,7 @@ export class DrizzleEntityRegistry {
     const key = namespace ? `${namespace}:${entity.name}` : entity.name
     validateEntityRegistration(entity, columnMap, key)
     if (this.mappings.has(key)) {
-      throw new ConfigurationError(`Entity "${key}" is already registered in the Drizzle entity registry.`)
+      throw new ConfigurationError(`Entity "${key}" is already registered in the Drizzle entity registry, so a second registration would replace its mapping. Fix: register each entity key once.`)
     }
     this.cachePrefixes.assertAvailable(cachePrefix)
     this.cachePrefixes.claim(cachePrefix)
@@ -147,20 +147,20 @@ function validateEntityRegistration<T>(
   }
   for (const mapKey of Object.keys(columnMap)) {
     if (mapKey === "") {
-      throw new ConfigurationError(`Entity "${key}" declares an empty column map key.`)
+      throw new ConfigurationError(`Entity "${key}" declares a column map entry with an empty field or column name. Fix: map every field to a non-empty column key.`)
     }
   }
   const declaredFields = Object.keys(entity.fields)
   const missingFields = declaredFields.filter((field) => !Object.prototype.hasOwnProperty.call(columnMap, field))
   if (missingFields.length > 0) {
-    throw new ConfigurationError(`Entity "${key}" column map is missing fields: ${missingFields.join(", ")}.`)
+    throw new ConfigurationError(`Entity "${key}" column map is missing fields: ${missingFields.join(", ")}, so they could not be read or written. Fix: map every declared field to a table column.`)
   }
   const primaryKey = entity.primaryKey ?? ("id" as string)
   if (!declaredFields.includes(String(primaryKey))) {
-    throw new ConfigurationError(`Entity "${key}" primary key "${String(primaryKey)}" is not a declared field.`)
+    throw new ConfigurationError(`Entity "${key}" primary key "${String(primaryKey)}" is not a declared field. Fix: set entity.primaryKey to a field listed in entity.fields.`)
   }
   if (entity.versionField !== undefined && !declaredFields.includes(String(entity.versionField))) {
-    throw new ConfigurationError(`Entity "${key}" version field "${String(entity.versionField)}" is not a declared field.`)
+    throw new ConfigurationError(`Entity "${key}" version field "${String(entity.versionField)}" is not a declared field. Fix: set entity.versionField to a field listed in entity.fields.`)
   }
 }
 
@@ -236,7 +236,7 @@ function drizzleValues(command: TenantScopedWriteCommand, mapping: EntityMapping
   const result: Record<string, unknown> = {}
   for (const [field, value] of Object.entries(values)) {
     const column = mapping.columnMap[field]
-    if (!column) throw new ConfigurationError(`Entity "${command.entity}" does not map field "${field}"`)
+    if (!column) throw new ConfigurationError(`Entity "${command.entity}" does not map field "${field}" to a column, so the command could not run. Fix: add "${field}" to the entity column map.`)
     result[field] = value
   }
   return result
@@ -253,7 +253,7 @@ function assertProtectedUpdateFields(command: Extract<TenantScopedWriteCommand, 
   const provided = Object.keys(command.values).filter((field) => protectedFields.has(field))
   if (provided.length === 0) return
   if (tenantField && provided.includes(tenantField)) {
-    throw new TenantScopeViolationError(`Cannot mutate tenant field "${tenantField}" on entity "${command.entity}" through update operations.`)
+    throw new TenantScopeViolationError(`Update refused: it writes the tenant field "${tenantField}" of entity "${command.entity}", which the framework assigns and never lets an update change. Fix: remove "${tenantField}" from the update values.`)
   }
   throw new ImmutableFieldViolationError(`Cannot mutate protected fields on entity "${command.entity}": ${provided.join(", ")}`)
 }
@@ -271,18 +271,18 @@ function createTenantCommandEncoder(
     tenantId,
     encode(command) {
       if (!isTenantWriteCommand(command)) {
-        throw new ConfigurationError("Tenant-scoped D1 batches reject opaque Drizzle queries")
+        throw new ConfigurationError("Tenant-scoped D1 batches reject opaque Drizzle queries, because the tenant filter cannot be proven on them. Fix: stage semantic commands (insertCommand, updateCommand, deleteCommand) instead.")
       }
        const qualifiedCommand = command as TenantScopedWriteCommand & { namespace?: string }
        const mapping = registry.get(command.entity, qualifiedCommand.namespace)
       if (!mapping?.entity.tenantField) {
-        throw new ConfigurationError(`Tenant-scoped command entity "${command.entity}" is not tenant-scoped`)
+        throw new ConfigurationError(`Tenant-scoped batch refused: entity "${command.entity}" is not tenant-scoped, so tenant isolation cannot be applied. Fix: declare entity.tenantField, or write it through a platform-scoped provider.`)
       }
       const tenantField = mapping.entity.tenantField
       if (command.kind === "insert") {
         const suppliedTenant = command.values[tenantField]
         if (suppliedTenant !== undefined && suppliedTenant !== tenantId) {
-          throw new ConfigurationError(`Tenant-scoped insert for "${command.entity}" targets another tenant`)
+          throw new ConfigurationError(`Tenant-scoped insert for "${command.entity}" refused: it names another tenant than the current one. Fix: omit the tenant field, which the framework assigns.`)
         }
          const insertValues = mapping.entity.versionField
            ? { ...command.values, [mapping.entity.versionField]: 1 }
@@ -337,7 +337,7 @@ function createUnscopedCommandEncoder(
   return (command) => {
     const qualifiedCommand = command as TenantScopedWriteCommand & { namespace?: string }
     const mapping = registry.get(command.entity, qualifiedCommand.namespace)
-    if (!mapping) throw new ConfigurationError(`Entity "${command.entity}" is not registered in the Drizzle entity registry`)
+    if (!mapping) throw new ConfigurationError(`Entity "${command.entity}" is not registered in the Drizzle entity registry, so it has no table mapping. Fix: register the entity with the persistence provider registry before use.`)
     if (mapping.entity.tenantField) {
       throw new ConfigurationError(`Global D1 command entity "${command.entity}" must not be tenant-scoped`)
     }
@@ -453,7 +453,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
   function repository<T, TId = string>(entity: UnversionedEntityDescriptor<T>): UnversionedRepository<T, TId>
   function repository<T, TId = string>(entity: EntityDescriptor<T>): VersionedRepository<T, TId> | UnversionedRepository<T, TId> {
     const mapping = args.registry.get(entity.name, entity.namespace)
-    if (!mapping) throw new ConfigurationError(`Entity "${entity.name}" is not registered in the Drizzle entity registry`)
+    if (!mapping) throw new ConfigurationError(`Entity "${entity.name}" is not registered in the Drizzle entity registry, so it has no table mapping. Fix: register the entity with the persistence provider registry before use.`)
     const repositoryArgs = {
       db: repositoryDb,
       table: mapping.table,

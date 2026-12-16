@@ -45,7 +45,7 @@ describe("child workflows: names and ids", () => {
   })
 
   it("refuses start ids in the child namespace with a message, and nothing else", () => {
-    expect(() => assertStartableWorkflowId("wfchild:p:k")).toThrow('Workflow ids beginning with "wfchild:" are reserved for child workflows')
+    expect(() => assertStartableWorkflowId("wfchild:p:k")).toThrow('Workflow id refused: ids beginning with "wfchild:" are reserved for child workflows. Fix: choose an id that does not start with "wfchild:".')
     expect(() => assertStartableWorkflowId("wfchild")).not.toThrow()
     expect(() => assertStartableWorkflowId("order-1")).not.toThrow()
   })
@@ -134,7 +134,7 @@ describe("child workflows: admission", () => {
     expect(code(() => assertWorkflowChildPlanAdmissible(issued, state()))).toBe("ok")
     expect(code(() => assertWorkflowChildPlanAdmissible(issued, state({ parentDepth: 1 })))).toBe("ok")
     expect(code(() => assertWorkflowChildPlanAdmissible(issued, state({ parentDepth: 2 })))).toBe("CHILD_DEPTH_EXCEEDED")
-    expect(() => assertWorkflowChildPlanAdmissible(issued, state({ parentDepth: 2 }))).toThrow("Child workflow depth 3 exceeds the limit of 2")
+    expect(() => assertWorkflowChildPlanAdmissible(issued, state({ parentDepth: 2 }))).toThrow('Child workflow refused: depth 3 exceeds the limit of 2. Fix: flatten the workflow tree, or raise the child limit maxDepth.')
     expect(code(() => assertWorkflowChildPlanAdmissible(issued, state({ existingChildren: 2, planned: 1 })))).toBe("ok")
     expect(code(() => assertWorkflowChildPlanAdmissible(issued, state({ existingChildren: 2, planned: 2 })))).toBe("CHILD_LIMIT_EXCEEDED")
     expect(() => assertWorkflowChildPlanAdmissible(issued, state({ existingChildren: 2, planned: 2 }))).toThrow("Workflow p1 would have 4 children; the limit is 3")
@@ -146,7 +146,7 @@ describe("child workflows: admission", () => {
     const [issued] = plan([start()], "p1", { maxDepth: 3, maxChildrenPerParent: 9, maxTreeSize: 4 })
     expect(code(() => assertWorkflowChildPlanAdmissible(issued, state({ treeDescendants: 3 })))).toBe("ok")
     expect(code(() => assertWorkflowChildPlanAdmissible(issued, state({ treeDescendants: 4 })))).toBe("CHILD_TREE_LIMIT_EXCEEDED")
-    expect(() => assertWorkflowChildPlanAdmissible(issued, state({ treeDescendants: 3, planned: 2 }))).toThrow("Workflow p1 would grow its tree to 5 descendants; the limit is 4")
+    expect(() => assertWorkflowChildPlanAdmissible(issued, state({ treeDescendants: 3, planned: 2 }))).toThrow('Workflow p1 would grow its tree to 5 descendants, but the limit is 4. Fix: start fewer descendants, or raise maxTreeSize.')
   })
   it("refuses completion while children have not ended, and only then", () => {
     expect(() => assertNoLiveChildrenAtCompletion("p1", 0)).not.toThrow()

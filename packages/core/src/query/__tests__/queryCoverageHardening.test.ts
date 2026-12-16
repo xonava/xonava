@@ -32,8 +32,8 @@ describe("search request and provider-result coverage", () => {
   it("rejects malformed capability declarations", () => {
     expect(() => validateSearchRequest(null as never, request)).toThrow(/portKey/)
     expect(() => validateSearchRequest({ ...capability, portKey: " " }, request)).toThrow(/portKey/)
-    expect(() => validateSearchRequest({ ...capability, maxQueryBytes: 0 }, request)).toThrow(/budgets/)
-    expect(() => validateSearchRequest({ ...capability, maxResults: 1.5 }, request)).toThrow(/budgets/)
+    expect(() => validateSearchRequest({ ...capability, maxQueryBytes: 0 }, request)).toThrow('Search capability maxQueryBytes and maxResults must be positive safe integers')
+    expect(() => validateSearchRequest({ ...capability, maxResults: 1.5 }, request)).toThrow('Search capability maxQueryBytes and maxResults must be positive safe integers')
     expect(() => validateSearchRequest({ ...capability, searchableFields: [] as never }, request)).toThrow(/declarations/)
     expect(() => validateSearchRequest({ ...capability, consistency: {} as never }, request)).toThrow(/declarations/)
   })

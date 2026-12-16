@@ -42,7 +42,7 @@ export class DrizzleEntityRegistry {
     const key = namespace ? `${namespace}:${entity.name}` : entity.name
     validateEntityRegistration(entity, columnMap, key)
     if (this.mappings.has(key)) {
-      throw new ConfigurationError(`Entity "${key}" is already registered in the Drizzle entity registry.`)
+      throw new ConfigurationError(`Entity "${key}" is already registered in the Drizzle entity registry, so a second registration would replace its mapping. Fix: register each entity key once.`)
     }
     this.cachePrefixes.assertAvailable(cachePrefix)
     this.cachePrefixes.claim(cachePrefix)
@@ -69,20 +69,20 @@ function validateEntityRegistration<T>(
   }
   for (const mapKey of Object.keys(columnMap)) {
     if (mapKey === "") {
-      throw new ConfigurationError(`Entity "${key}" declares an empty column map key.`)
+      throw new ConfigurationError(`Entity "${key}" declares a column map entry with an empty field or column name. Fix: map every field to a non-empty column key.`)
     }
   }
   const declaredFields = Object.keys(entity.fields)
   const missingFields = declaredFields.filter((field) => !Object.prototype.hasOwnProperty.call(columnMap, field))
   if (missingFields.length > 0) {
-    throw new ConfigurationError(`Entity "${key}" column map is missing fields: ${missingFields.join(", ")}.`)
+    throw new ConfigurationError(`Entity "${key}" column map is missing fields: ${missingFields.join(", ")}, so they could not be read or written. Fix: map every declared field to a table column.`)
   }
   const primaryKey = entity.primaryKey ?? ("id" as string)
   if (!declaredFields.includes(String(primaryKey))) {
-    throw new ConfigurationError(`Entity "${key}" primary key "${String(primaryKey)}" is not a declared field.`)
+    throw new ConfigurationError(`Entity "${key}" primary key "${String(primaryKey)}" is not a declared field. Fix: set entity.primaryKey to a field listed in entity.fields.`)
   }
   if (entity.versionField !== undefined && !declaredFields.includes(String(entity.versionField))) {
-    throw new ConfigurationError(`Entity "${key}" version field "${String(entity.versionField)}" is not a declared field.`)
+    throw new ConfigurationError(`Entity "${key}" version field "${String(entity.versionField)}" is not a declared field. Fix: set entity.versionField to a field listed in entity.fields.`)
   }
 }
 
@@ -150,7 +150,7 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
     function repository<T, TId = string>(entity: UnversionedEntityDescriptor<T>): UnversionedRepository<T, TId>
     function repository<T, TId = string>(entity: EntityDescriptor<T>): VersionedRepository<T, TId> | UnversionedRepository<T, TId> {
       const mapping = args.registry.get(entity.name, entity.namespace)
-      if (!mapping) throw new ConfigurationError(`Entity "${entity.name}" is not registered in the Drizzle entity registry`)
+      if (!mapping) throw new ConfigurationError(`Entity "${entity.name}" is not registered in the Drizzle entity registry, so it has no table mapping. Fix: register the entity with the persistence provider registry before use.`)
       return createDrizzleRepository({
         db: session,
         table: mapping.table,
@@ -172,7 +172,7 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
         options?: TransactionOptions,
       ): Promise<TResult> {
         if (inTransaction) {
-          throw new ConfigurationError("Nested PostgreSQL transactions are not supported by this adapter")
+          throw new ConfigurationError("Nested PostgreSQL transactions are not supported by this adapter, because a nested operation joins its parent. Fix: run the work inside the parent operation, or use atomicity.savepoints for a partial rollback.")
         }
          const transactionOptions: PgTransactionConfig = {}
          if (options?.isolationLevel !== undefined) transactionOptions.isolationLevel = options.isolationLevel

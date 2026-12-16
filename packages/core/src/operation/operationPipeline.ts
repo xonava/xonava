@@ -125,7 +125,7 @@ async function executeValidatedOperation<TInput, TResult, TCommand>(args: {
   const startedAt = safeNow(operation)
   let joinedPendingParent = false
   try {
-    if (joinedParent && isAtomicBatchDefinition(args.definition)) throw new ConfigurationError(`Atomic-batch operation ${args.definition.key} cannot run inside another operation's transaction.`)
+    if (joinedParent && isAtomicBatchDefinition(args.definition)) throw new ConfigurationError(`Atomic-batch operation ${args.definition.key} refused: it cannot join another operation's transaction, because a batch commits on its own. Fix: invoke it from outside a transaction, or declare standard atomicity.`)
     const result = isAtomicBatchDefinition(args.definition)
       ? await runAtomicBatchOperation({ operation, definition: args.definition, input: args.input, ...(notRouteBound ? { nested: true } : {}), ...(args.onBusinessResult ? { onBusinessResult: args.onBusinessResult } : {}) })
       : await runStandardOperation({ operation, definition: args.definition, input: args.input, createNestedInvoke, ...(notRouteBound ? { nested: true } : {}), ...(joinedParent && args.nested ? { joinedParent, joinedScope: args.nested.scope.assertOpen } : {}), ...(args.onBusinessResult ? { onBusinessResult: args.onBusinessResult } : {}) })
@@ -154,13 +154,13 @@ async function executeValidatedOperation<TInput, TResult, TCommand>(args: {
  * with the parent's authorization plan. Commit markers stay with the parent.
  */
 const createNestedInvoke: NestedInvokeFactory = (parent, options) => async (definition, input) => {
-  if (parent.isDisposed) throw new ConfigurationError("Nested operations cannot start after the parent operation has finished.")
+  if (parent.isDisposed) throw new ConfigurationError("Nested operation refused: the parent operation has already finished. Fix: await nested invocations before the parent returns.")
   options.scope.assertOpen()
   const nestingDepth = parent.nestingDepth + 1
-  if (nestingDepth > parent.executionBudget.maxNestingDepth) throw new ConfigurationError(`Operation nesting depth exceeds ${parent.executionBudget.maxNestingDepth}`)
+  if (nestingDepth > parent.executionBudget.maxNestingDepth) throw new ConfigurationError(`Nested operation refused: nesting depth exceeds the execution budget of ${parent.executionBudget.maxNestingDepth}. Fix: flatten the call chain, or raise executionBudget.maxNestingDepth.`)
   assertExecutionActive(parent.signal, parent.deadline, parent.services.clock)
   const validated = validateOperationDefinition(definition)
-  if (options.readOnly && validated.kind !== "read") throw new ConfigurationError(`Read operation cannot invoke ${validated.kind ?? "unknown"} operation ${validated.key}.`)
+  if (options.readOnly && validated.kind !== "read") throw new ConfigurationError(`Read operation refused: it cannot invoke ${validated.kind ?? "unknown"} operation ${validated.key}, because reads never write. Fix: invoke only read operations from a read, or run the mutation from a mutation operation.`)
   const execution = await executeValidatedOperation({
     operation: childEnvironment(parent, nestingDepth, options.scope),
     definition: validated,

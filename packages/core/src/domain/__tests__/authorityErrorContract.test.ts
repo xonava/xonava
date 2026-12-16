@@ -43,7 +43,7 @@ describe("authority error contract", () => {
   })
 
   it("rejects an expiry that is not after issuance", () => {
-    expect(check(provenance({ expiresAt: issued }))).toThrow(/invalid expiry/)
+    expect(check(provenance({ expiresAt: issued }))).toThrow('Authority refused: grant has an expiry that is not an RFC 3339 UTC instant. Fix: set expiresAt as an ISO 8601 UTC timestamp.')
     expect(check(provenance({ expiresAt: issued }))).toThrow(ConfigurationError)
   })
 

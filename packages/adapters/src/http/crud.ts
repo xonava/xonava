@@ -75,16 +75,16 @@ export function CRUD<
   if (!compiled.policy || typeof compiled.policy !== "object" ||
       (compiled.policy.skipCapabilityCheck !== true && typeof compiled.policy.customCapabilityKey !== "string") ||
       (compiled.policy.skipCapabilityCheck === true && compiled.policy.customCapabilityKey !== undefined)) {
-    throw new ConfigurationError(`Entity "${compiled.entity.name}" has an invalid capability configuration.`)
+    throw new ConfigurationError(`Entity "${compiled.entity.name}" has an invalid capability configuration. Fix: declare policy as an object with the capability settings.`)
   }
   if (compiled.audit !== false && !runtime.auditSinkFactory) {
     throw new ConfigurationError(
-      `Entity "${compiled.entity.name}" has audit enabled but no auditSinkFactory was provided to CRUD().`,
+      `Entity "${compiled.entity.name}" has audit enabled but no auditSinkFactory was provided to CRUD(), so entries could not be written. Fix: pass an auditSinkFactory, or set audit to false.`,
     )
   }
   if (compiled.audit !== false && compiled.audit.auditGuarantee === "durable" && !runtime.outboxSinkFactory) {
     throw new ConfigurationError(
-      `Entity "${compiled.entity.name}" configures durable audit guarantee without an outboxSinkFactory in CRUD().`,
+      `Entity "${compiled.entity.name}" configures a durable audit guarantee without an outboxSinkFactory in CRUD(), so the audit message could not be staged. Fix: pass an outboxSinkFactory, or choose another audit guarantee.`,
     )
   }
 
@@ -93,7 +93,7 @@ export function CRUD<
     const unknown = protectedFields.filter((field) => !Object.hasOwn(compiled.entity.fields, field))
     if (unknown.length > 0) {
       throw new ConfigurationError(
-        `Entity "${compiled.entity.name}" reserves unknown protectedFields: ${unknown.join(", ")}`,
+        `Entity "${compiled.entity.name}" reserves unknown protectedFields: ${unknown.join(", ")}. Fix: list only declared fields.`,
       )
     }
   }

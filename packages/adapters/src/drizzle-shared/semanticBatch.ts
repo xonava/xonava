@@ -59,16 +59,16 @@ function describeRef(entity: AtomicBatchEntityRef): string {
 function assertRefMatchesMapping<TTable>(entity: AtomicBatchEntityRef, mapping: SemanticEntityMapping<TTable>): void {
   const label = describeRef(entity)
   const registeredKey = String(mapping.entity.primaryKey ?? "id")
-  if (entity.primaryKey !== registeredKey) throw new ConfigurationError(`Atomic-batch command for "${label}" names primary key "${entity.primaryKey}" but the registered entity uses "${registeredKey}".`)
+  if (entity.primaryKey !== registeredKey) throw new ConfigurationError(`Atomic-batch command for "${label}" names primary key "${entity.primaryKey}" but the registered entity uses "${registeredKey}", so the command could address the wrong row. Fix: build the command from the registered entity.`)
   const registeredVersion = mapping.entity.versionField === undefined ? undefined : String(mapping.entity.versionField)
-  if (entity.versionField !== registeredVersion) throw new ConfigurationError(`Atomic-batch command for "${label}" disagrees with the registered entity about its version field.`)
+  if (entity.versionField !== registeredVersion) throw new ConfigurationError(`Atomic-batch command for "${label}" disagrees with the registered entity about its version field, so concurrency checks could be skipped. Fix: build the command from the registered entity.`)
   const registeredTenant = mapping.entity.tenantField === undefined ? undefined : String(mapping.entity.tenantField)
-  if (entity.tenantField !== registeredTenant) throw new ConfigurationError(`Atomic-batch command for "${label}" disagrees with the registered entity about its tenant field.`)
+  if (entity.tenantField !== registeredTenant) throw new ConfigurationError(`Atomic-batch command for "${label}" disagrees with the registered entity about its tenant field, so tenant isolation could be skipped. Fix: build the command from the registered entity.`)
 }
 
 /** The registered mapping of a command's entity, checked against the command's reference. Throws when there is none. */
 export function checkedSemanticMapping<TTable>(entity: AtomicBatchEntityRef, mapping: SemanticEntityMapping<TTable> | undefined): SemanticEntityMapping<TTable> {
-  if (!mapping) throw new ConfigurationError(`Entity "${describeRef(entity)}" is not registered in the Drizzle entity registry.`)
+  if (!mapping) throw new ConfigurationError(`Entity "${describeRef(entity)}" is not registered in the Drizzle entity registry, so the command has no table mapping. Fix: register the entity with the persistence provider registry before use.`)
   assertRefMatchesMapping(entity, mapping)
   return mapping
 }
@@ -92,7 +92,7 @@ export function planSemanticWrite<TTable>(command: AtomicBatchWriteCommand, mapp
   // The reference may list fields that are not columns (derived output fields); only a field a command writes must be mapped.
   if (command.kind !== "delete") {
     for (const field of Object.keys(command.values)) {
-      if (!Object.prototype.hasOwnProperty.call(mapping.columnMap, field)) throw new ConfigurationError(`Atomic-batch command for "${describeRef(entity)}" writes field "${field}", which is not mapped to a column.`)
+      if (!Object.prototype.hasOwnProperty.call(mapping.columnMap, field)) throw new ConfigurationError(`Atomic-batch command for "${describeRef(entity)}" writes field "${field}", which is not mapped to a column. Fix: add "${field}" to the entity column map.`)
     }
   }
   // The command carries the encoded form of a codec field (the same form a predicate literal, a cursor and the wire use). A value

@@ -155,8 +155,8 @@ describe("createPlanIncludeReader", () => {
 
     it("explains each refusal", async () => {
       const tenantPersistence = createTenantScopedPersistenceProvider(memoryProvider(data).provider, "t1")
-      await expect(createPlanIncludeReader({ persistence: tenantPersistence, planFor: () => readPlan({ tenantId: "t2", fields: ["id"] }) }).authorize(includeGraph().organization)).rejects.toThrow(/Include target "organization" plan scope does not match the request persistence/)
-      await expect(createPlanIncludeReader({ persistence: tenantPersistence, planFor: () => platform() }).authorize(includeGraph().organization)).rejects.toThrow(/Include target "organization" plan scope does not match the request persistence/)
+      await expect(createPlanIncludeReader({ persistence: tenantPersistence, planFor: () => readPlan({ tenantId: "t2", fields: ["id"] }) }).authorize(includeGraph().organization)).rejects.toThrow('Include target "organization" refused: its plan scope does not match the request persistence, so rows of another scope could be read. Fix: authorize the target with the same tenant scope as the request.')
+      await expect(createPlanIncludeReader({ persistence: tenantPersistence, planFor: () => platform() }).authorize(includeGraph().organization)).rejects.toThrow('Include target "organization" refused: its plan scope does not match the request persistence, so rows of another scope could be read. Fix: authorize the target with the same tenant scope as the request.')
       const reader = createPlanIncludeReader({ persistence: tenantPersistence, planFor: () => orgPlan })
       const node = resolveIncludePlan(includeGraph().user, "list", ["org"]).nodes[0]!
       await expect(reader.readPage({ node, keys: ["o1"], page: 1, pageSize: 10 })).rejects.toThrow(/Include target "organization" was read before it was authorized/)

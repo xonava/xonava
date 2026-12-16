@@ -210,7 +210,7 @@ export function defineOperationsConfig(config: OperationsConfig): Readonly<Opera
     }
     const atomicBatch = (binding as { atomicBatch?: unknown }).atomicBatch
     if (atomicBatch !== undefined && typeof atomicBatch !== "boolean") throw new ConfigurationError(`${group}.atomicBatch must be a boolean`)
-    if (atomicBatch === true && (binding as { joinsOperationTransaction: boolean }).joinsOperationTransaction) throw new ConfigurationError(`${group} cannot both join the operation's transaction and plan atomic batches: bind it one way`)
+    if (atomicBatch === true && (binding as { joinsOperationTransaction: boolean }).joinsOperationTransaction) throw new ConfigurationError(`${group} cannot both join the operation's transaction and plan atomic batches, because a run commits one way. Fix: bind it one way: set joinsOperationTransaction or atomicBatch, not both.`)
   }
   return Object.freeze({ ...config })
 }

@@ -95,13 +95,13 @@ const MAX_ALLOWLIST_PATHS = 64
 /** Strict, frozen include budget: absent keys take the defaults, unknown keys, non-positive values and values above the ceilings are refused. */
 export function compileIncludeBudget(entityName: string, limits?: Partial<IncludeBudget>): IncludeBudget {
   if (limits === undefined) return DEFAULT_INCLUDE_BUDGET
-  if (limits === null || typeof limits !== "object" || Array.isArray(limits)) throw new ConfigurationError(`Entity "${entityName}" has invalid include limits.`)
+  if (limits === null || typeof limits !== "object" || Array.isArray(limits)) throw new ConfigurationError(`Entity "${entityName}" has an includeLimits value that is not an object. Fix: declare includeLimits as an object of positive integers.`)
   const budget: Record<string, number> = { ...DEFAULT_INCLUDE_BUDGET }
   for (const [key, value] of Object.entries(limits)) {
-    if (!(BUDGET_KEYS as readonly string[]).includes(key)) throw new ConfigurationError(`Entity "${entityName}" declares unknown include limit ${key}.`)
+    if (!(BUDGET_KEYS as readonly string[]).includes(key)) throw new ConfigurationError(`Entity "${entityName}" declares unknown include limit "${key}". Fix: use only the limits the framework defines (maxDepth and the other include budget keys).`)
     if (value === undefined) continue
-    if (!Number.isSafeInteger(value) || (value) <= 0) throw new ConfigurationError(`Entity "${entityName}" has an invalid include limit for ${key}.`)
-    if ((value) > MAX_INCLUDE_BUDGET[key as keyof IncludeBudget]) throw new ConfigurationError(`Entity "${entityName}" include limit ${key} exceeds the maximum of ${MAX_INCLUDE_BUDGET[key as keyof IncludeBudget]}.`)
+    if (!Number.isSafeInteger(value) || (value) <= 0) throw new ConfigurationError(`Entity "${entityName}" include limit "${key}" is not a positive integer. Fix: set it to a whole number of at least 1.`)
+    if ((value) > MAX_INCLUDE_BUDGET[key as keyof IncludeBudget]) throw new ConfigurationError(`Entity "${entityName}" include limit ${key} exceeds the maximum of ${MAX_INCLUDE_BUDGET[key as keyof IncludeBudget]}. Fix: set it to the maximum or lower.`)
     budget[key] = value
   }
   return Object.freeze(budget as unknown as IncludeBudget)
@@ -123,42 +123,42 @@ export function validateRelationDeclarations(args: {
   const { entityName, fields } = args
   const relations = args.relations
   if (relations !== undefined) {
-    if (relations === null || typeof relations !== "object" || Array.isArray(relations)) throw new ConfigurationError(`Entity "${entityName}" has invalid relations.`)
+    if (relations === null || typeof relations !== "object" || Array.isArray(relations)) throw new ConfigurationError(`Entity "${entityName}" has a relations declaration that is not an object. Fix: declare relations as an object keyed by relation name.`)
     for (const [name, relation] of Object.entries(relations)) {
-      if (!RELATION_NAME.test(name)) throw new ConfigurationError(`Entity "${entityName}" has an invalid relation name "${name}".`)
-      if (Object.hasOwn(fields, name)) throw new ConfigurationError(`Entity "${entityName}" relation "${name}" collides with a field of the same name.`)
-      if (relation === null || typeof relation !== "object" || Array.isArray(relation)) throw new ConfigurationError(`Entity "${entityName}" relation "${name}" is invalid.`)
+      if (!RELATION_NAME.test(name)) throw new ConfigurationError(`Entity "${entityName}" has an invalid relation name "${name}". Fix: use a name that starts with a letter and contains letters and digits.`)
+      if (Object.hasOwn(fields, name)) throw new ConfigurationError(`Entity "${entityName}" relation "${name}" collides with a field of the same name, so a read would be ambiguous. Fix: rename the relation or the field.`)
+      if (relation === null || typeof relation !== "object" || Array.isArray(relation)) throw new ConfigurationError(`Entity "${entityName}" relation "${name}" is not a relation object. Fix: declare it as { kind, target, localKey, targetKey }.`)
       const candidate = relation as Partial<EntityRelationInput>
       const unknown = Object.keys(relation).filter((key) => !["kind", "target", "localKey", "targetKey"].includes(key))
-      if (unknown.length > 0) throw new ConfigurationError(`Entity "${entityName}" relation "${name}" has unknown key(s): ${unknown.join(", ")}.`)
-      if (typeof candidate.kind !== "string" || !RELATION_KINDS.has(candidate.kind)) throw new ConfigurationError(`Entity "${entityName}" relation "${name}" has an invalid kind.`)
+      if (unknown.length > 0) throw new ConfigurationError(`Entity "${entityName}" relation "${name}" has unknown key(s): ${unknown.join(", ")}. Fix: use only kind, target, localKey and targetKey.`)
+      if (typeof candidate.kind !== "string" || !RELATION_KINDS.has(candidate.kind)) throw new ConfigurationError(`Entity "${entityName}" relation "${name}" has an unknown kind. Fix: use one or many.`)
       if (typeof candidate.target !== "function") throw new ConfigurationError(`Entity "${entityName}" relation "${name}" target must be a function returning an entity definition.`)
-      if (typeof candidate.localKey !== "string" || !Object.hasOwn(fields, candidate.localKey)) throw new ConfigurationError(`Entity "${entityName}" relation "${name}" references unknown local key "${String(candidate.localKey)}".`)
-      if (typeof candidate.targetKey !== "string" || candidate.targetKey.trim() === "") throw new ConfigurationError(`Entity "${entityName}" relation "${name}" has an invalid target key.`)
+      if (typeof candidate.localKey !== "string" || !Object.hasOwn(fields, candidate.localKey)) throw new ConfigurationError(`Entity "${entityName}" relation "${name}" references unknown local key "${String(candidate.localKey)}". Fix: set localKey to a field of this entity.`)
+      if (typeof candidate.targetKey !== "string" || candidate.targetKey.trim() === "") throw new ConfigurationError(`Entity "${entityName}" relation "${name}" has no usable target key. Fix: set targetKey to a field name of the target entity.`)
     }
   }
   if (args.includeLimits !== undefined) compileIncludeBudget(entityName, args.includeLimits as Partial<IncludeBudget>)
   const includes = args.includes
   if (includes === undefined) return
-  if (includes === null || typeof includes !== "object" || Array.isArray(includes)) throw new ConfigurationError(`Entity "${entityName}" has invalid includes.`)
+  if (includes === null || typeof includes !== "object" || Array.isArray(includes)) throw new ConfigurationError(`Entity "${entityName}" has an includes declaration that is not an object. Fix: declare includes as { list?: [paths], detail?: [paths] }.`)
   const declared = new Set(Object.keys((relations ?? {})))
   for (const [route, paths] of Object.entries(includes)) {
-    if (route !== "list" && route !== "detail") throw new ConfigurationError(`Entity "${entityName}" has an invalid include route "${route}".`)
+    if (route !== "list" && route !== "detail") throw new ConfigurationError(`Entity "${entityName}" declares includes for unknown route "${route}". Fix: use list or detail.`)
     if (paths === undefined) continue
     if (!Array.isArray(paths) || paths.length > MAX_ALLOWLIST_PATHS) throw new ConfigurationError(`Entity "${entityName}" includes.${route} must be an array of at most ${MAX_ALLOWLIST_PATHS} paths.`)
-    if (!args.routes[route]) throw new ConfigurationError(`Entity "${entityName}" declares includes for the disabled "${route}" route.`)
+    if (!args.routes[route]) throw new ConfigurationError(`Entity "${entityName}" declares includes for the "${route}" route, which is disabled, so they would never apply. Fix: enable the route or remove the includes.`)
     const listed = new Set<string>()
     for (const path of paths) {
-      if (typeof path !== "string" || !INCLUDE_PATH.test(path) || path.split(".").length > MAX_INCLUDE_PATH_DEPTH) throw new ConfigurationError(`Entity "${entityName}" includes.${route} has an invalid path "${String(path)}".`)
-      if (listed.has(path)) throw new ConfigurationError(`Entity "${entityName}" includes.${route} lists "${path}" twice.`)
+      if (typeof path !== "string" || !INCLUDE_PATH.test(path) || path.split(".").length > MAX_INCLUDE_PATH_DEPTH) throw new ConfigurationError(`Entity "${entityName}" includes.${route} has a path that is not a relation path. Fix: use a relation name, or dotted relation names such as "owner.team".`)
+      if (listed.has(path)) throw new ConfigurationError(`Entity "${entityName}" includes.${route} lists "${path}" twice. Fix: list each path once.`)
       listed.add(path)
     }
     for (const path of listed) {
       const segments = path.split(".")
-      if (!declared.has(segments[0]!)) throw new ConfigurationError(`Entity "${entityName}" includes.${route} path "${path}" names an undeclared relation.`)
+      if (!declared.has(segments[0]!)) throw new ConfigurationError(`Entity "${entityName}" includes.${route} path "${path}" names a relation the entity does not declare. Fix: declare the relation, or correct the path.`)
       for (let length = 1; length < segments.length; length += 1) {
         const ancestor = segments.slice(0, length).join(".")
-        if (!listed.has(ancestor)) throw new ConfigurationError(`Entity "${entityName}" includes.${route} lists "${path}" without its ancestor "${ancestor}".`)
+        if (!listed.has(ancestor)) throw new ConfigurationError(`Entity "${entityName}" includes.${route} lists "${path}" without its ancestor "${ancestor}", so its parent would not be loaded. Fix: list "${ancestor}" before it.`)
       }
     }
   }

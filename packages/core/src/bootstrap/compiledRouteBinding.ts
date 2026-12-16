@@ -35,8 +35,8 @@ export interface CompiledRouteBinding {
 
 export function compiledRouteBindingRef(route: CompiledRouteBinding): CompiledRouteBindingRef {
   if (route.routeKey.trim().length === 0 || !Number.isSafeInteger(route.definitionVersion) || route.definitionVersion < 1) {
-    throw new ConfigurationError("compiled route binding identity is invalid")
+    throw new ConfigurationError("Compiled route binding refused: its routeKey is empty or its definitionVersion is not a positive integer, so the route cannot be identified. Fix: give the binding a non-empty routeKey and a definitionVersion of at least 1.")
   }
-  if (route.operationKey.trim().length === 0) throw new ConfigurationError("compiled route binding operation identity is invalid")
+  if (route.operationKey.trim().length === 0) throw new ConfigurationError("Compiled route binding refused: its operationKey is empty, so no operation can be bound. Fix: set operationKey to the key of a registered operation.")
   return Object.freeze({ routeKey: route.routeKey, definitionVersion: route.definitionVersion, operationKey: route.operationKey })
 }

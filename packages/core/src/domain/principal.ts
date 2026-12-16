@@ -54,10 +54,10 @@ export function isRfc3339UtcInstant(value: string): boolean {
 
 export function assertPrincipal(principal: Principal): void {
   if (!principal || typeof principal !== "object" || !(["human", "service", "system", "anonymous"] as const).includes(principal.kind)) {
-    throw new ConfigurationError("principal.kind is invalid")
+    throw new ConfigurationError("Principal refused: principal.kind is not recognised. Fix: use user, service or anonymous.")
   }
   if (typeof principal.id !== "string" || principal.id.trim().length === 0) throw new ConfigurationError("principal.id must be non-empty")
-  if (!principal.authentication || typeof principal.authentication !== "object") throw new ConfigurationError("principal.authentication is invalid")
+  if (!principal.authentication || typeof principal.authentication !== "object") throw new ConfigurationError("Principal refused: principal.authentication is not recognised. Fix: use authenticated or anonymous.")
   if (principal.kind === "anonymous") {
     if (principal.authentication.kind !== "anonymous") {
       throw new ConfigurationError("anonymous principal must use anonymous authentication")

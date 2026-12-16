@@ -34,16 +34,16 @@ describe("bootstrap boundary hardening", () => {
     const ref = compiledRouteBindingRef(route)
     expect(ref).toEqual({ routeKey: "orders.create", definitionVersion: 2, operationKey: "create-order" })
     expect(Object.isFrozen(ref)).toBe(true)
-    expect(() => compiledRouteBindingRef({ ...route, routeKey: " " })).toThrow(/identity is invalid/)
-    expect(() => compiledRouteBindingRef({ ...route, definitionVersion: 0 })).toThrow(/identity is invalid/)
-    expect(() => compiledRouteBindingRef({ ...route, definitionVersion: 1.5 })).toThrow(/identity is invalid/)
+    expect(() => compiledRouteBindingRef({ ...route, routeKey: " " })).toThrow('Compiled route binding refused: its routeKey is empty or its definitionVersion is not a positive integer, so the route cannot be identified. Fix: give the binding a non-empty routeKey and a definitionVersion of at least 1.')
+    expect(() => compiledRouteBindingRef({ ...route, definitionVersion: 0 })).toThrow('Compiled route binding refused: its routeKey is empty or its definitionVersion is not a positive integer, so the route cannot be identified. Fix: give the binding a non-empty routeKey and a definitionVersion of at least 1.')
+    expect(() => compiledRouteBindingRef({ ...route, definitionVersion: 1.5 })).toThrow('Compiled route binding refused: its routeKey is empty or its definitionVersion is not a positive integer, so the route cannot be identified. Fix: give the binding a non-empty routeKey and a definitionVersion of at least 1.')
     expect(() => compiledRouteBindingRef({ ...route, operationKey: " " })).toThrow(/operation identity is invalid/)
   })
 
   it("reports readiness requirements without exposing mutable plan state", () => {
     const plan = runtimePlan()
     expect([...requiredReadinessKeys(plan)]).toEqual(["database"])
-    expect(() => assertFrameworkReady(plan, new Set())).toThrow(/missing: database/)
+    expect(() => assertFrameworkReady(plan, new Set())).toThrow('Framework is not ready: readiness requirements are unmet (database). Fix: run the startup checks for these requirements and pass them to readyAfterStartupChecks.')
     expect(() => assertFrameworkReady(plan, new Set(["database"]))).not.toThrow()
   })
 
@@ -58,7 +58,7 @@ describe("bootstrap boundary hardening", () => {
     expect(() => runtime.get("clock")).toThrow(/not READY/)
     expect(() => runtime.bind(" ", {})).toThrow(/non-empty/)
     expect(() => runtime.bind("clock", null)).toThrow(/provide a value/)
-    expect(() => runtime.ready(new Set(["database"]))).toThrow(/missing runtime binding clock/)
+    expect(() => runtime.ready(new Set(["database"]))).toThrow('Runtime cannot become READY: required binding clock is missing. Fix: bind clock before calling ready, or mark the requirement optional.')
     runtime.bind("clock", { now: 1 })
     expect(() => runtime.bind("clock", {})).toThrow(/duplicate/)
     expect(() => runtime.ready()).toThrow(/readiness/)
@@ -77,7 +77,7 @@ describe("bootstrap boundary hardening", () => {
     expect(() => registry.register(definition("bad", [], 0))).toThrow(ConfigurationError)
     const original = definition("orders")
     registry.register(original)
-    expect(() => registry.register(original)).toThrow(/duplicate definition/)
+    expect(() => registry.register(original)).toThrow('Definition entity:orders is registered twice, so the runtime could not tell them apart. Fix: register each definition key and version once, or raise definitionVersion for a changed definition.')
     const snapshot = registry.snapshot()
     expect(Object.isFrozen(snapshot)).toBe(true)
     expect(Object.isFrozen(snapshot[0])).toBe(true)
@@ -93,7 +93,7 @@ describe("bootstrap boundary hardening", () => {
       definition("operation", [{ kind: "entity", key: "orders" }]),
       definition("orders"),
     ])).toEqual(["entity:orders", "entity:operation"])
-    expect(() => resolveDependencyOrder([definition("a", [{ kind: "entity", key: "missing" }])])).toThrow(/missing definition reference/)
+    expect(() => resolveDependencyOrder([definition("a", [{ kind: "entity", key: "missing" }])])).toThrow('Definition entity:a references entity:missing, which is not registered. Fix: register entity:missing, or remove the reference.')
     expect(() => resolveDependencyOrder([
       definition("a", [{ kind: "entity", key: "b", minimumVersion: 2 }]),
       definition("b"),

@@ -16,44 +16,44 @@ describe("validateRelationDeclarations messages and boundaries", () => {
   })
 
   it.each([
-    ["null relations", { relations: null }, /invalid relations/],
-    ["array relations", { relations: [] }, /invalid relations/],
-    ["string relations", { relations: "x" }, /invalid relations/],
+    ["null relations", { relations: null }, 'Entity "thing" has a relations declaration that is not an object. Fix: declare relations as an object keyed by relation name.'],
+    ["array relations", { relations: [] }, 'Entity "thing" has a relations declaration that is not an object. Fix: declare relations as an object keyed by relation name.'],
+    ["string relations", { relations: "x" }, 'Entity "thing" has a relations declaration that is not an object. Fix: declare relations as an object keyed by relation name.'],
     ["an upper-case name", { relations: { Owner: owner } }, /invalid relation name "Owner"/],
     ["a name with a dash", { relations: { "o-w": owner } }, /invalid relation name/],
     ["a name over 64 characters", { relations: { ["a".repeat(65)]: owner } }, /invalid relation name/],
     ["a name starting with a digit", { relations: { "1a": owner } }, /invalid relation name/],
     ["a field collision", { relations: { name: owner } }, /collides with a field/],
-    ["a null relation", { relations: { owner: null } }, /relation "owner" is invalid/],
-    ["an array relation", { relations: { owner: [] } }, /relation "owner" is invalid/],
-    ["a primitive relation", { relations: { owner: 3 } }, /relation "owner" is invalid/],
+    ["a null relation", { relations: { owner: null } }, 'Entity "thing" relation "owner" is not a relation object. Fix: declare it as { kind, target, localKey, targetKey }.'],
+    ["an array relation", { relations: { owner: [] } }, 'Entity "thing" relation "owner" is not a relation object. Fix: declare it as { kind, target, localKey, targetKey }.'],
+    ["a primitive relation", { relations: { owner: 3 } }, 'Entity "thing" relation "owner" is not a relation object. Fix: declare it as { kind, target, localKey, targetKey }.'],
     ["an unknown key", { relations: { owner: { ...owner, cascade: true } } }, /unknown key\(s\): cascade/],
-    ["an unknown kind", { relations: { owner: { ...owner, kind: "x" } } }, /invalid kind/],
-    ["a missing kind", { relations: { owner: { ...owner, kind: undefined } } }, /invalid kind/],
+    ["an unknown kind", { relations: { owner: { ...owner, kind: "x" } } }, 'Entity "thing" relation "owner" has an unknown kind. Fix: use one or many.'],
+    ["a missing kind", { relations: { owner: { ...owner, kind: undefined } } }, 'Entity "thing" relation "owner" has an unknown kind. Fix: use one or many.'],
     ["a non-function target", { relations: { owner: { ...owner, target: {} } } }, /target must be a function/],
     ["an unknown local key", { relations: { owner: { ...owner, localKey: "nope" } } }, /unknown local key "nope"/],
     ["a non-string local key", { relations: { owner: { ...owner, localKey: 3 } } }, /unknown local key "3"/],
-    ["a blank target key", { relations: { owner: { ...owner, targetKey: "  " } } }, /invalid target key/],
-    ["a non-string target key", { relations: { owner: { ...owner, targetKey: 3 } } }, /invalid target key/],
-    ["null includes", { includes: null }, /invalid includes/],
-    ["array includes", { includes: [] }, /invalid includes/],
-    ["string includes", { includes: "x" }, /invalid includes/],
-    ["an unknown route", { includes: { all: ["owner"] } }, /invalid include route "all"/],
+    ["a blank target key", { relations: { owner: { ...owner, targetKey: "  " } } }, 'Entity "thing" relation "owner" has no usable target key. Fix: set targetKey to a field name of the target entity.'],
+    ["a non-string target key", { relations: { owner: { ...owner, targetKey: 3 } } }, 'Entity "thing" relation "owner" has no usable target key. Fix: set targetKey to a field name of the target entity.'],
+    ["null includes", { includes: null }, 'Entity "thing" has an includes declaration that is not an object. Fix: declare includes as { list?: [paths], detail?: [paths] }.'],
+    ["array includes", { includes: [] }, 'Entity "thing" has an includes declaration that is not an object. Fix: declare includes as { list?: [paths], detail?: [paths] }.'],
+    ["string includes", { includes: "x" }, 'Entity "thing" has an includes declaration that is not an object. Fix: declare includes as { list?: [paths], detail?: [paths] }.'],
+    ["an unknown route", { includes: { all: ["owner"] } }, 'Entity "thing" declares includes for unknown route "all". Fix: use list or detail.'],
     ["a non-array allowlist", { includes: { list: "owner" } }, /must be an array of at most 64 paths/],
-    ["a disabled route", { includes: { list: ["owner"] }, routes: { list: false, detail: true } }, /disabled "list" route/],
+    ["a disabled route", { includes: { list: ["owner"] }, routes: { list: false, detail: true } }, 'Entity "thing" declares includes for the "list" route, which is disabled, so they would never apply. Fix: enable the route or remove the includes.'],
     ["a duplicate path", { includes: { list: ["owner", "owner"] } }, /lists "owner" twice/],
-    ["an undeclared relation", { includes: { list: ["nope"] } }, /names an undeclared relation/],
-    ["a path with an upper-case head", { includes: { list: ["Owner"] } }, /invalid path "Owner"/],
-    ["a non-string path", { includes: { list: [3] } }, /invalid path "3"/],
-    ["a path with an empty segment", { includes: { list: ["owner."] } }, /invalid path/],
-    ["a path with a leading dot", { includes: { list: [".owner"] } }, /invalid path/],
-    ["a path with trailing text", { includes: { list: ["owner x"] } }, /invalid path/],
-    ["a second segment starting with a digit", { includes: { list: ["owner", "owner.1a"] } }, /invalid path/],
-    ["a second segment with a symbol", { includes: { list: ["owner", "owner.a-b"] } }, /invalid path/],
-    ["a path deeper than the ceiling", { includes: { list: ["owner", "owner.a", "owner.a.b", "owner.a.b.c", "owner.a.b.c.d"] } }, /invalid path "owner.a.b.c.d"/],
+    ["an undeclared relation", { includes: { list: ["nope"] } }, 'Entity "thing" includes.list path "nope" names a relation the entity does not declare. Fix: declare the relation, or correct the path.'],
+    ["a path with an upper-case head", { includes: { list: ["Owner"] } }, 'Entity "thing" includes.list has a path that is not a relation path. Fix: use a relation name, or dotted relation names such as "owner.team".'],
+    ["a non-string path", { includes: { list: [3] } }, 'Entity "thing" includes.list has a path that is not a relation path. Fix: use a relation name, or dotted relation names such as "owner.team".'],
+    ["a path with an empty segment", { includes: { list: ["owner."] } }, 'Entity "thing" includes.list has a path that is not a relation path. Fix: use a relation name, or dotted relation names such as "owner.team".'],
+    ["a path with a leading dot", { includes: { list: [".owner"] } }, 'Entity "thing" includes.list has a path that is not a relation path. Fix: use a relation name, or dotted relation names such as "owner.team".'],
+    ["a path with trailing text", { includes: { list: ["owner x"] } }, 'Entity "thing" includes.list has a path that is not a relation path. Fix: use a relation name, or dotted relation names such as "owner.team".'],
+    ["a second segment starting with a digit", { includes: { list: ["owner", "owner.1a"] } }, 'Entity "thing" includes.list has a path that is not a relation path. Fix: use a relation name, or dotted relation names such as "owner.team".'],
+    ["a second segment with a symbol", { includes: { list: ["owner", "owner.a-b"] } }, 'Entity "thing" includes.list has a path that is not a relation path. Fix: use a relation name, or dotted relation names such as "owner.team".'],
+    ["a path deeper than the ceiling", { includes: { list: ["owner", "owner.a", "owner.a.b", "owner.a.b.c", "owner.a.b.c.d"] } }, 'Entity "thing" includes.list has a path that is not a relation path. Fix: use a relation name, or dotted relation names such as "owner.team".'],
     ["a path without its ancestor", { includes: { list: ["owner.a"] } }, /without its ancestor "owner"/],
     ["a deeper path without its middle ancestor", { includes: { list: ["owner", "owner.a.b"] } }, /without its ancestor "owner.a"/],
-    ["invalid include limits", { includeLimits: { maxDepth: 0 } }, /invalid include limit for maxDepth/],
+    ["invalid include limits", { includeLimits: { maxDepth: 0 } }, 'Entity "thing" include limit "maxDepth" is not a positive integer. Fix: set it to a whole number of at least 1.'],
   ])("refuses %s", (_label, overrides, message) => {
     expect(() => call(overrides)).toThrow(ConfigurationError)
     expect(() => call(overrides)).toThrow(message)
@@ -74,7 +74,7 @@ describe("validateRelationDeclarations messages and boundaries", () => {
 
   it("validates include limits only when they are given", () => {
     expect(() => call({ includeLimits: { maxDepth: 1 } })).not.toThrow()
-    expect(() => call({ includeLimits: { nope: 1 } })).toThrow(/unknown include limit nope/)
+    expect(() => call({ includeLimits: { nope: 1 } })).toThrow('Entity "thing" declares unknown include limit "nope". Fix: use only the limits the framework defines (maxDepth and the other include budget keys).')
   })
 })
 
@@ -85,11 +85,11 @@ describe("compileIncludeBudget messages", () => {
   })
 
   it.each([[null], [[]], ["x"]])("refuses limits %j", (limits) => {
-    expect(() => compileIncludeBudget("thing", limits as never)).toThrow(/invalid include limits/)
+    expect(() => compileIncludeBudget("thing", limits as never)).toThrow('Entity "thing" has an includeLimits value that is not an object. Fix: declare includeLimits as an object of positive integers.')
   })
 
   it("names the key in each refusal", () => {
-    expect(() => compileIncludeBudget("thing", { bogus: 1 } as never)).toThrow(/unknown include limit bogus/)
+    expect(() => compileIncludeBudget("thing", { bogus: 1 } as never)).toThrow('Entity "thing" declares unknown include limit "bogus". Fix: use only the limits the framework defines (maxDepth and the other include budget keys).')
     for (const key of Object.keys(MAX_INCLUDE_BUDGET) as Array<keyof typeof MAX_INCLUDE_BUDGET>) {
       expect(() => compileIncludeBudget("thing", { [key]: MAX_INCLUDE_BUDGET[key] + 1 })).toThrow(new RegExp(`include limit ${key} exceeds the maximum of ${String(MAX_INCLUDE_BUDGET[key])}`))
       expect(() => compileIncludeBudget("thing", { [key]: 0 })).toThrow(new RegExp(`invalid include limit for ${key}`))

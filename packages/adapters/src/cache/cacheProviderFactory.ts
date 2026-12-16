@@ -61,5 +61,5 @@ async function createCacheAdapter(
     return factories.kv()
   }
 
-  throw new ConfigurationError(`Unknown cache engine: ${(config as { engine: string }).engine}`)
+  throw new ConfigurationError(`Unknown cache engine "${(config as { engine: string }).engine}". Fix: use one of the engines the cache provider factory supports.`)
 }

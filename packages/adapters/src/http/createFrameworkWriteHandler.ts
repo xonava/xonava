@@ -77,12 +77,12 @@ function assertWriteAction(moduleKey: string, action: string): void {
   if (action === "create" || action === "update" || action === "delete") return
   if (typeof action === "string" && RESERVED_ACTION_NAMES.has(action)) {
     throw new ConfigurationError(
-      `Write handler for "${moduleKey}" cannot use "${action}" as a business action; it is reserved`,
+      `Write handler for "${moduleKey}" cannot use "${action}" as a business action, because the name is reserved for CRUD. Fix: choose another action name.`,
     )
   }
   if (typeof action !== "string" || !BUSINESS_ACTION_NAME.test(action)) {
     throw new ConfigurationError(
-      `Write handler for "${moduleKey}" has an invalid business action name; use ${String(BUSINESS_ACTION_NAME)}`,
+      `Write handler for "${moduleKey}" has an invalid business action name. Fix: use a name matching ${String(BUSINESS_ACTION_NAME)}.`,
     )
   }
 }
@@ -100,7 +100,7 @@ export type CrudScopeConfig = {
 export function assertNoLegacyIdempotencyScope(scope: object): void {
   if ("idempotency" in scope) {
     throw new ConfigurationError(
-      'scope.idempotency was removed in 0.6.0. Declare idempotency on the operation definition instead: { mode: "required" }, { mode: "derived", key: (input) => string } or { mode: "forbidden" }.',
+      'scope.idempotency was removed in 0.6.0. Fix: declare idempotency on the operation definition instead: { mode: "required" }, { mode: "derived", key: (input) => string } or { mode: "forbidden" }.',
     )
   }
 }
@@ -237,14 +237,14 @@ export function createFrameworkWriteHandler<
   // the existing record: a retry of a committed delete or update (whose row is gone or changed) could then never replay.
   if (idempotencyPolicy.mode === "derived" && args.resolveExistingRecord) {
     throw new ConfigurationError(
-      `Write handler for "${args.moduleKey}" cannot use idempotency mode "derived" with resolveExistingRecord: the key is derived before the record is read, and a retry whose record is gone could not replay. Compute the input without the existing record, or declare idempotency mode "required".`,
+      `Write handler for "${args.moduleKey}" cannot use idempotency mode "derived" with resolveExistingRecord: the key is derived before the record is read, and a retry whose record is gone could not replay. Fix: compute the input without the existing record, or declare idempotency mode "required".`,
     )
   }
   const validation = args.validation ? resolveFrameworkValidation(args.validation) : undefined
   const routeKey = args.routeKey ?? args.action
   if (!Object.hasOwn(args.requestNormalization.routeBindings, routeKey)) {
     throw new ConfigurationError(
-      `Write handler for "${args.moduleKey}" action "${args.action}" has no route binding "${routeKey}"`,
+      `Write handler for "${args.moduleKey}" action "${args.action}" has no route binding "${routeKey}", so no request can reach it. Fix: add a route binding with that key to the normalization.`,
     )
   }
 
@@ -257,12 +257,12 @@ export function createFrameworkWriteHandler<
   }
   if (args.invalidateTags && !args.getCacheAdapter) {
     throw new ConfigurationError(
-      `"${args.moduleKey}" configures invalidateTags without a cache adapter provider`,
+      `"${args.moduleKey}" configures invalidateTags without a cache adapter provider, so nothing could be invalidated. Fix: pass a cache adapter provider, or remove invalidateTags.`,
     )
   }
   if (args.definition.audit?.auditGuarantee === "durable" && !args.outboxSinkFactory) {
     throw new ConfigurationError(
-      `"${args.moduleKey}" configures durable audit guarantee without an outboxSinkFactory`,
+      `"${args.moduleKey}" configures a durable audit guarantee without an outboxSinkFactory, so the audit message could not be staged. Fix: pass an outboxSinkFactory, or choose another audit guarantee.`,
     )
   }
   // A durable commit receipt can outlive the request that produced it. Every
@@ -345,7 +345,7 @@ export function createFrameworkWriteHandler<
        if (args.rateLimit) {
          if (rateLimitConsistency !== "atomic" && !cacheAdapter) {
            throw new ConfigurationError(
-             `Rate limit configured for "${args.moduleKey}" but no cache adapter is available`,
+             `Rate limit configured for "${args.moduleKey}" but no cache adapter is available, so the limit could not be counted. Fix: pass a cache adapter provider, or remove the rate limit.`,
            )
          }
 
@@ -432,11 +432,11 @@ export function createFrameworkWriteHandler<
           const MAX_INVALIDATION_TAGS = 50
           const MAX_TAG_BYTES = 255
           if (invalidationTags.length > MAX_INVALIDATION_TAGS) {
-            throw new ConfigurationError(`Invalidation tag count ${invalidationTags.length} exceeds maximum ${MAX_INVALIDATION_TAGS}`)
+            throw new ConfigurationError(`Invalidation refused: ${invalidationTags.length} tags exceed the maximum of ${MAX_INVALIDATION_TAGS}. Fix: invalidate fewer, broader tags.`)
           }
           for (const tag of invalidationTags) {
             if (new TextEncoder().encode(tag).length > MAX_TAG_BYTES) {
-              throw new ConfigurationError(`Invalidation tag "${tag}" exceeds maximum byte length of ${MAX_TAG_BYTES}`)
+              throw new ConfigurationError(`Invalidation refused: a tag exceeds the maximum length of ${MAX_TAG_BYTES} bytes. Fix: shorten the tag.`)
             }
           }
         }
@@ -449,7 +449,7 @@ export function createFrameworkWriteHandler<
         let idempotency: { port: SerializedResponseIdempotencyPort; request: { scope: string; key: string; fingerprint: string; leaseDurationMs: number }; token: string } | undefined
         if (idempotencyKey) {
           if (!deps.createIdempotencyPort) {
-            throw new ConfigurationError(`Idempotency is not configured for "${args.moduleKey}"`)
+            throw new ConfigurationError(`Idempotency is not configured for "${args.moduleKey}", but its operation requires it. Fix: pass an idempotency port when composing the handler.`)
           }
           const securityContext = buildIdempotencySecurityContext(requestContext)
           const scopeIdentity = buildIdempotencyScopeIdentity(requestContext)

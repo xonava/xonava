@@ -60,7 +60,7 @@ describe("selectReadSource: classes and sources", () => {
     expect((await refusal(select("eventual", []))).reason).toBe("no-source")
   })
   it("rejects duplicate candidates, unknown classes and a writable replica", async () => {
-    await expect(select("strong", [primary("a"), primary("a")])).rejects.toThrow(/duplicate/)
+    await expect(select("strong", [primary("a"), primary("a")])).rejects.toThrow('Read source candidate a is listed twice, so a read could pick either. Fix: list each source key once.')
     await expect(select("strong", [primary("a", { ...primaryCaps, readConsistency: ["strongest" as never] })])).rejects.toThrow(/unknown read consistency class/)
     await expect(select("strong", [primary("a", { ...primaryCaps, topology: "replica" })])).rejects.toThrow(/writable datasource cannot be a replica/)
     await expect(select("strong", [primary("a", { ...primaryCaps, topology: "leader" as never })])).rejects.toThrow(/primary or replica/)
@@ -75,7 +75,7 @@ describe("selectReadSource: classes and sources", () => {
   })
   it("rejects malformed declarations", async () => {
     for (const bad of ["bounded-stale", "bogus", undefined, null, 1, { class: "bounded-stale" }, { class: "bounded-stale", maxLagMs: -1 }, { class: "bounded-stale", maxLagMs: 1.5 }, { class: "bounded-stale", maxLagMs: Number.NaN }, { class: "bounded-stale", maxLagMs: 1, fallbackToPrimary: "yes" }, { class: "bounded-stale", maxLagMs: 1, extra: true }, { class: "strong" }]) {
-      await expect(select(bad as never, [primary()])).rejects.toThrow(/declaration is invalid/)
+      await expect(select(bad as never, [primary()])).rejects.toThrow('Read consistency declaration refused: it is neither a known class nor a well-formed bounded-stale object. Fix: use strong, session, eventual or transaction, or { class: "bounded-stale", maxLagMs: <integer>, fallbackToPrimary?: boolean }.')
     }
   })
 })
@@ -210,7 +210,7 @@ describe("repository read gate", () => {
     for (const declaration of ["eventual", "session", bounded(1)] as ReadConsistencyDeclaration[]) {
       expect((await refusal(gate(declaration))).reason).toBe("source-not-proven")
     }
-    await expect(gate("eventual")).rejects.toThrow("read consistency eventual is not proven for the selected datasource topology")
+    await expect(gate("eventual")).rejects.toThrow('Read refused: consistency "eventual" is not proven for the selected datasource (source-not-proven), and a read never degrades to a weaker class. Fix: bind a datasource that proves this class (a primary proves strong, session and eventual), or declare a class the bound datasources prove.')
   })
   it("returns what served the read: the topology, the class proven, and the lag proven for a bounded-stale read", async () => {
     expect(await gate("strong", primaryReadSource())).toEqual({ topology: "primary", effective: "strong", fellBackToPrimary: false })
@@ -258,7 +258,7 @@ describe("repository read gate", () => {
   })
   it("validates the read source it is given", () => {
     expect(assertRepositoryReadSource(undefined)).toBe(DEFAULT_REPOSITORY_READ_SOURCE)
-    expect(() => assertRepositoryReadSource({ topology: "primary", proves: ["transaction"] })).toThrow(/transaction proves it/)
+    expect(() => assertRepositoryReadSource({ topology: "primary", proves: ["transaction"] })).toThrow('Repository read source refused: it lists transaction, which only a real operation transaction can prove. Fix: remove transaction from proves.')
     expect(() => assertRepositoryReadSource({ topology: "replica", proves: ["strong"] })).toThrow(/replica cannot prove strong/)
     expect(() => assertRepositoryReadSource({ topology: "replica", proves: ["bounded-stale"] })).toThrow(/lag port/)
     expect(() => assertRepositoryReadSource({ topology: "primary", proves: ["nope" as never] })).toThrow(/unknown class/)
@@ -274,6 +274,6 @@ describe("repository read gate", () => {
     expect(Object.isFrozen(DEFAULT_REPOSITORY_READ_SOURCE.proves)).toBe(true)
   })
   it("rejects a malformed declaration before consulting the source", async () => {
-    await expect(gate("bounded-stale" as never)).rejects.toThrow(/declaration is invalid/)
+    await expect(gate("bounded-stale" as never)).rejects.toThrow('Read consistency declaration refused: it is neither a known class nor a well-formed bounded-stale object. Fix: use strong, session, eventual or transaction, or { class: "bounded-stale", maxLagMs: <integer>, fallbackToPrimary?: boolean }.')
   })
 })

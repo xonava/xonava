@@ -165,7 +165,7 @@ describe("defineEntity", () => {
     expect(() => defineEntity({
       ...validInput(),
       optimisticConcurrency: { versionField: "name" as const },
-    } as never)).toThrow("conflicting concurrency version fields")
+    } as never)).toThrow('Entity "person" names two different version fields in entity.versionField and optimisticConcurrency.versionField. Fix: declare the version field once, or make both name the same field.')
   })
 
   it.each([
