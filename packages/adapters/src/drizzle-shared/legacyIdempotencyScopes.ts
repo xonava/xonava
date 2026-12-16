@@ -173,7 +173,7 @@ export function rewriteLegacyJobScope(row: Record<string, unknown>): string {
   const legacy = String(row.idempotency_scope)
   const scope = row.scope
   const tenantId = row.tenant_id === null || row.tenant_id === undefined ? null : String(row.tenant_id)
-  const refuse = (): never => { throw new ConfigurationError(`Job ${id} has an idempotency scope that disagrees with its tenant_id and scope columns; so it cannot be migrated. Fix: repair or remove the row, then run migrateLegacyIdempotencyScopes again`) }
+  const refuse = (): never => { throw new ConfigurationError(`Job ${id} has an idempotency scope that disagrees with its tenant_id and scope columns, so it cannot be migrated. Fix: repair or remove the row, then run migrateLegacyIdempotencyScopes again`) }
   if (legacy.startsWith(LEGACY_TENANT_SCOPE_PREFIX)) {
     if (scope !== "tenant" || tenantId === null || legacy !== `${LEGACY_TENANT_SCOPE_PREFIX}${tenantId}`) return refuse()
     try { return jobIdempotencyScope({ kind: "tenant", tenantId }) } catch { return refuse() }

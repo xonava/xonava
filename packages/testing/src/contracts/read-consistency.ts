@@ -63,7 +63,7 @@ export function runReadConsistencyContractTests(label: string, options: ReadCons
       expect((await find(options.provider(), id, "strong")).rows).toHaveLength(1)
       expect((await find(options.provider(), id)).rows).toHaveLength(1)
       for (const declaration of ["session", "eventual", bounded(60_000)] as ReadConsistencyDeclaration[]) await refusal(find(options.provider(), id, declaration), "source-not-proven")
-      await expect(find(options.provider(DEFAULT_REPOSITORY_READ_SOURCE), id, "eventual")).rejects.toThrow("read consistency eventual is not proven for the selected datasource topology")
+      await expect(find(options.provider(DEFAULT_REPOSITORY_READ_SOURCE), id, "eventual")).rejects.toThrow('Read refused: consistency "eventual" is not proven for the selected datasource (source-not-proven)')
     })
 
     it("a primary read source serves strong, session, eventual and bounded-stale (lag zero), and never transaction outside a transaction", async () => {
@@ -115,7 +115,7 @@ export function runReadConsistencyContractTests(label: string, options: ReadCons
     })
 
     it("a read source cannot claim transaction or a class its topology cannot prove", () => {
-      expect(() => options.provider({ topology: "primary", proves: ["transaction"] })).toThrow(/transaction proves it/)
+      expect(() => options.provider({ topology: "primary", proves: ["transaction"] })).toThrow(/Repository read source refused: it lists transaction, which only a real operation transaction can prove\. Fix: remove transaction from proves\./)
       expect(() => options.provider({ topology: "replica", proves: ["strong"], lag: fixedLag({ kind: "unknown" }) })).toThrow(/replica cannot prove strong/)
       expect(() => options.provider({ topology: "replica", proves: ["bounded-stale"] })).toThrow(/lag port/)
     })

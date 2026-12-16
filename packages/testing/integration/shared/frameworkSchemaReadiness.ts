@@ -30,7 +30,13 @@ export interface FrameworkSchemaReadinessDriver {
   applyVersionMigration(): Promise<void>
 }
 
-const MISSING_REQUIREMENT = "framework readiness requirements missing: framework-schema-version:primary, framework-idempotency-scopes:primary"
+const unmet = (keys: string) => `Framework is not ready: readiness requirements are unmet (${keys}). Fix: run the startup checks for these requirements and pass them to readyAfterStartupChecks.`
+/** The datasource-named wrapper of a check failure: the inner message split at its fix. */
+const named = (datasource: string, inner: string) => {
+  const [, what, fix] = /^([^]*?)\.?\s*Fix: ([^]*?)\.?\s*$/.exec(inner)!
+  return `framework schema check failed for datasource ${datasource}: ${what}. Fix: for datasource ${datasource}, ${fix}.`
+}
+const MISSING_REQUIREMENT = unmet("framework-schema-version:primary, framework-idempotency-scopes:primary")
 
 /** A plan with one datasource and an entity stored in it, and a SEALED runtime for it. */
 function sealedRuntime(adapter: string, datasourceKeys: readonly string[] = ["primary"]) {
@@ -78,16 +84,16 @@ export function defineFrameworkSchemaReadinessScenarios(driver: FrameworkSchemaR
     const { registry, runtime } = sealedRuntime(driver.adapter)
     expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.missingRows()] }))).message).toBe(driver.missingRowsError)
     expect(registry.state).toBe("SEALED")
-    expect(() => runtime.get("database")).toThrow(new ConfigurationError("runtime is not READY"))
+    expect(() => runtime.get("database")).toThrow(new ConfigurationError("Runtime access refused: the runtime is not READY, so its bindings are not trusted yet. Fix: complete bootstrap (bind ports, then ready) before resolving a binding."))
   })
 
   it("requires one check per datasource: a plan with two datasources stays SEALED until each has its own passed check", async () => {
     const { registry, runtime } = sealedRuntime(driver.adapter, ["primary", "reporting"])
     expect(runtime.plan.readiness.requirements.map((requirement) => requirement.key)).toEqual([frameworkSchemaCheckKey("primary"), frameworkIdempotencyScopesCheckKey("primary"), frameworkSchemaCheckKey("reporting"), frameworkIdempotencyScopesCheckKey("reporting")])
     // One passed check, for either key, never satisfies the other datasource; a check without datasourceKey satisfies neither.
-    expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated("primary"), driver.legacyScopes("primary")] }))).message).toBe("framework readiness requirements missing: framework-schema-version:reporting, framework-idempotency-scopes:reporting")
-    expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated("reporting"), driver.legacyScopes("reporting")] }))).message).toBe("framework readiness requirements missing: framework-schema-version:primary, framework-idempotency-scopes:primary")
-    expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated(), driver.legacyScopes()] }))).message).toBe("framework readiness requirements missing: framework-schema-version:primary, framework-idempotency-scopes:primary, framework-schema-version:reporting, framework-idempotency-scopes:reporting")
+    expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated("primary"), driver.legacyScopes("primary")] }))).message).toBe(unmet("framework-schema-version:reporting, framework-idempotency-scopes:reporting"))
+    expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated("reporting"), driver.legacyScopes("reporting")] }))).message).toBe(unmet("framework-schema-version:primary, framework-idempotency-scopes:primary"))
+    expect((await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated(), driver.legacyScopes()] }))).message).toBe(unmet("framework-schema-version:primary, framework-idempotency-scopes:primary, framework-schema-version:reporting, framework-idempotency-scopes:reporting"))
     expect(registry.state).toBe("SEALED")
     await runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated("primary"), driver.migrated("reporting"), driver.legacyScopes("primary"), driver.legacyScopes("reporting")] })
     expect(registry.state).toBe("READY")
@@ -96,10 +102,10 @@ export function defineFrameworkSchemaReadinessScenarios(driver: FrameworkSchemaR
   it("refuses READY naming the datasource whose database is behind", async () => {
     const { registry, runtime } = sealedRuntime(driver.adapter, ["primary", "reporting"])
     const error = await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.migrated("primary"), driver.legacyScopes("primary"), driver.missingRows("reporting")] }))
-    expect(error.message).toBe(`framework schema check failed for datasource reporting: ${driver.missingRowsError}`)
+    expect(error.message).toBe(named("reporting", driver.missingRowsError))
     expect(registry.state).toBe("SEALED")
     const first = await rejection(runtime.readyAfterStartupChecks({ startupChecks: [driver.beforeVersionTable("primary"), driver.migrated("reporting"), driver.legacyScopes("primary"), driver.legacyScopes("reporting")] }))
-    expect(first.message).toBe(`framework schema check failed for datasource primary: ${driver.beforeVersionTableError}`)
+    expect(first.message).toBe(named("primary", driver.beforeVersionTableError))
     expect(registry.state).toBe("SEALED")
   })
 
@@ -115,7 +121,7 @@ export function defineFrameworkSchemaReadinessScenarios(driver: FrameworkSchemaR
       getCacheAdapter: async () => ({}) as never,
       schemaGuard: guard,
     })
-    const refusal = `framework schema check failed for datasource primary: ${driver.beforeVersionTableError}`
+    const refusal = named("primary", driver.beforeVersionTableError)
     expect((await rejection(handlers.list(new Request("https://shop.test/orders")))).message).toBe(refusal)
     expect((await rejection(handlers.list(new Request("https://shop.test/orders")))).message).toBe(refusal)
     expect(queried).toEqual([])

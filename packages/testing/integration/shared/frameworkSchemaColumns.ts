@@ -24,7 +24,7 @@ const rejection = async (promise: Promise<unknown>): Promise<Error> => {
 
 /** The opt-in column comparison on a real database: off by default, and it never reports more than table and column names. */
 export function defineFrameworkSchemaColumnsScenarios(driver: FrameworkSchemaColumnsDriver): void {
-  const refusal = (damage: SchemaDamage) => `${driver.database} framework schema differs from the shipped schema (${driver.differences[damage]})`
+  const refusal = (damage: SchemaDamage) => `${driver.database} framework schema differs from the shipped schema (${driver.differences[damage]}). Fix: apply the reference migrations, or correct the datasource configuration.`
 
   it("passes an intact database with the column comparison on and off", async () => {
     await expect(driver.check(undefined, true).check()).resolves.toBeUndefined()
@@ -41,9 +41,9 @@ export function defineFrameworkSchemaColumnsScenarios(driver: FrameworkSchemaCol
     it(`fails a database with ${damage} once the column comparison is on, naming tables and columns only`, async () => {
       expect((await rejection(driver.check(damage, true).check())).message).toBe(refusal(damage))
       const guard = driver.guard(damage, true, "reporting")
-      expect((await rejection(guard.assert())).message).toBe(`framework schema check failed for datasource reporting: ${refusal(damage)}`)
+      expect((await rejection(guard.assert())).message).toBe(`framework schema check failed for datasource reporting: ${refusal(damage).replace(/\.? Fix: /, ". Fix: for datasource reporting, ")}`)
       // The guard fails closed on every call.
-      expect((await rejection(guard.assert())).message).toBe(`framework schema check failed for datasource reporting: ${refusal(damage)}`)
+      expect((await rejection(guard.assert())).message).toBe(`framework schema check failed for datasource reporting: ${refusal(damage).replace(/\.? Fix: /, ". Fix: for datasource reporting, ")}`)
     })
   }
 }

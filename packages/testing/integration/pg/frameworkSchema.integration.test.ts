@@ -86,7 +86,7 @@ async function drizzleShapes(pool: pg.Pool, schema: string, tables: readonly PgT
   return sortedRecord(shapes)
 }
 
-const missingTable = (schema: string) => `PostgreSQL framework schema version table ${schema}.xonava_schema_version is missing; apply the reference migrations (missing: ${PG_FRAMEWORK_MIGRATIONS.join(", ")})`
+const missingTable = (schema: string) => `PostgreSQL framework schema version table ${schema}.xonava_schema_version is missing, so the schema version cannot be verified (missing: ${PG_FRAMEWORK_MIGRATIONS.join(", ")}). Fix: apply the reference migrations.`
 
 describe("PostgreSQL framework schema matches the shipped reference migrations", () => {
   const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 4 })
@@ -129,7 +129,7 @@ describe("PostgreSQL framework schema matches the shipped reference migrations",
     await expect(assertPgFrameworkSchemaVersion(pool, { schema: VERSION_SCHEMA })).resolves.toBeUndefined()
 
     await pool.query(`DELETE FROM ${VERSION_SCHEMA}.xonava_schema_version WHERE migration_id IN ('0002_workflow_signal_buffering', '0006_schema_version')`)
-    await expect(assertPgFrameworkSchemaVersion(pool, { schema: VERSION_SCHEMA })).rejects.toThrow(new ConfigurationError(`PostgreSQL framework schema is missing reference migrations: 0002_workflow_signal_buffering, 0006_schema_version (not recorded in ${VERSION_SCHEMA}.xonava_schema_version)`))
+    await expect(assertPgFrameworkSchemaVersion(pool, { schema: VERSION_SCHEMA })).rejects.toThrow(new ConfigurationError(`PostgreSQL framework schema is missing reference migrations: 0002_workflow_signal_buffering, 0006_schema_version (not recorded in ${VERSION_SCHEMA}.xonava_schema_version). Fix: apply the reference migrations.`))
 
     // Re-applying 0006 restores the rows and keeps the ones already recorded.
     const before = (await pool.query(`SELECT migration_id, applied_at FROM ${VERSION_SCHEMA}.xonava_schema_version WHERE migration_id = '0001_framework'`)).rows[0]

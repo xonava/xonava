@@ -87,7 +87,7 @@ function drizzleShapes(tables: readonly SQLiteTable[]): Record<string, TableShap
   }))
 }
 
-const missingTable = `D1 framework schema version table xonava_schema_version is missing; apply the reference migrations (missing: ${D1_FRAMEWORK_MIGRATIONS.join(", ")})`
+const missingTable = `D1 framework schema version table xonava_schema_version is missing, so the schema version cannot be verified (missing: ${D1_FRAMEWORK_MIGRATIONS.join(", ")}). Fix: apply the reference migrations.`
 
 describe("D1 framework schema matches the shipped reference migrations", () => {
   const mf = new Miniflare({ modules: true, script: "export default { fetch() { return new Response(null) } }", compatibilityDate: "2025-09-01", d1Databases: { DB: "framework-schema", VERSIONS: "framework-schema-version" } })
@@ -150,7 +150,7 @@ describe("D1 framework schema matches the shipped reference migrations", () => {
     await expect(assertD1FrameworkSchemaVersion(versions)).resolves.toBeUndefined()
 
     await versions.exec("DELETE FROM xonava_schema_version WHERE migration_id IN ('0004_lease_records', '0006_schema_version')")
-    await expect(assertD1FrameworkSchemaVersion(versions)).rejects.toThrow(new ConfigurationError("D1 framework schema is missing reference migrations: 0004_lease_records, 0006_schema_version (not recorded in xonava_schema_version)"))
+    await expect(assertD1FrameworkSchemaVersion(versions)).rejects.toThrow(new ConfigurationError("D1 framework schema is missing reference migrations: 0004_lease_records, 0006_schema_version (not recorded in xonava_schema_version). Fix: apply the reference migrations."))
 
     const versionFile = (await readShippedMigrations("d1")).find((migration) => migration.name === "0006_schema_version.sql")!
     const before = await all(versions, "SELECT applied_at_ms FROM xonava_schema_version WHERE migration_id = '0001_framework'")

@@ -29,11 +29,11 @@ describe("D1: READY requires the framework schema version check", () => {
     migrated: (datasourceKey) => createD1FrameworkSchemaCheck(migrated, { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     legacyScopes: (datasourceKey) => createD1LegacyIdempotencyScopeCheck(migrated, { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     missingRows: (datasourceKey) => createD1FrameworkSchemaCheck(missingRows, { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
-    missingRowsError: "D1 framework schema is missing reference migrations: 0004_lease_records, 0006_schema_version (not recorded in xonava_schema_version)",
+    missingRowsError: "D1 framework schema is missing reference migrations: 0004_lease_records, 0006_schema_version (not recorded in xonava_schema_version). Fix: apply the reference migrations.",
     beforeVersionTable: (datasourceKey) => createD1FrameworkSchemaCheck(beforeVersionTable, { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     migratedGuard: (datasourceKey) => createD1SchemaGuard(migrated, { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
     beforeVersionTableGuard: (datasourceKey) => createD1SchemaGuard(beforeVersionTable, { ...(datasourceKey === undefined ? {} : { datasourceKey }) }),
-    beforeVersionTableError: `D1 framework schema version table xonava_schema_version is missing; apply the reference migrations (missing: ${D1_FRAMEWORK_MIGRATIONS.join(", ")})`,
+    beforeVersionTableError: `D1 framework schema version table xonava_schema_version is missing, so the schema version cannot be verified (missing: ${D1_FRAMEWORK_MIGRATIONS.join(", ")}). Fix: apply the reference migrations.`,
     // The version migration and every later reference file (each records itself).
     applyVersionMigration: async () => { await applyShippedD1Migrations(beforeVersionTable, Number.POSITIVE_INFINITY, LAST_BEFORE_VERSION_TABLE) },
   })
