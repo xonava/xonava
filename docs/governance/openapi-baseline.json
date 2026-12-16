@@ -93,6 +93,96 @@
           }
         }
       },
+      "Error400_BAD_REQUEST_INVALID_JSON_REQUIRED_HEADER_MISSING_VALIDATION_ERROR_WAREHOUSE_INACTIVE": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "BAD_REQUEST",
+                        "INVALID_JSON",
+                        "REQUIRED_HEADER_MISSING",
+                        "VALIDATION_ERROR",
+                        "WAREHOUSE_INACTIVE"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The request failed.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Error404_ORDER_NOT_FOUND": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "ORDER_NOT_FOUND"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        "description": "The resource does not exist.",
+        "headers": {
+          "x-correlation-id": {
+            "description": "The caller's x-correlation-id, or the request id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-request-id": {
+            "description": "The request id assigned to this request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "Forbidden": {
         "content": {
           "application/json": {
@@ -1701,6 +1791,142 @@
         "x-xonava-route": "route.create"
       }
     },
+    "/orders/warehouse-options": {
+      "get": {
+        "operationId": "shop.orders.warehouseOptions",
+        "parameters": [
+          {
+            "examples": {
+              "first": {
+                "value": 5
+              }
+            },
+            "in": "query",
+            "name": "limit",
+            "required": true,
+            "schema": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "x-xonava-missing-response": {
+              "code": "VALIDATION_ERROR",
+              "status": 400
+            }
+          },
+          {
+            "examples": {
+              "first": {
+                "value": "north"
+              }
+            },
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "maxLength": 50,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "first": {
+                    "value": {
+                      "items": [
+                        {
+                          "id": "00000000-0000-4000-8000-000000000001",
+                          "label": "North"
+                        }
+                      ],
+                      "truncated": false
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "items",
+                    "truncated"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The operation succeeded.",
+            "headers": {
+              "x-correlation-id": {
+                "description": "The caller's x-correlation-id, or the request id.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-request-id": {
+                "description": "The request id assigned to this request.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "shop.orders.warehouseOptions",
+        "tags": []
+      }
+    },
     "/orders/{id}": {
       "delete": {
         "description": "Requires a valid CSRF token, as the application's `assertValidCsrf` defines it.",
@@ -2067,6 +2293,190 @@
           "order"
         ],
         "x-xonava-route": "route.update"
+      }
+    },
+    "/orders/{id}/assign-warehouse": {
+      "post": {
+        "description": "Requires a valid CSRF token, as the application's `assertValidCsrf` defines it.",
+        "operationId": "shop.orders.assignWarehouse",
+        "parameters": [
+          {
+            "examples": {
+              "assign": {
+                "value": "00000000-0000-4000-8000-000000000001"
+              }
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Makes the write replay-safe: the same key with the same request returns the first result.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "x-xonava-missing-response": {
+              "code": "REQUIRED_HEADER_MISSING",
+              "status": 400
+            }
+          },
+          {
+            "description": "The record version the caller read, as a strong entity tag (`\"3\"` or `3`). A stale version is refused with 409.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "pattern": "^(?:\"(0|[1-9]\\d*)\"|(0|[1-9]\\d*))$",
+              "type": "string"
+            },
+            "x-xonava-missing-response": {
+              "code": "PRECONDITION_REQUIRED",
+              "status": 428
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "examples": {
+                "assign": {
+                  "value": {
+                    "warehouseId": "00000000-0000-4000-8000-000000000001"
+                  }
+                }
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "note": {
+                    "maxLength": 200,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "warehouseId": {
+                    "format": "uuid",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "warehouseId"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "assign": {
+                    "value": {
+                      "id": "00000000-0000-4000-8000-000000000001",
+                      "version": 2,
+                      "warehouseId": "00000000-0000-4000-8000-000000000001"
+                    }
+                  }
+                },
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "version": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "warehouseId": {
+                      "format": "uuid",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "version",
+                    "warehouseId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The operation succeeded.",
+            "headers": {
+              "x-correlation-id": {
+                "description": "The caller's x-correlation-id, or the request id.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-request-id": {
+                "description": "The request id assigned to this request.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400_BAD_REQUEST_INVALID_JSON_REQUIRED_HEADER_MISSING_VALIDATION_ERROR_WAREHOUSE_INACTIVE"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404_ORDER_NOT_FOUND"
+          },
+          "409": {
+            "$ref": "#/components/responses/VersionConflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "428": {
+            "$ref": "#/components/responses/PreconditionRequired"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/GatewayTimeout"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "summary": "Assign a warehouse to an order",
+        "tags": [
+          "order"
+        ]
       }
     }
   },
