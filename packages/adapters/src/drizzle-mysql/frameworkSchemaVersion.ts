@@ -21,6 +21,17 @@ export interface MySqlFrameworkSchemaVersionOptions extends FrameworkSchemaVersi
 const rowsOf = (result: unknown): Record<string, unknown>[] => (Array.isArray(result) && Array.isArray(result[0]) ? result[0] : []) as Record<string, unknown>[]
 
 /**
+ * The migration ids recorded in the framework schema version table, or null when the table does not exist. This is the one reading
+ * of "applied" that the schema check and `xonava migrate` share.
+ */
+export async function readMySqlFrameworkMigrations(client: MySqlSchemaVersionClient, options: Pick<MySqlFrameworkSchemaVersionOptions, "database" | "table"> = {}): Promise<readonly string[] | null> {
+  const database = options.database === undefined ? undefined : mysqlIdentifier(options.database, "database name")
+  const table = mysqlIdentifier(options.table ?? FRAMEWORK_SCHEMA_VERSION_TABLE, "table name")
+  const found = rowsOf(await client.query("SELECT 1 AS present FROM information_schema.TABLES WHERE TABLE_SCHEMA=COALESCE(?,DATABASE()) AND TABLE_NAME=?", [database ?? null, table]))
+  return found.length > 0 ? rowsOf(await client.query(`SELECT migration_id FROM ${mysqlQualifiedTable(table, database)}`)).map((row) => String(row.migration_id)) : null
+}
+
+/**
  * Reads the framework schema version table and throws a ConfigurationError naming the reference migrations that are not recorded
  * (by default every migration in {@link MYSQL_FRAMEWORK_MIGRATIONS}), or saying that the table itself is missing.
  */
@@ -28,9 +39,7 @@ export async function assertMySqlFrameworkSchemaVersion(client: MySqlSchemaVersi
   const database = options.database === undefined ? undefined : mysqlIdentifier(options.database, "database name")
   const table = mysqlIdentifier(options.table ?? FRAMEWORK_SCHEMA_VERSION_TABLE, "table name")
   const required = requiredFrameworkMigrations("MySQL", options.requiredMigrations, MYSQL_FRAMEWORK_MIGRATIONS)
-  const found = rowsOf(await client.query("SELECT 1 AS present FROM information_schema.TABLES WHERE TABLE_SCHEMA=COALESCE(?,DATABASE()) AND TABLE_NAME=?", [database ?? null, table]))
-  const applied = found.length > 0 ? rowsOf(await client.query(`SELECT migration_id FROM ${mysqlQualifiedTable(table, database)}`)).map((row) => row.migration_id) : null
-  assertAppliedFrameworkMigrations("MySQL", database === undefined ? table : `${database}.${table}`, required, applied)
+  assertAppliedFrameworkMigrations("MySQL", database === undefined ? table : `${database}.${table}`, required, await readMySqlFrameworkMigrations(client, options))
   if (options.columns === true) await assertMySqlFrameworkSchemaColumns(client, options)
 }
 
