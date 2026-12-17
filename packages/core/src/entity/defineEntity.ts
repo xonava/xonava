@@ -22,6 +22,7 @@ import type { DurableCodecRegistry } from "../serialization/durableCodec"
 import { ENTITY_DEFINITION_BRAND, registerEntityDefinition } from "./brands"
 import type { EntityIncludeAllowlist, EntityRelations, IncludeBudget, NoIncludes, NoRelations } from "./relations"
 import type { EntityPublicReadConfig } from "./publicRead"
+import type { EntityPaginationConfig } from "./pagination"
 
 export type CrudRouteKey = "list" | "detail" | "create" | "update" | "delete"
 
@@ -255,6 +256,11 @@ moduleKey: string
   filterFieldMeta?: Record<string, FilterFieldMeta>
   listDefaults?: EntityListDefaults
   /**
+   * How the list route pages: `offset` (the default) or `cursor`, which needs the runtime's `cursorIntegrity` in `CRUD()`. Public
+   * and authenticated list routes of the entity page the same way. Additive: without it the list route pages by offset.
+   */
+  pagination?: EntityPaginationConfig
+  /**
    * The read consistency classes each HTTP read route accepts through the `consistency` query parameter, the floor on a
    * `bounded-stale` request's `maxLagMs`, and whether a bounded-stale read may fall back to the primary. Additive: a route
    * left undeclared accepts `strong`, `session` and `eventual`, as before.
@@ -316,6 +322,7 @@ export interface EntityDefinition<
   sortableColumns: string[]
   filterFieldMeta?: Record<string, FilterFieldMeta>
   listDefaults?: EntityListDefaults
+  pagination?: EntityPaginationConfig
   readConsistency?: EntityReadConsistencyConfig
   optimisticConcurrency?: EntityOptimisticConcurrencyConfig<TRow>
   lifecycle: EntityLifecyclePolicy<TRow>
@@ -476,6 +483,7 @@ export function defineEntity<
     sortableColumns: input.sortableColumns ? [...input.sortableColumns] : [],
     ...(input.filterFieldMeta !== undefined ? { filterFieldMeta: cloneAndFreezeDefinition(input.filterFieldMeta) } : {}),
     ...(input.listDefaults !== undefined ? { listDefaults: cloneAndFreezeDefinition(input.listDefaults) } : {}),
+    ...(input.pagination !== undefined ? { pagination: cloneAndFreezeDefinition(input.pagination) } : {}),
     ...(input.readConsistency !== undefined ? { readConsistency: cloneAndFreezeDefinition(input.readConsistency) } : {}),
     ...(input.optimisticConcurrency !== undefined ? { optimisticConcurrency: cloneAndFreezeDefinition(input.optimisticConcurrency) } : {}),
     lifecycle: cloneAndFreezeDefinition(input.lifecycle ?? { kind: "hard-delete" }),

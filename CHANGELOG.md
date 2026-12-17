@@ -406,7 +406,7 @@ Remove the `tenant:` idempotency scope encoding. Every idempotency scope is now 
 2. During the maintenance window, before readiness, run `migrateLegacyIdempotencyScopes(pool, options?)` once per database that holds framework tables. Pass `schema` (PostgreSQL) or `database` (MySQL) and `tables: { idempotency, jobs }` when they are not the defaults, and `additionalIdempotencyTables` for custom idempotency tables.
 3. Resolve the conflicts it reports (a request that already ran under the new scope: keep the row you trust and delete the other; an unparseable scope: fix or delete it), then run it again until `conflicts` is `0`. Start the application.
 
-Known bound: a tenant HTTP write scope holds the tenant's scope id twice. On MySQL the scope must be at most 512 characters; a longer one fails the write loudly (data too long) and is never truncated. Sizing: a UUID tenant is a 100-character scope id, so with a UUID actor and subject and `orders.write` / `create` the scope is about 330 characters. PostgreSQL and D1 use unbounded `text`. See [Known limitations](docs/KNOWN-LIMITATIONS.md#upgrading-to-050-idempotency-scopes).
+Known bound: a tenant HTTP write scope holds the tenant's scope id twice. On MySQL the scope must be at most 512 characters; a longer one fails the write loudly (data too long) and is never truncated. Sizing: a UUID tenant is a 100-character scope id, so with a UUID actor and subject and `orders.write` / `create` the scope is about 330 characters. PostgreSQL and D1 use unbounded `text`. See [Known limitations](docs/guides/upgrading.md#upgrading-to-050-idempotency-scopes).
 
 #### Strict mutation authority by default
 

@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "hono": ["../../node_modules/hono-v4"],
+      "hono/*": ["../../node_modules/hono-v4/*"],
+      "@xonava/core": ["../core/src"],
+      "@xonava/core/*": ["../core/src/*"],
+      "@xonava/adapters": ["./src"],
+      "@xonava/adapters/*": ["./src/*"],
+      "@xonava/testing": ["../testing/src"]
+    }
+  }
+}

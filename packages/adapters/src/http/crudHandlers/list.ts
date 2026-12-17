@@ -83,10 +83,13 @@ export function listCacheScope(args: { partition: string; scope: { kind: string;
   return serializeCacheKeyPart(["list-scope:v2", args.partition, ...owner, args.cacheScopeKey ?? null])
 }
 
-export function assertHttpPaginationParameters(raw: Record<string, unknown>, strategy: "offset" | "cursor"): void {
+export function assertHttpPaginationParameters(raw: Record<string, unknown>, strategy: "offset" | "cursor", refuseOffsetParameters = false): void {
   const hasCursor = raw.cursor !== undefined || raw.before !== undefined || raw.limit !== undefined
   if (raw.cursor !== undefined && raw.before !== undefined) throw new ValidationError("cursor and before cannot be combined")
   if (hasCursor && strategy !== "cursor") throw new ValidationError("cursor parameters are not enabled for this route")
+  if (strategy === "cursor" && refuseOffsetParameters && (raw.page !== undefined || raw.pageSize !== undefined)) {
+    throw new ValidationError("page and pageSize are not accepted by a cursor-paginated list: its rows are reached by cursor, never by offset, so a deep page cannot be scanned. Fix: use limit with cursor or before from the previous page's pageInfo.")
+  }
   if (strategy === "cursor" && hasCursor && (raw.page !== undefined || raw.pageSize !== undefined)) throw new ValidationError("cursor and offset pagination parameters cannot be combined")
 }
 
@@ -182,7 +185,7 @@ export function createListHandler<
       delete rawQuery[READ_MAX_LAG_PARAMETER]
       const listQuerySchema = options.validation?.listQuery ?? defaultListQuerySchema
       const parsed = listQuerySchema.parse(rawQuery) as Partial<ReadQuery>
-      assertHttpPaginationParameters(rawQuery, options.pagination?.strategy ?? "offset")
+      assertHttpPaginationParameters(rawQuery, options.pagination?.strategy ?? "offset", options.pagination?.strategy === "cursor" && options.pagination.refuseOffsetParameters === true)
       const query: ReadQuery = {
         page: parsed.page ?? 1,
         pageSize: parsed.pageSize ?? Math.min(10, publicLimits?.maxPageSize ?? 10),
@@ -281,9 +284,11 @@ export function createListHandler<
             // Bind everything that changes which rows a page contains or how they
             // are shaped, so a cursor cannot be replayed against another entity
             // (same module, other name or persistence namespace), search/filter,
-            // projection, consistency mode or security context.
+            // projection, consistency mode or security context. A public route adds its exposure to the route binding,
+            // so a cursor of an authenticated route of the entity is never valid on the public one, and the other way round
+            // (an authenticated route keeps the binding it always had, so the cursors it issued stay valid).
             cursorBindings = {
-              routeHash: await fingerprintJson({ moduleKey: options.moduleKey, entity: { name: entity.name, namespace: entity.namespace ?? null }, route: "list" }),
+              routeHash: await fingerprintJson({ moduleKey: options.moduleKey, entity: { name: entity.name, namespace: entity.namespace ?? null }, route: "list", ...(publicRoute ? { exposure: "public" } : {}) }),
               // Bound to the class, not the bound: a client may keep paging while it changes `maxLagMs`.
               queryHash: await fingerprintJson({ filters: input.query.filters ?? null, fields: input.query.fields ?? null, consistency: typeof input.query.consistency === "object" ? input.query.consistency.class : input.query.consistency ?? null }),
               scopeHash: await fingerprintJson({ scopeId: requestContext.scopeId, cacheScopeKey: readScope.cacheScopeKey ?? null, securityDigest: abacBundle?.securityDigest ?? null }),
