@@ -22,6 +22,7 @@ export type {
   CrudListArgs,
   CrudListResult,
   CrudPage,
+  CrudCursorPageInfo,
   CrudReadConsistency,
   CrudReadOptions,
   CrudReadSource,

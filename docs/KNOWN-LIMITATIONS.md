@@ -173,8 +173,8 @@ existing `signal` and numeric `deadline` options. The atomic-batch execution met
   user attribute or a validity window; a public route without `resolveClientIp`, a rate limit for the route or with
   a `fail-open` rate limit; `fullText` search and the `transformQuery`/`projectResult` hooks on a public read; fixed
   scope resolution (a public route resolves its scope from its compiled resolver only); an include whose target
-  entity does not itself declare a public read. Cursor pagination is not wired through `CRUD()`. Public
-  list and detail accept a read-consistency class only when the entity declares `readConsistency` for the route.
+  entity does not itself declare a public read. Public list and detail accept a read-consistency class only when the
+  entity declares `readConsistency` for the route.
 - **Semantic atomic batches.** `commands: "semantic"` (0.6) is translated by the PostgreSQL, MySQL and D1
   adapters, and the built-in CRUD handlers' atomic-batch fallback (D1) uses it with the unrestricted plan, so
   D1 CRUD now enforces writable fields like every other provider. An update's `values` cannot set the primary
@@ -258,7 +258,7 @@ None at present.
   offer `countUpTo(filter, limit)`, and the HTTP list handler uses it to check `queryLimits.maxCount` with a
   bounded probe before the page query. Offset responses keep `rowCount`; cursor responses omit it. A plan-constrained
   repository passes the real total through and omits it when its re-check drops a row.
-- **List cursors** do not expire unless the list handler sets the opt-in `cursorTtlMs`.
+- **List cursors** do not expire unless the entity's cursor `pagination` sets the opt-in `cursorTtlMs` (or the list handler is built with it).
 - **Idempotency scopes have one encoding.** Since 0.5.0 every idempotency scope (HTTP writes, tenant-scoped port checks,
   atomic-batch commits, the job stores) starts with the execution scope id, `fscope:v1:...`; the `tenant:N:` form is no
   longer recognised and rows in it are migrated once (see [Upgrading to 0.5.0: idempotency scopes](guides/upgrading.md#upgrading-to-050-idempotency-scopes)).

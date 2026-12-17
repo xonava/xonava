@@ -9,6 +9,7 @@ import { DEFAULT_QUERY_BUDGET } from "../query/queryBudget"
 import { validateRelationDeclarations } from "./relations"
 import { assertEntityReadConsistency } from "./readConsistencyPolicy"
 import { assertEntityPublicRead } from "./publicRead"
+import { assertEntityPagination } from "./pagination"
 
 /** Every key an entity may declare in `queryLimits`; anything else is a configuration error. */
 const ENTITY_QUERY_LIMIT_KEYS: ReadonlySet<string> = new Set([
@@ -332,6 +333,7 @@ export function validateEntity<
   }
 
   validateCrudLifecycle(input.crud, entityName)
+  assertEntityPagination({ entityName, fields, routes, listDefaults: input.listDefaults, publicListFields: (input.publicRead as { list?: { fields?: readonly string[] } } | undefined)?.list?.fields }, input.pagination)
   assertEntityPublicRead({
     entityName,
     moduleKey: input.moduleKey,

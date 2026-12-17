@@ -220,7 +220,7 @@ export function compileEntity<
       ...(definition.queryLimits?.maxCount !== undefined ? { maxCount: definition.queryLimits.maxCount } : {}),
       ...(definition.queryLimits?.maxSearchableColumns !== undefined ? { maxSearchableColumns: definition.queryLimits.maxSearchableColumns } : {}),
     },
-    compiledPagination: { strategy: "offset" as const, ...(definition.queryLimits?.maxOffset !== undefined ? { maxOffset: definition.queryLimits.maxOffset } : {}) },
+    compiledPagination: { strategy: definition.pagination?.strategy ?? "offset" as const, ...(definition.queryLimits?.maxOffset !== undefined ? { maxOffset: definition.queryLimits.maxOffset } : {}) },
     compiledAudit: { enabled: definition.audit !== false, guarantee: definition.audit === false ? "best-effort" : definition.audit.auditGuarantee ?? "best-effort", fieldClassification: auditFieldClassification },
     compiledCache: { enabled: definition.cache !== false, guarantee: definition.cache !== false ? "generation-qualified" as const : "none" as const },
     compiledIdempotency: { required: definition.idempotency !== false, namespace: definition.idempotency === false ? defaultEntityNamespace(definition.moduleKey, definition.entity) : definition.idempotency.namespace ?? defaultEntityNamespace(definition.moduleKey, definition.entity) },
