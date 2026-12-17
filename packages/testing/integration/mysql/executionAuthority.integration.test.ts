@@ -116,7 +116,7 @@ describe("MySQL durable execution authority (migration 0010)", () => {
 
   it("an operation run through the pipeline enqueues a job and a workflow that run with exactly its identity and scope", async () => {
     const persistence = createDrizzleMySqlPersistenceProvider({ db: drizzle(pool as never) as never, registry: new DrizzleMySqlEntityRegistry() as never })
-    await assertOperationEnqueuesWithItsOwnAuthority({ persistence, jobStore, workflowStore, shape: "standard" }, "my-op")
+    await assertOperationEnqueuesWithItsOwnAuthority({ persistence, jobStore, workflowStore, scheduleStore, shape: "standard" }, "my-op")
   })
 
   it("stores a long authority exactly, without truncation", async () => {

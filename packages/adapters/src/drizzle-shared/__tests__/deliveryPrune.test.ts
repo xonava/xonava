@@ -51,7 +51,7 @@ describe("Fenced delivery store prune", () => {
   })
 
   it("refuses to prune through a backend that cannot", async () => {
-    await expect(new FencedOutboxStore(backendWith() as never).prune({ publishedTtlMs: 1 })).rejects.toThrow(new ConfigurationError("This delivery record backend cannot prune"))
+    await expect(new FencedOutboxStore(backendWith() as never).prune({ publishedTtlMs: 1 })).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("This delivery record backend cannot prune") }))
     await expect(new FencedInboxStore(backendWith() as never).prune({ processedTtlMs: MIN_INBOX_PROCESSED_TTL_MS })).rejects.toThrow("This delivery record backend cannot prune")
   })
 })
@@ -69,7 +69,7 @@ describe("delivery prune spec and cutoff", () => {
       { state: "published", timeField: "publishedAt", ttlMs: 1.5, limit: 1 },
       { state: "published", timeField: "publishedAt", ttlMs: 1, limit: 0 },
       { state: "published", timeField: "publishedAt", ttlMs: 1, limit: 1.5 },
-    ]) expect(() => assertDeliveryPruneSpec(spec as never), JSON.stringify(spec)).toThrow(new ConfigurationError("Invalid delivery prune spec"))
+    ]) expect(() => assertDeliveryPruneSpec(spec as never), JSON.stringify(spec)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Invalid delivery prune spec") }))
   })
 
   it("computes the cutoff as an ISO instant ttl before the backend's now", () => {

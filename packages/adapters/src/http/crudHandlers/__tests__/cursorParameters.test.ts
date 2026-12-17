@@ -13,4 +13,16 @@ describe("HTTP cursor parameter contract", () => {
     expect(() => assertHttpPaginationParameters({ page: "2", pageSize: "10" }, "offset")).not.toThrow()
     expect(() => assertHttpPaginationParameters({ cursor: "x", limit: "10" }, "cursor")).not.toThrow()
   })
+  it("refuses page and pageSize outright when the route refuses offset parameters (CRUD()), and only then", () => {
+    for (const raw of [{ page: "2" }, { pageSize: "5" }, { page: "1", pageSize: "5" }, { limit: "5", page: "1" }, { cursor: "x", pageSize: "5" }]) {
+      expect(() => assertHttpPaginationParameters(raw, "cursor", true)).toThrow(/Fix: use limit with cursor or before/)
+      expect(() => assertHttpPaginationParameters(raw, "cursor", true)).toThrow(/not accepted by a cursor-paginated list/)
+    }
+    expect(() => assertHttpPaginationParameters({ page: "2" }, "cursor", false)).not.toThrow()
+    expect(() => assertHttpPaginationParameters({ page: "2" }, "cursor")).not.toThrow()
+    expect(() => assertHttpPaginationParameters({ page: "2", pageSize: "3" }, "offset", true)).not.toThrow()
+    expect(() => assertHttpPaginationParameters({ limit: "5" }, "cursor", true)).not.toThrow()
+    expect(() => assertHttpPaginationParameters({ cursor: "x", limit: "5" }, "cursor", true)).not.toThrow()
+    expect(() => assertHttpPaginationParameters({}, "cursor", true)).not.toThrow()
+  })
 })

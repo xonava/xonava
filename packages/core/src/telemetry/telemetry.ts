@@ -36,7 +36,7 @@ export const TELEMETRY_REDACTED = "[REDACTED]"
  * Key fragments that mark a log attribute as secret. Keys are compared
  * case-insensitively with `_`, `-`, `.` and spaces removed, and a key matches
  * when it contains any fragment: password, passwd, secret, token (claimToken,
- * accessToken, refresh_token...), authorization, cookie, apikey (apiKey,
+ * accessToken, refresh_token...; not token counts such as maxTokens, see isSensitiveTelemetryKey), authorization, cookie, apikey (apiKey,
  * api_key), credential, privatekey, sessionid, session, jwt, bearer,
  * signature. Matching values are replaced by TELEMETRY_REDACTED whatever their
  * type. The match is deliberately broad: over-redacting an operational
@@ -76,12 +76,54 @@ function telemetryKeySegments(key: string): string[] {
   return (spaced + key.slice(copied)).toLowerCase().split(/[\s_.-]+/)
 }
 
-/** Whether a telemetry attribute key names a secret (see SENSITIVE_TELEMETRY_KEY_PATTERNS and SENSITIVE_TELEMETRY_KEY_SEGMENTS). */
-export function isSensitiveTelemetryKey(key: string): boolean {
+/**
+ * Words that make a `token`/`tokens` key a count, size or limit of language-model or lexer tokens (maxTokens, tokenCount,
+ * tokensUsed, totalTokens, inputTokens, token_limit) rather than a credential.
+ */
+export const TELEMETRY_TOKEN_COUNT_WORDS: readonly string[] = Object.freeze(["max", "min", "count", "counts", "total", "used", "usage", "limit", "limits", "remaining", "budget", "num", "number", "input", "output", "prompt", "completion", "cached", "reasoning"])
+
+/** Words that say a key holds the token itself (maxTokenValue, countTokenHash): they veto the count reading whatever else the key says. */
+const TELEMETRY_TOKEN_VALUE_WORDS: readonly string[] = Object.freeze(["value", "values", "hash", "id", "key", "text", "string", "raw", "data", "body", "secret", "plain", "plaintext"])
+
+/** Whether the words of a key containing `token` make it a count: each such word is exactly `token`/`tokens`, a count word is present and no word says the key holds the token itself. */
+function isTokenCountKey(segments: readonly string[]): boolean {
+  let hasToken = false
+  let hasCountWord = false
+  for (const segment of segments) {
+    if (segment.includes("token")) {
+      if (segment !== "token" && segment !== "tokens") return false
+      hasToken = true
+    } else if (TELEMETRY_TOKEN_VALUE_WORDS.includes(segment)) return false
+    else if (TELEMETRY_TOKEN_COUNT_WORDS.includes(segment)) hasCountWord = true
+  }
+  return hasToken && hasCountWord
+}
+
+function sensitiveKeyClassification(key: string): "secret" | "token-count" | "none" {
   const text = String(key)
   const normalized = text.toLowerCase().replace(/[\s_.-]/g, "")
-  if (SENSITIVE_TELEMETRY_KEY_PATTERNS.some((pattern) => normalized.includes(pattern))) return true
-  return telemetryKeySegments(text).some((segment) => SENSITIVE_TELEMETRY_KEY_SEGMENTS.includes(segment))
+  // Every fragment other than `token` decides on its own, so `sessionTokenCount` and `secretTokens` stay secret.
+  if (SENSITIVE_TELEMETRY_KEY_PATTERNS.some((pattern) => pattern !== "token" && normalized.includes(pattern))) return "secret"
+  const segments = telemetryKeySegments(text)
+  if (segments.some((segment) => SENSITIVE_TELEMETRY_KEY_SEGMENTS.includes(segment))) return "secret"
+  if (!normalized.includes("token")) return "none"
+  return isTokenCountKey(segments) ? "token-count" : "secret"
+}
+
+/**
+ * Whether a telemetry attribute key names a secret (see SENSITIVE_TELEMETRY_KEY_PATTERNS and SENSITIVE_TELEMETRY_KEY_SEGMENTS).
+ * A key containing `token` is a secret unless it is a token count: split into words, every word containing `token` is
+ * exactly `token` or `tokens` and another word is one of TELEMETRY_TOKEN_COUNT_WORDS. Such a key is not secret as a key, but
+ * boundedTelemetryAttributes still redacts it when its value is not a number.
+ */
+export function isSensitiveTelemetryKey(key: string): boolean {
+  return sensitiveKeyClassification(key) === "secret"
+}
+
+/** Whether the value under this key must be replaced: a secret key, or a token-count key holding anything but a number. */
+function redactsTelemetryValue(key: string, value: unknown): boolean {
+  const classification = sensitiveKeyClassification(key)
+  return classification === "secret" || (classification === "token-count" && typeof value !== "number")
 }
 
 function boundedTelemetryString(value: string): string {
@@ -113,7 +155,7 @@ export function boundedTelemetryAttributes(message: string, data?: Readonly<Reco
       if (count >= MAX_TELEMETRY_LOG_ATTRIBUTES) break
       if (key === "message" || key.length > 64) continue
       const value = data[key]
-      if (isSensitiveTelemetryKey(key) && (typeof value === "string" || typeof value === "boolean" || typeof value === "number" || value instanceof Date)) output[key] = TELEMETRY_REDACTED
+      if (redactsTelemetryValue(key, value) && (typeof value === "string" || typeof value === "boolean" || typeof value === "number" || value instanceof Date)) output[key] = TELEMETRY_REDACTED
       else if (typeof value === "string") output[key] = boundedTelemetryString(value)
       else if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))) output[key] = value
       else if (value instanceof Date && Number.isFinite(value.getTime())) output[key] = value.toISOString()

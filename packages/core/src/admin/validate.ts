@@ -25,7 +25,7 @@ const SHAPES: Readonly<Record<AdminActionName, Shape>> = Object.freeze({
   "jobs.cancel": { required: ["jobId"], optional: ["scope", "reason", "force", "confirm"] },
   "jobs.prune": { required: ["olderThanMs"], optional: PRUNE_OPTIONAL },
   "jobs.prune-progress": { required: [], optional: PRUNE_OPTIONAL },
-  "workflows.list": { required: [], optional: ["status", "workflowType", "scope", "limit", "cursor", "includeVariables"] },
+  "workflows.list": { required: [], optional: ["status", "workflowType", "workflowVersion", "scope", "limit", "cursor", "includeVariables"] },
   "workflows.get": { required: ["instanceId"], optional: ["includeVariables"] },
   "workflows.retry": { required: ["instanceId"], optional: ["confirm"] },
   "workflows.cancel": { required: ["instanceId"], optional: ["confirm"] },
@@ -104,6 +104,7 @@ export function parseAdminAction(input: unknown): AdminAction {
       case "scopeId": text(record, key); break
       case "cursor": asValidation(() => validateAdminPage({ cursor: record[key] as string })); break
       case "limit": if (action.includes("prune")) integer(record, key, 1, MAX_JOB_PRUNE_LIMIT); else asValidation(() => validateAdminPage({ limit: record[key] as number })); break
+      case "workflowVersion": if (typeof record[key] !== "number" || !Number.isSafeInteger(record[key]) || record[key] < 1) invalid("workflowVersion must be a positive integer. Fix: pass the definition version number, for example 2"); break
       case "toVersion": integer(record, key, 1, Number.MAX_SAFE_INTEGER); break
       case "maxBatches": integer(record, key, 1, MAX_RETENTION_BATCHES); break
       case "olderThanMs": case "publishedTtlMs": integer(record, key, 1, Number.MAX_SAFE_INTEGER); break

@@ -16,7 +16,7 @@ export type DeliveryPruneSpec =
 /** Validates a prune spec before a backend interpolates its field name into SQL. */
 export function assertDeliveryPruneSpec(spec: DeliveryPruneSpec): void {
   const valid = (spec.state === "published" && spec.timeField === "publishedAt") || (spec.state === "processed" && spec.timeField === "processedAt")
-  if (!valid || !Number.isSafeInteger(spec.ttlMs) || spec.ttlMs < 1 || !Number.isSafeInteger(spec.limit) || spec.limit < 1) throw new ConfigurationError("Invalid delivery prune spec")
+  if (!valid || !Number.isSafeInteger(spec.ttlMs) || spec.ttlMs < 1 || !Number.isSafeInteger(spec.limit) || spec.limit < 1) throw new ConfigurationError("Invalid delivery prune spec: the state, time field, ttlMs and limit must name a published or processed delivery and positive integers. Fix: prune published deliveries by publishedAt or processed deliveries by processedAt, with an integer ttlMs and limit of at least 1.")
 }
 
 /** The cutoff a prune compares stored ISO timestamps against, from the backend's clock. Stored times are toISOString(). */
@@ -46,7 +46,7 @@ export interface AtomicRecordBackend<TKey, TRecord> {
 }
 
 async function pruneWith(backend: { prune?(spec: DeliveryPruneSpec): Promise<number> }, spec: DeliveryPruneSpec): Promise<DeliveryPruneResult> {
-  if (typeof backend.prune !== "function") throw new ConfigurationError("This delivery record backend cannot prune")
+  if (typeof backend.prune !== "function") throw new ConfigurationError("This delivery record backend cannot prune, because it implements no prune operation. Fix: use a delivery record backend that implements prune, or do not call prune on this store.")
   return { deleted: await backend.prune(spec) }
 }
 
@@ -82,7 +82,7 @@ export class FencedInboxStore implements InboxPort, InboxRetentionPort {
     return this.backend.transact(key, (current, now) => { const next = renewInboxClaim(existing(current), { fence, leaseMs, now }); return { record: next, result: next } })
   }
   acknowledge<T>(key: InboxKey, fence: FencingToken, localMutation: (transaction?: unknown) => Promise<T>): Promise<{ record: InboxRecord; result: T }> {
-    if (!this.backend.transactional) throw new ConfigurationError("Transactional inbox acknowledgement is unsupported by this backend")
+    if (!this.backend.transactional) throw new ConfigurationError("Transactional inbox acknowledgement is unsupported by this backend, because it cannot run the local mutation and the acknowledgement in one transaction. Fix: acknowledge on a transactional inbox store (the PostgreSQL or MySQL one), not on this backend.")
     return this.backend.transact(key, async (current, now, _freshToken, transaction) => {
       const record = existing(current)
       // Fence before running the mutation, then transition in the same transaction.
@@ -117,7 +117,7 @@ export class FencedOutboxStore implements OutboxStore, OutboxRetentionPort, Outb
   /** Ascending store key inside the optional state and scope filters; see OutboxAdminPort. */
   async list(args: ListOutboxDeliveriesArgs): Promise<OutboxDeliveryPage> {
     const page = validateOutboxList(args)
-    if (typeof this.backend.list !== "function") throw new ConfigurationError("This delivery record backend cannot list")
+    if (typeof this.backend.list !== "function") throw new ConfigurationError("This delivery record backend cannot list, because it implements no list operation. Fix: use a delivery record backend that implements list, or do not call list on this store.")
     const rows = await this.backend.list({ ...(page.state === undefined ? {} : { state: page.state }), ...(page.scopeId === undefined ? {} : { scopeId: page.scopeId }), ...(page.cursor === undefined ? {} : { after: page.cursor }), limit: page.limit + 1 })
     const { items, nextCursor } = pageFromRows(rows, page.limit, (row) => row.key)
     return { records: items.map((row) => row.record), nextCursor }

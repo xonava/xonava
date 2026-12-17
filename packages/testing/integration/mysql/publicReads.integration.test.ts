@@ -3,7 +3,7 @@ import { afterAll, beforeAll } from "vitest"
 import mysql from "mysql2/promise"
 import { drizzle } from "drizzle-orm/mysql2"
 import { createDrizzleMySqlPersistenceProvider, DrizzleMySqlEntityRegistry, type MySqlDatabaseLike } from "@xonava/adapters/drizzle-mysql"
-import { definePublicReadSuite, prAuthorDescriptor, prPostDescriptor, publicReadSeed } from "../shared/publicReads.js"
+import { definePublicCursorSuite, definePublicReadSuite, prAuthorDescriptor, prPostDescriptor, publicReadSeed } from "../shared/publicReads.js"
 import { mysqlCertificationUrl } from "./database.js"
 
 const v = (name: string, length = 255) => varchar(name, { length })
@@ -26,3 +26,4 @@ beforeAll(async () => {
 afterAll(async () => { await pool.query("DROP TABLE IF EXISTS pr_authors"); await pool.query("DROP TABLE IF EXISTS pr_posts"); await pool.end() })
 
 definePublicReadSuite("MySQL", { provider: () => provider })
+definePublicCursorSuite("MySQL", { provider: () => provider })

@@ -201,7 +201,7 @@ export function defineWorkflowAdminScenarios(driver: WorkflowAdminDriver): void 
   const TENANT: ExecutionScope = { kind: "tenant", tenantId: "t1" }
   const OTHER: ExecutionScope = { kind: "tenant", tenantId: "t2" }
   const PLATFORM: ExecutionScope = { kind: "platform", platformKey: "default" }
-  const start = (id: string, executionScope: ExecutionScope, workflowType = "order") => store.start({ id, workflowType, workflowVersion: 1, executionScope, initialStep: "pay", variables: { amount: 1 } })
+  const start = (id: string, executionScope: ExecutionScope, workflowType = "order", workflowVersion = 1) => store.start({ id, workflowType, workflowVersion, executionScope, initialStep: "pay", variables: { amount: 1 } })
   const tenant = lazyHarness(() => adminHarness({ workflows: driver.ports }, { scope: TENANT, ...(driver.env === undefined ? {} : { env: driver.env }) }))
   const platform = lazyHarness(() => adminHarness({ workflows: driver.ports }, { scope: PLATFORM, ...(driver.env === undefined ? {} : { env: driver.env }) }))
 
@@ -215,6 +215,30 @@ export function defineWorkflowAdminScenarios(driver: WorkflowAdminDriver): void 
     expect(await store.commit({ instanceId: id, revision: claim!.instance.revision, fence: claim!.fence }, next)).toBe(true)
     return next
   }
+
+  it(`workflows list filters by exact definition version, alone and with the other filters (${driver.label})`, async () => {
+    await driver.reset()
+    await start("wf-1", TENANT, "order", 1); await start("wf-2", TENANT, "order", 2); await start("wf-3", TENANT, "refund", 2)
+    await start("wf-4", OTHER, "order", 2); await start("wf-5", TENANT, "order", 3); await start("wf-6", PLATFORM, "order", 2)
+    const ids = async (action: Record<string, unknown>) => ((await platform.run({ action: "workflows.list", ...action })) as { rows: { id: string }[] }).rows.map((row) => row.id)
+    expect(await ids({ workflowVersion: 1 })).toEqual(["wf-1"])
+    expect(await ids({ workflowVersion: 2 })).toEqual(["wf-2", "wf-3", "wf-4", "wf-6"])
+    expect(await ids({ workflowVersion: 3 })).toEqual(["wf-5"])
+    expect(await ids({ workflowVersion: 4 })).toEqual([])
+    expect(await ids({ workflowVersion: 2, workflowType: "order" })).toEqual(["wf-2", "wf-4", "wf-6"])
+    expect(await ids({ workflowVersion: 2, scope: TENANT })).toEqual(["wf-2", "wf-3"])
+    expect(await ids({ workflowVersion: 2, scope: TENANT, workflowType: "refund" })).toEqual(["wf-3"])
+    expect(await ids({ workflowVersion: 2, status: "failed" })).toEqual([])
+    // paged: the cursor and the version filter agree
+    const first = await platform.run({ action: "workflows.list", workflowVersion: 2, limit: 2 }) as { rows: { id: string; workflowVersion: number }[]; pageInfo: { nextCursor: string | null } }
+    expect(first.rows.map((row) => row.id)).toEqual(["wf-2", "wf-3"]); expect(first.rows.every((row) => row.workflowVersion === 2)).toBe(true)
+    expect(await ids({ workflowVersion: 2, limit: 2, cursor: first.pageInfo.nextCursor! })).toEqual(["wf-4", "wf-6"])
+    // a tenant operator still sees its own tenant only
+    expect(((await tenant.run({ action: "workflows.list", workflowVersion: 2 })) as { rows: { id: string }[] }).rows.map((row) => row.id)).toEqual(["wf-2", "wf-3"])
+    // a hostile value never reaches the store as SQL
+    for (const workflowVersion of ["2 OR 1=1", "2; DROP TABLE x", 0, 2.5]) await expect(platform.run({ action: "workflows.list", workflowVersion } as never)).rejects.toMatchObject({ code: "VALIDATION_ERROR" })
+    expect(await ids({ workflowVersion: 2 })).toEqual(["wf-2", "wf-3", "wf-4", "wf-6"])
+  })
 
   it(`workflows list filters by status, type and exact scope and pages by id (${driver.label})`, async () => {
     await driver.reset()

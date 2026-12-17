@@ -13,6 +13,8 @@ An operator action lists, inspects, retries, cancels or prunes jobs, workflow in
 | outbox | `outbox.list`, `outbox.get` | `outbox.retry`, `outbox.prune`, `outbox.prune-table` |
 | schema | `schema.status` | `schema.apply` |
 
+`workflows.list` accepts the optional filters `status`, `workflowType`, `workflowVersion`, `scope`, `limit` and `cursor`; `workflowVersion` MUST be a positive safe integer, is matched exactly against the instance's stored definition version by the store's list path (the same path as the other filters, on every store), and is refused with a validation failure otherwise (CLI: `--version <n>`). Filters combine with AND.
+
 An action is a plain object with an `action` name and the fields of that action. An implementation MUST validate it before anything runs and MUST refuse, with a validation failure, an unknown action, an unknown or missing field, a malformed value, and a changing action whose `confirm` is not exactly `true`. Confirmation is part of the action, not of a front end: a caller that omits it is refused whatever tool it is.
 
 ## Authorization and identity

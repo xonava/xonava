@@ -122,18 +122,18 @@ function sortedCopy(values: readonly string[] | undefined): readonly string[] {
 export function compileInvariantManifest(input: CompileInvariantManifestInput): OperationInvariantManifest {
   const runners = new Map<string, AnyOperationRunner>()
   for (const runner of input.operations) {
-    if (runners.has(runner.key)) fail(`duplicate operation runner for ${runner.key}`)
+    if (runners.has(runner.key)) fail(`duplicate operation runner for ${runner.key}, so the manifest would describe the operation twice. Fix: pass one runner per operation key.`)
     runners.set(runner.key, runner)
   }
   const planOperations = input.plan.definitions.operations
-  for (const key of runners.keys()) if (!planOperations.has(key)) fail(`operation runner ${key} is not in the compiled plan`)
-  for (const key of planOperations.keys()) if (!runners.has(key)) fail(`no operation runner for compiled operation ${key}`)
+  for (const key of runners.keys()) if (!planOperations.has(key)) fail(`operation runner ${key} is not in the compiled plan, so its guarantees would go undescribed. Fix: define the operation in the plan, or remove the runner.`)
+  for (const key of planOperations.keys()) if (!runners.has(key)) fail(`no operation runner for compiled operation ${key}, so its guarantees would be undescribed or defaulted. Fix: pass a runner for the operation.`)
 
   const entries: InvariantManifestEntry[] = []
   const bound = new Set<string>()
   for (const route of input.plan.routes.values()) {
     const runner = runners.get(route.operationKey)
-    if (!runner) fail(`no operation runner for route ${route.routeKey}`)
+    if (!runner) fail(`no operation runner for route ${route.routeKey}, so the route's guarantees would be undescribed or defaulted. Fix: pass a runner for the operation the route binds.`)
     bound.add(route.operationKey)
     entries.push({
       id: `route:${route.routeKey}`,
@@ -268,19 +268,19 @@ function collectDifferences(path: string, actual: unknown, expected: unknown, ou
  * has no string id, two entries with one id, or a value canonical JSON rejects (a function, NaN, undefined in an array).
  */
 function wellFormedExpectedEntries(expected: unknown): readonly InvariantManifestEntry[] {
-  if (!isPlainObject(expected) || !isPlainObject(expected.framework) || !Array.isArray(expected.entries)) fail("expected invariant manifest is malformed")
+  if (!isPlainObject(expected) || !isPlainObject(expected.framework) || !Array.isArray(expected.entries)) fail("expected invariant manifest is malformed: it must be an object with a framework object and an entries array. Fix: pass the manifest JSON that compileInvariantManifest produced.")
   try {
     canonicalJsonString(expected)
   } catch {
-    fail("expected invariant manifest is malformed")
+    fail("expected invariant manifest is malformed: it holds a value canonical JSON rejects (a function, NaN or undefined in an array). Fix: pass the manifest JSON that compileInvariantManifest produced.")
   }
   const ids = new Set<string>()
   for (const entry of expected.entries) {
-    if (!isPlainObject(entry) || typeof entry.id !== "string") fail("expected invariant manifest is malformed")
-    if (ids.has(entry.id)) fail("expected invariant manifest is malformed")
+    if (!isPlainObject(entry) || typeof entry.id !== "string") fail("expected invariant manifest is malformed: an entry is not an object with a string id. Fix: pass the manifest JSON that compileInvariantManifest produced.")
+    if (ids.has(entry.id)) fail("expected invariant manifest is malformed: two entries share one id, so the comparison would be ambiguous. Fix: pass the manifest JSON that compileInvariantManifest produced, with unique entry ids.")
     ids.add(entry.id)
   }
-  if (expected.manifestVersion !== INVARIANT_MANIFEST_VERSION) fail("expected invariant manifest version is unsupported")
+  if (expected.manifestVersion !== INVARIANT_MANIFEST_VERSION) fail("expected invariant manifest version is unsupported, so it cannot be compared with the actual manifest. Fix: regenerate the stored manifest with this framework version.")
   return expected.entries as readonly InvariantManifestEntry[]
 }
 
@@ -307,6 +307,6 @@ export function assertInvariantManifest(actual: OperationInvariantManifest, expe
     for (const field of fields) differences.push(`${id}${field}`)
   }
   if (differences.length > 0) {
-    fail(`invariant manifest drift (${differences.length} ${differences.length === 1 ? "difference" : "differences"}):\n${differences.map(item => `- ${item}`).join("\n")}`)
+    fail(`invariant manifest drift (${differences.length} ${differences.length === 1 ? "difference" : "differences"}):\n${differences.map(item => `- ${item}`).join("\n")}\nFix: review the listed differences, then fix the code or regenerate the stored manifest if the change is intended.`)
   }
 }

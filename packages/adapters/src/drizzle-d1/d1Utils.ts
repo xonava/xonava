@@ -47,7 +47,7 @@ export function d1ColumnKey(table: AnySQLiteTable, column: AnyColumn, fallback?:
   for (const [key, candidate] of Object.entries(columns)) if (candidate === column) return key
   for (const [key, candidate] of Object.entries(columns)) if (candidate.name === column.name) return key
   if (fallback !== undefined) return fallback
-  throw new ConfigurationError("Mapped column is not declared on its table")
+  throw new ConfigurationError("Mapped column is not declared on its table, so its property key cannot be resolved. Fix: map only columns declared on that table, or pass an explicit fallback key.")
 }
 
 function mapsDatesItself(column: AnyColumn): boolean {
@@ -81,6 +81,6 @@ export function d1ColumnCutoff(column: AnyColumn, olderThanMs: number, unsupport
     // A plain integer column is epoch milliseconds; a drizzle integer timestamp is milliseconds unless its mode is seconds.
     case "SQLiteInteger":
     case "SQLiteTimestamp": return (column as { mode?: string }).mode === "timestamp" ? sql`(${epochMs} / 1000)` : epochMs
-    default: throw new ConfigurationError(unsupported)
+    default: throw new ConfigurationError(`${unsupported}, but the column type is ${column.columnType}, which has no cutoff encoding. Fix: declare the column as a text, integer or timestamp column.`)
   }
 }

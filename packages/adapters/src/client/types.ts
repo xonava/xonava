@@ -137,14 +137,23 @@ export interface CrudDefaultListQuery {
  */
 export type CrudRecord<TRow> = { readonly [K in keyof TRow]?: TRow[K] | string }
 
+/** The paging state of a cursor page. A cursor is opaque: send it back unchanged, to the same route, with the same filters, `fields` and sorting. */
+export interface CrudCursorPageInfo {
+  readonly kind: "cursor"
+  readonly startCursor?: string
+  readonly endCursor?: string
+  readonly hasNextPage: boolean
+  readonly hasPreviousPage: boolean
+}
+
 export interface CrudPage<TRow, TRelations extends object = object> {
   readonly rows: readonly CrudRecordWith<TRow, TRelations>[]
   /** Offset pages only. */
   readonly rowCount?: number
   readonly page: number
   readonly pageSize: number
-  /** Cursor pagination state, when the route paginates by cursor. */
-  readonly pageInfo?: { readonly kind: string; readonly [key: string]: unknown }
+  /** Cursor paging state; present on a route that paginates by cursor. Pass `endCursor` as `cursor` for the next page and `startCursor` as `before` for the previous one. */
+  readonly pageInfo?: CrudCursorPageInfo
 }
 
 /** The body of a create or update the caller may not read back: the write was applied. */

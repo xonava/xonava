@@ -18,7 +18,7 @@ export interface JobProgressFenceColumns {
 const DEFAULT_FENCE_COLUMNS: JobProgressFenceColumns = { id: "id", workerId: "worker_id", claimToken: "claim_token", attempt: "attempt", leaseExpiresAt: "lease_expires_at" }
 
 function quotedColumn(name: unknown, label: string): string {
-  if (typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(name)) throw new ConfigurationError(`Unsafe or missing PostgreSQL column name for job progress '${label}'`)
+  if (typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(name)) throw new ConfigurationError(`Unsafe or missing PostgreSQL column name for job progress '${label}': it is interpolated into SQL, so it must be a plain identifier. Fix: configure '${label}' with a column name of letters, digits and underscores (at most 63 characters, not starting with a digit).`)
   return `"${name}"`
 }
 

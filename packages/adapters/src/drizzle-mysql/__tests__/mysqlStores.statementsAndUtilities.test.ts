@@ -158,7 +158,32 @@ describe("MySQL sequence and job progress statements", () => {
   it("allocates a sequence value with exact SQL and parameters", async () => {
     const scripted = createScriptedMySqlPool(() => ({ insertId: 1 }))
     expect(await new DrizzleMySqlSequenceStore(scripted.pool as never).next("s" as never, "invoice", "2026")).toBe(1)
-    expect(scripted.calls).toEqual([{ via: "pool", sql: "INSERT INTO `sequences`(scope_id,name,period,value) VALUES(?,?,?,LAST_INSERT_ID(1)) ON DUPLICATE KEY UPDATE value=LAST_INSERT_ID(value+1)", params: ["s", "invoice", "2026"] }])
+    expect(scripted.calls).toEqual([{ via: "pool", sql: "INSERT INTO `sequences`(scope_id,name,period,value) VALUES(?,?,?,LAST_INSERT_ID(1)) ON DUPLICATE KEY UPDATE value=LAST_INSERT_ID(IF(value=18446744073709551615,1,value+1))", params: ["s", "invoice", "2026"] }])
+  })
+
+  it("with a provisioning connection, creates a missing row outside the transaction, then updates the committed row inside it", async () => {
+    const provision = createScriptedMySqlPool((call) => (call.sql.startsWith("SELECT") ? [] : { affectedRows: 1 }))
+    const transaction = createScriptedMySqlPool(() => ({ insertId: 1, affectedRows: 1 }))
+    expect(await new DrizzleMySqlSequenceStore(transaction.pool as never, { provision: provision.pool as never }).next("s" as never, "invoice", "2026")).toBe(1)
+    const where = "scope_hash=UNHEX(SHA2(?,256)) AND scope_id=? AND name=? AND period=?"
+    expect(provision.calls).toEqual([
+      { via: "pool", sql: `SELECT 1 AS present FROM \`sequences\` WHERE ${where} LIMIT 1`, params: ["s", "s", "invoice", "2026"] },
+      { via: "pool", sql: "INSERT IGNORE INTO `sequences`(scope_id,name,period,value) VALUES(?,?,?,18446744073709551615)", params: ["s", "invoice", "2026"] },
+    ])
+    expect(transaction.calls).toEqual([{ via: "pool", sql: `UPDATE \`sequences\` SET value=LAST_INSERT_ID(IF(value=18446744073709551615,1,value+1)) WHERE ${where}`, params: ["s", "s", "invoice", "2026"] }])
+  })
+
+  it("with a provisioning connection, does not insert an existing row, and fails closed when the update matches no row", async () => {
+    const present = createScriptedMySqlPool(() => [{ present: 1 }])
+    const transaction = createScriptedMySqlPool(() => ({ insertId: 5, affectedRows: 1 }))
+    expect(await new DrizzleMySqlSequenceStore(transaction.pool as never, { provision: present.pool as never }).next("s" as never, "invoice", "2026")).toBe(5)
+    expect(present.calls.map((call) => call.sql.split(" ")[0])).toEqual(["SELECT"])
+    const vanished = createScriptedMySqlPool(() => ({ insertId: 0, affectedRows: 0 }))
+    await expect(new DrizzleMySqlSequenceStore(vanished.pool as never, { provision: present.pool as never }).next("s" as never, "invoice", "2026")).rejects.toThrow("MySQL sequence allocation failed")
+  })
+
+  it("never returns the unallocated marker or a non-positive value", async () => {
+    for (const insertId of [0, undefined, 2 ** 60]) await expect(new DrizzleMySqlSequenceStore(createScriptedMySqlPool(() => ({ insertId })).pool as never).next("s" as never, "invoice", "2026")).rejects.toThrow("MySQL sequence allocation failed")
   })
 
   const fence = { jobId: "j1", fence: jobFence("j1", "w1", "tok"), attempt: 2 }
@@ -423,7 +448,7 @@ describe("MySQL collation and session assertions", () => {
   it("rejects unsafe table or column identifiers with the exact message before querying", async () => {
     for (const [table, columns] of [["bad table", ["ok"]], [" ok", ["ok"]], ["ok ", ["ok"]], ["ok", ["bad col"]], ["ok", [" a"]], ["ok", ["a "]], ["ok", ["fine", "a-b"]], ["", ["a"]], ["ok", [""]], ["t\n", ["a"]]] as const) {
       const f = recording([])
-      await expect(assertMySqlBinaryCollation(f.db, table, columns)).rejects.toThrow(new ConfigurationError("Unsafe MySQL identifier"))
+      await expect(assertMySqlBinaryCollation(f.db, table, columns)).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe MySQL identifier") }))
       expect(f.calls).toEqual([])
     }
   })
@@ -439,7 +464,7 @@ describe("MySQL collation and session assertions", () => {
     await assertMySqlBinaryCollation(f.db, "tbl", ["a"], { database: "other_db" })
     expect(f.calls[0]!.params).toEqual(["other_db", "tbl", "a"])
     const g = recording([])
-    await expect(assertMySqlBinaryCollation(g.db, "tbl", ["a"], { database: "bad db" })).rejects.toThrow(new ConfigurationError("Unsafe MySQL identifier"))
+    await expect(assertMySqlBinaryCollation(g.db, "tbl", ["a"], { database: "bad db" })).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe MySQL identifier") }))
     expect(g.calls).toEqual([])
   })
 
@@ -462,10 +487,10 @@ describe("MySQL collation and session assertions", () => {
 
 describe("MySQL identifiers", () => {
   it("names what was rejected without echoing it", () => {
-    expect(() => mysqlIdentifier("bad name")).toThrow(new ConfigurationError("Unsafe MySQL identifier"))
-    expect(() => mysqlIdentifier("bad name", "table name")).toThrow(new ConfigurationError("Unsafe MySQL table name"))
-    expect(() => mysqlQualifiedTable("ok", "bad db")).toThrow(new ConfigurationError("Unsafe MySQL database name"))
-    expect(() => mysqlQualifiedTable("bad t")).toThrow(new ConfigurationError("Unsafe MySQL table name"))
+    expect(() => mysqlIdentifier("bad name")).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe MySQL identifier") }))
+    expect(() => mysqlIdentifier("bad name", "table name")).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe MySQL table name") }))
+    expect(() => mysqlQualifiedTable("ok", "bad db")).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe MySQL database name") }))
+    expect(() => mysqlQualifiedTable("bad t")).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe MySQL table name") }))
     expect(mysqlQualifiedTable("ok", "app")).toBe("`app`.`ok`")
     expect(mysqlQualifiedTable("ok")).toBe("`ok`")
   })
@@ -483,15 +508,15 @@ describe("MySQL identifiers", () => {
   })
 
   it("reports unknown overrides with a sanitized, truncated key", () => {
-    expect(() => resolveMySqlTableNames(defaults, { tables: { nope: "x" } } as never)).toThrow(new ConfigurationError('Unknown MySQL table override "nope"'))
-    expect(() => resolveMySqlTableNames(defaults, { tables: { "a-b`; DROP": "x" } } as never)).toThrow(new ConfigurationError('Unknown MySQL table override "abDROP"'))
-    expect(() => resolveMySqlTableNames(defaults, { tables: { [`z${"y".repeat(80)}`]: "x" } } as never)).toThrow(new ConfigurationError(`Unknown MySQL table override "z${"y".repeat(63)}"`))
+    expect(() => resolveMySqlTableNames(defaults, { tables: { nope: "x" } } as never)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining('Unknown MySQL table override "nope"') }))
+    expect(() => resolveMySqlTableNames(defaults, { tables: { "a-b`; DROP": "x" } } as never)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining('Unknown MySQL table override "abDROP"') }))
+    expect(() => resolveMySqlTableNames(defaults, { tables: { [`z${"y".repeat(80)}`]: "x" } } as never)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(`Unknown MySQL table override "z${"y".repeat(63)}"`) }))
     expect(() => resolveMySqlTableNames(defaults, { tables: { toString: "x" } } as never)).toThrow('Unknown MySQL table override "toString"')
   })
 
   it("validates each override and database, and returns frozen tables", () => {
-    expect(() => resolveMySqlTableNames(defaults, { tables: { a: "bad name" } })).toThrow(new ConfigurationError("Unsafe MySQL table name"))
-    expect(() => resolveMySqlTableNames(defaults, { database: "bad db" })).toThrow(new ConfigurationError("Unsafe MySQL database name"))
+    expect(() => resolveMySqlTableNames(defaults, { tables: { a: "bad name" } })).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe MySQL table name") }))
+    expect(() => resolveMySqlTableNames(defaults, { database: "bad db" })).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe MySQL database name") }))
     const resolved = resolveMySqlTableNames(defaults, { database: "app", tables: { b: "custom" } })
     expect(resolved).toEqual({ database: "app", tables: { a: "alpha", b: "custom" } })
     expect(Object.isFrozen(resolved.tables)).toBe(true)
@@ -561,7 +586,7 @@ describe("MySQL outbox sink guards", () => {
   it("does not let the mapper override any framework-owned column", async () => {
     for (const field of ["id", "tenantId", "idempotencyScope", "idempotencyKey", "eventFingerprint"]) {
       const scripted = createScriptedDb("mysql", () => [])
-      await expect(new DrizzleMySqlOutboxSink(scripted.db as never, full, () => ({ [field]: "forged" })).append(record)).rejects.toThrow(new ConfigurationError(`Outbox mapper cannot override the framework-owned ${field}`))
+      await expect(new DrizzleMySqlOutboxSink(scripted.db as never, full, () => ({ [field]: "forged" })).append(record)).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(`Outbox mapper cannot override the framework-owned ${field}`) }))
       expect(scripted.ops).toEqual([])
     }
   })

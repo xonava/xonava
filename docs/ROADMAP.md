@@ -130,6 +130,12 @@ the default since 0.4.3, so 0.5.0 changes nothing for them.
   A deprecated path lives for one minor release at most.
 - **Release evidence.** A changeset, the API manifest and [export reference](reference/package-exports.md) updated,
   [known limitations](KNOWN-LIMITATIONS.md) updated, and a green release check on PostgreSQL, MySQL and D1.
+- **Publish what users receive.** A merged PR that changes what npm delivers (package code, types, a package README,
+  the `xonava` command) is released as a patch right away; changes to CI, tests or repository docs ride with the next
+  release.
+- **The publish runs the full release check again**, with fresh differential seeds, even right after the release PR's
+  own checks passed. A second run explores cases the first did not (0.8.2's caught a reference-model tie that way). This
+  stays until `1.0`.
 
 ## 0.6.0 — Execution contract
 
@@ -191,14 +197,46 @@ and a refusal says what to change. Each theme is additive; nothing in core's gua
 | **Refusals that say what to change** | Refusal messages are written one at a time. | Every refusal names what was refused, why, and the change that fixes it, enforced by a test over the error catalogue. |
 | **Getting started and examples** | The getting-started guide is written for contributors. | An application developer's guide from an empty folder to a secured endpoint, and runnable example applications (Hono with PostgreSQL, Cloudflare Workers with D1) built and tested in CI. |
 
+## Next: 0.8.3 — small limitation fixes
+
+Patch items from [known limitations](KNOWN-LIMITATIONS.md), each additive or a bug fix:
+
+| Item | Today | Change |
+|---|---|---|
+| Public-read cursors | Cursor pagination is not wired through `CRUD()` for public reads. | Public list routes accept cursors like authenticated ones. |
+| D1 primary-key violation | Surfaces as a `PersistenceError` with `classification: "unique_violation"`. | A `ConflictError`, as on PostgreSQL and MySQL and for unique indexes on D1. |
+| Telemetry redaction | The `token` key pattern also redacts keys such as `maxTokens`. | Match token-like keys without the false positives. |
+| MySQL first sequence allocation | Concurrent first allocations of one key can deadlock (retry is the workaround). | Pre-create the counter row so the deadlock cannot occur. |
+| `xonava workflows list` | No filter by definition version. | A `--version` filter. |
+| Schedules | No framework create path; the host writes the `authority` column. | A schedule creation API that issues the authority. |
+| Legacy refusal messages | 109 messages without a `Fix:` clause (baseline). | Shrink the baseline. |
+
+Documentation in the same window: move the upgrade sections out of the known-limitations page into an upgrading guide.
+
 ## After 0.8.1
 
-Ordered by value once the hardening is done:
+`0.x` minors continue after 0.9 (0.10, 0.11 and on) until the framework is stable; there is no jump to `1.0` after any
+particular minor. The order below is by value and can change; each item becomes a minor (or part of one) when it is
+planned in detail.
 
 - **Differentiators (0.9).** Authorized live queries fed by the outbox, PostgreSQL row-level security generated from ABAC
   policies, a libSQL adapter, compiled predicates and indexed policy bundles with published benchmarks.
-- **1.0.** Frozen persistence schemas and wire formats, API reports in CI, an external review of the ABAC compiler,
-  and migration guides.
+- **Enterprise business features.** Approvals (maker-checker: a proposed change held unapplied, separation of duties
+  enforced by policy, re-authorization and an optimistic-concurrency check when it is applied, N-of-M rules, one audit
+  chain, and a gate that refuses direct writes to an entity that requires approval); business-data retention and legal
+  hold; data-subject erasure and export; implementations behind the `quota` and `business-calendar` contracts (database
+  quota stores; working hours, holidays and time zones); a money type (amount plus ISO currency); field-level encryption
+  through durable codecs; notifications fed by the outbox; localisation of messages.
+- **Closing known limitations.** End-to-end trace context through jobs, workflows, schedules and HTTP; certificate sets
+  for the temporal, sequence, delivery, job, schedule and workflow stores, and evidence from a deployed D1; session
+  tokens for replica reads; a wider route-contract subset (array query parameters, 204, non-JSON bodies, `oneOf`,
+  response headers); smaller items listed in [known limitations](KNOWN-LIMITATIONS.md).
+- **Documentation.** A guide for every capability that has only a specification, a documentation site with search and
+  versions, a generated API reference, a security and architecture overview for evaluators, upgrade guides moved out of
+  the known-limitations page, and cookbook scenarios.
+
+**`1.0`** comes when the framework is stable, not after a set number of minors: frozen persistence schemas and wire
+formats, API reports in CI, an external review of the ABAC compiler, and migration guides.
 
 ## Non-goals
 

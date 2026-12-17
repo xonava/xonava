@@ -89,3 +89,35 @@ test("an unclassified error class is reported until it is classified", async () 
 test("the refusal and outcome classes do not overlap", () => {
   for (const name of REFUSAL_CLASSES) assert.equal(OUTCOME_CLASSES.has(name), false, name)
 })
+
+test("a same-file helper that throws its parameter is checked at its call sites", async () => {
+  const found = await project(`
+    function fail(message: string): never { throw new ConfigurationError(message) }
+    fail("The widget is broken")
+    fail(\`Operation \${key} refused: it has no authorizer, so anyone could call it. Fix: declare authorize.\`)
+  `)
+  assert.equal(found.length, 1)
+  assert.match(found[0].text, /widget is broken/)
+})
+
+test("a message forwarded from another error is not re-checked, but its fallback is", async () => {
+  const found = await project(`
+    try { run() } catch (error) {
+      throw new ConfigurationError(error instanceof Error ? error.message : "Run failed")
+      throw new ConfigurationError(inner.message)
+    }
+  `)
+  assert.equal(found.length, 1)
+  assert.match(found[0].text, /Run failed/)
+})
+
+test("a class that composes its own message is checked at its super call", async () => {
+  const found = await project(`
+    export class D1BatchLimitExceededError extends Error {
+      constructor(details: { limit: string }) { super(\`D1 atomic batch exceeds \${details.limit}\`) }
+    }
+    throw new D1BatchLimitExceededError({ limit: "maxBatchItems" })
+  `)
+  assert.equal(found.length, 1)
+  assert.match(found[0].text, /exceeds/)
+})

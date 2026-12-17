@@ -9,7 +9,7 @@ export const MYSQL_IDENTIFIER_PATTERN=/^[A-Za-z_][A-Za-z0-9_]{0,63}$/
  * The rejected value is never echoed, so hostile configuration cannot leak into logs.
  */
 export function mysqlIdentifier(value:unknown,label="identifier"):string{
-  if(typeof value!=="string"||!MYSQL_IDENTIFIER_PATTERN.test(value))throw new ConfigurationError(`Unsafe MySQL ${label}`)
+  if(typeof value!=="string"||!MYSQL_IDENTIFIER_PATTERN.test(value))throw new ConfigurationError(`Unsafe MySQL ${label}: it is interpolated into SQL, so it must be an ASCII word of at most 64 characters. Fix: use a ${label} of letters, digits and underscores that does not start with a digit.`)
   return value
 }
 
@@ -36,7 +36,7 @@ export function resolveMySqlTableNames<TTables extends string>(defaults:Readonly
   const database=options?.database===undefined?undefined:mysqlIdentifier(options.database,"database name")
   const overrides=options?.tables??{}
   if(overrides===null||typeof overrides!=="object")throw new ConfigurationError("MySQL table overrides must be an object")
-  for(const key of Object.keys(overrides))if(!Object.prototype.hasOwnProperty.call(defaults,key))throw new ConfigurationError(`Unknown MySQL table override "${key.replace(/[^A-Za-z0-9_]/g,"").slice(0,64)}"`)
+  for(const key of Object.keys(overrides))if(!Object.prototype.hasOwnProperty.call(defaults,key))throw new ConfigurationError(`Unknown MySQL table override "${key.replace(/[^A-Za-z0-9_]/g,"").slice(0,64)}" names no table of this store. Fix: override only the table keys this store defines, or remove the entry.`)
   const tables={} as Record<TTables,string>
   for(const key of Object.keys(defaults) as TTables[]){const override=(overrides as Partial<Record<TTables,string>>)[key];tables[key]=mysqlIdentifier(override===undefined?defaults[key]:override,"table name")}
   return database===undefined?{tables:Object.freeze(tables)}:{database,tables:Object.freeze(tables)}

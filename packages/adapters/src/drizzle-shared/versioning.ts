@@ -21,7 +21,7 @@ export function assertVersionFieldIsFrameworkManaged<T>(
 ): void {
   if (entity.versionField && entity.versionField in (data as Record<string, unknown>)) {
     throw new ConfigurationError(
-      `Cannot set version field "${String(entity.versionField)}" directly; the framework auto-increments it`,
+      `Cannot set version field "${String(entity.versionField)}" directly; the framework auto-increments it. Fix: remove the version field from the written values.`,
     )
   }
 }

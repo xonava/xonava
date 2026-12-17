@@ -5,7 +5,78 @@ All notable changes to this project are documented in this file. The format foll
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
-limitations and deployment requirements.
+limitations and [docs/guides/upgrading.md](docs/guides/upgrading.md) for deployment requirements and upgrade steps.
+
+## [0.8.3] — 2026-12-17
+
+Closes seven known limitations: public reads page by cursor, schedules can be created from an operation, D1
+primary-key conflicts and MySQL first sequence allocations behave like the other databases, telemetry keeps token
+counts, `workflows list` filters by version, and every refusal message names its fix. `@xonava/adapters` now accepts
+Hono 4 and 5. No migrations; every change is additive or opt-in.
+
+### Upgrade notes
+
+1. Nothing is required. To use the new options:
+   - Cursor paging on a `CRUD()` list: declare `pagination: { strategy: "cursor", uniqueFields }` on the entity and
+     pass `cursorIntegrity` to `CRUD()`. Such a route refuses `page` and `pageSize`.
+   - MySQL sequences: build the store as `new DrizzleMySqlSequenceStore(transactionConnection, { provision: pool })`
+     so concurrent first allocations of a key cannot deadlock. Code that reads `framework_sequences` directly must
+     ignore the unallocated value `MYSQL_SEQUENCE_UNALLOCATED`.
+2. Telemetry attributes such as `maxTokens` or `gen_ai.usage.input_tokens` now keep their numbers; check dashboards or
+   filters that matched on the redacted value.
+3. Developer-facing refusal messages were reworded (classes and codes unchanged). Tests that match exact message text
+   may need updating; match on the error code instead.
+
+### Changes
+
+#### Public reads page by cursor
+
+Public list routes accept `cursor`, `before` and `limit` through `CRUD()`, on the same handler as authenticated lists,
+so projection, query limits, client-identity rate limits and cache separation apply on every page. A cursor is bound to
+its entity, filters, fields, sort, scope and exposure: one minted on a public route is refused on an authenticated route
+and the reverse. The OpenAPI document and the typed client (`CrudCursorPageInfo`) describe cursor lists.
+
+#### Create schedules from an operation
+
+`createScheduleFromOperation` creates a cron schedule whose durable execution authority the framework issues from the
+operation, like job enqueue and workflow start; the host no longer writes the `authority` column. It is idempotent by
+schedule id and refuses forged or copied authority, cross-tenant requests, unknown jobs and invalid cron expressions.
+`disableScheduleFromOperation` disables one. The PostgreSQL, MySQL and D1 schedule stores implement the new
+`ScheduleWriteStore`.
+
+#### Fixed: D1 primary-key violations are `ConflictError`
+
+A D1 error carrying `SQLITE_CONSTRAINT_PRIMARYKEY` is classified `unique_violation` and surfaces as `ConflictError`,
+as on PostgreSQL and MySQL.
+
+#### MySQL sequences without the first-allocation deadlock
+
+With a `provision` connection, `DrizzleMySqlSequenceStore` creates a missing counter row outside the allocating
+transaction, so concurrent first allocations no longer deadlock behind a rolled-back inserter. Committed numbers stay
+gapless and unique.
+
+#### Telemetry keeps token counts
+
+Keys such as `maxTokens`, `tokenCount` and `gen_ai.usage.input_tokens` keep numeric values. Credential keys
+(`accessToken`, `idToken`, `refresh_token`...) and any non-number under a count key are still redacted.
+
+#### `xonava workflows list --version`
+
+The CLI and the `workflows.list` admin operation filter workflow instances by definition version.
+
+#### Every refusal message names its fix
+
+The legacy refusal-message baseline is empty: every developer-facing refusal says what was refused, why, and how to fix
+it. The checker also follows helper functions and errors that build their own message.
+
+#### Hono 5
+
+The `@xonava/adapters` peer range for `hono` is `^4.0.0 || ^5.0.0`; CI runs the Hono adapter tests against both.
+
+#### Documentation
+
+Deployment requirements and per-version upgrade steps moved from Known limitations into a new
+[upgrading guide](docs/guides/upgrading.md).
 
 ## [0.8.2] — 2026-12-17
 
@@ -406,7 +477,7 @@ Remove the `tenant:` idempotency scope encoding. Every idempotency scope is now 
 2. During the maintenance window, before readiness, run `migrateLegacyIdempotencyScopes(pool, options?)` once per database that holds framework tables. Pass `schema` (PostgreSQL) or `database` (MySQL) and `tables: { idempotency, jobs }` when they are not the defaults, and `additionalIdempotencyTables` for custom idempotency tables.
 3. Resolve the conflicts it reports (a request that already ran under the new scope: keep the row you trust and delete the other; an unparseable scope: fix or delete it), then run it again until `conflicts` is `0`. Start the application.
 
-Known bound: a tenant HTTP write scope holds the tenant's scope id twice. On MySQL the scope must be at most 512 characters; a longer one fails the write loudly (data too long) and is never truncated. Sizing: a UUID tenant is a 100-character scope id, so with a UUID actor and subject and `orders.write` / `create` the scope is about 330 characters. PostgreSQL and D1 use unbounded `text`. See [Known limitations](docs/KNOWN-LIMITATIONS.md#upgrading-to-050-idempotency-scopes).
+Known bound: a tenant HTTP write scope holds the tenant's scope id twice. On MySQL the scope must be at most 512 characters; a longer one fails the write loudly (data too long) and is never truncated. Sizing: a UUID tenant is a 100-character scope id, so with a UUID actor and subject and `orders.write` / `create` the scope is about 330 characters. PostgreSQL and D1 use unbounded `text`. See [Known limitations](docs/guides/upgrading.md#upgrading-to-050-idempotency-scopes).
 
 #### Strict mutation authority by default
 

@@ -8,7 +8,7 @@ export class UsageError extends Error {
 
 type FlagName =
   | "status" | "type" | "scope" | "scope-id" | "limit" | "cursor" | "include-payload" | "include-variables"
-  | "yes" | "force" | "reason" | "older-than" | "ttl" | "max-batches" | "to-version" | "dry-run"
+  | "yes" | "force" | "reason" | "older-than" | "ttl" | "max-batches" | "to-version" | "version" | "dry-run"
 
 interface CommandSpec {
   readonly action: AdminActionName
@@ -29,7 +29,7 @@ const COMMANDS: Readonly<Record<string, Readonly<Record<string, CommandSpec>>>> 
     "prune-progress": { action: "jobs.prune-progress", positionals: [], flags: PRUNE_FLAGS, summary: "Delete job progress rows of finished jobs" },
   },
   workflows: {
-    list: { action: "workflows.list", positionals: [], flags: ["status", "type", "scope", "limit", "cursor", "include-variables"], summary: "List workflow instances" },
+    list: { action: "workflows.list", positionals: [], flags: ["status", "type", "version", "scope", "limit", "cursor", "include-variables"], summary: "List workflow instances" },
     get: { action: "workflows.get", positionals: ["instance-id"], flags: ["include-variables"], summary: "Show one workflow instance" },
     retry: { action: "workflows.retry", positionals: ["instance-id"], flags: ["yes"], summary: "Retry the compensation of a compensation_failed instance" },
     cancel: { action: "workflows.cancel", positionals: ["instance-id"], flags: ["yes"], summary: "Cancel a workflow instance" },
@@ -68,7 +68,7 @@ const OPTIONS = {
   config: { type: "string" }, json: { type: "boolean" }, timeout: { type: "string" }, help: { type: "boolean", short: "h" },
   status: { type: "string" }, type: { type: "string" }, scope: { type: "string" }, "scope-id": { type: "string" },
   limit: { type: "string" }, cursor: { type: "string" }, "include-payload": { type: "boolean" }, "include-variables": { type: "boolean" },
-  yes: { type: "boolean" }, force: { type: "boolean" }, reason: { type: "string" }, "older-than": { type: "string" }, ttl: { type: "string" }, "max-batches": { type: "string" }, "to-version": { type: "string" },
+  yes: { type: "boolean" }, force: { type: "boolean" }, reason: { type: "string" }, "older-than": { type: "string" }, ttl: { type: "string" }, "max-batches": { type: "string" }, "to-version": { type: "string" }, version: { type: "string" },
   "dry-run": { type: "boolean" },
 } as const
 const GLOBAL_FLAGS: readonly string[] = ["config", "json", "timeout", "help"]
@@ -133,7 +133,7 @@ export function usage(): string {
 /** Parses a command line into the validated-shape of a core admin action; the core parser validates it again. */
 export function parseCommandLine(argv: readonly string[], env: Readonly<Record<string, string | undefined>> = {}): ParsedCommand {
   let parsed: ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositionals: true; strict: true }>>
-  try { parsed = parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true }) } catch (error) { throw new UsageError(`${error instanceof Error ? error.message : "Invalid command line"} Fix: run xonava --help to see the accepted options.`) }
+  try { parsed = parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true }) } catch (error) { throw new UsageError(`The command line was refused: ${error instanceof Error ? error.message : "Invalid command line"} Fix: run xonava --help to see the accepted options.`) }
   const { values, positionals } = parsed
   if (values.help === true || positionals.length === 0) return { kind: "help", text: usage() }
   const [group, name, ...rest] = positionals
@@ -143,7 +143,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
     return { kind: "doctor", globals: globalsOf(values, env) }
   }
   const spec = group === undefined || name === undefined ? undefined : Object.hasOwn(COMMANDS, group) ? COMMANDS[group]![name] : undefined
-  if (spec === undefined || !Object.hasOwn(COMMANDS[group!]!, name!)) throw new UsageError(`Unknown command "${positionals.slice(0, 2).join(" ")}". Fix: run xonava --help to list the commands.`)
+  if (spec === undefined || !Object.hasOwn(COMMANDS[group!]!, name!)) throw new UsageError(`Unknown command "${positionals.slice(0, 2).join(" ")}" is not a xonava command, so nothing was run. Fix: run xonava --help to list the commands.`)
   if (rest.length !== spec.positionals.length) throw new UsageError(`${group} ${name} was given the wrong number of arguments. Fix: pass ${spec.positionals.length === 0 ? "no arguments" : spec.positionals.map((p) => `<${p}>`).join(" ")}.`)
   const allowed = new Set<string>([...GLOBAL_FLAGS, ...spec.flags])
   for (const flag of Object.keys(values)) if (!allowed.has(flag)) throw new UsageError(`--${flag} does not apply to ${group} ${name}. Fix: remove --${flag}, or run xonava --help to see its flags.`)
@@ -160,6 +160,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
   }
   set("status", spec.action.startsWith("outbox.") ? undefined : text("status")); set("jobType", spec.action.startsWith("jobs.") ? text("type") : undefined)
   set("workflowType", spec.action.startsWith("workflows.") ? text("type") : undefined)
+  if (text("version") !== undefined) set("workflowVersion", parseCount(text("version")!, "version"))
   set("state", spec.action.startsWith("outbox.") ? text("status") : undefined)
   const scope = text("scope")
   if (scope !== undefined) set("scope", spec.action.startsWith("jobs.") ? jobScope(scope) : executionScope(scope))

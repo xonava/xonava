@@ -120,7 +120,7 @@ export function memoryWorkflows(seed: WorkflowInstance[] = []) {
   const admin: WorkflowAdminPort = {
     list: vi.fn(async (args): Promise<WorkflowPage> => {
       const page = validateWorkflowList(args)
-      const rows = [...instances.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).filter((entry) => (page.status === undefined || entry.status === page.status) && (page.workflowType === undefined || entry.workflowType === page.workflowType) && (page.scope === undefined || (entry.executionScope.kind === page.scope.kind && (entry.executionScope as unknown as Record<string, string>)[page.scope.field] === page.scope.value)) && (page.cursor === undefined || entry.id > page.cursor))
+      const rows = [...instances.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).filter((entry) => (page.status === undefined || entry.status === page.status) && (page.workflowType === undefined || entry.workflowType === page.workflowType) && (page.workflowVersion === undefined || entry.workflowVersion === page.workflowVersion) && (page.scope === undefined || (entry.executionScope.kind === page.scope.kind && (entry.executionScope as unknown as Record<string, string>)[page.scope.field] === page.scope.value)) && (page.cursor === undefined || entry.id > page.cursor))
       const items = rows.slice(0, page.limit)
       return { instances: items, nextCursor: rows.length > page.limit ? items[items.length - 1]!.id : null }
     }),

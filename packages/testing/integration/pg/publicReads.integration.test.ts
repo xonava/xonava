@@ -3,7 +3,7 @@ import { afterAll, beforeAll } from "vitest"
 import { drizzle } from "drizzle-orm/node-postgres"
 import { integer, pgSchema, text, timestamp } from "drizzle-orm/pg-core"
 import { createDrizzlePersistenceProvider } from "@xonava/adapters/drizzle-pg"
-import { definePublicReadSuite, prAuthorDescriptor, prPostDescriptor, publicReadSeed } from "../shared/publicReads.js"
+import { definePublicCursorSuite, definePublicReadSuite, prAuthorDescriptor, prPostDescriptor, publicReadSeed } from "../shared/publicReads.js"
 import { pgCertificationUrl } from "./database.js"
 
 const SCHEMA = "public_reads_it"
@@ -25,3 +25,4 @@ beforeAll(async () => {
 afterAll(async () => { await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end() })
 
 definePublicReadSuite("PostgreSQL", { provider: () => provider })
+definePublicCursorSuite("PostgreSQL", { provider: () => provider })

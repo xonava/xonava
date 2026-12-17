@@ -16,8 +16,9 @@ describe("D1BatchLimitExceededError", () => {
     expect(error).toBeInstanceOf(Error)
     expect(error.code).toBe("D1_BATCH_LIMIT_EXCEEDED")
     expect(error.name).toBe("D1BatchLimitExceededError")
-    expect(error.message).toBe("D1 atomic batch exceeds maxBindParams: 5 > 3")
+    expect(error.message).toContain("D1 atomic batch exceeds maxBindParams: 5 > 3")
     expect(error.details).toEqual({ limit: "maxBindParams", actual: 5, maximum: 3, statementIndex: 1 })
+    expect(error.message).toContain("Fix: stage fewer or smaller statements per batch, or raise limits.maxBindParams")
   })
 })
 
@@ -37,7 +38,7 @@ describe("estimateD1Statement", () => {
   })
 
   it("rejects queries whose inspection fails or returns an unusable shape", () => {
-    const expected = new ConfigurationError("D1 atomic batch could not inspect a Drizzle query safely")
+    const expected = expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("D1 atomic batch could not inspect a Drizzle query safely") })
     expect(() => estimateD1Statement({ toSQL: () => { throw new Error("secret sql text") } })).toThrow(expected)
     for (const result of [undefined, null, {}, { sql: 5, params: [] }, { sql: "x" }, { sql: "x", params: "no" }, { params: [] }, { sql: null, params: [] }]) {
       expect(() => estimateD1Statement({ toSQL: () => result })).toThrow(expected)
@@ -53,20 +54,20 @@ describe("assertD1BatchLimits", () => {
 
   it("rejects one item too many before inspecting statements", () => {
     const error = catching(() => assertD1BatchLimits([est(99, 99), est(0, 0), est(0, 0)], limits))
-    expect(error.message).toBe("D1 atomic batch exceeds maxBatchItems: 3 > 2")
+    expect(error.message).toContain("D1 atomic batch exceeds maxBatchItems: 3 > 2")
     expect(error.details).toEqual({ limit: "maxBatchItems", actual: 3, maximum: 2 })
     expect(error.details).not.toHaveProperty("statementIndex")
   })
 
   it("rejects the first statement over the bind-parameter limit, with its index", () => {
     const error = catching(() => assertD1BatchLimits([est(3, 1), est(4, 1)], limits))
-    expect(error.message).toBe("D1 atomic batch exceeds maxBindParams: 4 > 3")
+    expect(error.message).toContain("D1 atomic batch exceeds maxBindParams: 4 > 3")
     expect(error.details).toEqual({ limit: "maxBindParams", actual: 4, maximum: 3, statementIndex: 1 })
   })
 
   it("rejects the first statement over the byte limit, with its index", () => {
     const error = catching(() => assertD1BatchLimits([est(1, 10), est(1, 11)], limits))
-    expect(error.message).toBe("D1 atomic batch exceeds maxStatementBytes: 11 > 10")
+    expect(error.message).toContain("D1 atomic batch exceeds maxStatementBytes: 11 > 10")
     expect(error.details).toEqual({ limit: "maxStatementBytes", actual: 11, maximum: 10, statementIndex: 1 })
   })
 

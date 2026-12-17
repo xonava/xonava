@@ -20,6 +20,11 @@ const minimal: Record<string, Record<string, unknown>> = {
 
 describe("parseAdminAction workflows.migrate target", () => {
   it("accepts a positive safe integer and refuses everything else at the boundary", () => {
+    expect(parseAdminAction({ action: "workflows.list", workflowVersion: 2 })).toMatchObject({ workflowVersion: 2 })
+    for (const workflowVersion of [0, -1, 1.5, "2", null, true, Number.NaN, Number.MAX_SAFE_INTEGER + 1, [2], { n: 2 }]) {
+      expect(() => parseAdminAction({ action: "workflows.list", workflowVersion }), String(workflowVersion)).toThrow(/^workflowVersion must be a positive integer\. Fix: /)
+    }
+    for (const action of ["workflows.get", "jobs.list", "workflows.migrate"]) expect(() => parseAdminAction({ action, instanceId: "w", toVersion: 2, workflowVersion: 2, confirm: true }), action).toThrow(ValidationError)
     expect(parseAdminAction({ action: "workflows.migrate", instanceId: "w", toVersion: 2, confirm: true })).toMatchObject({ toVersion: 2 })
     for (const toVersion of [0, -1, 1.5, "2", null, Number.NaN, Number.MAX_SAFE_INTEGER + 1, undefined]) {
       expect(() => parseAdminAction({ action: "workflows.migrate", instanceId: "w", toVersion, confirm: true }), String(toVersion)).toThrow(ValidationError)

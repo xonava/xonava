@@ -109,7 +109,7 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
     for (const plan of children) assertWorkflowChildPlanAdmissible(plan, { parentId, parentDepth, existingChildren: existing, planned: children.length, treeDescendants })
     for (const plan of children) {
       const inserted = await client.query(`INSERT INTO ${this.schema}.workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables,authority,parent_id,child_key,depth,root_id,settle_pending_at) VALUES ($1,$2,$3,$4,'pending',$5,$6,$7,$8,$9,$10,$11,clock_timestamp()) ON CONFLICT DO NOTHING RETURNING id`, [plan.childId, plan.workflowType, plan.workflowVersion, JSON.stringify(plan.executionScope), plan.initialStep, JSON.stringify(plan.variables), encodeStartAuthority(plan), parentId, plan.key, parentDepth + 1, rootId])
-      if (inserted.rowCount !== 1) throw new WorkflowChildError(`Child key ${plan.key} already exists for ${parentId}`, "CHILD_KEY_DUPLICATE")
+      if (inserted.rowCount !== 1) throw new WorkflowChildError(`Child key ${plan.key} already exists for ${parentId}, and a parent starts each child key only once. Fix: use a different child key, or reuse the child that already exists instead of starting it again.`, "CHILD_KEY_DUPLICATE")
     }
   }
   /**
@@ -224,6 +224,7 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
     const bind = (value: unknown) => { values.push(value); return `$${values.length}` }
     if (page.status !== undefined) where.push(`status=${bind(page.status)}`)
     if (page.workflowType !== undefined) where.push(`workflow_type=${bind(page.workflowType)}`)
+    if (page.workflowVersion !== undefined) where.push(`workflow_version=${bind(page.workflowVersion)}`)
     if (page.scope !== undefined) where.push(`execution_scope->>'kind'=${bind(page.scope.kind)} AND execution_scope->>'${page.scope.field}'=${bind(page.scope.value)}`)
     if (page.cursor !== undefined) where.push(`id>${bind(page.cursor)}`)
     const result = await this.pool.query(`SELECT * FROM ${this.schema}.workflows${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id LIMIT ${bind(page.limit + 1)}`, values)

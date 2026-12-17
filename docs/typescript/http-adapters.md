@@ -1,6 +1,6 @@
 # HTTP framework adapters
 
-The `@xonava/adapters/fastify`, `@xonava/adapters/hono`, `@xonava/adapters/express`, `@xonava/adapters/fetch`, and `@xonava/adapters/next` entry points bind the existing Fetch-based `CRUD()` and `createFrameworkWriteHandler()` handlers to Fastify 5, Hono 4, Express 5, plain Fetch runtimes (Bun, Deno, Cloudflare Workers), and the Next.js App Router. Authorization, scope resolution, validation, optimistic concurrency, rate limiting, and idempotency stay in the existing HTTP handlers.
+The `@xonava/adapters/fastify`, `@xonava/adapters/hono`, `@xonava/adapters/express`, `@xonava/adapters/fetch`, and `@xonava/adapters/next` entry points bind the existing Fetch-based `CRUD()` and `createFrameworkWriteHandler()` handlers to Fastify 5, Hono 4 or 5, Express 5, plain Fetch runtimes (Bun, Deno, Cloudflare Workers), and the Next.js App Router. Authorization, scope resolution, validation, optimistic concurrency, rate limiting, and idempotency stay in the existing HTTP handlers.
 
 Install only the framework you use. Framework dependencies are optional peers and are not imported by `@xonava/adapters` or `@xonava/adapters/http`. Express TypeScript users also need `@types/express` 5. Node adapters require Node 22 or later; Hono's entry point uses Web APIs and has no Node transport imports.
 

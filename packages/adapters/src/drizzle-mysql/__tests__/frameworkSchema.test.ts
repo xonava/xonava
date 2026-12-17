@@ -9,7 +9,7 @@ import { describeMySqlTable } from "../../__tests__/support/describeDrizzleTable
 const rejection = async (promise: Promise<unknown>, message: string) => {
   const error = await promise.then(() => undefined, (caught: unknown) => caught)
   expect(error).toBeInstanceOf(ConfigurationError)
-  expect((error as Error).message).toBe(message)
+  expect((error as Error).message).toContain(message)
 }
 
 const EXISTS = "SELECT 1 AS present FROM information_schema.TABLES WHERE TABLE_SCHEMA=COALESCE(?,DATABASE()) AND TABLE_NAME=?"
@@ -60,9 +60,9 @@ describe("MySQL framework schema", () => {
   })
 
   it("rejects unsafe names and unknown table keys", () => {
-    expect(() => createMySqlFrameworkSchema({ database: "bad-db" })).toThrow(new ConfigurationError("Unsafe MySQL database name"))
-    expect(() => createMySqlFrameworkSchema({ tables: { jobs: "bad name" } })).toThrow(new ConfigurationError("Unsafe MySQL table name"))
-    expect(() => createMySqlFrameworkSchema({ tables: { records: "records" } as never })).toThrow(new ConfigurationError("Unknown MySQL table override \"records\""))
+    expect(() => createMySqlFrameworkSchema({ database: "bad-db" })).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe MySQL database name") }))
+    expect(() => createMySqlFrameworkSchema({ tables: { jobs: "bad name" } })).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe MySQL table name") }))
+    expect(() => createMySqlFrameworkSchema({ tables: { records: "records" } as never })).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unknown MySQL table override \"records\"") }))
   })
 })
 

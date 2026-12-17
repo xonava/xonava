@@ -54,7 +54,7 @@ describe("D1 legacy idempotency scopes", () => {
 
   it("rejects unsafe identifiers without echoing them", async () => {
     const d = database(() => ({ results: [] }))
-    await expect(migrateLegacyIdempotencyScopes(d, { tables: { jobs: "j;x" } })).rejects.toThrow(new ConfigurationError("Unsafe D1 table name"))
+    await expect(migrateLegacyIdempotencyScopes(d, { tables: { jobs: "j;x" } })).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe D1 table name") }))
     expect(d.calls).toEqual([])
   })
 

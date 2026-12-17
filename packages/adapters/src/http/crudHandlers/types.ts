@@ -90,7 +90,7 @@ export interface AuditConfig {
 export type ListDefaults = { sortColumn?: string; sortDesc?: boolean }
 export type ListPaginationConfig =
   | { strategy: "offset" }
-  | { strategy: "cursor"; integrity: CursorIntegrityPort; uniqueFields: readonly string[]; nullableFields?: readonly string[]; maxCursorBytes?: number; /** Opt-in cursor lifetime in milliseconds; issued cursors then carry an integrity-protected expiry. */ cursorTtlMs?: number }
+  | { strategy: "cursor"; integrity: CursorIntegrityPort; uniqueFields: readonly string[]; nullableFields?: readonly string[]; maxCursorBytes?: number; /** Opt-in cursor lifetime in milliseconds; issued cursors then carry an integrity-protected expiry. */ cursorTtlMs?: number; /** Set by `CRUD()`: `page` and `pageSize` are refused outright on the route, even without a cursor (a direct handler user keeps the lenient default). */ refuseOffsetParameters?: boolean }
 export type OptimisticConcurrencyConfig<TRow extends SelectableRow> = {
   versionField?: keyof TRow & string
 }

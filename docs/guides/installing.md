@@ -30,7 +30,7 @@ ones you use, at the versions in the adapters' `package.json`:
 | `@xonava/adapters/drizzle-d1` | `drizzle-orm` |
 | `@xonava/adapters/express` | `express @types/express` |
 | `@xonava/adapters/fastify` | `fastify` |
-| `@xonava/adapters/hono` | `hono` |
+| `@xonava/adapters/hono` | `hono` (4 or 5) |
 | `@xonava/testing` | `vitest` |
 
 For example: `npm install drizzle-orm pg @types/pg`.

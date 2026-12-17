@@ -28,12 +28,12 @@ const MAX_SCOPE_KEY_BYTES = 100
 
 export function decodePersistedJobScope(scope: JobScope, tenantId: string | null, scopeKey: string | null = null): JobExecutionScope {
   if (scope === "tenant") {
-    if (!tenantId) throw new ConfigurationError("Persisted tenant job is missing tenant identity")
-    if (scopeKey !== null) throw new ConfigurationError("Persisted tenant job carries a platform/system key")
+    if (!tenantId) throw new ConfigurationError("Persisted tenant job is missing tenant identity, so it cannot be attributed to a tenant. Fix: repair or remove the job row (its tenant_id must be set for a tenant scope).")
+    if (scopeKey !== null) throw new ConfigurationError("Persisted tenant job carries a platform/system key, which only platform and system jobs have. Fix: repair or remove the job row (its scope_key must be NULL for a tenant scope).")
     return { kind: "tenant", tenantId }
   }
-  if (tenantId !== null) throw new ConfigurationError(`Persisted ${scope} job carries tenant identity`)
-  if (scopeKey !== null && scopeKey.trim().length === 0) throw new ConfigurationError(`Persisted ${scope} job has a blank scope key`)
+  if (tenantId !== null) throw new ConfigurationError(`Persisted ${scope} job carries tenant identity, which only tenant jobs have. Fix: repair or remove the job row (its tenant_id must be NULL for a ${scope} scope).`)
+  if (scopeKey !== null && scopeKey.trim().length === 0) throw new ConfigurationError(`Persisted ${scope} job has a blank scope key, so its platform or system key is unknown. Fix: repair or remove the job row (its scope_key must be NULL or a non-blank key).`)
   return scope === "platform"
     ? { kind: "platform", platformKey: scopeKey ?? DEFAULT_PLATFORM_KEY }
     : { kind: "system", systemKey: scopeKey ?? DEFAULT_SYSTEM_KEY }

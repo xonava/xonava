@@ -118,7 +118,7 @@ describe("defineDrizzleEntity: field types", () => {
   it("rejects a column type without a framework field type, naming the column, table and type", () => {
     const table = pg.pgTable("big_rows", { id: pg.text("id").primaryKey(), counter: pg.bigint("counter", { mode: "bigint" }) })
     expect(configurationError(() => definePg(table, { ...READ_ONLY, entity: { name: "bigRows" } })).message)
-      .toBe('Column "counter" of table "big_rows" has Drizzle column type "PgBigInt64", which maps to no field type; declare it in entity.fields.')
+      .toBe('Column "counter" of table "big_rows" has Drizzle column type "PgBigInt64", which maps to no field type. Fix: declare the field in entity.fields.')
   })
 
   it("uses an entity.fields override as given, in place of the derived descriptor", () => {
@@ -130,7 +130,7 @@ describe("defineDrizzleEntity: field types", () => {
   it("rejects an override for a field that is not a column", () => {
     const table = pg.pgTable("overrides_unknown", { id: pg.text("id").primaryKey() })
     expect(configurationError(() => definePg(table, { ...READ_ONLY, entity: { name: "overridesUnknown", fields: { missing: { type: "string" } } as never } })).message)
-      .toBe('Entity "overridesUnknown" declares field "missing", which is not a column of table "overrides_unknown".')
+      .toBe('Entity "overridesUnknown" declares field "missing", which is not a column of table "overrides_unknown". Fix: declare only fields that are columns of the table, or remove the override.')
   })
 
   it("leaves a decimal column without precision to defineEntity's own check", () => {
@@ -154,14 +154,14 @@ describe("defineDrizzleEntity: primary key, tenant and version fields", () => {
   it("rejects a table without a primary column unless entity.primaryKey is set", () => {
     const table = pg.pgTable("unkeyed", { slug: pg.text("slug").notNull() })
     expect(configurationError(() => definePg(table, { ...READ_ONLY, entity: { name: "unkeyed" } })).message)
-      .toBe('Table "unkeyed" has 0 primary key columns; mark exactly one column with .primaryKey() or set entity.primaryKey.')
+      .toBe('Table "unkeyed" has 0 primary key columns, so the entity has no single id. Fix: mark exactly one column with .primaryKey() or set entity.primaryKey.')
     expect(definePg(table, { ...READ_ONLY, entity: { name: "unkeyed", primaryKey: "slug" } }).definition.primaryKey).toBe("slug")
   })
 
   it("rejects a table with several primary columns unless entity.primaryKey is set", () => {
     const table = pg.pgTable("double_keyed", { a: pg.text("a").primaryKey(), b: pg.text("b").primaryKey() })
     expect(configurationError(() => definePg(table, { ...READ_ONLY, entity: { name: "doubleKeyed" } })).message)
-      .toBe('Table "double_keyed" has 2 primary key columns; mark exactly one column with .primaryKey() or set entity.primaryKey.')
+      .toBe('Table "double_keyed" has 2 primary key columns, so the entity has no single id. Fix: mark exactly one column with .primaryKey() or set entity.primaryKey.')
     expect(definePg(table, { ...READ_ONLY, entity: { name: "doubleKeyed", primaryKey: "b" } }).definition.primaryKey).toBe("b")
   })
 
@@ -454,7 +454,7 @@ describe("defineDrizzleEntity: default validation", () => {
   it("rejects a writable field without a default schema, naming the field and its type", () => {
     const table = pg.pgTable("dated", { id: pg.text("id").primaryKey(), dueAt: pg.timestamp("due_at").notNull() })
     expect(configurationError(() => definePg(table, { ...DERIVED, entity: { name: "dated" } })).message)
-      .toBe('Entity "dated" has no default validation schema for field "dueAt" of type "datetime"; pass validation.')
+      .toBe('Entity "dated" has no default validation schema for field "dueAt" of type "datetime", so its input cannot be validated. Fix: pass validation for the entity.')
   })
 
   it("does not derive schemas when validation is given", () => {

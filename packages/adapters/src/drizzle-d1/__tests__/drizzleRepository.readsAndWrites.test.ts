@@ -221,7 +221,7 @@ describe("d1 all-row predicate classification", () => {
 
   it.each(forbidden)("forbids %s", async (_label, filter) => {
     const { repo, ops } = build(() => [], {}, "note")
-    await expect(repo.deleteWhere!(filter)).rejects.toThrow('All-row deleteWhere on entity "note" is forbidden.')
+    await expect(repo.deleteWhere!(filter)).rejects.toThrow('All-row deleteWhere on entity "note" is forbidden')
     expect(ops).toEqual([])
   })
 
@@ -236,10 +236,10 @@ describe("d1 repository write guards", () => {
     const f = build(() => [{ primaryKey: "w1" }], {}, "widget", () => [])
     for (const name of ["updateOneWhere", "updateOneWhereReturning"]) {
       await expect(f.repo[name]!(undefined, { score: 1 }, oc(1))).rejects.toThrow(`${name}: cannot execute on widget without a filter predicate`)
-      await expect(f.repo[name]!(Predicate.alwaysTrue(), { score: 1 }, oc(1))).rejects.toThrow(new ConfigurationError(`All-row ${name} on entity "widget" is forbidden.`))
+      await expect(f.repo[name]!(Predicate.alwaysTrue(), { score: 1 }, oc(1))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(`All-row ${name} on entity "widget" is forbidden`) }))
     }
     await expect(f.repo.deleteWhere!(undefined, oc(1))).rejects.toThrow("deleteWhere: cannot execute on widget without a filter predicate")
-    await expect(f.repo.deleteWhere!(Predicate.alwaysTrue(), oc(1))).rejects.toThrow(new ConfigurationError('All-row deleteWhere on entity "widget" is forbidden.'))
+    await expect(f.repo.deleteWhere!(Predicate.alwaysTrue(), oc(1))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining('All-row deleteWhere on entity "widget" is forbidden') }))
     expect(f.ops).toEqual([])
   })
 
@@ -249,8 +249,8 @@ describe("d1 repository write guards", () => {
     await expect(f.repo.update!("w1", { name: "x" })).rejects.toThrow(new ConfigurationError('Versioned entity "widget" requires optimisticConcurrency.expectedVersion'))
     for (const name of ["update", "updateOneWhere", "updateOneWhereReturning"]) {
       const target = name === "update" ? "w1" : filter
-      await expect(f.repo[name]!(target, { name: "x" }, oc(Number.MAX_SAFE_INTEGER))).rejects.toThrow("Entity version cannot be incremented beyond the maximum safe integer.")
-      await expect(f.repo[name]!(target, { version: 4 }, oc(1))).rejects.toThrow(new ConfigurationError('Cannot set version field "version" directly; the framework auto-increments it'))
+      await expect(f.repo[name]!(target, { name: "x" }, oc(Number.MAX_SAFE_INTEGER))).rejects.toThrow("Entity version cannot be incremented beyond the maximum safe integer")
+      await expect(f.repo[name]!(target, { version: 4 }, oc(1))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining('Cannot set version field "version" directly; the framework auto-increments it') }))
     }
     expect(f.ops).toEqual([])
   })
