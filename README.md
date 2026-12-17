@@ -24,7 +24,7 @@ Xonava gives backend services the parts that are tedious to get right: entities 
 - **Every route described and typed.** CRUD routes, custom operations and hand-written endpoints declared with route contracts produce one OpenAPI 3.1 document, a typed Fetch client (`createCrudClient`, `createOperationClient`) and served API docs, with a breaking-change check against the base branch. Public reads are opt-in, with an explicit anonymous policy.
 - **Refusals that say what to change.** Every refusal names what was refused, why, and a `Fix:` remedy (`error.remedy`).
 - **Resilience primitives.** Rate limiting, quota contracts, jittered and abortable retry, a circuit breaker and a bulkhead.
-- **Bring your own HTTP framework.** Handlers are Fetch-based. Thin bindings mount them on Express 5, Fastify 5 or Hono 4 without changing authorization, validation or concurrency behavior.
+- **Bring your own HTTP framework.** Handlers are Fetch-based. Thin bindings mount them on Express 5, Fastify 5 or Hono 4 or 5 without changing authorization, validation or concurrency behavior.
 
 ## Install
 
@@ -204,7 +204,7 @@ Every row is an import path of `@xonava/core`. The [export reference](docs/refer
 | Database | Cloudflare D1 | `@xonava/adapters/drizzle-d1` |
 | HTTP framework | Express 5 | `@xonava/adapters/express` |
 | HTTP framework | Fastify 5 | `@xonava/adapters/fastify` |
-| HTTP framework | Hono 4 | `@xonava/adapters/hono` |
+| HTTP framework | Hono 4 and 5 | `@xonava/adapters/hono` |
 | HTTP runtime | Fetch (Bun, Deno, Workers) | `@xonava/adapters/fetch` |
 | HTTP framework | Next.js App Router | `@xonava/adapters/next` |
 | API description | OpenAPI 3.1 document, typed client | `@xonava/adapters/openapi`, `@xonava/adapters/client` |
