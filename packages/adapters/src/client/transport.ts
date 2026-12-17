@@ -66,7 +66,11 @@ export async function resolveHeaders(options: CrudClientOptions, plan: HeaderPla
 /** The base URL without trailing slashes: both clients refuse to be built without one. */
 export function normalizeBaseUrl(options: CrudClientOptions, factory: string): string {
   if (typeof options.baseUrl !== "string" || options.baseUrl.trim() === "") throw new CrudClientMisuseError(`${factory} needs a baseUrl`)
-  return options.baseUrl.replace(/\/+$/, "")
+  // A loop, not /\/+$/: that pattern backtracks quadratically on a long run of slashes not at the end.
+  let end = options.baseUrl.length
+  // charCodeAt(-1) is NaN, so the loop also stops at the start of an all-slash string.
+  while (options.baseUrl.charCodeAt(end - 1) === 0x2f) end--
+  return options.baseUrl.slice(0, end)
 }
 
 export function parseJson(text: string): unknown {
