@@ -25,7 +25,7 @@ export interface JobsCancelAction extends AdminConfirmation { readonly action: "
 export interface JobsPruneAction extends AdminConfirmation, AdminPruneBounds { readonly action: "jobs.prune"; readonly olderThanMs: number }
 export interface JobsPruneProgressAction extends AdminConfirmation, AdminPruneBounds { readonly action: "jobs.prune-progress" }
 
-export interface WorkflowsListAction { readonly action: "workflows.list"; readonly status?: WorkflowStatus; readonly workflowType?: string; readonly scope?: ExecutionScope; readonly limit?: number; readonly cursor?: string; readonly includeVariables?: boolean }
+export interface WorkflowsListAction { readonly action: "workflows.list"; readonly status?: WorkflowStatus; readonly workflowType?: string; readonly workflowVersion?: number; readonly scope?: ExecutionScope; readonly limit?: number; readonly cursor?: string; readonly includeVariables?: boolean }
 export interface WorkflowsGetAction { readonly action: "workflows.get"; readonly instanceId: string; readonly includeVariables?: boolean }
 export interface WorkflowsRetryAction extends AdminConfirmation { readonly action: "workflows.retry"; readonly instanceId: string }
 export interface WorkflowsCancelAction extends AdminConfirmation { readonly action: "workflows.cancel"; readonly instanceId: string }

@@ -6,6 +6,12 @@ Telemetry records events, safe attributes, durations, and failures without chang
 
 Each event has stable name, severity, timestamp, and bounded scalar attributes. Non-finite numbers and unsupported attribute values MUST be removed/rejected according to profile; strings MUST respect configured byte limits. Emitters SHOULD freeze/copy events so providers cannot mutate caller state.
 
+### Attribute key redaction
+
+An attribute whose key names a secret MUST have its value replaced by `[REDACTED]` whatever the value type. A key names a secret when, with `_`, `-`, `.` and spaces removed and case ignored, it contains one of `password`, `passwd`, `secret`, `token`, `authorization`, `cookie`, `apikey`, `credential`, `privatekey`, `sessionid`, `session`, `jwt`, `bearer`, `signature`, or when one of its words (split at camelCase boundaries, whitespace, `_`, `.` and `-`) is `auth` or `otp`. The matching is deliberately broad and fail-closed.
+
+The single exception is a token count. A key that matches only because of `token` is a token count when every word containing `token` is exactly `token` or `tokens`, at least one other word is a count word (`max`, `min`, `count`, `counts`, `total`, `used`, `usage`, `limit`, `limits`, `remaining`, `budget`, `num`, `number`, `input`, `output`, `prompt`, `completion`, `cached`, `reasoning`) and no word says the key holds the token itself (`value`, `hash`, `id`, `key`, `text`, `string`, `raw`, `data`, `body`, `secret`, `plain`). The value under a token-count key is kept only when it is a number; any other value type is redacted. Keys that also match another fragment (`sessionTokenCount`), run-together keys (`maxtokens`) and words such as `tokenizer` are not token counts.
+
 ## Errors and conformance
 
 Best-effort provider throws/rejections are contained. Validation failure for unsafe/oversized data occurs before emission when required. Conformance covers classification filtering, secret removal, scalar validation, size limits, immutable emission, absent/no-op provider, and synchronous/asynchronous provider failure.

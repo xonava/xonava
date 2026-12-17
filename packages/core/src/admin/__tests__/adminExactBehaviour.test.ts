@@ -209,6 +209,10 @@ describe("list validators carry only the filters given", () => {
     expect(full.scope).toBeDefined()
     expect(() => validateWorkflowList({ status: "bogus" as never })).toThrow(/^Workflow status must be one of /)
     expect(() => validateWorkflowList({ workflowType: "" })).toThrow("Workflow type filter must be a non-empty string")
+    expect(validateWorkflowList({ workflowVersion: 3 })).toStrictEqual({ limit: 50, workflowVersion: 3 })
+    for (const workflowVersion of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1, "2", null, true]) {
+      expect(() => validateWorkflowList({ workflowVersion: workflowVersion as never }), String(workflowVersion)).toThrow(/^Workflow version filter must be a positive integer\. Fix: pass the definition version number/)
+    }
     expect(() => validateWorkflowList({ scope: { kind: "bogus" } as never })).toThrow("Workflow scope filter is not a valid execution scope")
   })
   it("outbox", () => {
@@ -367,6 +371,8 @@ describe("the arguments the runner hands each port", () => {
     expect(lastCall(h.workflows.admin.list)).toStrictEqual({ limit: 50, scope: tenant })
     await run(h, { action: "workflows.list", scope: tenant, status: "waiting", workflowType: "order", limit: 3, cursor: "c" })
     expect(lastCall(h.workflows.admin.list)).toStrictEqual({ limit: 3, status: "waiting", workflowType: "order", scope: tenant, cursor: "c" })
+    await run(h, { action: "workflows.list", scope: tenant, workflowVersion: 2 })
+    expect(lastCall(h.workflows.admin.list)).toStrictEqual({ limit: 50, workflowVersion: 2, scope: tenant })
     await expect(run(h, { action: "workflows.list", scope: { kind: "tenant", tenantId: "t2" } })).rejects.toThrow("A tenant operator may list its own tenant's workflows only")
     const platform = harness()
     await run(platform, { action: "workflows.list" })
