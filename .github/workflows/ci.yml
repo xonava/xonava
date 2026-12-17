@@ -26,6 +26,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
+      - run: npm run test:hono-v4 -w @xonava/adapters
       - run: npm run verify:docs
       - run: npm run verify:openapi
       - run: npm run test:verification

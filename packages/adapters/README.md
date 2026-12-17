@@ -27,7 +27,7 @@ Requires Node.js 22 or later. The package is ESM only.
 | `./drizzle-d1` | `drizzle-orm` (needs a Cloudflare runtime that provides a D1 binding) |
 | `./express` | `express` (TypeScript users also add `@types/express`) |
 | `./fastify` | `fastify` |
-| `./hono` | `hono` |
+| `./hono` | `hono` (4 or 5) |
 | `./fetch`, `./next` | nothing (no framework dependency) |
 | `./opentelemetry` | `@opentelemetry/api` |
 | `./openfeature` | `@openfeature/server-sdk` |
@@ -40,7 +40,7 @@ npm install @xonava/adapters drizzle-orm pg hono
 npm install -D @types/pg
 ```
 
-Supported peer ranges: `drizzle-orm` ^0.45.2, `pg` ^8.16.3, `mysql2` ^3.24.4, `express` ^5, `@types/express` ^5, `fastify` ^5, `hono` ^4, `@opentelemetry/api` ^1.9.0, `@openfeature/server-sdk` ^1.23.0.
+Supported peer ranges: `drizzle-orm` ^0.45.2, `pg` ^8.16.3, `mysql2` ^3.24.4, `express` ^5, `@types/express` ^5, `fastify` ^5, `hono` ^4 or ^5, `@opentelemetry/api` ^1.9.0, `@openfeature/server-sdk` ^1.23.0.
 
 ## Usage
 
@@ -120,7 +120,7 @@ const decision = await checkRateLimit({
 | `@xonava/adapters/http` | HTTP parsing, handler, and error integration, including `CRUD()` |
 | `@xonava/adapters/server` | Server-side composition and finalization |
 | `@xonava/adapters/fastify` | Fastify 5 bindings for Fetch handlers and compiled CRUD routes |
-| `@xonava/adapters/hono` | Hono 4 bindings for Fetch handlers and compiled CRUD routes |
+| `@xonava/adapters/hono` | Hono 4 and 5 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/fetch` | Dependency-free Fetch router for Bun, Deno and Cloudflare Workers |
 | `@xonava/adapters/openapi` | `generateOpenApiDocument`: an OpenAPI 3.1 document for the CRUD routes of compiled entity definitions and for routes declared with `defineRouteContract`; `diffOpenApiDocuments`, which classifies differences as breaking or additive |
 | `@xonava/adapters/client` | `createCrudClient`: a typed Fetch client for the CRUD routes of compiled entity definitions, with automatic idempotency keys and `If-Match` versions; `createOperationClient`: the same for routes declared with `defineRouteContract` |
