@@ -75,7 +75,7 @@ export function normalizeDrizzleError(error:unknown,dialect:DrizzleDialect):Fram
     if(code==="57014")return new TimeoutError("The database statement exceeded its deadline",details)
     if(code==="55P03")return new TimeoutError("The database could not acquire a lock in time",details,classification)
   }else if(dialect==="d1"){
-    if(code==="SQLITE_CONSTRAINT_UNIQUE"||code===2067)return new ConflictError("A record with this value already exists",details,classification)
+    if(code==="SQLITE_CONSTRAINT_UNIQUE"||code===2067||code==="SQLITE_CONSTRAINT_PRIMARYKEY"||code===1555)return new ConflictError("A record with this value already exists",details,classification)
     if(code==="SQLITE_CONSTRAINT_FOREIGNKEY"||code===787)return new BusinessRuleError("Referenced record not found",details)
     if(code==="SQLITE_CONSTRAINT_NOTNULL"||code===1299)return new ValidationError("A required field is missing",details)
     if(code==="SQLITE_CONSTRAINT_CHECK"||code===275)return new BusinessRuleError("A validation check failed",details)

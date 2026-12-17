@@ -568,14 +568,20 @@ These differences are intentional. The differential suites accept exactly these 
   declares (`outbox.required`, `afterCommit` hooks, declared guarantees). Durable effects, outbox records, jobs and events
   staged inside `execute()` are not in it, and optimistic concurrency is recorded as enforced per write call, not per
   operation. See [invariant manifest](typescript/operations.md#invariant-manifest).
-- **MySQL sequence first allocation can deadlock.** Concurrent first allocations of one `sequences` key
-  can deadlock (InnoDB error 1213) when the transaction holding the key rolls back. The database aborts one
-  caller, which sees a `RetryablePersistenceError` with `classification: "deadlock"`. Declare
-  `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 5, on: ["deadlock"] } }` on the operation so the
-  framework replays the whole attempt (see
-  [whole-operation retry](spec/operations.md#whole-operation-retry-normative)); without it callers must retry the
-  whole transaction themselves. Committed numbers stay gapless and unique; a rolled-back allocation restores the
-  counter.
+- **MySQL sequence first allocation can deadlock without a `provision` connection.** A store built as
+  `new DrizzleMySqlSequenceStore(transactionConnection)` inserts the counter row of a new key inside the caller's
+  transaction, so concurrent first allocations of one `sequences` key can deadlock (InnoDB error 1213) when the
+  inserting transaction rolls back; the database aborts one caller, which sees a `RetryablePersistenceError` with
+  `classification: "deadlock"`. Build the store as
+  `new DrizzleMySqlSequenceStore(transactionConnection, { provision: pool })`, where `pool` is a pool or an autocommit
+  connection that is not part of the transaction: the missing row is then created outside the transaction as an
+  unallocated row (value 18446744073709551615, exported as `MYSQL_SEQUENCE_UNALLOCATED`, not a counter) and the
+  transaction only updates a committed row, so this deadlock cannot occur; the race suite shows none. Committed numbers
+  stay gapless and unique and a rolled-back allocation restores the counter, but the unallocated row of a key whose
+  first allocation rolled back remains, so code that reads `sequences` directly must ignore that value. Other
+  deadlocks (two transactions allocating different keys in opposite orders) are unchanged: declare
+  `atomicity: { kind: "standard", mode: "required", retry: { maxAttempts: 5, on: ["deadlock"] } }` so the framework
+  replays the whole attempt (see [whole-operation retry](spec/operations.md#whole-operation-retry-normative)).
 - **Effect typing is strict by default since 0.7.0.** `strictEffectTyping` is on unless you set `strictEffectTyping: false`, so
   the untyped `addBestEffortEffect` is refused with `UntypedEffectError`; only effects issued by `retrySafeEffect` and
   `commitOnlyEffect` register ([spec](spec/operations.md#effect-typing-retry-safe-and-commit-only-normative); see
@@ -601,9 +607,6 @@ These differences are intentional. The differential suites accept exactly these 
   type (a deadlock is a `RetryablePersistenceError`, a unique violation a `ConflictError`, a PostgreSQL
   lock timeout a `TimeoutError`), so read `classification` on those as well. Business code should throw
   framework errors (for example `BusinessRuleError`) so its own failures reach the caller.
-- **D1 primary-key violations.** A D1 primary-key violation is not mapped to `ConflictError`; it surfaces as a
-  `PersistenceError` whose `classification` is `unique_violation`, while a unique-index violation is a
-  `ConflictError` with the same classification.
 - **Telemetry redaction is broad by design.** The `token` pattern also matches keys such as `maxTokens`.
 - **Deadlines.** Database-enforced deadlines are available only where the adapter reports the
   `transactionTimeouts` capability.
