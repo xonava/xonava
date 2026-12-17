@@ -37,7 +37,7 @@ import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 export const { workflows, workflowSignals, jobProgress, temporalHeads, temporalRevisions, temporalSnapshots, sequences, leaseRecords, inboxRecords, outboxDeliveryRecords, schemaVersion } = createPgFrameworkSchema({ schema: "framework" })
 ```
 
-drizzle-kit creates a new database in the final shape. For a database created with earlier reference migrations, apply the remaining reference files first: they carry data backfills and table rebuilds (the workflow signal backfill, MySQL `0002` and `0006`) that drizzle-kit would not reproduce, then let drizzle-kit diff from there. On D1, keep the two `framework_temporal_heads` triggers from `0001` in a custom drizzle-kit migration; Drizzle cannot declare triggers. [Known limitations](../KNOWN-LIMITATIONS.md#framework-schema-in-drizzle-kit) lists what is and is not covered.
+drizzle-kit creates a new database in the final shape. For a database created with earlier reference migrations, apply the remaining reference files first: they carry data backfills and table rebuilds (the workflow signal backfill, MySQL `0002` and `0006`) that drizzle-kit would not reproduce, then let drizzle-kit diff from there. On D1, keep the two `framework_temporal_heads` triggers from `0001` in a custom drizzle-kit migration; Drizzle cannot declare triggers. [Known limitations](../guides/upgrading.md#framework-schema-in-drizzle-kit) lists what is and is not covered.
 
 ### Schema version check
 
@@ -78,7 +78,7 @@ await runtime.readyAfterStartupChecks({
 })
 ```
 
-The options name the tables when they are not the framework defaults (`tables: { idempotency, jobs }`, `null` skips one, `additionalIdempotencyTables` adds custom idempotency tables with `scope` and `key` columns) and the PostgreSQL `schema` or MySQL `database`. [Upgrading to 0.5.0: idempotency scopes](../KNOWN-LIMITATIONS.md#upgrading-to-050-idempotency-scopes) has the full procedure and what a conflict means.
+The options name the tables when they are not the framework defaults (`tables: { idempotency, jobs }`, `null` skips one, `additionalIdempotencyTables` adds custom idempotency tables with `scope` and `key` columns) and the PostgreSQL `schema` or MySQL `database`. [Upgrading to 0.5.0: idempotency scopes](../guides/upgrading.md#upgrading-to-050-idempotency-scopes) has the full procedure and what a conflict means.
 
 ### Column comparison
 
