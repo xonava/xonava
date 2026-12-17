@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "description": "Runnable example: a Hono Worker on Cloudflare D1 with a trusted session, an ABAC ownership policy, CRUD and one custom operation, run and tested on Miniflare's local D1.",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22"

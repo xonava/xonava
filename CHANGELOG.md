@@ -16,12 +16,15 @@ as a patch.
 
 ### Upgrade notes
 
-1. No migrations and no breaking changes. Existing applications upgrade without edits.
-2. Applications that pass `reportError` to an HTTP adapter now receive the 401, 403 and 5xx errors the CRUD and write
+1. Xonava is MIT licensed again and published to the public npm registry (npmjs.org) with provenance. Install with a
+   plain `npm install @xonava/core`; drop any `.npmrc` line or token that pointed `@xonava` at GitHub Packages.
+   Releases are published by the repository's Publish workflow through npm trusted publishing.
+2. No migrations and no breaking changes. Existing applications upgrade without edits.
+3. Applications that pass `reportError` to an HTTP adapter now receive the 401, 403 and 5xx errors the CRUD and write
    handlers answer themselves; before, those were silent. Check that the reporter tolerates the extra volume.
-3. Refusal messages were rewritten. Code that matches on message text should match on the error class and `code`
+4. Refusal messages were rewritten. Code that matches on message text should match on the error class and `code`
    instead; both are unchanged. The fix is also available as `error.remedy`.
-4. Optional: declare route contracts for custom operations, `publicRead` on entities that need anonymous reads,
+5. Optional: declare route contracts for custom operations, `publicRead` on entities that need anonymous reads,
    serve the docs with your adapter's `…ApiDocs…` helper, and apply framework migrations with `xonava migrate apply`
    or the migrators in `@xonava/adapters/migrate`.
 

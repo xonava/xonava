@@ -18,7 +18,7 @@
   "bugs": {
     "url": "https://github.com/xonava/xonava/issues"
   },
-  "license": "UNLICENSED",
+  "license": "MIT",
   "author": "Suriyaprakash Somu",
   "repository": {
     "type": "git",
@@ -32,7 +32,8 @@
     "LICENSE"
   ],
   "publishConfig": {
-    "registry": "https://npm.pkg.github.com"
+    "access": "public",
+    "provenance": true
   },
   "engines": {
     "node": ">=22"
@@ -45,7 +46,7 @@
     "test:coverage": "vitest run --coverage",
     "bench": "vitest bench --run",
     "test:mutation": "stryker run",
-    "prepublishOnly": "node ../../scripts/release/assertPrivateRegistry.mjs",
+    "prepublishOnly": "node ../../scripts/release/assertPublicRegistry.mjs",
     "prepack": "npm run build"
   },
   "exports": {

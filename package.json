@@ -2,7 +2,7 @@
   "name": "xonava-workspace",
   "description": "Monorepo for Xonava, an experimental TypeScript server framework: @xonava/core, @xonava/adapters and @xonava/testing.",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/xonava/xonava.git"
@@ -68,7 +68,7 @@
     "soak": "npm run soak -w @xonava/testing",
     "bench": "node scripts/verification/verifyBenchmarks.mjs",
     "bench:update-baseline": "node scripts/verification/verifyBenchmarks.mjs --update-baseline",
-    "test:verification": "node --test scripts/verification/differentialSupport.test.mjs scripts/verification/frameworkVersionPolicy.test.mjs scripts/verification/refusalMessages.test.mjs scripts/verification/benchmarkComparison.test.mjs scripts/certification/adapterBuild.test.mjs scripts/certification/emitCertificateSets.test.mjs scripts/release/assertPrivateRegistry.test.mjs scripts/verification/releaseCheckWorkflow.test.mjs scripts/verification/openApiBaseline.test.mjs scripts/verification/examplesCheck.test.mjs",
+    "test:verification": "node --test scripts/verification/differentialSupport.test.mjs scripts/verification/frameworkVersionPolicy.test.mjs scripts/verification/refusalMessages.test.mjs scripts/verification/benchmarkComparison.test.mjs scripts/certification/adapterBuild.test.mjs scripts/certification/emitCertificateSets.test.mjs scripts/release/assertPublicRegistry.test.mjs scripts/verification/releaseCheckWorkflow.test.mjs scripts/verification/openApiBaseline.test.mjs scripts/verification/examplesCheck.test.mjs",
     "changeset": "changeset",
     "release:version": "node scripts/release/versionPackages.mjs"
   },

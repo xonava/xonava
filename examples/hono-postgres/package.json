@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "description": "Runnable example: a Hono API on Node with PostgreSQL, a trusted session, an ABAC ownership policy, CRUD and one custom operation.",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22"

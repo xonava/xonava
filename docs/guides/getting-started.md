@@ -7,7 +7,7 @@ Every code block comes from a runnable application in this repository, [`example
 ## Before you start
 
 - Node.js 22 or later, and PostgreSQL 16 or later that you can create a database in (`docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:16` is enough).
-- Access to the private `@xonava` packages on GitHub Packages. Xonava is not on npmjs.org; [installing the packages](installing.md) explains the token and the `.npmrc`.
+- The `@xonava` packages are on npmjs.org; [installing the packages](installing.md) lists the peer dependencies by adapter.
 - Xonava is experimental (`0.x`): pin exact versions, as the install commands below do, and read [known limitations](../KNOWN-LIMITATIONS.md) before you adopt it.
 
 ## 1. Create the project
@@ -18,14 +18,7 @@ npm init -y
 npm pkg set type=module
 ```
 
-Point the `@xonava` scope at GitHub Packages and export your token (see [installing](installing.md) for how to create it):
-
-```ini
-@xonava:registry=https://npm.pkg.github.com
-//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
-```
-
-Save that as `.npmrc`, then install the framework, its peers and the runtime libraries:
+Install the framework, its peers and the runtime libraries:
 
 <!-- install: hono-postgres dependencies -->
 ```sh
@@ -747,4 +740,4 @@ const idempotency = <TResult>() => createDrizzleD1IdempotencyStore<TResult>(crea
 - [Fill a form with data from another module](supporting-reads.md): a read-only supporting endpoint admitted by the parent action
 - [Declare an entity once](declare-an-entity-once.md): every part `defineDrizzleEntity` derives, and the hand-written form
 - [Create an operation](create-an-operation.md), [persistence setup](persistence-setup.md), [understand errors](understanding-errors.md)
-- [Install from GitHub Packages](installing.md) and, if you work on the framework itself, [CONTRIBUTING.md](../../CONTRIBUTING.md)
+- [Installing the packages](installing.md) and, if you work on the framework itself, [CONTRIBUTING.md](../../CONTRIBUTING.md)

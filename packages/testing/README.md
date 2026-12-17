@@ -2,7 +2,8 @@
 
 Conformance contracts and test kit for verifying Xonava adapters against persistence, cache, concurrency, and access-policy guarantees.
 
-[![license: proprietary](https://img.shields.io/badge/license-proprietary-red)](https://github.com/xonava/xonava/blob/main/LICENSE)
+[![npm version](https://img.shields.io/npm/v/@xonava/testing)](https://www.npmjs.com/package/@xonava/testing)
+[![license: MIT](https://img.shields.io/npm/l/@xonava/testing)](https://github.com/xonava/xonava/blob/main/LICENSE)
 [![node >=22](https://img.shields.io/node/v/@xonava/testing)](https://nodejs.org)
 
 > **Experimental.** Xonava is in its `0.x` series: a minor release may contain breaking changes until `1.0.0`. Pin an exact version. See [Known limitations](https://github.com/xonava/xonava/blob/main/docs/KNOWN-LIMITATIONS.md) before you adopt it.
@@ -15,7 +16,7 @@ Each export is a function that registers a named Vitest suite checking an implem
 npm install -D @xonava/testing vitest
 ```
 
-Requires Node.js 22 or later. The package is ESM only. `vitest` ^4.1.7 or ^5.0.0 is a required peer dependency and runs the suites. The package imports `vitest` at runtime, so it must be installed. [`@xonava/core`](https://github.com/xonava/xonava/tree/main/packages/core) is installed automatically as a dependency. Install [`@xonava/adapters`](https://github.com/xonava/xonava/tree/main/packages/adapters) too if you test its implementations.
+Requires Node.js 22 or later. The package is ESM only. `vitest` ^4.1.7 or ^5.0.0 is a required peer dependency and runs the suites. The package imports `vitest` at runtime, so it must be installed. [`@xonava/core`](https://github.com/xonava/xonava/tree/main/packages/core) is installed automatically as a dependency. Install [`@xonava/adapters`](https://www.npmjs.com/package/@xonava/adapters) too if you test its implementations.
 
 ## Usage
 
@@ -80,4 +81,4 @@ Passing a contract suite does not prove that a provider meets every guarantee. R
 
 ## License
 
-Proprietary. All rights reserved; use requires a written licence agreement. See [LICENSE](https://github.com/xonava/xonava/blob/main/LICENSE).
+[MIT](https://github.com/xonava/xonava/blob/main/LICENSE)
