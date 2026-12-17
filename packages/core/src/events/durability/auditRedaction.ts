@@ -67,10 +67,12 @@ export function redactSensitiveText(text: string): string {
   }
 
   // End of the email domain + TLD that follows the '@' at `at`, or -1. Memoised: each '@' is analysed once, and domain runs never overlap.
-  const domainCache = new Map<number, number>()
+  // A typed array indexed by position (-2: not analysed yet), not a Map: a Map holding one entry per '@' grows a hash table and
+  // garbage, which made inputs dense in '@' cost measurably more than linear time.
+  const domainCache = new Int32Array(n).fill(-2)
   const domainEnd = (at: number): number => {
-    const cached = domainCache.get(at)
-    if (cached !== undefined) return cached
+    const cached = domainCache[at]!
+    if (cached !== -2) return cached
     let stop = at + 1
     while (stop < n && isDomain(codes[stop]!)) stop += 1
     // The regex backtracks the greedy domain run to the LAST '.' that has a domain character before it, at least two letters after it
@@ -86,7 +88,7 @@ export function redactSensitiveText(text: string): string {
         if (!wordAt(tldEnd)) { result = tldEnd; break }
       }
     }
-    domainCache.set(at, result)
+    domainCache[at] = result
     return result
   }
 
