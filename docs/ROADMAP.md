@@ -174,13 +174,15 @@ Four themes, each additive behind an opt-in in a `0.7.x` patch where it can be, 
 | **Child workflows** | A workflow can only signal other instances; starting and awaiting a sub-process is hand-written with jobs and signals. | A workflow step starts a child workflow in the same transaction, with authority no wider than the parent's; the parent is resumed with the child's result, failure or cancellation, cancelling the parent cancels its children, and both are fenced by the existing token. |
 | **Workflow definition pinning** | Instances record a model version and state upcasters migrate state, but a deployment that changes a definition changes the running instances' behaviour. | Each instance is pinned to the definition version that started it; the registry holds several versions, the dispatcher runs each instance on its pinned version, an instance moves to a newer version only through an explicit, upcasted migration, and an instance whose pinned version is not registered is refused, never run on another. |
 
-## 0.9.0 — Developer experience
+## 0.8.1 — Developer experience
 
 Core is strict by design: it refuses anything it cannot prove. 0.9.0 makes that strictness easy to work with: every
 route is described and typed, a new application has a documented path from an empty folder to a secured endpoint,
 and a refusal says what to change. Each theme is additive; nothing in core's guarantees is relaxed.
 
-| Theme | Today | 0.9.0 |
+**Shipped** in 0.8.1 (2026-12-17). Planned as 0.9.0; every theme is additive, so it shipped as a patch. `xonava migrate apply` still needs a full operations config; a lighter path is an open question.
+
+| Theme | Before | 0.8.1 |
 |---|---|---|
 | **OpenAPI and typed client for every route** | OpenAPI and the typed client cover `CRUD()` routes only; custom operations and hand-written endpoints are undocumented and untyped. | Custom operations and endpoints declare their input, output and errors once; the OpenAPI document and the typed client are generated from that declaration and checked against handler behaviour by tests, with examples. |
 | **Public reads** | CRUD routes are authenticated-only; a public read is a hand-written endpoint. | A list or detail route can be bound to a `public` route with an explicit anonymous policy and projection, refused unless declared, and documented in OpenAPI without a security requirement. |
@@ -189,11 +191,11 @@ and a refusal says what to change. Each theme is additive; nothing in core's gua
 | **Refusals that say what to change** | Refusal messages are written one at a time. | Every refusal names what was refused, why, and the change that fixes it, enforced by a test over the error catalogue. |
 | **Getting started and examples** | The getting-started guide is written for contributors. | An application developer's guide from an empty folder to a secured endpoint, and runnable example applications (Hono with PostgreSQL, Cloudflare Workers with D1) built and tested in CI. |
 
-## After 0.9
+## After 0.8.1
 
 Ordered by value once the hardening is done:
 
-- **Differentiators (0.10).** Authorized live queries fed by the outbox, PostgreSQL row-level security generated from ABAC
+- **Differentiators (0.9).** Authorized live queries fed by the outbox, PostgreSQL row-level security generated from ABAC
   policies, a libSQL adapter, compiled predicates and indexed policy bundles with published benchmarks.
 - **1.0.** Frozen persistence schemas and wire formats, API reports in CI, an external review of the ABAC compiler,
   and migration guides.
