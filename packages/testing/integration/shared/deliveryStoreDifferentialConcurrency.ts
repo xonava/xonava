@@ -194,7 +194,7 @@ function definePruneRace(driver: DeliveryDriver): void {
       else expect([terminal, "pending"], JSON.stringify(stored)).toContain(stored.state)
       if (stored?.state === "pending") expect(deleted).toBe(1)
       if (stored?.state === terminal) expect(deleted).toBe(0)
-    }, { runs: driver.concurrencyRuns ?? 40, describe: (value) => JSON.stringify(value) })
+    }, { runs: driver.concurrencyRuns ?? 50, describe: (value) => JSON.stringify(value) })
   }, PROPERTY_TIMEOUT_MS)
 }
 
