@@ -7,6 +7,32 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and deployment requirements.
 
+## [0.8.2] — 2026-12-17
+
+A maintenance release: the first published through npm trusted publishing, with refreshed package READMEs and one
+performance fix. No migrations and no API changes.
+
+### Upgrade notes
+
+1. Nothing to change. Every release is now published by the repository's Publish workflow through npm trusted
+   publishing, with provenance.
+
+### Changes
+
+#### Package READMEs for the public release
+
+The README of each package, shown on its npm page, lists the current entry points (`@xonava/core/admin`, the adapters
+`cli`, `migrate`, `opentelemetry` and `openfeature` subpaths, route contracts and `createOperationClient`, and
+`@xonava/testing/contracts/read-consistency`), the optional OpenTelemetry and OpenFeature peers, the `xonava` command, and
+links to the errors guide, CLI reference and changelog. The `@xonava/adapters` `bin` path is written as
+`dist/cli/bin.js`, the form npm stores, so publishing no longer rewrites the manifest.
+
+#### Fixed: audit redaction stays linear on inputs dense in `@`
+
+The audit sanitizer's text redaction memoised its per-`@` domain analysis in a `Map`, whose growth made the cost per
+character roughly triple between 200 kB and 3.2 MB of adversarial input. A position-indexed typed array keeps it flat
+(3.2 MB: from about 950 ms to 171 ms). Output is unchanged.
+
 ## [0.8.1] — 2026-12-17
 
 Developer experience, all additive: OpenAPI and a typed client for every route, opt-in public reads, served API docs
