@@ -281,9 +281,11 @@ export function createListHandler<
             // Bind everything that changes which rows a page contains or how they
             // are shaped, so a cursor cannot be replayed against another entity
             // (same module, other name or persistence namespace), search/filter,
-            // projection, consistency mode or security context.
+            // projection, consistency mode or security context. A public route adds its exposure to the route binding,
+            // so a cursor of an authenticated route of the entity is never valid on the public one, and the other way round
+            // (an authenticated route keeps the binding it always had, so the cursors it issued stay valid).
             cursorBindings = {
-              routeHash: await fingerprintJson({ moduleKey: options.moduleKey, entity: { name: entity.name, namespace: entity.namespace ?? null }, route: "list" }),
+              routeHash: await fingerprintJson({ moduleKey: options.moduleKey, entity: { name: entity.name, namespace: entity.namespace ?? null }, route: "list", ...(publicRoute ? { exposure: "public" } : {}) }),
               // Bound to the class, not the bound: a client may keep paging while it changes `maxLagMs`.
               queryHash: await fingerprintJson({ filters: input.query.filters ?? null, fields: input.query.fields ?? null, consistency: typeof input.query.consistency === "object" ? input.query.consistency.class : input.query.consistency ?? null }),
               scopeHash: await fingerprintJson({ scopeId: requestContext.scopeId, cacheScopeKey: readScope.cacheScopeKey ?? null, securityDigest: abacBundle?.securityDigest ?? null }),

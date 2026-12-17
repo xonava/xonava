@@ -2,7 +2,7 @@ import { afterAll, beforeAll } from "vitest"
 import { drizzle } from "drizzle-orm/d1"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { createDrizzlePersistenceProvider, DrizzleEntityRegistry } from "@xonava/adapters/drizzle-d1"
-import { definePublicReadSuite, prAuthorDescriptor, prPostDescriptor, publicReadSeed } from "../shared/publicReads.js"
+import { definePublicCursorSuite, definePublicReadSuite, prAuthorDescriptor, prPostDescriptor, publicReadSeed } from "../shared/publicReads.js"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
 
 const authors = sqliteTable("pr_authors", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), name: text("name").notNull(), secret: text("secret").notNull(), status: text("status").notNull() })
@@ -26,3 +26,4 @@ beforeAll(async () => {
 afterAll(async () => { await fixture?.close() })
 
 definePublicReadSuite("D1", { provider: () => provider })
+definePublicCursorSuite("D1", { provider: () => provider })

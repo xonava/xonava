@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { defineAbacModule } from "@xonava/core/domain"
 import { defineEntity } from "@xonava/core/entity"
 import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persistence"
@@ -9,7 +9,7 @@ import { InMemoryCacheAdapter } from "../../../adapters/src/cache/inMemoryCacheA
 import { CRUD } from "../../../adapters/src/http/crud.js"
 import { allowAllAbacBundle, allowAllModuleFacts } from "../../../adapters/src/http/__tests__/canonicalRequest.js"
 import { bundle } from "../../../adapters/src/http/__tests__/includeFixture.js"
-import { bindings, normalizationFor, publicLimits, readPolicy, SESSION_HEADER, TENANT } from "../../../adapters/src/http/__tests__/publicReadFixture.js"
+import { bindings, cursorIntegrity, normalizationFor, publicLimits, readPolicy, SESSION_HEADER, TENANT } from "../../../adapters/src/http/__tests__/publicReadFixture.js"
 import { generateOpenApiDocument } from "../../../adapters/src/openapi/generateOpenApiDocument.js"
 
 type AuthorRow = { id: string; tenantId: string; name: string; secret: string; status: string }
@@ -43,12 +43,13 @@ const limit = { max: 1000, timeWindow: "1 minute", consistency: "best-effort" } 
 const idParams = z.object({ id: z.string() })
 const SECRETS = ["version", "secret", "post-secret", "author-secret", "tenantId", "deletedAt", "draft", "Foreign"]
 
-function buildApp(driver: PublicReadDriver) {
+function buildApp(driver: PublicReadDriver, cursors?: { readonly cursorTtlMs?: number }) {
+  const pagination = cursors === undefined ? {} : { pagination: { strategy: "cursor", uniqueFields: ["id"], ...cursors } }
   const author = defineEntity({
     moduleKey: "pr.author", routes: { create: false, update: false, delete: false }, cache: false, audit: false, validation: { idParams },
     entity: prAuthorDescriptor, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true },
     filterableColumns: ["id", "name", "secret", "status"], sortableColumns: ["id", "name", "secret"], searchableColumns: ["name", "secret"], listDefaults: { sortColumn: "id" },
-    rateLimit: { list: limit, detail: limit },
+    rateLimit: { list: limit, detail: limit }, ...pagination,
     publicRead: { catalog: catalog("pr.author"), list: { policies: [readPolicy("pr.author", "status", "published")], fields: ["id", "name"], limits: publicLimits }, detail: { policies: [readPolicy("pr.author", "status", "published")], fields: ["id", "name"] } },
   } as never)
   const post = defineEntity({
@@ -56,7 +57,7 @@ function buildApp(driver: PublicReadDriver) {
     entity: prPostDescriptor, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true },
     lifecycle: { kind: "soft-delete", deletedAtField: "deletedAt" },
     filterableColumns: ["id", "title", "secret", "status", "authorId"], sortableColumns: ["id", "title", "secret"], searchableColumns: ["title", "secret"], listDefaults: { sortColumn: "id" },
-    rateLimit: { list: limit, detail: limit },
+    rateLimit: { list: limit, detail: limit }, ...pagination,
     relations: { author: { kind: "many-to-one", target: () => author, localKey: "authorId", targetKey: "id" } },
     includes: { list: ["author"], detail: ["author"] },
     publicRead: { catalog: catalog("pr.posts"), list: { policies: [readPolicy("pr.posts", "status", "published")], fields: ["id", "title", "authorId"], limits: publicLimits }, detail: { policies: [readPolicy("pr.posts", "status", "published")], fields: ["id", "title", "authorId"] } },
@@ -69,7 +70,7 @@ function buildApp(driver: PublicReadDriver) {
     return { routeBindings, handlers: CRUD(definition, {
       adapterDeps: { assertValidCsrf: () => undefined, resolveModuleAuthorizationFacts: allowAllModuleFacts, resolveAbacBundle: ({ moduleKey: asked }: { moduleKey: string }) => exposure === "authenticated" ? bundle(asked, { rows: Predicate.eq("status", "published") }) : allowAllAbacBundle(asked), resolveClientIp: (request: Request) => request.headers.get("x-client-ip") ?? undefined } as never,
       requestNormalization: normalizationFor(routeBindings), scope: { scope: "tenant" }, createPersistence: () => driver.provider(), getCacheAdapter: () => Promise.resolve(cache),
-      resources: [author, post], runtimeCapabilities: { deferredExecution: false, cache: true },
+      resources: [author, post], runtimeCapabilities: { deferredExecution: false, cache: true }, ...(cursors === undefined ? {} : { cursorIntegrity }),
     } as never) }
   }
   const posts = mount(post as never, "pr.posts", "/posts")
@@ -204,4 +205,120 @@ export async function checkPublicReadParity(driver: PublicReadDriver, label: str
     expect(response.status).toBe(400)
     expect(JSON.stringify(await response.json())).not.toMatch(/post-secret|author-secret/)
   }, { runs: 50, describe: ({ field, kind }) => `${kind} ${field}` })
+}
+
+type Page = { rows: Array<Record<string, unknown>>; pageInfo: { kind: string; startCursor?: string; endCursor?: string; hasNextPage: boolean; hasPreviousPage: boolean } }
+const PUBLIC_IDS = ["p1", "p2"]
+const enc = encodeURIComponent
+const sortBy = (...keys: Array<{ id: string; desc?: boolean }>) => `sorting=${enc(JSON.stringify(keys))}`
+
+/**
+ * Public cursor paging on a real database: a walk visits exactly the rows of the policy, in the order asked for and without a
+ * total, equals the authenticated read of the same rows page for page, goes back with `before`, and refuses a cursor that was
+ * forged, altered, expired, issued by another route, entity, order, filter, projection or exposure.
+ */
+export function definePublicCursorSuite(label: string, driver: PublicReadDriver): void {
+  afterEach(() => { vi.useRealTimers() })
+  describe(`${label}: public cursor pages`, () => {
+    const walk = async (list: (path: string) => Promise<Response>, path: string, limitRows: number, extra = ""): Promise<Page[]> => {
+      const pages: Page[] = []
+      let next: string | undefined
+      for (let step = 0; step < 10; step += 1) {
+        const response = await list(`${path}?limit=${limitRows}${extra === "" ? "" : `&${extra}`}${next === undefined ? "" : `&cursor=${enc(next)}`}`)
+        expect(response.status, await response.clone().text()).toBe(200)
+        const page = await response.json() as Page
+        pages.push(page)
+        if (!page.pageInfo.hasNextPage) return pages
+        next = page.pageInfo.endCursor
+        expect(next).toBeTypeOf("string")
+      }
+      throw new Error("a cursor walk did not end")
+    }
+
+    it("walks the policy's rows page by page, projected, without a total and without hidden rows", async () => {
+      const { posts, request } = buildApp(driver, {})
+      const pages = await walk((path) => posts.handlers.list(request(path)), "/posts", 1)
+      expect(pages.map((page) => page.rows.map((row) => row.id))).toEqual([["p1"], ["p2"]])
+      for (const page of pages) {
+        expect(page).not.toHaveProperty("rowCount")
+        expect(page.pageInfo.kind).toBe("cursor")
+        for (const row of page.rows) expect(Object.keys(row).sort()).toEqual(["authorId", "id", "title"])
+        for (const needle of SECRETS) expect(JSON.stringify(page)).not.toContain(needle)
+      }
+      expect(pages[0]!.pageInfo).toMatchObject({ hasNextPage: true, hasPreviousPage: false })
+      expect(pages[1]!.pageInfo).toMatchObject({ hasNextPage: false, hasPreviousPage: true })
+      const whole = await walk((path) => posts.handlers.list(request(path)), "/posts", 5)
+      expect(whole).toHaveLength(1)
+      expect(whole[0]!.rows.map((row) => row.id)).toEqual(PUBLIC_IDS)
+    })
+
+    it("pages backwards with before", async () => {
+      const { posts, request } = buildApp(driver, {})
+      const first = await (await posts.handlers.list(request("/posts?limit=1"))).json() as Page
+      const second = await (await posts.handlers.list(request(`/posts?limit=1&cursor=${enc(first.pageInfo.endCursor!)}`))).json() as Page
+      expect(second.rows.map((row) => row.id)).toEqual(["p2"])
+      const back = await (await posts.handlers.list(request(`/posts?limit=1&before=${enc(second.pageInfo.startCursor!)}`))).json() as Page
+      expect(back.rows.map((row) => row.id)).toEqual(["p1"])
+      expect(back.pageInfo.hasPreviousPage).toBe(false)
+    })
+
+    it("equals the authenticated read of the same rows, page for page, for generated orders and page sizes", () => (async () => {
+      const { posts, privatePosts, request } = buildApp(driver, {})
+      await forAllAsync(`real-database public cursor parity (${label})`, (rng) => ({
+        limitRows: 1 + rng.int(3),
+        sorting: rng.pick([sortBy({ id: "id" }), sortBy({ id: "id", desc: true }), sortBy({ id: "title" }, { id: "id" }), sortBy({ id: "title", desc: true }, { id: "id", desc: true }), ""]),
+        filter: rng.bool(0.3) ? `filters=${enc(JSON.stringify({ logic: "AND", conditions: [{ field: "authorId", operator: "eq", value: "a1" }] }))}` : "",
+      }), async ({ limitRows, sorting, filter }) => {
+        const extra = [sorting, filter].filter((part) => part !== "").join("&")
+        const publicPages = await walk((path) => posts.handlers.list(request(path)), "/posts", limitRows, extra)
+        const privatePages = await walk((path) => privatePosts.handlers.list(request(path, { [SESSION_HEADER]: "ok" })), "/posts", limitRows, extra)
+        expect(publicPages.map((page) => page.rows)).toEqual(privatePages.map((page) => page.rows.map(pickProjected)))
+        expect(publicPages.map((page) => [page.pageInfo.hasNextPage, page.pageInfo.hasPreviousPage])).toEqual(privatePages.map((page) => [page.pageInfo.hasNextPage, page.pageInfo.hasPreviousPage]))
+      }, { runs: 40, describe: (input) => JSON.stringify(input) })
+    })(), 120_000)
+
+    it("refuses a cursor of another exposure, entity, order, filter or projection, and any forged or altered one", async () => {
+      const { posts, authors, privatePosts, request } = buildApp(driver, {})
+      const first = await (await posts.handlers.list(request("/posts?limit=1"))).json() as Page
+      const cursor = first.pageInfo.endCursor!
+      const privateFirst = await (await privatePosts.handlers.list(request("/posts?limit=1", { [SESSION_HEADER]: "ok" }))).json() as Page
+      const status = async (response: Promise<Response>) => (await response).status
+      expect(await status(posts.handlers.list(request(`/posts?limit=1&cursor=${enc(privateFirst.pageInfo.endCursor!)}`)))).toBe(400)
+      expect(await status(privatePosts.handlers.list(request(`/posts?limit=1&cursor=${enc(cursor)}`, { [SESSION_HEADER]: "ok" })))).toBe(400)
+      expect(await status(authors.handlers.list(request(`/authors?limit=1&cursor=${enc(cursor)}`)))).toBe(400)
+      expect(await status(posts.handlers.list(request(`/posts?limit=1&cursor=${enc(cursor)}&${sortBy({ id: "id", desc: true })}`)))).toBe(400)
+      expect(await status(posts.handlers.list(request(`/posts?limit=1&cursor=${enc(cursor)}&filters=${enc(JSON.stringify({ logic: "AND", conditions: [{ field: "title", operator: "eq", value: "Second" }] }))}`)))).toBe(400)
+      expect(await status(posts.handlers.list(request(`/posts?limit=1&cursor=${enc(cursor)}&fields=id,title`)))).toBe(400)
+      const [prefix, payload, signature] = cursor.split(".")
+      const changed = Buffer.from(JSON.stringify({ ...(JSON.parse(Buffer.from(payload!, "base64url").toString("utf8")) as object), values: ["p0"] })).toString("base64url")
+      for (const bad of [`${prefix}.${changed}.${signature}`, cursor.slice(0, -3), `${cursor}x`, "garbage", ""]) {
+        const response = await posts.handlers.list(request(`/posts?limit=1&cursor=${enc(bad)}`))
+        expect(response.status, bad).toBe(bad === "" ? 200 : 400)
+        expect(JSON.stringify(await response.json())).not.toContain("p0")
+      }
+      expect(await status(posts.handlers.list(request(`/posts?limit=1&cursor=${enc(cursor)}`)))).toBe(200)
+    })
+
+    it("refuses a cursor sorted by, or a page asking for, anything outside the projection or the limit", async () => {
+      const { posts, request } = buildApp(driver, {})
+      for (const query of [sortBy({ id: "secret" }, { id: "id" }), "fields=secret", "limit=6", "pageSize=6", "cursor=x&page=1"]) {
+        expect((await posts.handlers.list(request(`/posts?${query}`))).status, query).toBe(400)
+      }
+    })
+
+    it("expires a cursor after cursorTtlMs", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] })
+      const issuedAt = Date.parse("2026-09-10T00:00:00.000Z")
+      vi.setSystemTime(issuedAt)
+      const { posts, request } = buildApp(driver, { cursorTtlMs: 5000 })
+      const first = await (await posts.handlers.list(request("/posts?limit=1"))).json() as Page
+      const path = `/posts?limit=1&cursor=${enc(first.pageInfo.endCursor!)}`
+      vi.setSystemTime(issuedAt + 4999)
+      expect((await posts.handlers.list(request(path))).status).toBe(200)
+      vi.setSystemTime(issuedAt + 5000)
+      const expired = await posts.handlers.list(request(path))
+      expect(expired.status).toBe(400)
+      expect(JSON.stringify(await expired.json())).toContain("restart from the first page")
+    })
+  })
 }

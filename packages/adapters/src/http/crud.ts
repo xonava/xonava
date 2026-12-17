@@ -1,5 +1,6 @@
 import { ConfigurationError } from "@xonava/core/domain"
-import { assertUniqueEntityCachePrefixes, isCompiledEntityDefinition, type CompiledEntityDefinition } from "@xonava/core/entity"
+import { assertUniqueEntityCachePrefixes, isCompiledEntityDefinition, type CompiledEntityDefinition, type EntityCursorPaginationConfig } from "@xonava/core/entity"
+import type { CursorIntegrityPort } from "@xonava/core/query"
 import type { AuditSink, OutboxSink } from "@xonava/core/events"
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { PersistenceProvider } from "@xonava/core/persistence"
@@ -7,7 +8,7 @@ import { withSchemaGuard, type RuntimeCapabilities, type SchemaGuard } from "@xo
 import type { RequestContext } from "@xonava/core/domain"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
 import { createCrudHandlersInternal, type CrudOptions } from "./createCrudHandlers"
-import type { ResolveReadPersistence } from "./crudHandlers/types"
+import type { ListPaginationConfig, ResolveReadPersistence } from "./crudHandlers/types"
 export type { ResolveReadPersistence, ResolvedReadPersistence } from "./crudHandlers/types"
 import { buildCrudIncludeConfig } from "./crudHandlers/includes"
 import { isPublicRouteBinding } from "./crudHandlers/publicRead"
@@ -32,6 +33,12 @@ export interface CrudRuntime {
   auditSinkFactory?: (context: RequestContext, persistence?: PersistenceProvider) => AuditSink
   outboxSinkFactory?: (context: RequestContext, persistence?: PersistenceProvider) => OutboxSink
   runtimeCapabilities?: RuntimeCapabilities
+  /**
+   * The key that signs and verifies list cursors. Required by an entity that declares `pagination: { strategy: "cursor" }`,
+   * for its public and its authenticated list routes alike (a cursor is bound to the route's exposure, so neither accepts the
+   * other's). Rotate it with `createRotatingCursorIntegrity`.
+   */
+  cursorIntegrity?: CursorIntegrityPort
   /**
    * Fields reserved for business actions. A generic update that patches any
    * of them is refused with ForbiddenError; change them through a business
@@ -86,6 +93,12 @@ export function CRUD<
   if (compiled.audit !== false && compiled.audit.auditGuarantee === "durable" && !runtime.outboxSinkFactory) {
     throw new ConfigurationError(
       `Entity "${compiled.entity.name}" configures a durable audit guarantee without an outboxSinkFactory in CRUD(), so the audit message could not be staged. Fix: pass an outboxSinkFactory, or choose another audit guarantee.`,
+    )
+  }
+
+  if (compiled.pagination?.strategy === "cursor" && runtime.cursorIntegrity === undefined) {
+    throw new ConfigurationError(
+      `Entity "${compiled.entity.name}" declares cursor pagination but no cursorIntegrity was provided to CRUD(), so cursors could not be signed. Fix: pass cursorIntegrity (a CursorIntegrityPort holding a secret key), or declare offset pagination.`,
     )
   }
 
@@ -165,6 +178,19 @@ function crudOptionsFor(
       ...(runtime.resolveReadPersistence ? { resolveReadPersistence: runtime.resolveReadPersistence } : {}),
       ...(compiled.optimisticConcurrency ? { optimisticConcurrency: compiled.optimisticConcurrency } : {}),
       ...(compiled.publicRead ? { publicRead: compiled.publicRead } : {}),
+      ...(compiled.pagination?.strategy === "cursor" && runtime.cursorIntegrity !== undefined ? { pagination: cursorPaginationOf(compiled.pagination, runtime.cursorIntegrity) } : {}),
       ...(protectedFields !== undefined ? { update: { protectedFields: [...protectedFields] } } : {}),
+  }
+}
+
+/** The handler pagination of a declared cursor strategy and the runtime's integrity port. */
+function cursorPaginationOf(declared: EntityCursorPaginationConfig, integrity: CursorIntegrityPort): ListPaginationConfig {
+  return {
+    strategy: "cursor",
+    integrity,
+    uniqueFields: declared.uniqueFields,
+    ...(declared.nullableFields !== undefined ? { nullableFields: declared.nullableFields } : {}),
+    ...(declared.maxCursorBytes !== undefined ? { maxCursorBytes: declared.maxCursorBytes } : {}),
+    ...(declared.cursorTtlMs !== undefined ? { cursorTtlMs: declared.cursorTtlMs } : {}),
   }
 }

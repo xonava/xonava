@@ -134,6 +134,76 @@ function inputSchema(resource: OpenApiCrudResource, action: "create" | "update")
   }
 }
 
+/** The `properties` and `required` of a list page: an offset page reports `rowCount`, a cursor page reports `pageInfo` and never a total. */
+function listPageShape(resource: OpenApiCrudResource, rows: OpenApiJson): { properties: Mutable; required: string[] } {
+  const rowsSchema: OpenApiJson = { type: "array", items: rows }
+  const page: OpenApiJson = { type: "integer", minimum: 1 }
+  const pageSize: OpenApiJson = { type: "integer", minimum: 1 }
+  if (resource.definition.pagination?.strategy !== "cursor") {
+    return { properties: { rows: rowsSchema, rowCount: { type: "integer", minimum: 0, description: "The total number of matching rows." }, page, pageSize }, required: ["rows", "page", "pageSize"] }
+  }
+  return {
+    properties: {
+      rows: rowsSchema,
+      page,
+      pageSize,
+      pageInfo: {
+        type: "object",
+        description: "Cursor paging state. A cursor page carries no total.",
+        properties: {
+          kind: { const: "cursor" },
+          startCursor: { type: "string", description: "Pass as `before` to read the page before this one. Absent when the page is empty." },
+          endCursor: { type: "string", description: "Pass as `cursor` to read the page after this one. Absent when the page is empty." },
+          hasNextPage: { type: "boolean" },
+          hasPreviousPage: { type: "boolean" },
+        },
+        required: ["kind", "hasNextPage", "hasPreviousPage"],
+        additionalProperties: false,
+      },
+    },
+    required: ["rows", "page", "pageSize", "pageInfo"],
+  }
+}
+
+/** The paging parameters of a list: `page` and `pageSize` for an offset route, `cursor`, `before` and `limit` for a cursor route. */
+function pagingParameters(definition: OpenApiCrudResource["definition"], publicLimits: { readonly maxPageSize: number; readonly maxOffset: number } | undefined): OpenApiJson[] {
+  const maximum = publicLimits === undefined ? 100 : publicLimits.maxPageSize
+  const fallback = publicLimits === undefined ? 10 : Math.min(10, publicLimits.maxPageSize)
+  if (definition.pagination?.strategy === "cursor") {
+    const ttl = definition.pagination.cursorTtlMs === undefined ? "" : ` A cursor expires ${definition.pagination.cursorTtlMs} ms after it was issued.`
+    const bound = "An opaque token from `pageInfo`: it is signed and bound to the route, the filters, the fields, the sort order and the caller's scope, so it is valid only for the request that would have produced it; a malformed, altered, expired or foreign cursor is refused with 400 (restart from the first page)."
+    return [
+      {
+        name: "cursor", in: "query", required: false,
+        description: `The \`endCursor\` of the page before: returns the rows after it. ${bound}${ttl} Cannot be combined with \`before\`, \`page\` or \`pageSize\`.`,
+        schema: { type: "string", minLength: 1, maxLength: 32 * 1024 },
+      },
+      {
+        name: "before", in: "query", required: false,
+        description: `The \`startCursor\` of the page after: returns the rows before it. ${bound}${ttl} Cannot be combined with \`cursor\`, \`page\` or \`pageSize\`.`,
+        schema: { type: "string", minLength: 1, maxLength: 32 * 1024 },
+      },
+      {
+        name: "limit", in: "query", required: false,
+        description: publicLimits === undefined ? "The number of rows per page." : `The number of rows per page, at most ${publicLimits.maxPageSize}.`,
+        schema: { type: "integer", minimum: 1, maximum, default: fallback },
+      },
+    ]
+  }
+  return [
+    {
+      name: "page", in: "query", required: false,
+      description: "The 1-based page number.",
+      schema: { type: "integer", minimum: 1, maximum: MAX_LIST_PAGE, default: 1 },
+    },
+    {
+      name: "pageSize", in: "query", required: false,
+      description: publicLimits === undefined ? "The number of rows per page." : `The number of rows per page, at most ${publicLimits.maxPageSize}. A page deeper than ${publicLimits.maxOffset} rows is refused with 400.`,
+      schema: { type: "integer", minimum: 1, maximum, default: fallback },
+    },
+  ]
+}
+
 function listQueryParameters(resource: OpenApiCrudResource, isPublic: boolean): OpenApiJson[] {
   const { definition } = resource
   const { compiledQuery } = definition
@@ -180,19 +250,10 @@ function listQueryParameters(resource: OpenApiCrudResource, isPublic: boolean): 
       description: "A JSON object with `logic`, `conditions` and `search`.",
       schema: { type: "string", maxLength: jsonLimit, contentMediaType: "application/json", contentSchema: filtersSchema },
     },
-    {
-      name: "page", in: "query", required: false,
-      description: "The 1-based page number.",
-      schema: { type: "integer", minimum: 1, maximum: MAX_LIST_PAGE, default: 1 },
-    },
-    {
-      name: "pageSize", in: "query", required: false,
-      description: publicLimits === undefined ? "The number of rows per page." : `The number of rows per page, at most ${publicLimits.maxPageSize}. A page deeper than ${publicLimits.maxOffset} rows is refused with 400.`,
-      schema: { type: "integer", minimum: 1, maximum: publicLimits === undefined ? 100 : publicLimits.maxPageSize, default: publicLimits === undefined ? 10 : Math.min(10, publicLimits.maxPageSize) },
-    },
+    ...pagingParameters(definition, publicLimits),
     {
       name: "sorting", in: "query", required: false,
-      description: "A JSON array of `{ id, desc? }` sort keys.",
+      description: definition.pagination?.strategy === "cursor" ? `A JSON array of \`{ id, desc? }\` sort keys; the last key must be one of ${definition.pagination.uniqueFields.join(", ")}, which identifies a row. Default: ${definition.listDefaults!.sortColumn!}${definition.listDefaults!.sortDesc === true ? " descending" : ""}.` : "A JSON array of `{ id, desc? }` sort keys.",
       schema: {
         type: "string", maxLength: jsonLimit, contentMediaType: "application/json",
         contentSchema: {
@@ -452,13 +513,7 @@ export function generateOpenApiDocument(compiled: OpenApiCompiledInput, options:
       schemas[`${name}List`] = {
         type: "object",
         description: "One page of records.",
-        properties: {
-          rows: { type: "array", items: ref(includePaths(resource, "list").length > 0 ? `${name}ListWithIncludes` : name) },
-          rowCount: { type: "integer", minimum: 0, description: "The total number of matching rows." },
-          page: { type: "integer", minimum: 1 },
-          pageSize: { type: "integer", minimum: 1 },
-        },
-        required: ["rows", "page", "pageSize"],
+        ...listPageShape(resource, ref(includePaths(resource, "list").length > 0 ? `${name}ListWithIncludes` : name)),
         additionalProperties: false,
       }
     }
@@ -477,13 +532,7 @@ export function generateOpenApiDocument(compiled: OpenApiCompiledInput, options:
         schemas[publicName] = {
           type: "object",
           description: "One page of records, as an anonymous caller sees them.",
-          properties: {
-            rows: { type: "array", items: rowSchema },
-            rowCount: { type: "integer", minimum: 0, description: "The total number of matching rows." },
-            page: { type: "integer", minimum: 1 },
-            pageSize: { type: "integer", minimum: 1 },
-          },
-          required: ["rows", "page", "pageSize"],
+          ...listPageShape(resource, rowSchema),
           additionalProperties: false,
         }
       }
