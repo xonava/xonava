@@ -60,6 +60,13 @@ Refusals say what to change. Developer-facing refusals (configuration, entity an
 
 Fix `reportError` on the Hono, Fetch, Next.js, Express and Fastify adapters never firing for errors raised inside the CRUD and write handlers. Those handlers answered their own errors with a module-level handler that had no reporter, so 401, 403, 500 and 5xx refusals were silent to the application. The adapter now hands its reporter to the handler for the request it serves, so list, detail, create, update, delete, write-handler and idempotent-replay-recovery errors reach it. What is reported is unchanged and now documented: unexpected errors, and framework errors answered 5xx, 401 or 403. A reporter that throws or rejects no longer changes the response. Response bodies and messages are unchanged.
 
+#### Fixed: linear-time remedy and base URL parsing
+
+Reading `error.remedy` from an error message and removing the trailing slashes of a typed client's `baseUrl` now run
+in linear time on any input. Both used a regular expression that could backtrack quadratically on long runs of
+whitespace or slashes (CodeQL `js/polynomial-redos`). A `Fix:` clause that is only whitespace no longer yields a
+whitespace remedy; `remedy` is absent instead.
+
 #### Getting started and examples
 
 The getting-started guide is rewritten for application developers, from an empty folder to a tested API.
