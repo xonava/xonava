@@ -60,7 +60,7 @@ describe("PostgreSQL legacy idempotency scopes", () => {
     const dirty = client(() => ({ rows: [{ present: 1 }] }))
     const check = createPgLegacyIdempotencyScopeCheck(dirty, { datasourceKey: "primary" })
     expect(check.key).toBe("framework-idempotency-scopes:primary")
-    await expect(check.check()).rejects.toThrow("framework schema check failed for datasource primary: PostgreSQL tables still hold idempotency scopes in the removed pre-0.5.0 encoding (idempotency_receipts, jobs); run migrateLegacyIdempotencyScopes")
+    await expect(check.check()).rejects.toThrow('framework schema check failed for datasource primary: PostgreSQL tables still hold idempotency scopes in the removed pre-0.5.0 encoding (idempotency_receipts, jobs). Fix: for datasource primary, run migrateLegacyIdempotencyScopes once during a maintenance window, resolve the conflicts it reports, then start again.')
     const clean = client(() => ({ rows: [] }))
     await expect(createPgLegacyIdempotencyScopeCheck(clean, { datasourceKey: "primary" }).check()).resolves.toBeUndefined()
     expect(createPgLegacyIdempotencyScopeCheck(clean).key).toBe("framework-idempotency-scopes")

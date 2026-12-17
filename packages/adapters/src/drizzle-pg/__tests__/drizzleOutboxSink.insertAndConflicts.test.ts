@@ -90,7 +90,7 @@ describe("DrizzleOutboxSink preconditions", () => {
     const mapRecord = vi.fn(() => ({}))
     const f = build({ rowCount: 1 })
     const forged = { ...record, scopeId: "fscope:v1:forged" as never }
-    await expect(new DrizzleOutboxSink(f.db, tenantTable, mapRecord).append(forged)).rejects.toThrow("outbox scope identity mismatch")
+    await expect(new DrizzleOutboxSink(f.db, tenantTable, mapRecord).append(forged)).rejects.toThrow('Outbox record refused: its scope identity does not match its scope, so it may have been altered. Fix: build the record from the request context.')
     expect(mapRecord).not.toHaveBeenCalled()
     expect(f.inserted()).toBeUndefined()
   })

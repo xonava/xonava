@@ -21,6 +21,7 @@ import type { FieldDataClassifications } from "../domain/dataClassification"
 import type { DurableCodecRegistry } from "../serialization/durableCodec"
 import { ENTITY_DEFINITION_BRAND, registerEntityDefinition } from "./brands"
 import type { EntityIncludeAllowlist, EntityRelations, IncludeBudget, NoIncludes, NoRelations } from "./relations"
+import type { EntityPublicReadConfig } from "./publicRead"
 
 export type CrudRouteKey = "list" | "detail" | "create" | "update" | "delete"
 
@@ -281,6 +282,11 @@ moduleKey: string
   includes?: TIncludes
   /** Per-entity include budget (depth, relations, lookups, fan-out, rows), counted across the whole include tree. */
   includeLimits?: Partial<IncludeBudget>
+  /**
+   * Opt-in anonymous reads of the list and/or detail route: the ABAC policies an anonymous principal is evaluated against, an
+   * explicit projection and the query limits. Additive: without it a route bound to a public route is refused. See `docs/spec/public-reads.md`.
+   */
+  publicRead?: EntityPublicReadConfig
 }
 
 export interface EntityDefinition<
@@ -319,6 +325,7 @@ export interface EntityDefinition<
   relations?: EntityRelations<TRow>
   includes?: EntityIncludeAllowlist
   includeLimits?: Partial<IncludeBudget>
+  publicRead?: EntityPublicReadConfig
 }
 
 /** Runtime marker preventing CRUD construction from accepting an unvalidated object. */
@@ -348,7 +355,7 @@ function assertKnownKeys(entityName: string, section: string, value: object | fa
   if (!value) return
   const unknown = Object.keys(value).filter((key) => !known.includes(key))
   if (unknown.length > 0) {
-    throw new ConfigurationError(`Entity "${entityName}" ${section} has unknown key(s): ${unknown.join(", ")}. Allowed: ${known.join(", ")}.`)
+    throw new ConfigurationError(`Entity "${entityName}" ${section} has unknown key(s): ${unknown.join(", ")}. Fix: use only ${known.join(", ")}.`)
   }
 }
 
@@ -416,14 +423,14 @@ export function defineEntity<
   if (input.cache && Object.hasOwn(input.cache, "enabled")) throw new ConfigurationError(`Entity "${input.entity.name}" cache must use false or a configuration object without enabled.`)
   if (input.idempotency && Object.hasOwn(input.idempotency, "required")) throw new ConfigurationError(`Entity "${input.entity.name}" idempotency must use false or a configuration object without required.`)
   // Rebuilt below from known keys, so a malformed section must be refused before it is normalized away.
-  if (input.includes !== undefined && (input.includes === null || typeof input.includes !== "object" || Array.isArray(input.includes))) throw new ConfigurationError(`Entity "${input.entity.name}" has invalid includes.`)
-  if (input.includeLimits !== undefined && (input.includeLimits === null || typeof input.includeLimits !== "object" || Array.isArray(input.includeLimits))) throw new ConfigurationError(`Entity "${input.entity.name}" has invalid include limits.`)
+  if (input.includes !== undefined && (input.includes === null || typeof input.includes !== "object" || Array.isArray(input.includes))) throw new ConfigurationError(`Entity "${input.entity.name}" has an includes declaration that is not an object. Fix: declare includes as { list?: [paths], detail?: [paths] }.`)
+  if (input.includeLimits !== undefined && (input.includeLimits === null || typeof input.includeLimits !== "object" || Array.isArray(input.includeLimits))) throw new ConfigurationError(`Entity "${input.entity.name}" has an includeLimits value that is not an object. Fix: declare includeLimits as an object of positive integers.`)
   const routes = normalizeRoutes(input.routes)
   const concurrencyVersionField = input.optimisticConcurrency?.versionField
   if (input.entity.versionField !== undefined &&
       concurrencyVersionField !== undefined &&
       input.entity.versionField !== concurrencyVersionField) {
-    throw new ConfigurationError(`Entity "${input.entity.name}" has conflicting concurrency version fields.`)
+    throw new ConfigurationError(`Entity "${input.entity.name}" names two different version fields in entity.versionField and optimisticConcurrency.versionField. Fix: declare the version field once, or make both name the same field.`)
   }
   const versionField = input.entity.versionField ?? concurrencyVersionField
   const normalizedEntity: EntityDescriptor<TRow> = {
@@ -478,6 +485,7 @@ export function defineEntity<
     ...(input.relations !== undefined ? { relations: cloneAndFreezeDefinition(input.relations) } : {}),
     ...(input.includes !== undefined ? { includes: cloneAndFreezeDefinition({ ...(input.includes.list !== undefined ? { list: [...input.includes.list] } : {}), ...(input.includes.detail !== undefined ? { detail: [...input.includes.detail] } : {}), ...unknownKeys(input.includes) }) } : {}),
     ...(input.includeLimits !== undefined ? { includeLimits: cloneAndFreezeDefinition({ ...input.includeLimits }) } : {}),
+    ...(input.publicRead !== undefined ? { publicRead: cloneAndFreezeDefinition(input.publicRead) } : {}),
   }
 
   Object.defineProperty(normalized, ENTITY_DEFINITION_BRAND, { value: true, enumerable: false })

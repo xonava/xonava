@@ -88,7 +88,7 @@ const byteLength = (value: string): number => new TextEncoder().encode(value).by
 
 /** A top-level instance may not take an id in the child namespace: a child id is only ever minted by a parent's commit. */
 export function assertStartableWorkflowId(id: string): void {
-  if (typeof id === "string" && id.startsWith(WORKFLOW_CHILD_ID_PREFIX)) throw new WorkflowDefinitionError(`Workflow ids beginning with "${WORKFLOW_CHILD_ID_PREFIX}" are reserved for child workflows`)
+  if (typeof id === "string" && id.startsWith(WORKFLOW_CHILD_ID_PREFIX)) throw new WorkflowDefinitionError(`Workflow id refused: ids beginning with "${WORKFLOW_CHILD_ID_PREFIX}" are reserved for child workflows. Fix: choose an id that does not start with "${WORKFLOW_CHILD_ID_PREFIX}".`)
 }
 
 /**
@@ -182,10 +182,10 @@ export function planWorkflowChildren(args: {
  */
 export function assertWorkflowChildPlanAdmissible(plan: unknown, state: { readonly parentId: string; readonly parentDepth: number; readonly existingChildren: number; readonly planned: number; readonly treeDescendants: number }): asserts plan is WorkflowChildStartPlan {
   assertIssuedWorkflowChildPlan(plan)
-  if (plan.parentId !== state.parentId) throw new WorkflowChildError("A child workflow plan names a different parent than the instance being committed", "CHILD_PARENT_MISMATCH")
-  if (state.parentDepth + 1 > plan.limits.maxDepth) throw new WorkflowChildError(`Child workflow depth ${state.parentDepth + 1} exceeds the limit of ${plan.limits.maxDepth}`, "CHILD_DEPTH_EXCEEDED")
-  if (state.existingChildren + state.planned > plan.limits.maxChildrenPerParent) throw new WorkflowChildError(`Workflow ${state.parentId} would have ${state.existingChildren + state.planned} children; the limit is ${plan.limits.maxChildrenPerParent}`, "CHILD_LIMIT_EXCEEDED")
-  if (state.treeDescendants + state.planned > plan.limits.maxTreeSize) throw new WorkflowChildError(`Workflow ${state.parentId} would grow its tree to ${state.treeDescendants + state.planned} descendants; the limit is ${plan.limits.maxTreeSize}`, "CHILD_TREE_LIMIT_EXCEEDED")
+  if (plan.parentId !== state.parentId) throw new WorkflowChildError("A child workflow plan names a different parent than the instance being committed, so children could attach to the wrong workflow. Fix: build the plan from the instance that is committing", "CHILD_PARENT_MISMATCH")
+  if (state.parentDepth + 1 > plan.limits.maxDepth) throw new WorkflowChildError(`Child workflow refused: depth ${state.parentDepth + 1} exceeds the limit of ${plan.limits.maxDepth}. Fix: flatten the workflow tree, or raise the child limit maxDepth.`, "CHILD_DEPTH_EXCEEDED")
+  if (state.existingChildren + state.planned > plan.limits.maxChildrenPerParent) throw new WorkflowChildError(`Workflow ${state.parentId} would have ${state.existingChildren + state.planned} children, but the limit is ${plan.limits.maxChildrenPerParent}. Fix: start fewer children from one parent, or raise maxChildrenPerParent.`, "CHILD_LIMIT_EXCEEDED")
+  if (state.treeDescendants + state.planned > plan.limits.maxTreeSize) throw new WorkflowChildError(`Workflow ${state.parentId} would grow its tree to ${state.treeDescendants + state.planned} descendants, but the limit is ${plan.limits.maxTreeSize}. Fix: start fewer descendants, or raise maxTreeSize.`, "CHILD_TREE_LIMIT_EXCEEDED")
 }
 
 /**
@@ -193,7 +193,7 @@ export function assertWorkflowChildPlanAdmissible(plan: unknown, state: { readon
  * for. Stores check this under the parent's row lock, in the commit's own transaction (D1: in its batch).
  */
 export function assertNoLiveChildrenAtCompletion(parentId: string, liveChildren: number): void {
-  if (liveChildren > 0) throw new WorkflowChildError(`Workflow ${parentId} cannot complete while ${liveChildren} of its children have not ended`, "CHILD_LIVE_AT_COMPLETION")
+  if (liveChildren > 0) throw new WorkflowChildError(`Workflow ${parentId} cannot complete while ${liveChildren} of its children have not ended, because that would leave work nothing waits for. Fix: wait for the children (a child result signal) before completing the parent.`, "CHILD_LIVE_AT_COMPLETION")
 }
 
 /**

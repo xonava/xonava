@@ -29,7 +29,7 @@ export function coercePolicyValue(args: {
         : typeof args.value === "string" && args.value.trim() !== "" ? Number(args.value)
           : Number.NaN
       if (!Number.isFinite(num)) {
-        throw new PolicyValidationError(`Invalid number value: ${String(args.value)}`, { value: args.value })
+        throw new PolicyValidationError(`Policy value refused: it is not a finite number. Fix: declare the policy value as a number, or a numeric string.`, { value: args.value })
       }
       return num
     }
@@ -38,13 +38,13 @@ export function coercePolicyValue(args: {
       if (args.value === true || args.value === false) return args.value
       if (args.value === "true") return true
       if (args.value === "false") return false
-      throw new PolicyValidationError(`Invalid boolean value: ${String(args.value)}`, { value: args.value })
+      throw new PolicyValidationError(`Policy value refused: it is not a boolean. Fix: declare the policy value as true or false.`, { value: args.value })
     }
 
     case "date":
     case "datetime": {
       if (args.value instanceof Date) {
-        if (Number.isNaN(args.value.getTime())) throw new PolicyValidationError(`Invalid date value: ${String(args.value)}`)
+        if (Number.isNaN(args.value.getTime())) throw new PolicyValidationError(`Policy value refused: it is not a valid date. Fix: declare the policy value as a Date or an RFC 3339 string.`)
         return new Date(args.value.getTime())
       }
       if (typeof args.value === "string") {
@@ -53,10 +53,10 @@ export function coercePolicyValue(args: {
         // time or lenient host parsing.
         const isDate = args.value.length === 10
         const time = isDate === (args.type === "date") ? parseRfc3339Timestamp(args.value) : null
-        if (time === null) throw new PolicyValidationError(`Invalid ${args.type} value: ${args.value}`)
+        if (time === null) throw new PolicyValidationError(`Policy value refused: it is not a valid RFC 3339 ${args.type}. Fix: declare a ${args.type === "date" ? "YYYY-MM-DD date" : "datetime with an offset, such as 2026-01-01T00:00:00Z"}.`)
         return new Date(time)
       }
-      throw new PolicyValidationError(`Invalid date value: ${String(args.value)}`)
+      throw new PolicyValidationError(`Policy value refused: it is not a valid date. Fix: declare the policy value as a Date or an RFC 3339 string.`)
     }
 
     case "string-array":
@@ -70,7 +70,7 @@ export function coercePolicyValue(args: {
       if (args.value === null) return null
       if (typeof args.value === "string") return args.value
       if ((typeof args.value === "number" && Number.isFinite(args.value)) || typeof args.value === "boolean") return String(args.value)
-      throw new PolicyValidationError(`Invalid ${args.type} value of type ${typeof args.value}`, { value: args.value })
+      throw new PolicyValidationError(`Policy value refused: a value of type ${typeof args.value} cannot be used as ${args.type}. Fix: declare the policy value as a ${args.type}.`, { value: args.value })
     }
   }
 }
@@ -83,7 +83,7 @@ export function coercePolicyValueList(args: {
     const result: string[] = []
     for (let i = 0; i < args.values.length; i++) {
       if (typeof args.values[i] !== "string") {
-        return { success: false, errors: [new PolicyValidationError(`Expected string, got ${typeof args.values[i]}`)] }
+        return { success: false, errors: [new PolicyValidationError(`Policy value refused: a string-array policy holds a ${typeof args.values[i]}. Fix: list only strings.`)] }
       }
       result.push(args.values[i] as string)
     }

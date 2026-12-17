@@ -7,7 +7,7 @@ This directory is the single active documentation set.
 | [`spec/`](spec/README.md) | Normative | Language-neutral observable semantics and conformance requirements |
 | [`architecture.md`](architecture.md) | Non-normative authority | Current package/dependency/execution architecture |
 | [`typescript/`](typescript/README.md) | Reference profile | Exact TypeScript API and implementation mapping |
-| [`guides/`](guides/getting-started.md) | Guidance | Task-oriented usage and adapter authoring; installing from GitHub Packages is in [`guides/installing.md`](guides/installing.md) |
+| [`guides/`](guides/getting-started.md) | Guidance | Task-oriented usage and adapter authoring; installing the packages is in [`guides/installing.md`](guides/installing.md); runnable applications are in [`../examples/`](../examples/README.md) |
 | [`reference/`](reference/package-exports.md) | Current reference | Public exports, capability catalog, errors, [CLI](reference/cli.md) |
 | [`governance.md`](governance.md) | Policy | Compatibility, versioning, evidence retention, approvals |
 

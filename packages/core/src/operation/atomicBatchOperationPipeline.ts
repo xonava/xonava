@@ -57,17 +57,17 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
   if (semantic) {
     if (!supportsSemanticAtomicBatch(provider)) throw new ConfigurationError(`Operation ${args.definition.key} declares commands: "semantic" and requires a persistence provider with the semanticAtomicBatch capability.`)
     if (isTenantScopedPersistenceProvider(provider) && operationTenantId(args.operation) !== provider.tenantId) {
-      throw new ConfigurationError(`Operation ${args.definition.key} tenant does not match the persistence provider.`)
+      throw new ConfigurationError(`Operation ${args.definition.key} refused: its tenant does not match the persistence provider, so rows of another tenant could be written. Fix: run the operation with persistence scoped to the request tenant.`)
     }
   }
-  if (!semantic && !supportsAtomicBatch(provider)) throw new ConfigurationError(`Operation ${args.definition.key} requires atomic-batch persistence support.`)
+  if (!semantic && !supportsAtomicBatch(provider)) throw new ConfigurationError(`Operation ${args.definition.key} refused: it is an atomic batch and its persistence provider does not support atomic batches. Fix: bind a provider with atomic-batch support (for example the D1 adapter), or declare standard atomicity.`)
   const tenantScoped = !semantic && supportsTenantScopedAtomicBatch(provider)
   if (!semantic && provider.capabilities.atomicBatchScope === "tenant-scoped" && !tenantScoped) {
     throw new ConfigurationError(`Operation ${args.definition.key} requires a complete tenant-scoped persistence capability.`)
   }
   if (tenantScoped) {
     if (operationTenantId(args.operation) !== provider.tenantId) {
-      throw new ConfigurationError(`Operation ${args.definition.key} tenant does not match the persistence provider.`)
+      throw new ConfigurationError(`Operation ${args.definition.key} refused: its tenant does not match the persistence provider, so rows of another tenant could be written. Fix: run the operation with persistence scoped to the request tenant.`)
     }
   }
     // Atomic fallback has no transaction around lifecycle hooks. Keep hooks
@@ -82,7 +82,7 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
     // Strict mode (the default): opaque atomic-batch commands cannot be constrained by an authorization plan, so they
     // are refused before the authorizer runs. Semantic commands are the replacement.
     if (!semantic && operation.requireMutationPlan) {
-      throw new ConfigurationError(`Atomic-batch mutation ${args.definition.key} cannot run under strict mutation authority (requireMutationPlan, the default) with opaque commands: no authorization plan can constrain them. Declare commands: "semantic" and build the commands with insertCommand, updateCommand and deleteCommand, or create the operation context with requireMutationPlan: false to keep the opaque style.`)
+      throw new ConfigurationError(`Atomic-batch mutation ${args.definition.key} cannot run under strict mutation authority (requireMutationPlan, the default) with opaque commands: no authorization plan can constrain them. Fix: declare commands: "semantic" and build the commands with insertCommand, updateCommand and deleteCommand, or create the operation context with requireMutationPlan: false to keep the opaque style.`)
     }
     // A semantic batch is constrained by its plan, so strict authority is enforced here: an allowed mutation must carry a plan.
     const authorizationPlan = await authorizeOperation({ operation: createAuthorizationOperationContext(operation), definition: args.definition, input: args.input, requireMutationPlan: semantic && operation.requireMutationPlan })
@@ -90,7 +90,7 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     const input = await runBeforeHooks({ operation: createPreparationOperationContext(operation), input: args.input, ...(args.definition.before !== undefined ? { hooks: args.definition.before } : {}) })
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
-    if (args.definition.audit && args.definition.audit.required !== false && !operation.request?.identity.actor) throw new AuditActorMissingError(`Audit actor missing for operation: ${args.definition.audit.action}`)
+    if (args.definition.audit && args.definition.audit.required !== false && !operation.request?.identity.actor) throw new AuditActorMissingError(`Audit "${args.definition.audit.action}" refused: the request has no actor to attribute the entry to. Fix: authenticate the request, or set audit.required to false.`)
     const commands: TCommand[] = []
     const preparationOperation: AtomicBatchPreparationContext<TCommand> = {
       operationId: operation.operationId,
@@ -169,7 +169,7 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
       // Final count: prepared commands, audit, outbox and commit markers. Checked before the provider is called.
       const maximum = provider.capabilities.maxBatchItems
       if (maximum !== undefined && semanticCommands.length > maximum) {
-        throw new ConfigurationError(`Atomic batch exceeds maxBatchItems: ${semanticCommands.length} > ${maximum}`, { limit: "maxBatchItems", actual: semanticCommands.length, maximum })
+        throw new ConfigurationError(`Atomic batch refused: it holds ${semanticCommands.length} commands and the limit is ${maximum}. Fix: split the work into smaller batches, or raise maxBatchItems.`, { limit: "maxBatchItems", actual: semanticCommands.length, maximum })
       }
       itemResults = await (provider as SemanticAtomicBatchProvider).executeSemanticAtomicBatch(Object.freeze(semanticCommands), io)
     } else {
@@ -284,7 +284,7 @@ function validateBatchResults(
 function markerCommand(key: string, item: AtomicBatchItem<unknown>): AtomicBatchCommand {
   if (item.kind === "idempotency") return idempotencyCommitCommand(item.commit)
   if (item.kind === "cache-generation") return cacheGenerationCommand(item.tag)
-  throw new ConfigurationError(`Semantic atomic-batch operation ${key} cannot carry an opaque ${item.kind} commit marker.`)
+  throw new ConfigurationError(`Semantic atomic-batch operation ${key} refused: it carries an opaque ${item.kind} commit marker that no authorization plan can constrain. Fix: stage it with the semantic command for ${item.kind}.`)
 }
 
 function validateSemanticBatchResults(commands: readonly AtomicBatchCommand[], results: unknown, preparedCount: number): unknown[] {

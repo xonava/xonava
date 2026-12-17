@@ -164,7 +164,7 @@ describe("InMemoryRateLimitStore", () => {
   it("rejects an unsupported algorithm naming it", async () => {
     const store = new InMemoryRateLimitStore(() => 0)
     const request = { key: "k", windowMs: 10, algorithm: "token-bucket", cost: 1 } as never
-    await expect(store.consumeAtomically(request)).rejects.toThrow("Unsupported rate-limit algorithm: token-bucket")
+    await expect(store.consumeAtomically(request)).rejects.toThrow('Rate-limit algorithm "token-bucket" is not supported by the in-memory store. Fix: use fixed-window, sliding-window or token-bucket.')
   })
 
   it("applies the request cost and returns a copy of the bucket", async () => {

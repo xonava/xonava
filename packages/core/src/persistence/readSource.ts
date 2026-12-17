@@ -55,7 +55,7 @@ export function isReadSourceSelection(value: unknown): value is ReadSourceSelect
   return typeof value === "object" && value !== null && issued.has(value)
 }
 export function assertReadSourceSelection(value: unknown): asserts value is ReadSourceSelection {
-  if (!isReadSourceSelection(value)) throw new ConfigurationError("read source selection was not issued by core")
+  if (!isReadSourceSelection(value)) throw new ConfigurationError("Read source selection refused: it was not issued by core, so its consistency proof cannot be trusted. Fix: obtain the selection from the persistence router (resolveRead), never build it by hand.")
 }
 
 const KNOWN_CLASSES: ReadonlySet<string> = new Set(["strong", "session", "eventual", "transaction", "bounded-stale"])
@@ -63,7 +63,7 @@ const KNOWN_CLASSES: ReadonlySet<string> = new Set(["strong", "session", "eventu
 export function topologyOf(capabilities: DatasourceCapabilities): DatasourceTopology {
   const topology = capabilities.topology ?? (capabilities.writable ? "primary" : "replica")
   if (topology !== "primary" && topology !== "replica") throw new ConfigurationError("datasource topology must be primary or replica")
-  if (topology === "replica" && capabilities.writable) throw new ConfigurationError("a writable datasource cannot be a replica")
+  if (topology === "replica" && capabilities.writable) throw new ConfigurationError("Datasource declaration refused: a writable datasource cannot be a replica, because a replica only follows a primary. Fix: declare topology \"primary\", or mark the datasource read-only.")
   return topology
 }
 
@@ -71,16 +71,16 @@ export function topologyOf(capabilities: DatasourceCapabilities): DatasourceTopo
 export function assertDatasourceReadCapabilities(capabilities: DatasourceCapabilities, lag: SourceLagPort | undefined, lagProvidedAtRuntime = false): DatasourceTopology {
   const topology = topologyOf(capabilities)
   if (!Array.isArray(capabilities.readConsistency)) throw new ConfigurationError("datasource readConsistency must be an array")
-  for (const proven of capabilities.readConsistency) if (!KNOWN_CLASSES.has(proven)) throw new ConfigurationError(`datasource declares an unknown read consistency class: ${String(proven)}`)
+  for (const proven of capabilities.readConsistency) if (!KNOWN_CLASSES.has(proven)) throw new ConfigurationError(`Datasource declaration refused: it names an unknown read consistency class "${String(proven)}". Fix: use strong, session, eventual, transaction or bounded-stale.`)
   if (topology === "replica") {
     for (const forbidden of ["strong", "session", "transaction"] as const) {
-      if (capabilities.readConsistency.includes(forbidden)) throw new ConfigurationError(`a replica cannot prove ${forbidden} read consistency`)
+      if (capabilities.readConsistency.includes(forbidden)) throw new ConfigurationError(`Datasource declaration refused: a replica cannot prove ${forbidden} read consistency, because it may lag its primary. Fix: remove ${forbidden} from the replica readConsistency, or declare the datasource a primary.`)
     }
-    if (capabilities.readConsistency.includes("bounded-stale") && lag === undefined && !lagProvidedAtRuntime) throw new ConfigurationError("a replica that proves bounded-stale reads must provide a lag port")
+    if (capabilities.readConsistency.includes("bounded-stale") && lag === undefined && !lagProvidedAtRuntime) throw new ConfigurationError("A replica that proves bounded-stale reads must provide a lag port that reports its replication lag")
   } else if (capabilities.readConsistency.includes("transaction") && !capabilities.localTransactions) {
-    throw new ConfigurationError("a datasource without local transactions cannot prove transaction reads")
+    throw new ConfigurationError("Datasource declaration refused: without local transactions it cannot prove transaction reads. Fix: remove transaction from readConsistency, or declare localTransactions: true if the datasource has them.")
   }
-  if (lag !== undefined && typeof lag.readLag !== "function") throw new ConfigurationError("lag port must implement readLag")
+  if (lag !== undefined && typeof lag.readLag !== "function") throw new ConfigurationError("The lag port must implement readLag")
   return topology
 }
 
@@ -143,7 +143,7 @@ export async function selectReadSource(args: SelectReadSourceArgs): Promise<Read
   const seen = new Set<string>()
   const topologies = new Map<DatasourceKey, DatasourceTopology>()
   for (const candidate of args.candidates) {
-    if (seen.has(candidate.source)) throw new ConfigurationError(`duplicate read source candidate: ${candidate.source}`)
+    if (seen.has(candidate.source)) throw new ConfigurationError(`Read source candidate ${candidate.source} is listed twice, so a read could pick either. Fix: list each source key once.`)
     seen.add(candidate.source)
     topologies.set(candidate.source, assertDatasourceReadCapabilities(candidate.capabilities, candidate.lag))
   }
@@ -217,9 +217,9 @@ export function replicaReadSource(lag: SourceLagPort): RepositoryReadSource {
 
 export function assertRepositoryReadSource(source: RepositoryReadSource | undefined): RepositoryReadSource {
   if (source === undefined) return DEFAULT_REPOSITORY_READ_SOURCE
-  if (typeof source !== "object" || source === null || !Array.isArray(source.proves)) throw new ConfigurationError("repository read source is invalid")
-  for (const proven of source.proves) if (!KNOWN_CLASSES.has(proven)) throw new ConfigurationError(`repository read source declares an unknown class: ${String(proven)}`)
-  if (source.proves.includes("transaction")) throw new ConfigurationError("a repository read source cannot list transaction: a transaction proves it")
+  if (typeof source !== "object" || source === null || !Array.isArray(source.proves)) throw new ConfigurationError("Repository read source refused: it is not an object with a proves list. Fix: pass { proves: [...], topology } describing the repository datasource.")
+  for (const proven of source.proves) if (!KNOWN_CLASSES.has(proven)) throw new ConfigurationError(`Repository read source refused: it declares an unknown class "${String(proven)}". Fix: use strong, session, eventual or bounded-stale.`)
+  if (source.proves.includes("transaction")) throw new ConfigurationError("Repository read source refused: it lists transaction, which only a real operation transaction can prove. Fix: remove transaction from proves.")
   assertDatasourceReadCapabilities({ readConsistency: source.proves, topology: source.topology, writable: source.topology === "primary", localTransactions: false }, source.lag)
   return source
 }

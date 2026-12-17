@@ -22,11 +22,11 @@ export interface ObjectStore {
 
 export function assertObjectRequestActive(options: ObjectRequestOptions, now = Date.now()): void {
   if (options.signal?.aborted) throw abortSignalError(options.signal, "Object request was cancelled")
-  if (options.deadline !== undefined && !Number.isFinite(options.deadline)) throw new RuntimeCapabilityError("Object request deadline is invalid", { deadline: options.deadline })
+  if (options.deadline !== undefined && !Number.isFinite(options.deadline)) throw new RuntimeCapabilityError("Object request deadline is invalid: it must be a finite timestamp. Fix: pass a deadline in epoch milliseconds.", { deadline: options.deadline })
   if (options.deadline !== undefined && now >= options.deadline) throw new TimeoutError("Object request deadline exceeded", { deadline: options.deadline })
 }
 export function validateObjectKey(key: string): string { if (!key || key.length > 1024 || key.includes("\0")) throw new ValidationError("Object key must contain 1-1024 non-NUL characters"); return key }
-export function requireObjectStore(value: ObjectStore | undefined): ObjectStore { if (!value || typeof value !== "object" || ![value.put, value.get, value.head, value.delete].every(method => typeof method === "function")) throw new RuntimeCapabilityError("ObjectStore capability is not available", { capability:"objectStore" }); return value }
+export function requireObjectStore(value: ObjectStore | undefined): ObjectStore { if (!value || typeof value !== "object" || ![value.put, value.get, value.head, value.delete].every(method => typeof method === "function")) throw new RuntimeCapabilityError("ObjectStore capability is not available, so the object operation is refused. Fix: bind an object store when composing the runtime.", { capability:"objectStore" }); return value }
 
 function validateReference(reference:ObjectReference):void{
   if(!reference||typeof reference!=="object"||typeof reference.key!=="string")throw new ValidationError("Object reference is invalid")

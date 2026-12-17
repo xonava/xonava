@@ -399,8 +399,8 @@ describe("route compilation", () => {
   })
 
   it("rejects a missing operation, resolver definition or scope plan", () => {
-    expect(failure(reg(policy("p"), route("r")))).toBe("missing definition reference operation:op from route:r")
-    expect(failure(reg(...routeDeps(), route("r", { scopeResolution: { kind: "resolver", resolverKey: "nope", allowedTargetKinds: ["tenant"] } })))).toBe("missing definition reference scopeResolver:nope from route:r")
+    expect(failure(reg(policy("p"), route("r")))).toBe("Definition route:r references operation:op, which is not registered. Fix: register operation:op, or remove the reference.")
+    expect(failure(reg(...routeDeps(), route("r", { scopeResolution: { kind: "resolver", resolverKey: "nope", allowedTargetKinds: ["tenant"] } })))).toBe("Definition route:r references scopeResolver:nope, which is not registered. Fix: register scopeResolver:nope, or remove the reference.")
     expect(failure(reg(...routeDeps(), route("r", { scopeResolution: undefined })))).toBe("route r has no scope resolution plan")
   })
 

@@ -35,7 +35,7 @@ describe("operation data-access declarations", () => {
         { kind: "entity", key: "orders", access: "read" },
         { kind: "entity", key: "orders", access: "write" },
       ],
-    })).toThrow("Duplicate operation resource")
+    })).toThrow('Operation resource entity:orders is declared twice. Fix: declare each resource once, with the strongest access the operation needs.')
   })
 
   it("keeps reviewed raw access out of ordinary operation definitions", () => {

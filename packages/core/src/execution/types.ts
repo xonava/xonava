@@ -269,7 +269,7 @@ export const MAX_DURABLE_PARTITION_KEY_BYTES = 255
 export function assertDurableIdentifier(value: string, label: string, maxBytes: number): void {
   if (typeof value !== "string") throw new TenantScopeViolationError(`${label} must be a string`)
   const bytes = new TextEncoder().encode(value).byteLength
-  if (bytes > maxBytes) throw new TenantScopeViolationError(`${label} exceeds the maximum of ${maxBytes} bytes`)
+  if (bytes > maxBytes) throw new TenantScopeViolationError(`${label} refused: it exceeds the maximum of ${maxBytes} bytes. Fix: shrink the value, and keep bulk data elsewhere.`)
 }
 
 /** Reject values that cannot be represented deterministically in durable JSON. */
@@ -306,34 +306,34 @@ function assertJsonObject(value: unknown, label: string, budget: JsonObjectBudge
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new TenantScopeViolationError(`${label} must be a JSON object`)
   const visited = new WeakSet<object>()
   const visit = (entry: unknown, depth: number): void => {
-    if (depth > MAX_JOB_JSON_DEPTH) throw new TenantScopeViolationError(`${label} exceeds the maximum nesting depth of ${MAX_JOB_JSON_DEPTH}`)
-    if (entry === undefined || typeof entry === "bigint" || typeof entry === "function" || typeof entry === "symbol" || (typeof entry === "number" && !Number.isFinite(entry))) throw new TenantScopeViolationError(`${label} contains a non-durable value`)
+    if (depth > MAX_JOB_JSON_DEPTH) throw new TenantScopeViolationError(`${label} refused: it nests deeper than the maximum of ${MAX_JOB_JSON_DEPTH}. Fix: flatten the value.`)
+    if (entry === undefined || typeof entry === "bigint" || typeof entry === "function" || typeof entry === "symbol" || (typeof entry === "number" && !Number.isFinite(entry))) throw new TenantScopeViolationError(`${label} refused: it contains a value that cannot be stored durably (undefined, bigint, function, symbol or a non-finite number). Fix: use plain JSON values only.`)
     if (entry === null) return
     if (typeof entry === "string") {
       const bytes = new TextEncoder().encode(entry).byteLength
-      if (bytes > MAX_JOB_JSON_STRING_BYTES) throw new TenantScopeViolationError(`${label} contains a string longer than ${MAX_JOB_JSON_STRING_BYTES} bytes`)
+      if (bytes > MAX_JOB_JSON_STRING_BYTES) throw new TenantScopeViolationError(`${label} refused: it contains a string longer than ${MAX_JOB_JSON_STRING_BYTES} bytes. Fix: store large text elsewhere and pass a reference.`)
       return
     }
     if (typeof entry === "number" || typeof entry === "boolean") return
     if (Array.isArray(entry)) {
-      if (visited.has(entry)) throw new TenantScopeViolationError(`${label} contains a circular reference`)
+      if (visited.has(entry)) throw new TenantScopeViolationError(`${label} refused: it contains a circular reference, which cannot be stored. Fix: break the cycle, or pass identifiers instead of linked objects.`)
       visited.add(entry)
       for (const item of entry) visit(item, depth + 1)
       visited.delete(entry)
       return
     }
-    if (entry instanceof Date) throw new TenantScopeViolationError(`${label} contains a Date; only plain JSON values are allowed`)
+    if (entry instanceof Date) throw new TenantScopeViolationError(`${label} refused: it contains a Date, and only plain JSON values are stored. Fix: pass the date as an ISO 8601 string.`)
     const prototype = Object.getPrototypeOf(entry) as object | null
-    if (prototype !== Object.prototype && prototype !== null) throw new TenantScopeViolationError(`${label} contains a Map, Set, class instance, or non-plain object`)
-    if (visited.has(entry)) throw new TenantScopeViolationError(`${label} contains a circular reference`)
+    if (prototype !== Object.prototype && prototype !== null) throw new TenantScopeViolationError(`${label} refused: it contains a Map, Set, class instance or other non-plain object, and only plain JSON values are stored. Fix: convert it to plain objects and arrays.`)
+    if (visited.has(entry)) throw new TenantScopeViolationError(`${label} refused: it contains a circular reference, which cannot be stored. Fix: break the cycle, or pass identifiers instead of linked objects.`)
     visited.add(entry)
     const record = entry as Record<string, unknown>
     const keys = Object.keys(record)
     budget.totalKeys += keys.length
-    if (budget.totalKeys > MAX_JOB_JSON_TOTAL_KEYS) throw new TenantScopeViolationError(`${label} exceeds the maximum of ${MAX_JOB_JSON_TOTAL_KEYS} total keys`)
+    if (budget.totalKeys > MAX_JOB_JSON_TOTAL_KEYS) throw new TenantScopeViolationError(`${label} refused: it has more than ${MAX_JOB_JSON_TOTAL_KEYS} keys in total. Fix: reduce the number of keys.`)
     for (const key of keys) {
       const keyBytes = new TextEncoder().encode(key).byteLength
-      if (keyBytes > MAX_JOB_JSON_STRING_BYTES) throw new TenantScopeViolationError(`${label} contains a key longer than ${MAX_JOB_JSON_STRING_BYTES} bytes`)
+      if (keyBytes > MAX_JOB_JSON_STRING_BYTES) throw new TenantScopeViolationError(`${label} refused: it contains a key longer than ${MAX_JOB_JSON_STRING_BYTES} bytes. Fix: shorten the key.`)
       visit(record[key], depth + 1)
     }
     visited.delete(entry)
@@ -341,7 +341,7 @@ function assertJsonObject(value: unknown, label: string, budget: JsonObjectBudge
   visit(value, 0)
   const serialized = JSON.stringify(value)
   if (serialized !== undefined) budget.totalBytes += new TextEncoder().encode(serialized).byteLength
-  if (budget.totalBytes > MAX_JOB_JSON_SERIALIZED_BYTES) throw new TenantScopeViolationError(`${label} exceeds the maximum of ${MAX_JOB_JSON_SERIALIZED_BYTES} serialized bytes for payload and metadata`)
+  if (budget.totalBytes > MAX_JOB_JSON_SERIALIZED_BYTES) throw new TenantScopeViolationError(`${label} refused: payload and metadata together exceed ${MAX_JOB_JSON_SERIALIZED_BYTES} serialized bytes. Fix: shrink them, and keep bulk data elsewhere.`)
 }
 
 export interface JobTransitionResult {
@@ -510,17 +510,17 @@ export function encodeEnqueueAuthority(authority: DurableExecutionAuthorityV1 | 
   if (authority === undefined) return null
   assertIssuedDurableExecutionAuthority(authority, "Job authority")
   if (!executionScopesEqual(authority.scope, job.executionScope)) {
-    throw new TenantScopeViolationError("Job authority was issued for a different execution scope than the job", { authorityScope: authority.scope.kind, jobScope: job.executionScope.kind })
+    throw new TenantScopeViolationError("Job refused: its authority was issued for a different execution scope than the job, so it could run with the wrong privileges. Fix: enqueue the job with authority issued from the same scope", { authorityScope: authority.scope.kind, jobScope: job.executionScope.kind })
   }
   if (authority.definitionVersion !== job.jobVersion) {
-    throw new ConfigurationError(`Job authority was issued for definition version ${authority.definitionVersion}, but the job is version ${job.jobVersion}`)
+    throw new ConfigurationError(`Job authority was issued for definition version ${authority.definitionVersion}, but the job is version ${job.jobVersion}. Fix: enqueue the job with authority issued for the same definition version.`)
   }
   return encodeDurableExecutionAuthority(authority)
 }
 
 export function assertJobRequesterCanEnqueue(requester: JobRequester, jobTenantId: string | null | undefined): void {
   if (requester.scope === "tenant" && requester.tenantId !== (jobTenantId ?? null)) {
-    throw new TenantScopeViolationError("Tenant requester may only enqueue jobs for its tenant", {
+    throw new TenantScopeViolationError("Enqueue refused: a tenant requester may only enqueue jobs for its own tenant. Fix: enqueue with a requester of the target tenant, or from a platform operation with the enqueue capability", {
       requesterTenantId: requester.tenantId,
       jobTenantId: jobTenantId ?? null,
     })
@@ -665,14 +665,14 @@ export function assertRequesterCanEnqueueScope(requester: JobRequester, targetSc
       ? targetScope === "tenant"
       : targetScope === "platform" || requester.capabilities?.includes("enqueue:system") === true
   if (!allowed) {
-    throw new TenantScopeViolationError(`Requester scope ${requester.scope} cannot enqueue ${targetScope} jobs`, {
+    throw new TenantScopeViolationError(`Enqueue refused: a ${requester.scope} requester cannot enqueue ${targetScope} jobs. Fix: enqueue from a requester whose scope matches, or one holding the enqueue:system capability.`, {
       requesterScope: requester.scope,
       targetScope,
       capability: "enqueue:system",
     })
   }
   if (requester.scope === "tenant" && targetScope !== "tenant") {
-    throw new TenantScopeViolationError("Tenant requester may only enqueue tenant jobs", { targetScope })
+    throw new TenantScopeViolationError("Enqueue refused: a tenant requester may only enqueue tenant jobs. Fix: enqueue a tenant-scoped job, or use a platform requester", { targetScope })
   }
 }
 

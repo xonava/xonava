@@ -4,10 +4,10 @@
   "commit": false,
   "fixed": [["@xonava/core", "@xonava/adapters", "@xonava/testing"]],
   "linked": [],
-  "access": "restricted",
+  "access": "public",
   "baseBranch": "dev",
   "updateInternalDependencies": "patch",
-  "ignore": [],
+  "ignore": ["@xonava-examples/*"],
   "privatePackages": {
     "version": true,
     "tag": false

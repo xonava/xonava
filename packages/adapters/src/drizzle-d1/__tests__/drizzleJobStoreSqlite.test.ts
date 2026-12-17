@@ -144,7 +144,7 @@ describe("D1 job store on a real SQLite engine: claiming and transitions", () =>
     await store.enqueue({ job: newJob(), requester })
     expect(await claim(store, { limit: 0 })).toEqual([])
     expect(await claim(store, { limit: 1.5 })).toEqual([])
-    await expect(claim(store, { workerId: "w".repeat(101) })).rejects.toThrow("workerId exceeds the maximum")
+    await expect(claim(store, { workerId: "w".repeat(101) })).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
   })
 
   it("does not claim jobs that are not yet due or belong to another requester scope", async () => {

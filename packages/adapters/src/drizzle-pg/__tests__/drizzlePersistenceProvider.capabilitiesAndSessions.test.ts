@@ -83,7 +83,7 @@ describe("provider sessions and repositories", () => {
   it("names the missing session and the unregistered entity precisely", () => {
     expect(() => getDrizzleSession({} as never)).toThrow(new ConfigurationError("No Drizzle session found for this persistence provider"))
     const p = provider(fakeDb().db)
-    expect(() => p.repository({ name: "ghost", fields } as never)).toThrow(new ConfigurationError('Entity "ghost" is not registered in the Drizzle entity registry'))
+    expect(() => p.repository({ name: "ghost", fields } as never)).toThrow(new ConfigurationError('Entity "ghost" is not registered in the Drizzle entity registry, so it has no table mapping. Fix: register the entity with the persistence provider registry before use.'))
     expect(() => p.repository({ name: "test", namespace: "other", fields } as never)).toThrow('Entity "test" is not registered')
     expect(p.repository(entity)).toBeTruthy()
   })
@@ -107,15 +107,15 @@ describe("entity registry validation", () => {
   })
 
   it("reports the exact missing column-map fields, key and invalid keys", () => {
-    expect(() => register({ name: "e", fields }, { id: table.id })).toThrow(new ConfigurationError('Entity "e" column map is missing fields: name, version.'))
-    expect(() => register({ name: "e", fields }, { ...columnMap, "": table.id })).toThrow(new ConfigurationError('Entity "e" declares an empty column map key.'))
-    expect(() => register({ name: "e", fields: { id: { type: "string" } }, primaryKey: "pk" }, { id: table.id })).toThrow(new ConfigurationError('Entity "e" primary key "pk" is not a declared field.'))
-    expect(() => register({ name: "e", fields, versionField: "rev" }, columnMap, "ns")).toThrow(new ConfigurationError('Entity "ns:e" version field "rev" is not a declared field.'))
+    expect(() => register({ name: "e", fields }, { id: table.id })).toThrow(new ConfigurationError('Entity "e" column map is missing fields: name, version, so they could not be read or written. Fix: map every declared field to a table column.'))
+    expect(() => register({ name: "e", fields }, { ...columnMap, "": table.id })).toThrow(new ConfigurationError('Entity "e" declares a column map entry with an empty field or column name. Fix: map every field to a non-empty column key.'))
+    expect(() => register({ name: "e", fields: { id: { type: "string" } }, primaryKey: "pk" }, { id: table.id })).toThrow(new ConfigurationError('Entity "e" primary key "pk" is not a declared field. Fix: set entity.primaryKey to a field listed in entity.fields.'))
+    expect(() => register({ name: "e", fields, versionField: "rev" }, columnMap, "ns")).toThrow(new ConfigurationError('Entity "ns:e" version field "rev" is not a declared field. Fix: set entity.versionField to a field listed in entity.fields.'))
   })
 
   it("rejects a second registration of the same name and namespace", () => {
     const registry = new DrizzleEntityRegistry().register(entity, table, columnMap).register(entity, table, columnMap, "ns")
-    expect(() => registry.register(entity, table, columnMap)).toThrow(new ConfigurationError('Entity "test" is already registered in the Drizzle entity registry.'))
+    expect(() => registry.register(entity, table, columnMap)).toThrow(new ConfigurationError('Entity "test" is already registered in the Drizzle entity registry, so a second registration would replace its mapping. Fix: register each entity key once.'))
     expect(() => registry.register(entity, table, columnMap, "ns")).toThrow('Entity "ns:test" is already registered')
     expect(registry.get("test")).toEqual({ table, columnMap, entity })
     expect(registry.get("test", "ns")).toEqual({ table, columnMap, entity })
@@ -213,6 +213,6 @@ describe("provider transactions", () => {
   it("refuses nested transactions with the exact message", async () => {
     const f = fakeDb()
     await expect(provider(f.db).runInTransaction(async (scoped) => (scoped as InteractiveTransactionProvider).runInTransaction(async () => "nested")))
-      .rejects.toThrow(new ConfigurationError("Nested PostgreSQL transactions are not supported by this adapter"))
+      .rejects.toThrow(new ConfigurationError("Nested PostgreSQL transactions are not supported by this adapter, because a nested operation joins its parent. Fix: run the work inside the parent operation, or use atomicity.savepoints for a partial rollback."))
   })
 })

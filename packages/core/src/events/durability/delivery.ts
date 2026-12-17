@@ -254,7 +254,7 @@ export function deadLetterInboxRecord(record: InboxRecord, args: { fence: Fencin
 /** The replay authority gate: issued by core, for the record's scope, caused by this replay, and for the requester's provenance. */
 function assertReplayAuthority(record: InboxRecord, authority: DurableExecutionAuthorityV1, requestedBy: DurableAuthorityProvenanceV1): void {
   assertIssuedDurableExecutionAuthority(authority, "Replay authority")
-  if (authority.scopeId !== record.scopeId) throw new ConfigurationError("Replay authority was issued for a different scope than the inbox record")
+  if (authority.scopeId !== record.scopeId) throw new ConfigurationError("Replay refused: its authority was issued for a different scope than the inbox record, so it could redeliver another scope's event. Fix: issue the replay grant for the record's own scope with issueReplayGrant.")
   const cause = authority.causation
   if (cause.kind !== "replay" || cause.consumerKey !== record.consumerKey || cause.messageId !== record.messageId) throw new ConfigurationError("Replay authority must be caused by this replay of this inbox record")
   if (canonicalJsonString(authority.provenance) !== canonicalJsonString(requestedBy)) throw new ConfigurationError("Replay authority provenance must be the replay requester's provenance")

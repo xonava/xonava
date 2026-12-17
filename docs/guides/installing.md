@@ -1,8 +1,6 @@
 # Installing the packages
 
-Xonava's packages are proprietary and published privately to **GitHub Packages**, not to npmjs.org. Install them
-from the `@xonava` scope on `https://npm.pkg.github.com`. Every read requires authentication, even for a member of
-the `xonava` organization.
+Xonava's packages are open source (MIT) and published to npmjs.org with provenance.
 
 | Package | Contains | Peer dependencies |
 | --- | --- | --- |
@@ -10,61 +8,17 @@ the `xonava` organization.
 | `@xonava/adapters` | PostgreSQL, MySQL and D1 persistence, HTTP bindings, cache and storage | the ones you use, from the list below |
 | `@xonava/testing` | Conformance contracts and test kit for adapters | `vitest` |
 
-## 1. Point the `@xonava` scope at GitHub Packages
+## 1. Install
 
-Add to the project's `.npmrc` (commit it; it contains no secret):
-
-```ini
-@xonava:registry=https://npm.pkg.github.com
-//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
-```
-
-npm expands `${NODE_AUTH_TOKEN}` from the environment, so the token never enters the file.
-
-## 2. Authenticate locally
-
-Create a **classic** personal access token with the `read:packages` scope (GitHub's fine-grained tokens do not
-support GitHub Packages for npm). If the `xonava` organization requires SSO, authorize the token for it. Then:
+The packages are published to [npmjs.org](https://www.npmjs.com/org/xonava) under the MIT licence, with provenance. No token and no `.npmrc` are needed:
 
 ```sh
-export NODE_AUTH_TOKEN=<your token>
-npm install @xonava/core @xonava/adapters
+npm install --save-exact @xonava/core @xonava/adapters
 ```
 
-Keep the token in your shell profile or a password manager, not in the repository.
+Xonava is experimental (`0.x`): pin exact versions, as `--save-exact` does.
 
-## 3. Authenticate in CI
-
-Consumer repositories use the workflow's own `GITHUB_TOKEN`; no personal token is needed.
-
-1. A maintainer of `xonava` opens each package on GitHub (**Packages**, then the package, then **Package settings**)
-   and grants your repository under **Manage Actions access**, with read role. Do this for every package you install.
-2. Grant the job read access to packages and wire the token into `setup-node`:
-
-```yaml
-permissions:
-  contents: read
-  packages: read
-
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    env:
-      NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          registry-url: https://npm.pkg.github.com
-          scope: "@xonava"
-      - run: npm ci
-```
-
-Without step 1, `npm ci` fails with a 403 on `@xonava` packages even though the `.npmrc` is correct.
-
-## 4. Install the peer dependencies
+## 2. Install the peer dependencies
 
 `@xonava/adapters` declares its database drivers and HTTP frameworks as optional peer dependencies. Install only the
 ones you use, at the versions in the adapters' `package.json`:
@@ -90,4 +44,4 @@ set is built and verified by the release check for one exact adapter build; see 
 ## Related
 
 - [Getting started](getting-started.md) for the first application.
-- [Release checks](release-checks.md#publishing) for how packages are published and why they never go to npmjs.org.
+- [Release checks](release-checks.md#publishing) for how packages are published to npmjs.org.

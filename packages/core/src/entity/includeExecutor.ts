@@ -127,7 +127,7 @@ async function attachNode(parents: Row[], node: IncludeNode, plan: IncludePlan, 
       state.queries += 1
       const result = await reader.readPage({ node, keys: chunk, page, pageSize: INCLUDE_PAGE_SIZE, ...(io ? { io } : {}) })
       if (!result || !Array.isArray(result.entries) || !Number.isSafeInteger(result.pageSize) || result.pageSize < 1 || result.entries.length > result.pageSize) {
-        throw new ConfigurationError("An include reader returned a malformed page.")
+        throw new ConfigurationError("An include reader returned a malformed page, so related rows cannot be attached. Fix: make the reader return { rows } with an array of records.")
       }
       state.rows += result.entries.length
       if (state.rows > budget.maxRows) throw new ValidationError("include exceeds the maximum number of related rows")
@@ -135,7 +135,7 @@ async function attachNode(parents: Row[], node: IncludeNode, plan: IncludePlan, 
         const identity = entry && typeof entry === "object" ? keyIdentity(entry.key) : undefined
         if (identity === undefined || !wanted.has(identity) || entry.row === null || typeof entry.row !== "object") {
           // A reader that returns a row it was not asked for is broken; never attach it.
-          throw new ConfigurationError("An include reader returned a row outside the requested keys.")
+          throw new ConfigurationError("An include reader returned a row outside the requested keys, which could attach another parent's data. Fix: make the reader filter by exactly the requested keys.")
         }
         entries.push(entry)
       }
@@ -159,7 +159,7 @@ async function attachNode(parents: Row[], node: IncludeNode, plan: IncludePlan, 
       if ((group?.length ?? 0) > budget.maxFanout) throw new ValidationError("include exceeds the maximum number of related rows per parent")
       return { ...parent, [node.name]: group ? [...group] : [] }
     }
-    if (group && group.length > 1) throw new ConfigurationError(`Relation "${node.path}" is ${node.kind} but matched more than one row.`)
+    if (group && group.length > 1) throw new ConfigurationError(`Relation "${node.path}" is ${node.kind} but matched more than one row, so one parent would get several. Fix: make the target key unique, or declare the relation as many.`)
     return { ...parent, [node.name]: group?.[0] ?? null }
   })
 }

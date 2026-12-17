@@ -59,18 +59,18 @@ export function planWorkflowMigration(args: PlanWorkflowMigrationArgs): Workflow
   const { instance, registry, toVersion } = args
   if (!WORKFLOW_MIGRATABLE_STATUSES.includes(instance.status)) throw new WorkflowStateError(`A ${instance.status} workflow instance cannot be migrated`, { status: instance.status })
   if (!Number.isSafeInteger(toVersion) || toVersion < 1) throw new WorkflowVersionError("Workflow target version must be a positive integer")
-  if (toVersion === instance.workflowVersion) throw new WorkflowVersionError(`Workflow instance is already on ${instance.workflowType}@${toVersion}`)
-  if (toVersion < instance.workflowVersion) throw new WorkflowVersionError(`Workflow cannot be downcast: ${instance.workflowType}@${instance.workflowVersion}->${toVersion}`)
+  if (toVersion === instance.workflowVersion) throw new WorkflowVersionError(`Workflow migration refused: the instance is already on ${instance.workflowType}@${toVersion}. Fix: choose a target version higher than the instance version.`)
+  if (toVersion < instance.workflowVersion) throw new WorkflowVersionError(`Workflow migration refused: ${instance.workflowType}@${instance.workflowVersion} cannot move down to ${toVersion}, because upcasters only go forward. Fix: choose a higher target version.`)
   const target = registry.get(instance.workflowType, toVersion)
-  if (!target) throw new WorkflowVersionError(`Unknown workflow definition: ${instance.workflowType}@${toVersion}`)
+  if (!target) throw new WorkflowVersionError(`Workflow migration refused: ${instance.workflowType}@${toVersion} is not registered. Fix: register that definition version before migrating to it.`)
   // The authority decides which versions may run the instance; a migration never widens it.
   resolveRunAuthority({ stored: instance.authority, recordScope: instance.executionScope, runDefinitionVersion: toVersion })
   const decoded = registry.decode(instance.workflowType, instance.workflowVersion, instance.variables, toVersion)
-  if (decoded.definition !== target) throw new WorkflowVersionError(`Workflow registry resolved ${instance.workflowType}@${toVersion} inconsistently`)
+  if (decoded.definition !== target) throw new WorkflowVersionError(`Workflow registry resolved ${instance.workflowType}@${toVersion} inconsistently, so the migration is refused. Fix: register one definition per type and version, and use the registry that holds them.`)
   assertWorkflowDurableValue(decoded.variables)
-  if (!Object.hasOwn(target.steps, instance.currentStep)) throw new WorkflowVersionError(`Workflow ${instance.workflowType}@${toVersion} does not define the current step: ${instance.currentStep}`)
+  if (!Object.hasOwn(target.steps, instance.currentStep)) throw new WorkflowVersionError(`Workflow migration refused: ${instance.workflowType}@${toVersion} does not define the current step "${instance.currentStep}", so the instance could not continue. Fix: keep the step in the new version, or move the instance when it is at a step both versions define.`)
   for (const step of instance.compensationStack) {
-    if (!Object.hasOwn(target.steps, step) || typeof target.steps[step]!.compensate !== "function") throw new WorkflowVersionError(`Workflow ${instance.workflowType}@${toVersion} cannot compensate step: ${step}`)
+    if (!Object.hasOwn(target.steps, step) || typeof target.steps[step]!.compensate !== "function") throw new WorkflowVersionError(`Workflow migration refused: ${instance.workflowType}@${toVersion} cannot compensate step "${step}", which the instance already ran. Fix: keep the step with a compensate handler in the new version.`)
   }
   const plan: WorkflowMigrationPlan = Object.freeze({
     instanceId: instance.id, workflowType: instance.workflowType, fromVersion: instance.workflowVersion, toVersion,
@@ -86,7 +86,7 @@ export function planWorkflowMigration(args: PlanWorkflowMigrationArgs): Workflow
  */
 export async function startRegisteredWorkflow(args: { readonly store: Pick<WorkflowStore, "start">; readonly registry: WorkflowRegistry }, input: StartWorkflowInput, io?: IoContext): Promise<WorkflowInstance> {
   const definition = args.registry.get(input.workflowType, input.workflowVersion)
-  if (!definition) throw new WorkflowVersionError(`Unknown workflow definition: ${input.workflowType}@${input.workflowVersion}`)
-  if (!Object.hasOwn(definition.steps, input.initialStep)) throw new WorkflowVersionError(`Workflow ${input.workflowType}@${input.workflowVersion} does not define the initial step: ${input.initialStep}`)
+  if (!definition) throw new WorkflowVersionError(`Workflow start refused: ${input.workflowType}@${input.workflowVersion} is not registered. Fix: register that definition version before starting instances of it.`)
+  if (!Object.hasOwn(definition.steps, input.initialStep)) throw new WorkflowVersionError(`Workflow start refused: ${input.workflowType}@${input.workflowVersion} does not define the initial step "${input.initialStep}". Fix: start at a step the definition declares.`)
   return await args.store.start(input, io)
 }

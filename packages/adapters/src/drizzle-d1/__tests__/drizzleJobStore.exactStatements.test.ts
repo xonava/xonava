@@ -58,11 +58,11 @@ describe("d1 job store construction messages", () => {
   it("reports exact configuration errors", () => {
     expect(() => build(() => [], { history: "required" })).toThrow(new ConfigurationError("executionHistory 'required' requires a session that provides atomicJobTransition"))
     const { id: _id, ...noId } = jobColumns
-    expect(() => build(() => [], { jobsMap: noId })).toThrow(new ConfigurationError("Job store is missing the required 'id' column in its column map"))
+    expect(() => build(() => [], { jobsMap: noId })).toThrow(new ConfigurationError("Job store is missing the required 'id' column in its column map, so jobs could not be stored. Fix: map 'id' to a table column (see the reference schema)."))
     const { partitionKey: _p, ...noPartition } = jobColumns
-    expect(() => build(() => [], { jobsMap: noPartition })).toThrow(new ConfigurationError("Job store is missing the required 'partitionKey' column in its column map"))
+    expect(() => build(() => [], { jobsMap: noPartition })).toThrow(new ConfigurationError("Job store is missing the required 'partitionKey' column in its column map, so jobs could not be stored. Fix: map 'partitionKey' to a table column (see the reference schema)."))
     const { finishedAt: _f, ...noFinished } = execColumns
-    expect(() => build(() => [], { execMap: noFinished })).toThrow(new ConfigurationError("Job store is missing the required 'finishedAt' column in its executions column map"))
+    expect(() => build(() => [], { execMap: noFinished })).toThrow(new ConfigurationError("Job store is missing the required 'finishedAt' column in its executions column map, so job history could not be stored. Fix: map 'finishedAt' to a table column (see the reference schema)."))
     const { id: _e, ...noExecId } = execColumns
     expect(() => build(() => [], { execMap: noExecId })).toThrow("required 'id' column in its executions column map")
   })
@@ -126,7 +126,7 @@ describe("d1 job store metadata and row decoding", () => {
   })
 
   it("rejects missing or unknown scopes with the job id and accepts the three valid scopes", async () => {
-    await expect(read({ scope: undefined, id: "jx" })).rejects.toThrow(new ConfigurationError("Job jx has a missing or invalid scope"))
+    await expect(read({ scope: undefined, id: "jx" })).rejects.toThrow(new ConfigurationError("Job jx has a missing or invalid scope, so it is never run. Fix: repair the scope columns of the row, or delete the job."))
     await expect(read({ scope: "other" })).rejects.toThrow(ConfigurationError)
     expect((await read({ scope: "tenant", tenantId: "t1" }))?.scope).toBe("tenant")
     expect((await read({ scope: "platform", scopeKey: "ops" }))?.scope).toBe("platform")
@@ -274,7 +274,7 @@ describe("d1 job store enqueue writes the exact row", () => {
     await f.store.enqueue({ job: { ...baseJob, executionScope: { kind: "tenant", tenantId: "t1" } } as never, requester: tenant("t1") })
     expect(f.ops[0]!.values).not.toHaveProperty("scopeKey")
     await expect(f.store.enqueue({ job: { ...baseJob, executionScope: { kind: "system", systemKey: "custom" } } as never, requester: system })).rejects.toThrow(
-      new ConfigurationError("Job store column map has no 'scopeKey' column; apply the scope-key migration to enqueue a platform/system job with a non-default key"),
+      new ConfigurationError("Job store column map has no 'scopeKey' column, so a platform or system job with a non-default key cannot be stored. Fix: apply the scope-key migration and map the column"),
     )
   })
 
@@ -410,9 +410,9 @@ describe("d1 job store claiming", () => {
 
   it("validates the worker id before touching the database", async () => {
     const f = build(() => [])
-    await expect(f.store.claimDue({ workerId: "w".repeat(101), leaseDurationMs: 1, limit: 1, requester: system })).rejects.toThrow("workerId exceeds the maximum of 100 bytes")
-    await expect(f.store.claimDue({ workerId: "\u00e9".repeat(51), leaseDurationMs: 1, limit: 1, requester: system })).rejects.toThrow("workerId exceeds the maximum of 100 bytes")
-    await expect(f.store.renewLease({ jobId: "j", fence: jobFence("j", "w".repeat(101), "t"), extendByMs: 1 })).rejects.toThrow("workerId exceeds the maximum of 100 bytes")
+    await expect(f.store.claimDue({ workerId: "w".repeat(101), leaseDurationMs: 1, limit: 1, requester: system })).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
+    await expect(f.store.claimDue({ workerId: "\u00e9".repeat(51), leaseDurationMs: 1, limit: 1, requester: system })).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
+    await expect(f.store.renewLease({ jobId: "j", fence: jobFence("j", "w".repeat(101), "t"), extendByMs: 1 })).rejects.toThrow('workerId refused: it exceeds the maximum of 100 bytes. Fix: shrink the value, and keep bulk data elsewhere.')
     expect(f.ops).toEqual([])
     await expect(f.store.claimDue({ workerId: "w".repeat(100), leaseDurationMs: 1, limit: 1, requester: system })).resolves.toEqual([])
   })

@@ -180,7 +180,7 @@ describe("standard atomicity", () => {
   })
 
   it("refuses the removed retryable-transaction execution mode and names the replacement", () => {
-    const REPLACEMENT = 'Declare atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } } instead.'
+    const REPLACEMENT = 'Fix: declare atomicity: { kind: "standard", mode: "required", retry: { maxAttempts, on } } instead.'
     const removed = (overrides: Record<string, unknown> = {}) => ({ kind: "retryable-transaction", maxAttempts: 3, delay: 10, backoff: 2, maxDelay: 100, ...overrides })
     const failure = (definition: never): ConfigurationError => {
       try { validateOperationDefinition(definition) } catch (error) { return error as ConfigurationError }
@@ -218,7 +218,7 @@ describe("atomic-batch atomicity", () => {
 
   it("rejects execution modes combined with atomic-batch atomicity", () => {
     expect(() => validateOperationDefinition(batch({ execution: { kind: "transaction" } }))).toThrow(
-      "Execution modes cannot be combined with atomic-batch atomicity for operation m.",
+      'Operation m refused: an execution mode is combined with atomic-batch atomicity, and a batch has no interactive transaction. Fix: remove the execution setting, or use standard atomicity.',
     )
   })
 
@@ -236,7 +236,7 @@ describe("atomic-batch atomicity", () => {
   it("requires prepare, forbids execute, and restricts the batch outbox flag", () => {
     expect(() => validateOperationDefinition(batch({ prepare: undefined }))).toThrow("Operation prepare must be a function.")
     expect(() => validateOperationDefinition(batch({ execute }))).toThrow(
-      new ConfigurationError("Atomic-batch operation m cannot define execute."),
+      new ConfigurationError('Atomic-batch operation m refused: it defines execute, but a batch is driven by prepare. Fix: replace execute with atomicBatch.prepare.'),
     )
     expect(() => validateOperationDefinition(batch({ outbox: { required: false } }))).toThrow(
       "Atomic-batch outbox configuration is invalid for operation m.",
@@ -263,16 +263,16 @@ describe("atomic-batch fallback", () => {
 
   it("rejects a fallback on reads and on non-standard atomicity", () => {
     expect(() => validateOperationDefinition(read({ atomicBatch: { prepare } }))).toThrow(
-      new ConfigurationError("Atomic-batch fallback cannot replace an explicit execution mode."),
+      new ConfigurationError('Atomic-batch fallback refused: it cannot replace an explicit execution mode, because the two commit differently. Fix: remove the execution setting, or remove the atomicBatch fallback.'),
     )
     expect(() => validateOperationDefinition(batch({ atomicBatch: { prepare } }))).toThrow(
-      "Atomic-batch fallback cannot replace an explicit execution mode.",
+      'Atomic-batch fallback refused: it cannot replace an explicit execution mode, because the two commit differently. Fix: remove the execution setting, or remove the atomicBatch fallback.',
     )
   })
 
   it("rejects a fallback that declares an execution mode", () => {
     expect(() => validateOperationDefinition(mutation({ execution: { kind: "transaction" }, atomicBatch: { prepare } }))).toThrow(
-      "Atomic-batch fallback cannot replace an explicit execution mode.",
+      'Atomic-batch fallback refused: it cannot replace an explicit execution mode, because the two commit differently. Fix: remove the execution setting, or remove the atomicBatch fallback.',
     )
   })
 
@@ -284,11 +284,11 @@ describe("atomic-batch fallback", () => {
     expect(() => validateOperationDefinition(mutation({
       atomicity: { kind: "standard", mode: "required", transactionOptions: {} },
       atomicBatch: { prepare },
-    }))).toThrow("Atomic-batch fallback cannot enforce interactive transaction options.")
+    }))).toThrow('Atomic-batch fallback refused: it cannot enforce interactive transaction options, because a batch has no interactive transaction. Fix: remove atomicity.transactionOptions, or remove the atomicBatch fallback.')
     expect(() => validateOperationDefinition(mutation({
       atomicBatch: { prepare },
       audit: audit({ auditGuarantee: "durable" }),
-    }))).toThrow("Atomic-batch fallback cannot enforce durable standard audit delivery.")
+    }))).toThrow('Atomic-batch fallback refused: it cannot enforce durable standard audit delivery. Fix: use the atomic audit guarantee, or remove the atomicBatch fallback.')
   })
 })
 
@@ -319,11 +319,11 @@ describe("data access declarations", () => {
     expect(() => validateOperationDefinition(mutation({
       dataAccess: { kind: "declared", datasourceKey: "primary", resources: [writeTo("a"), writeTo("b")] },
     }))).toThrow(
-      "Mutation operation m cannot mutate more than one datasource in a local transaction; use a workflow or event boundary.",
+      'Mutation operation m refused: it mutates more than one datasource; a local transaction cannot span datasources. Fix: split the work with a workflow or an event boundary.',
     )
     expect(() => validateOperationDefinition(mutation({
       dataAccess: { kind: "declared", datasourceKey: "primary", resources: [writeTo(undefined), writeTo("b")] },
-    }))).toThrow("cannot mutate more than one datasource")
+    }))).toThrow('Mutation operation m refused: it mutates more than one datasource; a local transaction cannot span datasources. Fix: split the work with a workflow or an event boundary.')
   })
 
   it("permits writes that share one datasource and reads elsewhere", () => {
@@ -352,8 +352,8 @@ describe("data access definitions", () => {
   it("validates each resource declaration", () => {
     const declare = (resource: unknown) => defineOperationDataAccess({ kind: "declared", datasourceKey: "p", resources: [resource as never] })
     expect(() => declare(null)).toThrow(new ConfigurationError("Operation resource must be an object."))
-    expect(() => declare({ kind: "table", key: "a", access: "read" })).toThrow("Operation resource kind is invalid.")
-    expect(() => declare({ kind: "entity", key: "a", access: "delete" })).toThrow("Operation resource access is invalid.")
+    expect(() => declare({ kind: "table", key: "a", access: "read" })).toThrow('Operation resource declaration refused: its kind is not a known resource kind. Fix: declare a kind the framework defines (for example datasource).')
+    expect(() => declare({ kind: "entity", key: "a", access: "delete" })).toThrow('Operation resource declaration refused: its access is not recognised. Fix: use access "read" or "write".')
     expect(() => declare({ kind: "entity", key: " ", access: "read" })).toThrow("Operation resource key must be non-empty.")
     expect(() => declare({ kind: "entity", key: "a", access: "read", source: "" })).toThrow("Operation resource datasource must be non-empty.")
   })
@@ -362,7 +362,7 @@ describe("data access definitions", () => {
     expect(() => defineOperationDataAccess({
       kind: "declared", datasourceKey: "p",
       resources: [{ kind: "entity", key: "a", access: "read" }, { kind: "entity", key: "a", access: "write" }],
-    })).toThrow(new ConfigurationError("Duplicate operation resource declaration: entity:a."))
+    })).toThrow(new ConfigurationError('Operation resource entity:a is declared twice. Fix: declare each resource once, with the strongest access the operation needs.'))
   })
 
   it("returns a frozen declaration and omits absent sources", () => {
@@ -384,7 +384,7 @@ describe("infrastructure raw data access", () => {
 
   it("validates every field", () => {
     expect(() => issueRawDataAccessGrant({ ...capability, kind: "declared" } as never)).toThrow(
-      new ConfigurationError("Infrastructure raw access kind is invalid."),
+      new ConfigurationError('Infrastructure raw access refused: the capability is not one core issued. Fix: obtain it from the raw-access grant API, never build the object by hand.'),
     )
     expect(() => issueRawDataAccessGrant({ ...capability, datasourceKey: "" })).toThrow("Infrastructure datasource key must be non-empty.")
     expect(() => issueRawDataAccessGrant({ ...capability, justification: " " })).toThrow(

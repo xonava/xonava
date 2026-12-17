@@ -28,6 +28,30 @@ export interface OpenApiHarnessFixture {
   readonly existing?: () => Promise<Readonly<Record<string, unknown>>>
 }
 
+/** One request to a declared route (`defineRouteContract`): its path parameters, query, JSON body and extra headers. */
+export interface OpenApiHarnessRequest {
+  readonly path?: Readonly<Record<string, string | number>>
+  readonly query?: Readonly<Record<string, string | number | boolean>>
+  readonly body?: unknown
+  readonly headers?: Readonly<Record<string, string>>
+}
+
+/** What the behaviour check needs to drive one declared route, keyed in `operations` by its `operationId`. */
+export interface OpenApiHarnessOperationFixture {
+  /**
+   * A request the handler accepts, made fresh for every probe so it can carry the current state (a record id, its version).
+   * It must succeed with the documented success status.
+   */
+  readonly request: () => OpenApiHarnessRequest | Promise<OpenApiHarnessRequest>
+  /** Requests that provoke an error the contract declares: each must answer exactly this status and, when given, this code. */
+  readonly errors?: readonly {
+    readonly name: string
+    readonly request: () => OpenApiHarnessRequest | Promise<OpenApiHarnessRequest>
+    readonly status: number
+    readonly code?: string
+  }[]
+}
+
 export interface OpenApiHarnessOptions {
   /** Sends a request to the application under test: the real handlers behind the real HTTP router. */
   readonly fetch: (request: Request) => Promise<Response>
@@ -35,6 +59,8 @@ export interface OpenApiHarnessOptions {
   readonly authenticatedHeaders: Readonly<Record<string, string>>
   /** Request fixtures by module key. */
   readonly fixtures: Readonly<Record<string, OpenApiHarnessFixture>>
+  /** Declared routes (custom operations, hand-written endpoints) by `operationId`: every one is driven, and the document may describe no route without one. */
+  readonly operations?: Readonly<Record<string, OpenApiHarnessOperationFixture>>
   readonly origin?: string
 }
 
@@ -47,7 +73,7 @@ export interface OpenApiHarnessReport {
 
 export class OpenApiMismatchError extends Error {
   constructor(readonly problems: readonly string[]) {
-    super(`The OpenAPI document does not match the handlers (${String(problems.length)} problem${problems.length === 1 ? "" : "s"}):\n- ${problems.join("\n- ")}`)
+    super(`The OpenAPI document does not match the handlers (${String(problems.length)} problem${problems.length === 1 ? "" : "s"}):\n- ${problems.join("\n- ")}\nFix: change the handlers or the document so they agree, then run the check again.`)
     this.name = "OpenApiMismatchError"
   }
 }
@@ -55,6 +81,7 @@ export class OpenApiMismatchError extends Error {
 interface Reply { readonly status: number; readonly body: unknown; readonly headers: Headers }
 interface Sent {
   readonly path?: string
+  readonly pathParams?: Readonly<Record<string, string | number>>
   readonly query?: string
   readonly headers?: Readonly<Record<string, string>>
   readonly body?: string
@@ -98,6 +125,12 @@ export async function assertOpenApiMatchesHandlers(compiled: OpenApiHarnessCompi
       expected.set(`${binding.method.toUpperCase()} ${templated(binding.pathTemplate)}`, `${resource.definition.moduleKey}.${action}`)
     }
   }
+  const operationFixtures = options.operations ?? {}
+  for (const operationId of Object.keys(operationFixtures)) {
+    const entry = operations.find((candidate) => candidate.operation.operationId === operationId)
+    if (entry === undefined) problems.push(`${operationId}: a fixture is given, but the document does not describe an operation with this id`)
+    else expected.set(`${entry.method} ${entry.path}`, operationId)
+  }
   const documented = new Map<string, DocumentedOperation>(operations.map((entry) => [`${entry.method} ${entry.path}`, entry]))
   for (const [key, name] of expected) if (!documented.has(key)) problems.push(`${name} serves ${key}, which the document does not describe`)
   for (const key of documented.keys()) if (!expected.has(key)) problems.push(`the document describes ${key}, which no handler serves`)
@@ -123,7 +156,7 @@ export async function assertOpenApiMatchesHandlers(compiled: OpenApiHarnessCompi
     for (const [name, value] of Object.entries(input.headers ?? {})) headers.set(name, value)
     if (input.omit !== undefined) headers.delete(input.omit)
     if (input.body !== undefined && input.contentType !== null) headers.set("content-type", input.contentType ?? "application/json")
-    const path = entry.path.replace("{id}", encodeURIComponent(input.path ?? "00000000-0000-4000-8000-000000000000"))
+    const path = entry.path.replaceAll(/\{([^}]+)\}/g, (_match, name: string) => encodeURIComponent(String(input.pathParams?.[name] ?? (name === "id" ? input.path ?? "00000000-0000-4000-8000-000000000000" : "unknown"))))
     const request = new Request(`${origin}${path}${input.query === undefined ? "" : `?${input.query}`}`, { method: entry.method, headers, ...(input.body === undefined ? {} : { body: input.body }) })
     const response = await options.fetch(request)
     const body = await bodyOf(response)
@@ -163,7 +196,7 @@ export async function assertOpenApiMatchesHandlers(compiled: OpenApiHarnessCompi
   for (const entry of operations) {
     for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
       if (documented.has(`${method} ${entry.path}`)) continue
-      const response = await options.fetch(new Request(`${origin}${entry.path.replace("{id}", crypto.randomUUID())}`, { method, headers: new Headers(options.authenticatedHeaders), ...(method === "GET" ? {} : { body: "{}" }) }))
+      const response = await options.fetch(new Request(`${origin}${entry.path.replaceAll(/\{[^}]+\}/g, () => crypto.randomUUID())}`, { method, headers: new Headers(options.authenticatedHeaders), ...(method === "GET" ? {} : { body: "{}" }) }))
       await response.body?.cancel()
       if (response.status !== 404 && response.status !== 405) problems.push(`${method} ${entry.path} answered ${String(response.status)}, but the document does not describe it`)
     }
@@ -189,11 +222,11 @@ export async function assertOpenApiMatchesHandlers(compiled: OpenApiHarnessCompi
       expectOk(`${label} without the optional ${name}`, await send(entry, `${label} without ${name}`, parameter.in === "header" ? { ...sent, omit: name } : withoutQuery(sent, name)), status)
     }
   }
-  const anonymousProbe = async (entry: DocumentedOperation, label: string, valid: Sent): Promise<void> => {
+  const anonymousProbe = async (entry: DocumentedOperation, label: string, valid: Sent, status = 200): Promise<void> => {
     const secured = array(entry.operation.security).length > 0
     const reply = await send(entry, `${label} without a session`, { ...valid, authenticated: false })
     if (secured) expectError(`${label} without a session`, reply, 401, "UNAUTHORIZED")
-    else expectOk(`${label} without a session (a public route)`, reply, 200)
+    else expectOk(`${label} without a session (a public route)`, reply, status)
   }
 
   for (const resource of compiled.resources) {
@@ -303,6 +336,38 @@ export async function assertOpenApiMatchesHandlers(compiled: OpenApiHarnessCompi
       }
       expectOk(label, await send(remove, label, valid()), 200)
       if (detail !== undefined) expectError(`${moduleKey}.detail after delete`, await send(detail, `${moduleKey}.detail after delete`, { path: id }), 404, "NOT_FOUND")
+    }
+  }
+
+  // Declared routes: the handler is held to the contract it was declared with, through the same checks as a CRUD route.
+  for (const [operationId, fixture] of Object.entries(operationFixtures)) {
+    const entry = operations.find((candidate) => candidate.operation.operationId === operationId)
+    if (entry === undefined) continue
+    const label = operationId
+    const documentedResponses = isJsonObject(entry.operation.responses) ? entry.operation.responses : {}
+    const successStatus = Number(Object.keys(documentedResponses).find((status) => /^2\d\d$/.test(status)))
+    const toSent = (request: OpenApiHarnessRequest): Sent => ({
+      ...(request.path === undefined ? {} : { pathParams: request.path }),
+      ...(request.query === undefined || Object.keys(request.query).length === 0 ? {} : { query: new URLSearchParams(Object.entries(request.query).map(([name, value]) => [name, String(value)])).toString() }),
+      ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+      ...(request.headers === undefined ? {} : { headers: request.headers }),
+    })
+    const valid = async (): Promise<Sent> => toSent(await fixture.request())
+    expectOk(label, await send(entry, label, await valid()), successStatus)
+    await requiredProbe(entry, label, await valid())
+    await optionalProbe(entry, label, valid, successStatus)
+    await anonymousProbe(entry, label, await valid(), successStatus)
+    // A header the request needs must be documented: without an undocumented one the request still succeeds.
+    const documentedHeaders = new Set(parameterList(entry.operation).filter((parameter) => parameter.in === "header").map((parameter) => String(parameter.name).toLowerCase()))
+    for (const name of Object.keys((await fixture.request()).headers ?? {})) {
+      if (documentedHeaders.has(name.toLowerCase())) continue
+      const sent = await valid()
+      const { [name]: _omitted, ...remaining } = sent.headers ?? {}
+      expectOk(`${label} without the undocumented header ${name}`, await send(entry, `${label} without ${name}`, { ...sent, headers: remaining }), successStatus)
+    }
+    for (const scenario of fixture.errors ?? []) {
+      const name = `${label} ${scenario.name}`
+      expectError(name, await send(entry, name, toSent(await scenario.request())), scenario.status, scenario.code)
     }
   }
 

@@ -1,7 +1,6 @@
 name: Security
 
-# Free replacements for CodeQL and GitHub secret scanning, which need paid GitHub Code Security and Secret Protection
-# on a private repository. Dependency vulnerability alerts come from Dependabot (free on private repositories).
+# Scanners that run alongside CodeQL (codeql.yml) and GitHub's own secret scanning and Dependabot alerts.
 #   secrets       gitleaks (MIT) over the full git history; the binary is used, not gitleaks-action, which needs a
 #                 licence key for organisation-owned repositories.
 #   sast          Semgrep Community Edition (LGPL-2.1, no login) with the JavaScript and TypeScript rule packs.

@@ -131,7 +131,7 @@ describe("transaction support and capabilities", () => {
       operation: environment({ persistence: plainProvider() }),
       definition: read({ atomicity: { kind: "standard", mode: "preferred" }, execution: { kind: "transaction" } }),
       input: {},
-    })).rejects.toThrow(new ConfigurationError("Operation m requires interactive transaction execution."))
+    })).rejects.toThrow(new ConfigurationError("Operation m refused: it declares an execution mode that needs interactive transactions, which its persistence provider lacks. Fix: bind a transactional provider, or remove the execution settings."))
   })
 
   it("requires every declared runtime capability", async () => {
@@ -203,7 +203,7 @@ describe("audit and outbox preflight", () => {
       operation: environment(),
       definition: mutation({ audit: { action: "records.write", resourceType: "record", resolveResourceId: () => "r", required: true } }),
       input: {},
-    })).rejects.toThrow(new ConfigurationError("Required audit cannot use best-effort delivery for operation m."))
+    })).rejects.toThrow(new ConfigurationError('Operation m refused: required audit cannot use best-effort delivery, which can drop entries. Fix: use an atomic or durable audit guarantee, or set audit.required to false.'))
   })
 
   it("requires a transactional audit sink factory for atomic audits", async () => {
@@ -211,7 +211,7 @@ describe("audit and outbox preflight", () => {
       operation: environment(),
       definition: mutation({ audit: { action: "records.write", resourceType: "record", resolveResourceId: () => "r", auditGuarantee: "atomic" } }),
       input: {},
-    })).rejects.toThrow(new AuditSinkMissingError("Transactional audit sink missing for operation: records.write"))
+    })).rejects.toThrow(new AuditSinkMissingError('Audit "records.write" refused: no transactional audit sink is bound, so the entry could not commit with the change. Fix: bind a transactional audit sink factory when composing the runtime.'))
   })
 
   it("requires an outbox sink for durable audits on required atomicity", async () => {
@@ -219,7 +219,7 @@ describe("audit and outbox preflight", () => {
       operation: environment(),
       definition: mutation({ audit: { action: "records.write", resourceType: "record", resolveResourceId: () => "r", auditGuarantee: "durable" } }),
       input: {},
-    })).rejects.toThrow(new OutboxSinkMissingError("Outbox sink missing for operation: records.write"))
+    })).rejects.toThrow(new OutboxSinkMissingError('Audit "records.write" refused: no outbox sink is bound, so the audit message could not be staged. Fix: bind an outbox sink factory when composing the runtime.'))
   })
 
   it("requires a best-effort audit sink for required-false best-effort audits only when they are required", async () => {
@@ -227,7 +227,7 @@ describe("audit and outbox preflight", () => {
       operation: environment(),
       definition: mutation({ audit: { action: "records.write", resourceType: "record", resolveResourceId: () => "r" } }),
       input: {},
-    })).rejects.toThrow(new AuditSinkMissingError("Audit sink missing for operation: records.write"))
+    })).rejects.toThrow(new AuditSinkMissingError('Audit "records.write" refused: no audit sink is bound. Fix: bind an audit sink when composing the runtime, or set audit.required to false.'))
     await expect(runOperation({
       operation: environment(),
       definition: mutation({ audit: { action: "records.write", resourceType: "record", resolveResourceId: () => "r", required: false } }),
@@ -238,7 +238,7 @@ describe("audit and outbox preflight", () => {
       operation: environment(),
       definition: mutation({ audit: { action: "records.write", resourceType: "record", resolveResourceId: () => "r", auditGuarantee: "atomic", required: false } }),
       input: {},
-    })).rejects.toThrow("Transactional audit sink factory missing.")
+    })).rejects.toThrow("Transactional audit refused: no audit sink factory is bound, so the entry could not commit with the change. Fix: bind a transactional audit sink factory when composing the runtime.")
   })
 
   it("requires outbox audits to run on required atomicity", async () => {
@@ -249,7 +249,7 @@ describe("audit and outbox preflight", () => {
         audit: { action: "records.write", resourceType: "record", resolveResourceId: () => "r", auditGuarantee: "durable", fallbackAuditGuarantee: "best-effort" },
       }),
       input: {},
-    })).rejects.toThrow(new ConfigurationError("Outbox audit requires required standard atomicity: records.write"))
+    })).rejects.toThrow(new ConfigurationError('Audit "records.write" refused: outbox audit requires required standard atomicity, which this operation lacks. Fix: declare atomicity { kind: "standard", mode: "required" }, or choose another audit guarantee.'))
   })
 
   it("rejects durable audits without transactions unless explicitly allowed to fall back", async () => {
@@ -288,7 +288,7 @@ describe("audit and outbox preflight", () => {
 
   it("requires an outbox sink and required atomicity for required outboxes", async () => {
     await expect(runOperation({ operation: environment(), definition: mutation({ outbox: { required: true } }), input: {} })).rejects.toThrow(
-      new ConfigurationError("Required outbox needs a required standard atomicity and an outbox sink."),
+      new ConfigurationError('Required outbox refused: it needs required standard atomicity and an outbox sink, and one is missing. Fix: declare atomicity { kind: "standard", mode: "required" } and bind an outbox sink factory.'),
     )
   })
 })

@@ -74,7 +74,7 @@ const LEASE_EXPIRED_FINAL_ATTEMPT = "LEASE_EXPIRED_AFTER_FINAL_ATTEMPT"
 function readJobScope(row: Record<string, unknown>): StoredJob["scope"] {
   const scope = row.scope
   if (scope !== "tenant" && scope !== "platform" && scope !== "system") {
-    throw new ConfigurationError(`Job ${String(row.id)} has a missing or invalid scope`)
+    throw new ConfigurationError(`Job ${String(row.id)} has a missing or invalid scope, so it is never run. Fix: repair the scope columns of the row, or delete the job.`)
   }
   return scope
 }
@@ -140,7 +140,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     }
     for (const column of DrizzleJobStore.REQUIRED_JOB_COLUMNS) {
       if (!this.jobs[column]) {
-        throw new ConfigurationError(`Job store is missing the required '${column}' column in its column map`)
+        throw new ConfigurationError(`Job store is missing the required '${column}' column in its column map, so jobs could not be stored. Fix: map '${column}' to a table column (see the reference schema).`)
       }
     }
 
@@ -148,7 +148,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     const REQUIRED_EXEC_COLUMNS = ["id", "jobId", "attempt", "workerId", "status", "errorMessage", "startedAt", "finishedAt"] as const
     for (const col of REQUIRED_EXEC_COLUMNS) {
       if (!this.executions[col]) {
-        throw new ConfigurationError(`Job store is missing the required '${col}' column in its executions column map`)
+        throw new ConfigurationError(`Job store is missing the required '${col}' column in its executions column map, so job history could not be stored. Fix: map '${col}' to a table column (see the reference schema).`)
       }
     }
     this.execId = this.executions.id!
@@ -189,7 +189,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
    */
   private scopeKeyValue(scopeKey: string | null): { scopeKey?: string } {
     if (scopeKey === null) return {}
-    if (!this.jobs.scopeKey) throw new ConfigurationError("Job store column map has no 'scopeKey' column; apply the scope-key migration to enqueue a platform/system job with a non-default key")
+    if (!this.jobs.scopeKey) throw new ConfigurationError("Job store column map has no 'scopeKey' column, so a platform or system job with a non-default key cannot be stored. Fix: apply the scope-key migration and map the column")
     return { scopeKey }
   }
 

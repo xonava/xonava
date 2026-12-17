@@ -17,7 +17,7 @@ export function validateJobProgress(progress: { percent?: number; checkpoint?: R
 
 function assertCheckpointWithinBounds(checkpoint: Record<string, unknown>): void {
   const bytes = new TextEncoder().encode(canonicalCheckpointJson(checkpoint)).byteLength
-  if (bytes > MAX_JOB_CHECKPOINT_BYTES) throw new ConfigurationError(`Job checkpoint exceeds ${MAX_JOB_CHECKPOINT_BYTES} bytes`)
+  if (bytes > MAX_JOB_CHECKPOINT_BYTES) throw new ConfigurationError(`Job checkpoint refused: it exceeds ${MAX_JOB_CHECKPOINT_BYTES} bytes, the most a checkpoint may hold. Fix: store less state in the checkpoint, or keep bulk data elsewhere and checkpoint a reference.`)
 }
 
 /** Canonical JSON rejects values the bound cannot represent (e.g. integers beyond the safe range); report them as configuration errors. */
@@ -25,7 +25,7 @@ function canonicalCheckpointJson(checkpoint: Record<string, unknown>): string {
   try {
     return canonicalJsonString(checkpoint)
   } catch (error) {
-    throw new ConfigurationError(`Job checkpoint is not canonical JSON: ${error instanceof Error ? error.message : String(error)}`)
+    throw new ConfigurationError(`Job checkpoint refused: it is not canonical JSON (${error instanceof Error ? error.message : String(error)}). Fix: checkpoint only plain JSON values.`)
   }
 }
 
@@ -41,12 +41,12 @@ export function decodeStoredJobCheckpoint(raw: unknown): Record<string, unknown>
   let decoded = raw
   if (typeof raw === "string") {
     if (new TextEncoder().encode(raw).byteLength > MAX_JOB_CHECKPOINT_BYTES) {
-      throw new ConfigurationError(`Stored job checkpoint exceeds ${MAX_JOB_CHECKPOINT_BYTES} bytes`)
+      throw new ConfigurationError(`Stored job checkpoint exceeds ${MAX_JOB_CHECKPOINT_BYTES} bytes and cannot be read back. Fix: clear the checkpoint, and keep new checkpoints under the limit.`)
     }
     try {
       decoded = JSON.parse(raw)
     } catch {
-      throw new ConfigurationError("Stored job checkpoint is not valid JSON")
+      throw new ConfigurationError("Stored job checkpoint is not valid JSON and cannot be read back. Fix: clear the checkpoint so the job restarts from its beginning.")
     }
   }
   if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {

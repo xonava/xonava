@@ -81,10 +81,10 @@ describe("ABAC compiler uncovered values and operators", () => {
     if (overlap.success) expect(evaluatePredicate({ tags: ["vip", "other"] }, overlap.predicate)).toBe(true)
 
     const invalidList = policyClauseToPredicate({ clause: { field: "tags", operator: "includesAny", values: ["vip", 3] }, context, fieldCatalog: fields })
-    expect(invalidList).toMatchObject({ success: false, error: "Expected string, got number" })
+    expect(invalidList).toMatchObject({ success: false, error: "Policy value refused: a string-array policy holds a number. Fix: list only strings." })
 
     const invalidNumberList = policyClauseToPredicate({ clause: { field: "number", operator: "in", values: ["3", "not-a-number"] }, context, fieldCatalog: fields })
-    expect(invalidNumberList).toMatchObject({ success: false, error: "Cannot coerce value for field \"number\": Invalid number value: not-a-number" })
+    expect(invalidNumberList).toMatchObject({ success: false, error: "Cannot coerce value for field \"number\": Policy value refused: it is not a finite number. Fix: declare the policy value as a number, or a numeric string." })
 
     const numberList = policyClauseToPredicate({ clause: { field: "number", operator: "in", values: [2, 3] }, context, fieldCatalog: fields })
     expect(numberList.success).toBe(true)
@@ -128,7 +128,7 @@ describe("ABAC compiler uncovered values and operators", () => {
   it("reports invalid values and string operator type errors", () => {
     expect(policyClauseToPredicate({ clause: { field: "text", value: "x" }, context, fieldCatalog: fields }).success).toBe(true)
     const invalidNumber = policyClauseToPredicate({ clause: { field: "number", operator: "equals", value: "not-a-number" }, context, fieldCatalog: fields })
-    expect(invalidNumber).toMatchObject({ success: false, error: "Cannot coerce value for field \"number\": Invalid number value: not-a-number" })
+    expect(invalidNumber).toMatchObject({ success: false, error: "Cannot coerce value for field \"number\": Policy value refused: it is not a finite number. Fix: declare the policy value as a number, or a numeric string." })
     const badType = policyClauseToPredicate({ clause: { field: "number", operator: "contains", value: 1 }, context, fieldCatalog: fields })
     expect(badType).toMatchObject({ success: false, error: "Operator \"contains\" requires a string value for field \"number\", got number" })
     expect(policyClauseToPredicate({ clause: { field: "number", operator: "startsWith", value: 1 }, context, fieldCatalog: fields })).toMatchObject({ success: false, error: "Operator \"startsWith\" requires a string value for field \"number\", got number" })
@@ -179,7 +179,7 @@ describe("ABAC compiler uncovered values and operators", () => {
     }
 
     const nestedFailure = conditionGroupToPredicate({ group: { logic: "OR", conditions: [{ field: "bad" }, { field: "number", operator: "equals", value: "bad" }] }, context, fieldCatalog: fields })
-    expect(nestedFailure).toMatchObject({ success: false, error: "Unknown field: bad; Cannot coerce value for field \"number\": Invalid number value: bad" })
+    expect(nestedFailure).toMatchObject({ success: false, error: "Unknown field: bad; Cannot coerce value for field \"number\": Policy value refused: it is not a finite number. Fix: declare the policy value as a number, or a numeric string." })
 
     const failed = policyConditionsToPredicate({ conditions: { version: 2, systemScope: { logic: "AND", conditions: [{ field: "bad" }] }, userFilters: { logic: "AND", conditions: [{ field: "number", operator: "equals", value: "bad" }] } }, context, fieldCatalog: fields })
     expect(failed).toMatchObject({ success: false, error: "Unknown field: bad" })

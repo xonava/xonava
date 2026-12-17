@@ -20,16 +20,13 @@ const spy = vi.hoisted(() => ({
   runOverride: undefined as undefined | ((args: Captured) => Promise<unknown>),
 }))
 
-vi.mock("../handleFrameworkCoreError", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../handleFrameworkCoreError")>()
+vi.mock("../requestErrorReporter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../requestErrorReporter")>()
   return {
     ...actual,
-    createFrameworkErrorHandler: (options?: Parameters<typeof actual.createFrameworkErrorHandler>[0]) => {
-      const inner = actual.createFrameworkErrorHandler(options)
-      return (error: unknown, metadata?: Parameters<typeof inner>[1]) => {
-        spy.errors.push(error)
-        return inner(error, metadata)
-      }
+    frameworkErrorResponse: (error: unknown, request: Request, metadata?: Parameters<typeof actual.frameworkErrorResponse>[2]) => {
+      spy.errors.push(error)
+      return actual.frameworkErrorResponse(error, request, metadata)
     },
   }
 })
@@ -330,11 +327,11 @@ describe("rate limiting", () => {
 
     const absent = makeWrite({ rateLimit: { config, consistency: "best-effort" } })
     expect((await absent.send({ key: null })).status).toBe(500)
-    expect(lastError()).toEqual(new ConfigurationError(`Rate limit configured for "${MODULE}" but no cache adapter is available`))
+    expect(lastError()).toEqual(new ConfigurationError(`Rate limit configured for "${MODULE}" but no cache adapter is available, so the limit could not be counted. Fix: pass a cache adapter provider, or remove the rate limit.`))
 
     const unavailable = makeWrite({ rateLimit: { config, consistency: "best-effort" }, getCacheAdapter: async () => null as never })
     expect((await unavailable.send({ key: null })).status).toBe(500)
-    expect(lastError()).toEqual(new ConfigurationError(`Rate limit configured for "${MODULE}" but no cache adapter is available`))
+    expect(lastError()).toEqual(new ConfigurationError(`Rate limit configured for "${MODULE}" but no cache adapter is available, so the limit could not be counted. Fix: pass a cache adapter provider, or remove the rate limit.`))
   })
 
   it("reads the consistency from the limit config when the handler sets none", async () => {
@@ -422,7 +419,7 @@ describe("idempotency key header", () => {
     const { send, execute } = makeWrite(idempotentConfig(), { deps: { createIdempotencyPort: undefined } })
     expect((await send({})).status).toBe(500)
     expect(execute).not.toHaveBeenCalled()
-    expect(lastError()).toEqual(new ConfigurationError(`Idempotency is not configured for "${MODULE}"`))
+    expect(lastError()).toEqual(new ConfigurationError(`Idempotency is not configured for "${MODULE}", but its operation requires it. Fix: pass an idempotency port when composing the handler.`))
   })
 
   it("refuses a port that cannot join the business commit boundary", async () => {

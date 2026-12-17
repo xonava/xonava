@@ -7,6 +7,73 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and deployment requirements.
 
+## [0.8.1] — 2026-12-17
+
+Developer experience, all additive: OpenAPI and a typed client for every route, opt-in public reads, served API docs
+and a breaking-change check, `xonava migrate` and `xonava doctor`, refusals that say what to change, and a
+getting-started guide with runnable examples. Planned as 0.9.0; nothing in it changes existing behaviour, so it ships
+as a patch.
+
+### Upgrade notes
+
+1. Xonava is MIT licensed again and published to the public npm registry (npmjs.org) with provenance. Install with a
+   plain `npm install @xonava/core`; drop any `.npmrc` line or token that pointed `@xonava` at GitHub Packages.
+   Releases are published by the repository's Publish workflow through npm trusted publishing.
+2. No migrations and no breaking changes. Existing applications upgrade without edits.
+3. Applications that pass `reportError` to an HTTP adapter now receive the 401, 403 and 5xx errors the CRUD and write
+   handlers answer themselves; before, those were silent. Check that the reporter tolerates the extra volume.
+4. Refusal messages were rewritten. Code that matches on message text should match on the error class and `code`
+   instead; both are unchanged. The fix is also available as `error.remedy`.
+5. Optional: declare route contracts for custom operations, `publicRead` on entities that need anonymous reads,
+   serve the docs with your adapter's `…ApiDocs…` helper, and apply framework migrations with `xonava migrate apply`
+   or the migrators in `@xonava/adapters/migrate`.
+
+### Changes
+
+#### OpenAPI and typed client for every route
+
+OpenAPI and a typed client for every route, not only `CRUD()`. (1) `defineRouteContract` and `contractSchema` (`@xonava/adapters/openapi`) declare a custom operation or hand-written endpoint once: method, `{param}` path, path and query parameters, a JSON body, the success body, the error codes it adds by status, its idempotency policy (`required`, `derived` or `forbidden`; a write must declare one), `If-Match` versioning, exposure (`authenticated` or `public`), rate limiting, CSRF and named examples. Scalars are entity field descriptors, so they are described exactly as entity fields are; the same declaration gives the JSON Schema and the TypeScript types. A contract is accepted only from `defineRouteContract` (a spread copy, a JSON round trip or a cast is refused). (2) `generateOpenApiDocument` takes `operations` (a contract, or `{ contract, binding }` to have the compiled route binding checked for transport, method, path and exposure) beside the CRUD resources, with the same fail-closed validation (duplicate operation ids, two routes on one method and path template, a missing security scheme) and the same error responses (shared names for a status and codes CRUD already documents). `OpenApiCrudResource.examples` and a contract's `examples` are emitted as media-type and parameter examples and checked against their schemas at generation: an example that does not match fails generation. The document type is unchanged apart from these optional additions, and a document without them is byte-identical. (3) `createOperationClient` (`@xonava/adapters/client`) is the typed client for contracts, sharing one transport with `createCrudClient` (base URL, headers, `Idempotency-Key` and `If-Match` behaviour, error envelopes, no throw for an HTTP error status): input and output types are inferred from the declaration, a call that does not match the contract's schemas is refused before sending, and an error whose status or code the document does not list is `UNEXPECTED_RESPONSE`. (4) `assertOpenApiMatchesHandlers` takes `operations`, a fixture per `operationId` with a valid request and requests that provoke each declared error: it holds the real handler to the contract (a field outside the declared output, an undeclared status or error code, a missing or unenforced `Idempotency-Key`, `If-Match` or required query parameter, a session requirement that is not honoured, a header the handler needs that the document omits) and reports the declared statuses no scenario provoked. (5) The JSON Schema subset validator moved to `@xonava/core/serialization` (`validateJsonSchema`, `unsupportedSchemaKeywords`) so that generation and the behaviour check run one function; `@xonava/testing/openapi` still exports it. Unit, type-level, golden, client/document agreement and behaviour tests cover it; see `docs/guides/declare-route-contracts.md` and `docs/spec/openapi.md`.
+
+#### Public reads
+
+Add opt-in public reads. An entity can declare `publicRead` (anonymous ABAC policies, an explicit field projection and query limits) so its list and detail CRUD routes can be bound to a `public` route. The anonymous request flows through the normal authorization, scope, soft-delete, budget and projection pipeline, is rate limited by client identity, never mixes cache entries with authenticated reads, and is documented in OpenAPI with `security: []` and only the projected fields. Create, update and delete stay authenticated-only.
+
+#### Served API docs and a breaking-change check
+
+Served API docs and an OpenAPI breaking-change check, both opt-in. Each HTTP adapter can serve the generated OpenAPI document (`<mount>/openapi.json`) and a self-contained docs page (`<mount>/`): `createHonoApiDocsApp`, `createExpressApiDocsRouter`, `fastifyApiDocsPlugin`, `createFetchApiDocsHandler` and `createNextApiDocsRoutes`, all over one shared `createApiDocsHandlers` in `@xonava/adapters/http`. Nothing is served unless the application calls one, and `access` is required with no default: `{ authenticate }` (the caller must satisfy the application's own check, otherwise 401 and none of the document) or `{ public: true }`. The page contains no script and loads nothing from another origin, escapes everything it renders, and both routes send `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and a Content-Security-Policy of `default-src 'none'`. `diffOpenApiDocuments` and `formatOpenApiDiff` in `@xonava/adapters/openapi` classify the differences between two OpenAPI documents as `breaking` or `additive`, direction-aware and deterministic, failing closed on keywords they do not understand. `npm run verify:openapi` (part of `verify` and CI) holds the document generated for a fixture application to the committed baseline `docs/governance/openapi-baseline.json`: any difference fails, breaking ones marked, and a breaking change is declared by updating the baseline in the same pull request. See `docs/guides/serve-api-docs.md`, `docs/spec/openapi.md` and `docs/KNOWN-LIMITATIONS.md`.
+
+#### Framework schema commands
+
+The `xonava` CLI gains framework schema commands. Additive.
+
+- `xonava migrate status` lists the framework's own migrations and which are applied, from the `xonava_schema_version` records and the same schema check the compiled plan uses. It exits 0 only when the schema is current, else 5.
+- `xonava migrate apply --yes [--dry-run]` applies the missing framework migrations in order on PostgreSQL, MySQL and D1, under a lock (PostgreSQL advisory lock, MySQL `GET_LOCK`, a lease row on D1), stops at the first failure and names the migration, and refuses a database whose framework schema is newer than the CLI knows. Without `--yes` it is refused (exit 2); `--dry-run` only prints the plan. It never applies application migrations.
+- `xonava doctor` checks the project's wiring (database reachable, schema up to date, audit sink, provider capabilities against the project's entities and operations, read sources, ports for jobs, workflows, child workflows and the outbox), lists pass, fail and skip with the fix for each failure, and exits 6 if any check failed. It is read-only.
+- `@xonava/core/admin` adds the operator actions `schema.status` (read) and `schema.apply` (confirmed mutation), the `schema` port group of `defineOperationsConfig`, and the matching result types. They go through the application's authorizer and audit like every other operator action.
+- `@xonava/adapters/migrate` (new, Node only) exports `createPgSchemaMigrator`, `createMySqlSchemaMigrator` and `createD1SchemaMigrator`.
+
+#### Refusals that say what to change
+
+Refusals say what to change. Developer-facing refusals (configuration, entity and operation definitions, strict mutation authority, effects, read consistency, savepoints, durable codecs, workflows, the CLI and the typed client) now name what was refused, why, and end in `Fix: <the change>`. The change is exposed as `FrameworkCoreError.remedy`. Error classes, codes, categories and `instanceof` are unchanged, and the safe message and public code of every error are unchanged. Messages no longer interpolate tenant identifiers or supplied row values. A new `verify:refusals` check, part of `npm run verify`, fails when a refusal lacks the clause, and a shrink-only baseline lists the messages written before the rule. Code that matched the exact text of a refusal message must match the new text or, better, the error class and code.
+
+#### Fixed: `reportError` on the HTTP adapters
+
+Fix `reportError` on the Hono, Fetch, Next.js, Express and Fastify adapters never firing for errors raised inside the CRUD and write handlers. Those handlers answered their own errors with a module-level handler that had no reporter, so 401, 403, 500 and 5xx refusals were silent to the application. The adapter now hands its reporter to the handler for the request it serves, so list, detail, create, update, delete, write-handler and idempotent-replay-recovery errors reach it. What is reported is unchanged and now documented: unexpected errors, and framework errors answered 5xx, 401 or 403. A reporter that throws or rejects no longer changes the response. Response bodies and messages are unchanged.
+
+#### Fixed: linear-time remedy and base URL parsing
+
+Reading `error.remedy` from an error message and removing the trailing slashes of a typed client's `baseUrl` now run
+in linear time on any input. Both used a regular expression that could backtrack quadratically on long runs of
+whitespace or slashes (CodeQL `js/polynomial-redos`). A `Fix:` clause that is only whitespace no longer yields a
+whitespace remedy; `remedy` is absent instead.
+
+#### Getting started and examples
+
+The getting-started guide is rewritten for application developers, from an empty folder to a tested API.
+`examples/hono-postgres` and `examples/cloudflare-d1` are runnable applications consumed through the packages' public
+exports; CI builds and tests them, checks that every guide snippet matches their source, and runs one against the packed
+packages installed outside the workspace.
+
 ## [0.8.0] — 2026-12-12
 
 Durability: operation savepoints, durable field codecs applied by persistence, child workflows started in the parent's

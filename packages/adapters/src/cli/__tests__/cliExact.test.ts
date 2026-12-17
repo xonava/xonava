@@ -27,6 +27,7 @@ describe("usage text", () => {
         --json               One JSON document on stdout instead of text
         --timeout <duration> Deadline of the action, such as 30s or 5m (default: the config's defaultTimeoutMs, else 60s)
         --yes                Confirms an action that changes or deletes data (required for every command marked [confirm])
+        --dry-run            migrate apply only: report what would be applied and change nothing (no --yes needed)
 
       Commands:
         jobs list                    List jobs, newest first
@@ -46,6 +47,9 @@ describe("usage text", () => {
         outbox retry <message-id>    Requeue a dead-lettered delivery [confirm]
         outbox prune                 Delete published delivery records older than a window [confirm]
         outbox prune-table           Delete delivered rows of the outbox table [confirm]
+        migrate status               List the framework's schema migrations and which are applied
+        migrate apply                Apply the missing framework schema migrations, in order [confirm unless --dry-run]
+        doctor                       Check the project's wiring: database, framework schema, provider capabilities, adapters (read-only)
 
       Exit codes: 0 ok, 1 failure, 2 usage or validation, 3 denied, 4 not found, 5 not applied or conflict, 6 configuration, 7 timeout, 8 committed but failed, 130 interrupted"
     `)
@@ -90,18 +94,18 @@ describe("argument errors say exactly what is wrong", () => {
   })
 
   it("commands, arities and flags", () => {
-    expect(usageOf(["jobs", "nope"])).toBe('UsageError: Unknown command "jobs nope"; run xonava --help')
-    expect(usageOf(["nope", "list"])).toBe('UsageError: Unknown command "nope list"; run xonava --help')
-    expect(usageOf(["jobs"])).toBe('UsageError: Unknown command "jobs"; run xonava --help')
-    expect(usageOf(["toString", "list"])).toBe('UsageError: Unknown command "toString list"; run xonava --help')
-    expect(usageOf(["jobs", "toString"])).toBe('UsageError: Unknown command "jobs toString"; run xonava --help')
-    expect(usageOf(["jobs", "get"])).toBe("UsageError: jobs get takes <job-id>")
-    expect(usageOf(["jobs", "get", "a", "b"])).toBe("UsageError: jobs get takes <job-id>")
-    expect(usageOf(["jobs", "list", "a"])).toBe("UsageError: jobs list takes no arguments")
-    expect(usageOf(["outbox", "get"])).toBe("UsageError: outbox get takes <message-id>")
-    expect(usageOf(["outbox", "get", "m", "x"])).toBe("UsageError: outbox get takes <message-id>")
-    expect(usageOf(["jobs", "list", "--yes"])).toBe("UsageError: --yes does not apply to jobs list")
-    expect(usageOf(["jobs", "list", "--ttl", "1d"])).toBe("UsageError: --ttl does not apply to jobs list")
+    expect(usageOf(["jobs", "nope"])).toBe('UsageError: Unknown command "jobs nope". Fix: run xonava --help to list the commands.')
+    expect(usageOf(["nope", "list"])).toBe('UsageError: Unknown command "nope list". Fix: run xonava --help to list the commands.')
+    expect(usageOf(["jobs"])).toBe('UsageError: Unknown command "jobs". Fix: run xonava --help to list the commands.')
+    expect(usageOf(["toString", "list"])).toBe('UsageError: Unknown command "toString list". Fix: run xonava --help to list the commands.')
+    expect(usageOf(["jobs", "toString"])).toBe('UsageError: Unknown command "jobs toString". Fix: run xonava --help to list the commands.')
+    expect(usageOf(["jobs", "get"])).toBe("UsageError: jobs get was given the wrong number of arguments. Fix: pass <job-id>.")
+    expect(usageOf(["jobs", "get", "a", "b"])).toBe("UsageError: jobs get was given the wrong number of arguments. Fix: pass <job-id>.")
+    expect(usageOf(["jobs", "list", "a"])).toBe("UsageError: jobs list was given the wrong number of arguments. Fix: pass no arguments.")
+    expect(usageOf(["outbox", "get"])).toBe("UsageError: outbox get was given the wrong number of arguments. Fix: pass <message-id>.")
+    expect(usageOf(["outbox", "get", "m", "x"])).toBe("UsageError: outbox get was given the wrong number of arguments. Fix: pass <message-id>.")
+    expect(usageOf(["jobs", "list", "--yes"])).toBe("UsageError: --yes does not apply to jobs list. Fix: remove --yes, or run xonava --help to see its flags.")
+    expect(usageOf(["jobs", "list", "--ttl", "1d"])).toBe("UsageError: --ttl does not apply to jobs list. Fix: remove --ttl, or run xonava --help to see its flags.")
     expect(usageOf(["jobs", "list", "--bogus"])).toMatch(/bogus/)
     expect(usageOf(["jobs", "list", "--config"])).not.toBe("")
   })
@@ -169,9 +173,9 @@ describe("runCli output and exit codes", () => {
 
   it("explains a missing config and points at --help", async () => {
     const result = await exec(undefined, ["jobs", "list"])
-    expect(result).toEqual({ code: 2, out: "", err: "No config module: pass --config <module> or set XONAVA_CONFIG\nRun xonava --help for usage.\n" })
+    expect(result).toEqual({ code: 2, out: "", err: "No operations config module was given, so there is nothing to act on. Fix: pass --config <module> or set XONAVA_CONFIG.\nRun xonava --help for usage.\n" })
     const json = await exec(undefined, ["--json", "jobs", "list"])
-    expect(JSON.parse(json.out)).toEqual({ ok: false, exitCode: 2, error: { code: "USAGE", message: "No config module: pass --config <module> or set XONAVA_CONFIG" } })
+    expect(JSON.parse(json.out)).toEqual({ ok: false, exitCode: 2, error: { code: "USAGE", message: "No operations config module was given, so there is nothing to act on. Fix: pass --config <module> or set XONAVA_CONFIG." } })
     expect(json.err).toBe("")
   })
 

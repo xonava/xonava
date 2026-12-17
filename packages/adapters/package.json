@@ -1,6 +1,6 @@
 {
   "name": "@xonava/adapters",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Adapters for the server framework: PostgreSQL, MySQL, and Cloudflare D1 persistence via Drizzle, Express, Fastify, and Hono HTTP bindings, cache and storage adapters, an OpenTelemetry tracing bridge, and an OpenFeature bridge.",
   "keywords": [
     "server",
@@ -22,7 +22,7 @@
   "bugs": {
     "url": "https://github.com/xonava/xonava/issues"
   },
-  "license": "UNLICENSED",
+  "license": "MIT",
   "author": "Suriyaprakash Somu",
   "repository": {
     "type": "git",
@@ -40,7 +40,8 @@
     "LICENSE"
   ],
   "publishConfig": {
-    "registry": "https://npm.pkg.github.com"
+    "access": "public",
+    "provenance": true
   },
   "engines": {
     "node": ">=22"
@@ -53,7 +54,7 @@
     "test:coverage": "vitest run --coverage",
     "bench": "vitest bench --run",
     "test:mutation": "stryker run",
-    "prepublishOnly": "node ../../scripts/release/assertPrivateRegistry.mjs",
+    "prepublishOnly": "node ../../scripts/release/assertPublicRegistry.mjs",
     "prepack": "npm run build"
   },
   "exports": {
@@ -164,6 +165,10 @@
     "./cli": {
       "types": "./dist/cli/index.d.ts",
       "default": "./dist/cli/index.js"
+    },
+    "./migrate": {
+      "types": "./dist/migrate/index.d.ts",
+      "default": "./dist/migrate/index.js"
     }
   },
   "peerDependencies": {
@@ -208,7 +213,7 @@
     }
   },
   "dependencies": {
-    "@xonava/core": "0.8.0",
+    "@xonava/core": "0.8.1",
     "uuidv7": "^1.2.1",
     "zod": "^4.6.7"
   },

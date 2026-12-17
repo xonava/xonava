@@ -39,16 +39,16 @@ function authoritativeStoreHops(context: RequestContext): AuthoritativeStoreDele
 function assertRequestContextBase(context: RequestContext, now: Date): void {
   if (typeof context.requestId !== "string" || context.requestId.trim().length === 0) throw new ConfigurationError("requestId must be non-empty")
   if (typeof context.correlationId !== "string" || context.correlationId.trim().length === 0) throw new ConfigurationError("correlationId must be non-empty")
-  if (context.authority.correlationId !== context.correlationId) throw new ConfigurationError("request and authority correlationId mismatch")
-  if (context.authority.causationId !== context.causationId) throw new ConfigurationError("request and authority causationId mismatch")
+  if (context.authority.correlationId !== context.correlationId) throw new ConfigurationError("Request context refused: the request and its authority carry different correlation ids, so they may belong to different requests. Fix: build both from the same request.")
+  if (context.authority.causationId !== context.causationId) throw new ConfigurationError("Request context refused: the request and its authority carry different causation ids. Fix: build both from the same request.")
   if (
     context.authority.identity.actor.id !== context.identity.actor.id ||
     context.authority.identity.actor.kind !== context.identity.actor.kind ||
     context.authority.identity.subject.id !== context.identity.subject.id ||
     context.authority.identity.subject.kind !== context.identity.subject.kind
-  ) throw new ConfigurationError("request and authority identity mismatch")
-  if (context.scopeId !== encodeExecutionScopeId(context.scope)) throw new ConfigurationError("request scope identity mismatch")
-  if (typeof context.route.routeKey !== "string" || typeof context.route.operationKey !== "string" || context.route.routeKey.trim().length === 0 || context.route.operationKey.trim().length === 0 || !Number.isSafeInteger(context.route.definitionVersion) || context.route.definitionVersion < 1) throw new ConfigurationError("route binding reference is invalid")
+  ) throw new ConfigurationError("Request context refused: the request and its authority name different identities, so authority could be borrowed. Fix: build both from the same verified identity.")
+  if (context.scopeId !== encodeExecutionScopeId(context.scope)) throw new ConfigurationError("Request context refused: its scope identity does not match its scope. Fix: resolve the scope with the framework scope resolver.")
+  if (typeof context.route.routeKey !== "string" || typeof context.route.operationKey !== "string" || context.route.routeKey.trim().length === 0 || context.route.operationKey.trim().length === 0 || !Number.isSafeInteger(context.route.definitionVersion) || context.route.definitionVersion < 1) throw new ConfigurationError("Request context refused: its route binding reference is not a compiled route binding. Fix: use the binding the framework compiled for the route.")
   if (context.deadline !== undefined && (typeof context.deadline !== "string" || !isRfc3339UtcInstant(context.deadline))) throw new ConfigurationError("deadline must be an RFC 3339 UTC instant")
   if (context.delegationTarget?.action !== undefined && (typeof context.delegationTarget.action !== "string" || context.delegationTarget.action.trim().length === 0)) {
     throw new ConfigurationError("delegation target action must be non-empty")
@@ -74,15 +74,15 @@ function snapshotRequestContext(context: RequestContext): RequestContext {
   if (!context || typeof context !== "object" || Array.isArray(context) || (Object.getPrototypeOf(context) !== Object.prototype && Object.getPrototypeOf(context) !== null)) {
     throw new ConfigurationError("request context must be a plain object")
   }
-  if (Object.getOwnPropertySymbols(context).length > 0) throw new ConfigurationError("request context cannot contain symbol keys")
+  if (Object.getOwnPropertySymbols(context).length > 0) throw new ConfigurationError("Request context refused: it contains a symbol key, which cannot be validated. Fix: remove the symbol keys.")
   const values: Record<string, unknown> = Object.create(null) as Record<string, unknown>
   for (const key of Object.getOwnPropertyNames(context)) {
-    if (!REQUEST_CONTEXT_KEYS.has(key)) throw new ConfigurationError(`unknown request context field: ${key}`)
+    if (!REQUEST_CONTEXT_KEYS.has(key)) throw new ConfigurationError(`Request context refused: it has unknown field "${key}". Fix: remove it; only the documented fields are accepted.`)
     const descriptor = Object.getOwnPropertyDescriptor(context, key)
     if (!descriptor || !("value" in descriptor)) throw new ConfigurationError(`request context field ${key} must be a data property`)
     values[key] = descriptor.value
   }
-  for (const key of REQUIRED_REQUEST_CONTEXT_KEYS) if (!Object.hasOwn(values, key)) throw new ConfigurationError(`request context field ${key} is required`)
+  for (const key of REQUIRED_REQUEST_CONTEXT_KEYS) if (!Object.hasOwn(values, key)) throw new ConfigurationError(`Request context field ${key} is required`)
   const signal = values.signal
   if (!signal || typeof signal !== "object" || typeof (signal as AbortSignal).aborted !== "boolean" || typeof (signal as AbortSignal).addEventListener !== "function" || typeof (signal as AbortSignal).removeEventListener !== "function") {
     throw new ConfigurationError("request context signal must be an AbortSignal")

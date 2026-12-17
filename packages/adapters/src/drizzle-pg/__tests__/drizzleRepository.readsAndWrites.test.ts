@@ -129,7 +129,7 @@ describe("repository reads", () => {
   it("validates the consistency level as part of the query plan, and ignores unknown pagination kinds", async () => {
     const f = build(countThen([]))
     await expect(f.repo.findMany!({ consistency: "bogus" })).rejects.toThrow(new ValidationError("query consistency is invalid"))
-    await expect(f.repo.findMany!({ consistency: "eventual" })).rejects.toThrow("read consistency eventual is not proven for the selected datasource topology")
+    await expect(f.repo.findMany!({ consistency: "eventual" })).rejects.toThrow('Read refused: consistency "eventual" is not proven for the selected datasource (source-not-proven), and a read never degrades to a weaker class. Fix: bind a datasource that proves this class (a primary proves strong, session and eventual), or declare a class the bound datasources prove.')
     expect(f.ops).toEqual([])
     const g = build(countThen([]))
     const result = await g.repo.findMany!({ pagination: { kind: "other", page: 3, pageSize: 5 } }) as { page: number; pageSize: number }
@@ -526,7 +526,7 @@ describe("repository read consistency (opt-in read source)", () => {
     expect(f.ops).toEqual([])
   })
   it("validates its read source when it is created", () => {
-    expect(() => build(countThen([]), { readSource: { topology: "primary", proves: ["transaction"] } })).toThrow(/transaction proves it/)
+    expect(() => build(countThen([]), { readSource: { topology: "primary", proves: ["transaction"] } })).toThrow('Repository read source refused: it lists transaction, which only a real operation transaction can prove. Fix: remove transaction from proves.')
     expect(() => build(countThen([]), { readSource: { topology: "replica", proves: ["strong"] } })).toThrow(/replica cannot prove strong/)
   })
 })

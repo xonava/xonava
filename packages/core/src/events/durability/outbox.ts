@@ -96,7 +96,7 @@ export function createInternalOutboxRecord(input: Omit<NewInternalOutboxRecord, 
 }
 
 export function assertOutboxScope(record: Pick<OutboxRecordFields, "scope" | "scopeId">): void {
-  if (encodeExecutionScopeId(record.scope) !== record.scopeId) throw new ConfigurationError("outbox scope identity mismatch")
+  if (encodeExecutionScopeId(record.scope) !== record.scopeId) throw new ConfigurationError("Outbox record refused: its scope identity does not match its scope, so it may have been altered. Fix: build the record from the request context.")
 }
 
 export function createOutboxRecordFromEnvelope(envelope: EventEnvelope, idempotencyKey: string, aggregate: { type: string; id: string }): DurableOutboxRecord {
@@ -125,11 +125,11 @@ export function createOutboxRecordFromEnvelope(envelope: EventEnvelope, idempote
  * authority for an event.
  */
 export function createEnvelopeFromOutboxRecord(record: OutboxRecord): EventEnvelope {
-  if (record.kind === "internal") throw new ConfigurationError("An internal outbox record cannot be published as an event envelope")
-  if (!record.provenance) throw new ConfigurationError("Outbox record has no authority provenance; it cannot be published as an event envelope")
-  if (!record.producer) throw new ConfigurationError("Outbox record has no producer identity")
+  if (record.kind === "internal") throw new ConfigurationError("An internal outbox record cannot be published as an event envelope, because internal records carry no authority. Fix: stage a durable record with provenance for events that leave the service.")
+  if (!record.provenance) throw new ConfigurationError("Outbox record has no authority provenance, so it cannot be published as an event envelope. Fix: stage it as a durable record built from the request context.")
+  if (!record.producer) throw new ConfigurationError("Outbox record has no producer identity, so its source cannot be attributed. Fix: stage it with the producer identity from the request context.")
   const correlationId = record.correlationId ?? record.provenance.correlationId
-  if (typeof correlationId !== "string" || !correlationId) throw new ConfigurationError("Outbox record has no correlation id")
+  if (typeof correlationId !== "string" || !correlationId) throw new ConfigurationError("Outbox record has no correlation id, so it cannot be traced. Fix: stage it with the correlation id from the request context.")
   const traceContext = parseTraceContext(record.traceContext)
   return createEventEnvelope({
     messageId: record.id, eventType: record.type, payloadVersion: record.version, occurredAt: record.occurredAt.toISOString(),

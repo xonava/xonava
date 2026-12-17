@@ -105,13 +105,13 @@ function snapshotAuthorizationValue(value: unknown): unknown {
 
   const snapshot = (current: unknown, depth: number): unknown => {
     if (depth > MAX_AUTHORIZATION_SNAPSHOT_DEPTH || ++nodes > MAX_AUTHORIZATION_SNAPSHOT_NODES) {
-      throw new ConfigurationError("Authorization plan exceeds snapshot limits")
+      throw new ConfigurationError("Authorization plan refused: it exceeds the snapshot size limits, so it cannot be frozen and checked. Fix: issue a smaller plan with fewer or shorter predicates and obligations.")
     }
     if (current === null || typeof current === "string" || typeof current === "number" || typeof current === "boolean" || current === undefined) {
       return current
     }
     if (current instanceof Date) {
-      if (!Number.isFinite(current.getTime())) throw new ConfigurationError("Authorization plan cannot contain an invalid Date")
+      if (!Number.isFinite(current.getTime())) throw new ConfigurationError("Authorization plan refused: it contains an invalid Date, which cannot be compared safely. Fix: build the plan from valid dates or ISO strings.")
       const copy = new Date(current.getTime())
       for (const mutator of DATE_MUTATORS) {
         Object.defineProperty(copy, mutator, {
@@ -135,7 +135,7 @@ function snapshotAuthorizationValue(value: unknown): unknown {
       if (Array.isArray(current)) {
         const result = current.map((_, index) => {
           const descriptor = Object.getOwnPropertyDescriptor(current, String(index))
-          if (!descriptor || !("value" in descriptor)) throw new ConfigurationError("Authorization plan cannot contain accessors")
+          if (!descriptor || !("value" in descriptor)) throw new ConfigurationError("Authorization plan refused: it contains a getter or setter, which could change after it was checked. Fix: build the plan from plain data values.")
           return snapshot(descriptor.value, depth + 1)
         })
         return Object.freeze(result)
@@ -143,7 +143,7 @@ function snapshotAuthorizationValue(value: unknown): unknown {
       const result: Record<string, unknown> = Object.create(null)
       for (const key of Object.keys(current)) {
         const descriptor = Object.getOwnPropertyDescriptor(current, key)
-        if (!descriptor || !("value" in descriptor)) throw new ConfigurationError("Authorization plan cannot contain accessors")
+        if (!descriptor || !("value" in descriptor)) throw new ConfigurationError("Authorization plan refused: it contains a getter or setter, which could change after it was checked. Fix: build the plan from plain data values.")
         result[key] = snapshot(descriptor.value, depth + 1)
       }
       return Object.freeze(result)
@@ -168,7 +168,7 @@ function snapshotMandatoryPredicate(original: PredicateNode | null | undefined, 
 export function createAuthorizedExecutionPlan(plan: AuthorizedExecutionPlan): AuthorizedExecutionPlan {
   if (!plan || typeof plan !== "object") throw new ConfigurationError("Authorization plan must be an object")
   if (typeof plan.action !== "string" || plan.action.trim().length === 0) throw new ConfigurationError("Authorization plan action must be non-empty")
-  if (plan.operationKind !== "read" && plan.operationKind !== "mutation") throw new ConfigurationError("Authorization plan operation kind is invalid")
+  if (plan.operationKind !== "read" && plan.operationKind !== "mutation") throw new ConfigurationError("Authorization plan refused: its operation kind is neither read nor mutation. Fix: issue the plan with the factory for the operation kind.")
   assertPrincipal(plan.identity?.actor)
   assertPrincipal(plan.identity?.subject)
   validateExecutionScope(plan.scope)
@@ -180,12 +180,12 @@ export function createAuthorizedExecutionPlan(plan: AuthorizedExecutionPlan): Au
   if (!plan.policy || typeof plan.policy.key !== "string" || plan.policy.key.trim().length === 0 ||
     !Number.isSafeInteger(plan.policy.version) || plan.policy.version < 1 ||
     typeof plan.policy.digest !== "string" || plan.policy.digest.trim().length === 0) {
-    throw new ConfigurationError("Authorization plan policy evidence is invalid")
+    throw new ConfigurationError("Authorization plan refused: its policy evidence is malformed. Fix: build the evidence with the framework policy helpers.")
   }
   for (const obligation of plan.obligations) assertAuthorizationObligation(obligation)
   for (const fact of plan.dynamicFacts) assertDynamicFactEvidence(fact, plan.operationKind)
   const snapshot = cloneAndFreezeDefinition(plan)
-  if (plan.operationKind === "mutation") { const unsafe = plan.dynamicFacts.find(fact => !fact.revalidation); if (unsafe) throw new ConfigurationError(`Mutable authorization fact "${unsafe.factKey}" has no mutation revalidation strategy`) }
+  if (plan.operationKind === "mutation") { const unsafe = plan.dynamicFacts.find(fact => !fact.revalidation); if (unsafe) throw new ConfigurationError(`Mutable authorization fact "${unsafe.factKey}" has no mutation revalidation strategy, so it could change before commit. Fix: declare a revalidation strategy for the fact, or use an immutable fact.`) }
   const result = {
     ...snapshot,
     identity: deepFreeze({ ...snapshot.identity }),
@@ -208,13 +208,13 @@ function isReadonlySet(value: unknown): value is ReadonlySet<unknown> {
 }
 
 function assertAuthorizationObligation(obligation: AuthorizationObligation): void {
-  if (!obligation || typeof obligation !== "object") throw new ConfigurationError("Authorization plan obligation is invalid")
+  if (!obligation || typeof obligation !== "object") throw new ConfigurationError("Authorization plan refused: an obligation is not one the framework defines. Fix: use audit, mask or step-up obligations built by the framework helpers.")
   if (obligation.kind === "audit") {
     if (typeof obligation.action !== "string" || obligation.action.trim().length === 0) throw new ConfigurationError("Authorization plan audit obligation action must be non-empty")
     return
   }
   if (obligation.kind === "step-up") {
-    if (obligation.requirement !== "mfa" && obligation.requirement !== "recent-authentication") throw new ConfigurationError("Authorization plan step-up requirement is invalid")
+    if (obligation.requirement !== "mfa" && obligation.requirement !== "recent-authentication") throw new ConfigurationError("Authorization plan refused: its step-up requirement is malformed. Fix: declare { maxAgeSeconds: <positive integer> } and the required method.")
     if (obligation.maxAgeSeconds !== undefined && (!Number.isSafeInteger(obligation.maxAgeSeconds) || obligation.maxAgeSeconds < 1)) {
       throw new ConfigurationError("Authorization plan step-up maxAgeSeconds must be a positive safe integer")
     }
@@ -222,17 +222,17 @@ function assertAuthorizationObligation(obligation: AuthorizationObligation): voi
   }
   if (obligation.kind !== "mask" || typeof obligation.field !== "string" || obligation.field.trim().length === 0 ||
     !["redact", "partial", "hash"].includes(obligation.strategy)) {
-    throw new ConfigurationError("Authorization plan mask obligation is invalid")
+    throw new ConfigurationError("Authorization plan refused: a mask obligation is malformed. Fix: declare the field and the mask strategy.")
   }
 }
 
 export function assertDynamicFactEvidence(fact: DynamicFactEvidence, operationKind: AuthorizedExecutionPlan["operationKind"]): void {
   if (!fact || typeof fact !== "object" || typeof fact.factKey !== "string" || fact.factKey.trim().length === 0 ||
     typeof fact.version !== "string" || fact.version.trim().length === 0 || !isRfc3339UtcInstant(fact.observedAt)) {
-    throw new ConfigurationError("Authorization plan dynamic fact evidence is invalid")
+    throw new ConfigurationError("Authorization plan refused: its dynamic fact evidence is malformed, so the fact cannot be revalidated. Fix: build the evidence with the framework helpers.")
   }
   const revalidation = fact.revalidation
-  if (operationKind === "mutation" && !revalidation) throw new ConfigurationError(`Mutable authorization fact "${fact.factKey}" has no mutation revalidation strategy`)
+  if (operationKind === "mutation" && !revalidation) throw new ConfigurationError(`Mutable authorization fact "${fact.factKey}" has no mutation revalidation strategy, so it could change before commit. Fix: declare a revalidation strategy for the fact, or use an immutable fact.`)
   if (!revalidation) return
   if (revalidation.kind === "mutation-predicate") {
     if (typeof revalidation.field !== "string" || revalidation.field.trim().length === 0) throw new ConfigurationError("Authorization plan mutation predicate field must be non-empty")
@@ -244,7 +244,7 @@ export function assertDynamicFactEvidence(fact: DynamicFactEvidence, operationKi
   }
   if (revalidation.kind !== "lease-grant-check" || typeof revalidation.grantId !== "string" || revalidation.grantId.trim().length === 0 ||
     typeof revalidation.version !== "string" || revalidation.version.trim().length === 0) {
-    throw new ConfigurationError("Authorization plan lease grant check is invalid")
+    throw new ConfigurationError("Authorization plan refused: its lease grant check is malformed. Fix: build the check with the framework helpers.")
   }
 }
 export interface AuthorizationDecisionTrace { readonly action: string; readonly scopeKind: ExecutionScope["kind"]; readonly policyKey: string; readonly policyVersion: number; readonly predicateApplied: boolean; readonly readableFieldCount: number; readonly writableFieldCount: number; readonly obligationKinds: readonly AuthorizationObligation["kind"][]; readonly dynamicFactKeys: readonly string[] }

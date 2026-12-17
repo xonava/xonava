@@ -88,23 +88,23 @@ describe("assertD1FrameworkSchemaVersion", () => {
 
   it("names the missing table and every required migration without reading it", async () => {
     const database = scripted(false)
-    await rejection(assertD1FrameworkSchemaVersion(database), `D1 framework schema version table xonava_schema_version is missing; apply the reference migrations (missing: ${allMissing})`)
+    await rejection(assertD1FrameworkSchemaVersion(database), `D1 framework schema version table xonava_schema_version is missing, so the schema version cannot be verified (missing: ${allMissing}). Fix: apply the reference migrations.`)
     expect(database.calls).toHaveLength(1)
   })
 
   it("names the migrations that are not recorded", async () => {
-    await rejection(assertD1FrameworkSchemaVersion(scripted(true, all.slice(0, 5))), "D1 framework schema is missing reference migrations: 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority, 0010_remaining_framework_tables, 0011_quarantine_and_retention, 0012_assertion_retention, 0013_workflow_children (not recorded in xonava_schema_version)")
-    await rejection(assertD1FrameworkSchemaVersion(scripted(true, all, () => ({}))), `D1 framework schema is missing reference migrations: ${allMissing} (not recorded in xonava_schema_version)`)
+    await rejection(assertD1FrameworkSchemaVersion(scripted(true, all.slice(0, 5))), "D1 framework schema is missing reference migrations: 0006_schema_version, 0007_schedule_failure_count, 0008_workflow_signal_scope, 0009_durable_execution_authority, 0010_remaining_framework_tables, 0011_quarantine_and_retention, 0012_assertion_retention, 0013_workflow_children (not recorded in xonava_schema_version). Fix: apply the reference migrations.")
+    await rejection(assertD1FrameworkSchemaVersion(scripted(true, all, () => ({}))), `D1 framework schema is missing reference migrations: ${allMissing} (not recorded in xonava_schema_version). Fix: apply the reference migrations.`)
   })
 
   it("treats a binding that returns no results envelope for the probe as a missing table", async () => {
     const database: D1SchemaVersionDatabase = { prepare: () => ({ bind: () => ({ all: async () => ({}) }) }) }
-    await rejection(assertD1FrameworkSchemaVersion(database), `D1 framework schema version table xonava_schema_version is missing; apply the reference migrations (missing: ${allMissing})`)
+    await rejection(assertD1FrameworkSchemaVersion(database), `D1 framework schema version table xonava_schema_version is missing, so the schema version cannot be verified (missing: ${allMissing}). Fix: apply the reference migrations.`)
   })
 
   it("checks an explicit list of required migrations", async () => {
     await expect(assertD1FrameworkSchemaVersion(scripted(true, [{ migration_id: "0001_framework" }]), { requiredMigrations: ["0001_framework"] })).resolves.toBeUndefined()
-    await rejection(assertD1FrameworkSchemaVersion(scripted(true, all), { requiredMigrations: ["0007_next", "0001_framework"] }), "D1 framework schema is missing reference migrations: 0007_next (not recorded in xonava_schema_version)")
+    await rejection(assertD1FrameworkSchemaVersion(scripted(true, all), { requiredMigrations: ["0007_next", "0001_framework"] }), "D1 framework schema is missing reference migrations: 0007_next (not recorded in xonava_schema_version). Fix: apply the reference migrations.")
   })
 
   it("rejects unsafe names and malformed required lists before querying", async () => {
@@ -121,6 +121,6 @@ describe("assertD1FrameworkSchemaVersion", () => {
     expect(passing.calls).toEqual([])
     await expect(check.check()).resolves.toBeUndefined()
     expect(passing.calls[0]!.values).toEqual(["framework_versions"])
-    await rejection(createD1FrameworkSchemaCheck(scripted(false)).check(), `D1 framework schema version table xonava_schema_version is missing; apply the reference migrations (missing: ${allMissing})`)
+    await rejection(createD1FrameworkSchemaCheck(scripted(false)).check(), `D1 framework schema version table xonava_schema_version is missing, so the schema version cannot be verified (missing: ${allMissing}). Fix: apply the reference migrations.`)
   })
 })

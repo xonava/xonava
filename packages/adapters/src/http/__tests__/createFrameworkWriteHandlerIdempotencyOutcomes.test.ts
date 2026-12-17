@@ -14,16 +14,13 @@ const spy = vi.hoisted(() => ({
   runOverride: undefined as undefined | ((args: Captured) => Promise<unknown>),
 }))
 
-vi.mock("../handleFrameworkCoreError", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../handleFrameworkCoreError")>()
+vi.mock("../requestErrorReporter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../requestErrorReporter")>()
   return {
     ...actual,
-    createFrameworkErrorHandler: (options?: Parameters<typeof actual.createFrameworkErrorHandler>[0]) => {
-      const inner = actual.createFrameworkErrorHandler(options)
-      return (error: unknown, metadata?: Parameters<typeof inner>[1]) => {
-        spy.errors.push(error)
-        return inner(error, metadata)
-      }
+    frameworkErrorResponse: (error: unknown, request: Request, metadata?: Parameters<typeof actual.frameworkErrorResponse>[2]) => {
+      spy.errors.push(error)
+      return actual.frameworkErrorResponse(error, request, metadata)
     },
   }
 })
@@ -457,7 +454,7 @@ describe("invalidation tag limits", () => {
     expect(ok.cache.advanced).toHaveLength(50)
     const tooMany = await run([...fifty, "t50"])
     expect(tooMany.response.status).toBe(500)
-    expect(lastError()).toEqual(new ConfigurationError("Invalidation tag count 51 exceeds maximum 50"))
+    expect(lastError()).toEqual(new ConfigurationError("Invalidation refused: 51 tags exceed the maximum of 50. Fix: invalidate fewer, broader tags."))
     expect(tooMany.h.execute).not.toHaveBeenCalled()
     expect(tooMany.h.port.acquire).not.toHaveBeenCalled()
   })
@@ -466,7 +463,7 @@ describe("invalidation tag limits", () => {
     expect((await run(["a".repeat(255)])).response.status).toBe(200)
     const long = "a".repeat(256)
     expect((await run([long])).response.status).toBe(500)
-    expect(lastError()).toEqual(new ConfigurationError(`Invalidation tag "${long}" exceeds maximum byte length of 255`))
+    expect(lastError()).toEqual(new ConfigurationError("Invalidation refused: a tag exceeds the maximum length of 255 bytes. Fix: shorten the tag."))
     const multibyte = "é".repeat(128)
     expect(multibyte.length).toBe(128)
     expect((await run([multibyte])).response.status).toBe(500)

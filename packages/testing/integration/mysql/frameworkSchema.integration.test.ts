@@ -86,7 +86,7 @@ function drizzleShapes(tables: readonly MySqlTable[], database: string, defaultC
   }))
 }
 
-const missingTable = (table: string) => `MySQL framework schema version table ${table} is missing; apply the reference migrations (missing: ${MYSQL_FRAMEWORK_MIGRATIONS.join(", ")})`
+const missingTable = (table: string) => `MySQL framework schema version table ${table} is missing, so the schema version cannot be verified (missing: ${MYSQL_FRAMEWORK_MIGRATIONS.join(", ")}). Fix: apply the reference migrations.`
 
 describe("MySQL framework schema matches the shipped reference migrations", () => {
   const admin = mysql.createPool({ uri: mysqlCertificationUrl(), connectionLimit: 2 })
@@ -133,7 +133,7 @@ describe("MySQL framework schema matches the shipped reference migrations", () =
     await expect(assertMySqlFrameworkSchemaVersion(admin, { database: VERSION_DATABASE })).resolves.toBeUndefined()
 
     await versionPool.query("DELETE FROM xonava_schema_version WHERE migration_id IN ('0003_schedule_next_run_nullable', '0007_schema_version')")
-    await expect(assertMySqlFrameworkSchemaVersion(versionPool)).rejects.toThrow(new ConfigurationError("MySQL framework schema is missing reference migrations: 0003_schedule_next_run_nullable, 0007_schema_version (not recorded in xonava_schema_version)"))
+    await expect(assertMySqlFrameworkSchemaVersion(versionPool)).rejects.toThrow(new ConfigurationError("MySQL framework schema is missing reference migrations: 0003_schedule_next_run_nullable, 0007_schema_version (not recorded in xonava_schema_version). Fix: apply the reference migrations."))
 
     const versionFile = (await readShippedMigrations("mysql")).find((migration) => migration.name === "0007_schema_version.sql")!
     for (const statement of statements(versionFile.sql)) await versionPool.query(statement)

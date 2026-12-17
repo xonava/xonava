@@ -17,7 +17,7 @@ function build(action: string, extra: Partial<WriteHandlerArgs> = {}) {
 
 describe("write handler construction: action names", () => {
   it.each(["read", "manage"])("rejects the reserved business action %s with the exact message", (action) => {
-    expect(() => build(action)).toThrow(new ConfigurationError(`Write handler for "${MODULE}" cannot use "${action}" as a business action; it is reserved`))
+    expect(() => build(action)).toThrow(new ConfigurationError(`Write handler for "${MODULE}" cannot use "${action}" as a business action, because the name is reserved for CRUD. Fix: choose another action name.`))
     expect(() => build(action)).toThrow(ConfigurationError)
   })
 
@@ -30,13 +30,13 @@ describe("write handler construction: action names", () => {
     ["starts with an invalid character", "!approve"],
     ["is 65 characters long", `a${"b".repeat(64)}`],
   ])("rejects a business action name that %s", (_label, action) => {
-    expect(() => build(action)).toThrow(new ConfigurationError(`Write handler for "${MODULE}" has an invalid business action name; use ${NAME_PATTERN}`))
+    expect(() => build(action)).toThrow(new ConfigurationError(`Write handler for "${MODULE}" has an invalid business action name. Fix: use a name matching ${NAME_PATTERN}.`))
   })
 
   it("rejects an action that is not a string, even when its string form would pass", () => {
-    expect(() => build(5 as never)).toThrow(`has an invalid business action name; use ${NAME_PATTERN}`)
-    expect(() => build(new String("approve") as never)).toThrow(`has an invalid business action name; use ${NAME_PATTERN}`)
-    expect(() => build({ toString: () => "approve" } as never)).toThrow(`has an invalid business action name; use ${NAME_PATTERN}`)
+    expect(() => build(5 as never)).toThrow(`has an invalid business action name. Fix: use a name matching ${NAME_PATTERN}.`)
+    expect(() => build(new String("approve") as never)).toThrow(`has an invalid business action name. Fix: use a name matching ${NAME_PATTERN}.`)
+    expect(() => build({ toString: () => "approve" } as never)).toThrow(`has an invalid business action name. Fix: use a name matching ${NAME_PATTERN}.`)
   })
 
   it.each(["approve", "a", `a${"b".repeat(63)}`, "mark-done_2", "aB9"])("accepts the business action %s", (action) => {
@@ -63,7 +63,7 @@ describe("write handler construction: dependent configuration", () => {
   })
 
   it("rejects invalidateTags without a cache adapter provider", () => {
-    expect(() => makeWrite(idempotentConfig({ invalidateTags: () => [] }))).toThrow(new ConfigurationError(`"${MODULE}" configures invalidateTags without a cache adapter provider`))
+    expect(() => makeWrite(idempotentConfig({ invalidateTags: () => [] }))).toThrow(new ConfigurationError(`"${MODULE}" configures invalidateTags without a cache adapter provider, so nothing could be invalidated. Fix: pass a cache adapter provider, or remove invalidateTags.`))
   })
 
   it("accepts invalidateTags with required idempotency and a cache adapter provider", () => {
@@ -72,7 +72,7 @@ describe("write handler construction: dependent configuration", () => {
 
   it("rejects a durable audit guarantee without an outbox sink factory, and accepts it with one", () => {
     const definition = { audit: { auditGuarantee: "durable", action: "x", resourceType: "y", resolveResourceId: () => "z" } }
-    expect(() => makeWrite({}, { definition })).toThrow(new ConfigurationError(`"${MODULE}" configures durable audit guarantee without an outboxSinkFactory`))
+    expect(() => makeWrite({}, { definition })).toThrow(new ConfigurationError(`"${MODULE}" configures a durable audit guarantee without an outboxSinkFactory, so the audit message could not be staged. Fix: pass an outboxSinkFactory, or choose another audit guarantee.`))
     expect(() => makeWrite({ outboxSinkFactory: () => ({ append: vi.fn() }) as never }, { definition })).not.toThrow()
     expect(() => makeWrite({}, { definition: { audit: { auditGuarantee: "best-effort", action: "x", resourceType: "y", resolveResourceId: () => "z" } } })).not.toThrow()
   })
@@ -92,7 +92,7 @@ describe("write handler construction: dependent configuration", () => {
   it("refuses the removed scope.idempotency option, naming the operation declaration", () => {
     for (const idempotency of [{ required: true }, { required: false }, {}, undefined]) {
       expect(() => makeWrite({ scope: { scope: "platform", idempotency } })).toThrow(
-        new ConfigurationError('scope.idempotency was removed in 0.6.0. Declare idempotency on the operation definition instead: { mode: "required" }, { mode: "derived", key: (input) => string } or { mode: "forbidden" }.'),
+        new ConfigurationError('scope.idempotency was removed in 0.6.0. Fix: declare idempotency on the operation definition instead: { mode: "required" }, { mode: "derived", key: (input) => string } or { mode: "forbidden" }.'),
       )
     }
   })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { unsupportedSchemaKeywords, validateJsonSchema, type JsonSchema } from "../src/openapi/index.js"
+import { unsupportedSchemaKeywords, validateJsonSchema, type JsonSchema } from "../jsonSchemaSubset"
 
 const context = { resolve: (ref: string): JsonSchema | undefined => ref === "#/s/int" ? { type: "integer" } : undefined }
 const check = (schema: JsonSchema, value: unknown) => validateJsonSchema(schema, value, context)

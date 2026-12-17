@@ -63,8 +63,8 @@ function throwOnPolicyFailures(moduleKey: string, failures: PolicyFailure[]): vo
   const missingFields = missingCatalogFields(failures)
   throw new InvalidPolicyConfigurationError(
     missingFields.length > 0
-      ? `One or more policies failed normalization: catalog does not list field(s) ${missingFields.join(", ")}`
-      : "One or more policies failed normalization",
+      ? `One or more policies failed normalization: the catalog does not list field(s) ${missingFields.join(", ")}. Fix: add them to the module catalog, or remove them from the policies.`
+      : "One or more policies failed normalization, so none is applied. Fix: correct the policies named in the issues.",
     {
       moduleKey,
       policyId: firstError.policyId,
@@ -93,7 +93,7 @@ export interface AssertAbacPoliciesMatchCatalogInput {
  */
 export function assertAbacPoliciesMatchCatalog(input: AssertAbacPoliciesMatchCatalogInput): void {
   if (input.catalog.moduleKey !== input.moduleKey) {
-    throw new InvalidPolicyConfigurationError("Catalog moduleKey does not match input moduleKey", {
+    throw new InvalidPolicyConfigurationError("Catalog moduleKey does not match the input moduleKey, so the policies cannot be checked against it. Fix: pass the catalog of the same module.", {
       moduleKey: input.moduleKey,
       catalogModuleKey: input.catalog.moduleKey,
       policyId: null,
@@ -122,7 +122,7 @@ export async function createAbacBundle(input: CreateAbacBundleInput): Promise<Ve
   })
 
   if (input.catalog.moduleKey !== input.moduleKey) {
-    throw new InvalidPolicyConfigurationError("Catalog moduleKey does not match input moduleKey", {
+    throw new InvalidPolicyConfigurationError("Catalog moduleKey does not match the input moduleKey, so the policies cannot be checked against it. Fix: pass the catalog of the same module.", {
       moduleKey: input.moduleKey,
       catalogModuleKey: input.catalog.moduleKey,
       policyId: null,

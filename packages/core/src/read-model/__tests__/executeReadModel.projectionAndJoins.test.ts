@@ -200,7 +200,7 @@ describe("executeReadModel source settlement", () => {
   it("rejects malformed source results with the source key", async () => {
     const bad = async (result: unknown) => {
       const e: ReadSourceExecutor = { sourceKey: "a", execute: async () => result as never }
-      await expect(executeReadModel(plan({ sources: [src("a")], joins: [] }), [e])).rejects.toThrow("Invalid source result or consistency: a")
+      await expect(executeReadModel(plan({ sources: [src("a")], joins: [] }), [e])).rejects.toThrow('Source "a" returned a malformed result or an unproven consistency, so the read is refused. Fix: make the executor return { rows, consistency } proving the declared class.')
     }
     await bad(undefined)
     await bad(null)
@@ -217,10 +217,10 @@ describe("executeReadModel source settlement", () => {
   it("enforces source row and consistency requirements at the boundary", async () => {
     const one = (o: Partial<CompiledReadSourcePlan> = {}, max = 2) => plan({ sources: [src("a", o)], joins: [], maxSourceRows: max })
     expect((await executeReadModel(one(), [ex("a", rows({ id: "1" }, { id: "2" }))])).rows).toHaveLength(2)
-    await expect(executeReadModel(one(), [ex("a", rows({ id: "1" }, { id: "2" }, { id: "3" }))])).rejects.toThrow("Source row budget exceeded: a")
+    await expect(executeReadModel(one(), [ex("a", rows({ id: "1" }, { id: "2" }, { id: "3" }))])).rejects.toThrow('Source "a" returned more rows than its budget, so the read is refused instead of truncated. Fix: make the executor honour the row limit, or raise it.')
     const strong = one({ consistency: "strong" })
-    await expect(executeReadModel(strong, [ex("a", [], { consistency: "session" })])).rejects.toThrow("Source consistency requirement was not satisfied: a")
-    await expect(executeReadModel(one({ consistency: "session" }), [ex("a", [], { consistency: "eventual" })])).rejects.toThrow("Source consistency requirement was not satisfied: a")
+    await expect(executeReadModel(strong, [ex("a", [], { consistency: "session" })])).rejects.toThrow('Source "a" did not satisfy the required consistency, so the read is refused instead of weakened. Fix: use a source that proves it, or relax the requirement.')
+    await expect(executeReadModel(one({ consistency: "session" }), [ex("a", [], { consistency: "eventual" })])).rejects.toThrow('Source "a" did not satisfy the required consistency, so the read is refused instead of weakened. Fix: use a source that proves it, or relax the requirement.')
     expect((await executeReadModel(strong, [ex("a", [], { consistency: "strong" })])).metadata.sourceConsistency).toEqual({ a: "strong" })
     expect((await executeReadModel(one({ consistency: "session" }), [ex("a", [], { consistency: "strong" })])).metadata.sourceConsistency).toEqual({ a: "strong" })
   })
@@ -251,10 +251,10 @@ describe("executeReadModel executors and options", () => {
     return seen!
   }
   it("rejects duplicate and missing executors", async () => {
-    await expect(executeReadModel(solo, [ex("a", []), ex("a", [])])).rejects.toThrow("Duplicate source executor")
-    await expect(executeReadModel(solo, [])).rejects.toThrow("Missing source executor: a")
-    await expect(executeReadModel(solo, [{ sourceKey: "a", execute: undefined as never }])).rejects.toThrow("Missing source executor: a")
-    await expect(executeReadModel(solo, [{ sourceKey: "z", execute: async () => ({ consistency: "eventual", rows: [] }) }])).rejects.toThrow("Missing source executor: a")
+    await expect(executeReadModel(solo, [ex("a", []), ex("a", [])])).rejects.toThrow('A source executor is registered twice, so one would hide the other. Fix: pass one executor per source key.')
+    await expect(executeReadModel(solo, [])).rejects.toThrow('Source "a" has no executor, so it cannot be read. Fix: pass an executor for every declared source.')
+    await expect(executeReadModel(solo, [{ sourceKey: "a", execute: undefined as never }])).rejects.toThrow('Source "a" has no executor, so it cannot be read. Fix: pass an executor for every declared source.')
+    await expect(executeReadModel(solo, [{ sourceKey: "z", execute: async () => ({ consistency: "eventual", rows: [] }) }])).rejects.toThrow('Source "a" has no executor, so it cannot be read. Fix: pass an executor for every declared source.')
   })
   it("validates now, clock, signal, deadline and timeout", async () => {
     await expect(executeReadModel(solo, [ex("a", [])], { now: 5 as never })).rejects.toThrow("Read-model now must be a function")

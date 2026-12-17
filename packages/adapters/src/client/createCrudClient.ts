@@ -1,14 +1,12 @@
-import { MAX_IDEMPOTENCY_KEY_LENGTH } from "../http/idempotency"
 import { crudIdempotencyMode, type CrudIdempotencyMode } from "../openapi/crudRoutes"
 import type { CrudAction } from "../openapi/errorResponses"
-import { CrudClientMisuseError, CrudClientTransportError } from "./errors"
+import { CrudClientMisuseError } from "./errors"
 import { describeCrudClient, type CrudClientOperation } from "./operations"
 import { MAX_BOUNDED_STALE_LAG_MS } from "@xonava/core/query"
-import { resolveReadConsistencyRoute } from "@xonava/core/entity"
-import { READ_CONSISTENCY_PARAMETER, READ_FALLBACK_HEADER, READ_LAG_HEADER, READ_MAX_LAG_PARAMETER, READ_SOURCE_HEADER, resolveRequestedReadConsistency } from "../http/crudHandlers/readConsistency"
-import type { CrudClient, CrudClientOptions, CrudClientResources, CrudDefaultListQuery, CrudFailure, CrudReadConsistency, CrudReadOptions, CrudReadSource, CrudVersionedWriteOptions, CrudWriteOptions } from "./types"
-
-const PRINTABLE_ASCII = /^[\x20-\x7e]+$/
+import { readConsistencyRouteFor } from "../http/crudHandlers/publicRead"
+import { READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAMETER, resolveRequestedReadConsistency } from "../http/crudHandlers/readConsistency"
+import { decodeFailure, exchange, isObject, malformedResponse, normalizeBaseUrl, resolveHeaders, resolveIdempotencyKey } from "./transport"
+import type { CrudClient, CrudClientOptions, CrudClientResources, CrudDefaultListQuery, CrudReadConsistency, CrudReadOptions, CrudVersionedWriteOptions, CrudWriteOptions } from "./types"
 
 /** The query string the list handler reads: scalars as text, `fields` comma-separated and any other object or array as JSON. */
 export function serializeListQuery(query: object | undefined): string {
@@ -28,7 +26,7 @@ export function serializeListQuery(query: object | undefined): string {
  * The `consistency` (and `maxLagMs`) parameters of a read, checked against the route's own policy before anything is sent:
  * the same function the handler runs, so the client refuses exactly what the route would answer with 400.
  */
-function consistencyParameters(resource: CrudClientResources[string], action: "list" | "detail", consistency: CrudReadConsistency | undefined): URLSearchParams {
+function consistencyParameters(resource: CrudClientResources[string], action: "list" | "detail", consistency: CrudReadConsistency | undefined, isPublic: boolean): URLSearchParams {
   const params = new URLSearchParams()
   if (consistency === undefined) return params
   if (typeof consistency === "string") params.set(READ_CONSISTENCY_PARAMETER, consistency)
@@ -40,9 +38,9 @@ function consistencyParameters(resource: CrudClientResources[string], action: "l
     params.set(READ_MAX_LAG_PARAMETER, String(consistency.maxLagMs))
   } else throw new CrudClientMisuseError("consistency must be strong, session, eventual or { class: \"bounded-stale\", maxLagMs }")
   try {
-    resolveRequestedReadConsistency(params, resolveReadConsistencyRoute(resource.definition.readConsistency, action))
+    resolveRequestedReadConsistency(params, readConsistencyRouteFor(resource.definition.readConsistency, action, isPublic))
   } catch (cause) {
-    throw new CrudClientMisuseError(`${cause instanceof Error ? cause.message : "consistency is not accepted by this route"} (${action})`)
+    throw new CrudClientMisuseError(`${cause instanceof Error ? cause.message : "Consistency is not accepted by this route"} (${action}). Fix: send a consistency class the route allows, or change the entity readConsistency.`)
   }
   return params
 }
@@ -55,14 +53,6 @@ function serializeReadQuery(query: object | undefined, include: readonly string[
   return params.toString()
 }
 
-/** What the response headers say served the read; a header that is not exactly what the server sends is ignored. */
-function readSourceOf(headers: Headers): CrudReadSource | undefined {
-  const source = headers.get(READ_SOURCE_HEADER)
-  if (source !== "primary" && source !== "replica") return undefined
-  const lag = headers.get(READ_LAG_HEADER)
-  return { source, lagMs: lag !== null && /^\d+$/.test(lag) ? Number(lag) : undefined, fellBackToPrimary: headers.get(READ_FALLBACK_HEADER) === "primary" }
-}
-
 /** The include paths of a read, refused before sending when the entity does not allowlist one for this route. */
 function includeOf(resource: CrudClientResources[string], action: "list" | "detail", include: readonly string[] | undefined): readonly string[] | undefined {
   if (include === undefined) return undefined
@@ -71,40 +61,6 @@ function includeOf(resource: CrudClientResources[string], action: "list" | "deta
     throw new CrudClientMisuseError(`include must be a non-empty list of relation paths the entity allowlists for ${action}${allowed.length === 0 ? " (it allowlists none)" : `: ${allowed.join(", ")}`}`)
   }
   return [...new Set(include)]
-}
-
-function strongEtag(version: unknown): string {
-  if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 0) {
-    throw new CrudClientMisuseError("version must be a non-negative safe integer: the version of the record you read")
-  }
-  return `"${String(version)}"`
-}
-
-function assertIdempotencyKey(key: unknown): string {
-  if (typeof key !== "string" || key.length === 0 || key.length > MAX_IDEMPOTENCY_KEY_LENGTH || key.trim() !== key || !PRINTABLE_ASCII.test(key)) {
-    throw new CrudClientMisuseError(`An Idempotency-Key must be 1 to ${String(MAX_IDEMPOTENCY_KEY_LENGTH)} printable ASCII characters without surrounding spaces`)
-  }
-  return key
-}
-
-function generateIdempotencyKey(): string {
-  const randomUUID = (globalThis.crypto as { randomUUID?: () => string } | undefined)?.randomUUID
-  if (typeof randomUUID !== "function") throw new CrudClientMisuseError("crypto.randomUUID is not available here: pass the idempotencyKey option to createCrudClient")
-  return randomUUID.call(globalThis.crypto)
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
-function parseJson(text: string): unknown {
-  if (text === "") return undefined
-  try { return JSON.parse(text) } catch { return undefined }
-}
-
-function retryAfterSeconds(headers: Headers): number | undefined {
-  const value = headers.get("retry-after")
-  return value !== null && /^\d+$/.test(value) ? Number(value) : undefined
 }
 
 interface Call {
@@ -119,21 +75,8 @@ interface Call {
 }
 
 function buildClient(resources: CrudClientResources, options: CrudClientOptions, idempotencyModeOf: (action: CrudAction) => CrudIdempotencyMode | undefined): CrudClient<CrudClientResources> {
-  if (typeof options.baseUrl !== "string" || options.baseUrl.trim() === "") throw new CrudClientMisuseError("createCrudClient needs a baseUrl")
-  const baseUrl = options.baseUrl.replace(/\/+$/, "")
+  const baseUrl = normalizeBaseUrl(options, "createCrudClient")
   const operations = describeCrudClient(resources, idempotencyModeOf)
-
-  async function resolveHeaders(operation: CrudClientOperation, call: Call, key: string | undefined): Promise<Headers> {
-    const configured = typeof options.headers === "function" ? await options.headers() : options.headers
-    const headers = new Headers(configured)
-    // The operation's policy decides this header: a default header must not send a key the operation refuses.
-    headers.delete("Idempotency-Key")
-    headers.set("Accept", "application/json")
-    if (call.body !== undefined) headers.set("Content-Type", "application/json")
-    if (key !== undefined) headers.set("Idempotency-Key", key)
-    if (operation.versioned) headers.set("If-Match", strongEtag(call.version))
-    return headers
-  }
 
   async function run(operation: CrudClientOperation, call: Call): Promise<unknown> {
     const write = operation.action === "create" || operation.action === "update" || operation.action === "delete"
@@ -142,47 +85,27 @@ function buildClient(resources: CrudClientResources, options: CrudClientOptions,
       if ((typeof call.id !== "string" && typeof call.id !== "number") || String(call.id) === "") throw new CrudClientMisuseError(`${operation.method} needs the record id`)
       path = path.replace("{id}", encodeURIComponent(String(call.id)))
     }
-    const key = operation.idempotency === "required"
-      ? assertIdempotencyKey(call.key ?? options.idempotencyKey?.() ?? generateIdempotencyKey())
-      : undefined
-    const headers = await resolveHeaders(operation, call, key)
-    const queryString = operation.action === "list" || operation.action === "detail" ? serializeReadQuery(operation.action === "list" ? call.query : undefined, includeOf(resources[operation.resource]!, operation.action, call.include), consistencyParameters(resources[operation.resource]!, operation.action, call.consistency)) : ""
+    const key = resolveIdempotencyKey(options, operation.idempotency, call.key)
+    // A public route is anonymous: the default headers (an `Authorization` token, a CSRF token) are never sent to it.
+    const headers = await resolveHeaders(options, { hasBody: call.body !== undefined, key, versioned: operation.versioned, version: call.version, anonymous: operation.exposure === "public" })
+    const queryString = operation.action === "list" || operation.action === "detail" ? serializeReadQuery(operation.action === "list" ? call.query : undefined, includeOf(resources[operation.resource]!, operation.action, call.include), consistencyParameters(resources[operation.resource]!, operation.action, call.consistency, operation.exposure === "public")) : ""
     const url = `${baseUrl}${path}${queryString === "" ? "" : `?${queryString}`}`
     const init: RequestInit = {
       method: operation.httpMethod,
       headers,
       ...(call.body === undefined ? {} : { body: JSON.stringify(call.body) }),
-      ...(options.credentials === undefined ? {} : { credentials: options.credentials }),
+      // Never a cookie to a public route, whatever the client's default.
+      ...(operation.exposure === "public" ? { credentials: "omit" as const } : options.credentials === undefined ? {} : { credentials: options.credentials }),
       ...(call.signal === undefined ? {} : { signal: call.signal }),
     }
     const withKey = <T extends object>(result: T): T => (write && key !== undefined ? { ...result, idempotencyKey: key } : result)
 
-    let response: Response
-    let text: string
-    try {
-      const send = options.fetch ?? ((input: string, requestInit: RequestInit) => globalThis.fetch(input, requestInit))
-      response = await send(url, init)
-      text = await response.text()
-    } catch (cause) {
-      throw new CrudClientTransportError(`${operation.httpMethod} ${path} did not complete: ${cause instanceof Error ? cause.message : String(cause)}`, { cause, idempotencyKey: key })
-    }
-    const parsed = parseJson(text)
-    const meta = { status: response.status, headers: response.headers, requestId: response.headers.get("x-request-id") ?? undefined, readSource: readSourceOf(response.headers) }
+    const received = await exchange(options, { url, init, label: `${operation.httpMethod} ${path}`, key })
+    const { response, parsed, meta } = received
 
-    if (response.status < 200 || response.status > 299) {
-      const envelope = isObject(parsed) && typeof parsed.code === "string" && typeof parsed.error === "string" ? parsed : undefined
-      const failure: CrudFailure = {
-        ok: false,
-        ...meta,
-        error: envelope === undefined
-          ? { code: "UNEXPECTED_RESPONSE", message: `HTTP ${String(response.status)}`, details: parsed ?? (text === "" ? undefined : text) }
-          : { code: envelope.code as string, message: envelope.error as string, details: envelope.details },
-        retryAfterSeconds: retryAfterSeconds(response.headers),
-      }
-      return withKey(failure)
-    }
+    if (response.status < 200 || response.status > 299) return withKey(decodeFailure(received))
 
-    const malformed = (): never => { throw new CrudClientTransportError(`${operation.httpMethod} ${path} answered ${String(response.status)} with a body that is not the expected JSON object`, { idempotencyKey: key }) }
+    const malformed = (): never => malformedResponse(`${operation.httpMethod} ${path}`, response.status, key)
     if (!isObject(parsed)) return malformed()
     if (operation.action === "list") {
       if (!Array.isArray(parsed.rows)) return malformed()
@@ -199,7 +122,7 @@ function buildClient(resources: CrudClientResources, options: CrudClientOptions,
   const call = (name: string, action: CrudAction, input: Call): Promise<unknown> => {
     const operation = operations.find((candidate) => candidate.resource === name && candidate.action === action)
     return operation === undefined
-      ? Promise.reject(new CrudClientMisuseError(`The ${action} route of "${name}" is disabled by its entity`))
+      ? Promise.reject(new CrudClientMisuseError(`The ${action} route of "${name}" is disabled by its entity, so the client will not call it. Fix: enable the ${action} route on the entity, or do not call it.`))
       : run(operation, input)
   }
 

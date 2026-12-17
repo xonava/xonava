@@ -53,13 +53,13 @@ export function createEventEnvelope<TPayload>(input: Omit<EventEnvelope<TPayload
   assertDurableAuthorityProvenance(input.provenance)
   const provenanceScopeId = input.provenance.target?.scopeId
   if (!input.provenance.target || provenanceScopeId !== scopeId || encodeExecutionScopeId(input.provenance.target.scope) !== scopeId) {
-    throw new ConfigurationError("event provenance target scope does not match envelope scope")
+    throw new ConfigurationError("Event envelope refused: its provenance target scope differs from the envelope scope, so it could cross scopes. Fix: build the provenance and the envelope from the same request context.")
   }
   if (input.provenance.correlationId !== input.correlationId) {
-    throw new ConfigurationError("event provenance correlationId does not match envelope correlationId")
+    throw new ConfigurationError("Event envelope refused: its provenance correlationId differs from the envelope correlationId. Fix: build the provenance and the envelope from the same request context.")
   }
   if (input.provenance.causationId !== input.causationId) {
-    throw new ConfigurationError("event provenance causationId does not match envelope causationId")
+    throw new ConfigurationError("Event envelope refused: its provenance causationId differs from the envelope causationId. Fix: build the provenance and the envelope from the same request context.")
   }
   // Never throws on a bad trace context: it is dropped, so tracing can never fail an event.
   const traceContext = parseTraceContext(input.traceContext)

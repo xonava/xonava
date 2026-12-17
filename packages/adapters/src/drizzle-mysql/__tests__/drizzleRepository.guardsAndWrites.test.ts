@@ -64,7 +64,7 @@ describe("MySQL repository construction and guards", () => {
     const explicit = createDrizzleMySqlRepository({ db: scripted.db as never, table: slugs as never, entity: { name: "slugged", primaryKey: "slug", fields: {} } as never, columnMap: { slug: slugs.slug, id: slugs.id } as never }) as unknown as Repo
     await explicit.findById!("s1")
     expect(scripted.ops[1]!.where).toEqual({ sql: "`slugs`.`slug` = ?", params: ["s1"] })
-    expect(() => createDrizzleMySqlRepository({ db: scripted.db as never, table: slugs as never, entity: { name: "slugged", fields: {} } as never, columnMap: { slug: slugs.slug } as never })).toThrow(new ConfigurationError("Entity slugged is missing its primary-key mapping"))
+    expect(() => createDrizzleMySqlRepository({ db: scripted.db as never, table: slugs as never, entity: { name: "slugged", fields: {} } as never, columnMap: { slug: slugs.slug } as never })).toThrow(new ConfigurationError('Entity slugged has no primary-key column mapping, so rows cannot be addressed. Fix: map the primary key field to a column.'))
   })
 
   it("names the operation when a predicate is missing or matches everything", async () => {
@@ -72,13 +72,13 @@ describe("MySQL repository construction and guards", () => {
     const note = build(() => changed(1), {}, "note")
     const all = { kind: "literal", value: true } as never
     await expect(f.repo.findOneWhere!(undefined)).rejects.toThrow(new ValidationError("findOneWhere requires a predicate"))
-    await expect(f.repo.findOneWhere!(all)).rejects.toThrow(new ConfigurationError("All-row findOneWhere is forbidden"))
+    await expect(f.repo.findOneWhere!(all)).rejects.toThrow(new ConfigurationError("All-row findOneWhere refused: it would change every row of the table. Fix: pass a filter that selects the rows to change."))
     await expect(f.repo.updateOneWhereReturning!(undefined, { score: 1 }, oc(1))).rejects.toThrow(new ValidationError("updateOneWhere requires a predicate"))
-    await expect(f.repo.updateOneWhere!(all, { score: 1 }, oc(1))).rejects.toThrow(new ConfigurationError("All-row updateOneWhere is forbidden"))
+    await expect(f.repo.updateOneWhere!(all, { score: 1 }, oc(1))).rejects.toThrow(new ConfigurationError("All-row updateOneWhere refused: it would change every row of the table. Fix: pass a filter that selects the rows to change."))
     await expect(note.repo.updateManyWhere!(undefined, { body: "x" })).rejects.toThrow(new ValidationError("updateManyWhere requires a predicate"))
-    await expect(note.repo.updateManyWhere!(all, { body: "x" })).rejects.toThrow(new ConfigurationError("All-row updateManyWhere is forbidden"))
+    await expect(note.repo.updateManyWhere!(all, { body: "x" })).rejects.toThrow(new ConfigurationError("All-row updateManyWhere refused: it would change every row of the table. Fix: pass a filter that selects the rows to change."))
     await expect(f.repo.deleteWhere!(undefined, oc(1))).rejects.toThrow(new ValidationError("deleteWhere requires a predicate"))
-    await expect(f.repo.deleteWhere!(all, oc(1))).rejects.toThrow(new ConfigurationError("All-row deleteWhere is forbidden"))
+    await expect(f.repo.deleteWhere!(all, oc(1))).rejects.toThrow(new ConfigurationError("All-row deleteWhere refused: it would change every row of the table. Fix: pass a filter that selects the rows to change."))
     expect(f.ops).toEqual([])
     expect(note.ops).toEqual([])
   })
@@ -93,9 +93,9 @@ describe("MySQL repository construction and guards", () => {
       Predicate.and(Predicate.alwaysTrue(), Predicate.not(Predicate.or())),
     ]
     for (const filter of allRows) {
-      await expect(note.repo.deleteWhere!(filter)).rejects.toThrow(new ConfigurationError("All-row deleteWhere is forbidden"))
-      await expect(note.repo.updateManyWhere!(filter, { body: "x" })).rejects.toThrow(new ConfigurationError("All-row updateManyWhere is forbidden"))
-      await expect(note.repo.updateOneWhere!(filter, { body: "x" })).rejects.toThrow(new ConfigurationError("All-row updateOneWhere is forbidden"))
+      await expect(note.repo.deleteWhere!(filter)).rejects.toThrow(new ConfigurationError("All-row deleteWhere refused: it would change every row of the table. Fix: pass a filter that selects the rows to change."))
+      await expect(note.repo.updateManyWhere!(filter, { body: "x" })).rejects.toThrow(new ConfigurationError("All-row updateManyWhere refused: it would change every row of the table. Fix: pass a filter that selects the rows to change."))
+      await expect(note.repo.updateOneWhere!(filter, { body: "x" })).rejects.toThrow(new ConfigurationError("All-row updateOneWhere refused: it would change every row of the table. Fix: pass a filter that selects the rows to change."))
     }
   })
 
@@ -233,7 +233,7 @@ describe("MySQL repository findMany", () => {
     }
     const f = capture([])
     await expect(f.repo.findMany!({ consistency: "bogus" })).rejects.toThrow(new ValidationError("query consistency is invalid"))
-    await expect(f.repo.findMany!({ consistency: "eventual" })).rejects.toThrow("read consistency eventual is not proven for the selected datasource topology")
+    await expect(f.repo.findMany!({ consistency: "eventual" })).rejects.toThrow('Read refused: consistency "eventual" is not proven for the selected datasource (source-not-proven), and a read never degrades to a weaker class. Fix: bind a datasource that proves this class (a primary proves strong, session and eventual), or declare a class the bound datasources prove.')
     expect(f.selects).toEqual([])
     const strong = capture(rows, 4)
     expect(await strong.repo.findMany!({ consistency: "strong", pagination: { kind: "offset", page: 1, pageSize: 20, includeTotal: true } })).toMatchObject({ rowCount: 4 })
@@ -254,7 +254,7 @@ describe("MySQL repository writes", () => {
     expect(f.ops[1]!.where).toEqual({ sql: "`widgets`.`id` = ?", params: ["w1"] })
     await expect(build(() => changed(1)).repo.insert!({ name: "a", version: 1 })).rejects.toThrow(new ConfigurationError("MySQL inserts require an application-supplied primary key for deterministic readback"))
     const lost = build((op) => (op.kind === "insert" ? changed(1) : []))
-    await expect(lost.repo.insert!({ id: "w1", name: "a", version: 1 })).rejects.toThrow(new ConfigurationError("MySQL insert readback returned no row"))
+    await expect(lost.repo.insert!({ id: "w1", name: "a", version: 1 })).rejects.toThrow(new ConfigurationError("MySQL insert readback returned no row, so the write cannot be confirmed. Fix: check the insert committed on a primary, and that reads use the same connection or a strong read."))
     const corrupt = build((op) => (op.kind === "insert" ? changed(1) : [row({ version: "x" })]))
     await expect(corrupt.repo.insert!({ id: "w1", name: "a", version: 1 })).rejects.toThrow()
     const unversioned = build((op) => (op.kind === "insert" ? changed(1) : [{ id: "n1", body: "x" }]), {}, "note")
@@ -367,7 +367,7 @@ describe("MySQL repository all-row guard shapes and terminal versions", () => {
     const note = build(() => changed(0), {}, "note")
     const shapes = [lit(true), T, Predicate.and(T, T), Predicate.and(), Predicate.or(eq, T), Predicate.not(F), Predicate.not(lit(false)), Predicate.and(Predicate.not(F))]
     for (const shape of shapes) {
-      await expect(note.repo.deleteWhere!(shape)).rejects.toThrow(new ConfigurationError("All-row deleteWhere is forbidden"))
+      await expect(note.repo.deleteWhere!(shape)).rejects.toThrow(new ConfigurationError("All-row deleteWhere refused: it would change every row of the table. Fix: pass a filter that selects the rows to change."))
     }
     expect(note.ops).toEqual([])
   })
@@ -415,7 +415,7 @@ describe("repository read consistency (opt-in read source)", () => {
     expect(f.ops).toEqual([])
   })
   it("validates its read source when it is created", () => {
-    expect(() => build(() => [], { readSource: { topology: "primary", proves: ["transaction"] } })).toThrow(/transaction proves it/)
+    expect(() => build(() => [], { readSource: { topology: "primary", proves: ["transaction"] } })).toThrow('Repository read source refused: it lists transaction, which only a real operation transaction can prove. Fix: remove transaction from proves.')
     expect(() => build(() => [], { readSource: { topology: "replica", proves: ["strong"] } })).toThrow(/replica cannot prove strong/)
   })
 })

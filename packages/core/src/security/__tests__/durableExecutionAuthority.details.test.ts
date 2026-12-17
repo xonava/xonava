@@ -106,8 +106,8 @@ describe("revalidation validation", () => {
     }
     expect(() => validateDurableExecutionAuthority(withField("revalidation", { kind: "none", method: "authorizer" }))).toThrow(/unknown field/)
     expect(() => validateDurableExecutionAuthority(withField("revalidation", { kind: "revalidate-on-run", method: "authorizer", extra: 1 }))).toThrow(/unknown field/)
-    expect(() => validateDurableExecutionAuthority(withField("revalidation", { kind: "revalidate-on-run" }))).toThrow(/method is invalid/)
-    expect(() => validateDurableExecutionAuthority(withField("revalidation", { kind: "revalidate-on-run", method: 5 }))).toThrow(/method is invalid/)
+    expect(() => validateDurableExecutionAuthority(withField("revalidation", { kind: "revalidate-on-run" }))).toThrow('Execution authority refused: its revalidation method is not recognised. Fix: use the revalidation policy builders the framework exports.')
+    expect(() => validateDurableExecutionAuthority(withField("revalidation", { kind: "revalidate-on-run", method: 5 }))).toThrow('Execution authority refused: its revalidation method is not recognised. Fix: use the revalidation policy builders the framework exports.')
     expect(() => validateDurableExecutionAuthority(withField("revalidation", "none"))).toThrow(/revalidation must be an object/)
     expect(() => validateDurableExecutionAuthority(withField("revalidation", { kind: "revalidate-on-run", method: "authorization-facts" }))).toThrow(/requires an authorization-plan basis/)
   })
@@ -136,7 +136,7 @@ describe("top-level validation", () => {
     expect(() => validateDurableExecutionAuthority(raw(testAuthority(TENANT, { provenanceScope: platform })))).not.toThrow()
     const reversed = raw(testAuthority(platform, { provenanceScope: platform }))
     const tenantProvenance = raw(testAuthority(TENANT))
-    expect(() => validateDurableExecutionAuthority({ ...reversed, provenance: tenantProvenance.provenance })).toThrow(/cannot widen or rebind/)
+    expect(() => validateDurableExecutionAuthority({ ...reversed, provenance: tenantProvenance.provenance })).toThrow('Execution authority refused: its scope would widen or rebind the provenance target, which could raise privileges. Fix: derive the authority for the same target scope as its provenance.')
   })
   it("decodes strings and objects alike, and checks the size of text before parsing", () => {
     const text = encodeDurableExecutionAuthority(testAuthority(TENANT))
@@ -260,7 +260,7 @@ describe("run authority details", () => {
     expect(missing.message).toMatch(/never run/)
     expect(missing.message).not.toMatch(/legacyAuthority/)
     expect(fail({ stored: { nope: true } as never })).toMatchObject({ code: "AUTHORITY_INVALID" })
-    expect(fail({ stored: { nope: true } as never }).message).toMatch(/the stored execution authority is invalid: /)
+    expect(fail({ stored: { nope: true } as never }).message).toMatch(/the stored execution authority is invalid \(.+\), so the record is never run\. Fix: re-enqueue/)
     const wrongScope = fail({ stored: testAuthority(TENANT), recordScope: { kind: "tenant", tenantId: "b" } })
     expect(wrongScope).toMatchObject({ code: "AUTHORITY_SCOPE_MISMATCH" })
     expect(wrongScope.message).toMatch(/different scope than the record/)
@@ -299,7 +299,7 @@ describe("revalidation details", () => {
   it("reports a revalidator that could not answer as retryable, and every real denial as permanent", async () => {
     const unavailable = await denial(revalidateStoredExecutionAuthority(context(policy), work, { revalidate: async () => { throw new UnavailableError("facts store is down") } }))
     expect(unavailable).toMatchObject({ code: "AUTHORITY_REVALIDATION_UNAVAILABLE", kind: "retryable" })
-    expect(unavailable.message).toBe("AUTHORITY_REVALIDATION_UNAVAILABLE: revalidation (authorizer) failed: facts store is down")
+    expect(unavailable.message).toBe("AUTHORITY_REVALIDATION_UNAVAILABLE: revalidation (authorizer) failed: facts store is down. Fix: check that the authorityRevalidator can reach its source and answers for this authority")
     const aborted = new AbortController()
     aborted.abort()
     expect(await denial(revalidateStoredExecutionAuthority(context(policy), work, { revalidate: async () => { throw new Error("cancelled") } }, aborted.signal))).toMatchObject({ code: "AUTHORITY_REVALIDATION_UNAVAILABLE", kind: "retryable" })

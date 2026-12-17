@@ -72,7 +72,7 @@ describe("toValidationSchema", () => {
     for (const schema of cases) {
       const error = thrown(() => toValidationSchema(schema as never))
       expect(error).toBeInstanceOf(ConfigurationError)
-      expect((error as Error).message).toBe("Validation schema implements an unsupported Standard Schema version; version 1 is required.")
+      expect((error as Error).message).toBe("Validation schema implements an unsupported Standard Schema version, and only version 1 is read. Fix: use a Standard Schema v1 validator.")
     }
   })
 
@@ -141,13 +141,13 @@ describe("toValidationSchema", () => {
     for (const result of [undefined, null, "ok", 1]) {
       const error = thrown(() => toValidationSchema(standard(() => result)).parse("x"))
       expect(error).toBeInstanceOf(ConfigurationError)
-      expect((error as Error).message).toBe("Standard Schema validate returned no result object.")
-      await expect(toValidationSchema(standard(async () => result)).parseAsync("x")).rejects.toThrow("Standard Schema validate returned no result object.")
+      expect((error as Error).message).toBe("Standard Schema validate returned no result object, so the input cannot be judged. Fix: make validate return { value } or { issues }.")
+      await expect(toValidationSchema(standard(async () => result)).parseAsync("x")).rejects.toThrow("Standard Schema validate returned no result object, so the input cannot be judged. Fix: make validate return { value } or { issues }.")
     }
     for (const issues of [null, "bad", { length: 1 }, 0]) {
       const error = thrown(() => toValidationSchema(standard(() => ({ issues }))).parse("x"))
       expect(error).toBeInstanceOf(ConfigurationError)
-      expect((error as Error).message).toBe("Standard Schema validate returned issues that are not an array.")
+      expect((error as Error).message).toBe("Standard Schema validate returned issues that are not an array, so they cannot be reported. Fix: make validate return issues as an array.")
     }
   })
 
@@ -158,7 +158,7 @@ describe("toValidationSchema", () => {
     for (const schema of [rejecting, resolving]) {
       const error = thrown(() => schema.parse("x"))
       expect(error).toBeInstanceOf(ConfigurationError)
-      expect((error as Error).message).toBe("Validation schema is asynchronous where synchronous validation is required; use a synchronous schema for path parameters and query strings.")
+      expect((error as Error).message).toBe("Validation schema is asynchronous where synchronous validation is required; Fix: use a synchronous schema for path parameters and query strings.")
     }
     await new Promise(resolve => setTimeout(resolve, 10))
     expect(unhandled).not.toHaveBeenCalled()

@@ -1,0 +1,33 @@
+{
+  "name": "@xonava-examples/hono-postgres",
+  "version": "0.0.0",
+  "description": "Runnable example: a Hono API on Node with PostgreSQL, a trusted session, an ABAC ownership policy, CRUD and one custom operation.",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build:example": "tsc -p tsconfig.build.json",
+    "typecheck:example": "tsc -p tsconfig.json --noEmit",
+    "lint:example": "eslint src test --max-warnings=0",
+    "test:example": "vitest run",
+    "migrate": "npm run build:example && node dist/migrateCli.js",
+    "start": "npm run build:example && node dist/server.js"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.13",
+    "@xonava/adapters": "*",
+    "@xonava/core": "*",
+    "drizzle-orm": "0.45.4",
+    "hono": "4.13.24",
+    "pg": "8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1",
+    "@xonava/testing": "*",
+    "vitest": "^5.1.2"
+  }
+}

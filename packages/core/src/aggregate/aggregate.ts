@@ -38,15 +38,15 @@ function snapshot<TSnapshot extends AggregateSnapshot>(value: TSnapshot, members
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new ConfigurationError("Aggregate snapshot must be a record")
   const copy: Record<string, unknown> = Object.create(null) as Record<string, unknown>
   for (const member of members) {
-    if (!Object.hasOwn(value, member)) throw new ConfigurationError(`Aggregate snapshot is missing member "${member}"`)
+    if (!Object.hasOwn(value, member)) throw new ConfigurationError(`Aggregate snapshot refused: it is missing member "${member}", so its invariants cannot be judged. Fix: load every declared member before evaluating.`)
     copy[member] = immutable(value[member])
   }
-  for (const key of Object.keys(value)) if (!members.includes(key)) throw new ConfigurationError(`Aggregate snapshot contains undeclared member "${key}"`)
+  for (const key of Object.keys(value)) if (!members.includes(key)) throw new ConfigurationError(`Aggregate snapshot refused: it contains member "${key}", which the aggregate does not declare. Fix: declare the member on the aggregate, or remove it from the snapshot.`)
   return Object.freeze(copy) as TSnapshot
 }
 
 export function compileAggregate<TSnapshot extends AggregateSnapshot>(definition: AggregateDefinition<TSnapshot>): CompiledAggregateDefinition<TSnapshot> {
-  if (!definition || typeof definition !== "object" || typeof definition.key !== "string" || !KEY.test(definition.key)) throw new ConfigurationError("Aggregate key is invalid")
+  if (!definition || typeof definition !== "object" || typeof definition.key !== "string" || !KEY.test(definition.key)) throw new ConfigurationError("Aggregate key must be a non-empty string")
   if (!Number.isSafeInteger(definition.version) || definition.version < 1) throw new ConfigurationError("Aggregate version must be a positive safe integer")
   if (!Array.isArray(definition.members) || definition.members.length < 1 || definition.members.length > 100) throw new ConfigurationError("Aggregate must declare between 1 and 100 members")
   const members = [...definition.members]
@@ -55,7 +55,7 @@ export function compileAggregate<TSnapshot extends AggregateSnapshot>(definition
   const invariantKeys = new Set<string>()
   const invariants = definition.invariants.map(invariant => {
     if (!invariant || typeof invariant.key !== "string" || !KEY.test(invariant.key) || invariantKeys.has(invariant.key)) throw new ConfigurationError("Aggregate invariant keys must be unique valid keys")
-    if (!["before", "after", "both"].includes(invariant.phase) || typeof invariant.check !== "function") throw new ConfigurationError(`Aggregate invariant "${invariant.key}" is invalid`)
+    if (!["before", "after", "both"].includes(invariant.phase) || typeof invariant.check !== "function") throw new ConfigurationError(`Aggregate invariant "${invariant.key}" must have a non-empty key and a check function`)
     invariantKeys.add(invariant.key)
     return Object.freeze({ key: invariant.key, phase: invariant.phase, check: invariant.check })
   })
@@ -75,7 +75,7 @@ export function assertAggregateInvariants<TSnapshot extends AggregateSnapshot>(d
     if (invariant.phase !== "both" && invariant.phase !== phase) continue
     let valid: boolean
     try { valid = invariant.check(state) }
-    catch (error) { throw new ConfigurationError(`Aggregate invariant "${invariant.key}" threw during evaluation`, error) }
+    catch (error) { throw new ConfigurationError(`Aggregate invariant "${invariant.key}" threw during evaluation, so the aggregate is refused. Fix: make the invariant return a result and never throw; the cause holds the original error.`, error) }
     if (valid !== true) throw new AggregateInvariantError(definition.key, invariant.key, phase)
   }
   return state

@@ -167,7 +167,7 @@ describe("query budget error messages and boundaries", () => {
     for (let index = 0; index < MAX_PREDICATE_EVALUATION_DEPTH + 2; index += 1) node = { kind: "not", filter: node }
     const error = caught(() => validateQueryPlan({ filter: node } as never, { ...budget, maxPredicateDepth: 10000, maxPredicateNodes: 10000 }))
     expect(error).toBeInstanceOf(ConfigurationError)
-    expect(error.message).toBe(`Query predicate combined with trusted scopes exceeds ${MAX_PREDICATE_EVALUATION_DEPTH} levels`)
+    expect(error.message).toBe(`Query refused: its predicate combined with trusted scopes exceeds ${MAX_PREDICATE_EVALUATION_DEPTH} levels. Fix: flatten the filter, or reduce the nesting of the trusted scopes.`)
   })
 })
 
@@ -272,12 +272,12 @@ describe("search request messages and branches", () => {
   const check = (value: unknown, cap: unknown = capability) => validateSearchRequest(cap as never, value as never)
 
   it("reports exact capability declaration messages", () => {
-    expect(caught(() => validateSearchRequest(null as never, request as never)).message).toBe("Search capability portKey is required")
-    expect(caught(() => check(request, { ...capability, portKey: 7 })).message).toBe("Search capability portKey is required")
-    expect(caught(() => check(request, { ...capability, maxQueryBytes: 0 })).message).toBe("Search capability budgets must be positive safe integers")
-    expect(caught(() => check(request, { ...capability, maxResults: 0 })).message).toBe("Search capability budgets must be positive safe integers")
-    expect(caught(() => check(request, { ...capability, searchableFields: [] })).message).toBe("Search capability field and consistency declarations are invalid")
-    expect(caught(() => check(request, { ...capability, consistency: "eventual" })).message).toBe("Search capability field and consistency declarations are invalid")
+    expect(caught(() => validateSearchRequest(null as never, request as never)).message).toBe("Search capability portKey is required to bind a SearchPort")
+    expect(caught(() => check(request, { ...capability, portKey: 7 })).message).toBe("Search capability portKey is required to bind a SearchPort")
+    expect(caught(() => check(request, { ...capability, maxQueryBytes: 0 })).message).toBe("Search capability maxQueryBytes and maxResults must be positive safe integers")
+    expect(caught(() => check(request, { ...capability, maxResults: 0 })).message).toBe("Search capability maxQueryBytes and maxResults must be positive safe integers")
+    expect(caught(() => check(request, { ...capability, searchableFields: [] })).message).toBe("Search capability must declare searchableFields, filterableFields and sortableFields sets and a consistency list")
+    expect(caught(() => check(request, { ...capability, consistency: "eventual" })).message).toBe("Search capability must declare searchableFields, filterableFields and sortableFields sets and a consistency list")
   })
 
   it("reports exact request shape messages", () => {
@@ -326,13 +326,13 @@ describe("search request messages and branches", () => {
   it("reports exact provider-result messages and freezes accepted results", () => {
     const hit = { id: "1", score: 1, fields: { name: "A" } }
     const result = (value: unknown) => validateSearchResult(capability as never, request as never, value as never)
-    expect(caught(() => result(null)).message).toBe("Search provider returned an invalid or excessive result")
-    expect(caught(() => result({ hits: [hit, { ...hit, id: "2" }, { ...hit, id: "3" }], consistency: "eventual" })).message).toBe("Search provider returned an invalid or excessive result")
-    expect(caught(() => result({ hits: [hit], consistency: "strong" })).message).toBe("Search provider did not satisfy requested consistency")
-    expect(caught(() => result({ hits: [hit], consistency: "eventual", total: 0 })).message).toBe("Search provider returned an invalid total")
-    expect(caught(() => result({ hits: [{ ...hit, id: " " }], consistency: "eventual" })).message).toBe("Search provider returned an invalid hit")
-    expect(caught(() => result({ hits: [{ ...hit, score: "1" }], consistency: "eventual" })).message).toBe("Search provider returned an invalid hit")
-    expect(caught(() => result({ hits: [{ ...hit, fields: { secret: 1 } }], consistency: "eventual" })).message).toBe("Search provider returned an unauthorized field: secret")
+    expect(caught(() => result(null)).message).toBe("Search result refused: the provider returned a malformed result or more hits than the limit. Fix: make the provider return at most request.limit hits in the documented shape.")
+    expect(caught(() => result({ hits: [hit, { ...hit, id: "2" }, { ...hit, id: "3" }], consistency: "eventual" })).message).toBe("Search result refused: the provider returned a malformed result or more hits than the limit. Fix: make the provider return at most request.limit hits in the documented shape.")
+    expect(caught(() => result({ hits: [hit], consistency: "strong" })).message).toBe("Search result refused: the provider did not satisfy the requested consistency, and a search never degrades to a weaker class. Fix: use a provider that proves the requested class, or request a class it proves.")
+    expect(caught(() => result({ hits: [hit], consistency: "eventual", total: 0 })).message).toBe("Search result refused: the provider returned a total that is not a safe integer of at least the hit count. Fix: return an exact total, or omit it.")
+    expect(caught(() => result({ hits: [{ ...hit, id: " " }], consistency: "eventual" })).message).toBe("Search result refused: the provider returned a hit with a missing or duplicate id, a non-finite score or no fields. Fix: return each hit once, with a string id, a finite score and a fields object.")
+    expect(caught(() => result({ hits: [{ ...hit, score: "1" }], consistency: "eventual" })).message).toBe("Search result refused: the provider returned a hit with a missing or duplicate id, a non-finite score or no fields. Fix: return each hit once, with a string id, a finite score and a fields object.")
+    expect(caught(() => result({ hits: [{ ...hit, fields: { secret: 1 } }], consistency: "eventual" })).message).toBe("Search result refused: the provider returned field \"secret\", which was not requested or is not searchable. Fix: return only requested searchable fields.")
     const accepted = result({ hits: [hit], consistency: "eventual" })
     expect(accepted).toEqual({ hits: [hit], consistency: "eventual" })
     expect(Object.isFrozen(accepted)).toBe(true)

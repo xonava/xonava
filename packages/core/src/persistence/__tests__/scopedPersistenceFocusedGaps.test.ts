@@ -184,7 +184,7 @@ describe("scoped persistence fallback and failure paths", () => {
     const repo = makeRepo({ deleteWhere })
     const scoped = dynamicRepository(createTenantScopedPersistenceProvider(makeProvider(repo), "tenant-a"), entity)
 
-    await expect(scoped.deleteWhere!(Predicate.alwaysTrue(), occ)).rejects.toThrow("cannot target every row")
+    await expect(scoped.deleteWhere!(Predicate.alwaysTrue(), occ)).rejects.toThrow('Destructive operation refused: it would target every row of row. Fix: add a filter that selects the rows to change.')
     expect(deleteWhere).not.toHaveBeenCalled()
   })
 
@@ -199,7 +199,7 @@ describe("scoped persistence fallback and failure paths", () => {
     ]
 
     for (const filter of tautologies) {
-      await expect(scoped.deleteWhere!(filter, occ)).rejects.toThrow("cannot target every row")
+      await expect(scoped.deleteWhere!(filter, occ)).rejects.toThrow('Destructive operation refused: it would target every row of row. Fix: add a filter that selects the rows to change.')
     }
     expect(deleteWhere).not.toHaveBeenCalled()
   })

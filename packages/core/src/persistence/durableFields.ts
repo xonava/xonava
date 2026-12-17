@@ -59,7 +59,7 @@ export function durableFieldBindings(entity: DurableCodecEntity): ReadonlyMap<st
   for (const [field, descriptor] of Object.entries(entity.fields ?? {})) {
     const named = descriptor.durableCodec !== undefined
     if (descriptor.type !== "custom") {
-      if (named) throw new ConfigurationError(`Entity "${entity.name}" field "${field}" names a durable codec but is not a custom field.`)
+      if (named) throw new ConfigurationError(`Entity "${entity.name}" field "${field}" names a durable codec but is not a custom field, so the codec would never run. Fix: set the field type to "custom", or remove durableCodec.`)
       continue
     }
     // A bare descriptor's `custom` field that names no codec is an opaque column the repository stores as given (what it did before
@@ -70,7 +70,7 @@ export function durableFieldBindings(entity: DurableCodecEntity): ReadonlyMap<st
     const codec = resolveDurableCodec(registry, descriptor.durableCodec)
     assertDurableCodecDeclaration(codec, descriptor.durableCodec)
     for (const [role, name] of [["primary key", entity.primaryKey], ["tenant", entity.tenantField], ["version", entity.versionField]] as const) {
-      if (name === field) throw new ConfigurationError(`Entity "${entity.name}" ${role} field "${field}" cannot use a durable codec.`)
+      if (name === field) throw new ConfigurationError(`Entity "${entity.name}" ${role} field "${field}" has a durable codec, but the framework must read that field in its stored form. Fix: remove the durable codec from "${field}", or use another field for the ${role} role.`)
     }
     const order = codec.preserves?.order === true
     bindings.set(field, Object.freeze({ field, codecKey: descriptor.durableCodec, codec, equality: order || codec.preserves?.equality === true, order }))
@@ -197,9 +197,9 @@ export function assertDurablePredicate(entity: DurableCodecEntity, filter: Predi
         const binding = bindings.get(node.field)
         if (binding === undefined) return
         const requirement = OP_REQUIREMENT[node.op] as Requirement | undefined
-        if (requirement === undefined || requirement === "never") throw new ConfigurationError(`Entity "${entity.name}" field "${node.field}" uses durable codec '${binding.codecKey}', which cannot be used with operator '${String(node.op)}'.`)
+        if (requirement === undefined || requirement === "never") throw new ConfigurationError(`Entity "${entity.name}" field "${node.field}" uses durable codec '${binding.codecKey}', which cannot be used with operator '${String(node.op)}' because the stored form hides the value. Fix: filter on another field, or use an operator the codec supports (equality needs preserved equality).`)
         if (requirement === "null") return
-        if (!binding[requirement]) throw new ConfigurationError(`Entity "${entity.name}" field "${node.field}" cannot be compared with '${node.op}': durable codec '${binding.codecKey}' does not declare preserved ${requirement}.`)
+        if (!binding[requirement]) throw new ConfigurationError(`Entity "${entity.name}" field "${node.field}" cannot be compared with '${node.op}': durable codec '${binding.codecKey}' does not declare preserved ${requirement}, so the database result would differ from the value comparison. Fix: declare ${requirement}: true on the codec if it holds, or filter on another field.`)
         for (const literal of literalValues(node.value)) assertCanonicalEncoded(binding, literal, "input")
         return
       }
@@ -223,7 +223,7 @@ export function assertDurableSort(entity: DurableCodecEntity, sort: readonly Sor
   if (bindings.size === 0 || sort === undefined) return
   for (const item of sort) {
     const binding = bindings.get(item.field)
-    if (binding !== undefined && !binding.order) throw new ConfigurationError(`Entity "${entity.name}" field "${item.field}" cannot be sorted: durable codec '${binding.codecKey}' does not declare preserved order.`)
+    if (binding !== undefined && !binding.order) throw new ConfigurationError(`Entity "${entity.name}" field "${item.field}" cannot be sorted: durable codec '${binding.codecKey}' does not declare preserved order, so stored order differs from value order. Fix: sort by another field, or declare order: true on the codec if it preserves order.`)
   }
 }
 
@@ -269,7 +269,7 @@ const DATA_INDEX: Readonly<Record<string, number>> = { insert: 0, bulkInsert: 0,
  * once, for every caller. The `wire` view is the inverse conversion and checks nothing more.
  */
 export function withDurableCodecs<R extends object>(repository: R, entity: DurableCodecEntity, view: DurableRepositoryView): R {
-  if (view !== "domain" && view !== "wire") throw new ConfigurationError(`Unknown durable codec view '${String(view)}'.`)
+  if (view !== "domain" && view !== "wire") throw new ConfigurationError(`Unknown durable codec view '${String(view)}'. Fix: use "domain" or "wire".`)
   if (!hasDurableFields(entity)) return repository
   const source = repository as unknown as Repository
   const writeOrigin: DurableFieldOrigin = "input"

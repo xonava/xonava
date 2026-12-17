@@ -22,3 +22,4 @@ export * from "./versionedCodec.js";
 export * from "./durableCodec"
 export * from "./version"
 export { hmacSha256, hmacSha256Hex } from "./hmac"
+export * from "./jsonSchemaSubset"

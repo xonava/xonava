@@ -1,8 +1,8 @@
 name: Publish
 
-# Publishes @xonava/core, @xonava/adapters and @xonava/testing to GitHub Packages (https://npm.pkg.github.com) only.
-# Never to npmjs.org: each package's prepublishOnly guard (scripts/release/assertPrivateRegistry.mjs) refuses any other
-# registry, and this workflow has no npm token. Manual only, from main. See docs/guides/release-checks.md#publishing.
+# Publishes @xonava/core, @xonava/adapters and @xonava/testing to the public npm registry (https://registry.npmjs.org)
+# with provenance. Each package's prepublishOnly guard (scripts/release/assertPublicRegistry.mjs) refuses any other
+# registry. Authenticates by trusted publishing (OIDC); NPM_TOKEN only bootstraps new packages. Manual only, from main. See docs/guides/release-checks.md#publishing.
 on:
   workflow_dispatch:
     inputs:
@@ -14,15 +14,15 @@ on:
 
 permissions:
   contents: write
-  packages: write
+  id-token: write # npm provenance
 
 concurrency:
   group: publish-framework
   cancel-in-progress: false
 
 env:
-  # Every npm call in this job (the version check and each publish) targets GitHub Packages.
-  npm_config_registry: https://npm.pkg.github.com
+  # Every npm call in this job (the version check and each publish) targets the public npm registry.
+  npm_config_registry: https://registry.npmjs.org
 
 jobs:
   main-only:
@@ -48,12 +48,13 @@ jobs:
       soak: false
 
   publish:
-    name: publish to GitHub Packages
+    name: publish to npm
     needs: [release-check]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      NPM_CONFIG_PROVENANCE: "true"
       DIST_TAG: ${{ inputs.dist_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,8 +64,21 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          registry-url: https://npm.pkg.github.com
+          registry-url: https://registry.npmjs.org
           scope: "@xonava"
+      # Trusted publishing (OIDC) needs npm 11.5.1 or newer; Node 22 ships npm 10. Pinned, not "latest".
+      - name: Use an npm that supports trusted publishing
+        run: npm install -g npm@11.21.3 && npm --version
+      # Authentication: a package with a trusted publisher configured on npmjs.com (this repository, publish.yml) is
+      # published with the run's OIDC identity and needs no secret. The NPM_TOKEN secret is only for a package that has
+      # no trusted publisher yet, such as the first publish of a new package; leave it unset once every package has one.
+      - name: Report the authentication
+        run: |
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN is set: npm uses trusted publishing where configured, else the token."
+          else
+            echo "NPM_TOKEN is not set: every package must have this workflow as its trusted publisher on npmjs.com."
+          fi
       - name: Check the dist-tag
         run: |
           set -euo pipefail
@@ -97,8 +111,8 @@ jobs:
           fi
           for package in @xonava/core @xonava/adapters @xonava/testing; do
             # npm view exits non-zero for a missing version: only a 404 means "not published"; anything else stops the run.
-            if output=$(npm view "$package@$version" version --registry=https://npm.pkg.github.com 2>&1); then
-              echo "$package@$version is already published to GitHub Packages" >&2
+            if output=$(npm view "$package@$version" version --registry=https://registry.npmjs.org 2>&1); then
+              echo "$package@$version is already published to npm" >&2
               exit 1
             fi
             if ! printf '%s' "$output" | grep -Eq 'E404|404 Not Found'; then
@@ -107,14 +121,14 @@ jobs:
             fi
           done
           echo "v$version is untagged and unpublished"
-      # Each publish runs its own prepublishOnly guard: the effective registry must be GitHub Packages, and the
+      # Each publish runs its own prepublishOnly guard: the effective registry must be npmjs.org, and the
       # adapters must carry their certificate sets built from this exact dist/. Core first: adapters depends on it.
       - name: Publish @xonava/core
-        run: npm publish -w packages/core --tag "$DIST_TAG"
+        run: npm publish -w packages/core --tag "$DIST_TAG" --access public
       - name: Publish @xonava/adapters
-        run: npm publish -w packages/adapters --tag "$DIST_TAG"
+        run: npm publish -w packages/adapters --tag "$DIST_TAG" --access public
       - name: Publish @xonava/testing
-        run: npm publish -w packages/testing --tag "$DIST_TAG"
+        run: npm publish -w packages/testing --tag "$DIST_TAG" --access public
       - name: Tag the release
         run: |
           set -euo pipefail

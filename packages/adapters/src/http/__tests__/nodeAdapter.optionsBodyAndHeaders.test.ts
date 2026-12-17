@@ -74,7 +74,7 @@ describe("node request body", () => {
       expect(await readNodeBody(asRequest(ended({ "content-length": "0" })), undefined, 10)).toBeUndefined()
     })
     it("refuses a request whose body was consumed", async () => {
-      const message = "HTTP request body was consumed before the adapter"
+      const message = "HTTP request body was consumed before the adapter, so it cannot be read again. Fix: remove body-parsing middleware before the framework handler, or pass the parsed body explicitly."
       await expect(readNodeBody(asRequest(ended({ "content-length": "5" })), undefined, 10)).rejects.toEqual(new ConfigurationError(message))
       await expect(readNodeBody(asRequest(ended({ "content-length": "1" })), undefined, 10)).rejects.toEqual(new ConfigurationError(message))
       await expect(readNodeBody(asRequest(ended({ "transfer-encoding": "chunked" })), undefined, 10)).rejects.toEqual(new ConfigurationError(message))

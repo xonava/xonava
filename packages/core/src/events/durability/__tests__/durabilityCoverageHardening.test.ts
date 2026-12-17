@@ -52,7 +52,7 @@ describe("durability boundary coverage", () => {
   })
 
   it("binds outbox records to scope and preserves envelope causation semantics", () => {
-    expect(() => assertOutboxScope({ scope, scopeId: encodeExecutionScopeId({ kind: "tenant", tenantId: "other" }) })).toThrow(/mismatch/)
+    expect(() => assertOutboxScope({ scope, scopeId: encodeExecutionScopeId({ kind: "tenant", tenantId: "other" }) })).toThrow('Outbox record refused: its scope identity does not match its scope, so it may have been altered. Fix: build the record from the request context.')
     const envelope = { messageId: "m1", eventType: "created", payloadVersion: 1, scope, scopeId, correlationId: "c1", causationId: "cause", producer: { service: "svc" }, payload: { id: "1" }, occurredAt: "2026-09-18T00:00:00.000Z" }
     expect(createOutboxRecordFromEnvelope(envelope as never, "idem", { type: "order", id: "1" })).toMatchObject({ id: "m1", causationId: "cause", aggregateType: "order", idempotencyKey: "idem" })
     const { causationId: _causationId, ...envelopeWithoutCause } = envelope

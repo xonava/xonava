@@ -17,5 +17,5 @@ export function readStoredAuthority(raw: unknown): DurableExecutionAuthorityV1 |
 
 /** A store cannot persist authority through a column map or table that has no authority column; it never drops it silently. */
 export function assertAuthorityColumn(hasColumn: boolean, store: string): void {
-  if (!hasColumn) throw new ConfigurationError(`${store} has no 'authority' column; apply the durable execution authority migration (0.4.3) and map the column to persist execution authority`)
+  if (!hasColumn) throw new ConfigurationError(`${store} has no 'authority' column, so execution authority cannot be persisted. Fix: apply the durable execution authority migration (0.4.3) and map the column`)
 }

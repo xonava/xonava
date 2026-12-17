@@ -1,20 +1,20 @@
-// prepublishOnly guard for the framework packages. The packages are proprietary and are published only to GitHub Packages
-// (https://npm.pkg.github.com, scope @xonava). This fails closed: unless every check below proves that the publish targets
-// that registry, npm publish stops before anything is uploaded. `@xonava/adapters` also needs its certificate sets.
+// prepublishOnly guard for the framework packages. The packages are MIT licensed and are published only to the public npm
+// registry (https://registry.npmjs.org, scope @xonava). This fails closed: unless every check below proves that the publish
+// targets that registry, npm publish stops before anything is uploaded. `@xonava/adapters` also needs its certificate sets.
 //
-// Usage (from a package's prepublishOnly script, cwd = the package directory): node ../../scripts/release/assertPrivateRegistry.mjs
+// Usage (from a package's prepublishOnly script, cwd = the package directory): node ../../scripts/release/assertPublicRegistry.mjs
 import { readFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 
-export const PRIVATE_REGISTRY = "https://npm.pkg.github.com"
+export const PUBLIC_REGISTRY = "https://registry.npmjs.org"
 export const ADAPTER_CERTIFICATE_SETS = Object.freeze([
   { adapter: "pg", directory: "drizzle-pg" },
   { adapter: "mysql", directory: "drizzle-mysql" },
   { adapter: "d1", directory: "drizzle-d1" },
 ])
 
-/** Trims whitespace and one trailing slash, so `https://npm.pkg.github.com/` and `https://npm.pkg.github.com` compare equal. */
+/** Trims whitespace and one trailing slash, so `https://registry.npmjs.org/` and `https://registry.npmjs.org` compare equal. */
 export function normalizeRegistry(value) {
   return typeof value === "string" ? value.trim().replace(/\/+$/, "") : undefined
 }
@@ -61,30 +61,24 @@ export async function publishViolations({ packageRoot, env }) {
   const manifest = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"))
   const name = manifest.name
   const violations = []
-  if (manifest.private === true) violations.push(`${name} is marked "private": true, so it cannot be published to GitHub Packages`)
-  if (manifest.license !== "UNLICENSED") violations.push(`${name} license is ${JSON.stringify(manifest.license)}; the framework is proprietary and must be "UNLICENSED"`)
+  if (manifest.private === true) violations.push(`${name} is marked "private": true, so it cannot be published`)
+  if (manifest.license !== "MIT") violations.push(`${name} license is ${JSON.stringify(manifest.license)}; the framework is open source and must be "MIT"`)
 
-  const configured = manifest.publishConfig?.registry
-  if (normalizeRegistry(configured) !== PRIVATE_REGISTRY) {
-    violations.push(`${name} publishConfig.registry is ${JSON.stringify(configured)}, must be ${PRIVATE_REGISTRY}`)
+  const config = manifest.publishConfig ?? {}
+  if (config.access !== "public") violations.push(`${name} publishConfig.access is ${JSON.stringify(config.access)}, must be "public"`)
+  if (config.provenance !== true) violations.push(`${name} publishConfig.provenance is ${JSON.stringify(config.provenance)}, must be true`)
+  // A registry in publishConfig would redirect the publish; the default (npmjs.org) is the only allowed target.
+  if (config.registry !== undefined && normalizeRegistry(config.registry) !== PUBLIC_REGISTRY) {
+    violations.push(`${name} publishConfig.registry is ${JSON.stringify(config.registry)}, must be ${PUBLIC_REGISTRY} or unset`)
   }
-  // npm exports a registry to lifecycle scripts only when it differs from its default (a --registry flag, an
-  // environment variable or a non-default .npmrc). The default is never exported, so an unset value cannot show where
-  // the publish goes: the publish must name GitHub Packages explicitly (--registry=https://npm.pkg.github.com, or the
-  // environment variable npm_config_registry, which the release workflow sets).
-  const registryKeys = Object.keys(env).filter(key => key.toLowerCase() === "npm_config_registry")
-  const values = registryKeys.map(key => env[key]).filter(value => value !== undefined)
-  if (values.length === 0 || values.every(value => value === "")) {
-    violations.push(`npm_config_registry is not set; pass --registry=${PRIVATE_REGISTRY} so the publish target is explicit`)
-  }
-  for (const value of values) {
-    if (value !== "" && normalizeRegistry(value) !== PRIVATE_REGISTRY) {
-      violations.push(`the registry set for this publish is ${value}, must be ${PRIVATE_REGISTRY}`)
+  // Any registry named by the environment (a --registry flag, an environment variable or a non-default .npmrc, which
+  // npm exports to lifecycle scripts) must be the public one. An unset registry means npm's default, npmjs.org.
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined || value === "") continue
+    const lower = key.toLowerCase()
+    if (lower === "npm_config_registry" || (lower.startsWith("npm_config_@") && lower.endsWith(":registry"))) {
+      if (normalizeRegistry(value) !== PUBLIC_REGISTRY) violations.push(`the registry set for this publish (${key}) is ${value}, must be ${PUBLIC_REGISTRY}`)
     }
-  }
-  const scoped = env["npm_config_@xonava:registry"]
-  if (scoped !== undefined && scoped !== "" && normalizeRegistry(scoped) !== PRIVATE_REGISTRY) {
-    violations.push(`the @xonava scope registry is ${scoped}, must be ${PRIVATE_REGISTRY}`)
   }
 
   if (name === "@xonava/adapters") violations.push(...(await certificateViolations(packageRoot, manifest)))
@@ -98,5 +92,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     for (const violation of violations) console.error(`prepublishOnly refused: ${violation}`)
     process.exit(1)
   }
-  console.log(`prepublishOnly: publish target is ${PRIVATE_REGISTRY}`)
+  console.log(`prepublishOnly: publish target is ${PUBLIC_REGISTRY}`)
 }

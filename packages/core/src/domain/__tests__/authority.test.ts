@@ -66,8 +66,8 @@ describe("canonical principal and authority", () => {
     expect(createAnonymousPrincipal()).toEqual({ id: "anonymous", kind: "anonymous", authentication: { kind: "anonymous" } })
     expect(() => assertPrincipal({ id: "x", kind: "human", authentication: { kind: "anonymous" } })).toThrow(/authenticated/)
     expect(() => assertPrincipal({ id: "x", kind: "anonymous", authentication: { kind: "authenticated", method: "none", authenticatedAt: instant } })).toThrow(/anonymous authentication/)
-    expect(() => assertPrincipal({ id: "x", kind: "operator", authentication: { kind: "authenticated", method: "session", authenticatedAt: instant } } as never)).toThrow(/kind is invalid/)
-    expect(() => assertPrincipal({ id: "x", kind: "human", authentication: null } as never)).toThrow(/authentication is invalid/)
+    expect(() => assertPrincipal({ id: "x", kind: "operator", authentication: { kind: "authenticated", method: "session", authenticatedAt: instant } } as never)).toThrow('Principal refused: principal.kind is not recognised. Fix: use user, service or anonymous.')
+    expect(() => assertPrincipal({ id: "x", kind: "human", authentication: null } as never)).toThrow('Principal refused: principal.authentication is not recognised. Fix: use authenticated or anonymous.')
   })
 
   it("accepts actor equals subject without impersonation", () => {
@@ -89,9 +89,9 @@ describe("canonical principal and authority", () => {
   it("rejects a mismatched request target and noncanonical target ID", () => {
     const value = provenance()
     const other = target({ kind: "tenant", tenantId: "tenant-2" })
-    expect(() => assertAuthorityProvenance(value, other.scope, other.scopeId, now)).toThrow(/scope identity mismatch/)
+    expect(() => assertAuthorityProvenance(value, other.scope, other.scopeId, now)).toThrow('request and authority target scope identity mismatch')
     const malformed = provenance({ target: { scope: value.grant.target.scope, scopeId: other.scopeId } })
-    expect(() => assertAuthorityProvenance(malformed, malformed.grant.target.scope, malformed.grant.target.scopeId, now)).toThrow(/scope identity mismatch/)
+    expect(() => assertAuthorityProvenance(malformed, malformed.grant.target.scope, malformed.grant.target.scopeId, now)).toThrow('Authority refused: grant.target scope identity does not match its scope, so it may have been altered. Fix: derive the authority from the verified request context.')
   })
 
   it("binds route grants to the request route", () => {
@@ -136,7 +136,7 @@ describe("canonical principal and authority", () => {
     expect(isRfc3339UtcInstant("2026-02-31T00:00:00.000Z")).toBe(false)
     expect(isRfc3339UtcInstant("2026-02-28T00:00:00.123456789Z")).toBe(true)
     const value = provenance({ expiresAt: "2026-02-31T00:00:00.000Z" })
-    expect(() => assertAuthorityProvenance(value, value.grant.target.scope, value.grant.target.scopeId, now)).toThrow(/invalid expiry/)
+    expect(() => assertAuthorityProvenance(value, value.grant.target.scope, value.grant.target.scopeId, now)).toThrow('Authority refused: grant has an expiry that is not an RFC 3339 UTC instant. Fix: set expiresAt as an ISO 8601 UTC timestamp.')
   })
 
   it("rejects delegation source mismatch, tenant rebinding and depth above one", () => {
@@ -147,7 +147,7 @@ describe("canonical principal and authority", () => {
     expect(() => assertAuthorityProvenance(sourceMismatch, tenant.scope, tenant.scopeId, now)).toThrow(/first delegation source/)
     const tenantRebind: DelegationHop = { ...hop, source: { kind: "authority", target: target({ kind: "tenant", tenantId: "tenant-2" }) } }
     const rebound = provenance({ source: tenantRebind.source, delegationChain: [tenantRebind] })
-    expect(() => assertAuthorityProvenance(rebound, tenant.scope, tenant.scopeId, now)).toThrow(/cannot widen or rebind/)
+    expect(() => assertAuthorityProvenance(rebound, tenant.scope, tenant.scopeId, now)).toThrow('Delegation refused: it would widen or rebind the authority it derives from. Fix: delegate the same or a narrower authority.')
     const nested = provenance({ source: hop.source, delegationChain: [hop, { ...hop, grantId: "hop-2" }] })
     expect(() => assertAuthorityProvenance(nested, tenant.scope, tenant.scopeId, now)).toThrow(/maximum delegation depth/)
   })
@@ -269,7 +269,7 @@ describe("canonical request context", () => {
 
   it("rejects non-UTC deadlines and identity/correlation mismatches", () => {
     expect(() => assertRequestContext({ ...context(), deadline: "2026-09-11T05:30:00+05:30" }, now)).toThrow(/RFC 3339 UTC/)
-    expect(() => assertRequestContext({ ...context(), correlationId: "other" }, now)).toThrow(/correlationId mismatch/)
-    expect(() => assertRequestContext({ ...context(), identity: { actor: human("other"), subject: human("other") } }, now)).toThrow(/identity mismatch/)
+    expect(() => assertRequestContext({ ...context(), correlationId: "other" }, now)).toThrow('Request context refused: the request and its authority carry different correlation ids, so they may belong to different requests. Fix: build both from the same request.')
+    expect(() => assertRequestContext({ ...context(), identity: { actor: human("other"), subject: human("other") } }, now)).toThrow('Request context refused: the request and its authority name different identities, so authority could be borrowed. Fix: build both from the same verified identity.')
   })
 })

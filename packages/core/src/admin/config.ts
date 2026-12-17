@@ -13,7 +13,9 @@ import type { WorkflowStore } from "../workflow/store"
 import type { WorkflowAdminPort } from "../workflow/workflowAdmin"
 import type { WorkflowMigrationPlan } from "../workflow/workflowMigration"
 import type { WorkflowRegistry } from "../workflow/workflowRegistry"
-import type { AdminAction } from "./types"
+import type { IoContext } from "../operation/deadline"
+import type { IoSpec } from "../operation/ioGuard"
+import type { AdminAction, SchemaApplyResult, SchemaStatusView } from "./types"
 
 /**
  * How an application gives the operator tool its ports. A port is bound once per action, to the persistence the action's
@@ -105,6 +107,19 @@ export interface AdminOutboxPorts {
 }
 
 /**
+ * The framework schema port of an operator tool: the adapter's own migrator for the application's database, over a connection of
+ * its own (a schema change is not part of the operation's transaction: MySQL commits DDL implicitly and PostgreSQL holds the
+ * advisory lock on a session). `apply` never throws once it has changed anything: it reports the migration that failed.
+ */
+export interface AdminSchemaPorts {
+  status(io?: IoContext): Promise<SchemaStatusView>
+  apply(io?: IoContext): Promise<SchemaApplyResult>
+}
+
+/** Where the schema port takes its `io`: the optional first parameter of both methods. */
+export const SCHEMA_ADMIN_IO: IoSpec<AdminSchemaPorts> = Object.freeze({ status: 0, apply: 0 })
+
+/**
  * What the application is asked for to run one action as its operator. The route names the operation the action runs as
  * (`xonava.admin.<action>`): the request context returned must carry exactly this route, because the pipeline refuses a request
  * bound to any other operation. `signal` is the run's cancellation (SIGINT in the CLI) and `deadline` its RFC 3339 expiry.
@@ -136,6 +151,8 @@ export interface OperationsConfig {
   readonly jobs?: AdminPortsBinding<AdminJobPorts>
   readonly workflows?: AdminPortsBinding<AdminWorkflowPorts>
   readonly outbox?: AdminPortsBinding<AdminOutboxPorts>
+  /** The framework schema migrator (`schema.status`, `schema.apply`; `xonava migrate`, `xonava doctor`). */
+  readonly schema?: AdminSchemaPorts
   /** Deadline of one action in milliseconds; defaults to 60 000. A command line `--timeout` overrides it. */
   readonly defaultTimeoutMs?: number
 }
@@ -171,6 +188,11 @@ export function checkWorkflowPorts(ports: AdminWorkflowPorts): AdminWorkflowPort
   return ports
 }
 
+export function checkSchemaPorts(ports: unknown): AdminSchemaPorts {
+  methods(ports, ["status", "apply"], "schema")
+  return ports as AdminSchemaPorts
+}
+
 export function checkOutboxPorts(ports: AdminOutboxPorts): AdminOutboxPorts {
   methods(ports, [], "outbox")
   methods(ports.store, ["get"], "outbox.store")
@@ -202,6 +224,7 @@ export function defineOperationsConfig(config: OperationsConfig): Readonly<Opera
   if (typeof config.operator !== "function") throw new ConfigurationError("Operations config requires an operator resolver")
   if (typeof config.authorize !== "function") throw new ConfigurationError("Operations config requires an authorizer: the CLI never decides authority itself")
   if (config.defaultTimeoutMs !== undefined && (!Number.isSafeInteger(config.defaultTimeoutMs) || config.defaultTimeoutMs < 1 || config.defaultTimeoutMs > MAX_ADMIN_TIMEOUT_MS)) throw new ConfigurationError(`defaultTimeoutMs must be an integer from 1 to ${MAX_ADMIN_TIMEOUT_MS}`)
+  if (config.schema !== undefined) checkSchemaPorts(config.schema)
   for (const group of ["jobs", "workflows", "outbox"] as const) {
     const binding = config[group] as unknown
     if (binding === undefined) continue
@@ -210,7 +233,7 @@ export function defineOperationsConfig(config: OperationsConfig): Readonly<Opera
     }
     const atomicBatch = (binding as { atomicBatch?: unknown }).atomicBatch
     if (atomicBatch !== undefined && typeof atomicBatch !== "boolean") throw new ConfigurationError(`${group}.atomicBatch must be a boolean`)
-    if (atomicBatch === true && (binding as { joinsOperationTransaction: boolean }).joinsOperationTransaction) throw new ConfigurationError(`${group} cannot both join the operation's transaction and plan atomic batches: bind it one way`)
+    if (atomicBatch === true && (binding as { joinsOperationTransaction: boolean }).joinsOperationTransaction) throw new ConfigurationError(`${group} cannot both join the operation's transaction and plan atomic batches, because a run commits one way. Fix: bind it one way: set joinsOperationTransaction or atomicBatch, not both.`)
   }
   return Object.freeze({ ...config })
 }

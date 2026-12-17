@@ -29,7 +29,7 @@ describe("main", () => {
   it("writes failures to stderr", async () => {
     const run = fakeProcess(["jobs", "list"])
     expect(await main(run.proc)).toBe(2)
-    expect(run.err.join("")).toContain("No config module")
+    expect(run.err.join("")).toContain("No operations config module was given, so there is nothing to act on. Fix: pass --config <module> or set XONAVA_CONFIG.\nRun xonava --help for usage.\n")
   })
 
   it("aborts the running action on the first SIGINT and exits at once on the second", async () => {

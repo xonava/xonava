@@ -34,10 +34,10 @@ describe("MySQL entity registry", () => {
   it("rejects malformed registrations and duplicates", () => {
     const fresh = () => new DrizzleMySqlEntityRegistry()
     expect(fresh().register(entity, things, columns).get("thing")?.table).toBe(things)
-    expect(() => registry().register(entity, things, columns)).toThrow("Invalid or duplicate MySQL entity registration")
+    expect(() => registry().register(entity, things, columns)).toThrow('MySQL entity registration refused for "thing": the key is empty or already registered. Fix: register each entity once under a non-empty key.')
     expect(() => fresh().register({ name: " ", fields: { id: {} } } as never, things, columns)).toThrow("non-empty entity name")
     expect(() => fresh().register({ name: "e", fields: {} } as never, things, columns)).toThrow("must declare fields")
-    expect(() => fresh().register(entity, things, { ...columns, "": things.id })).toThrow("empty column map key")
+    expect(() => fresh().register(entity, things, { ...columns, "": things.id })).toThrow('Entity "thing" declares a column map entry with an empty field or column name. Fix: map every field to a non-empty column key.')
     expect(() => fresh().register(entity, things, { id: things.id })).toThrow("column map is missing fields: name, version")
     expect(() => fresh().register({ name: "e", fields: { name: {} } } as never, things, { name: things.name })).toThrow('primary key "id" is not a declared field')
     expect(() => fresh().register({ name: "e", fields: { id: {} }, versionField: "v" } as never, things, { id: things.id })).toThrow('version field "v"')

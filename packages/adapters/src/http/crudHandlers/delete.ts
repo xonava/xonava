@@ -69,7 +69,7 @@ export function createDeleteHandler<
       )
       const actionScope = await resolveActionScopeForContext(options, session, "delete")
       const repo = internalRepositoryForDescriptor(operation.persistence, entity)
-      if (entity.deleteStrategy === "forbidden") throw new ConfigurationError(`Delete is forbidden for append-only entity ${entity.name}`)
+      if (entity.deleteStrategy === "forbidden") throw new ConfigurationError(`Delete refused: entity ${entity.name} is append-only, so rows are never removed. Fix: use another lifecycle, or disable the delete route.`)
       let deleteFilter = structural && actionScope
         ? Predicate.and(filter, structural, actionScope)
         : structural ? Predicate.and(filter, structural) : actionScope ? Predicate.and(filter, actionScope) : filter
@@ -140,7 +140,7 @@ export function createDeleteHandler<
           verify: ({ commandResults }) => {
             const result = commandResults[0] as { meta?: { changes?: number }; changes?: number; affectedRows?: number } | undefined
             const changes = result?.meta?.changes ?? result?.changes ?? result?.affectedRows
-            if (changes === undefined) throw new ConfigurationError("Atomic delete did not return affected-row metadata")
+            if (changes === undefined) throw new ConfigurationError("Atomic delete did not return affected-row metadata, so the write cannot be confirmed. Fix: make the adapter report affected rows for atomic deletes.")
             if (changes !== 1) {
               if (versionField && input.expectedVersion !== undefined) throw new ConflictError("This record was modified by another user. Please reload and try again.")
               throw new NotFoundError(`${entity.name} not found`)

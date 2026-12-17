@@ -11,8 +11,8 @@ import {
   type RequestContext,
 } from "@xonava/core/domain"
 import {
+  assertPublicReadIncludes,
   parseIncludeParameter,
-  resolveReadConsistencyRoute,
   prepareIncludes,
   resolveIncludeAllowlist,
   resolveIncludePlan,
@@ -34,6 +34,7 @@ import { internalRepositoryForDescriptor } from "../../repository/dynamicReposit
 import type { AbacBundle } from "../../server"
 import type { CrudOptions, CrudShared, SelectableRow } from "./types"
 import { capabilityModeOf, createShared, crudRoutesOf, getRequestIp, withScopedPersistence } from "./shared"
+import { pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess, type PublicReadAccess } from "./publicRead"
 
 type AnyCompiled = CompiledEntityDefinition<any, any, any, any, any, any, any>
 type AnyOptions = CrudOptions<any, any, any, any, any>
@@ -43,6 +44,9 @@ export interface CrudIncludeConfig {
   readonly root: AnyCompiled
   readonly targets: ReadonlyMap<RelationTargetDefinition, AnyOptions>
 }
+
+/** The read route an included relation takes: a to-one relation reads like a detail, a to-many like a list. */
+const routeOfRelation = (kind: string): "list" | "detail" => (kind === "one-to-many" ? "list" : "detail")
 
 /**
  * Resolves both allowlists of `compiled` at construction (so a bad relation fails at startup, not on the first request)
@@ -55,7 +59,10 @@ export function buildCrudIncludeConfig(
   compiled: AnyCompiled,
   runtime: { readonly auditSinkFactory?: unknown },
   optionsFor: (target: AnyCompiled) => AnyOptions,
+  /** The routes of `compiled` that are bound public: each of their include allowlists may reach only entities that declare a public read. */
+  publicRoutes: readonly IncludeRoute[] = [],
 ): CrudIncludeConfig | undefined {
+  for (const route of publicRoutes) assertPublicReadIncludes(compiled, route)
   const routes: IncludeRoute[] = ["list", "detail"]
   const targets = new Map<RelationTargetDefinition, AnyOptions>()
   for (const route of routes) {
@@ -63,15 +70,15 @@ export function buildCrudIncludeConfig(
       const target = step.target as AnyCompiled
       const needed = step.kind === "one-to-many" ? "list" : "detail"
       if (target.routes[needed] === false) {
-        throw new ConfigurationError(`Entity "${compiled.entity.name}" include path "${step.path}" reads entity "${target.entity.name}", whose ${needed} route is disabled.`)
+        throw new ConfigurationError(`Entity "${compiled.entity.name}" include path "${step.path}" reads entity "${target.entity.name}", whose ${needed} route is disabled, so related rows could not be read. Fix: enable that route on the target entity, or remove the include.`)
       }
       if (targets.has(target)) continue
       const name = target.entity.name
       if (typeof target.crud.detail?.projectResult === "function" || typeof target.crud.list?.projectResult === "function") {
-        throw new ConfigurationError(`Entity "${compiled.entity.name}" includes entity "${name}", which declares a representation hook (projectResult); an included row cannot reproduce it. Remove the hook or the include.`)
+        throw new ConfigurationError(`Entity "${compiled.entity.name}" includes entity "${name}", which declares a representation hook (projectResult); an included row cannot reproduce it. Fix: remove the hook or the include.`)
       }
       if (target.audit !== false && target.audit.readAudit === true && !runtime.auditSinkFactory) {
-        throw new ConfigurationError(`Entity "${compiled.entity.name}" includes entity "${name}", which audits reads, but no auditSinkFactory was provided to CRUD().`)
+        throw new ConfigurationError(`Entity "${compiled.entity.name}" includes entity "${name}", which audits reads, but no auditSinkFactory was provided to CRUD(), so the read could not be audited. Fix: pass an auditSinkFactory, or disable read audit on the target.`)
       }
       targets.set(target, optionsFor(target))
     }
@@ -93,13 +100,18 @@ export function resolveRequestedIncludes(config: CrudIncludeConfig | undefined, 
  * and its field plan (`projectResponseRecord` with the record-level overrides) as representation. These are the
  * functions the target's list and detail handlers call; nothing is re-implemented here.
  */
+interface TargetAccess {
+  readonly options: AnyOptions
+  readonly bundle: AbacBundle | undefined
+  readonly readScopeFilter: PredicateNode | undefined
+  readonly structural: PredicateNode | undefined
+  /** The projection of a public read: nothing outside it is returned. */
+  readonly publicAccess?: PublicReadAccess
+}
+
 export class CrudIncludeReader implements AuthorizedIncludeReader {
-  private readonly access = new Map<RelationTargetDefinition, {
-    readonly options: AnyOptions
-    readonly bundle: AbacBundle | undefined
-    readonly readScopeFilter: PredicateNode | undefined
-    readonly structural: PredicateNode | undefined
-  }>()
+  private readonly access = new Map<RelationTargetDefinition | string, TargetAccess>()
+  private readonly publicTargets = new Map<RelationTargetDefinition, AnyOptions>()
   private readonly read = new Map<RelationTargetDefinition, number>()
 
   constructor(
@@ -109,23 +121,50 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
     private readonly base: PersistenceProvider,
     /** The class the root read declared. Included rows are read under it, through the same persistence as the root. */
     private readonly consistency?: ReadConsistencyDeclaration,
+    /** The root route is public: every included entity is read as the anonymous principal under its own public policies. */
+    private readonly publicRoute = false,
   ) {}
+
+  /** The authorization of one target for one relation route: its ABAC read decision and scope, and its structural scope. */
+  private async authorizeFor(options: AnyOptions, publicAccess: PublicReadAccess | undefined): Promise<TargetAccess> {
+    const routes = crudRoutesOf(options)
+    const shared = createShared(options, routes, capabilityModeOf(options))
+    const bundle = await shared.enforceReadAccess(this.request, this.context, publicAccess)
+    const readScope = shared.buildReadScope(bundle)
+    const structural = structuralScopeFor(options.entity, this.context.scope, options.entityScope)
+    return { options, bundle, readScopeFilter: readScope.filter, structural, ...(publicAccess ? { publicAccess } : {}) }
+  }
 
   async authorize(target: RelationTargetDefinition): Promise<void> {
     const options = this.config.targets.get(target)
-    if (!options) throw new ConfigurationError(`Entity "${target.entity.name}" is not an include target of this route.`)
-    const routes = crudRoutesOf(options)
-    const shared = createShared(options, routes, capabilityModeOf(options))
-    const bundle = await shared.enforceReadAccess(this.request, this.context)
-    const readScope = shared.buildReadScope(bundle)
-    const structural = structuralScopeFor(options.entity, this.context.scope, options.entityScope)
-    this.access.set(target, { options, bundle, readScopeFilter: readScope.filter, structural })
+    if (!options) throw new ConfigurationError(`Entity "${target.entity.name}" is not an include target of this route. Fix: declare it in the includes of the route that reads it.`)
+    // A public read is authorized per relation route (a to-one relation reads like a detail, a to-many like a list), when the
+    // relation is read: the target's own public declaration for that route is what authorizes it.
+    if (this.publicRoute) { this.publicTargets.set(target, options); return }
+    this.access.set(target, await this.authorizeFor(options, undefined))
+  }
+
+  private async accessOf(node: IncludeNode): Promise<TargetAccess> {
+    const target = node.target
+    if (!this.publicRoute) {
+      const access = this.access.get(target)
+      if (!access) throw new ConfigurationError(`Entity "${target.entity.name}" was read before it was authorized, which would skip its authorization. Fix: authorize every include target before reading it.`)
+      return access
+    }
+    const options = this.publicTargets.get(target)
+    if (!options) throw new ConfigurationError(`Entity "${target.entity.name}" was read before it was authorized, which would skip its authorization. Fix: authorize every include target before reading it.`)
+    const route = routeOfRelation(node.kind)
+    const key = `${route}:${target.entity.name}:${target.moduleKey}`
+    const known = this.access.get(key)
+    if (known) return known
+    const access = await this.authorizeFor(options, await resolvePublicReadAccess(options, route))
+    this.access.set(key, access)
+    return access
   }
 
   async readPage(request: IncludeReadRequest) {
     const target = request.node.target
-    const access = this.access.get(target)
-    if (!access) throw new ConfigurationError(`Entity "${target.entity.name}" was read before it was authorized.`)
+    const access = await this.accessOf(request.node)
     const { options, bundle, readScopeFilter, structural } = access
     const entity = options.entity
     // A tenant entity is read through the tenant-scoped provider (which also re-checks every returned row's tenant);
@@ -146,14 +185,17 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
       pagination: { kind: "offset", page: request.page, pageSize: request.pageSize },
       ...(this.consistency !== undefined ? { consistency: this.consistency } : {}),
     }, request.io)
-    const entries = result.rows.map((durable) => ({
-      key: (durable as Record<string, unknown>)[request.node.targetKey],
-      row: projectResponseRecord({
+    const entries = result.rows.map((durable) => {
+      const projected = projectResponseRecord({
         entity,
         record: durable as Record<string, unknown>,
         ...(bundle ? { overrides: resolveFieldReadOverrides({ policies: bundle.policies, moduleKey: options.moduleKey, record: durable as Record<string, unknown> }) } : {}),
-      }) as Readonly<Record<string, unknown>>,
-    }))
+      }) as Readonly<Record<string, unknown>>
+      return {
+        key: (durable as Record<string, unknown>)[request.node.targetKey],
+        row: access.publicAccess ? pickPublicFields(projected, access.publicAccess) : projected,
+      }
+    })
     this.read.set(target, (this.read.get(target) ?? 0) + entries.length)
     return { entries, pageSize: result.pageSize }
   }
@@ -193,12 +235,12 @@ export class CrudIncludeReader implements AuthorizedIncludeReader {
  * target's own read route accepts (a to-one relation reads like a detail, a to-many like a list), with a bound no tighter
  * than that route's floor. Otherwise the request is refused (400) instead of reading that relation from a different source.
  */
-function assertIncludesAcceptConsistency(config: CrudIncludeConfig, nodes: readonly IncludeNode[], declaration: ReadConsistencyDeclaration): void {
+function assertIncludesAcceptConsistency(config: CrudIncludeConfig, nodes: readonly IncludeNode[], declaration: ReadConsistencyDeclaration, publicRoute: boolean): void {
   const requested = typeof declaration === "string" ? declaration : declaration.class
   for (const node of nodes) {
     const options = config.targets.get(node.target)
-    if (!options) throw new ConfigurationError(`Entity "${node.target.entity.name}" is not an include target of this route.`)
-    const route = resolveReadConsistencyRoute(options.readConsistency, node.kind === "one-to-many" ? "list" : "detail")
+    if (!options) throw new ConfigurationError(`Entity "${node.target.entity.name}" is not an include target of this route. Fix: declare it in the includes of the route that reads it.`)
+    const route = readConsistencyRouteFor(options.readConsistency, routeOfRelation(node.kind), publicRoute)
     if (!(route.allow as readonly string[]).includes(requested)) {
       throw new ValidationError(`include ${node.path} is read from the same source as the root, but entity "${node.target.entity.name}" does not accept consistency=${requested}`)
     }
@@ -206,7 +248,7 @@ function assertIncludesAcceptConsistency(config: CrudIncludeConfig, nodes: reado
     if (typeof declaration === "object" && declaration.maxLagMs < route.minLagMs!) {
       throw new ValidationError(`include ${node.path} is read from the same source as the root, but entity "${node.target.entity.name}" requires maxLagMs of at least ${route.minLagMs}`)
     }
-    assertIncludesAcceptConsistency(config, node.children, declaration)
+    assertIncludesAcceptConsistency(config, node.children, declaration, publicRoute)
   }
 }
 
@@ -220,9 +262,11 @@ export async function prepareRequestedIncludes(args: {
   readonly persistence: PersistenceProvider
   /** The class the root read declared, if any. */
   readonly consistency?: ReadConsistencyDeclaration
+  /** The root route is public. */
+  readonly publicRoute?: boolean
 }): Promise<{ readonly prepared: PreparedIncludes; readonly reader: CrudIncludeReader }> {
-  if (args.consistency !== undefined) assertIncludesAcceptConsistency(args.config, args.plan.nodes, args.consistency)
-  const reader = new CrudIncludeReader(args.config, args.request, args.context, args.persistence, args.consistency)
+  if (args.consistency !== undefined) assertIncludesAcceptConsistency(args.config, args.plan.nodes, args.consistency, args.publicRoute === true)
+  const reader = new CrudIncludeReader(args.config, args.request, args.context, args.persistence, args.consistency, args.publicRoute === true)
   const prepared = await prepareIncludes({ plan: args.plan, reader })
   return { prepared, reader }
 }

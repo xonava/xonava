@@ -39,6 +39,10 @@ The normative safe public-code mapping is:
 
 `IDEMPOTENCY_KEY_NOT_ALLOWED` (safe message "An Idempotency-Key is not accepted for this operation") reports a client-supplied idempotency key on an operation whose idempotency policy does not take one: `derived` (the framework derives the key) or `forbidden`. It carries safe metadata `{ header: "Idempotency-Key", mode: "derived" | "forbidden" }`, category `validation`, and is non-retryable. The HTTP profile maps it to 400 and exposes the header name as `details.header`.
 
+## Refusal messages and remedies
+
+An error that reports a developer- or operator-fixable refusal (configuration, definition, capability, effect, workflow, client or command-line misuse) MUST carry an internal message that names what was refused, why, and the change that fixes it, ending in a clause `Fix: <change>`. An implementation MAY expose the text after `Fix:` as a `remedy`. A message MUST NOT contain secrets, tokens, tenant identifiers, row values or other request data; it names configuration only. The message and `remedy` are internal detail: they MUST NOT cross an untrusted boundary, and the safe message, public code and safe metadata of the identity do not change. Outcome errors that end users can trigger keep fixed, data-free messages.
+
 ## Application-authored public business errors
 
 A `PublicBusinessError` is a `BAD_REQUEST` whose public code and message are authored by the application instead of taken from the registry. Its `publicCode` MUST match `^[A-Z][A-Z0-9_]{2,63}$` and MUST NOT equal any registry identity, registry public code, or transport code a transport answers with before an operation runs (`INVALID_JSON`, `REQUEST_BODY_TOO_LARGE`, `UNSUPPORTED_MEDIA_TYPE`, `BODY_NOT_ACCEPTED`). Its `publicMessage` MUST be 1 to 200 characters with no control characters. It MAY name up to 20 `fields`, each 1 to 200 characters. Invalid input MUST be rejected with `CONFIGURATION_ERROR`. The identity stays `BAD_REQUEST`, so transports keep the same status; the HTTP profile adds `details.fields` for this error only. All other errors keep the fixed registry message.

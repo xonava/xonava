@@ -14,7 +14,7 @@ function failure(run: () => unknown): Error {
 function expectRejected(run: () => unknown, reason: string): void {
   const error = failure(run)
   expect(error).toBeInstanceOf(ConfigurationError)
-  expect(error.message).toBe(`Cache value is not serializable: ${reason}`)
+  expect(error.message).toBe(`Cache value is not serializable (${reason}). Fix: cache only plain JSON values.`)
 }
 
 function roundTrip<T>(value: T): T {

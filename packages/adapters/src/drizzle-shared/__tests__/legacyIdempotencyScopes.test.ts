@@ -240,7 +240,7 @@ describe("legacy scope probes", () => {
     expect(await findLegacyScopeTables(jobsBare.dialect, plan())).toEqual(["jobs"])
     const both = scripted({ select: () => [{ present: 1 }] })
     await expect(assertNoLegacyScopes(both.dialect, plan())).rejects.toThrow(ConfigurationError)
-    await expect(assertNoLegacyScopes(both.dialect, plan())).rejects.toThrow("Test tables still hold idempotency scopes in the removed pre-0.5.0 encoding (idem, jobs); run migrateLegacyIdempotencyScopes once during a maintenance window, resolve the conflicts it reports, then start again")
+    await expect(assertNoLegacyScopes(both.dialect, plan())).rejects.toThrow('Test tables still hold idempotency scopes in the removed pre-0.5.0 encoding (idem, jobs). Fix: run migrateLegacyIdempotencyScopes once during a maintenance window, resolve the conflicts it reports, then start again')
     await expect(assertNoLegacyScopes(scripted({}).dialect, plan())).resolves.toBeUndefined()
   })
 

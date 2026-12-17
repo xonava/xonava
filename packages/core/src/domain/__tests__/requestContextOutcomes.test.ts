@@ -82,17 +82,17 @@ describe("request context base validation", () => {
 
   it("rejects a correlation identifier that differs from the authority", () => {
     const authority = { ...provenance(), correlationId: "other" }
-    expect(() => assertRequestContext(context({ authority }), now)).toThrow(new ConfigurationError("request and authority correlationId mismatch"))
+    expect(() => assertRequestContext(context({ authority }), now)).toThrow(new ConfigurationError('Request context refused: the request and its authority carry different correlation ids, so they may belong to different requests. Fix: build both from the same request.'))
   })
 
   it("rejects a causation identifier that differs from the authority", () => {
     expect(() => assertRequestContext(context({ causationId: "cause-1" }), now)).toThrow(
-      new ConfigurationError("request and authority causationId mismatch"),
+      new ConfigurationError('Request context refused: the request and its authority carry different causation ids. Fix: build both from the same request.'),
     )
   })
 
   it("rejects an identity that differs from the authority in any actor or subject field", () => {
-    const expected = new ConfigurationError("request and authority identity mismatch")
+    const expected = new ConfigurationError('Request context refused: the request and its authority name different identities, so authority could be borrowed. Fix: build both from the same verified identity.')
     const base = context()
     const changedActorId = { ...base, identity: { actor: { ...base.identity.actor, id: "other" }, subject: base.identity.subject } }
     const changedActorKind = { ...base, identity: { actor: { ...base.identity.actor, kind: "service" as never }, subject: base.identity.subject } }
@@ -105,12 +105,12 @@ describe("request context base validation", () => {
 
   it("rejects a scope identifier that does not encode the scope", () => {
     expect(() => assertRequestContext(context({ scopeId: "fscope:v1:bogus" as never }), now)).toThrow(
-      new ConfigurationError("request scope identity mismatch"),
+      new ConfigurationError('Request context refused: its scope identity does not match its scope. Fix: resolve the scope with the framework scope resolver.'),
     )
   })
 
   it("rejects an invalid route binding reference", () => {
-    const expected = new ConfigurationError("route binding reference is invalid")
+    const expected = new ConfigurationError('Request context refused: its route binding reference is not a compiled route binding. Fix: use the binding the framework compiled for the route.')
     const route = { routeKey: "orders.read", definitionVersion: 1, operationKey: "orders.read" }
     expect(() => assertRequestContext(context({ route: { ...route, routeKey: "" } }), now)).toThrow(expected)
     expect(() => assertRequestContext(context({ route: { ...route, routeKey: "  " } }), now)).toThrow(expected)
@@ -159,16 +159,16 @@ describe("request context snapshot validation", () => {
 
   it("rejects symbol keys and unknown fields", () => {
     const withSymbol = { ...context(), [Symbol("s")]: 1 }
-    expect(() => freezeRequestContext(withSymbol as never, now)).toThrow(new ConfigurationError("request context cannot contain symbol keys"))
+    expect(() => freezeRequestContext(withSymbol as never, now)).toThrow(new ConfigurationError('Request context refused: it contains a symbol key, which cannot be validated. Fix: remove the symbol keys.'))
     expect(() => freezeRequestContext({ ...context(), extra: 1 } as never, now)).toThrow(
-      new ConfigurationError("unknown request context field: extra"),
+      new ConfigurationError('Request context refused: it has unknown field "extra". Fix: remove it; only the documented fields are accepted.'),
     )
   })
 
   it("requires the mandatory fields", () => {
-    expect(() => freezeRequestContext(without("requestId"), now)).toThrow(new ConfigurationError("request context field requestId is required"))
-    expect(() => freezeRequestContext(without("signal"), now)).toThrow(new ConfigurationError("request context field signal is required"))
-    expect(() => freezeRequestContext(without("route"), now)).toThrow(new ConfigurationError("request context field route is required"))
+    expect(() => freezeRequestContext(without("requestId"), now)).toThrow(new ConfigurationError('Request context field requestId is required'))
+    expect(() => freezeRequestContext(without("signal"), now)).toThrow(new ConfigurationError('Request context field signal is required'))
+    expect(() => freezeRequestContext(without("route"), now)).toThrow(new ConfigurationError('Request context field route is required'))
   })
 
   it("requires an AbortSignal", () => {

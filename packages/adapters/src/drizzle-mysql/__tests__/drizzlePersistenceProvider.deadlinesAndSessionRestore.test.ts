@@ -82,8 +82,8 @@ describe("MySQL registry validation messages", () => {
     expect(() => fresh().register({ name: "e" } as never, table, columns)).toThrow(new ConfigurationError('Entity "e" must declare fields before registration'))
     expect(() => fresh().register({ name: "e", fields: null } as never, table, columns)).toThrow(new ConfigurationError('Entity "e" must declare fields before registration'))
     expect(() => fresh().register({ name: "e", fields: "abc" } as never, table, columns)).toThrow(new ConfigurationError('Entity "e" must declare fields before registration'))
-    expect(() => fresh().register({ name: "e", fields: { id: {} } } as never, table, { id: undefined } as never)).toThrow(new ConfigurationError('Entity "e" column map is missing fields: id'))
-    expect(() => fresh().register({ name: "e", fields: { id: {} } } as never, table, Object.create({ id: table.id }) as never)).toThrow(new ConfigurationError('Entity "e" column map is missing fields: id'))
+    expect(() => fresh().register({ name: "e", fields: { id: {} } } as never, table, { id: undefined } as never)).toThrow(new ConfigurationError('Entity "e" column map is missing fields: id, so they could not be read or written. Fix: map every declared field to a table column.'))
+    expect(() => fresh().register({ name: "e", fields: { id: {} } } as never, table, Object.create({ id: table.id }) as never)).toThrow(new ConfigurationError('Entity "e" column map is missing fields: id, so they could not be read or written. Fix: map every declared field to a table column.'))
   })
 
   it("names a missing entity under its namespace too", () => {
@@ -462,7 +462,7 @@ describe("MySQL transaction failure classification", () => {
   it("rejects nested transactions with and without a deadline", async () => {
     for (const options of [undefined, { timeoutMs: 5_000 }]) {
       const failure = await settle(providerOf(fake().db).runInTransaction(async (scoped) => (scoped as InteractiveTransactionProvider).runInTransaction(async () => 1), options))
-      expect(failure).toEqual(new ConfigurationError("Nested MySQL transactions are not supported"))
+      expect(failure).toEqual(new ConfigurationError("Nested MySQL transactions are not supported by this adapter, because a nested operation joins its parent. Fix: run the work inside the parent operation, or use atomicity.savepoints for a partial rollback."))
     }
   })
 })

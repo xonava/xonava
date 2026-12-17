@@ -159,7 +159,7 @@ describe("createRetentionRunner misconfiguration", () => {
   })
 
   it("rejects a duplicate prune name", () => {
-    expect(configError(() => createRetentionRunner({ prunes: [ok(), ok()] }))).toBe("Retention prune registered twice: a")
+    expect(configError(() => createRetentionRunner({ prunes: [ok(), ok()] }))).toBe("Retention prune \"a\" is registered twice. Fix: register each prune name once.")
   })
 
   it.each(["", " a", "a b", "-a", "a/b", "é", "x".repeat(129), 5, undefined])("rejects the prune name %j", (name) => {

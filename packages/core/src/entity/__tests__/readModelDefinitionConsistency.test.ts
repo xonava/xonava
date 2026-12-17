@@ -25,6 +25,6 @@ describe("read model read consistency declaration", () => {
     expect(refuse({ key: "a", sources: [replica], read: "session" })).toBeInstanceOf(ReadConsistencyUnprovableError)
     expect(refuse({ key: "a", sources: [{ ...primary, capabilities: { ...primary.capabilities, localTransactions: false } }], read: "transaction" })).toBeInstanceOf(Error)
     expect(refuse({ key: "a", sources: [{ ...primary, capabilities: { ...primary.capabilities, readConsistency: ["strong"] } }], read: { class: "bounded-stale", maxLagMs: 1 } })).toBeInstanceOf(ReadConsistencyUnprovableError)
-    expect(refuse({ key: "a", sources: [primary], read: "bounded-stale" as never })).toMatchObject({ message: "read consistency declaration is invalid" })
+    expect(refuse({ key: "a", sources: [primary], read: "bounded-stale" as never })).toMatchObject({ message: expect.stringContaining("Read consistency declaration refused: it is neither a known class nor a well-formed bounded-stale object") })
   })
 })

@@ -1,0 +1,32 @@
+{
+  "name": "@xonava-examples/cloudflare-d1",
+  "version": "0.0.0",
+  "description": "Runnable example: a Hono Worker on Cloudflare D1 with a trusted session, an ABAC ownership policy, CRUD and one custom operation, run and tested on Miniflare's local D1.",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build:example": "node scripts/bundle.mjs",
+    "typecheck:example": "tsc -p tsconfig.json --noEmit",
+    "lint:example": "eslint src test scripts --max-warnings=0",
+    "test:example": "node scripts/bundle.mjs && vitest run",
+    "dev": "npm run build:example && node dist/dev.js"
+  },
+  "dependencies": {
+    "@xonava/adapters": "*",
+    "@xonava/core": "*",
+    "drizzle-orm": "0.45.4",
+    "hono": "4.13.24",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20260730.1",
+    "@xonava/testing": "*",
+    "esbuild": "0.28.2",
+    "miniflare": "4.20260730.0",
+    "vitest": "^5.1.2"
+  }
+}

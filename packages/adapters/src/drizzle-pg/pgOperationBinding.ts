@@ -73,7 +73,7 @@ function classifyPgControl(text: string): "begin" | "commit" | "rollback" | unde
   const fragments = /^(DO|CREATE|ALTER)\b/i.test(body) ? [body] : body.split(";").map(stripLeadingNoise)
   if (!fragments.some((fragment) => CONTROL_START.test(fragment))) return undefined
   const plain = PLAIN_CONTROL.exec(body)
-  if (plain === null) throw new ConfigurationError("A store issued a transaction-control statement the operation binding cannot map to a savepoint, so it was not run: " + body.slice(0, 60))
+  if (plain === null) throw new ConfigurationError("A store issued a transaction-control statement the operation binding cannot map to a savepoint, so it was not run. Fix: let the operation own the transaction, and remove BEGIN, COMMIT and ROLLBACK from the store (statement: " + body.slice(0, 60) + ")")
   const word = (plain[1] ?? plain[2])!.toUpperCase()
   return word === "BEGIN" || word === "START" ? "begin" : word === "ROLLBACK" || word === "ABORT" ? "rollback" : "commit"
 }
@@ -107,7 +107,7 @@ export function pgPoolOverDatabase(db: Executor, inTransaction: boolean): PgOper
       async query(text, values) {
         const kind = classifyPgControl(text)
         if (kind === undefined) return run(text, values)
-        if (!inTransaction) throw new ConfigurationError("A store tried to open or end a transaction outside the operation's transaction (the read binding); only reads may run there")
+        if (!inTransaction) throw new ConfigurationError("A store tried to open or end a transaction outside the operation's transaction (the read binding), where only reads may run. Fix: run writes inside an operation with required atomicity.")
         switch (kind) {
           case "begin": return run(`SAVEPOINT ${name}`)
           case "commit": return run(`RELEASE SAVEPOINT ${name}`)

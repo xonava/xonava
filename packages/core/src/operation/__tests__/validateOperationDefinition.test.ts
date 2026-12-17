@@ -176,7 +176,7 @@ describe("validateOperationDefinition", () => {
       expect(() => validateOperationDefinition(fallback({}))).not.toThrow()
       expect(() => validateOperationDefinition(fallback({ commands: "semantic" }))).not.toThrow()
       for (const value of ["opaque", true, undefined, null]) {
-        expect(() => validateOperationDefinition(fallback({ commands: value }))).toThrow(/commands must be "semantic" for the atomic-batch fallback/)
+        expect(() => validateOperationDefinition(fallback({ commands: value }))).toThrow('Operation fallback atomic-batch fallback must declare commands: "semantic"')
       }
     })
   })

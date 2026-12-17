@@ -21,7 +21,7 @@ export interface EnvironmentCapabilityManifest {
 
 export function assertEntityCapabilityAvailable(config: CapabilityCheckConfig, manifest: EnvironmentCapabilityManifest): void {
   const resolved = resolveCapabilityKey(config)
-  if (resolved.enabled && !manifest.application.has(resolved.key!)) throw new ConfigurationError(`Required entity capability '${resolved.key}' is unavailable in the environment manifest.`)
+  if (resolved.enabled && !manifest.application.has(resolved.key!)) throw new ConfigurationError(`Required entity capability '${resolved.key}' is unavailable in the environment manifest, so the entity cannot run here. Fix: enable the capability in the environment manifest, or remove the requirement.`)
 }
 
 const CAPABILITY_KEY_PATTERN = /^[a-zA-Z][a-zA-Z0-9:_-]*$/
@@ -35,7 +35,7 @@ const CAPABILITY_KEY_PATTERN = /^[a-zA-Z][a-zA-Z0-9:_-]*$/
  */
 export function assertCapabilityConfigValid(config: unknown): asserts config is CapabilityCheckConfig {
   if (!config || typeof config !== "object" || Array.isArray(config)) {
-    throw new ConfigurationError("Invalid capability configuration: expected a CapabilityCheckConfig object.")
+    throw new ConfigurationError("Invalid capability configuration: expected a CapabilityCheckConfig object. Fix: pass { customCapabilityKey } or { skipCapabilityCheck: true }.")
   }
   const candidate = config as Partial<CapabilityCheckConfig>
   const skip = candidate.skipCapabilityCheck
@@ -43,18 +43,18 @@ export function assertCapabilityConfigValid(config: unknown): asserts config is 
   const hasCustomKey = candidate.customCapabilityKey !== undefined
   if (skip === true && hasCustomKey) {
     throw new ConfigurationError(
-      "Invalid capability configuration: cannot set both skipCapabilityCheck: true and customCapabilityKey.",
+      "Invalid capability configuration: skipCapabilityCheck: true and customCapabilityKey contradict each other. Fix: set only one of them.",
     )
   }
   if (skip !== true && !hasCustomKey) {
     throw new ConfigurationError(
-      "Invalid capability configuration: must declare customCapabilityKey or set skipCapabilityCheck: true.",
+      "Invalid capability configuration: it declares neither a capability key nor an explicit skip, so the check would be silent. Fix: declare customCapabilityKey or set skipCapabilityCheck: true.",
     )
   }
   if (hasCustomKey &&
       (typeof candidate.customCapabilityKey !== "string" || !CAPABILITY_KEY_PATTERN.test(candidate.customCapabilityKey))) {
     throw new ConfigurationError(
-      `Invalid capability configuration: customCapabilityKey "${String(candidate.customCapabilityKey)}" is not a valid capability key.`,
+      `Invalid capability configuration: customCapabilityKey "${String(candidate.customCapabilityKey)}" is not a valid capability key. Fix: use a key that matches the capability key pattern.`,
     )
   }
 }

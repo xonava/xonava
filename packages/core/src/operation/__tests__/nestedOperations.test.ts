@@ -137,7 +137,7 @@ describe("nested operations join the parent transaction", () => {
       operation: createOperationContext({ persistence: root, runtimeCapabilities, executionBudget: { maxNestingDepth: 3, maxDurationMs: 10_000 } }),
       definition: recursive,
       input: null,
-    })).rejects.toThrow("nesting depth exceeds 3")
+    })).rejects.toThrow('Nested operation refused: nesting depth exceeds the execution budget of 3. Fix: flatten the call chain, or raise executionBudget.maxNestingDepth.')
   })
 
   it("lets read operations invoke only read operations", async () => {
@@ -146,7 +146,7 @@ describe("nested operations join the parent transaction", () => {
       operation: createOperationContext({ persistence: root, runtimeCapabilities }),
       definition: read({ key: "reader", kind: "read", exposure: "public", execute: ({ operation }) => operation.invoke(child(log), "a") }),
       input: null,
-    })).rejects.toThrow("Read operation cannot invoke mutation")
+    })).rejects.toThrow('Read operation refused: it cannot invoke mutation operation child, because reads never write. Fix: invoke only read operations from a read, or run the mutation from a mutation operation.')
   })
 
   it("rejects children that manage their own transaction or use atomic batches", async () => {

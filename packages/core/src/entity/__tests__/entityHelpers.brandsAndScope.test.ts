@@ -67,7 +67,7 @@ describe("capability checks", () => {
 
   it("requires an enabled capability to be in the manifest", () => {
     expect(messageOf(() => assertEntityCapabilityAvailable({ customCapabilityKey: "other" }, manifest))).toBe(
-      "Required entity capability 'other' is unavailable in the environment manifest.",
+      "Required entity capability 'other' is unavailable in the environment manifest, so the entity cannot run here. Fix: enable the capability in the environment manifest, or remove the requirement.",
     )
     expect(() => assertEntityCapabilityAvailable({ customCapabilityKey: "manage" }, manifest)).not.toThrow()
   })
@@ -77,7 +77,7 @@ describe("capability checks", () => {
   })
 
   it("rejects non-object configurations with the object message", () => {
-    const message = "Invalid capability configuration: expected a CapabilityCheckConfig object."
+    const message = "Invalid capability configuration: expected a CapabilityCheckConfig object. Fix: pass { customCapabilityKey } or { skipCapabilityCheck: true }."
     for (const config of [undefined, null, "abc", 5, true, []]) {
       expect(messageOf(() => assertCapabilityConfigValid(config)), JSON.stringify(config)).toBe(message)
     }
@@ -86,9 +86,9 @@ describe("capability checks", () => {
   it("rejects non-boolean skip flags, contradictory and empty configurations", () => {
     expect(messageOf(() => assertCapabilityConfigValid({ skipCapabilityCheck: "yes" }))).toBe("skipCapabilityCheck must be boolean.")
     expect(messageOf(() => assertCapabilityConfigValid({ skipCapabilityCheck: true, customCapabilityKey: "x" }))).toBe(
-      "Invalid capability configuration: cannot set both skipCapabilityCheck: true and customCapabilityKey.",
+      "Invalid capability configuration: skipCapabilityCheck: true and customCapabilityKey contradict each other. Fix: set only one of them.",
     )
-    const neither = "Invalid capability configuration: must declare customCapabilityKey or set skipCapabilityCheck: true."
+    const neither = "Invalid capability configuration: it declares neither a capability key nor an explicit skip, so the check would be silent. Fix: declare customCapabilityKey or set skipCapabilityCheck: true."
     expect(messageOf(() => assertCapabilityConfigValid({}))).toBe(neither)
     expect(messageOf(() => assertCapabilityConfigValid({ skipCapabilityCheck: false }))).toBe(neither)
     expect(messageOf(() => assertCapabilityConfigValid({ skipCapabilityCheck: undefined }))).toBe(neither)
@@ -100,7 +100,7 @@ describe("capability checks", () => {
     }
     for (const key of ["", "1abc", "-a", "_a", ":a", "a b", "a.b", "a!", "ab$", "!abc", "abc!", " abc", "abc ", "a\nb", 5, null, {}]) {
       expect(messageOf(() => assertCapabilityConfigValid({ customCapabilityKey: key })), JSON.stringify(key)).toBe(
-        `Invalid capability configuration: customCapabilityKey "${String(key)}" is not a valid capability key.`,
+        `Invalid capability configuration: customCapabilityKey "${String(key)}" is not a valid capability key. Fix: use a key that matches the capability key pattern.`,
       )
     }
     expect(() => assertCapabilityConfigValid({ skipCapabilityCheck: false, customCapabilityKey: "x" })).not.toThrow()
@@ -112,7 +112,7 @@ describe("capability checks", () => {
     expect(resolveCapabilityKey({ customCapabilityKey: "manage" })).toStrictEqual({ enabled: true, key: "manage" })
     expect(resolveCapabilityKey({ customCapabilityKey: "manage", skipCapabilityCheck: false })).toStrictEqual({ enabled: true, key: "manage" })
     expect(messageOf(() => resolveCapabilityKey({} as never))).toBe(
-      "Invalid capability configuration: must declare customCapabilityKey or set skipCapabilityCheck: true.",
+      "Invalid capability configuration: it declares neither a capability key nor an explicit skip, so the check would be silent. Fix: declare customCapabilityKey or set skipCapabilityCheck: true.",
     )
   })
 })
@@ -234,9 +234,9 @@ describe("read model definitions", () => {
     expect(messageOf(() => defineReadModelDefinition({ key: "k", sources: [source("a"), source("b")] }))).toBe(
       "Multi-source read model 'k' must declare consistency semantics.",
     )
-    expect(messageOf(() => defineReadModelDefinition({ key: "k", sources: [source("a"), source("a")] }))).toBe("Read model 'k' has duplicate sources.")
+    expect(messageOf(() => defineReadModelDefinition({ key: "k", sources: [source("a"), source("a")] }))).toBe("Read model 'k' lists the same source twice. Fix: list each source once.")
     expect(messageOf(() => defineReadModelDefinition({ key: "k", sources: [source("a"), source("a")], consistency: { kind: "eventual" } }))).toBe(
-      "Read model 'k' has duplicate sources.",
+      "Read model 'k' lists the same source twice. Fix: list each source once.",
     )
     const multi = defineReadModelDefinition({ key: "k", sources: [source("a"), source("b")], consistency: { kind: "bounded-staleness", maxStalenessMs: 50 } })
     expect(multi.consistency).toStrictEqual({ kind: "bounded-staleness", maxStalenessMs: 50 })

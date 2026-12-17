@@ -31,10 +31,10 @@ export function encodeStartAuthority(input: Pick<StartWorkflowInput, "authority"
   if (authority === undefined) return null
   assertIssuedDurableExecutionAuthority(authority, "Workflow authority")
   if (!executionScopesEqual(authority.scope, input.executionScope)) {
-    throw new TenantScopeViolationError("Workflow authority was issued for a different execution scope than the instance", { authorityScope: authority.scope.kind, workflowScope: input.executionScope.kind })
+    throw new TenantScopeViolationError("Workflow refused: its authority was issued for a different execution scope than the instance, so it could run with the wrong privileges. Fix: start the workflow with authority issued from the same scope", { authorityScope: authority.scope.kind, workflowScope: input.executionScope.kind })
   }
   if (authority.definitionVersion !== input.workflowVersion) {
-    throw new WorkflowDefinitionError(`Workflow authority was issued for definition version ${authority.definitionVersion}, but the instance is version ${input.workflowVersion}`)
+    throw new WorkflowDefinitionError(`Workflow authority was issued for definition version ${authority.definitionVersion}, but the instance is version ${input.workflowVersion}. Fix: start the instance with authority issued for the same definition version.`)
   }
   return encodeDurableExecutionAuthority(authority)
 }

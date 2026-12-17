@@ -82,8 +82,8 @@ export function createSavepointScope(host: SavepointScopeHost): SavepointScope {
     // Everything below is refused before the first statement: a step that cannot be proven or that has no budget never opens one.
     assertExecutionActive(operation.signal, operation.deadline, operation.services.clock)
     const provider = operation.persistence
-    if (!supportsSavepoints(provider)) throw new UnsupportedCapabilityError("The operation's transaction cannot prove savepoints (the provider does not declare transaction.savepoint as proven inside a transaction)")
-    if (operation.nestingDepth + 1 > operation.executionBudget.maxNestingDepth) throw new ConfigurationError(`Savepoint nesting depth exceeds ${operation.executionBudget.maxNestingDepth}`)
+    if (!supportsSavepoints(provider)) throw new UnsupportedCapabilityError("The operation's transaction cannot prove savepoints (the provider does not declare transaction.savepoint as proven inside a transaction). Fix: bind a provider that proves savepoints (PostgreSQL or MySQL), or do not use savepoints on this datasource")
+    if (operation.nestingDepth + 1 > operation.executionBudget.maxNestingDepth) throw new ConfigurationError(`Savepoint refused: nesting depth exceeds the execution budget of ${operation.executionBudget.maxNestingDepth}. Fix: flatten the nested savepoints, or raise executionBudget.maxNestingDepth.`)
     if (typeof step !== "function") throw new TypeError("savepoint requires a step function")
 
     const mark = operation.effects.mark()

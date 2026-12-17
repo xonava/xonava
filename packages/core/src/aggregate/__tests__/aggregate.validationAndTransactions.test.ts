@@ -9,8 +9,8 @@ const rejects = (value: unknown, message: string) => expect(() => compileAggrega
 
 describe("compileAggregate validation", () => {
   it("validates key and version", () => {
-    for (const v of [null, undefined, "x", 5]) rejects(v, "Aggregate key is invalid")
-    for (const key of ["", "-a", "a b", "a".repeat(201), 5]) rejects(def({ key }), "Aggregate key is invalid")
+    for (const v of [null, undefined, "x", 5]) rejects(v, "Aggregate key must be a non-empty string")
+    for (const key of ["", "-a", "a b", "a".repeat(201), 5]) rejects(def({ key }), "Aggregate key must be a non-empty string")
     for (const version of [0, -1, 1.5, Number.NaN]) rejects(def({ version }), "Aggregate version must be a positive safe integer")
     expect(compileAggregate(def({ key: "a".repeat(200) })).key).toHaveLength(200)
   })
@@ -42,8 +42,8 @@ describe("compileAggregate validation", () => {
     rejects(def({ invariants: [{ ...ok, key: 5 }] }), k)
     rejects(def({ invariants: [ok, ok] }), k)
     rejects(def({ invariants: [ok, { ...ok, key: "other" }, { ...ok, key: "inv" }] }), k)
-    rejects(def({ invariants: [{ ...ok, phase: "during" }] }), 'Aggregate invariant "inv" is invalid')
-    rejects(def({ invariants: [{ ...ok, check: "no" }] }), 'Aggregate invariant "inv" is invalid')
+    rejects(def({ invariants: [{ ...ok, phase: "during" }] }), 'Aggregate invariant "inv" must have a non-empty key and a check function')
+    rejects(def({ invariants: [{ ...ok, check: "no" }] }), 'Aggregate invariant "inv" must have a non-empty key and a check function')
     for (const phase of ["before", "after", "both"]) expect(compileAggregate(def({ invariants: [{ ...ok, phase }] })).invariants[0]!.phase).toBe(phase)
   })
   it("returns a frozen compiled definition recognised only by identity", () => {
@@ -68,8 +68,8 @@ describe("aggregate snapshots", () => {
   const run = (value: unknown) => assertAggregateInvariants(compiled, value as never, "before")
   it("requires a record with exactly the declared members", () => {
     for (const v of [null, undefined, "x", 5, [1, 2]]) expect(() => run(v)).toThrow(new ConfigurationError("Aggregate snapshot must be a record"))
-    expect(() => run({ a: 1 })).toThrow(new ConfigurationError('Aggregate snapshot is missing member "b"'))
-    expect(() => run({ a: 1, b: 2, c: 3 })).toThrow(new ConfigurationError('Aggregate snapshot contains undeclared member "c"'))
+    expect(() => run({ a: 1 })).toThrow(new ConfigurationError('Aggregate snapshot refused: it is missing member "b", so its invariants cannot be judged. Fix: load every declared member before evaluating.'))
+    expect(() => run({ a: 1, b: 2, c: 3 })).toThrow(new ConfigurationError('Aggregate snapshot refused: it contains member "c", which the aggregate does not declare. Fix: declare the member on the aggregate, or remove it from the snapshot.'))
   })
   it("deep-freezes copies of primitive, array and plain-record members", () => {
     const input = { a: 5, b: { list: [1, { x: "y" }], nul: null } }
@@ -138,7 +138,7 @@ describe("aggregate invariants", () => {
     const c = compileAggregate({ key: "t", version: 1, members: ["x"], invariants: [{ key: "bad", phase: "both", check: () => { throw cause } }] })
     try { assertAggregateInvariants(c, { x: 1 }, "before") } catch (e) {
       expect(e).toBeInstanceOf(ConfigurationError)
-      expect((e as Error).message).toBe('Aggregate invariant "bad" threw during evaluation')
+      expect((e as Error).message).toBe('Aggregate invariant "bad" threw during evaluation, so the aggregate is refused. Fix: make the invariant return a result and never throw; the cause holds the original error.')
       expect((e as Error).cause).toBe(cause)
       return
     }

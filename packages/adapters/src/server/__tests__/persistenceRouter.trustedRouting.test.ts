@@ -16,7 +16,7 @@ describe("TrustedPersistenceRouter", () => {
     const router = new TrustedPersistenceRouter({ primary: { capabilities, resolve: async () => ({ scope: tenantB }) as never } })
     const failure = router.resolve({ source: "primary", scope: tenantA, access: "read", consistency: "strong" } as never)
     await expect(failure).rejects.toBeInstanceOf(ConfigurationError)
-    await expect(failure).rejects.toThrow("Datasource 'primary' returned a provider for a different execution scope.")
+    await expect(failure).rejects.toThrow("Datasource 'primary' returned a provider for a different execution scope than the request, so rows of another scope could be read. Fix: make the datasource resolver return a provider scoped to the requested scope.")
   })
 
   it("rejects a binding that returns no provider, or a provider without a valid scope, as a ConfigurationError", async () => {

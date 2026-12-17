@@ -20,20 +20,23 @@ describe("resolving CRUD routes from compiled bindings", () => {
   })
 
   it("requires a binding for an enabled route and refuses one for a disabled route", () => {
-    expect(() => resolveCrudRoutes(resource({ routeBindings: bindings("/orders", ["list", "detail", "create", "update"]) }))).toThrow(new ConfigurationError('Module "shop.orders" route "delete": the entity enables this route but no route binding is given.'))
-    expect(() => resolveCrudRoutes(resource({ input: { routes: { delete: false } } }))).toThrow(new ConfigurationError('Module "shop.orders" route "delete": the entity disables this route but a route binding is given.'))
+    expect(() => resolveCrudRoutes(resource({ routeBindings: bindings("/orders", ["list", "detail", "create", "update"]) }))).toThrow(new ConfigurationError('Module "shop.orders" route "delete": the entity enables this route but no route binding is given, so it cannot be documented. Fix: add a route binding for this route.'))
+    expect(() => resolveCrudRoutes(resource({ input: { routes: { delete: false } } }))).toThrow(new ConfigurationError('Module "shop.orders" route "delete": the entity disables this route but a route binding is given, so the route would document something never served. Fix: remove the route binding or enable the route on the entity.'))
     expect(resolveCrudRoutes(resource({ input: { routes: { delete: false } }, routeBindings: bindings("/orders", ["list", "detail", "create", "update"]) }))).toHaveLength(4)
   })
 
   it("refuses a binding the handler would not serve", () => {
     const only = (action: "list" | "detail" | "create" | "update" | "delete", overrides: Parameters<typeof binding>[2]) => resource({ routeBindings: { ...bindings("/orders"), [action]: binding(action, "/orders", overrides) } })
-    expect(() => resolveCrudRoutes(only("create", { method: "PUT" }))).toThrow('route "create": route binding "route.create" uses PUT, but the handler answers POST.')
-    expect(() => resolveCrudRoutes(only("list", { transport: "grpc" as never }))).toThrow('route binding "route.list" is not an HTTP route.')
-    expect(() => resolveCrudRoutes(only("list", { exposure: "internal" as never }))).toThrow('route binding "route.list" has an unknown exposure.')
-    for (const action of ["list", "detail", "create", "update", "delete"] as const) {
-      expect(() => resolveCrudRoutes(only(action, { exposure: "public" }))).toThrow(new ConfigurationError(`Module "shop.orders" route "${action}": route binding "route.${action}" is public; CRUD routes require an authenticated route because list and detail need the caller's ABAC policy set, and anonymous reads are not supported.`))
+    expect(() => resolveCrudRoutes(only("create", { method: "PUT" }))).toThrow('route "create": route binding "route.create" uses PUT, but the handler answers POST, so the document would describe a method the handler refuses. Fix: change the route binding method to POST.')
+    expect(() => resolveCrudRoutes(only("list", { transport: "grpc" as never }))).toThrow('route binding "route.list" is not an HTTP route, and OpenAPI documents only HTTP routes. Fix: bind this route over the HTTP transport.')
+    expect(() => resolveCrudRoutes(only("list", { exposure: "internal" as never }))).toThrow('route binding "route.list" has an unknown exposure, so its access cannot be documented. Fix: set the exposure to "authenticated" or "public".')
+    for (const action of ["list", "detail"] as const) {
+      expect(() => resolveCrudRoutes(only(action, { exposure: "public" }))).toThrow(new ConfigurationError(`Module "shop.orders" route "${action}": route binding "route.${action}" is public, but the entity declares no public ${action} read (publicRead.${action}), so an anonymous read would be unauthorized. Fix: declare publicRead.${action} on the entity, or make the route binding authenticated.`))
     }
-    expect(() => resolveCrudRoutes(only("detail", { operationKey: "other.detail" }))).toThrow('is bound to operation "other.detail", but the handler runs "shop.orders.detail".')
+    for (const action of ["create", "update", "delete"] as const) {
+      expect(() => resolveCrudRoutes(only(action, { exposure: "public" }))).toThrow(new ConfigurationError(`Module "shop.orders" route "${action}": route binding "route.${action}" is public; only list and detail can be public, a write needs an authenticated route. Fix: change the route binding exposure to authenticated.`))
+    }
+    expect(() => resolveCrudRoutes(only("detail", { operationKey: "other.detail" }))).toThrow('is bound to operation "other.detail", but the handler runs "shop.orders.detail", so the document would describe another operation. Fix: bind the route to the operation the handler runs.')
   })
 
   it("requires record routes to end in the id the handler reads", () => {

@@ -1,0 +1,136 @@
+import { ConfigurationError } from "@xonava/core/domain"
+import { compileContractSchema } from "./contractSchema"
+import { routeErrorShapes, successHeaders, type ErrorShape } from "./errorResponses"
+import { validateJsonSchema, type JsonSchema } from "@xonava/core/serialization"
+import { idempotencyParameter, ifMatchParameter, sortParameters } from "./parameters"
+import { isRouteContract, pathTemplateNames, routeErrorContext, type RouteContract } from "./routeContract"
+import type { OpenApiJson, OpenApiJsonObject, OpenApiOperationInput } from "./types"
+
+type Mutable = Record<string, OpenApiJson>
+
+/** One declared route as the generator plans it: the contract, the key of its route binding and the error responses it has. */
+export interface PlannedRoute {
+  readonly contract: RouteContract
+  readonly routeKey: string | undefined
+  readonly shapes: readonly ErrorShape[]
+}
+
+function fail(contract: RouteContract, message: string): never {
+  throw new ConfigurationError(`Route contract "${contract.operationId}": ${message.replace(/\.$/, "")}. Fix: make the route binding and the route contract declare the same method, path, exposure and parameters.`)
+}
+
+/** `/orders/:id` (a route binding) as `/orders/{id}` (a document path). */
+function templated(pathTemplate: string): string {
+  return pathTemplate.replaceAll(/:([A-Za-z_][A-Za-z0-9_]*)/g, "{$1}")
+}
+
+/**
+ * Plans a declared route: only a contract made by `defineRouteContract` is documented, and when the route's compiled binding is
+ * given it must serve exactly what the contract says (an HTTP route with the contract's method, path and exposure).
+ */
+export function planRoute(input: OpenApiOperationInput): PlannedRoute {
+  const contract: unknown = isRouteContract(input) ? input : (input as { contract?: unknown } | null)?.contract
+  if (!isRouteContract(contract)) throw new ConfigurationError("An OpenAPI operation must be a route contract made by defineRouteContract() (a copy, a deserialized object or a cast is refused).")
+  const binding = isRouteContract(input) ? undefined : input.binding
+  let routeKey = contract.routeKey
+  if (binding !== undefined) {
+    if (binding.transport !== "http") fail(contract, `route binding "${binding.routeKey}" is not an HTTP route.`)
+    if (binding.method.toUpperCase() !== contract.method) fail(contract, `route binding "${binding.routeKey}" uses ${binding.method.toUpperCase()}, but the contract declares ${contract.method}.`)
+    if (templated(binding.pathTemplate) !== contract.path) fail(contract, `route binding "${binding.routeKey}" serves "${binding.pathTemplate}", but the contract declares "${contract.path}".`)
+    if (binding.exposure !== contract.exposure) fail(contract, `route binding "${binding.routeKey}" is ${binding.exposure}, but the contract declares ${contract.exposure}.`)
+    if (routeKey !== undefined && routeKey !== binding.routeKey) fail(contract, `routeKey "${routeKey}" is not the key of its route binding "${binding.routeKey}".`)
+    routeKey = binding.routeKey
+  }
+  return { contract, routeKey, shapes: routeErrorShapes(routeErrorContext(contract)) }
+}
+
+function checked(contract: RouteContract, schema: OpenApiJsonObject, value: unknown, where: string): void {
+  let problems: string[]
+  try { problems = validateJsonSchema(schema as JsonSchema, value, { resolve: () => undefined }) } catch (error) { return fail(contract, `${where} cannot be checked: ${error instanceof Error ? error.message : String(error)}`) }
+  if (problems.length > 0) fail(contract, `${where} does not match its schema: ${problems.join("; ")}`)
+}
+
+/** The examples of a contract, checked against the schemas they illustrate: an example that does not match fails generation. */
+function describeExamples(contract: RouteContract, schemas: { readonly params: Mutable; readonly query: Mutable; readonly body: OpenApiJsonObject | undefined; readonly output: OpenApiJsonObject }): {
+  readonly parameters: Record<string, Mutable>
+  readonly body: Mutable
+  readonly response: Mutable
+} {
+  const parameters: Record<string, Mutable> = {}
+  const body: Mutable = {}
+  const response: Mutable = {}
+  for (const example of contract.examples) {
+    const label = (part: string): string => `example "${example.name}" ${part}`
+    const meta = example.summary === undefined ? {} : { summary: example.summary }
+    for (const [group, schemaOf] of [["params", schemas.params], ["query", schemas.query]] as const) {
+      const values = example.request?.[group]
+      if (values === undefined) continue
+      for (const [name, value] of Object.entries(values)) {
+        if (!Object.hasOwn(schemaOf, name)) fail(contract, `${label(group)} names "${name}", which the contract does not declare.`)
+        checked(contract, schemaOf[name] as OpenApiJsonObject, value, label(`${group}.${name}`))
+        ;(parameters[`${group}:${name}`] ??= {})[example.name] = { ...meta, value: value as OpenApiJson }
+      }
+    }
+    if (example.request?.body !== undefined) {
+      if (schemas.body === undefined) fail(contract, `${label("body")} is given, but the contract takes no body.`)
+      checked(contract, schemas.body, example.request.body, label("body"))
+      body[example.name] = { ...meta, value: example.request.body as OpenApiJson }
+    }
+    if (example.response !== undefined) {
+      checked(contract, schemas.output, example.response, label("response"))
+      response[example.name] = { ...meta, value: example.response as OpenApiJson }
+    }
+  }
+  return { parameters, body, response }
+}
+
+/** The operation of a planned route, as the document carries it. `security` is the document's requirement for authenticated routes. */
+export function buildRouteOperation(planned: PlannedRoute, security: readonly OpenApiJson[], seenOperations: Set<string>): OpenApiJsonObject {
+  const { contract } = planned
+  const { operationId } = contract
+  if (seenOperations.has(operationId)) fail(contract, `the operation id is used by two routes.`)
+  seenOperations.add(operationId)
+  const params: Mutable = {}
+  for (const name of pathTemplateNames(operationId, contract.path)) params[name] = compileContractSchema(contract.params[name]!, operationId, `params.${name}`)
+  const query: Mutable = {}
+  for (const name of Object.keys(contract.query)) query[name] = compileContractSchema(contract.query[name]!, operationId, `query.${name}`)
+  const body = contract.body === undefined ? undefined : compileContractSchema(contract.body, operationId, "body")
+  const output = compileContractSchema(contract.output, operationId, "output")
+  const examples = describeExamples(contract, { params, query, body, output })
+  const withExamples = (key: string): Mutable => (examples.parameters[key] === undefined ? {} : { examples: examples.parameters[key]! })
+
+  const parameters: OpenApiJson[] = []
+  for (const name of Object.keys(params)) parameters.push({ name, in: "path", required: true, schema: params[name]!, ...withExamples(`params:${name}`) })
+  for (const name of Object.keys(query)) {
+    const required = !contract.query[name]!.isOptional
+    parameters.push({
+      name, in: "query", required, schema: query[name]!, ...withExamples(`query:${name}`),
+      ...(required ? { "x-xonava-missing-response": { status: 400, code: "VALIDATION_ERROR" } } : {}),
+    })
+  }
+  if (contract.idempotency === "required") parameters.push(idempotencyParameter(true))
+  if (contract.versioned) parameters.push(ifMatchParameter())
+  sortParameters(parameters)
+
+  const responses: Mutable = {
+    [String(contract.successStatus)]: {
+      description: "The operation succeeded.",
+      headers: successHeaders(),
+      content: { "application/json": { schema: output, ...(Object.keys(examples.response).length === 0 ? {} : { examples: examples.response }) } },
+    },
+  }
+  for (const shape of planned.shapes) responses[String(shape.status)] = { $ref: `#/components/responses/${shape.name}` }
+  const csrf = contract.csrf ? "Requires a valid CSRF token, as the application's `assertValidCsrf` defines it." : undefined
+  const description = [contract.description, csrf].filter((part): part is string => part !== undefined).join(" ")
+  return {
+    operationId,
+    summary: contract.summary ?? operationId,
+    ...(description === "" ? {} : { description }),
+    tags: [...contract.tags],
+    parameters,
+    ...(body === undefined ? {} : { requestBody: { required: true, content: { "application/json": { schema: body, ...(Object.keys(examples.body).length === 0 ? {} : { examples: examples.body }) } } } }),
+    responses,
+    security: contract.exposure === "public" ? [] : security,
+    ...(planned.routeKey === undefined ? {} : { "x-xonava-route": planned.routeKey }),
+  }
+}

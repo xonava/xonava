@@ -226,7 +226,7 @@ export function createAuthorizedRepository<TRow extends Record<string, unknown>,
         if (!versionField) {
           throw new ConfigurationError(
             `Entity "${args.entity.name}" has no versionField declared. ` +
-            "Add versionField to the entity descriptor to use expectedVersion.",
+            "Fix: add versionField to the entity descriptor to use expectedVersion.",
           )
         }
         pkFilter = Predicate.and(pkFilter, Predicate.eq(versionField, options.expectedVersion))

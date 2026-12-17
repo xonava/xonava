@@ -55,9 +55,9 @@ describe("framework schema helpers", () => {
 
   it("names the missing table, the missing migrations, or passes", () => {
     const required = ["0001_a", "0002_b", "0003_c"]
-    configurationError(() => assertAppliedFrameworkMigrations("PostgreSQL", "public.xonava_schema_version", required, null), "PostgreSQL framework schema version table public.xonava_schema_version is missing; apply the reference migrations (missing: 0001_a, 0002_b, 0003_c)")
-    configurationError(() => assertAppliedFrameworkMigrations("MySQL", "xonava_schema_version", required, ["0001_a"]), "MySQL framework schema is missing reference migrations: 0002_b, 0003_c (not recorded in xonava_schema_version)")
-    configurationError(() => assertAppliedFrameworkMigrations("D1", "v", required, []), "D1 framework schema is missing reference migrations: 0001_a, 0002_b, 0003_c (not recorded in v)")
+    configurationError(() => assertAppliedFrameworkMigrations("PostgreSQL", "public.xonava_schema_version", required, null), "PostgreSQL framework schema version table public.xonava_schema_version is missing, so the schema version cannot be verified (missing: 0001_a, 0002_b, 0003_c). Fix: apply the reference migrations.")
+    configurationError(() => assertAppliedFrameworkMigrations("MySQL", "xonava_schema_version", required, ["0001_a"]), "MySQL framework schema is missing reference migrations: 0002_b, 0003_c (not recorded in xonava_schema_version). Fix: apply the reference migrations.")
+    configurationError(() => assertAppliedFrameworkMigrations("D1", "v", required, []), "D1 framework schema is missing reference migrations: 0001_a, 0002_b, 0003_c (not recorded in v). Fix: apply the reference migrations.")
     expect(() => assertAppliedFrameworkMigrations("D1", "v", required, ["0003_c", "9999_later", "0001_a", "0002_b"])).not.toThrow()
   })
 })

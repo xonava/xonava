@@ -22,7 +22,7 @@ describe("operation definition validation branches", () => {
     [{ key: "x", kind: "read", exposure: "public", atomicity: { kind: "standard", mode: "bad" }, execute }, "mode"],
     [{ key: "x", kind: "read", exposure: "public", atomicity: { kind: "weird" }, execute }, "kind"],
     [{ key: "x", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, authorization: { authorize: async () => ({ allowed: true }) } }, "prepare"],
-    [{ key: "x", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, authorization: { authorize: async () => ({ allowed: true }) }, prepare: async () => ({}), execute }, "cannot define execute"],
+    [{ key: "x", kind: "mutation", idempotency: { mode: "forbidden" }, atomicity: { kind: "atomic-batch" }, authorization: { authorize: async () => ({ allowed: true }) }, prepare: async () => ({}), execute }, 'Atomic-batch operation x refused: it defines execute, but a batch is driven by prepare. Fix: replace execute with atomicBatch.prepare.'],
   ] as const)("rejects invalid definition %#", (definition, message) => expect(() => validateOperationDefinition(definition as never)).toThrow(message))
 
   it("rejects audit, outbox, and runtime capability combinations", () => {

@@ -12,7 +12,7 @@ import { guardIo, type IoGuardBinding } from "../operation/ioGuard"
 import { IO_PORT_SPECS } from "../operation/ioPorts"
 import type { AtomicBatchPreparationContext, OperationDefinition } from "../operation/operationDefinition"
 import type { AtomicBatchCommand, PersistenceProvider } from "../persistence"
-import { DEFAULT_ADMIN_TIMEOUT_MS, MAX_ADMIN_TIMEOUT_MS, checkJobPorts, checkOutboxPorts, checkWorkflowPorts, type AdminBatchPlan, type AdminJobPorts, type AdminOutboxPorts, type AdminWorkflowPorts, type OperationsConfig } from "./config"
+import { DEFAULT_ADMIN_TIMEOUT_MS, MAX_ADMIN_TIMEOUT_MS, SCHEMA_ADMIN_IO, checkJobPorts, checkOutboxPorts, checkSchemaPorts, checkWorkflowPorts, type AdminBatchPlan, type AdminJobPorts, type AdminOutboxPorts, type AdminSchemaPorts, type AdminWorkflowPorts, type OperationsConfig } from "./config"
 import type { AdminAction, AdminActionName, AdminChangeResult, AdminJobScope, AdminPage, AdminPruneResult, AdminResult, JobView, OutboxView, WorkflowView } from "./types"
 import { DESTRUCTIVE_ADMIN_ACTIONS, isDestructiveAdminAction, parseAdminAction } from "./validate"
 import { PRUNE_ADMIN_ACTIONS, runPruneInBatches } from "./pruneBatches"
@@ -66,7 +66,7 @@ function planned<T>(run: Run, plan: AdminBatchPlan<T>): T {
 }
 
 function batchPlanners<T>(planners: T | undefined, what: string): T {
-  if (planners === undefined) throw new ConfigurationError(`The operations config plans no ${what}; the action is unavailable`)
+  if (planners === undefined) throw new ConfigurationError(`The operations config plans no ${what}, so the action is unavailable. Fix: add ${what} to the operations config.`)
   return planners
 }
 
@@ -119,8 +119,8 @@ function leaseLive(job: { readonly leaseOwner: string | null; readonly leaseExpi
   return job.leaseOwner !== null && job.leaseExpiresAt !== null && job.leaseExpiresAt.getTime() > now.getTime()
 }
 
-function noPorts(group: string): never { throw new ConfigurationError(`The operations config exposes no ${group} ports`) }
-function noPort(name: string): never { throw new ConfigurationError(`The operations config exposes no ${name}`) }
+function noPorts(group: string): never { throw new ConfigurationError(`The operations config exposes no ${group} ports, so the action is unavailable. Fix: add the ${group} ports to the operations config.`) }
+function noPort(name: string): never { throw new ConfigurationError(`The operations config exposes no ${name}, so the action is unavailable. Fix: add ${name} to the operations config.`) }
 
 type Handler<K extends AdminActionName> = (action: Extract<AdminAction, { action: K }>, config: OperationsConfig, run: Run) => Promise<AdminResult>
 type Handlers = { readonly [K in AdminActionName]: Handler<K> }
@@ -129,7 +129,13 @@ function jobPorts(config: OperationsConfig, run: Run): AdminJobPorts { return ch
 function workflowPorts(config: OperationsConfig, run: Run): AdminWorkflowPorts { return checkWorkflowPorts((config.workflows ?? noPorts("workflow")).bind(run.persistence)) }
 function outboxPorts(config: OperationsConfig, run: Run): AdminOutboxPorts { return checkOutboxPorts((config.outbox ?? noPorts("outbox")).bind(run.persistence)) }
 
+function schemaPorts(config: OperationsConfig): AdminSchemaPorts { return checkSchemaPorts(config.schema ?? noPorts("schema")) }
+
 const handlers: Handlers = {
+  // The migrator runs on a connection of its own, so a schema change never joins the operation's transaction. The audit record of
+  // `schema.apply` is written after the change, in the operation's transaction (see docs/reference/cli.md, "Audit").
+  async "schema.status"(_action, config, run) { return guard(schemaPorts(config), SCHEMA_ADMIN_IO, run).status() },
+  async "schema.apply"(_action, config, run) { return guard(schemaPorts(config), SCHEMA_ADMIN_IO, run).apply() },
   async "jobs.list"(action, config, run) {
     const ports = jobPorts(config, run)
     const page = validateAdminPage(action)
@@ -300,11 +306,11 @@ const handlers: Handlers = {
   },
 }
 
-const RESOURCE_TYPES: Readonly<Record<string, string>> = Object.freeze({ jobs: "job", workflows: "workflow", outbox: "outbox" })
+const RESOURCE_TYPES: Readonly<Record<string, string>> = Object.freeze({ schema: "framework-schema", jobs: "job", workflows: "workflow", outbox: "outbox" })
 
 function resourceId(action: AdminAction): string {
   const record = action as unknown as Record<string, unknown>
-  return String(record.jobId ?? record.instanceId ?? record.messageId ?? `retention:${action.action}`)
+  return String(record.jobId ?? record.instanceId ?? record.messageId ?? (action.action.startsWith("schema.") ? "framework-schema" : `retention:${action.action}`))
 }
 
 /** What the audit record keeps of the request: the action's own fields, without the confirmation flag. */
@@ -318,9 +324,9 @@ function definitionFor(name: AdminActionName, config: OperationsConfig): Operati
   const destructive = DESTRUCTIVE_ADMIN_ACTIONS.includes(name)
   const resourceType = RESOURCE_TYPES[name.split(".")[0]!]!
   const authorization = { authorize: async ({ operation, input }: { operation: import("../operation/operationContext").AuthorizationOperationContext; input: AdminAction }) => config.authorize({ action: input, operation }) }
-  const group = name.split(".")[0] as "jobs" | "workflows" | "outbox"
+  const group = name.split(".")[0] as "schema" | "jobs" | "workflows" | "outbox"
   const runOf = (context: { readonly request?: RequestContext | undefined; readonly signal: AbortSignal; readonly deadline: ExecutionDeadline; readonly persistence: unknown; readonly services: { readonly clock: { now(): Date } } }, plan?: AtomicBatchCommand[]): Run => {
-    if (context.request === undefined) throw new ConfigurationError("An admin action runs only under an operator request")
+    if (context.request === undefined) throw new ConfigurationError("Admin action refused: it needs an operator request to attribute it. Fix: run the action through the operator transport with an authenticated request context.")
     const clock = context.services.clock
     return { request: context.request, io: { signal: context.signal, deadline: context.deadline }, binding: { clock, io: { signal: context.signal, deadline: context.deadline } }, deadline: context.deadline, now: () => clock.now(), persistence: destructive && plan === undefined ? context.persistence as PersistenceProvider : config.environment.persistence, ...(plan === undefined ? {} : { plan }) }
   }
@@ -340,10 +346,12 @@ function definitionFor(name: AdminActionName, config: OperationsConfig): Operati
     audit: { ...audit, auditGuarantee: "atomic" },
     execute: ({ operation, input }) => {
       // Ports that are not on this operation's transaction would write apart from the audit record: the batch fallback below is their only way.
-      if (!config[group]!.joinsOperationTransaction) throw new ConfigurationError(unjoinedPortsMessage(group, name))
+      if (group !== "schema" && !config[group]!.joinsOperationTransaction) throw new ConfigurationError(unjoinedPortsMessage(group, name))
       return perform(input, operation)
     },
-    ...(config[group]?.atomicBatch === true ? {
+    // The schema migrator has no planned commands: on a provider without interactive transactions (D1) the apply runs when the batch
+    // is prepared, and the batch then carries the audit record alone.
+    ...(group === "schema" || (config[group]?.atomicBatch === true) ? {
       // A persistence provider without interactive transactions commits the planned commands and the audit record as one batch.
       atomicBatch: {
         commands: "semantic" as const,
@@ -359,10 +367,14 @@ function definitionFor(name: AdminActionName, config: OperationsConfig): Operati
 }
 
 function requirePorts(config: OperationsConfig, action: AdminAction): void {
+  if (action.action === "schema.status" || action.action === "schema.apply") {
+    if (config.schema === undefined) throw new ConfigurationError(`The operations config exposes no schema migrator; ${action.action} is unavailable. Fix: pass a schema migrator in the operations config.`)
+    return
+  }
   const group = action.action.split(".")[0] as "jobs" | "workflows" | "outbox"
   const binding = config[group]
   const noun = group.replace(/s$/, "")
-  if (binding === undefined) throw new ConfigurationError(`The operations config exposes no ${noun} ports; ${action.action} is unavailable`)
+  if (binding === undefined) throw new ConfigurationError(`The operations config exposes no ${noun} ports, so ${action.action} is unavailable. Fix: add the ${noun} ports to the operations config.`)
   // The environment's own persistence only shows which optional ports exist; the action binds to its operation's persistence.
   const probe = (): Record<string, unknown> => binding.bind(config.environment.persistence) as unknown as Record<string, unknown>
   const retention: Partial<Record<AdminActionName, readonly [string, string]>> = {
@@ -371,13 +383,13 @@ function requirePorts(config: OperationsConfig, action: AdminAction): void {
   }
   if (action.action === "workflows.migrate") {
     const probed = probe()
-    if (probed.registry === undefined) throw new ConfigurationError("The operations config exposes no workflow registry; workflows.migrate is unavailable")
-    if (binding.joinsOperationTransaction && typeof (probed.admin as { migrateVersion?: unknown }).migrateVersion !== "function") throw new ConfigurationError("The operations config exposes no workflow migration port; workflows.migrate is unavailable")
+    if (probed.registry === undefined) throw new ConfigurationError("The operations config exposes no workflow registry, so workflows.migrate is unavailable. Fix: add the workflow registry to the operations config.")
+    if (binding.joinsOperationTransaction && typeof (probed.admin as { migrateVersion?: unknown }).migrateVersion !== "function") throw new ConfigurationError("The operations config exposes no workflow migration port, so workflows.migrate is unavailable. Fix: use workflow admin ports that implement migrateVersion.")
   }
   const needed = retention[action.action]
   // A planned prune reads and deletes through its planner, not through a retention port.
   const planned = !binding.joinsOperationTransaction && binding.atomicBatch === true && BATCH_PLANNERS[action.action] !== undefined
-  if (needed !== undefined && !planned && probe()[needed[0]] === undefined) throw new ConfigurationError(`The operations config exposes no ${needed[1]}; ${action.action} is unavailable`)
+  if (needed !== undefined && !planned && probe()[needed[0]] === undefined) throw new ConfigurationError(`The operations config exposes no ${needed[1]}, so ${action.action} is unavailable. Fix: add the ${needed[1]} to the operations config.`)
   if (isDestructiveAdminAction(action) && !binding.joinsOperationTransaction) {
     const planner = BATCH_PLANNERS[action.action]
     const planners = binding.atomicBatch === true && planner !== undefined ? (probe().batch as Record<string, unknown> | undefined) : undefined
@@ -404,8 +416,8 @@ const BATCH_PLANNERS: Partial<Readonly<Record<AdminActionName, string>>> = Objec
 
 function unjoinedPortsMessage(group: string, action: string, planning = false): string {
   const noun = group.replace(/s$/, "")
-  if (planning) return `The ${noun} ports of this operations config plan no atomic batch for ${action}, so it could not commit atomically with its audit record; it is refused. Only an action with a planner can run on ports that are not on the operation's transaction.`
-  return `The ${noun} ports of this operations config do not join the operation's transaction, so ${action} could not commit atomically with its audit record; it is refused. Bind the stores to the operation's persistence (see the adapter's operation binding).`
+  if (planning) return `The ${noun} ports of this operations config plan no atomic batch for ${action}, so it could not commit atomically with its audit record; it is refused. Fix: bind the stores to the operation's persistence (see the adapter's operation binding), or run an action that has a planner.`
+  return `The ${noun} ports of this operations config do not join the operation's transaction, so ${action} could not commit atomically with its audit record; it is refused. Fix: bind the stores to the operation's persistence (see the adapter's operation binding).`
 }
 
 /**

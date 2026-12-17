@@ -61,7 +61,7 @@ describe("durable execution authority format", () => {
 
   it.each([
     ["non-object", 1, /object/],
-    ["wrong format", { format: "x" }, /format is invalid/],
+    ["wrong format", { format: "x" }, 'Execution authority refused: the stored value is not in the authority format, so it cannot be trusted. Fix: re-enqueue the record from a trusted operation so it gets fresh authority.'],
     ["unknown future version", { ...mutable(testAuthority(TENANT_A)), formatVersion: 2 }, /version 2 is not supported/],
     ["unknown field", { ...mutable(testAuthority(TENANT_A)), extra: 1 }, /unknown field "extra"/],
     ["bad scope id", { ...mutable(testAuthority(TENANT_A)), scopeId: "nope" }, /scope identity/],

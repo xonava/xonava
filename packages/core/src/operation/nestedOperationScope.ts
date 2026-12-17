@@ -95,8 +95,8 @@ export function trackNestedInvocations(
       }
     },
     assertSettled: (key) => {
-      if (pending.size > 0) throw new ConfigurationError(`Operation ${key} returned before its nested operations completed.`)
-      if (failed) throw new ConfigurationError(`Operation ${key} cannot complete after a nested operation failed.`)
+      if (pending.size > 0) throw new ConfigurationError(`Operation ${key} returned before its nested operations completed, so their writes could outlive it. Fix: await every nested invoke() before the operation returns.`)
+      if (failed) throw new ConfigurationError(`Operation ${key} cannot complete after a nested operation failed, because a failed child always fails its parent. Fix: let the error propagate, or run the child in a savepoint and handle its failure.`)
     },
     abandon: async () => {
       open = false

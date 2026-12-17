@@ -22,16 +22,13 @@ const spy = vi.hoisted(() => ({
   anonymous: false,
 }))
 
-vi.mock("../../handleFrameworkCoreError", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../handleFrameworkCoreError")>()
+vi.mock("../../requestErrorReporter", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../requestErrorReporter")>()
   return {
     ...actual,
-    createFrameworkErrorHandler: (options?: Parameters<typeof actual.createFrameworkErrorHandler>[0]) => {
-      const inner = actual.createFrameworkErrorHandler(options)
-      return (error: unknown, metadata?: Parameters<typeof inner>[1]) => {
-        spy.errors.push(error)
-        return inner(error, metadata)
-      }
+    frameworkErrorResponse: (error: unknown, request: Request, metadata?: Parameters<typeof actual.frameworkErrorResponse>[2]) => {
+      spy.errors.push(error)
+      return actual.frameworkErrorResponse(error, request, metadata)
     },
   }
 })
@@ -100,7 +97,7 @@ describe("detail route availability", () => {
 
   it("requires the detail route binding when the route is enabled", () => {
     const base = canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: "tenant-1" }), MODULE_KEY)
-    expect(() => setup({ options: { requestNormalization: { ...base, routeBindings: {} } } })).toThrow(new ConfigurationError(`CRUD handler for "${MODULE_KEY}" has no route binding "detail"`))
+    expect(() => setup({ options: { requestNormalization: { ...base, routeBindings: {} } } })).toThrow(new ConfigurationError(`CRUD handler for "${MODULE_KEY}" has no route binding "detail", so no request can reach it. Fix: add a route binding with that key to the normalization, or disable the route.`))
     expect(() => setup()).not.toThrow()
   })
 })

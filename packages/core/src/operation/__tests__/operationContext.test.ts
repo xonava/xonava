@@ -128,7 +128,7 @@ describe("operation context boundaries", () => {
     const tenantB = createTenantScopedPersistenceProvider(createProvider(), "tenant-b")
     const operation = createOperationRunContext(createOperationContext({ persistence: tenantA, runtimeCapabilities }))
 
-    expect(() => operation.withPersistence(tenantB as unknown as typeof tenantA)).toThrow("Cannot replace tenant-scoped persistence")
+    expect(() => operation.withPersistence(tenantB as unknown as typeof tenantA)).toThrow('Persistence replacement refused: the replacement is scoped to a different tenant than the persistence it replaces. Fix: replace it with persistence scoped to the same tenant.')
     expect(() => operation.withPersistence(createProvider() as unknown as typeof tenantA)).toThrow("with unscoped persistence")
     expect(operation.withPersistence(tenantA).persistence).toBe(tenantA)
 

@@ -43,7 +43,7 @@ describe("durable field bindings", () => {
     expect(() => durableFieldBindings({ name: "e", fields: { a: { type: "custom", durableCodec: "toString" } }, durableCodecs: codecRegistry })).toThrow(ConfigurationError)
     expect(() => durableFieldBindings({ name: "e", fields: { a: { type: "string", durableCodec: "cents" } }, durableCodecs: codecRegistry })).toThrow(/not a custom field/)
     for (const role of ["primaryKey", "tenantField", "versionField"] as const) {
-      expect(() => durableFieldBindings({ name: "e", fields: { a: { type: "custom", durableCodec: "cents" } }, durableCodecs: codecRegistry, [role]: "a" })).toThrow(new RegExp(`${role === "primaryKey" ? "primary key" : role === "tenantField" ? "tenant" : "version"} field "a" cannot use a durable codec`))
+      expect(() => durableFieldBindings({ name: "e", fields: { a: { type: "custom", durableCodec: "cents" } }, durableCodecs: codecRegistry, [role]: "a" })).toThrow(new RegExp(`${role === "primaryKey" ? "primary key" : role === "tenantField" ? "tenant" : "version"} field "a" has a durable codec, but the framework must read that field in its stored form`))
     }
   })
 
@@ -125,7 +125,7 @@ describe("predicates on codec fields", () => {
 
   it("refuses order on an equality-only codec, and everything but null checks on a codec that preserves nothing", () => {
     expect(refused(Predicate.gt("cost", "EUR:5"))).toBeInstanceOf(ConfigurationError)
-    expect((refused(Predicate.gt("cost", "EUR:5")) as Error).message).toBe(`Entity "ledger" field "cost" cannot be compared with 'gt': durable codec 'money' does not declare preserved order.`)
+    expect((refused(Predicate.gt("cost", "EUR:5")) as Error).message).toBe(`Entity "ledger" field "cost" cannot be compared with 'gt': durable codec 'money' does not declare preserved order, so the database result would differ from the value comparison. Fix: declare order: true on the codec if it holds, or filter on another field.`)
     for (const filter of [Predicate.eq("tags", "a"), Predicate.neq("tags", "a"), Predicate.in("tags", ["a"]), Predicate.lt("tags", "a")]) {
       expect(refused(filter), JSON.stringify(filter)).toBeInstanceOf(ConfigurationError)
     }

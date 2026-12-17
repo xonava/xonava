@@ -43,9 +43,9 @@ describe("defineReadModel validation", () => {
     const keys = Array.from({ length: 32 }, (_, i) => `s${i}`)
     const chain = (n: number) => keys.slice(1, n).map((k, i) => join({ leftSourceKey: keys[i]!, rightSourceKey: k }))
     expect(defineReadModel(base({ sources: keys.map(k => src(k)), joins: chain(32) })).sources).toHaveLength(32)
-    rejects(base({ sources: [...keys, "s32"].map(k => src(k)), joins: chain(32) }), "Read model source count exceeds the hard limit of 32")
+    rejects(base({ sources: [...keys, "s32"].map(k => src(k)), joins: chain(32) }), 'Read model refused: it has more sources than the hard limit of 32. Fix: split it into smaller read models.')
     const many = Array.from({ length: 32 }, () => join())
-    rejects(base({ sources: [src("a")], joins: many }), "Read model join count exceeds the hard limit of 31")
+    rejects(base({ sources: [src("a")], joins: many }), 'Read model refused: it has more joins than the hard limit of 31. Fix: split it into smaller read models.')
   })
   it("requires non-empty, uniquely keyed sources", () => {
     const m = "Read model sources must be non-empty and uniquely keyed"
@@ -54,23 +54,23 @@ describe("defineReadModel validation", () => {
     expect(defineReadModel(one()).sources).toHaveLength(1)
   })
   it("validates the source envelope", () => {
-    rejects(one({ sources: [src("a", { datasourceKey: "  " })] }), "Invalid source envelope: a")
-    rejects(one({ sources: [src("a", { authority: { scope, scopeId: "other" as never } })] }), "Invalid source envelope: a")
+    rejects(one({ sources: [src("a", { datasourceKey: "  " })] }), 'Read model source "a" is refused: its envelope is malformed. Fix: declare the source with a key, consistency, readable fields and executor settings.')
+    rejects(one({ sources: [src("a", { authority: { scope, scopeId: "other" as never } })] }), 'Read model source "a" is refused: its envelope is malformed. Fix: declare the source with a key, consistency, readable fields and executor settings.')
     expect(defineReadModel(one()).sources[0]!.datasourceKey).toBe("a")
   })
   it("rejects unknown policies and consistency kinds", () => {
-    rejects(one({ partialFailurePolicy: "x" as never }), "Invalid partial source failure policy")
+    rejects(one({ partialFailurePolicy: "x" as never }), 'Read model refused: its partial source failure policy is not recognised. Fix: use the policies the framework documents (for example fail or partial).')
     expect(defineReadModel(one({ partialFailurePolicy: "allow-partial-with-explicit-metadata" })).partialFailurePolicy).toBe("allow-partial-with-explicit-metadata")
-    rejects(one({ consistency: { kind: "x" } as never }), "Invalid multi-source consistency")
+    rejects(one({ consistency: { kind: "x" } as never }), 'Read model refused: its multi-source consistency is not recognised. Fix: use eventual, bounded-staleness or application-defined-snapshot.')
   })
   it("validates source key, consistency and staleness proof", () => {
-    const m = "Invalid source key or consistency"
+    const m = 'Read model refused: a source has no key or an unknown consistency. Fix: give each source a unique key and a known consistency class.'
     rejects(one({ sources: [src("", { datasourceKey: "d" })] }), m)
     rejects(one({ sources: [src(" ", { datasourceKey: "d" })] }), m)
     rejects(one({ sources: [src(5 as never, { datasourceKey: "d" })] }), m)
     rejects(one({ sources: [src("a", { consistency: "x" as never })] }), m)
     for (const c of ["strong", "session", "eventual"] as const) expect(defineReadModel(one({ sources: [src("a", { consistency: c })] })).sources[0]!.consistency).toBe(c)
-    const s = "Invalid source bounded-staleness proof"
+    const s = 'Read model refused: a source bounded-staleness proof is malformed. Fix: declare a non-negative integer maxStalenessMs the source can prove.'
     rejects(one({ sources: [src("a", { maxStalenessMs: -1 })] }), s)
     rejects(one({ sources: [src("a", { maxStalenessMs: 0.5 })] }), s)
     rejects(one({ sources: [src("a", { maxStalenessMs: Number.NaN })] }), s)
@@ -78,7 +78,7 @@ describe("defineReadModel validation", () => {
     expect(defineReadModel(one({ sources: [src("a", { maxStalenessMs: undefined } as never)] })).sources[0]!.maxStalenessMs).toBeUndefined()
   })
   it("validates join type, cardinality and connectivity", () => {
-    const m = "Invalid join type or cardinality"
+    const m = 'Read model refused: a join has an unknown type or cardinality. Fix: use a join type and cardinality the framework documents.'
     rejects(base({ joins: [join({ type: "x" as never })] }), m)
     rejects(base({ joins: [join({ cardinality: "x" as never })] }), m)
     for (const type of ["inner", "left"] as const) for (const cardinality of ["one-to-one", "one-to-many", "many-to-one"] as const) {
@@ -89,10 +89,10 @@ describe("defineReadModel validation", () => {
     rejects(base({ joins: [join({ leftSourceKey: "a", rightSourceKey: "a" })] }), t)
     rejects(base({ sources: [src("a"), src("b"), src("c")], joins: [join(), join({ leftSourceKey: "a", rightSourceKey: "b" })] }), t)
     rejects(base({ joins: [] }), "Every read-model source requires a supported join")
-    rejects(base({ joins: [join({ rightSourceKey: "ghost" })] }), "Join references an unknown source")
+    rejects(base({ joins: [join({ rightSourceKey: "ghost" })] }), 'Read model refused: a join references a source that is not declared. Fix: join only declared source keys.')
   })
   it("authorizes join keys on both sides and requires a positive maxExpansion", () => {
-    const k = "Join key is not authorized"
+    const k = 'Read model refused: a join key is not a readable field of its source, so it could expose a hidden field. Fix: join on fields the sources list as readable.'
     rejects(base({ joins: [join({ leftKey: "secret" })] }), k)
     rejects(base({ joins: [join({ rightKey: "secret" })] }), k)
     rejects(base({ sources: [src("a"), src("b", { readableFields: new Set(["fk"]) })], joins: [join({ leftKey: "id", rightKey: "id" })] }), k)
@@ -104,14 +104,14 @@ describe("defineReadModel validation", () => {
     expect(defineReadModel(base({ joins: [join({ maxExpansion: 1 })] })).joins[0]!.maxExpansion).toBe(1)
   })
   it("validates aggregate permissions", () => {
-    rejects(base({ aggregatePermissions: [{ operation: "count", sourceKey: "ghost" }] }), "Aggregate references an unknown source")
-    rejects(base({ aggregatePermissions: [{ operation: "sum", sourceKey: "a", field: "id" }] }), "Aggregate field is not authorized")
-    rejects(base({ aggregatePermissions: [{ operation: "count", sourceKey: "a", groupBy: ["amount", "id"] }] }), "Aggregate grouping field is not authorized")
+    rejects(base({ aggregatePermissions: [{ operation: "count", sourceKey: "ghost" }] }), 'Read model refused: an aggregate references a source that is not declared. Fix: aggregate only declared source keys.')
+    rejects(base({ aggregatePermissions: [{ operation: "sum", sourceKey: "a", field: "id" }] }), 'Read model refused: an aggregate field is not aggregatable on its source. Fix: aggregate only fields the source lists as aggregatable.')
+    rejects(base({ aggregatePermissions: [{ operation: "count", sourceKey: "a", groupBy: ["amount", "id"] }] }), 'Read model refused: a grouping field is not aggregatable on its source. Fix: group only by fields the source lists as aggregatable.')
     const ok = defineReadModel(base({ aggregatePermissions: [{ operation: "count", sourceKey: "a" }, { operation: "sum", sourceKey: "a", field: "amount", groupBy: ["region"] }] }))
     expect(ok.aggregatePermissions).toHaveLength(2)
   })
   it("proves bounded staleness per source", () => {
-    const m = "Sources do not prove the bounded-staleness requirement"
+    const m = 'Read model refused: its sources do not prove the bounded-staleness requirement. Fix: use sources that prove the bound, or relax the requirement.'
     const c = (maxStalenessMs: number) => ({ kind: "bounded-staleness", maxStalenessMs }) as const
     rejects(one({ consistency: c(-1) }), m)
     rejects(one({ consistency: c(Number.NaN) }), m)
@@ -124,7 +124,7 @@ describe("defineReadModel validation", () => {
     expect(defineReadModel(one({ consistency: c(0), sources: [src("a", { maxStalenessMs: 0 })] })).consistency).toEqual(c(0))
   })
   it("requires a coordinator, token format and per-source coordinator support for snapshots", () => {
-    const m = "Snapshot coordinator and token format are required"
+    const m = 'Read model snapshot consistency requires a coordinator key and a token format'
     const snap = (coordinatorKey: unknown, snapshotTokenFormat: unknown) => ({ kind: "application-defined-snapshot", coordinatorKey, snapshotTokenFormat }) as never
     const keys = new Set(["coord"])
     const s = (extra: Partial<CompiledReadSourcePlan> = {}) => src("a", { snapshotCoordinatorKeys: keys, ...extra })
@@ -134,7 +134,7 @@ describe("defineReadModel validation", () => {
     rejects(one({ consistency: snap("coord", ""), sources: [s()] }), m)
     rejects(one({ consistency: snap("coord", "  "), sources: [s()] }), m)
     rejects(one({ consistency: snap("coord", 3), sources: [s()] }), m)
-    const n = "Snapshot coordinator is not supported by every source"
+    const n = 'Read model refused: not every source supports the snapshot coordinator, so a snapshot could not be proven. Fix: use sources that support the coordinator, or choose another consistency.'
     rejects(one({ consistency: snap("coord", "fmt") }), n)
     rejects(one({ consistency: snap("coord", "fmt"), sources: [s({ snapshotCoordinatorKeys: new Set(["other"]) })] }), n)
     rejects(base({ consistency: snap("coord", "fmt"), sources: [s(), src("b")] }), n)
@@ -152,8 +152,8 @@ describe("defineReadModel validation", () => {
     rejects(one({ maxSourceRows: Number.NaN }), m)
     rejects(one({ maxOutputRows: 1.5 }), m)
     expect(defineReadModel(one({ maxSourceRows: 1, maxOutputRows: 1 })).maxSourceRows).toBe(1)
-    rejects(one({ maxSourceRows: 100_001 }), "Read model source row budget exceeds the hard limit of 100000")
-    rejects(one({ maxOutputRows: 100_001 }), "Read model output row budget exceeds the hard limit of 100000")
+    rejects(one({ maxSourceRows: 100_001 }), 'Read model refused: its source row budget exceeds the hard limit of 100000. Fix: lower the budget.')
+    rejects(one({ maxOutputRows: 100_001 }), 'Read model refused: its output row budget exceeds the hard limit of 100000. Fix: lower the budget.')
     const top = defineReadModel(one({ maxSourceRows: 100_000, maxOutputRows: 100_000 }))
     expect([top.maxSourceRows, top.maxOutputRows]).toEqual([100_000, 100_000])
   })
