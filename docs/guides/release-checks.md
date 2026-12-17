@@ -76,7 +76,11 @@ The framework is MIT licensed (see [LICENSE](../../LICENSE)). Its three packages
 `@xonava/testing`, are published to **npmjs.org** (`https://registry.npmjs.org`, scope `@xonava`) with provenance. Each package is `"license": "MIT"`, has
 `"publishConfig": { "access": "public", "provenance": true }`, and carries a `prepublishOnly` guard. Consumers install them as described in [installing](installing.md).
 
-**Setup, once.** Add an npm automation token that can publish to the `@xonava` scope as the `NPM_TOKEN` repository secret. The workflow fails before publishing anything when the secret is missing.
+**Setup, once.** Publishing uses npm trusted publishing: npm accepts the workflow's OIDC identity in place of a token, and provenance is added automatically.
+
+1. A package must exist on npm before a trusted publisher can be set, so a brand-new package is published once with an npm token stored as the `NPM_TOKEN` repository secret.
+2. On npmjs.com, for each of `@xonava/core`, `@xonava/adapters` and `@xonava/testing`: Settings → Trusted Publisher → GitHub Actions, organization `xonava`, repository `xonava`, workflow `publish.yml`, no environment.
+3. Then, per package, set Publishing access to "Require two-factor authentication and disallow tokens", revoke the npm token and delete the `NPM_TOKEN` secret. From then on only this workflow, running from this repository, can publish.
 
 **The publish workflow** (`.github/workflows/publish.yml`) is manual (`workflow_dispatch`, input `dist_tag`, default `latest`; use `next` for a prerelease). It runs in this order:
 
@@ -84,7 +88,7 @@ The framework is MIT licensed (see [LICENSE](../../LICENSE)). Its three packages
 2. Runs the release check above as a reusable workflow (`release-check.yml`, `workflow_call`), which emits the certificate sets as the `release-certificates` artifact.
 3. Checks out the commit, runs `npm ci` and `npm run build`, then adds the certificate sets to the adapters package's `dist/certificates` directory.
 4. Refuses the run if the `v<version>` tag exists on origin, or if any of the three packages already has that version on npm (`npm view` must report a 404).
-5. Publishes `@xonava/core`, then `@xonava/adapters` (it depends on core), then `@xonava/testing`, each with `--tag <dist_tag>`. Authentication is the `NPM_TOKEN` secret; the run's OIDC identity (`id-token: write`) signs the provenance.
+5. Publishes `@xonava/core`, then `@xonava/adapters` (it depends on core), then `@xonava/testing`, each with `--tag <dist_tag>`. Authentication is trusted publishing through the run's OIDC identity (`id-token: write`), which also signs the provenance; `NPM_TOKEN` is used only by a package with no trusted publisher yet.
 6. Creates and pushes the annotated tag `v<version>` on the release commit.
 
 Publishing is not atomic. If an adapters or testing publish fails after core is published, fix the cause and publish the remaining packages by hand from `main` at the same commit, then create the tag. Versions on npm cannot be republished, so a bad release is superseded by a new patch version.

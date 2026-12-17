@@ -2,7 +2,7 @@ name: Publish
 
 # Publishes @xonava/core, @xonava/adapters and @xonava/testing to the public npm registry (https://registry.npmjs.org)
 # with provenance. Each package's prepublishOnly guard (scripts/release/assertPublicRegistry.mjs) refuses any other
-# registry. Needs the NPM_TOKEN repository secret. Manual only, from main. See docs/guides/release-checks.md#publishing.
+# registry. Authenticates by trusted publishing (OIDC); NPM_TOKEN only bootstraps new packages. Manual only, from main. See docs/guides/release-checks.md#publishing.
 on:
   workflow_dispatch:
     inputs:
@@ -66,12 +66,18 @@ jobs:
           cache: npm
           registry-url: https://registry.npmjs.org
           scope: "@xonava"
-      - name: Require the npm token
+      # Trusted publishing (OIDC) needs npm 11.5.1 or newer; Node 22 ships npm 10. Pinned, not "latest".
+      - name: Use an npm that supports trusted publishing
+        run: npm install -g npm@11.21.3 && npm --version
+      # Authentication: a package with a trusted publisher configured on npmjs.com (this repository, publish.yml) is
+      # published with the run's OIDC identity and needs no secret. The NPM_TOKEN secret is only for a package that has
+      # no trusted publisher yet, such as the first publish of a new package; leave it unset once every package has one.
+      - name: Report the authentication
         run: |
-          set -euo pipefail
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "The NPM_TOKEN repository secret is not set. Add an npm automation token with publish rights to the @xonava scope (Settings > Secrets and variables > Actions) and run the workflow again." >&2
-            exit 1
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN is set: npm uses trusted publishing where configured, else the token."
+          else
+            echo "NPM_TOKEN is not set: every package must have this workflow as its trusted publisher on npmjs.com."
           fi
       - name: Check the dist-tag
         run: |
