@@ -47,7 +47,7 @@ describe("d1ColumnKey", () => {
     expect(d1ColumnKey(table, lookalike.renamed)).toBe("other")
     expect(d1ColumnKey(table, lookalike.stranger, "fallback")).toBe("fallback")
     expect(d1ColumnKey(table, lookalike.stranger, "")).toBe("")
-    expect(() => d1ColumnKey(table, lookalike.stranger)).toThrow(new ConfigurationError("Mapped column is not declared on its table"))
+    expect(() => d1ColumnKey(table, lookalike.stranger)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Mapped column is not declared on its table") }))
   })
 
   it("prefers an identical column over an earlier column that merely shares its name", () => {

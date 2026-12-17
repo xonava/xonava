@@ -55,7 +55,7 @@ describe("framework schema version readiness requirement", () => {
     for (const definitions of cases) {
       const registry = new FrameworkDefinitionRegistry()
       for (const definition of definitions) registry.register(definition)
-      expect(() => compileFramework(registry, { frameworkVersion: "0.4.0", sourceRevision: "test" })).toThrow(new ConfigurationError(`readiness requirement ${definitions.at(-1)!.readiness![0]!.key} in entity:orders is reserved: the compiler adds it to every plan that declares a datasource`))
+      expect(() => compileFramework(registry, { frameworkVersion: "0.4.0", sourceRevision: "test" })).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(`readiness requirement ${definitions.at(-1)!.readiness![0]!.key} in entity:orders is reserved: the compiler adds it to every plan that declares a datasource`) }))
       expect(registry.state).toBe("OPEN")
     }
   })
@@ -64,7 +64,7 @@ describe("framework schema version readiness requirement", () => {
 describe("READY with the framework schema version requirement", () => {
   it("refuses ready() and a readyAfterStartupChecks without the check, staying SEALED", async () => {
     const { runtime, registry } = persistent()
-    expect(() => runtime.ready()).toThrow(new ConfigurationError(MISSING))
+    expect(() => runtime.ready()).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(MISSING) }))
     expect(await failure(runtime.readyAfterStartupChecks())).toEqual(new ConfigurationError(MISSING))
     expect(await failure(runtime.readyAfterStartupChecks({ satisfiedReadiness: new Set(["database"]), startupChecks: [{ key: "other", check: async () => undefined }] }))).toEqual(new ConfigurationError(MISSING))
     expect(registry.state).toBe("SEALED")
@@ -73,13 +73,13 @@ describe("READY with the framework schema version requirement", () => {
 
   it("refuses the key claimed through satisfiedReadiness, before any check runs", async () => {
     const { runtime, registry } = persistent()
-    expect(() => runtime.ready(new Set([FRAMEWORK_SCHEMA_VERSION_CHECK_KEY]))).toThrow(new ConfigurationError(CLAIMED))
+    expect(() => runtime.ready(new Set([FRAMEWORK_SCHEMA_VERSION_CHECK_KEY]))).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(CLAIMED) }))
     const log: string[] = []
     expect(await failure(runtime.readyAfterStartupChecks({ satisfiedReadiness: new Set([FRAMEWORK_SCHEMA_VERSION_CHECK_KEY]), startupChecks: [passing(log), scopes()] }))).toEqual(new ConfigurationError(CLAIMED))
     expect(log).toEqual([])
     expect(registry.state).toBe("SEALED")
     // The claim is refused even by a plan that does not require the check.
-    expect(() => compiled().runtime.ready(new Set([FRAMEWORK_SCHEMA_VERSION_CHECK_KEY]))).toThrow(new ConfigurationError(CLAIMED))
+    expect(() => compiled().runtime.ready(new Set([FRAMEWORK_SCHEMA_VERSION_CHECK_KEY]))).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(CLAIMED) }))
   })
 
   it("becomes READY once the check passes", async () => {
@@ -137,13 +137,13 @@ describe("READY with the framework schema version requirement", () => {
     const registry = new FrameworkDefinitionRegistry()
     registry.register(datasource("primary"))
     registry.register(entity("orders", { datasourceKey: "primary", readiness: [scopesRequirementFor("primary")] }))
-    expect(() => compileFramework(registry, { frameworkVersion: "0.4.0", sourceRevision: "test" })).toThrow(new ConfigurationError("readiness requirement framework-idempotency-scopes:primary in entity:orders is reserved: the compiler adds it to every plan that declares a datasource"))
+    expect(() => compileFramework(registry, { frameworkVersion: "0.4.0", sourceRevision: "test" })).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("readiness requirement framework-idempotency-scopes:primary in entity:orders is reserved: the compiler adds it to every plan that declares a datasource") }))
     const { runtime } = twoDatasources()
     const message = (key: string) => new ConfigurationError(`readiness ${key} cannot be asserted by name: only a passed startup check satisfies it. Fix: pass the adapter's legacy idempotency scope check to readyAfterStartupChecks.`)
     expect(() => runtime.ready(new Set(["framework-idempotency-scopes:reporting"]))).toThrow(message("framework-idempotency-scopes:reporting"))
     expect(() => runtime.ready(new Set([FRAMEWORK_IDEMPOTENCY_SCOPES_CHECK_KEY]))).toThrow(message(FRAMEWORK_IDEMPOTENCY_SCOPES_CHECK_KEY))
     expect(frameworkIdempotencyScopesCheckKey("a b")).toBe("framework-idempotency-scopes:a b")
-    for (const bad of ["", "  ", undefined as unknown as string]) expect(() => frameworkIdempotencyScopesCheckKey(bad)).toThrow(new ConfigurationError("framework idempotency scopes check needs a non-empty datasource key"))
+    for (const bad of ["", "  ", undefined as unknown as string]) expect(() => frameworkIdempotencyScopesCheckKey(bad)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("framework idempotency scopes check needs a non-empty datasource key") }))
     expect(isFrameworkIdempotencyScopesCheckKey("framework-idempotency-scopes")).toBe(true)
     expect(isFrameworkIdempotencyScopesCheckKey("framework-idempotency-scopes:x")).toBe(true)
     expect(isFrameworkIdempotencyScopesCheckKey("framework-idempotency-scopesx")).toBe(false)
@@ -170,7 +170,7 @@ describe("READY with the framework schema version requirement", () => {
 
   it("names the check keys", () => {
     expect(frameworkSchemaCheckKey("a b")).toBe("framework-schema-version:a b")
-    for (const bad of ["", "  ", undefined as unknown as string]) expect(() => frameworkSchemaCheckKey(bad)).toThrow(new ConfigurationError("framework schema check needs a non-empty datasource key"))
+    for (const bad of ["", "  ", undefined as unknown as string]) expect(() => frameworkSchemaCheckKey(bad)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("framework schema check needs a non-empty datasource key") }))
     expect(isFrameworkSchemaCheckKey("framework-schema-version")).toBe(true)
     expect(isFrameworkSchemaCheckKey("framework-schema-version:x")).toBe(true)
     expect(isFrameworkSchemaCheckKey("framework-schema-versions")).toBe(false)

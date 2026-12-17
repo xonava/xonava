@@ -25,7 +25,7 @@ describe("createDrizzleSession.atomicJobTransition", () => {
     const d1 = createFakeD1(SCHEMA)
     const session = createDrizzleSession(drizzle(d1 as never))
     await expect(session.atomicJobTransition!(request({ historyValues: { id: "h1", ghost: 1 } }))).rejects.toThrow(
-      new ConfigurationError("Execution history value does not match a history table column"),
+      expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Execution history value does not match a history table column") }),
     )
   })
 

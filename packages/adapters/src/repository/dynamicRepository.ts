@@ -31,6 +31,6 @@ export function internalRepositoryForDescriptor<T, TId = string>(
   if (!hasDurableFields(entity)) return repository
   // The handlers speak the wire form, which is the encoded form: this is the wire view of the provider's domain repository. A
   // provider that does not apply the codecs would store the decoded value unconverted, so it is refused before any I/O.
-  if (provider.capabilities.durableCodecs !== true) throw new ConfigurationError(`Entity "${entity.name}" has durable-codec fields, which this persistence provider does not apply.`)
+  if (provider.capabilities.durableCodecs !== true) throw new ConfigurationError(`Entity "${entity.name}" has durable-codec fields, which this persistence provider does not apply, so stored values would not be converted. Fix: use a provider that applies durable codecs (the Drizzle providers declare it), or remove the codec fields from the entity.`)
   return withDurableCodecs(repository, entity, "wire")
 }

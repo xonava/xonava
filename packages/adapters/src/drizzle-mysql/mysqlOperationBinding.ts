@@ -65,7 +65,7 @@ function refuseControlText(text: string): void {
   const body = stripLeadingNoise(text)
   const fragments = /^(CREATE|ALTER)\b/i.test(body) ? [body] : body.split(";").map(stripLeadingNoise)
   if (fragments.some((fragment) => CONTROL_START.test(fragment))) {
-    throw new ConfigurationError("A store issued a transaction-control statement as text, which the operation binding does not map (it maps only the connection's beginTransaction, commit and rollback), so it was not run. Fix: let the operation own the transaction, and remove BEGIN, COMMIT and ROLLBACK from the store (statement: " + body.slice(0, 60) + ")")
+    throw new ConfigurationError(`A store issued a transaction-control statement as text, which the operation binding does not map (it maps only the connection's beginTransaction, commit and rollback), so it was not run. Fix: let the operation own the transaction, and remove BEGIN, COMMIT and ROLLBACK from the store (statement: ${body.slice(0, 60)})`)
   }
 }
 

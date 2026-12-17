@@ -84,6 +84,6 @@ describe("outbox table retention", () => {
     expect(await createDrizzleD1OutboxTableRetention(d1.db as never, d1Outbox, { delivery: state({ a: "published" }) }).prune({ olderThanMs: 5 })).toEqual({ deleted: 1, undelivered: 0 })
     expect(d1.ops[0]!.where).toEqual({ sql: "\"outbox\".\"created_at\" < CAST((julianday('now') - 2440587.5) * 86400000 + ? AS INTEGER)", params: [-5] })
     const odd = sqliteTable("outbox", { id: text("id"), idempotencyScope: text("s"), createdAt: integer("created_at", { mode: "boolean" }) })
-    await expect(createDrizzleD1OutboxTableRetention(createScriptedDb("sqlite", () => []).db as never, odd, { delivery: state({}) }).prune({ olderThanMs: 5 })).rejects.toThrow(new ConfigurationError("D1 outbox table retention requires a text, integer or timestamp createdAt column"))
+    await expect(createDrizzleD1OutboxTableRetention(createScriptedDb("sqlite", () => []).db as never, odd, { delivery: state({}) }).prune({ olderThanMs: 5 })).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("D1 outbox table retention requires a text, integer or timestamp createdAt column") }))
   })
 })

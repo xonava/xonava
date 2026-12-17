@@ -32,7 +32,7 @@ export interface DrizzleD1JobProgressStoreOptions {
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/
 function identifier(name: unknown, label: string): string {
-  if (typeof name !== "string" || !IDENTIFIER.test(name)) throw new ConfigurationError(`Unsafe or missing D1 identifier for job progress '${label}'`)
+  if (typeof name !== "string" || !IDENTIFIER.test(name)) throw new ConfigurationError(`Unsafe or missing D1 identifier for job progress '${label}': it is interpolated into SQL, so it must be a plain identifier. Fix: configure '${label}' with a column name of letters, digits and underscores (at most 63 characters, not starting with a digit).`)
   return `"${name}"`
 }
 const columnName = (columns: DrizzleColumnMap, key: string): string | undefined => (columns[key] as unknown as { name?: string } | undefined)?.name

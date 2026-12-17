@@ -15,11 +15,11 @@ export interface ResiliencePolicy { readonly timeoutMs?: number; readonly retry?
 
 export function validateResiliencePolicy(policy: ResiliencePolicy, semantics: ExternalCallSemantics): Readonly<ResiliencePolicy> {
   if (!policy || typeof policy !== "object" || Array.isArray(policy)) throw new ConfigurationError("Resilience policy must be an object")
-  if (!semantics || !["read", "idempotent-mutation", "non-idempotent-mutation"].includes(semantics.kind)) throw new ConfigurationError("External call semantics are invalid")
+  if (!semantics || !["read", "idempotent-mutation", "non-idempotent-mutation"].includes(semantics.kind)) throw new ConfigurationError("External call semantics are invalid: kind must be read, idempotent-mutation or non-idempotent-mutation. Fix: pass semantics with one of those kinds.")
   for (const [name, value, required] of [["retry", policy.retry, ["maxAttempts"]], ["circuitBreaker", policy.circuitBreaker, ["failureThreshold", "resetAfterMs"]], ["bulkhead", policy.bulkhead, ["maxConcurrent"]]] as const) {
     if (value === undefined) continue
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new ConfigurationError(`${name} must be an object`)
-    for (const key of required) if (!Object.hasOwn(value, key) || Object.getOwnPropertyDescriptor(value, key)?.value === undefined) throw new ConfigurationError(`${name}.${key} is required`)
+    for (const key of required) if (!Object.hasOwn(value, key) || Object.getOwnPropertyDescriptor(value, key)?.value === undefined) throw new ConfigurationError(`${name}.${key} is required, so the ${name} policy cannot be applied. Fix: set ${name}.${key}, or remove the ${name} policy.`)
   }
   const positive=(value:number|undefined,name:string)=>{if(value!==undefined&&(!Number.isSafeInteger(value)||value<=0)) throw new ConfigurationError(`${name} must be a positive safe integer`)}
   positive(policy.timeoutMs,"timeoutMs");positive(policy.retry?.maxAttempts,"retry.maxAttempts");positive(policy.retry?.backoffMs,"retry.backoffMs");positive(policy.circuitBreaker?.failureThreshold,"circuitBreaker.failureThreshold");positive(policy.circuitBreaker?.resetAfterMs,"circuitBreaker.resetAfterMs");positive(policy.bulkhead?.maxConcurrent,"bulkhead.maxConcurrent")
@@ -28,6 +28,6 @@ export function validateResiliencePolicy(policy: ResiliencePolicy, semantics: Ex
   if(policy.timeoutMs!==undefined&&policy.timeoutMs>MAX_BACKOFF_DELAY_MS) throw new ConfigurationError(`timeoutMs must not exceed ${MAX_BACKOFF_DELAY_MS}`)
   if(policy.bulkhead?.maxQueue!==undefined&&(!Number.isSafeInteger(policy.bulkhead.maxQueue)||policy.bulkhead.maxQueue<0)) throw new ConfigurationError("bulkhead.maxQueue must be a non-negative safe integer")
   if(semantics.kind==="idempotent-mutation"&&(typeof semantics.idempotencyKey!=="string"||!semantics.idempotencyKey.trim())) throw new ConfigurationError("idempotent mutation requires a non-empty idempotency key")
-  if(semantics.kind==="non-idempotent-mutation"&&(policy.retry?.maxAttempts??1)>1) throw new ConfigurationError("non-idempotent external mutations cannot be retried automatically")
+  if(semantics.kind==="non-idempotent-mutation"&&(policy.retry?.maxAttempts??1)>1) throw new ConfigurationError("non-idempotent external mutations cannot be retried automatically, because a repeat could apply the mutation twice. Fix: set retry.maxAttempts to 1, or declare the call idempotent-mutation with an idempotency key.")
   return Object.freeze({...policy,...(policy.retry?{retry:Object.freeze({...policy.retry})}:{}),...(policy.circuitBreaker?{circuitBreaker:Object.freeze({...policy.circuitBreaker})}:{}),...(policy.bulkhead?{bulkhead:Object.freeze({...policy.bulkhead})}:{})})
 }

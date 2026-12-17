@@ -38,7 +38,7 @@ export function createDrizzleSession(db: DrizzleD1Database<Record<string, never>
       const selections: SQL[] = []
       for (const [key, value] of Object.entries(args.historyValues)) {
         const column = historyColumns[key]
-        if (!column) throw new ConfigurationError("Execution history value does not match a history table column")
+        if (!column) throw new ConfigurationError("Execution history value does not match a history table column, so it cannot be written to the job history. Fix: key historyValues by property names declared on the history table.")
         targets.push(sql.identifier(column.name))
         selections.push(is(value, SQL) ? value : sql`${d1DriverValue(column, value)}`)
       }

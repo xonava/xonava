@@ -423,9 +423,9 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **A parent cannot complete with a child that has not ended** (`CHILD_LIVE_AT_COMPLETION`): the step fails and its failing commit cancels the live children. Wait for every child you start before returning `complete`.
 - **Child and parent definitions are resolved by type and version when the parent's step runs**; a child definition that is not registered in that process fails the parent's step (the child is not inserted). Definition pinning, when enabled, applies to a child exactly as to any other instance.
 
-## Refusal messages (0.8.1)
+## Refusal messages (0.8.1, complete in 0.8.3)
 
-- **Not every refusal has a `Fix:` clause yet.** Refusals in configuration and bootstrap, entity definitions, operation definitions and strict mutation authority, effects, read consistency, savepoints, durable codecs, workflows and the CLI name what was refused, why and the change that fixes it. Messages written before the rule in the remaining areas (the rule and sequence engines, temporal stores, rate-limit options, adapter column maps and OpenAPI generation, among others) are listed in `scripts/verification/refusalMessageBaseline.json`. The check blocks new ones and the list only shrinks.
+- **Every refusal names what, why and the fix.** `scripts/verification/refusalMessageBaseline.json` (the list of messages written before the rule) is empty since 0.8.3: the check allows no exception, and a new refusal without a `Fix:` clause (or a one-sentence requirement) fails `npm run verify`. A same-file helper that throws its parameter, such as `fail(message)`, is checked at its call sites.
 - **The `Fix:` text is advice for the developer, not a public field.** It is part of the internal message and `remedy`, which transports never expose; the public message and code of an error do not change.
 - **A message that forwards another error's text is not checked.** When a refusal passes an inner error's message through (a nested parse or validation error), the `Fix:` clause belongs on the inner message.
 

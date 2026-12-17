@@ -40,7 +40,7 @@ function consistencyParameters(resource: CrudClientResources[string], action: "l
   try {
     resolveRequestedReadConsistency(params, readConsistencyRouteFor(resource.definition.readConsistency, action, isPublic))
   } catch (cause) {
-    throw new CrudClientMisuseError(`${cause instanceof Error ? cause.message : "Consistency is not accepted by this route"} (${action}). Fix: send a consistency class the route allows, or change the entity readConsistency.`)
+    throw new CrudClientMisuseError(`The requested read consistency was refused for the ${action} route: ${cause instanceof Error ? cause.message : "Consistency is not accepted by this route"} Fix: send a consistency class the route allows, or change the entity readConsistency.`)
   }
   return params
 }

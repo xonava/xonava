@@ -209,8 +209,8 @@ describe("repository write guards", () => {
   it("a versioned update requires an expected version and rejects an unincrementable one before any SQL", async () => {
     const f = build(() => [row()])
     await expect(f.repo.update!("w1", { name: "x" })).rejects.toThrow(new ConfigurationError('Versioned entity "widget" requires optimisticConcurrency.expectedVersion'))
-    await expect(f.repo.update!("w1", { name: "x" }, oc(Number.MAX_SAFE_INTEGER))).rejects.toThrow("Entity version cannot be incremented beyond the maximum safe integer.")
-    await expect(f.repo.update!("w1", { version: 4 }, oc(1))).rejects.toThrow(new ConfigurationError('Cannot set version field "version" directly; the framework auto-increments it'))
+    await expect(f.repo.update!("w1", { name: "x" }, oc(Number.MAX_SAFE_INTEGER))).rejects.toThrow("Entity version cannot be incremented beyond the maximum safe integer")
+    await expect(f.repo.update!("w1", { version: 4 }, oc(1))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining('Cannot set version field "version" directly; the framework auto-increments it') }))
     expect(f.ops).toEqual([])
   })
 
@@ -218,12 +218,12 @@ describe("repository write guards", () => {
     const f = build(() => [{ id: "n1", body: "x" }], {}, "note")
     const noVersion = new ConfigurationError('Entity "note" has no versionField configured. Optimistic concurrency requires a version column.')
     await expect(f.repo.update!("n1", { body: "x" }, oc(1))).rejects.toThrow(noVersion)
-    await expect(f.repo.update!("n1", { body: "x" }, oc(Number.MAX_SAFE_INTEGER))).rejects.toThrow("Entity version cannot be incremented beyond the maximum safe integer.")
+    await expect(f.repo.update!("n1", { body: "x" }, oc(Number.MAX_SAFE_INTEGER))).rejects.toThrow("Entity version cannot be incremented beyond the maximum safe integer")
     const filter = Predicate.eq("body", "x")
     await expect(f.repo.updateOneWhere!(filter, { body: "y" }, oc(1))).rejects.toThrow(noVersion)
-    await expect(f.repo.updateOneWhere!(filter, { body: "y" }, oc(Number.MAX_SAFE_INTEGER))).rejects.toThrow("Entity version cannot be incremented beyond the maximum safe integer.")
+    await expect(f.repo.updateOneWhere!(filter, { body: "y" }, oc(Number.MAX_SAFE_INTEGER))).rejects.toThrow("Entity version cannot be incremented beyond the maximum safe integer")
     await expect(f.repo.updateOneWhereReturning!(filter, { body: "y" }, oc(1))).rejects.toThrow(noVersion)
-    await expect(f.repo.updateOneWhereReturning!(filter, { body: "y" }, oc(Number.MAX_SAFE_INTEGER))).rejects.toThrow("Entity version cannot be incremented beyond the maximum safe integer.")
+    await expect(f.repo.updateOneWhereReturning!(filter, { body: "y" }, oc(Number.MAX_SAFE_INTEGER))).rejects.toThrow("Entity version cannot be incremented beyond the maximum safe integer")
     expect(f.ops).toEqual([])
   })
 
@@ -232,7 +232,7 @@ describe("repository write guards", () => {
     const filter = Predicate.eq("name", "x")
     for (const name of ["updateOneWhere", "updateOneWhereReturning"]) {
       await expect(f.repo[name]!(filter, { score: 1 })).rejects.toThrow('Versioned entity "widget" requires optimisticConcurrency.expectedVersion')
-      await expect(f.repo[name]!(filter, { score: 1 }, oc(Number.MAX_SAFE_INTEGER))).rejects.toThrow("Entity version cannot be incremented beyond the maximum safe integer.")
+      await expect(f.repo[name]!(filter, { score: 1 }, oc(Number.MAX_SAFE_INTEGER))).rejects.toThrow("Entity version cannot be incremented beyond the maximum safe integer")
       await expect(f.repo[name]!(filter, { version: 9 }, oc(1))).rejects.toThrow('Cannot set version field "version" directly')
     }
     expect(f.ops).toEqual([])
@@ -242,10 +242,10 @@ describe("repository write guards", () => {
     const f = build(() => [{ primaryKey: "w1" }])
     for (const name of ["updateOneWhere", "updateOneWhereReturning"]) {
       await expect(f.repo[name]!(undefined, { score: 1 }, oc(1))).rejects.toThrow(`${name}: cannot execute on widget without a filter predicate`)
-      await expect(f.repo[name]!(Predicate.alwaysTrue(), { score: 1 }, oc(1))).rejects.toThrow(new ConfigurationError(`All-row ${name} on entity "widget" is forbidden.`))
+      await expect(f.repo[name]!(Predicate.alwaysTrue(), { score: 1 }, oc(1))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(`All-row ${name} on entity "widget" is forbidden`) }))
     }
     await expect(f.repo.deleteWhere!(undefined, oc(1))).rejects.toThrow("deleteWhere: cannot execute on widget without a filter predicate")
-    await expect(f.repo.deleteWhere!(Predicate.alwaysTrue(), oc(1))).rejects.toThrow(new ConfigurationError('All-row deleteWhere on entity "widget" is forbidden.'))
+    await expect(f.repo.deleteWhere!(Predicate.alwaysTrue(), oc(1))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining('All-row deleteWhere on entity "widget" is forbidden') }))
     expect(f.ops).toEqual([])
   })
 })
@@ -285,7 +285,7 @@ describe("all-row predicate classification", () => {
 
   it.each(forbidden)("forbids %s", async (_label, filter) => {
     const { repo, ops } = build(() => [], {}, "note")
-    await expect(repo.deleteWhere!(filter)).rejects.toThrow('All-row deleteWhere on entity "note" is forbidden.')
+    await expect(repo.deleteWhere!(filter)).rejects.toThrow('All-row deleteWhere on entity "note" is forbidden')
     expect(ops).toEqual([])
   })
 
@@ -301,7 +301,7 @@ describe("repository writes", () => {
     expect(await ok.repo.insert!({ id: "n1", body: "x" })).toEqual({ id: "n1", body: "x" })
     expect(ok.ops[0]!.values).toEqual({ id: "n1", body: "x" })
     const empty = build(() => [], {}, "note")
-    await expect(empty.repo.insert!({ id: "n1", body: "x" })).rejects.toThrow(new ConfigurationError("note INSERT ... RETURNING returned no rows"))
+    await expect(empty.repo.insert!({ id: "n1", body: "x" })).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("note INSERT ... RETURNING returned no rows") }))
     const bad = build(() => [row({ version: 0.5 })])
     await expect(bad.repo.insert!({ id: "w1", name: "a" })).rejects.toThrow()
   })

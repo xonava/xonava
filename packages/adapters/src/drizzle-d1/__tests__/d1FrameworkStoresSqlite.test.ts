@@ -327,9 +327,9 @@ describe("D1 job progress store", () => {
     d1.sqlite.exec("UPDATE my_jobs SET state = 'running'")
     expect(await mapped.write({ ...fence, jobId: "k1", fence: jobFence("k1", "w1", "tok") }, 0, {})).toMatchObject({ sequence: 1 })
     const refused = (options: object) => { try { new DrizzleD1JobProgressStore(db(), options as never) } catch (error) { return (error as Error).message } return "accepted" }
-    expect(refused({ jobsTable: "x y" })).toBe("Unsafe or missing D1 identifier for job progress 'jobsTable'")
-    expect(refused({ progressTable: 5 })).toBe("Unsafe or missing D1 identifier for job progress 'progressTable'")
-    for (const key of ["id", "status", "workerId", "claimToken", "attempt", "leaseExpiresAt"]) expect(refused({ fenceColumns: { [key]: "a b" } }), key).toBe(`Unsafe or missing D1 identifier for job progress '${key}'`)
+    expect(refused({ jobsTable: "x y" })).toContain("Unsafe or missing D1 identifier for job progress 'jobsTable'")
+    expect(refused({ progressTable: 5 })).toContain("Unsafe or missing D1 identifier for job progress 'progressTable'")
+    for (const key of ["id", "status", "workerId", "claimToken", "attempt", "leaseExpiresAt"]) expect(refused({ fenceColumns: { [key]: "a b" } }), key).toContain(`Unsafe or missing D1 identifier for job progress '${key}'`)
     // A job store map without some columns keeps the shipped names for them.
     expect(refused({ jobColumns: { id: named("id") } })).toBe("accepted")
     expect(refused({ jobColumns: {}, fenceColumns: { status: undefined } })).toBe("accepted")

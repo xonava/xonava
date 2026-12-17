@@ -65,27 +65,27 @@ describe("bulk write input validation", () => {
     for (const maxItems of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 2]) {
       const error = thrown(() => assertBulkMutationInput([item("a")], { maxItems }))
       expect(error).toBeInstanceOf(ValidationError)
-      expect((error as Error).message).toBe("Bulk maxItems must be a positive safe integer.")
+      expect((error as Error).message).toContain("Bulk maxItems must be a positive safe integer.")
     }
     expect(() => assertBulkMutationInput([item("a")], { maxItems: 1 })).not.toThrow()
   })
 
   it("enforces the item count window 1..maxItems", () => {
     const empty = thrown(() => assertBulkMutationInput([], { maxItems: 2 }))
-    expect((empty as Error).message).toBe("Bulk item count must be between 1 and 2.")
+    expect((empty as Error).message).toContain("Bulk item count must be between 1 and 2.")
     const over = thrown(() => assertBulkMutationInput([item("a"), item("b"), item("c")], { maxItems: 2 }))
-    expect((over as Error).message).toBe("Bulk item count must be between 1 and 2.")
+    expect((over as Error).message).toContain("Bulk item count must be between 1 and 2.")
     expect(() => assertBulkMutationInput([item("a"), item("b")], { maxItems: 2 })).not.toThrow()
   })
 
   it("rejects duplicate identifiers and non-positive expected versions", () => {
     const duplicate = thrown(() => assertBulkMutationInput([item("a"), item("a")], { maxItems: 5 }))
-    expect((duplicate as Error).message).toBe("Bulk mutation contains duplicate identifiers.")
+    expect((duplicate as Error).message).toContain("Bulk mutation contains duplicate identifiers.")
 
     for (const expectedVersion of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 2]) {
       const error = thrown(() => assertBulkMutationInput([item("a", expectedVersion)], { maxItems: 5 }))
       expect(error).toBeInstanceOf(ValidationError)
-      expect((error as Error).message).toBe("Bulk mutation expectedVersion must be a positive safe integer.")
+      expect((error as Error).message).toContain("Bulk mutation expectedVersion must be a positive safe integer.")
     }
     expect(() => assertBulkMutationInput([item("a", Number.MAX_SAFE_INTEGER)], { maxItems: 5 })).not.toThrow()
   })
@@ -187,18 +187,18 @@ describe("streaming read options", () => {
     for (const batchSize of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 2]) {
       const error = thrown(() => assertStreamingReadOptions(options({ batchSize })))
       expect(error).toBeInstanceOf(TypeError)
-      expect((error as Error).message).toBe("stream batchSize must be a positive safe integer")
+      expect((error as Error).message).toContain("stream batchSize must be a positive safe integer")
     }
     expect(() => assertStreamingReadOptions(options({ batchSize: 1 }))).not.toThrow()
 
     const signal = thrown(() => assertStreamingReadOptions(options({ signal: {} as never })))
     expect(signal).toBeInstanceOf(TypeError)
-    expect((signal as Error).message).toBe("stream signal must be an AbortSignal")
+    expect((signal as Error).message).toContain("stream signal must be an AbortSignal")
 
     for (const deadline of ["2030-01-01" as never, new Date(Number.NaN), Number.POSITIVE_INFINITY as never]) {
       const error = thrown(() => assertStreamingReadOptions(options({ deadline })))
       expect(error).toBeInstanceOf(TypeError)
-      expect((error as Error).message).toBe("stream deadline must be a valid Date")
+      expect((error as Error).message).toContain("stream deadline must be a valid Date")
     }
   })
 
@@ -216,7 +216,7 @@ describe("streaming read options", () => {
     c.abort("because")
     const wrapped = thrown(() => assertStreamingReadOptions(options({ signal: c.signal })))
     expect(wrapped).toBeInstanceOf(CancelledError)
-    expect((wrapped as Error).message).toBe("stream was cancelled")
+    expect((wrapped as Error).message).toContain("stream was cancelled")
     expect((wrapped as CancelledError).details).toBe("because")
   })
 
@@ -224,7 +224,7 @@ describe("streaming read options", () => {
     const now = new Date("2026-10-01T00:00:00.000Z")
     const error = thrown(() => assertStreamingReadOptions(options({ deadline: new Date(now.getTime()) }), now))
     expect(error).toBeInstanceOf(TimeoutError)
-    expect((error as Error).message).toBe("stream deadline exceeded")
+    expect((error as Error).message).toContain("stream deadline exceeded")
     expect(() => assertStreamingReadOptions(options({ deadline: new Date(now.getTime() + 1) }), now)).not.toThrow()
   })
 })
@@ -264,7 +264,7 @@ describe("bounded stream enforcement", () => {
     for (const maxItems of [0, -1, 1.5, Number.NaN]) {
       const error = await rejected(drain(enforceBoundedStream(source<number>([]), bounded({ maxItems }))))
       expect(error).toBeInstanceOf(TypeError)
-      expect((error as Error).message).toBe("stream maxItems must be a positive safe integer")
+      expect((error as Error).message).toContain("stream maxItems must be a positive safe integer")
     }
     await expect(drain(enforceBoundedStream(source<number>([]), bounded({ maxItems: 1 })))).resolves.toEqual([])
   })
@@ -282,7 +282,7 @@ describe("bounded stream enforcement", () => {
     current = new Date("2026-10-01T00:00:10.000Z")
     const error = await rejected(iterator.next())
     expect(error).toBeInstanceOf(TimeoutError)
-    expect((error as Error).message).toBe("stream deadline exceeded")
+    expect((error as Error).message).toContain("stream deadline exceeded")
   })
 
   it("rejects out-of-order, empty, oversized and over-limit batches", async () => {
@@ -291,20 +291,20 @@ describe("bounded stream enforcement", () => {
 
     const order = await run([{ items: [1], batchNumber: 1 }])
     expect(order).toBeInstanceOf(TypeError)
-    expect((order as Error).message).toBe("stream batchNumber must be contiguous and zero-based")
-    expect(((await run([{ items: [1], batchNumber: 0 }, { items: [2], batchNumber: 0 }])) as Error).message).toBe(
+    expect((order as Error).message).toContain("stream batchNumber must be contiguous and zero-based")
+    expect(((await run([{ items: [1], batchNumber: 0 }, { items: [2], batchNumber: 0 }])) as Error).message).toContain(
       "stream batchNumber must be contiguous and zero-based",
     )
-    expect(((await run([{ items: [1], batchNumber: 0.5 }])) as Error).message).toBe("stream batchNumber must be contiguous and zero-based")
-    expect(((await run([{ items: [1], batchNumber: Number.NaN }])) as Error).message).toBe("stream batchNumber must be contiguous and zero-based")
+    expect(((await run([{ items: [1], batchNumber: 0.5 }])) as Error).message).toContain("stream batchNumber must be contiguous and zero-based")
+    expect(((await run([{ items: [1], batchNumber: Number.NaN }])) as Error).message).toContain("stream batchNumber must be contiguous and zero-based")
 
     const emptyBatch = await run([{ items: [], batchNumber: 0 }])
-    expect((emptyBatch as Error).message).toBe("stream adapter returned an empty or oversized batch")
+    expect((emptyBatch as Error).message).toContain("stream adapter returned an empty or oversized batch")
     const oversized = await run([{ items: [1, 2, 3], batchNumber: 0 }], { maxItems: 10 })
-    expect((oversized as Error).message).toBe("stream adapter returned an empty or oversized batch")
+    expect((oversized as Error).message).toContain("stream adapter returned an empty or oversized batch")
 
     const over = await run([{ items: [1, 2], batchNumber: 0 }, { items: [3, 4], batchNumber: 1 }])
-    expect((over as Error).message).toBe("stream exceeded maxItems")
+    expect((over as Error).message).toContain("stream exceeded maxItems")
   })
 
   it("yields frozen copies and accepts exactly maxItems across batches", async () => {
@@ -364,9 +364,9 @@ describe("persistence provider helpers", () => {
 
     const downgrade = thrown(() => assertMatchingPersistenceScope(tenantA, unscopedA))
     expect(downgrade).toBeInstanceOf(TenantScopeViolationError)
-    expect((downgrade as Error).message).toBe('Persistence replacement refused: tenant-scoped persistence cannot be replaced with unscoped persistence, which would drop tenant isolation. Fix: replace it with persistence scoped to the same tenant.')
+    expect((downgrade as Error).message).toContain('Persistence replacement refused: tenant-scoped persistence cannot be replaced with unscoped persistence, which would drop tenant isolation. Fix: replace it with persistence scoped to the same tenant.')
     const swap = thrown(() => assertMatchingPersistenceScope(tenantA, tenantB))
-    expect((swap as Error).message).toBe('Persistence replacement refused: the replacement is scoped to a different tenant than the persistence it replaces. Fix: replace it with persistence scoped to the same tenant.')
+    expect((swap as Error).message).toContain('Persistence replacement refused: the replacement is scoped to a different tenant than the persistence it replaces. Fix: replace it with persistence scoped to the same tenant.')
   })
 
   it("requires a string tenant id on a branded provider to treat it as tenant scoped", () => {
@@ -441,14 +441,14 @@ describe("persistence provider helpers", () => {
   it("lets only non-incrementing writes use the terminal version", () => {
     const terminal = { optimisticConcurrency: { expectedVersion: Number.MAX_SAFE_INTEGER } }
     const increment = thrown(() => assertVersionedWriteHasExpectedVersion(entity, terminal))
-    expect((increment as Error).message).toBe("Entity version cannot be incremented beyond the maximum safe integer.")
+    expect((increment as Error).message).toContain("Entity version cannot be incremented beyond the maximum safe integer")
     expect(() => assertVersionedWriteHasExpectedVersion(entity, terminal, false)).not.toThrow()
 
     const invalid = { optimisticConcurrency: { expectedVersion: -1 } }
-    expect((thrown(() => assertVersionedWriteHasExpectedVersion(entity, invalid)) as Error).message).toBe(
+    expect((thrown(() => assertVersionedWriteHasExpectedVersion(entity, invalid)) as Error).message).toContain(
       "Entity version must be a non-negative safe integer.",
     )
-    expect((thrown(() => assertVersionedWriteHasExpectedVersion(entity, invalid, false)) as Error).message).toBe(
+    expect((thrown(() => assertVersionedWriteHasExpectedVersion(entity, invalid, false)) as Error).message).toContain(
       "Entity version must be a non-negative safe integer.",
     )
   })

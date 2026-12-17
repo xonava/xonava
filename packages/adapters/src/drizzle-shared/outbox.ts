@@ -13,7 +13,7 @@ export function assertOutboxProtectedFields(
   for (const [field, expected] of Object.entries(protectedFields)) {
     const mappedValue = mapped[field]
     if (mappedValue !== undefined && mappedValue !== expected) {
-      throw new ConfigurationError(`Outbox mapper cannot override the framework-owned ${field}`)
+      throw new ConfigurationError(`Outbox mapper cannot override the framework-owned ${field}, because the framework sets it from the record it persists. Fix: remove ${field} from the mapper output, or map it to the value the framework supplies.`)
     }
   }
 }
