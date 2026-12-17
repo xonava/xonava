@@ -12,6 +12,7 @@ import type { OutboxAdminPort } from "../events/durability/outboxAdmin"
 import type { JobProgressPort } from "../execution/jobProgress"
 import type { JobProgressRetentionPort, JobRetentionPort } from "../execution/jobRetention"
 import type { ScheduleQuarantineAdmin, ScheduleStore } from "../execution/scheduleStore"
+import type { ScheduleWriteStore } from "../execution/scheduleCreate"
 import type { JobStore } from "../execution/types"
 import type { JobAdminPort } from "../execution/jobAdmin"
 import type { VersionedBulkPersistence } from "../persistence/bulk"
@@ -110,6 +111,9 @@ export const SCHEDULE_STORE_IO: IoSpec<ScheduleStore & ScheduleQuarantineAdmin> 
   claimDueSchedules: ARGS, advanceSchedule: ARGS, releaseSchedule: ARGS, renewScheduleLease: ARGS, clearScheduleQuarantine: 1,
 })
 
+/** The schedule store's write surface (`ScheduleWriteStore`): every call takes one arguments object. */
+export const SCHEDULE_WRITE_STORE_IO: IoSpec<ScheduleWriteStore> = Object.freeze({ createSchedule: ARGS, getSchedule: ARGS, disableSchedule: ARGS })
+
 export const WORKFLOW_STORE_IO: IoSpec<WorkflowStore> = Object.freeze({
   start: 1, get: 1, claimDue: 1, countWithoutAuthority: 0, assertLease: 1, renewLease: 2, commit: 2, deliverSignal: 2, cancel: 2, getSignal: 2, getSignalById: 2,
 })
@@ -148,6 +152,7 @@ export const IO_PORT_SPECS = Object.freeze({
   outboxAdminBatch: OUTBOX_ADMIN_BATCH_IO,
   jobProgress: JOB_PROGRESS_IO,
   scheduleStore: SCHEDULE_STORE_IO,
+  scheduleWriteStore: SCHEDULE_WRITE_STORE_IO,
   workflowStore: WORKFLOW_STORE_IO,
   workflowChildStore: WORKFLOW_CHILD_STORE_IO,
   workflowSignalRetention: WORKFLOW_SIGNAL_RETENTION_IO,

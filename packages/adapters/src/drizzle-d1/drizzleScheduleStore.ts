@@ -4,9 +4,11 @@ import { uuidv7 } from "uuidv7"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { ConfigurationError, createFencingToken, fencingResource } from "@xonava/core/domain"
 import { coveringFence } from "../drizzle-shared/fencing"
-import type { ScheduleStore, ScheduleQuarantineAdmin, RenewScheduleLeaseArgs, FencedScheduleClaim, FencedAdvanceScheduleArgs, FencedReleaseScheduleArgs } from "@xonava/core/execution"
+import type { CreateScheduleArgs, CreateScheduleResult, DisableScheduleArgs, GetScheduleArgs, ScheduleWriteStore, StoredSchedule, ScheduleStore, ScheduleQuarantineAdmin, RenewScheduleLeaseArgs, FencedScheduleClaim, FencedAdvanceScheduleArgs, FencedReleaseScheduleArgs } from "@xonava/core/execution"
 import type { ClaimDueSchedulesArgs, ScheduleClaim, OverlapPolicy, MisfirePolicy } from "@xonava/core/execution"
-import { assertDurableIdentifier, scheduleOccurrencesConsumed } from "@xonava/core/execution"
+import { assertDurableIdentifier, prepareScheduleCreate, requesterJobScope, requesterTenantId, scheduleOccurrencesConsumed } from "@xonava/core/execution"
+import { isUniqueViolation, normalizeDrizzleError } from "../drizzle-shared/errors"
+import { decodeStoredSchedule, normalizeDrizzleScheduleRow, replayScheduleCreate, scheduleInsertValues } from "../drizzle-shared/scheduleRecord"
 import type { DrizzleColumnMap } from "../drizzle-shared/predicateCompiler"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import { d1ColumnInputValue, d1CurrentEpochMilliseconds, d1EpochMillisecondsAfter, getAffectedRows } from "./d1Utils"
@@ -43,7 +45,7 @@ function toScheduleClaim(row: Record<string, unknown>): ScheduleClaim {
   }
 }
 
-export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAdmin {
+export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAdmin, ScheduleWriteStore {
   private static readonly REQUIRED_SCHEDULE_COLUMNS = [
     "id", "jobType", "jobVersion", "tenantId", "scope", "payload", "cronExpression", "timezone",
     "enabled", "overlapPolicy", "misfirePolicy", "nextRunAt", "lastRunAt", "lastStatus",
@@ -139,6 +141,53 @@ export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAd
       if (!claim.timezone) claim.timezone = this.platformTimezone
     }
     return resultClaims
+  }
+
+
+  /** The rows a requester may reach: its own scope and, for a tenant, its own tenant (the filters the job store applies). */
+  private requesterFilters(requester: GetScheduleArgs["requester"]) {
+    const schedules = this.config.columnMap.schedules
+    const tenantId = requesterTenantId(requester)
+    return [eq(schedules.scope!, requesterJobScope(requester)), ...(tenantId === null ? [] : [eq(schedules.tenantId!, tenantId)])]
+  }
+
+  private async readSchedule(conditions: ReturnType<typeof eq>[]): Promise<StoredSchedule | null> {
+    const rows = await this.db.select().from(this.config.schedulesTable).where(and(...conditions)).limit(1)
+    return rows[0] ? decodeStoredSchedule(normalizeDrizzleScheduleRow(rows[0] as Record<string, unknown>)) : null
+  }
+
+  /** Creates the schedule with the authority the caller captured; the same request again returns the existing schedule (the id is the idempotency key). */
+  async createSchedule(args: CreateScheduleArgs): Promise<CreateScheduleResult> {
+    const prepared = prepareScheduleCreate(args)
+    const schedules = this.config.columnMap.schedules
+    const raw = scheduleInsertValues(prepared, schedules)
+    // D1 cannot bind a Date to a column that does not encode it itself: such columns take epoch milliseconds.
+    const values = Object.fromEntries(Object.entries(raw).map(([key, value]) => [key, d1ColumnInputValue(schedules[key]!, value)]))
+    const insertion = this.db.insert(this.config.schedulesTable).values(values) as { onConflictDoNothing?: () => unknown }
+    // INSERT ... ON CONFLICT DO NOTHING keeps a replay free of provider errors; the number of changed rows says whether this call created the row.
+    // A session without the conflict clause falls back to unique-violation detection along the whole cause chain (D1 wraps errors in DrizzleQueryError).
+    let created = false
+    try {
+      if (typeof insertion.onConflictDoNothing === "function") created = getAffectedRows(await insertion.onConflictDoNothing()) > 0
+      else { await insertion; created = true }
+    } catch (error) {
+      if (!isUniqueViolation(error, "d1")) throw normalizeDrizzleError(error, "d1")
+    }
+    const stored = await this.readSchedule([eq(schedules.id!, prepared.id)])
+    if (created && stored !== null) return { created: true, schedule: stored }
+    return replayScheduleCreate(stored, prepared)
+  }
+
+  async getSchedule(args: GetScheduleArgs): Promise<StoredSchedule | null> {
+    return this.readSchedule([eq(this.config.columnMap.schedules.id!, args.scheduleId), ...this.requesterFilters(args.requester)])
+  }
+
+  /** Stops the schedule from being claimed; true when it exists in the requester's scope and is disabled afterwards. */
+  async disableSchedule(args: DisableScheduleArgs): Promise<boolean> {
+    const schedules = this.config.columnMap.schedules
+    const reach = [eq(schedules.id!, args.scheduleId), ...this.requesterFilters(args.requester)]
+    await this.db.update(this.config.schedulesTable).set({ enabled: false }).where(and(...reach))
+    return (await this.readSchedule(reach))?.enabled === false
   }
 
   /** Clears a schedule's quarantine so it can be claimed again; false when it does not exist or is not quarantined. */

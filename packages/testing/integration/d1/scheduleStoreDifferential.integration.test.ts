@@ -5,6 +5,7 @@ import { getTableColumns } from "drizzle-orm"
 import { createDrizzleD1Adapter, createDrizzleJobStore, createDrizzleScheduleStore } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
+import { assertCreatedScheduleMatchesHostWrittenRow, assertCreateRefusesWhatTheTableCannotHold } from "../shared/scheduleCreateScenarios.js"
 import { assertConcurrentClaimInvariants, assertScheduleStoreMatchesReference, scaledTimeoutMs, type ScheduleDriver } from "../shared/scheduleStoreDifferential.js"
 import {
   assertBadScheduleRowIsQuarantined, assertClaimWithoutNowUsesTheClock, assertDispatcherEnqueuesEachOccurrenceOnce, assertElapsedLeaseExpiryFencesOldOwner, assertLiveClaimsDoNotConsumeClaimLimit,
@@ -14,10 +15,13 @@ import {
 // The tables are the shipped ones: the reference migrations applied to a fresh database, mapped with the adapter's Drizzle schema.
 const { jobs, jobExecutions: execs, schedules } = createD1FrameworkSchema()
 
+const without = (columns: Record<string, unknown>, missing: string[]) => Object.fromEntries(Object.entries(columns).filter(([key]) => !missing.includes(key)))
+
 describe("D1 schedule store differential", () => {
   let fixture: D1Fixture
   let driver: ScheduleDriver
   let resolving: ReturnType<typeof createDrizzleScheduleStore>
+  let session: ReturnType<typeof createDrizzleD1Adapter>["repository"]
   let jobStore: ReturnType<typeof createDrizzleJobStore>
   let jobKeys: () => Promise<string[]>
   let clearJobs: () => Promise<void>
@@ -25,7 +29,7 @@ describe("D1 schedule store differential", () => {
   beforeAll(async () => {
     fixture = await openShippedD1Database()
     const d1 = fixture.db
-    const session = createDrizzleD1Adapter(drizzle(d1 as never) as never).repository
+    session = createDrizzleD1Adapter(drizzle(d1 as never) as never).repository
     const config = { schedulesTable: schedules, columnMap: { schedules: getTableColumns(schedules) as never } }
     jobStore = createDrizzleJobStore(session, { jobsTable: jobs, executionsTable: execs, columnMap: { jobs: getTableColumns(jobs) as never, executions: getTableColumns(execs) as never } })
     resolving = createDrizzleScheduleStore(session, { ...config, resolveTenantTimezones: async (_db, tenantIds) => new Map(tenantIds.filter((id) => id === "tenant-1").map((id) => [id, "America/Chicago"])) })
@@ -45,6 +49,10 @@ describe("D1 schedule store differential", () => {
   afterAll(async () => { await fixture?.close() })
 
   defineScheduleFencing("d1", () => driver)
+  it("creates a schedule that is indistinguishable from the row a host writes", async () => { await assertCreatedScheduleMatchesHostWrittenRow(driver, createDrizzleScheduleStore(session, { schedulesTable: schedules, columnMap: { schedules: getTableColumns(schedules) as never } })) })
+  it("refuses to create a schedule the table cannot hold", async () => {
+    await assertCreateRefusesWhatTheTableCannotHold(driver, (...missing) => createDrizzleScheduleStore(session, { schedulesTable: schedules, columnMap: { schedules: without(getTableColumns(schedules), missing) as never } }))
+  })
   it("matches the reference store over random lifecycle sequences", async () => { await assertScheduleStoreMatchesReference(driver) }, scaledTimeoutMs(240_000))
   it("holds the claim invariants under concurrent workers", async () => { await assertConcurrentClaimInvariants(driver) }, scaledTimeoutMs(240_000))
   it("does not let live claims use up another worker's claim limit", async () => { await assertLiveClaimsDoNotConsumeClaimLimit(driver) })

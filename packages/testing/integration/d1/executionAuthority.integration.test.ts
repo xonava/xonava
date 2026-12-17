@@ -123,6 +123,6 @@ describe("D1 durable execution authority (migration 0009)", () => {
       repository: () => ({}),
       executeAtomicBatch: async (plan: { items: readonly { kind: string }[] }) => plan.items.map((item) => ({ kind: item.kind, result: null })),
     }
-    await assertOperationEnqueuesWithItsOwnAuthority({ persistence: persistence as never, jobStore, workflowStore, shape: "atomic-batch" }, "d1-op")
+    await assertOperationEnqueuesWithItsOwnAuthority({ persistence: persistence as never, jobStore, workflowStore, scheduleStore, shape: "atomic-batch" }, "d1-op")
   })
 })
