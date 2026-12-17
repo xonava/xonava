@@ -95,7 +95,10 @@ jobs:
         with:
           name: release-certificates
           path: packages/adapters/dist/certificates
-      - name: Refuse a version that is already tagged or published
+      # Resumable: a package already on npm at this version (an earlier attempt of this release that stopped part-way) is
+      # skipped, never published twice. A pushed tag means the release finished, so the run is refused.
+      - name: Refuse a finished release and find what is left to publish
+        id: pending
         run: |
           set -euo pipefail
           version=$(node -p "require('./packages/core/package.json').version")
@@ -109,26 +112,31 @@ jobs:
             echo "tag v$version already exists on origin; bump the version through a changeset first" >&2
             exit 1
           fi
-          for package in @xonava/core @xonava/adapters @xonava/testing; do
+          for package in core adapters testing; do
             # npm view exits non-zero for a missing version: only a 404 means "not published"; anything else stops the run.
-            if output=$(npm view "$package@$version" version --registry=https://registry.npmjs.org 2>&1); then
-              echo "$package@$version is already published to npm" >&2
-              exit 1
-            fi
-            if ! printf '%s' "$output" | grep -Eq 'E404|404 Not Found'; then
-              echo "could not confirm that $package@$version is unpublished: $output" >&2
+            if output=$(npm view "@xonava/$package@$version" version --registry=https://registry.npmjs.org 2>&1); then
+              echo "@xonava/$package@$version is already published (an earlier attempt of this release); skipping it"
+              echo "$package=skip" >> "$GITHUB_OUTPUT"
+            elif printf '%s' "$output" | grep -Eq 'E404|404 Not Found'; then
+              echo "$package=publish" >> "$GITHUB_OUTPUT"
+            else
+              echo "could not confirm whether @xonava/$package@$version is published: $output" >&2
               exit 1
             fi
           done
-          echo "v$version is untagged and unpublished"
       # Each publish runs its own prepublishOnly guard: the effective registry must be npmjs.org, and the
       # adapters must carry their certificate sets built from this exact dist/. Core first: adapters depends on it.
+      # npm can answer 409 to the first publish of a package that was unpublished earlier ("Failed to save packument");
+      # the publish is retried once after a pause, and only for that error.
       - name: Publish @xonava/core
-        run: npm publish -w packages/core --tag "$DIST_TAG" --access public
+        if: steps.pending.outputs.core == 'publish'
+        run: scripts/release/npmPublishWithRetry.sh packages/core
       - name: Publish @xonava/adapters
-        run: npm publish -w packages/adapters --tag "$DIST_TAG" --access public
+        if: steps.pending.outputs.adapters == 'publish'
+        run: scripts/release/npmPublishWithRetry.sh packages/adapters
       - name: Publish @xonava/testing
-        run: npm publish -w packages/testing --tag "$DIST_TAG" --access public
+        if: steps.pending.outputs.testing == 'publish'
+        run: scripts/release/npmPublishWithRetry.sh packages/testing
       - name: Tag the release
         run: |
           set -euo pipefail
