@@ -24,7 +24,7 @@ describe("MySQL session resolution for framework stores", () => {
       const root = provider()
       const tenant = createTenantScopedPersistenceProvider(root, "tenant-1")
       for (const view of [tenant, guardPersistenceIo(root, { clock, io })]) {
-        expect(() => getDrizzleMySqlSession(view)).toThrow(new ConfigurationError("No Drizzle MySQL session found for this persistence provider"))
+        expect(() => getDrizzleMySqlSession(view)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("No Drizzle MySQL session found for this persistence provider") }))
       }
     })
 

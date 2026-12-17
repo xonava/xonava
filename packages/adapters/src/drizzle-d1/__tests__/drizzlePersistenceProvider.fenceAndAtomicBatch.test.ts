@@ -202,7 +202,7 @@ describe("d1 tenant-scoped command encoder", () => {
   it("updates enforce the version contract and protect framework-managed fields", () => {
     const update = (values: Record<string, unknown>, expectedVersion?: number, entity = "DxItem") => () => encode({ kind: "update", entity, filter: tenantFilter, values, ...(expectedVersion === undefined ? {} : { expectedVersion }) })
     expect(update({ name: "X" })).toThrow(new ConfigurationError('Atomic update for versioned entity "DxItem" requires expectedVersion'))
-    expect(update({ name: "X" }, Number.MAX_SAFE_INTEGER)).toThrow("Entity version cannot be incremented beyond the maximum safe integer.")
+    expect(update({ name: "X" }, Number.MAX_SAFE_INTEGER)).toThrow("Entity version cannot be incremented beyond the maximum safe integer")
     expect(update({ tenantId: "t2" }, 1)).toThrow(new TenantScopeViolationError('Update refused: it writes the tenant field "tenantId" of entity "DxItem", which the framework assigns and never lets an update change. Fix: remove "tenantId" from the update values.'))
     expect(update({ id: "x", tenantId: "t2" }, 1)).toThrow(TenantScopeViolationError)
     expect(update({ version: 4, name: "X" }, 1)).toThrow(new ImmutableFieldViolationError('Cannot mutate protected fields on entity "DxItem": version'))
@@ -253,7 +253,7 @@ describe("d1 unscoped command encoding through executeAtomicBatch", () => {
     seedGlobal(d1)
     const update = (values: Record<string, unknown>, extra: Record<string, unknown> = {}) => cmd({ kind: "update", entity: "DxGlobal", filter, values, ...extra })
     await expect(provider.executeAtomicBatch(update({ name: "X" }))).rejects.toThrow(new ConfigurationError('Atomic update for versioned entity "DxGlobal" requires expectedVersion'))
-    await expect(provider.executeAtomicBatch(update({ name: "X" }, { expectedVersion: Number.MAX_SAFE_INTEGER }))).rejects.toThrow("Entity version cannot be incremented beyond the maximum safe integer.")
+    await expect(provider.executeAtomicBatch(update({ name: "X" }, { expectedVersion: Number.MAX_SAFE_INTEGER }))).rejects.toThrow("Entity version cannot be incremented beyond the maximum safe integer")
     await expect(provider.executeAtomicBatch(update({ version: 4 }, { expectedVersion: 1 }))).rejects.toThrow(new ImmutableFieldViolationError('Cannot mutate protected fields on entity "DxGlobal": version'))
     await expect(provider.executeAtomicBatch(update({ id: "z", name: "X" }, { expectedVersion: 1 }))).rejects.toThrow(new ImmutableFieldViolationError('Cannot mutate protected fields on entity "DxGlobal": id'))
     const stale = await provider.executeAtomicBatch(update({ name: "X" }, { expectedVersion: 99 })).catch((e: unknown) => e)
@@ -529,13 +529,13 @@ describe("d1 atomic batch error classification", () => {
 
   it("rejects a batch that returns no result for an item or an idempotency receipt that did not change exactly one row", async () => {
     const short = build({ db: stubBatch(async () => []) })
-    await expect(short.provider.executeAtomicBatch(auditPlan())).rejects.toThrow(new ConfigurationError("D1 atomic batch returned an unaddressable result."))
+    await expect(short.provider.executeAtomicBatch(auditPlan())).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("D1 atomic batch returned an unaddressable result") }))
     const idem = { items: [{ kind: "idempotency", commit: { scope: "s", key: "k", fingerprint: "fp", token: "tok" } }] } as never
     const done = (changes: number) => ({ success: true, results: [], meta: { changes } })
     for (const results of [[done(1)], [done(1), done(0)], [done(1), done(2)]]) {
       const f = build({ db: stubBatch(async () => results) })
       f.d1.sqlite.exec(inProgress)
-      await expect(f.provider.executeAtomicBatch(idem)).rejects.toThrow(new ConfigurationError("D1 idempotency receipt update affected exactly one row"))
+      await expect(f.provider.executeAtomicBatch(idem)).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("D1 idempotency receipt update did not affect exactly one row") }))
     }
     const f = build({ db: stubBatch(async () => [done(1), done(1)]) })
     f.d1.sqlite.exec(inProgress)
@@ -545,7 +545,7 @@ describe("d1 atomic batch error classification", () => {
   it("a trigger that passes verification but never fires leaves the receipt update touching zero rows", async () => {
     const lax = FENCE.replace("WHEN NEW.expected_affected_rows IS NULL AND", "WHEN 0 AND NEW.expected_affected_rows IS NULL AND")
     const f = build({ fence: lax })
-    await expect(f.provider.executeAtomicBatch(idemPlan)).rejects.toThrow(new ConfigurationError("D1 idempotency receipt update affected exactly one row"))
+    await expect(f.provider.executeAtomicBatch(idemPlan)).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("D1 idempotency receipt update did not affect exactly one row") }))
   })
 })
 

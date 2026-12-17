@@ -325,7 +325,7 @@ describe("D1 provider command encoders", () => {
     await expect(provider.executeAtomicBatch({ items: [
       { kind: "audit", record: auditRecord("aud-r") },
       { kind: "idempotency", commit: { scope: "s", key: "k", fingerprint: "fp", token: "tok" } },
-    ] })).rejects.toThrow("receipt update affected exactly one row")
+    ] })).rejects.toThrow("receipt update did not affect exactly one row")
     // The batch itself committed (the receipt ran but changed nothing); the guard reports the inconsistency.
     expect(count("dx_audit")).toBe(1)
   })

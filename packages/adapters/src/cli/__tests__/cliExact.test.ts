@@ -94,11 +94,11 @@ describe("argument errors say exactly what is wrong", () => {
   })
 
   it("commands, arities and flags", () => {
-    expect(usageOf(["jobs", "nope"])).toBe('UsageError: Unknown command "jobs nope". Fix: run xonava --help to list the commands.')
-    expect(usageOf(["nope", "list"])).toBe('UsageError: Unknown command "nope list". Fix: run xonava --help to list the commands.')
-    expect(usageOf(["jobs"])).toBe('UsageError: Unknown command "jobs". Fix: run xonava --help to list the commands.')
-    expect(usageOf(["toString", "list"])).toBe('UsageError: Unknown command "toString list". Fix: run xonava --help to list the commands.')
-    expect(usageOf(["jobs", "toString"])).toBe('UsageError: Unknown command "jobs toString". Fix: run xonava --help to list the commands.')
+    expect(usageOf(["jobs", "nope"])).toBe('UsageError: Unknown command "jobs nope" is not a xonava command, so nothing was run. Fix: run xonava --help to list the commands.')
+    expect(usageOf(["nope", "list"])).toBe('UsageError: Unknown command "nope list" is not a xonava command, so nothing was run. Fix: run xonava --help to list the commands.')
+    expect(usageOf(["jobs"])).toBe('UsageError: Unknown command "jobs" is not a xonava command, so nothing was run. Fix: run xonava --help to list the commands.')
+    expect(usageOf(["toString", "list"])).toBe('UsageError: Unknown command "toString list" is not a xonava command, so nothing was run. Fix: run xonava --help to list the commands.')
+    expect(usageOf(["jobs", "toString"])).toBe('UsageError: Unknown command "jobs toString" is not a xonava command, so nothing was run. Fix: run xonava --help to list the commands.')
     expect(usageOf(["jobs", "get"])).toBe("UsageError: jobs get was given the wrong number of arguments. Fix: pass <job-id>.")
     expect(usageOf(["jobs", "get", "a", "b"])).toBe("UsageError: jobs get was given the wrong number of arguments. Fix: pass <job-id>.")
     expect(usageOf(["jobs", "list", "a"])).toBe("UsageError: jobs list was given the wrong number of arguments. Fix: pass no arguments.")

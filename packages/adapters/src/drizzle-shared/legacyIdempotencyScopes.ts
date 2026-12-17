@@ -120,7 +120,7 @@ export function legacyScopeTableNames(options: LegacyIdempotencyScopeOptions, de
   const configured = options.tables === undefined ? {} : options.tables
   if (configured === null || typeof configured !== "object") throw new ConfigurationError("legacy idempotency scope tables must be an object")
   for (const key of Object.keys(configured)) {
-    if (!Object.hasOwn(defaults, key)) throw new ConfigurationError(`Unknown legacy idempotency scope table "${key.replace(/[^A-Za-z0-9_]/g, "").slice(0, 64)}"`)
+    if (!Object.hasOwn(defaults, key)) throw new ConfigurationError(`Unknown legacy idempotency scope table "${key.replace(/[^A-Za-z0-9_]/g, "").slice(0, 64)}" names no table this migration covers. Fix: configure only the table keys the migration defines, or remove the entry.`)
   }
   const pick = (key: keyof LegacyScopeDefaultTables): string | undefined => {
     const value = configured[key]

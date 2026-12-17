@@ -56,7 +56,7 @@ export function toD1SemanticItems(
  * row (the guard would have failed the batch otherwise); an idempotent outbox replay reports `replayed: true`.
  */
 export function toD1SemanticResults(commands: readonly AtomicBatchCommand[], itemResults: readonly AtomicBatchItemResult[]): AtomicBatchCommandResult[] {
-  if (itemResults.length !== commands.length) throw new ConfigurationError(`D1 returned ${itemResults.length} results for ${commands.length} semantic commands.`)
+  if (itemResults.length !== commands.length) throw new ConfigurationError(`D1 returned ${itemResults.length} results for ${commands.length} semantic commands, so the results cannot be matched to their commands. Fix: pass a D1 binding whose batch() returns one result per statement; this is a driver or binding defect.`)
   return commands.map((command, index) => {
     const raw: unknown = itemResults[index]!.result
     const replayed = typeof raw === "object" && raw !== null && (raw as { replayed?: unknown }).replayed === true

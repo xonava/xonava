@@ -69,8 +69,8 @@ describe("MySQL legacy idempotency scopes", () => {
 
   it("rejects unsafe identifiers without echoing them", async () => {
     const c = client(() => ({ rows: [] }))
-    await expect(migrateLegacyIdempotencyScopes(c, { database: "a`b" })).rejects.toThrow(new ConfigurationError("Unsafe MySQL database name"))
-    await expect(migrateLegacyIdempotencyScopes(c, { additionalIdempotencyTables: ["x y"] })).rejects.toThrow(new ConfigurationError("Unsafe MySQL table name"))
+    await expect(migrateLegacyIdempotencyScopes(c, { database: "a`b" })).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe MySQL database name") }))
+    await expect(migrateLegacyIdempotencyScopes(c, { additionalIdempotencyTables: ["x y"] })).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe MySQL table name") }))
     expect(c.calls).toEqual([])
   })
 

@@ -73,7 +73,7 @@ function classifyPgControl(text: string): "begin" | "commit" | "rollback" | unde
   const fragments = /^(DO|CREATE|ALTER)\b/i.test(body) ? [body] : body.split(";").map(stripLeadingNoise)
   if (!fragments.some((fragment) => CONTROL_START.test(fragment))) return undefined
   const plain = PLAIN_CONTROL.exec(body)
-  if (plain === null) throw new ConfigurationError("A store issued a transaction-control statement the operation binding cannot map to a savepoint, so it was not run. Fix: let the operation own the transaction, and remove BEGIN, COMMIT and ROLLBACK from the store (statement: " + body.slice(0, 60) + ")")
+  if (plain === null) throw new ConfigurationError(`A store issued a transaction-control statement the operation binding cannot map to a savepoint, so it was not run. Fix: let the operation own the transaction, and remove BEGIN, COMMIT and ROLLBACK from the store (statement: ${body.slice(0, 60)})`)
   const word = (plain[1] ?? plain[2])!.toUpperCase()
   return word === "BEGIN" || word === "START" ? "begin" : word === "ROLLBACK" || word === "ABORT" ? "rollback" : "commit"
 }

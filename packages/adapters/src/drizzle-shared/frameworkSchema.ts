@@ -12,7 +12,7 @@ const FRAMEWORK_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/
 
 /** Validates a framework table or schema identifier. The rejected value is never echoed. */
 export function frameworkIdentifier(database: string, value: unknown, label: string): string {
-  if (typeof value !== "string" || !FRAMEWORK_IDENTIFIER.test(value)) throw new ConfigurationError(`Unsafe ${database} ${label}`)
+  if (typeof value !== "string" || !FRAMEWORK_IDENTIFIER.test(value)) throw new ConfigurationError(`Unsafe ${database} ${label}: it is interpolated into SQL, so it must be a plain identifier of at most 63 characters. Fix: use a ${label} of letters, digits and underscores that does not start with a digit.`)
   return value
 }
 
@@ -20,7 +20,7 @@ export function frameworkIdentifier(database: string, value: unknown, label: str
 export function resolveFrameworkTableNames<TKey extends string>(database: string, defaults: Readonly<Record<TKey, string>>, overrides: unknown): Readonly<Record<TKey, string>> {
   if (overrides === undefined) return defaults
   if (overrides === null || typeof overrides !== "object") throw new ConfigurationError(`${database} framework table overrides must be an object`)
-  for (const key of Object.keys(overrides)) if (!Object.hasOwn(defaults, key)) throw new ConfigurationError(`Unknown ${database} framework table "${key.replace(/[^A-Za-z0-9_]/g, "").slice(0, 64)}"`)
+  for (const key of Object.keys(overrides)) if (!Object.hasOwn(defaults, key)) throw new ConfigurationError(`Unknown ${database} framework table "${key.replace(/[^A-Za-z0-9_]/g, "").slice(0, 64)}" names no framework table of this store. Fix: override only the table keys the store defines, or remove the entry.`)
   const tables = {} as Record<TKey, string>
   for (const key of Object.keys(defaults) as TKey[]) {
     const override = (overrides as Partial<Record<TKey, unknown>>)[key]

@@ -9,7 +9,7 @@ import { describePgTable } from "../../__tests__/support/describeDrizzleTable"
 const rejection = async (promise: Promise<unknown>, message: string) => {
   const error = await promise.then(() => undefined, (caught: unknown) => caught)
   expect(error).toBeInstanceOf(ConfigurationError)
-  expect((error as Error).message).toBe(message)
+  expect((error as Error).message).toContain(message)
 }
 
 /** Answers the existence probe with `present` and the version read with `rows`, recording each query. */
@@ -61,9 +61,9 @@ describe("PostgreSQL framework schema", () => {
   })
 
   it("rejects unsafe schema and table names and unknown table keys", () => {
-    expect(() => createPgFrameworkSchema({ schema: "bad-schema" })).toThrow(new ConfigurationError("Unsafe PostgreSQL schema name"))
-    expect(() => createPgFrameworkSchema({ tables: { workflows: "bad name" } })).toThrow(new ConfigurationError("Unsafe PostgreSQL table name"))
-    expect(() => createPgFrameworkSchema({ tables: { records: "records" } as never })).toThrow(new ConfigurationError("Unknown PostgreSQL framework table \"records\""))
+    expect(() => createPgFrameworkSchema({ schema: "bad-schema" })).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe PostgreSQL schema name") }))
+    expect(() => createPgFrameworkSchema({ tables: { workflows: "bad name" } })).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe PostgreSQL table name") }))
+    expect(() => createPgFrameworkSchema({ tables: { records: "records" } as never })).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unknown PostgreSQL framework table \"records\"") }))
   })
 })
 

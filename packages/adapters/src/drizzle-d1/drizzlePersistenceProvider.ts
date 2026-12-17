@@ -690,7 +690,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
          }
          const outboxColumns = validateD1AtomicOutboxColumns(args.outboxTable)
            const fingerprint = outboxFingerprints.get(item.record)
-           if (!fingerprint) throw new ConfigurationError("D1 atomic batch could not fingerprint its outbox item")
+           if (!fingerprint) throw new ConfigurationError("D1 atomic batch could not fingerprint its outbox item, so its idempotent replay cannot be checked. Fix: stage the outbox record through mapOutboxRecord with outboxTable set; this is a framework wiring defect if it persists.")
           const scope = item.record.scopeId
           if (verifiedIdempotentNoOps.has(item.record)) {
           // Verified identical replay: emit a trivial SELECT so the batch still
@@ -755,12 +755,12 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
          if (item.kind === "idempotency") {
            const receiptResult = itemResults[1]
            if (receiptResult === undefined || getAffectedRows(receiptResult) !== 1) {
-             throw new ConfigurationError("D1 idempotency receipt update affected exactly one row")
+             throw new ConfigurationError("D1 idempotency receipt update did not affect exactly one row, so the receipt cannot be trusted and the batch is refused. Fix: check that the idempotency table is not modified concurrently outside the framework and that its receipt key is unique.")
            }
            perItemResults.push({ kind: "idempotency", result: { assertion: itemResults[0], receipt: itemResults[1] } })
         } else {
           const first = itemResults[0]
-          if (first === undefined) throw new ConfigurationError("D1 atomic batch returned an unaddressable result.")
+          if (first === undefined) throw new ConfigurationError("D1 atomic batch returned an unaddressable result, so a staged item has no result to report. Fix: use a D1 binding whose batch() returns one result per statement; this is a driver or binding defect.")
           perItemResults.push({ kind: item.kind, result: first })
         }
       }

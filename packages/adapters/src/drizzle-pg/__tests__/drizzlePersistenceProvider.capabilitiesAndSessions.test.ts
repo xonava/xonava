@@ -81,9 +81,9 @@ describe("provider capabilities", () => {
 
 describe("provider sessions and repositories", () => {
   it("names the missing session and the unregistered entity precisely", () => {
-    expect(() => getDrizzleSession({} as never)).toThrow(new ConfigurationError("No Drizzle session found for this persistence provider"))
+    expect(() => getDrizzleSession({} as never)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("No Drizzle session found for this persistence provider") }))
     const p = provider(fakeDb().db)
-    expect(() => p.repository({ name: "ghost", fields } as never)).toThrow(new ConfigurationError('Entity "ghost" is not registered in the Drizzle entity registry, so it has no table mapping. Fix: register the entity with the persistence provider registry before use.'))
+    expect(() => p.repository({ name: "ghost", fields } as never)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining('Entity "ghost" is not registered in the Drizzle entity registry, so it has no table mapping. Fix: register the entity with the persistence provider registry before use.') }))
     expect(() => p.repository({ name: "test", namespace: "other", fields } as never)).toThrow('Entity "test" is not registered')
     expect(p.repository(entity)).toBeTruthy()
   })

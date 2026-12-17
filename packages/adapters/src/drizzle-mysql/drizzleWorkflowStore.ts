@@ -91,7 +91,7 @@ export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildSto
     for(const plan of children){
       const authority=encodeStartAuthority(plan)
       try{await connection.query(`INSERT INTO ${this.t.workflows}(id,workflow_type,workflow_version,execution_scope,status,current_step,variables,compensation_stack,authority,parent_id,child_key,depth,root_id,settle_pending_at) VALUES(?,?,?,?,'pending',?,?,JSON_ARRAY(),?,?,?,?,?,UTC_TIMESTAMP(3))`,[plan.childId,plan.workflowType,plan.workflowVersion,JSON.stringify(plan.executionScope),plan.initialStep,JSON.stringify(plan.variables),authority,parentId,plan.key,parentDepth+1,rootId])}
-      catch(error){if((error as {errno?:number}).errno===1062)throw new WorkflowChildError(`Child key ${plan.key} already exists for ${parentId}`,"CHILD_KEY_DUPLICATE");throw error}
+      catch(error){if((error as {errno?:number}).errno===1062)throw new WorkflowChildError(`Child key ${plan.key} already exists for ${parentId}, and a parent starts each child key only once. Fix: use a different child key, or reuse the child that already exists instead of starting it again.`,"CHILD_KEY_DUPLICATE");throw error}
     }
   }
   /**
