@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { BusinessRuleError, ConflictError, FrameworkCoreError, PersistenceError, RetryablePersistenceError, TimeoutError, TransactionRolledBackError, type PersistenceFailureClassification } from "@xonava/core/domain"
-import { classifyPersistenceFailure, normalizeDrizzleError, type DrizzleDialect } from "../errors"
+import { classifyPersistenceFailure, isUniqueViolation, normalizeDrizzleError, type DrizzleDialect } from "../errors"
 import { classifyTransactionFailure } from "../transactionOutcome"
 
 const SECRET = "SELECT secret_col FROM secret_table WHERE token = 'hunter2'"
@@ -120,9 +120,19 @@ describe("classification on normalized errors", () => {
     expect(normalizeDrizzleError(driver({ code: "23503" }), "postgresql")).toBeInstanceOf(BusinessRuleError)
   })
 
-  it("a D1 primary-key violation without a ConflictError mapping is still classified", () => {
-    const error = normalizeDrizzleError(driver({ code: "SQLITE_CONSTRAINT_PRIMARYKEY" }), "d1")
-    expect((error as PersistenceError).classification).toBe("unique_violation")
+  it("a D1 primary-key violation is a ConflictError classified unique_violation, by code, errno or message", () => {
+    for (const source of [driver({ code: "SQLITE_CONSTRAINT_PRIMARYKEY" }), driver({ errno: 1555 }), wrapped(driver({ code: "SQLITE_CONSTRAINT_PRIMARYKEY", message: "UNIQUE constraint failed: secret_table.id" })), new Error("D1_ERROR: UNIQUE constraint failed: secret_table.id: SQLITE_CONSTRAINT")]) {
+      const error = normalizeDrizzleError(source, "d1") as ConflictError
+      expect(error).toBeInstanceOf(ConflictError)
+      expect(error.classification).toBe("unique_violation")
+      expect(JSON.stringify([error.message, error.details, error.safeMetadata])).not.toMatch(/secret_table|UNIQUE constraint|hunter2|SELECT/)
+      expect(isUniqueViolation(source, "d1")).toBe(true)
+    }
+  })
+
+  it("a PostgreSQL or MySQL error carrying a SQLite primary-key code is not mapped to a conflict", () => {
+    expect(normalizeDrizzleError(driver({ code: "SQLITE_CONSTRAINT_PRIMARYKEY" }), "postgresql")).not.toBeInstanceOf(ConflictError)
+    expect(normalizeDrizzleError(driver({ code: "SQLITE_CONSTRAINT_PRIMARYKEY" }), "mysql")).not.toBeInstanceOf(ConflictError)
   })
 
   it("no driver detail reaches message, details, safe metadata or JSON", () => {

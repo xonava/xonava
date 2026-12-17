@@ -69,7 +69,7 @@ export async function sourceFiles(root, packages = ["core", "adapters", "testing
 /** Classes whose message is not the first constructor argument. */
 export const MESSAGE_ARG = new Map([["DurableExecutionAuthorityError", 1]])
 
-export const COMPOSED_CLASSES = new Set(["ReadConsistencyUnprovableError"])
+export const COMPOSED_CLASSES = new Set(["ReadConsistencyUnprovableError", "D1BatchLimitExceededError", "OpenApiMismatchError"])
 
 /** String values of a constant record (`const X = Object.freeze({...})`), or null when `node` is not one. */
 function recordValues(node, constants) {
@@ -86,11 +86,15 @@ function recordValues(node, constants) {
   return values.length > 0 ? values : null
 }
 
+/** Marks a message that forwards another error's text (`error.message`): the inner message carries the rule, so it is not re-checked. */
+export const FORWARDED = "\u0000forwarded"
+
 /** Static text of a message expression: literal parts joined, `${...}` shown as `…`; null when it cannot be resolved. */
 function resolve(node, constants, interpolations) {
   if (node === undefined) return []
   if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) return resolve(node.expression, constants, interpolations)
   if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return [node.text]
+  if (ts.isPropertyAccessExpression(node) && node.name.text === "message" && ts.isIdentifier(node.expression)) return [FORWARDED]
   if (ts.isTemplateExpression(node)) {
     let texts = [node.head.text]
     for (const span of node.templateSpans) {
@@ -141,10 +145,41 @@ export async function scanSites(root, files) {
       if (ts.isVariableStatement(n) && (n.declarationList.flags & ts.NodeFlags.Const) !== 0)
         for (const d of n.declarationList.declarations) if (ts.isIdentifier(d.name) && d.initializer) constants.set(d.name.text, d.initializer)
     })
+    // A same-file helper that throws its parameter as the message (`function fail(message) { throw new X(message) }`) is a
+    // wrapper: its call sites are the sites that are checked, and the `new` inside it is not.
+    const wrappers = new Map()
+    const wrapped = new Set()
+    const findWrappers = (node) => {
+      if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+        const params = node.parameters.map((p) => (ts.isIdentifier(p.name) ? p.name.text : null))
+        const look = (c) => {
+          if (ts.isNewExpression(c) && ts.isIdentifier(c.expression) && /Error$/.test(c.expression.text) && !COMPOSED_CLASSES.has(c.expression.text)) {
+            const arg = c.arguments?.[MESSAGE_ARG.get(c.expression.text) ?? 0]
+            const index = arg !== undefined && ts.isIdentifier(arg) ? params.indexOf(arg.text) : -1
+            if (index >= 0) { wrappers.set(node.name.text, { className: c.expression.text, index }); wrapped.add(c) }
+          }
+          ts.forEachChild(c, look)
+        }
+        look(node.body)
+      }
+      ts.forEachChild(node, findWrappers)
+    }
+    findWrappers(sf)
     const visit = (node, owner) => {
       if (ts.isClassDeclaration(node) && node.name) owner = node.name.text
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && wrappers.has(node.expression.text)) {
+        const { className, index } = wrappers.get(node.expression.text)
+        const interpolations = []
+        const arg = node.arguments[index]
+        const messages = arg === undefined ? [] : resolve(arg, constants, interpolations)
+        sites.push({
+          file: relative(root, file), line: sf.getLineAndCharacterOfPosition(node.getStart()).line + 1, className,
+          messages, dynamic: arg !== undefined && messages === null, noMessage: arg === undefined, interpolations,
+          source: arg === undefined ? "" : arg.getText().replace(/\s+/g, " ").slice(0, 160),
+        })
+      }
       const composing = ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.SuperKeyword && owner !== undefined && COMPOSED_CLASSES.has(owner)
-      if ((ts.isNewExpression(node) && ts.isIdentifier(node.expression) && !COMPOSED_CLASSES.has(node.expression.text)) || composing) {
+      if ((ts.isNewExpression(node) && !wrapped.has(node) && ts.isIdentifier(node.expression) && !COMPOSED_CLASSES.has(node.expression.text)) || composing) {
         const className = composing ? owner : node.expression.text
         if (/Error$/.test(className)) {
           const interpolations = []
@@ -201,6 +236,7 @@ export function violations(sites, declared) {
     if (s.noMessage) out.push({ key: `${s.file}|${s.className}|<default message>`, text: `${where} ${s.className} is thrown with its default message; pass a message with what, why and \`Fix:\`` })
     else if (s.dynamic) out.push({ key: `${s.file}|${s.className}|<dynamic> ${s.source}`, text: `${where} ${s.className} message is not statically resolvable (${s.source}); build it from a literal with \`Fix:\` or pass an already compliant constant` })
     else for (const m of new Set(s.messages)) {
+      if (m === FORWARDED) continue
       const problem = messageProblem(m)
       if (problem !== null) out.push({ key: `${s.file}|${s.className}|${m}`, text: `${where} ${s.className} "${m}" ${problem}` })
     }

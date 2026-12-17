@@ -38,7 +38,7 @@ describe("entity version", () => {
     for (const bad of [-1, 1.5, Number.NaN, "2", null, undefined, Number.MAX_SAFE_INTEGER + 1]) {
       const error = caught(() => assertEntityVersion(bad))
       expect(error).toBeInstanceOf(ConfigurationError)
-      expect((error as ConfigurationError).message).toBe("Entity version must be a non-negative safe integer.")
+      expect((error as ConfigurationError).message).toContain("Entity version must be a non-negative safe integer.")
     }
     expect(caught(() => assertEntityVersion(0))).toBeUndefined()
   })
@@ -47,11 +47,11 @@ describe("entity version", () => {
     for (const bad of [-1, 1.5, "1", undefined]) {
       const error = caught(() => assertEntityVersionCanIncrement(bad))
       expect(error).toBeInstanceOf(ConfigurationError)
-      expect((error as ConfigurationError).message).toBe("Entity version must be a non-negative safe integer.")
+      expect((error as ConfigurationError).message).toContain("Entity version must be a non-negative safe integer.")
     }
     const limit = caught(() => assertEntityVersionCanIncrement(Number.MAX_SAFE_INTEGER))
     expect(limit).toBeInstanceOf(ConfigurationError)
-    expect((limit as ConfigurationError).message).toBe("Entity version cannot be incremented beyond the maximum safe integer.")
+    expect((limit as ConfigurationError).message).toContain("Entity version cannot be incremented beyond the maximum safe integer")
     expect(caught(() => assertEntityVersionCanIncrement(Number.MAX_SAFE_INTEGER - 1))).toBeUndefined()
     expect(caught(() => assertEntityVersionCanIncrement(0))).toBeUndefined()
   })
@@ -67,7 +67,7 @@ describe("hmac", () => {
     ] as const) {
       const error = caught(() => hmacSha256(key as never, message as never))
       expect(error).toBeInstanceOf(TypeError)
-      expect((error as TypeError).message).toBe("hmacSha256 expects Uint8Array key and message")
+      expect((error as TypeError).message).toContain("hmacSha256 expects Uint8Array key and message")
     }
     expect(caught(() => hmacSha256(new Uint8Array(0), new Uint8Array(0)))).toBeUndefined()
   })

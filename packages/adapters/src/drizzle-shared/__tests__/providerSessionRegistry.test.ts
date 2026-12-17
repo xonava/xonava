@@ -15,7 +15,7 @@ describe("createProviderSessionRegistry", () => {
     expect(registry.exact(root)).toBe(session)
     expect(registry.resolve(root)).toBe(session)
     expect(registry.resolve(view)).toBe(session)
-    expect(() => registry.exact(view)).toThrow(new ConfigurationError("nothing registered"))
+    expect(() => registry.exact(view)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("nothing registered") }))
   })
 
   it("keeps registrations apart per provider and per registry, and fails with the configured message", () => {
@@ -24,9 +24,9 @@ describe("createProviderSessionRegistry", () => {
     const first = provider()
     const second = provider()
     a.register(first, "first")
-    expect(() => a.resolve(second)).toThrow(new ConfigurationError("a missing"))
-    expect(() => b.resolve(first)).toThrow(new ConfigurationError("b missing"))
-    expect(() => b.exact(first)).toThrow(new ConfigurationError("b missing"))
+    expect(() => a.resolve(second)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("a missing") }))
+    expect(() => b.resolve(first)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("b missing") }))
+    expect(() => b.exact(first)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("b missing") }))
   })
 
   it("treats a falsy-looking registered session as present", () => {

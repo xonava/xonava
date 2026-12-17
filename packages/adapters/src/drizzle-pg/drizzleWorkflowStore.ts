@@ -109,7 +109,7 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
     for (const plan of children) assertWorkflowChildPlanAdmissible(plan, { parentId, parentDepth, existingChildren: existing, planned: children.length, treeDescendants })
     for (const plan of children) {
       const inserted = await client.query(`INSERT INTO ${this.schema}.workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables,authority,parent_id,child_key,depth,root_id,settle_pending_at) VALUES ($1,$2,$3,$4,'pending',$5,$6,$7,$8,$9,$10,$11,clock_timestamp()) ON CONFLICT DO NOTHING RETURNING id`, [plan.childId, plan.workflowType, plan.workflowVersion, JSON.stringify(plan.executionScope), plan.initialStep, JSON.stringify(plan.variables), encodeStartAuthority(plan), parentId, plan.key, parentDepth + 1, rootId])
-      if (inserted.rowCount !== 1) throw new WorkflowChildError(`Child key ${plan.key} already exists for ${parentId}`, "CHILD_KEY_DUPLICATE")
+      if (inserted.rowCount !== 1) throw new WorkflowChildError(`Child key ${plan.key} already exists for ${parentId}, and a parent starts each child key only once. Fix: use a different child key, or reuse the child that already exists instead of starting it again.`, "CHILD_KEY_DUPLICATE")
     }
   }
   /**

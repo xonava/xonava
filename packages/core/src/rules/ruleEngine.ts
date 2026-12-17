@@ -34,31 +34,31 @@ function instant(value: string | undefined, label: string): number | undefined {
 function validatePredicate(root: PredicateNode): void {
   let count = 0
   const visit = (node: PredicateNode, depth: number): void => {
-    if (++count > 1_000 || depth > 32 || !node || typeof node !== "object") throw new ConfigurationError("Rule predicate exceeds structural limits")
+    if (++count > 1_000 || depth > 32 || !node || typeof node !== "object") throw new ConfigurationError("Rule predicate exceeds structural limits (at most 1000 nodes and depth 32), so it cannot be compiled. Fix: simplify the predicate, or split the rule into several rules.")
     switch (node.kind) {
       case "literal": if (typeof node.value !== "boolean") throw new ConfigurationError("Rule predicate literal must be boolean"); return
       case "condition":
-        if (!node.field?.trim() || node.field.length > 200 || !OPS.has(node.op)) throw new ConfigurationError("Rule predicate condition is invalid")
+        if (!node.field?.trim() || node.field.length > 200 || !OPS.has(node.op)) throw new ConfigurationError("Rule predicate condition is invalid: it needs a non-blank field of at most 200 characters and a known operator. Fix: set the condition field and use an operator such as eq, in or between.")
         snapshotRuleData(node.value, "Rule predicate value")
         return
       case "not": visit(node.filter, depth + 1); return
       case "and": case "or":
-        if (!Array.isArray(node.filters)) throw new ConfigurationError("Rule predicate group is invalid")
+        if (!Array.isArray(node.filters)) throw new ConfigurationError("Rule predicate group is invalid: an and/or group needs a filters array. Fix: give the and/or predicate a filters array of predicates.")
         for (const child of node.filters) visit(child, depth + 1)
         return
-      default: throw new ConfigurationError("Rule predicate kind is invalid")
+      default: throw new ConfigurationError("Rule predicate kind is invalid: it must be literal, condition, not, and or or. Fix: build the predicate with the Predicate helpers or one of those kinds.")
     }
   }
   visit(root, 0)
 }
 
 function validateRule<TAction extends RuleAction>(rule: RuleDefinition<TAction>): void {
-  if (typeof rule.key !== "string" || !KEY.test(rule.key)) throw new ConfigurationError("Rule key is invalid")
+  if (typeof rule.key !== "string" || !KEY.test(rule.key)) throw new ConfigurationError("Rule key is invalid: it must be 1 to 200 characters that start with a letter or digit and use only letters, digits and . _ : -. Fix: rename the rule key to match.")
   if (!Number.isSafeInteger(rule.version) || rule.version < 1) throw new ConfigurationError(`Rule "${rule.key}" version must be a positive safe integer`)
   if (!Number.isSafeInteger(rule.priority)) throw new ConfigurationError(`Rule "${rule.key}" priority must be a safe integer`)
   if (!Array.isArray(rule.actions) || rule.actions.length === 0 || rule.actions.length > 100) throw new ConfigurationError(`Rule "${rule.key}" must declare between 1 and 100 actions`)
-  if (rule.conflictKey !== undefined && (typeof rule.conflictKey !== "string" || !KEY.test(rule.conflictKey))) throw new ConfigurationError(`Rule "${rule.key}" conflict key is invalid`)
-  if (rule.description !== undefined && (!rule.description.trim() || rule.description.length > 500)) throw new ConfigurationError(`Rule "${rule.key}" description is invalid`)
+  if (rule.conflictKey !== undefined && (typeof rule.conflictKey !== "string" || !KEY.test(rule.conflictKey))) throw new ConfigurationError(`Rule "${rule.key}" conflict key is invalid: it must be 1 to 200 characters that start with a letter or digit and use only letters, digits and . _ : -. Fix: rename the conflictKey to match, or remove it.`)
+  if (rule.description !== undefined && (!rule.description.trim() || rule.description.length > 500)) throw new ConfigurationError(`Rule "${rule.key}" description is invalid: it must be non-blank and at most 500 characters. Fix: shorten the description, or remove it.`)
   const from = instant(rule.effectiveFrom, `Rule "${rule.key}" effectiveFrom`)
   const until = instant(rule.effectiveUntil, `Rule "${rule.key}" effectiveUntil`)
   if (from !== undefined && until !== undefined && from >= until) throw new ConfigurationError(`Rule "${rule.key}" effective window must be increasing`)
@@ -67,16 +67,16 @@ function validateRule<TAction extends RuleAction>(rule: RuleDefinition<TAction>)
 }
 
 export function compileRuleSet<TAction extends RuleAction>(definition: RuleSetDefinition<TAction>): CompiledRuleSet<TAction> {
-  if (!definition || typeof definition !== "object" || typeof definition.key !== "string" || !KEY.test(definition.key)) throw new ConfigurationError("Rule-set key is invalid")
+  if (!definition || typeof definition !== "object" || typeof definition.key !== "string" || !KEY.test(definition.key)) throw new ConfigurationError("Rule-set key is invalid: it must be 1 to 200 characters that start with a letter or digit and use only letters, digits and . _ : -. Fix: rename the rule set key to match.")
   if (!Number.isSafeInteger(definition.version) || definition.version < 1) throw new ConfigurationError("Rule-set version must be a positive safe integer")
-  if (!Array.isArray(definition.rules) || definition.rules.length > MAX_RULE_SET_RULES) throw new ConfigurationError("Rule-set rules are invalid")
-  if (!definition.conflictResolution || !["all-matches", "highest-priority", "highest-priority-per-key"].includes(definition.conflictResolution.kind)) throw new ConfigurationError("Rule-set conflict resolution is invalid")
-  if (definition.conflictResolution.kind !== "all-matches" && !["rule-key", "error"].includes(definition.conflictResolution.onPriorityTie)) throw new ConfigurationError("Rule-set priority tie behavior is invalid")
+  if (!Array.isArray(definition.rules) || definition.rules.length > MAX_RULE_SET_RULES) throw new ConfigurationError(`Rule-set rules are invalid: rules must be an array of at most ${MAX_RULE_SET_RULES} rules. Fix: pass an array of rules, and split very large rule sets.`)
+  if (!definition.conflictResolution || !["all-matches", "highest-priority", "highest-priority-per-key"].includes(definition.conflictResolution.kind)) throw new ConfigurationError("Rule-set conflict resolution is invalid: its kind must be all-matches, highest-priority or highest-priority-per-key. Fix: set conflictResolution.kind to one of those.")
+  if (definition.conflictResolution.kind !== "all-matches" && !["rule-key", "error"].includes(definition.conflictResolution.onPriorityTie)) throw new ConfigurationError("Rule-set priority tie behavior is invalid: onPriorityTie must be rule-key or error. Fix: set conflictResolution.onPriorityTie to rule-key or error.")
   const identities = new Set<string>()
   for (const rule of definition.rules) {
     validateRule(rule)
     const identity = `${rule.key}\0${rule.version}`
-    if (identities.has(identity)) throw new ConfigurationError(`Duplicate rule version: ${rule.key}@${rule.version}`)
+    if (identities.has(identity)) throw new ConfigurationError(`Duplicate rule version: ${rule.key}@${rule.version} appears twice, so the rule set cannot tell which applies. Fix: give each version of a rule one definition, or bump the version.`)
     identities.add(identity)
   }
   const compiled = snapshotRuleData(definition, "Rule set", { maxNodes: ruleSetNodeBudget(definition.rules.length) })
@@ -98,7 +98,7 @@ function compareRules(a: RuleDefinition, b: RuleDefinition): number {
 
 function selectWinner<TAction extends RuleAction>(rules: readonly RuleDefinition<TAction>[], tie: "rule-key" | "error", scope: string): RuleDefinition<TAction> {
   const ordered = [...rules].sort(compareRules)
-  if (tie === "error" && ordered.length > 1 && ordered[0]!.priority === ordered[1]!.priority) throw new ConfigurationError(`Rule priority tie in ${scope}: ${ordered[0]!.priority}`)
+  if (tie === "error" && ordered.length > 1 && ordered[0]!.priority === ordered[1]!.priority) throw new ConfigurationError(`Rule priority tie in ${scope}: ${ordered[0]!.priority}, and the rule set declares onPriorityTie "error". Fix: give the tied rules distinct priorities, or set onPriorityTie to "rule-key".`)
   return ordered[0]!
 }
 

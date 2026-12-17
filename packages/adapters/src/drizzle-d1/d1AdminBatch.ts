@@ -99,7 +99,7 @@ export function createD1JobAdminBatch(config: D1JobAdminBatchConfig): AdminJobBa
   const executions = register(config.registry, "jobExecutions", config.executionsTable, config.columnMap.executions, { primaryKey: "id" })
   const column = (field: string): AnyColumn => {
     const found = config.columnMap.jobs[field]
-    if (!found) throw new ConfigurationError(`Job column map has no '${field}' column`)
+    if (!found) throw new ConfigurationError(`Job column map has no '${field}' column, so the operator job action cannot read or write it. Fix: map '${field}' to a column of the jobs table in the job column map.`)
     return found
   }
   const value = (field: string, input: unknown) => d1ColumnInputValue(column(field), input)
@@ -253,7 +253,7 @@ const IDENTIFIER = /^[a-z_][a-z0-9_]*$/
  * write match no row.
  */
 export function createD1OutboxAdminBatch(config: D1OutboxAdminBatchConfig): AdminOutboxBatchPlans {
-  if (!IDENTIFIER.test(config.tableName)) throw new ConfigurationError("Unsafe outbox delivery record table name")
+  if (!IDENTIFIER.test(config.tableName)) throw new ConfigurationError("Unsafe outbox delivery record table name: it is interpolated into SQL, so it must be a plain identifier. Fix: use a lowercase table name of letters, digits and underscores that does not start with a digit.")
   const table = config.tableName
   const encodeKey = config.encodeKey ?? ((key: OutboxDeliveryKey) => `${key.scopeId}:${key.messageId}`)
   const records = register(config.registry, "outboxDeliveryRecords", config.recordsTable, getTableColumns(config.recordsTable) as DrizzleColumnMap, { primaryKey: "recordKey", versionField: "revision" })
@@ -275,7 +275,7 @@ export function createD1OutboxAdminBatch(config: D1OutboxAdminBatchConfig): Admi
       const wanted = Math.min(limit, pruneRowBudget(config.maxBatchItems))
       const statement = config.database.prepare(`SELECT record_key, revision FROM ${table} WHERE json_extract(record, '$.state') = ? AND json_extract(record, '$.publishedAt') < ? ORDER BY record_key LIMIT ?`)
         .bind("published", deliveryPruneCutoff(now, publishedTtlMs), wanted)
-      if (typeof statement.all !== "function") throw new ConfigurationError("This D1 statement cannot list rows")
+      if (typeof statement.all !== "function") throw new ConfigurationError("This D1 statement cannot list rows, so the operator prune cannot select the delivery records to delete. Fix: pass a D1 database binding whose prepared statements support all() (the Cloudflare D1 binding or an equivalent).")
       const rows = (await statement.all<{ record_key: string; revision: number }>()).results ?? []
       return {
         result: { deleted: rows.length, drained: rows.length < wanted },

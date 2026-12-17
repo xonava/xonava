@@ -99,7 +99,7 @@ export interface DrizzleEntity<
 function deriveField(table: Table, key: string, column: AnyColumn): FieldDescriptor {
   const type = COLUMN_FIELD_TYPES[column.columnType]
   if (type === undefined) {
-    throw new ConfigurationError(`Column "${key}" of table "${getTableName(table)}" has Drizzle column type "${column.columnType}", which maps to no field type; declare it in entity.fields.`)
+    throw new ConfigurationError(`Column "${key}" of table "${getTableName(table)}" has Drizzle column type "${column.columnType}", which maps to no field type. Fix: declare the field in entity.fields.`)
   }
   const nullable = column.notNull ? {} : { nullable: true }
   // Only string columns carry enum values.
@@ -114,7 +114,7 @@ function deriveField(table: Table, key: string, column: AnyColumn): FieldDescrip
 function derivePrimaryKey(table: Table, columns: Record<string, AnyColumn>): string {
   const primary = Object.keys(columns).filter((key) => columns[key]!.primary)
   if (primary.length !== 1) {
-    throw new ConfigurationError(`Table "${getTableName(table)}" has ${primary.length} primary key columns; mark exactly one column with .primaryKey() or set entity.primaryKey.`)
+    throw new ConfigurationError(`Table "${getTableName(table)}" has ${primary.length} primary key columns, so the entity has no single id. Fix: mark exactly one column with .primaryKey() or set entity.primaryKey.`)
   }
   return primary[0]!
 }
@@ -143,7 +143,7 @@ function defaultValidation(
         }, { message: "Invalid encoded value" })
       : DEFAULT_FIELD_SCHEMAS[field.type === "number" && INTEGER_COLUMN_TYPES.has(column.columnType) ? "integer" : field.type]
     if (build === undefined) {
-      throw new ConfigurationError(`Entity "${entityName}" has no default validation schema for field "${key}" of type "${field.type}"; pass validation.`)
+      throw new ConfigurationError(`Entity "${entityName}" has no default validation schema for field "${key}" of type "${field.type}", so its input cannot be validated. Fix: pass validation for the entity.`)
     }
     const schema = field.nullable ? build(field).nullable() : build(field)
     shape[key] = field.nullable || column.hasDefault ? schema.optional() : schema
@@ -175,7 +175,7 @@ export function defineDrizzleEntityFromTable<
   const { fields: overrides = {}, primaryKey, tenantField, versionField, ...descriptor } = entityOptions
   const columns: Record<string, AnyColumn> = { ...getTableColumns(table) }
   for (const key of Object.keys(overrides)) {
-    if (!Object.hasOwn(columns, key)) throw new ConfigurationError(`Entity "${descriptor.name}" declares field "${key}", which is not a column of table "${getTableName(table)}".`)
+    if (!Object.hasOwn(columns, key)) throw new ConfigurationError(`Entity "${descriptor.name}" declares field "${key}", which is not a column of table "${getTableName(table)}". Fix: declare only fields that are columns of the table, or remove the override.`)
   }
   const fields = Object.fromEntries(Object.entries(columns).map(([key, column]) => [key, (overrides as Record<string, FieldDescriptor>)[key] ?? deriveField(table, key, column)]))
   const tenant = tenantField ?? (input.entityScope.kind === "tenant" && Object.hasOwn(columns, "tenantId") ? "tenantId" : undefined)

@@ -9,7 +9,7 @@ import { describeSQLiteTable } from "../../__tests__/support/describeDrizzleTabl
 const rejection = async (promise: Promise<unknown>, message: string) => {
   const error = await promise.then(() => undefined, (caught: unknown) => caught)
   expect(error).toBeInstanceOf(ConfigurationError)
-  expect((error as Error).message).toBe(message)
+  expect((error as Error).message).toContain(message)
 }
 
 const EXISTS = "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?"
@@ -65,8 +65,8 @@ describe("D1 framework schema", () => {
   })
 
   it("rejects unsafe table names and unknown table keys", () => {
-    expect(() => createD1FrameworkSchema({ tables: { leaseRecords: "bad name" } })).toThrow(new ConfigurationError("Unsafe D1 table name"))
-    expect(() => createD1FrameworkSchema({ tables: { records: "x" } as never })).toThrow(new ConfigurationError("Unknown D1 framework table \"records\""))
+    expect(() => createD1FrameworkSchema({ tables: { leaseRecords: "bad name" } })).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe D1 table name") }))
+    expect(() => createD1FrameworkSchema({ tables: { records: "x" } as never })).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unknown D1 framework table \"records\"") }))
   })
 })
 

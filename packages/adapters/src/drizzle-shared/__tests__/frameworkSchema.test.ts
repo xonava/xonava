@@ -6,7 +6,7 @@ const configurationError = (run: () => unknown, message: string) => {
   let caught: unknown
   try { run() } catch (error) { caught = error }
   expect(caught).toBeInstanceOf(ConfigurationError)
-  expect((caught as Error).message).toBe(message)
+  expect((caught as Error).message).toContain(message)
 }
 
 describe("framework schema helpers", () => {

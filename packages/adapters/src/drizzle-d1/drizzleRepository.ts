@@ -162,7 +162,7 @@ function isAlwaysFalsePredicate(node: PredicateNode): boolean {
 function guardAllRowDestructive(filter: PredicateNode, operation: string, entityName: string): void {
   if (isAlwaysTruePredicate(filter)) {
     throw new ConfigurationError(
-      `All-row ${operation} on entity "${entityName}" is forbidden.`,
+      `All-row ${operation} on entity "${entityName}" is forbidden: it would change every row of the table. Fix: pass a filter that selects the rows to change.`,
     )
   }
 }

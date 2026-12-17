@@ -25,10 +25,10 @@ describe("pgUtils", () => {
 
   it("distinguishes a non-object result from an object with no count", () => {
     for (const bad of [null, undefined, 0, "text", 5, true]) {
-      expect(() => getAffectedRows(bad)).toThrow(new ConfigurationError("Unsupported PostgreSQL mutation result shape: expected an object"))
+      expect(() => getAffectedRows(bad)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsupported PostgreSQL mutation result shape: expected an object") }))
     }
     for (const bad of [{}, { meta: null }, { meta: {} }, { meta: "x" }, { rowCount: "3" }, { meta: { changes: "1" } }]) {
-      expect(() => getAffectedRows(bad)).toThrow(new ConfigurationError("Unsupported PostgreSQL mutation result shape: could not extract affected rows"))
+      expect(() => getAffectedRows(bad)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsupported PostgreSQL mutation result shape: could not extract affected rows") }))
     }
   })
 
@@ -52,7 +52,7 @@ describe("sequence store", () => {
     expect(postgresSequenceSchemaSql()).toBe("CREATE TABLE IF NOT EXISTS public.sequences(scope_id text NOT NULL,name text NOT NULL,period text NOT NULL,value bigint NOT NULL CHECK(value>0),PRIMARY KEY(scope_id,name,period));")
     expect(postgresSequenceSchemaSql("tenant_a")).toContain("tenant_a.sequences(")
     expect(POSTGRES_SEQUENCE_SCHEMA_SQL).toBe(postgresSequenceSchemaSql("framework_test"))
-    expect(() => postgresSequenceSchemaSql("bad schema")).toThrow(new ConfigurationError("Unsafe PostgreSQL schema name"))
+    expect(() => postgresSequenceSchemaSql("bad schema")).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe PostgreSQL schema name") }))
   })
 })
 
@@ -164,7 +164,7 @@ describe("job progress store", () => {
     const labels: Record<string, string> = { id: "id", leaseOwner: "workerId", claimToken: "claimToken", attempts: "attempt", leaseExpiresAt: "leaseExpiresAt" }
     for (const [key, label] of Object.entries(labels)) {
       const { [key]: _removed, ...rest } = complete as Record<string, unknown>
-      expect(() => new DrizzlePgJobProgressStore(pool, { jobColumns: rest as never })).toThrow(new ConfigurationError(`Unsafe or missing PostgreSQL column name for job progress '${label}'`))
+      expect(() => new DrizzlePgJobProgressStore(pool, { jobColumns: rest as never })).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(`Unsafe or missing PostgreSQL column name for job progress '${label}'`) }))
       expect(() => new DrizzlePgJobProgressStore(pool, { jobColumns: { ...complete, [key]: { name: 'bad"name' } } as never })).toThrow(`job progress '${label}'`)
     }
     expect(() => new DrizzlePgJobProgressStore(pool, { jobColumns: complete as never })).not.toThrow()

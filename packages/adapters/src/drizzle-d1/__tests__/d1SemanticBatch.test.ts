@@ -105,7 +105,7 @@ describe("toD1SemanticResults", () => {
   })
 
   it("refuses a result list of the wrong length", () => {
-    expect(() => toD1SemanticResults(commands, stored.slice(1))).toThrow(new ConfigurationError("D1 returned 6 results for 7 semantic commands."))
+    expect(() => toD1SemanticResults(commands, stored.slice(1))).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("D1 returned 6 results for 7 semantic commands") }))
     expect(() => toD1SemanticResults(commands.slice(0, 1), stored)).toThrow(/7 results for 1 semantic commands/)
   })
 })

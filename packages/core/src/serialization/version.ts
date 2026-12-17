@@ -15,6 +15,6 @@ export function assertEntityVersion(value: unknown): asserts value is EntityVers
 export function assertEntityVersionCanIncrement(value: unknown): asserts value is EntityVersion {
   assertEntityVersion(value)
   if (value === Number.MAX_SAFE_INTEGER) {
-    throw new ConfigurationError("Entity version cannot be incremented beyond the maximum safe integer.")
+    throw new ConfigurationError("Entity version cannot be incremented beyond the maximum safe integer, so the write is refused instead of wrapping. Fix: stop writing this entity, or migrate it to a new record before its version reaches Number.MAX_SAFE_INTEGER.")
   }
 }

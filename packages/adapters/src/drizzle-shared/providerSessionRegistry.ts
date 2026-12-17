@@ -22,7 +22,9 @@ export function createProviderSessionRegistry<TSession>(missingMessage: string):
   const lookup = (provider: PersistenceProvider, allowDerived: boolean): TSession => {
     const root = persistenceRoot(provider)
     const session = allowDerived || !root.derived ? sessions.get(root.key) : undefined
-    if (session === undefined) throw new ConfigurationError(missingMessage)
+    if (session === undefined) throw new ConfigurationError(allowDerived
+      ? `${missingMessage}, so its session cannot be resolved. Fix: pass the persistence provider the adapter created, or a view derived from it.`
+      : `${missingMessage}, so its session cannot be handed out. Fix: pass the persistence provider the adapter created; a derived view (tenant-scoped, plan-constrained or deadline-guarded) has no accessor to the raw session.`)
     return session
   }
   return {

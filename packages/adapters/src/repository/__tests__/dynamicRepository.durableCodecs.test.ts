@@ -20,7 +20,7 @@ describe("internalRepositoryForDescriptor with durable codec fields", () => {
 
   it("refuses a provider that does not declare it applies codecs, naming the entity", () => {
     for (const declared of [undefined, false]) {
-      expect(() => internalRepositoryForDescriptor(provider(declared), codecEntity)).toThrow(new ConfigurationError(`Entity "ledger" has durable-codec fields, which this persistence provider does not apply.`))
+      expect(() => internalRepositoryForDescriptor(provider(declared), codecEntity)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(`Entity "ledger" has durable-codec fields, which this persistence provider does not apply`) }))
     }
   })
 

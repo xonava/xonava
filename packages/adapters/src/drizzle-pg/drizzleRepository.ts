@@ -194,7 +194,7 @@ function isAlwaysFalsePredicate(node: PredicateNode): boolean {
 function guardAllRowDestructive(filter: PredicateNode, operation: string, entityName: string): void {
   if (isAlwaysTruePredicate(filter)) {
     throw new ConfigurationError(
-      `All-row ${operation} on entity "${entityName}" is forbidden.`,
+      `All-row ${operation} on entity "${entityName}" is forbidden: it would change every row of the table. Fix: pass a filter that selects the rows to change.`,
     )
   }
 }
@@ -337,7 +337,7 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
       try {
         const [inserted] = await args.db.insert(args.table).values(data).returning<T>()
         if (!inserted) {
-          throw new ConfigurationError(`${args.entity.name} INSERT ... RETURNING returned no rows`)
+          throw new ConfigurationError(`${args.entity.name} INSERT ... RETURNING returned no rows, so the stored row cannot be read back. Fix: use a PostgreSQL driver and Drizzle client that support RETURNING on insert; the insert is aborted and not reported as stored.`)
         }
          if (versionField) assertEntityVersion((inserted as Record<string, unknown>)[versionField])
          return inserted

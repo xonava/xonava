@@ -6,7 +6,7 @@ import { ConfigurationError } from "@xonava/core/domain"
  */
 export function getAffectedRows(result: unknown): number {
   if (!result || typeof result !== "object") {
-    throw new ConfigurationError("Unsupported PostgreSQL mutation result shape: expected an object")
+    throw new ConfigurationError("Unsupported PostgreSQL mutation result shape: expected an object, so the affected row count cannot be read. Fix: use a PostgreSQL driver whose query result is an object with affectedRows, rowCount, rowsAffected or count.")
   }
 
   const obj = result as Record<string, unknown>
@@ -22,7 +22,7 @@ export function getAffectedRows(result: unknown): number {
     if (typeof meta.changes === "number") return meta.changes
   }
 
-  throw new ConfigurationError("Unsupported PostgreSQL mutation result shape: could not extract affected rows")
+  throw new ConfigurationError("Unsupported PostgreSQL mutation result shape: could not extract affected rows, so the write cannot be confirmed. Fix: use a PostgreSQL driver whose query result carries affectedRows, rowCount, rowsAffected or count.")
 }
 
 /**

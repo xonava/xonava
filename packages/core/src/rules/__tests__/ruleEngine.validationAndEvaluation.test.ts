@@ -8,7 +8,7 @@ const F = Predicate.isTrue("off")
 const rule = (o: Partial<RuleDefinition> = {}): RuleDefinition => ({ key: "r", version: 1, priority: 1, when: T, actions: [{ type: "x" }], ...o })
 const set = (rules: RuleDefinition[], resolution: RuleSetDefinition["conflictResolution"] = { kind: "all-matches" }): RuleSetDefinition => ({ key: "set", version: 1, conflictResolution: resolution, rules })
 const bad = (definition: unknown, message: string) => {
-  expect(() => compileRuleSet(definition as never)).toThrow(new ConfigurationError(message))
+  expect(() => compileRuleSet(definition as never)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(message) }))
 }
 const badRule = (o: Partial<RuleDefinition>, message: string) => bad(set([rule(o)]), message)
 const at = new Date("2026-01-01T00:00:00.000Z")
@@ -162,7 +162,7 @@ describe("rule evaluation", () => {
   const compiledOf = (rules: RuleDefinition[], resolution?: RuleSetDefinition["conflictResolution"]) => compileRuleSet(set(rules, resolution))
   it("requires a compiled set and a valid trusted timestamp", () => {
     const c = compiledOf([rule()])
-    expect(() => evaluateRuleSet({ ...c } as never, {}, at)).toThrow(new ConfigurationError("evaluateRuleSet requires a compiled rule set"))
+    expect(() => evaluateRuleSet({ ...c } as never, {}, at)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("evaluateRuleSet requires a compiled rule set") }))
     const m = new ConfigurationError("Rule evaluation requires a valid trusted timestamp")
     expect(() => evaluateRuleSet(c, {}, new Date(Number.NaN))).toThrow(m)
     expect(() => evaluateRuleSet(c, {}, "2026-01-01" as never)).toThrow(m)
@@ -220,7 +220,7 @@ describe("rule evaluation", () => {
     const rules = [rule({ key: "b", priority: 5 }), rule({ key: "a", priority: 5 }), rule({ key: "c", priority: 1 })]
     const byKey = evaluateRuleSet(compiledOf(rules, { kind: "highest-priority", onPriorityTie: "rule-key" }), { on: true }, at)
     expect(byKey.matches.map(m => m.key)).toEqual(["a"])
-    expect(() => evaluateRuleSet(compiledOf(rules, { kind: "highest-priority", onPriorityTie: "error" }), { on: true }, at)).toThrow(new ConfigurationError('Rule priority tie in rule set "set": 5'))
+    expect(() => evaluateRuleSet(compiledOf(rules, { kind: "highest-priority", onPriorityTie: "error" }), { on: true }, at)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining('Rule priority tie in rule set "set": 5') }))
     const distinct = evaluateRuleSet(compiledOf([rule({ key: "b", priority: 5 }), rule({ key: "a", priority: 4 })], { kind: "highest-priority", onPriorityTie: "error" }), { on: true }, at)
     expect(distinct.matches.map(m => m.key)).toEqual(["b"])
     const single = evaluateRuleSet(compiledOf([rule()], { kind: "highest-priority", onPriorityTie: "error" }), { on: true }, at)
@@ -237,7 +237,7 @@ describe("rule evaluation", () => {
     expect(result.matches.map(m => m.key)).toEqual(["high", "mid", "low"])
     expect(result.trace.map(t => t.disposition)).toEqual(["selected", "selected", "conflict-discarded", "selected"])
     const tie = compiledOf([rule({ key: "a", priority: 2, conflictKey: "g" }), rule({ key: "b", priority: 2, conflictKey: "g" })], { kind: "highest-priority-per-key", onPriorityTie: "error" })
-    expect(() => evaluateRuleSet(tie, { on: true }, at)).toThrow(new ConfigurationError('Rule priority tie in conflict key "g": 2'))
+    expect(() => evaluateRuleSet(tie, { on: true }, at)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining('Rule priority tie in conflict key "g": 2') }))
     const byKey = compiledOf([rule({ key: "b", priority: 2, conflictKey: "g" }), rule({ key: "a", priority: 2, conflictKey: "g" })], { kind: "highest-priority-per-key", onPriorityTie: "rule-key" })
     expect(evaluateRuleSet(byKey, { on: true }, at).matches.map(m => m.key)).toEqual(["a"])
   })

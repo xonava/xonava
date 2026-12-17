@@ -476,7 +476,7 @@ describe("D1 persistence provider atomic batches", () => {
     await expect((provider as typeof provider & {
       executeAtomicBatch(plan: AtomicBatchPlan<DrizzleD1Command>): Promise<AtomicBatchResult>
     }).executeAtomicBatch(createPlan([{ kind: "idempotency", commit: { scope: "s", key: "k", fingerprint: "f", token: "t" } }]))).rejects
-      .toThrow("affected exactly one row")
+      .toThrow("did not affect exactly one row")
   })
 
   it.each([
