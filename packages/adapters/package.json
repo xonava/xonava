@@ -1,6 +1,6 @@
 {
   "name": "@xonava/adapters",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "description": "Adapters for the server framework: PostgreSQL, MySQL, and Cloudflare D1 persistence via Drizzle, Express, Fastify, and Hono HTTP bindings, cache and storage adapters, an OpenTelemetry tracing bridge, and an OpenFeature bridge.",
   "keywords": [
     "server",
@@ -214,7 +214,7 @@
     }
   },
   "dependencies": {
-    "@xonava/core": "0.8.2",
+    "@xonava/core": "0.8.3",
     "uuidv7": "^1.2.1",
     "zod": "^4.6.7"
   },
