@@ -1,9 +1,11 @@
 name: Nightly
 
-# Manual only: the repository is private and Actions minutes are limited, so nothing runs on a schedule. Start it with
-# workflow_dispatch (Actions > Nightly > Run workflow) before a release, or to re-measure mutation scores.
+# Runs weekly (Mondays, 02:17 UTC) and on demand: start it with workflow_dispatch (Actions > Nightly > Run workflow)
+# before a release, or to re-measure mutation scores.
 
 on:
+  schedule:
+    - cron: "17 2 * * 1"
   workflow_dispatch:
 
 permissions:
