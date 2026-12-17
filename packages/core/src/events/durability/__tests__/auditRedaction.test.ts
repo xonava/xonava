@@ -84,6 +84,7 @@ describe("redactSensitiveText is linear-time on adversarial input", () => {
     ["a.a.a.@ then dots", (n) => "a.".repeat(n / 4) + "@" + "a.".repeat(n / 4)],
     ["local part with no @", (n) => "a".repeat(n)],
     ["many @ without a domain", (n) => "a@".repeat(n / 2)],
+    ["many local parts sharing one long domain without a TLD", (n) => "a.".repeat(n / 4) + "a@" + "b".repeat(n / 2)],
     ["@ and long domain with no TLD", (n) => "x@" + "a-".repeat(n / 2)],
     ["domain full of dots after @", (n) => "x@" + ".".repeat(n)],
     ["repeated user@host. with trailing digit", (n) => "u@h.a1 ".repeat(n / 7)],
