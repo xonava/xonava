@@ -183,12 +183,20 @@ describe("public list cursors", () => {
     expect((await built.publicArticles.handlers.list(built.request("/articles?limit=6"))).status).toBe(400)
     expect((await built.publicArticles.handlers.list(built.request("/articles?limit=5"))).status).toBe(200)
     expect((await built.publicArticles.handlers.list(built.request("/articles?pageSize=6"))).status).toBe(400)
+    expect((await built.publicArticles.handlers.list(built.request("/articles?pageSize=1"))).status).toBe(400)
   })
 
   it("refuses offset parameters with a cursor, and cursor parameters on an offset route", async () => {
     const cursorApp = withKeyset(app({ cursors: {} }))
     const cursor = await endCursor(await cursorApp.publicArticles.handlers.list(cursorApp.request("/articles?limit=1")))
     expect((await cursorApp.publicArticles.handlers.list(cursorApp.request(withCursor(cursor, "&page=2")))).status).toBe(400)
+    // CRUD() refuses offset parameters outright on a cursor route, so a deep offset cannot be scanned.
+    for (const query of ["page=2", "pageSize=1", "page=1&pageSize=1", "page=1000&limit=1"]) {
+      const response = await cursorApp.publicArticles.handlers.list(cursorApp.request(`/articles?${query}`))
+      expect(response.status, query).toBe(400)
+    }
+    const authApp = withKeyset(app({ twin: true, cursors: {} }))
+    expect((await authApp.privateArticles!.handlers.list(authApp.request("/articles?pageSize=1", auth))).status).toBe(400)
     const offsetApp = app()
     expect((await offsetApp.publicArticles.handlers.list(offsetApp.request(withCursor(cursor)))).status).toBe(400)
     expect((await offsetApp.publicArticles.handlers.list(offsetApp.request("/articles?limit=1"))).status).toBe(400)

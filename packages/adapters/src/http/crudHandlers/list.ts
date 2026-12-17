@@ -83,10 +83,13 @@ export function listCacheScope(args: { partition: string; scope: { kind: string;
   return serializeCacheKeyPart(["list-scope:v2", args.partition, ...owner, args.cacheScopeKey ?? null])
 }
 
-export function assertHttpPaginationParameters(raw: Record<string, unknown>, strategy: "offset" | "cursor"): void {
+export function assertHttpPaginationParameters(raw: Record<string, unknown>, strategy: "offset" | "cursor", refuseOffsetParameters = false): void {
   const hasCursor = raw.cursor !== undefined || raw.before !== undefined || raw.limit !== undefined
   if (raw.cursor !== undefined && raw.before !== undefined) throw new ValidationError("cursor and before cannot be combined")
   if (hasCursor && strategy !== "cursor") throw new ValidationError("cursor parameters are not enabled for this route")
+  if (strategy === "cursor" && refuseOffsetParameters && (raw.page !== undefined || raw.pageSize !== undefined)) {
+    throw new ValidationError("page and pageSize are not accepted by a cursor-paginated list: its rows are reached by cursor, never by offset, so a deep page cannot be scanned. Fix: use limit with cursor or before from the previous page's pageInfo.")
+  }
   if (strategy === "cursor" && hasCursor && (raw.page !== undefined || raw.pageSize !== undefined)) throw new ValidationError("cursor and offset pagination parameters cannot be combined")
 }
 
@@ -182,7 +185,7 @@ export function createListHandler<
       delete rawQuery[READ_MAX_LAG_PARAMETER]
       const listQuerySchema = options.validation?.listQuery ?? defaultListQuerySchema
       const parsed = listQuerySchema.parse(rawQuery) as Partial<ReadQuery>
-      assertHttpPaginationParameters(rawQuery, options.pagination?.strategy ?? "offset")
+      assertHttpPaginationParameters(rawQuery, options.pagination?.strategy ?? "offset", options.pagination?.strategy === "cursor" && options.pagination.refuseOffsetParameters === true)
       const query: ReadQuery = {
         page: parsed.page ?? 1,
         pageSize: parsed.pageSize ?? Math.min(10, publicLimits?.maxPageSize ?? 10),

@@ -301,7 +301,7 @@ export function definePublicCursorSuite(label: string, driver: PublicReadDriver)
 
     it("refuses a cursor sorted by, or a page asking for, anything outside the projection or the limit", async () => {
       const { posts, request } = buildApp(driver, {})
-      for (const query of [sortBy({ id: "secret" }, { id: "id" }), "fields=secret", "limit=6", "pageSize=6", "cursor=x&page=1"]) {
+      for (const query of [sortBy({ id: "secret" }, { id: "id" }), "fields=secret", "limit=6", "pageSize=6", "pageSize=1", "page=1", "page=2&limit=1", "cursor=x&page=1"]) {
         expect((await posts.handlers.list(request(`/posts?${query}`))).status, query).toBe(400)
       }
     })

@@ -175,12 +175,12 @@ function pagingParameters(definition: OpenApiCrudResource["definition"], publicL
     return [
       {
         name: "cursor", in: "query", required: false,
-        description: `The \`endCursor\` of the page before: returns the rows after it. ${bound}${ttl} Cannot be combined with \`before\`, \`page\` or \`pageSize\`.`,
+        description: `The \`endCursor\` of the page before: returns the rows after it. ${bound}${ttl} Cannot be combined with \`before\`; \`page\` and \`pageSize\` are refused on this route.`,
         schema: { type: "string", minLength: 1, maxLength: 32 * 1024 },
       },
       {
         name: "before", in: "query", required: false,
-        description: `The \`startCursor\` of the page after: returns the rows before it. ${bound}${ttl} Cannot be combined with \`cursor\`, \`page\` or \`pageSize\`.`,
+        description: `The \`startCursor\` of the page after: returns the rows before it. ${bound}${ttl} Cannot be combined with \`cursor\`; \`page\` and \`pageSize\` are refused on this route.`,
         schema: { type: "string", minLength: 1, maxLength: 32 * 1024 },
       },
       {

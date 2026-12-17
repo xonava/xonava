@@ -187,6 +187,7 @@ function crudOptionsFor(
 function cursorPaginationOf(declared: EntityCursorPaginationConfig, integrity: CursorIntegrityPort): ListPaginationConfig {
   return {
     strategy: "cursor",
+    refuseOffsetParameters: true,
     integrity,
     uniqueFields: declared.uniqueFields,
     ...(declared.nullableFields !== undefined ? { nullableFields: declared.nullableFields } : {}),

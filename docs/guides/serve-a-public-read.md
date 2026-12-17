@@ -43,4 +43,4 @@ if (first.ok && first.data.pageInfo?.hasNextPage) {
 }
 ```
 
-A cursor is valid only for the route that issued it, with the same filters, `fields` and `sorting`; one from an authenticated route, another entity or tenant, or one that was altered or has expired is refused with 400 ("restart from the first page"). Every page is a request against the route's rate limit. See [public reads](../spec/public-reads.md#cursors).
+A cursor is valid only for the route that issued it, with the same filters, `fields` and `sorting`; one from an authenticated route, another entity or tenant, or one that was altered or has expired is refused with 400 ("restart from the first page"). `page` and `pageSize` are refused with 400 on a cursor list: use `limit`. Every page is a request against the route's rate limit. See [public reads](../spec/public-reads.md#cursors).
