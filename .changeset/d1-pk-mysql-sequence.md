@@ -1,7 +1,0 @@
----
-"@xonava/core": patch
-"@xonava/adapters": patch
-"@xonava/testing": patch
----
-
-Two persistence-adapter limitations are closed. (1) A D1 primary-key violation reported by its SQLite code (`SQLITE_CONSTRAINT_PRIMARYKEY`, 1555) is now a `ConflictError` with `classification: "unique_violation"`, the same as a unique-index violation on D1 and a duplicate key on PostgreSQL and MySQL, instead of a `PersistenceError`; no driver text reaches the error. Unit tests cover code, errno and message forms and the other dialects; the D1 integration suite covers a duplicate primary key through the repository and inside an atomic batch (rolled back as one unit). (2) The MySQL sequence store takes an optional `provision` connection (a pool or an autocommit connection that is not part of the allocating transaction). With it, a missing counter row is created outside the transaction as an unallocated row (value `MYSQL_SEQUENCE_UNALLOCATED`, the largest `BIGINT UNSIGNED`, so no schema change) and the transaction only updates a committed row, so concurrent first allocations of one key can no longer deadlock (InnoDB 1213) behind a rolled-back inserter; committed numbers stay gapless and unique and a rolled-back allocation restores the counter. A MySQL race test reproduces the old deadlock without `provision` and sees none with it. Pass `provision` where you build the store; without it the store behaves as before. A row whose value is the marker is not a counter: filter it when reading `sequences` directly.
