@@ -84,7 +84,19 @@ export interface FrameworkErrorOptions {
 }
 
 /** The change a refusal message asks for: the text after its `Fix:` clause (`<what and why>. Fix: <change>.`). */
-const REMEDY = /\bFix: ([^]+?)\.?\s*$/
+const REMEDY_MARKER = /\bFix: /
+
+/**
+ * The text after the first "Fix: " marker, without trailing whitespace or one final full stop. Plain string handling
+ * rather than one regular expression, so the time stays linear in the message length whatever the message holds.
+ */
+function extractRemedy(message: string): string | undefined {
+  const marker = REMEDY_MARKER.exec(message)
+  if (marker === null) return undefined
+  let remedy = message.slice(marker.index + marker[0].length).trimEnd()
+  if (remedy.length > 1 && remedy.endsWith(".")) remedy = remedy.slice(0, -1)
+  return remedy === "" ? undefined : remedy
+}
 
 export class FrameworkCoreError extends Error {
   /**
@@ -109,9 +121,9 @@ export class FrameworkCoreError extends Error {
     // rather than crashing while the original error is being reported.
     const known = Object.hasOwn(ERROR_DEFAULTS, code)
     this.code = known ? code : "CONFIGURATION_ERROR"
-    const remedy = REMEDY.exec(message)
+    const remedy = extractRemedy(message)
     // Non-enumerable so it never rides along in JSON or structured-clone output of the error.
-    if (remedy !== null) Object.defineProperty(this, "remedy", { value: remedy[1], enumerable: false, writable: false, configurable: false })
+    if (remedy !== undefined) Object.defineProperty(this, "remedy", { value: remedy, enumerable: false, writable: false, configurable: false })
     // Details may hold sensitive input; keep them off JSON/structured-clone output.
     Object.defineProperty(this, "details", { value: details, enumerable: false, writable: false, configurable: false })
     const defaults = ERROR_DEFAULTS[this.code]
