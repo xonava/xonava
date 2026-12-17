@@ -906,13 +906,13 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **A parent cannot complete with a child that has not ended** (`CHILD_LIVE_AT_COMPLETION`): the step fails and its failing commit cancels the live children. Wait for every child you start before returning `complete`.
 - **Child and parent definitions are resolved by type and version when the parent's step runs**; a child definition that is not registered in that process fails the parent's step (the child is not inserted). Definition pinning, when enabled, applies to a child exactly as to any other instance.
 
-## Refusal messages (0.9.0)
+## Refusal messages (0.8.1)
 
 - **Not every refusal has a `Fix:` clause yet.** Refusals in configuration and bootstrap, entity definitions, operation definitions and strict mutation authority, effects, read consistency, savepoints, durable codecs, workflows and the CLI name what was refused, why and the change that fixes it. Messages written before the rule in the remaining areas (the rule and sequence engines, temporal stores, rate-limit options, adapter column maps and OpenAPI generation, among others) are listed in `scripts/verification/refusalMessageBaseline.json`. The check blocks new ones and the list only shrinks.
 - **The `Fix:` text is advice for the developer, not a public field.** It is part of the internal message and `remedy`, which transports never expose; the public message and code of an error do not change.
 - **A message that forwards another error's text is not checked.** When a refusal passes an inner error's message through (a nested parse or validation error), the `Fix:` clause belongs on the inner message.
 
-## Served API docs and the breaking-change check (0.9.0, opt-in)
+## Served API docs and the breaking-change check (0.8.1, opt-in)
 
 - **The docs page is a static reference, not an explorer.** It shows operations, parameters, request and response schemas as JSON and has no "try it" console, because it loads no script. Serve `openapi.json` to a renderer you host yourself for that. Schemas are shown as written (`$ref`s are not expanded).
 - **Authentication is yours.** `access.authenticate` is called with the `Request` and must return exactly `true`; the framework does not resolve a session for the docs routes, and a docs route you mount `public` is readable by anyone who can reach the server. There is no default access.
