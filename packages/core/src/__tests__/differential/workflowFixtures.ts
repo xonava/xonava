@@ -231,7 +231,7 @@ export class MemoryWorkflowStore implements WorkflowStore, WorkflowChildStore {
     if (next.status === "succeeded") assertNoLiveChildrenAtCompletion(row.id, this.#childrenOf(row.id).filter((child) => !ENDED.has(child.status)).length)
     for (const plan of children) {
       assertWorkflowChildPlanAdmissible(plan, { parentId: row.id, parentDepth: depth, existingChildren: existing, planned: children.length, treeDescendants })
-      if (this.rows.has(plan.childId) || seen.has(plan.key)) throw new WorkflowChildError(`Child key ${plan.key} already exists for ${row.id}`, "CHILD_KEY_DUPLICATE")
+      if (this.rows.has(plan.childId) || seen.has(plan.key)) throw new WorkflowChildError(`Child key ${plan.key} already exists for ${row.id}, and a parent starts each child key only once. Fix: use a different child key, or reuse the child that already exists instead of starting it again.`, "CHILD_KEY_DUPLICATE")
       seen.add(plan.key)
     }
     // Buffering: a `wait` for a name that already has a pending receipt consumes the oldest one and leaves the instance resumed, atomically with this commit.

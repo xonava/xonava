@@ -2,8 +2,16 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { ConfigurationError } from "../../domain"
 import { allocateSequence, sequencePeriod, validateSequenceDefinition, type SequenceStore } from ".."
 
-const bad = (definition: unknown, message: string) => expect(() => validateSequenceDefinition(definition as never)).toThrow(new ConfigurationError(message))
+const bad = (definition: unknown, message: string) => expect(() => validateSequenceDefinition(definition as never)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(message) }))
 const RESETTING = 'A resetting sequence must declare periodFormat; use "compact" or "iso" to keep formatted values unique, or "none" if the period is carried elsewhere'
+
+describe("refusal remedies", () => {
+  it("carries the change that fixes an invalid definition as the remedy", () => {
+    const error = (() => { try { validateSequenceDefinition({ name: "bad name" } as never) } catch (caught) { return caught as ConfigurationError } throw new Error("expected a refusal") })()
+    expect(error).toBeInstanceOf(ConfigurationError)
+    expect(error.remedy).toBe("rename the sequence to match")
+  })
+})
 
 describe("validateSequenceDefinition", () => {
   it("validates the name", () => {
@@ -48,10 +56,10 @@ describe("validateSequenceDefinition", () => {
 describe("sequencePeriod", () => {
   it("rejects invalid instants and unrepresentable years", () => {
     const m = "Sequence allocation time is invalid"
-    for (const at of [new Date(Number.NaN), "2026-01-01", 5, null]) expect(() => sequencePeriod("day", at as never)).toThrow(new ConfigurationError(m))
-    expect(() => sequencePeriod("never", new Date(Number.NaN))).toThrow(new ConfigurationError(m))
-    expect(() => sequencePeriod("year", new Date("-000044-03-15T00:00:00Z"))).toThrow(new ConfigurationError(m))
-    expect(() => sequencePeriod("year", new Date("+010000-01-01T00:00:00Z"))).toThrow(new ConfigurationError(m))
+    for (const at of [new Date(Number.NaN), "2026-01-01", 5, null]) expect(() => sequencePeriod("day", at as never)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(m) }))
+    expect(() => sequencePeriod("never", new Date(Number.NaN))).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(m) }))
+    expect(() => sequencePeriod("year", new Date("-000044-03-15T00:00:00Z"))).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(m) }))
+    expect(() => sequencePeriod("year", new Date("+010000-01-01T00:00:00Z"))).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(m) }))
     expect(sequencePeriod("year", new Date("9999-12-31T23:59:59Z"))).toBe("9999")
     expect(sequencePeriod("year", new Date("0001-06-01T00:00:00Z"))).toBe("0001")
   })
@@ -62,7 +70,7 @@ describe("sequencePeriod", () => {
     expect(sequencePeriod("year", at, "Asia/Kolkata")).toBe("2027")
     expect(sequencePeriod("day", at)).toBe("2026-12-31")
     expect(sequencePeriod("never", at, "Asia/Kolkata")).toBe("all")
-    expect(() => sequencePeriod("day", at, "Not/AZone")).toThrow(new ConfigurationError("Sequence time zone is invalid"))
+    expect(() => sequencePeriod("day", at, "Not/AZone")).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Sequence time zone is invalid") }))
   })
 })
 
@@ -92,13 +100,13 @@ describe("allocateSequence", () => {
   const at = new Date("2026-03-05T10:00:00Z")
   it("validates the scope", async () => {
     const m = "Sequence scope is invalid"
-    for (const scopeId of ["", 5, "a\nb", "a\rb", "a\0b", "a".repeat(1025), undefined]) await expect(allocateSequence(store(1), { scopeId: scopeId as never, definition: { name: "n" } })).rejects.toThrow(new ConfigurationError(m))
-    await expect(allocateSequence(store(1), null as never)).rejects.toThrow(new ConfigurationError(m))
+    for (const scopeId of ["", 5, "a\nb", "a\rb", "a\0b", "a".repeat(1025), undefined]) await expect(allocateSequence(store(1), { scopeId: scopeId as never, definition: { name: "n" } })).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(m) }))
+    await expect(allocateSequence(store(1), null as never)).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(m) }))
     expect((await allocateSequence(store(1), { scopeId: "a".repeat(1024) as never, definition: { name: "n" } })).scopeId).toHaveLength(1024)
   })
   it("rejects invalid store values", async () => {
     for (const v of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1, "1"]) {
-      await expect(allocateSequence({ next: async () => v as never }, { scopeId: "s" as never, definition: { name: "n" } })).rejects.toThrow(new ConfigurationError("Sequence store returned an invalid value"))
+      await expect(allocateSequence({ next: async () => v as never }, { scopeId: "s" as never, definition: { name: "n" } })).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Sequence store returned an invalid value") }))
     }
     expect((await allocateSequence(store(1), { scopeId: "s" as never, definition: { name: "n" } })).value).toBe(1)
   })

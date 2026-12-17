@@ -8,7 +8,7 @@ const target: TemporalResource = { scopeId: "scope-1" as never, entityType: "ord
 const asOf = new Date(10_000)
 const rev = (revision: number, kind: TemporalRevision<S>["kind"], state: S | null, o: Record<string, unknown> = {}): TemporalRevision<S> => ({ ...target, revision, kind, state, occurredAt: new Date(1000 * revision), ...o }) as TemporalRevision<S>
 const snap = (revision: number, state: S | null, o: Record<string, unknown> = {}): TemporalSnapshot<S> => ({ ...target, revision, state, occurredAt: new Date(500), ...o }) as TemporalSnapshot<S>
-const fails = (fn: () => unknown, message: string) => expect(fn).toThrow(new ConfigurationError(message))
+const fails = (fn: () => unknown, message: string) => expect(fn).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining(message) }))
 const store = (o: { snapshot?: TemporalSnapshot<S> | null; pages?: unknown[] } = {}): TemporalHistoryStore<S> & { revisions: ReturnType<typeof vi.fn>; latestSnapshot: ReturnType<typeof vi.fn> } => {
   const pages = [...(o.pages ?? [{ items: [], hasMore: false }])]
   return {
@@ -73,9 +73,9 @@ describe("validateTemporalSnapshot", () => {
 
 describe("reconstructAsOf inputs", () => {
   it("validates the target, as-of instant and limits", async () => {
-    await expect(reconstructAsOf(store(), { ...target, entityId: "" }, asOf)).rejects.toThrow(new ConfigurationError("Temporal resource identity is invalid"))
-    for (const at of [new Date(Number.NaN), "2026", undefined]) await expect(reconstructAsOf(store(), target, at as never)).rejects.toThrow(new ConfigurationError("Temporal as-of timestamp is invalid"))
-    const m = new ConfigurationError("Temporal replay limits are invalid")
+    await expect(reconstructAsOf(store(), { ...target, entityId: "" }, asOf)).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Temporal resource identity is invalid") }))
+    for (const at of [new Date(Number.NaN), "2026", undefined]) await expect(reconstructAsOf(store(), target, at as never)).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Temporal as-of timestamp is invalid") }))
+    const m = expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Temporal replay limits are invalid") })
     for (const options of [{ maxRevisions: 0 }, { maxRevisions: 1.5 }, { maxRevisions: 5, pageSize: 0 }, { maxRevisions: 5, pageSize: 6 }, { maxRevisions: 5, pageSize: 1.5 }, { pageSize: Number.NaN }]) await expect(replay(store(), options)).rejects.toThrow(m)
     await expect(replay(store(), { maxRevisions: 5, pageSize: 5 })).resolves.toBeDefined()
   })
@@ -108,11 +108,11 @@ describe("reconstructAsOf snapshots", () => {
     expect(only).toMatchObject({ revision: 2, state: { v: 2 }, deleted: false, replayedRevisions: 0 })
   })
   it("rejects snapshots for another resource or from the future", async () => {
-    const outside = new ConfigurationError("Temporal store returned a snapshot outside the request")
+    const outside = expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Temporal store returned a snapshot outside the request") })
     for (const o of [{ scopeId: "other" }, { entityType: "other" }, { entityId: "other" }]) await expect(replay(store({ snapshot: snap(1, { v: 1 }, o) }))).rejects.toThrow(outside)
-    await expect(replay(store({ snapshot: snap(1, { v: 1 }, { occurredAt: new Date(10_001) }) }))).rejects.toThrow(new ConfigurationError("Temporal store returned a future snapshot"))
+    await expect(replay(store({ snapshot: snap(1, { v: 1 }, { occurredAt: new Date(10_001) }) }))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Temporal store returned a future snapshot") }))
     await expect(replay(store({ snapshot: snap(1, { v: 1 }, { occurredAt: new Date(10_000) }) }))).resolves.toMatchObject({ revision: 1 })
-    await expect(replay(store({ snapshot: snap(1, 5 as never) }))).rejects.toThrow(new ConfigurationError("Temporal state must be a record or null"))
+    await expect(replay(store({ snapshot: snap(1, 5 as never) }))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Temporal state must be a record or null") }))
   })
   it("reports a deleted snapshot as deleted", async () => {
     expect(await replay(store({ snapshot: snap(3, null) }))).toMatchObject({ revision: 3, state: null, deleted: true })
@@ -121,32 +121,32 @@ describe("reconstructAsOf snapshots", () => {
 
 describe("reconstructAsOf pages and streams", () => {
   const page = (items: unknown[], hasMore = false) => ({ items, hasMore })
-  const invalidPage = new ConfigurationError("Temporal store returned an invalid revision page")
+  const invalidPage = expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Temporal store returned an invalid revision page") })
   it("rejects malformed pages", async () => {
     for (const p of [undefined, null, { items: "x", hasMore: false }, { items: [], hasMore: "no" }, { items: [], hasMore: undefined }, { items: [], hasMore: 0 }, { items: [rev(1, "created", { v: 1 })], hasMore: undefined }, { items: [rev(1, "created", { v: 1 })], hasMore: null }, { items: [], hasMore: true }, { hasMore: false }]) await expect(replay(store({ pages: [p] }))).rejects.toThrow(invalidPage)
     await expect(replay(store({ pages: [page([rev(1, "created", { v: 1 }), rev(2, "updated", { v: 2 })])] }), { maxRevisions: 5, pageSize: 1 })).rejects.toThrow(invalidPage)
     await expect(replay(store({ pages: [page([rev(1, "created", { v: 1 })])] }), { maxRevisions: 5, pageSize: 1 })).resolves.toMatchObject({ revision: 1 })
   })
   it("rejects revisions outside the request", async () => {
-    const m = new ConfigurationError("Temporal store returned a revision outside the request")
+    const m = expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Temporal store returned a revision outside the request") })
     for (const o of [{ scopeId: "other" }, { entityType: "other" }, { entityId: "other" }, { occurredAt: new Date(10_001) }]) await expect(replay(store({ pages: [page([rev(1, "created", { v: 1 }, o)])] }))).rejects.toThrow(m)
     await expect(replay(store({ pages: [page([rev(1, "created", { v: 1 }, { occurredAt: new Date(10_000) })])] }))).resolves.toMatchObject({ revision: 1 })
-    await expect(replay(store({ pages: [page([rev(1, "created", 5 as never)])] }))).rejects.toThrow(new ConfigurationError("Temporal state must be a record or null"))
+    await expect(replay(store({ pages: [page([rev(1, "created", 5 as never)])] }))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Temporal state must be a record or null") }))
   })
   it("enforces a contiguous, well-ordered lifecycle", async () => {
     const run = (...items: TemporalRevision<S>[]) => replay(store({ pages: [page(items)] }))
-    await expect(run(rev(2, "created", { v: 1 }))).rejects.toThrow(new ConfigurationError("Temporal revision stream is not contiguous"))
-    await expect(run(rev(1, "created", { v: 1 }), rev(3, "updated", { v: 2 }))).rejects.toThrow(new ConfigurationError("Temporal revision stream is not contiguous"))
-    await expect(run(rev(1, "updated", { v: 1 }))).rejects.toThrow(new ConfigurationError("Temporal revision stream must begin with creation"))
-    await expect(run(rev(1, "created", { v: 1 }), rev(2, "deleted", null), rev(3, "updated", { v: 2 }))).rejects.toThrow(new ConfigurationError("Deleted temporal state must be restored before further updates"))
-    await expect(run(rev(1, "created", { v: 1 }), rev(2, "deleted", null), rev(3, "created", { v: 2 }))).rejects.toThrow(new ConfigurationError("Deleted temporal state must be restored before further updates"))
-    await expect(run(rev(1, "created", { v: 1 }), rev(2, "created", { v: 2 }))).rejects.toThrow(new ConfigurationError("Active temporal state only accepts update or deletion"))
-    await expect(run(rev(1, "created", { v: 1 }), rev(2, "restored", { v: 2 }))).rejects.toThrow(new ConfigurationError("Active temporal state only accepts update or deletion"))
+    await expect(run(rev(2, "created", { v: 1 }))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Temporal revision stream is not contiguous") }))
+    await expect(run(rev(1, "created", { v: 1 }), rev(3, "updated", { v: 2 }))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Temporal revision stream is not contiguous") }))
+    await expect(run(rev(1, "updated", { v: 1 }))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Temporal revision stream must begin with creation") }))
+    await expect(run(rev(1, "created", { v: 1 }), rev(2, "deleted", null), rev(3, "updated", { v: 2 }))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Deleted temporal state must be restored before further updates") }))
+    await expect(run(rev(1, "created", { v: 1 }), rev(2, "deleted", null), rev(3, "created", { v: 2 }))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Deleted temporal state must be restored before further updates") }))
+    await expect(run(rev(1, "created", { v: 1 }), rev(2, "created", { v: 2 }))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Active temporal state only accepts update or deletion") }))
+    await expect(run(rev(1, "created", { v: 1 }), rev(2, "restored", { v: 2 }))).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Active temporal state only accepts update or deletion") }))
     const restored = await run(rev(1, "created", { v: 1 }), rev(2, "deleted", null), rev(3, "restored", { v: 3 }), rev(4, "updated", { v: 4 }))
     expect(restored).toMatchObject({ revision: 4, state: { v: 4 }, deleted: false, replayedRevisions: 4 })
   })
   it("enforces the revision limit", async () => {
-    const m = new ConfigurationError("Temporal replay exceeds the configured revision limit")
+    const m = expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Temporal replay exceeds the configured revision limit") })
     const three = [rev(1, "created", { v: 1 }), rev(2, "updated", { v: 2 }), rev(3, "updated", { v: 3 })]
     await expect(replay(store({ pages: [page(three)] }), { maxRevisions: 3 })).resolves.toMatchObject({ replayedRevisions: 3 })
     await expect(replay(store({ pages: [page(three.slice(0, 2), true), page([three[2]!], true)] }), { maxRevisions: 3, pageSize: 2 })).rejects.toThrow(m)

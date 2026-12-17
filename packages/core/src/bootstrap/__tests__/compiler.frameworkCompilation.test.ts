@@ -54,13 +54,13 @@ describe("compileFramework option validation", () => {
     ["sourceRevision", { sourceRevision: undefined as never }],
   ])("rejects an empty %s before touching the registry", (name, override) => {
     const registry = reg()
-    expect(failure(registry, override)).toBe(`${name} must be a non-empty string`)
+    expect(failure(registry, override)).toContain(`${name} must be a non-empty string`)
     expect(registry.state).toBe("OPEN")
   })
 
   it("reopens the registry after a failed compile so it can be corrected and compiled again", () => {
     const registry = reg({ kind: "entity", key: "e", definitionVersion: 1, requiredCapabilities: ["cap"] })
-    expect(failure(registry)).toBe("missing capability cap required by entity:e")
+    expect(failure(registry)).toContain("missing capability cap required by entity:e")
     expect(registry.state).toBe("OPEN")
     const plan = compileFramework(registry, { ...BASE, availableCapabilities: ["cap"] })
     expect(plan.definitions.entities.has("e")).toBe(true)
@@ -68,8 +68,8 @@ describe("compileFramework option validation", () => {
   })
 
   it("validates available capabilities", () => {
-    expect(failure(reg(), { availableCapabilities: ["a", ""] })).toBe("available capability must be a non-empty string")
-    expect(failure(reg(), { availableCapabilities: ["a", "  "] })).toBe("available capability must be a non-empty string")
+    expect(failure(reg(), { availableCapabilities: ["a", ""] })).toContain("available capability must be a non-empty string")
+    expect(failure(reg(), { availableCapabilities: ["a", "  "] })).toContain("available capability must be a non-empty string")
   })
 
   it("stamps compiledAt from the option or the current time", () => {
@@ -138,7 +138,7 @@ describe("normalisation and implicit references", () => {
   it("does not add a scope resolver reference for a fixed-scope route and tolerates a missing resolution", () => {
     const fixed = compileFramework(reg(...routeDeps(), route("r")), BASE)
     expect(fixed.runtimeBindings.startupOrder).toEqual(["policy:p", "operation:op", "route:r"])
-    expect(failure(reg(...routeDeps(), route("r", { scopeResolution: undefined })))).toBe("route r has no scope resolution plan")
+    expect(failure(reg(...routeDeps(), route("r", { scopeResolution: undefined })))).toContain("route r has no scope resolution plan")
   })
 
   it("sorts and de-duplicates required capabilities", () => {
@@ -155,21 +155,21 @@ describe("normalisation and implicit references", () => {
 
 describe("capability checks", () => {
   it("reports a capability the host does not offer", () => {
-    expect(failure(reg({ kind: "entity", key: "e", definitionVersion: 1, requiredCapabilities: ["x"] }), { availableCapabilities: ["y"] })).toBe("missing capability x required by entity:e")
+    expect(failure(reg({ kind: "entity", key: "e", definitionVersion: 1, requiredCapabilities: ["x"] }), { availableCapabilities: ["y"] })).toContain("missing capability x required by entity:e")
   })
 
   it("reports a datasource that lacks a required capability and accepts one that has it", () => {
     const datasource = (capabilities: string[]): DatasourceDefinition => ({ kind: "datasource", key: "d", definitionVersion: 1, adapter: "a", capabilities })
     const entity: FrameworkDefinition = { kind: "entity", key: "e", definitionVersion: 1, datasourceKey: "d", requiredCapabilities: ["tx"] }
-    expect(failure(reg(datasource(["other"]), entity), { availableCapabilities: ["tx"] })).toBe("datasource d lacks capability tx required by entity:e")
+    expect(failure(reg(datasource(["other"]), entity), { availableCapabilities: ["tx"] })).toContain("datasource d lacks capability tx required by entity:e")
     expect(compileFramework(reg(datasource(["other", "tx"]), entity), { ...BASE, availableCapabilities: ["tx"] }).datasources.has("d")).toBe(true)
     expect(compileFramework(reg(datasource([]), { kind: "entity", key: "e", definitionVersion: 1, datasourceKey: "d" }), BASE).datasources.has("d")).toBe(true)
   })
 
   it("validates datasource capability lists", () => {
     const d = (capabilities: string[]): DatasourceDefinition => ({ kind: "datasource", key: "d", definitionVersion: 1, adapter: "a", capabilities })
-    expect(failure(reg(d(["x", "x"])))).toBe("duplicate datasource capability")
-    expect(failure(reg(d([""])))).toBe("datasource capability must be a non-empty string")
+    expect(failure(reg(d(["x", "x"])))).toContain("duplicate datasource capability")
+    expect(failure(reg(d([""])))).toContain("datasource capability must be a non-empty string")
   })
 })
 
@@ -197,10 +197,10 @@ describe("durable formats", () => {
   it("rejects an invalid registry shape, index mismatch and non-current formats", () => {
     const a = entryOf(0)
     expect(() => compileFramework(reg(), { ...BASE, durableFormats: registryOf([{ ...a, formatId: "Bad Id" }]) })).toThrow(/invalid formatId/)
-    expect(failure(reg(), { durableFormats: { entries: [a], byFormatId: new Map() } })).toBe("durable format registry index mismatch")
-    expect(failure(reg(), { durableFormats: registryOf([a], ["other.format"]) })).toBe(`durable format ${a.formatId} is not current-version readable`)
-    expect(failure(reg(), { durableFormats: { entries: [a], byFormatId: new Map([[a.formatId, { ...a, formatVersion: 2, readableVersions: [1, 2] }]]) } })).toBe(`durable format ${a.formatId} is not current-version readable`)
-    expect(failure(reg(), { durableFormats: registryOf([{ ...a, readableVersions: [2] }]) })).toBe(`durable format ${a.formatId} is not current-version readable`)
+    expect(failure(reg(), { durableFormats: { entries: [a], byFormatId: new Map() } })).toContain("durable format registry index mismatch")
+    expect(failure(reg(), { durableFormats: registryOf([a], ["other.format"]) })).toContain(`durable format ${a.formatId} is not current-version readable`)
+    expect(failure(reg(), { durableFormats: { entries: [a], byFormatId: new Map([[a.formatId, { ...a, formatVersion: 2, readableVersions: [1, 2] }]]) } })).toContain(`durable format ${a.formatId} is not current-version readable`)
+    expect(failure(reg(), { durableFormats: registryOf([{ ...a, readableVersions: [2] }]) })).toContain(`durable format ${a.formatId} is not current-version readable`)
     // A caller's own format may read several versions.
     expect(compileFramework(reg(), { ...BASE, durableFormats: registryOf([{ ...a, formatId: "custom.format", readableVersions: [1, 2] }]) }).durableFormats.entries).toHaveLength(1)
   })
@@ -208,10 +208,10 @@ describe("durable formats", () => {
   it("refuses a caller registry that claims a framework format reads or writes a version the runtime does not", () => {
     const a = entryOf(0)
     const overclaim = `durable format ${a.formatId} claims versions the runtime registry does not support`
-    expect(failure(reg(), { durableFormats: registryOf([{ ...a, readableVersions: [1, 2] }]) })).toBe(overclaim)
-    expect(failure(reg(), { durableFormats: registryOf([{ ...a, formatVersion: 2, readableVersions: [1, 2] }]) })).toBe(overclaim)
+    expect(failure(reg(), { durableFormats: registryOf([{ ...a, readableVersions: [1, 2] }]) })).toContain(overclaim)
+    expect(failure(reg(), { durableFormats: registryOf([{ ...a, formatVersion: 2, readableVersions: [1, 2] }]) })).toContain(overclaim)
     // The readers-before-writers check can therefore no longer pass for a version assertFormatSupported rejects.
-    expect(failure(reg(needs(a.formatId, [1, 2])), { durableFormats: registryOf([{ ...a, readableVersions: [1, 2] }]) })).toBe(overclaim)
+    expect(failure(reg(needs(a.formatId, [1, 2])), { durableFormats: registryOf([{ ...a, readableVersions: [1, 2] }]) })).toContain(overclaim)
     // Restating the runtime's own entry, alone or beside custom formats, is fine.
     expect(compileFramework(reg(), { ...BASE, durableFormats: registryOf([a, { ...a, formatId: "custom.format", readableVersions: [1, 2] }]) }).durableFormats.entries).toHaveLength(2)
   })
@@ -219,10 +219,10 @@ describe("durable formats", () => {
   it("checks the formats each definition requires", () => {
     const id = entryOf(0).formatId
     const wide: CompiledDurableFormat = { ...entryOf(0), formatId: "custom.wide", readableVersions: [1, 2] }
-    expect(failure(reg(needs("absent.format", [1])))).toBe("missing durable format absent.format required by entity:e")
-    expect(failure(reg(needs(id, [1, 2])))).toBe(`durable format ${id} reader incompatibility`)
-    expect(failure(reg(needs(id, [2, 1])))).toBe(`durable format ${id} reader incompatibility`)
-    expect(failure(reg(needs(id, [1], 2)))).toBe(`durable format ${id} writer incompatibility`)
+    expect(failure(reg(needs("absent.format", [1])))).toContain("missing durable format absent.format required by entity:e")
+    expect(failure(reg(needs(id, [1, 2])))).toContain(`durable format ${id} reader incompatibility`)
+    expect(failure(reg(needs(id, [2, 1])))).toContain(`durable format ${id} reader incompatibility`)
+    expect(failure(reg(needs(id, [1], 2)))).toContain(`durable format ${id} writer incompatibility`)
     expect(compileFramework(reg(needs(id, [])), BASE).definitions.entities.has("e")).toBe(true)
     expect(compileFramework(reg(needs(id, [1], 1)), BASE).definitions.entities.has("e")).toBe(true)
     expect(compileFramework(reg(needs(id, [1])), BASE).definitions.entities.has("e")).toBe(true)
@@ -248,19 +248,19 @@ describe("scope resolver bindings", () => {
   })
 
   it("rejects malformed runtime resolver lists", () => {
-    expect(failure(reg(sr("sr", ["tenant"])), { scopeResolvers: [resolver("sr"), resolver("sr")] })).toBe("duplicate scope resolver sr")
-    expect(failure(reg(sr("sr", ["tenant"])), { scopeResolvers: [resolver("")] })).toBe("resolver key must be a non-empty string")
-    expect(failure(reg(sr("sr", ["tenant"])), { scopeResolvers: [resolver(" ")] })).toBe("resolver key must be a non-empty string")
-    expect(failure(reg(sr("sr", ["tenant"])))).toBe("missing scope resolver runtime sr")
-    expect(failure(reg(sr("sr", ["tenant"])), { scopeResolvers: [resolver("sr"), resolver("ghost")] })).toBe("scope resolver runtime ghost has no definition")
+    expect(failure(reg(sr("sr", ["tenant"])), { scopeResolvers: [resolver("sr"), resolver("sr")] })).toContain("duplicate scope resolver sr")
+    expect(failure(reg(sr("sr", ["tenant"])), { scopeResolvers: [resolver("")] })).toContain("resolver key must be a non-empty string")
+    expect(failure(reg(sr("sr", ["tenant"])), { scopeResolvers: [resolver(" ")] })).toContain("resolver key must be a non-empty string")
+    expect(failure(reg(sr("sr", ["tenant"])))).toContain("missing scope resolver runtime sr")
+    expect(failure(reg(sr("sr", ["tenant"])), { scopeResolvers: [resolver("sr"), resolver("ghost")] })).toContain("scope resolver runtime ghost has no definition")
   })
 
   it("rejects malformed target kinds", () => {
     const opts = (key: string): Partial<CompileFrameworkOptions> => ({ scopeResolvers: [resolver(key)] })
-    expect(failure(reg(sr("sr", [])), opts("sr"))).toBe("scope resolver sr has no allowed target kinds")
-    expect(failure(reg(sr("sr", ["tenant", "tenant"])), opts("sr"))).toBe("duplicate resolver target kind")
-    expect(failure(reg(sr("sr", ["public" as never])), opts("sr"))).toBe("invalid resolver target kind for sr")
-    expect(failure(reg(sr("sr", ["tenant", "" as never])), opts("sr"))).toBe("resolver target kind must be a non-empty string")
+    expect(failure(reg(sr("sr", [])), opts("sr"))).toContain("scope resolver sr has no allowed target kinds")
+    expect(failure(reg(sr("sr", ["tenant", "tenant"])), opts("sr"))).toContain("duplicate resolver target kind")
+    expect(failure(reg(sr("sr", ["public" as never])), opts("sr"))).toContain("invalid resolver target kind for sr")
+    expect(failure(reg(sr("sr", ["tenant", "" as never])), opts("sr"))).toContain("resolver target kind must be a non-empty string")
   })
 })
 
@@ -283,7 +283,7 @@ describe("route and operation exposure", () => {
     for (const requirement of ["required", "optional", "forbidden"]) {
       const stale = route("r", { mutation: { allowed: true, idempotencyRequirement: requirement } as never })
       expect(() => compileWith(operation("op", { operationKind: "mutation" }), stale)).toThrow(
-        'route r bound to operation op: route mutation.idempotencyRequirement was removed in 0.6.0; declare idempotency ({ mode: "required" | "derived" | "forbidden" }) on the bound operation instead',
+        'route r bound to operation op: route mutation.idempotencyRequirement was removed in 0.6.0, so the route cannot restate the operation\'s idempotency. Fix: remove it from the route and declare idempotency ({ mode: "required" | "derived" | "forbidden" }) on the bound operation.',
       )
     }
   })
@@ -342,10 +342,10 @@ describe("route compilation", () => {
   })
 
   it("validates the method", () => {
-    expect(failure(reg(...routeDeps(), route("r", { method: "" })))).toBe("route r method must be a non-empty string")
-    expect(failure(reg(...routeDeps(), route("r", { method: "  " })))).toBe("route r method must be a non-empty string")
-    expect(failure(reg(...routeDeps(), route("r", { method: "TRACE" })))).toBe("route r has unsupported HTTP method TRACE")
-    expect(failure(reg(...routeDeps(), route("r", { method: "connect" })))).toBe("route r has unsupported HTTP method connect")
+    expect(failure(reg(...routeDeps(), route("r", { method: "" })))).toContain("route r method must be a non-empty string")
+    expect(failure(reg(...routeDeps(), route("r", { method: "  " })))).toContain("route r method must be a non-empty string")
+    expect(failure(reg(...routeDeps(), route("r", { method: "TRACE" })))).toContain("route r has unsupported HTTP method TRACE")
+    expect(failure(reg(...routeDeps(), route("r", { method: "connect" })))).toContain("route r has unsupported HTTP method connect")
     for (const method of ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "delete", "Options"]) {
       expect(compileRoute(route("r", { method })).method).toBe(method.toUpperCase())
     }
@@ -353,20 +353,20 @@ describe("route compilation", () => {
 
   it("validates the path template", () => {
     const bad = (path: string): string => failure(reg(...routeDeps(), route("r", { path })))
-    expect(bad("")).toBe("route r path must be a non-empty string")
-    expect(bad("  ")).toBe("route r path must be a non-empty string")
-    expect(bad("orders")).toBe('route r path must start with "/" and must not end with "/"')
-    expect(bad("/orders/")).toBe('route r path must start with "/" and must not end with "/"')
-    expect(bad("/a/:id/:id")).toBe("route r repeats path parameter :id")
-    expect(bad("/a/:1x")).toBe('route r has an invalid path segment ":1x"')
-    expect(bad("/a/:")).toBe('route r has an invalid path segment ":"')
-    expect(bad("/a/./b")).toBe('route r has an invalid path segment "."')
-    expect(bad("/a/../b")).toBe('route r has an invalid path segment ".."')
-    expect(bad("/a b")).toBe('route r has an invalid path segment "a b"')
-    expect(bad("//a")).toBe('route r has an invalid path segment ""')
-    expect(bad("/a/b?x")).toBe('route r has an invalid path segment "b?x"')
-    expect(bad("/a#")).toBe('route r has an invalid path segment "a#"')
-    expect(bad("/a\n")).toBe('route r has an invalid path segment "a\\n"')
+    expect(bad("")).toContain("route r path must be a non-empty string")
+    expect(bad("  ")).toContain("route r path must be a non-empty string")
+    expect(bad("orders")).toContain('route r path must start with "/" and must not end with "/"')
+    expect(bad("/orders/")).toContain('route r path must start with "/" and must not end with "/"')
+    expect(bad("/a/:id/:id")).toContain("route r repeats path parameter :id")
+    expect(bad("/a/:1x")).toContain('route r has an invalid path segment ":1x"')
+    expect(bad("/a/:")).toContain('route r has an invalid path segment ":"')
+    expect(bad("/a/./b")).toContain('route r has an invalid path segment "."')
+    expect(bad("/a/../b")).toContain('route r has an invalid path segment ".."')
+    expect(bad("/a b")).toContain('route r has an invalid path segment "a b"')
+    expect(bad("//a")).toContain('route r has an invalid path segment ""')
+    expect(bad("/a/b?x")).toContain('route r has an invalid path segment "b?x"')
+    expect(bad("/a#")).toContain('route r has an invalid path segment "a#"')
+    expect(bad("/a\n")).toContain('route r has an invalid path segment "a\\n"')
   })
 
   it("accepts the root, parameters and every permitted literal character", () => {
@@ -378,11 +378,11 @@ describe("route compilation", () => {
   })
 
   it("rejects routes that handle the same method and path shape", () => {
-    expect(failure(reg(...routeDeps(), route("a", { path: "/orders/:id" }), route("b", { method: "get", path: "/orders/:orderId" })))).toBe("routes a and b both handle GET /orders/:orderId")
+    expect(failure(reg(...routeDeps(), route("a", { path: "/orders/:id" }), route("b", { method: "get", path: "/orders/:orderId" })))).toContain("routes a and b both handle GET /orders/:orderId")
     const distinct = compileFramework(reg(...routeDeps(),
       route("a", { path: "/orders/:id" }), route("b", { method: "POST", path: "/orders/:id" }), route("c", { path: "/orders/all" }), route("d", { path: "/orders/:id/items" })), BASE)
     expect(distinct.routes.size).toBe(4)
-    expect(failure(reg(...routeDeps(), route("a", { path: "/" }), route("b", { path: "/" })))).toBe("routes a and b both handle GET /")
+    expect(failure(reg(...routeDeps(), route("a", { path: "/" }), route("b", { path: "/" })))).toContain("routes a and b both handle GET /")
   })
 
   it("selects the authorization policy by precedence", () => {
@@ -394,18 +394,18 @@ describe("route compilation", () => {
 
   it("rejects a route without any authorization policy even when a policy named undefined exists", () => {
     const noPolicy = route("r", { authorizationPlanKey: undefined })
-    expect(failure(reg(operation("op"), noPolicy))).toBe("route r references missing authorization policy")
-    expect(failure(reg(operation("op"), policy("undefined"), noPolicy))).toBe("route r references missing authorization policy")
+    expect(failure(reg(operation("op"), noPolicy))).toContain("route r references missing authorization policy")
+    expect(failure(reg(operation("op"), policy("undefined"), noPolicy))).toContain("route r references missing authorization policy")
   })
 
   it("rejects a missing operation, resolver definition or scope plan", () => {
-    expect(failure(reg(policy("p"), route("r")))).toBe("Definition route:r references operation:op, which is not registered. Fix: register operation:op, or remove the reference.")
-    expect(failure(reg(...routeDeps(), route("r", { scopeResolution: { kind: "resolver", resolverKey: "nope", allowedTargetKinds: ["tenant"] } })))).toBe("Definition route:r references scopeResolver:nope, which is not registered. Fix: register scopeResolver:nope, or remove the reference.")
-    expect(failure(reg(...routeDeps(), route("r", { scopeResolution: undefined })))).toBe("route r has no scope resolution plan")
+    expect(failure(reg(policy("p"), route("r")))).toContain("Definition route:r references operation:op, which is not registered. Fix: register operation:op, or remove the reference.")
+    expect(failure(reg(...routeDeps(), route("r", { scopeResolution: { kind: "resolver", resolverKey: "nope", allowedTargetKinds: ["tenant"] } })))).toContain("Definition route:r references scopeResolver:nope, which is not registered. Fix: register scopeResolver:nope, or remove the reference.")
+    expect(failure(reg(...routeDeps(), route("r", { scopeResolution: undefined })))).toContain("route r has no scope resolution plan")
   })
 
   it("rejects public routes with fixed scope and invalid fixed scopes", () => {
-    expect(failure(reg(...routeDeps(), route("r", { exposure: "public" })))).toBe("public route r must use resolver scope resolution")
+    expect(failure(reg(...routeDeps(), route("r", { exposure: "public" })))).toContain("public route r must use resolver scope resolution")
     expect(() => compileFramework(reg(...routeDeps(), route("r", { scopeResolution: { kind: "fixed", scope: { kind: "bogus" } as never } })), BASE)).toThrow()
   })
 
@@ -416,11 +416,11 @@ describe("route compilation", () => {
       failure(reg(...routeDeps(), sr(resolverKinds), resolving(routeKinds)), { scopeResolvers: [resolver("sr")] })
 
     it("rejects empty, duplicate, blank and widened target kinds", () => {
-      expect(run(["tenant"], [])).toBe("route r has no allowed target kinds")
-      expect(run(["tenant"], ["tenant", "tenant"])).toBe("duplicate route target kind")
-      expect(run(["tenant"], ["" as never])).toBe("route target kind must be a non-empty string")
-      expect(run(["tenant"], ["platform"])).toBe("route r widens resolver target kinds")
-      expect(run(["tenant"], ["tenant", "platform"])).toBe("route r widens resolver target kinds")
+      expect(run(["tenant"], [])).toContain("route r has no allowed target kinds")
+      expect(run(["tenant"], ["tenant", "tenant"])).toContain("duplicate route target kind")
+      expect(run(["tenant"], ["" as never])).toContain("route target kind must be a non-empty string")
+      expect(run(["tenant"], ["platform"])).toContain("route r widens resolver target kinds")
+      expect(run(["tenant"], ["tenant", "platform"])).toContain("route r widens resolver target kinds")
     })
 
     it("accepts equal and narrower target kinds", () => {
@@ -437,23 +437,23 @@ describe("delegation rules", () => {
     ({ kind: "delegationRule", key: "dr", definitionVersion: 1, fromKinds: ["platform"], toKinds: ["tenant"], capabilities: ["read"], ...extra })
 
   it("rejects duplicate or blank members", () => {
-    expect(failure(reg(rule({ fromKinds: ["platform", "platform"] })))).toBe("duplicate delegation source kind")
-    expect(failure(reg(rule({ toKinds: ["tenant", "tenant"] })))).toBe("duplicate delegation target kind")
-    expect(failure(reg(rule({ capabilities: ["read", "read"] })))).toBe("duplicate delegation capability")
-    expect(failure(reg(rule({ fromKinds: [""  as never] })))).toBe("delegation source kind must be a non-empty string")
-    expect(failure(reg(rule({ toKinds: [" " as never] })))).toBe("delegation target kind must be a non-empty string")
-    expect(failure(reg(rule({ capabilities: [""] })))).toBe("delegation capability must be a non-empty string")
+    expect(failure(reg(rule({ fromKinds: ["platform", "platform"] })))).toContain("duplicate delegation source kind")
+    expect(failure(reg(rule({ toKinds: ["tenant", "tenant"] })))).toContain("duplicate delegation target kind")
+    expect(failure(reg(rule({ capabilities: ["read", "read"] })))).toContain("duplicate delegation capability")
+    expect(failure(reg(rule({ fromKinds: [""  as never] })))).toContain("delegation source kind must be a non-empty string")
+    expect(failure(reg(rule({ toKinds: [" " as never] })))).toContain("delegation target kind must be a non-empty string")
+    expect(failure(reg(rule({ capabilities: [""] })))).toContain("delegation capability must be a non-empty string")
   })
 
   it("accepts depth one and omitted depth and rejects deeper or shallower depth", () => {
     expect(compileFramework(reg(rule()), BASE).authority.delegationRules.has("dr")).toBe(true)
     expect(compileFramework(reg(rule({ maximumDepth: 1 })), BASE).authority.delegationRules.has("dr")).toBe(true)
-    expect(failure(reg(rule({ maximumDepth: 2 })))).toBe("delegation rule dr must use maximum depth 1")
-    expect(failure(reg(rule({ maximumDepth: 0 })))).toBe("delegation rule dr must use maximum depth 1")
+    expect(failure(reg(rule({ maximumDepth: 2 })))).toContain("delegation rule dr must use maximum depth 1")
+    expect(failure(reg(rule({ maximumDepth: 0 })))).toContain("delegation rule dr must use maximum depth 1")
   })
 
   it("rejects nested impersonation only when enabled", () => {
-    expect(failure(reg(rule({ allowImpersonation: true })))).toBe("delegation rule dr cannot enable nested impersonation")
+    expect(failure(reg(rule({ allowImpersonation: true })))).toContain("delegation rule dr cannot enable nested impersonation")
     expect(compileFramework(reg(rule({ allowImpersonation: false })), BASE).authority.delegationRules.get("dr")).toMatchObject({ allowImpersonation: false })
   })
 })
@@ -495,12 +495,12 @@ describe("certificate sets in the plan", () => {
   })
 
   it("rejects two sets that certify the same package, build and guarantee", () => {
-    expect(failure(reg(), { certificateSets: [...setsOf(cert()), ...setsOf(cert())] })).toBe("duplicate guarantee certification @a/pg:b1:audit.atomic")
+    expect(failure(reg(), { certificateSets: [...setsOf(cert()), ...setsOf(cert())] })).toContain("duplicate guarantee certification @a/pg:b1:audit.atomic")
   })
 
   it("rejects a set that was not verified, and a set for another framework version", () => {
-    expect(failure(reg(), { certificateSets: [{ ...setsOf(cert())[0]! }] })).toBe("certificate set is not verified; pass the result of verifyCertificateSet")
-    expect(failure(reg(), { frameworkVersion: "2.0.1", certificateSets: setsOf(cert()) })).toBe("certificate set for @a/pg: framework version mismatch")
+    expect(failure(reg(), { certificateSets: [{ ...setsOf(cert())[0]! }] })).toContain("Fix: pass the result of verifyCertificateSet")
+    expect(failure(reg(), { frameworkVersion: "2.0.1", certificateSets: setsOf(cert()) })).toContain("certificate set for @a/pg: framework version mismatch")
   })
 
   it("no longer accepts the removed `certifications` and `evidenceArtifactDigests` options: they satisfy no requirement", () => {
@@ -530,17 +530,17 @@ describe("required guarantees", () => {
   })
 
   it("requires a proven certification", () => {
-    expect(failure(reg(ds(), needy()), opts())).toBe(MISSING)
-    expect(failure(reg(ds(), needy()), opts(cert({ status: "unsupported" }, null)))).toBe(MISSING)
-    expect(failure(reg(ds(), needy()), opts(cert({ status: "experimental" }, null)))).toBe(MISSING)
-    expect(failure(reg(ds(), needy()), opts(cert({ guarantee: "outbox.atomic" })))).toBe(MISSING)
+    expect(failure(reg(ds(), needy()), opts())).toContain(MISSING)
+    expect(failure(reg(ds(), needy()), opts(cert({ status: "unsupported" }, null)))).toContain(MISSING)
+    expect(failure(reg(ds(), needy()), opts(cert({ status: "experimental" }, null)))).toContain(MISSING)
+    expect(failure(reg(ds(), needy()), opts(cert({ guarantee: "outbox.atomic" })))).toContain(MISSING)
   })
 
   it("matches the datasource adapter package and build id", () => {
     const other = cert({ adapter: { packageName: "@a/my", packageVersion: "2.0.0", adapterBuildId: "b1" } })
-    expect(failure(reg(ds(), needy()), opts(other))).toBe(MISSING)
-    expect(failure(reg(ds({ adapterBuildId: "b1" }), needy()), opts(other))).toBe(MISSING)
-    expect(failure(reg(ds({ adapterBuildId: "b9" }), needy()), opts(cert()))).toBe(MISSING)
+    expect(failure(reg(ds(), needy()), opts(other))).toContain(MISSING)
+    expect(failure(reg(ds({ adapterBuildId: "b1" }), needy()), opts(other))).toContain(MISSING)
+    expect(failure(reg(ds({ adapterBuildId: "b9" }), needy()), opts(cert()))).toContain(MISSING)
     expect(compileFramework(reg(ds({ adapterBuildId: "b1" }), needy()), { ...BASE, ...opts(cert()) }).guarantees.requirementsByPlan.size).toBe(1)
     expect(compileFramework(reg(ds(), needy()), { ...BASE, ...opts(cert()) }).guarantees.requirementsByPlan.size).toBe(1)
     expect(compileFramework(reg(ds(), needy()), { ...BASE, ...opts(other, cert()) }).guarantees.requirementsByPlan.size).toBe(1)
@@ -549,7 +549,7 @@ describe("required guarantees", () => {
   it("accepts any proven certification when the definition has no datasource", () => {
     const registry = reg(needy({ datasourceKey: undefined }))
     expect(compileFramework(registry, { ...BASE, ...opts(cert()) }).guarantees.requirementsByPlan.get("entity:e")).toEqual(["audit.atomic"])
-    expect(failure(reg(needy({ datasourceKey: undefined })), opts())).toBe(MISSING)
+    expect(failure(reg(needy({ datasourceKey: undefined })), opts())).toContain(MISSING)
   })
 })
 
@@ -569,7 +569,7 @@ describe("policies, readiness, ports and workers", () => {
     expect(plan.readiness.requirements).toEqual([{ key: "db", description: "database" }, { key: "cache", description: "cache" }])
     expect(Object.isFrozen(plan.readiness.requirements)).toBe(true)
     expect(Object.isFrozen(plan.readiness.requirements[0])).toBe(true)
-    expect(failure(reg(ready("a", [{ key: "db", description: "database" }]), ready("b", [{ key: "db", description: "other" }])))).toBe("conflicting readiness requirement db")
+    expect(failure(reg(ready("a", [{ key: "db", description: "database" }]), ready("b", [{ key: "db", description: "other" }])))).toContain("conflicting readiness requirement db")
   })
 
   it("merges identical port requirements and rejects conflicting ones", () => {
@@ -578,9 +578,9 @@ describe("policies, readiness, ports and workers", () => {
     expect(plan.runtimeBindings.requiredPorts).toEqual([{ key: "clock", capability: "clock", optional: false }, { key: "mail", capability: "smtp", optional: true }])
     expect(Object.isFrozen(plan.runtimeBindings.requiredPorts)).toBe(true)
     expect(Object.isFrozen(plan.runtimeBindings.requiredPorts[0])).toBe(true)
-    expect(failure(reg(ports("a", [{ key: "clock", capability: "clock" }]), ports("b", [{ key: "clock", capability: "other" }])))).toBe("conflicting runtime port clock")
-    expect(failure(reg(ports("a", [{ key: "clock", capability: "clock" }]), ports("b", [{ key: "clock", capability: "clock", optional: true }])))).toBe("conflicting runtime port clock")
-    expect(failure(reg(ports("a", [{ key: "clock", capability: "clock", optional: true }]), ports("b", [{ key: "clock", capability: "clock" }])))).toBe("conflicting runtime port clock")
+    expect(failure(reg(ports("a", [{ key: "clock", capability: "clock" }]), ports("b", [{ key: "clock", capability: "other" }])))).toContain("conflicting runtime port clock")
+    expect(failure(reg(ports("a", [{ key: "clock", capability: "clock" }]), ports("b", [{ key: "clock", capability: "clock", optional: true }])))).toContain("conflicting runtime port clock")
+    expect(failure(reg(ports("a", [{ key: "clock", capability: "clock", optional: true }]), ports("b", [{ key: "clock", capability: "clock" }])))).toContain("conflicting runtime port clock")
     expect(compileFramework(reg(ports("a", [{ key: "x", capability: "c", optional: "yes" as never }])), BASE).runtimeBindings.requiredPorts).toEqual([{ key: "x", capability: "c", optional: false }])
   })
 
