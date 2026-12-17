@@ -116,7 +116,13 @@ These differences are intentional. The differential suites accept exactly these 
   type (a deadlock is a `RetryablePersistenceError`, a unique violation a `ConflictError`, a PostgreSQL
   lock timeout a `TimeoutError`), so read `classification` on those as well. Business code should throw
   framework errors (for example `BusinessRuleError`) so its own failures reach the caller.
-- **Telemetry redaction is broad by design.** The `token` pattern also matches keys such as `maxTokens`.
+- **Telemetry redaction is broad by design.** A key containing `token` is redacted unless it is a token count: split
+  into words (camelCase, `_`, `-`, `.`, spaces), every word containing `token` is exactly `token` or `tokens`, one
+  word is a count word (`max`, `min`, `count`, `total`, `used`, `usage`, `limit`, `remaining`, `budget`, `num`,
+  `input`, `output`, `prompt`, `completion`, `cached`, `reasoning`...) and no word says the key holds the token
+  itself (`value`, `hash`, `id`, `key`, `secret`, `raw`...). `maxTokens`, `tokenCount`, `tokensUsed` and
+  `gen_ai.usage.input_tokens` keep their numbers; a non-number under such a key is still redacted. Run-together
+  lowercase keys (`maxtokens`), `tokenizer` and every other fragment (`secret`, `session`, `auth`...) stay redacted.
 - **Deadlines.** Database-enforced deadlines are available only where the adapter reports the
   `transactionTimeouts` capability.
 
@@ -363,8 +369,6 @@ None at present.
   with `definitionVersionRule: "at-least"`.
 - **A migration needs an upcaster for every version step**, including an identity upcaster when only the code changed,
   and the target must define the instance's current step and a `compensate` handler for each step on its stack.
-- **`workflows list` does not filter by version.** Read `workflowVersion` of the rows (`--json`) to find the instances
-  still pinned to an old version.
 - **Atomic-batch ports (D1) check the lease when the migration is planned**; a worker that claims the instance after
   that moves the revision, which the batch pins, so the migration is planned again and not applied.
 

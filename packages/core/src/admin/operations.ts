@@ -201,7 +201,7 @@ const handlers: Handlers = {
     const page = validateAdminPage(action)
     const result = await guard(ports.admin, IO_PORT_SPECS.workflowAdmin, run).list({
       limit: page.limit, ...(action.status === undefined ? {} : { status: action.status }), ...(action.workflowType === undefined ? {} : { workflowType: action.workflowType }),
-      ...(scope === undefined ? {} : { scope }), ...(page.cursor === undefined ? {} : { cursor: page.cursor }),
+      ...(action.workflowVersion === undefined ? {} : { workflowVersion: action.workflowVersion }), ...(scope === undefined ? {} : { scope }), ...(page.cursor === undefined ? {} : { cursor: page.cursor }),
     })
     return { rows: result.instances.map((instance) => workflowView(instance, { includeVariables: action.includeVariables === true })), pageInfo: { nextCursor: result.nextCursor, limit: page.limit } } satisfies AdminPage<WorkflowView>
   },

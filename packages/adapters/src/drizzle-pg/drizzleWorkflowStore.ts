@@ -224,6 +224,7 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
     const bind = (value: unknown) => { values.push(value); return `$${values.length}` }
     if (page.status !== undefined) where.push(`status=${bind(page.status)}`)
     if (page.workflowType !== undefined) where.push(`workflow_type=${bind(page.workflowType)}`)
+    if (page.workflowVersion !== undefined) where.push(`workflow_version=${bind(page.workflowVersion)}`)
     if (page.scope !== undefined) where.push(`execution_scope->>'kind'=${bind(page.scope.kind)} AND execution_scope->>'${page.scope.field}'=${bind(page.scope.value)}`)
     if (page.cursor !== undefined) where.push(`id>${bind(page.cursor)}`)
     const result = await this.pool.query(`SELECT * FROM ${this.schema}.workflows${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id LIMIT ${bind(page.limit + 1)}`, values)

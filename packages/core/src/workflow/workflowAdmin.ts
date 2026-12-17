@@ -10,6 +10,8 @@ export const WORKFLOW_STATUSES: readonly WorkflowStatus[] = Object.freeze(["pend
 export interface ListWorkflowsArgs {
   readonly status?: WorkflowStatus
   readonly workflowType?: string
+  /** Only instances at exactly this definition version (a positive integer). */
+  readonly workflowVersion?: number
   /** Only instances of exactly this execution scope (kind and its tenant, platform, system or application key). */
   readonly scope?: ExecutionScope
   /** Page size; defaults to `DEFAULT_ADMIN_PAGE_LIMIT`, at most `MAX_ADMIN_PAGE_LIMIT`. */
@@ -65,6 +67,7 @@ export function workflowScopeMatch(scope: ExecutionScope): WorkflowScopeMatch {
 export interface ValidatedWorkflowList extends AdminPageRequest {
   readonly status?: WorkflowStatus
   readonly workflowType?: string
+  readonly workflowVersion?: number
   readonly scope?: WorkflowScopeMatch
 }
 
@@ -72,9 +75,10 @@ export function validateWorkflowList(args: ListWorkflowsArgs): ValidatedWorkflow
   const page = validateAdminPage(args)
   if (args.status !== undefined && !WORKFLOW_STATUSES.includes(args.status)) throw new ConfigurationError(`Workflow status must be one of ${WORKFLOW_STATUSES.join(", ")}`)
   if (args.workflowType !== undefined && (typeof args.workflowType !== "string" || args.workflowType.length === 0)) throw new ConfigurationError("Workflow type filter must be a non-empty string")
+  if (args.workflowVersion !== undefined && (typeof args.workflowVersion !== "number" || !Number.isSafeInteger(args.workflowVersion) || args.workflowVersion < 1)) throw new ConfigurationError("Workflow version filter must be a positive integer. Fix: pass the definition version number, for example 2")
   let scope: WorkflowScopeMatch | undefined
   if (args.scope !== undefined) {
     try { scope = workflowScopeMatch(validateExecutionScope(args.scope)) } catch (error) { throw new ConfigurationError("Workflow scope filter is not a valid execution scope. Fix: pass { kind: \"tenant\", tenantId } or { kind: \"platform\" }", { cause: error }) }
   }
-  return Object.freeze({ ...page, ...(args.status === undefined ? {} : { status: args.status }), ...(args.workflowType === undefined ? {} : { workflowType: args.workflowType }), ...(scope === undefined ? {} : { scope }) })
+  return Object.freeze({ ...page, ...(args.status === undefined ? {} : { status: args.status }), ...(args.workflowType === undefined ? {} : { workflowType: args.workflowType }), ...(args.workflowVersion === undefined ? {} : { workflowVersion: args.workflowVersion }), ...(scope === undefined ? {} : { scope }) })
 }

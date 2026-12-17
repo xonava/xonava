@@ -8,7 +8,7 @@ export class UsageError extends Error {
 
 type FlagName =
   | "status" | "type" | "scope" | "scope-id" | "limit" | "cursor" | "include-payload" | "include-variables"
-  | "yes" | "force" | "reason" | "older-than" | "ttl" | "max-batches" | "to-version" | "dry-run"
+  | "yes" | "force" | "reason" | "older-than" | "ttl" | "max-batches" | "to-version" | "version" | "dry-run"
 
 interface CommandSpec {
   readonly action: AdminActionName
@@ -29,7 +29,7 @@ const COMMANDS: Readonly<Record<string, Readonly<Record<string, CommandSpec>>>> 
     "prune-progress": { action: "jobs.prune-progress", positionals: [], flags: PRUNE_FLAGS, summary: "Delete job progress rows of finished jobs" },
   },
   workflows: {
-    list: { action: "workflows.list", positionals: [], flags: ["status", "type", "scope", "limit", "cursor", "include-variables"], summary: "List workflow instances" },
+    list: { action: "workflows.list", positionals: [], flags: ["status", "type", "version", "scope", "limit", "cursor", "include-variables"], summary: "List workflow instances" },
     get: { action: "workflows.get", positionals: ["instance-id"], flags: ["include-variables"], summary: "Show one workflow instance" },
     retry: { action: "workflows.retry", positionals: ["instance-id"], flags: ["yes"], summary: "Retry the compensation of a compensation_failed instance" },
     cancel: { action: "workflows.cancel", positionals: ["instance-id"], flags: ["yes"], summary: "Cancel a workflow instance" },
@@ -68,7 +68,7 @@ const OPTIONS = {
   config: { type: "string" }, json: { type: "boolean" }, timeout: { type: "string" }, help: { type: "boolean", short: "h" },
   status: { type: "string" }, type: { type: "string" }, scope: { type: "string" }, "scope-id": { type: "string" },
   limit: { type: "string" }, cursor: { type: "string" }, "include-payload": { type: "boolean" }, "include-variables": { type: "boolean" },
-  yes: { type: "boolean" }, force: { type: "boolean" }, reason: { type: "string" }, "older-than": { type: "string" }, ttl: { type: "string" }, "max-batches": { type: "string" }, "to-version": { type: "string" },
+  yes: { type: "boolean" }, force: { type: "boolean" }, reason: { type: "string" }, "older-than": { type: "string" }, ttl: { type: "string" }, "max-batches": { type: "string" }, "to-version": { type: "string" }, version: { type: "string" },
   "dry-run": { type: "boolean" },
 } as const
 const GLOBAL_FLAGS: readonly string[] = ["config", "json", "timeout", "help"]
@@ -160,6 +160,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
   }
   set("status", spec.action.startsWith("outbox.") ? undefined : text("status")); set("jobType", spec.action.startsWith("jobs.") ? text("type") : undefined)
   set("workflowType", spec.action.startsWith("workflows.") ? text("type") : undefined)
+  if (text("version") !== undefined) set("workflowVersion", parseCount(text("version")!, "version"))
   set("state", spec.action.startsWith("outbox.") ? text("status") : undefined)
   const scope = text("scope")
   if (scope !== undefined) set("scope", spec.action.startsWith("jobs.") ? jobScope(scope) : executionScope(scope))

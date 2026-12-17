@@ -48,7 +48,7 @@ Global flags: `--config <module>`, `--json`, `--timeout <duration>` (`500ms`, `3
 | `jobs cancel <job-id>` | `--scope`, `--reason`, `--force`, `--yes` | **confirm**; a job whose lease is live needs `--force` |
 | `jobs prune` | `--older-than`, `--limit`, `--max-batches`, `--yes` | **confirm**; finished jobs older than the window |
 | `jobs prune-progress` | `--limit`, `--max-batches`, `--yes` | **confirm** |
-| `workflows list` | `--status`, `--type`, `--scope`, `--limit`, `--cursor`, `--include-variables` | |
+| `workflows list` | `--status`, `--type`, `--version <n>`, `--scope`, `--limit`, `--cursor`, `--include-variables` | `--version` keeps the instances pinned to exactly that definition version (a positive integer); combine with `--type` to find what still runs on an old version |
 | `workflows get <instance-id>` | `--include-variables` | Shows `parentId`, `childKey`, `depth` and the instance's children (key, id, status, outcome) |
 | `workflows retry <instance-id>` | `--yes` | **confirm**; reopens compensation of a `compensation_failed` instance |
 | `workflows cancel <instance-id>` | `--yes` | **confirm** |
