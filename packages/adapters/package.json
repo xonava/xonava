@@ -31,7 +31,7 @@
   },
   "type": "module",
   "bin": {
-    "xonava": "./dist/cli/bin.js"
+    "xonava": "dist/cli/bin.js"
   },
   "files": [
     "dist",
