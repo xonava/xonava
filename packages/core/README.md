@@ -8,7 +8,7 @@ Zero-dependency core of the Xonava server framework: runtime-neutral semantics a
 
 > **Experimental.** Xonava is in its `0.x` series: a minor release may contain breaking changes until `1.0.0`. Pin an exact version. See [Known limitations](https://github.com/xonava/xonava/blob/main/docs/KNOWN-LIMITATIONS.md) before you adopt it.
 
-Core has no runtime dependencies, ships native ES modules, and exposes one subpath per capability. Importing one subpath does not initialize bootstrap, workflow, HTTP, or a database provider. Concrete database, HTTP, cache, and storage implementations live in [`@xonava/adapters`](https://www.npmjs.com/package/@xonava/adapters).
+Core has no runtime dependencies, ships native ES modules, and exposes one subpath per capability. It is open source under the MIT licence and published to npmjs.org with provenance. Importing one subpath does not initialize bootstrap, workflow, HTTP, or a database provider. Concrete database, HTTP, cache, and storage implementations live in [`@xonava/adapters`](https://www.npmjs.com/package/@xonava/adapters).
 
 ## Install
 
@@ -54,10 +54,10 @@ The package root is intentionally small. Everything else is a subpath.
 | `@xonava/core/aggregate` | Named consistency boundaries and transactional cross-entity invariants |
 | `@xonava/core/kernel` | Validation and definition integrity |
 | `@xonava/core/domain` | Errors, principals, authority, predicates, and ABAC primitives |
-| `@xonava/core/entity` | Entity definitions, compilation, scope, lifecycle, and scalars |
+| `@xonava/core/entity` | Entity definitions, compilation, scope, lifecycle, scalars, typed relations and includes, read consistency, and opt-in public reads |
 | `@xonava/core/cache` | Cache service, adapter contract, and generation semantics |
 | `@xonava/core/rate-limit` | Rate-limit stores, decisions, and enforcement |
-| `@xonava/core/telemetry` | Neutral telemetry port, events, and safe attributes |
+| `@xonava/core/telemetry` | Neutral telemetry port, tracing port, events, and safe attributes |
 | `@xonava/core/temporal` | Temporal revisions, snapshots, stores, and point-in-time reconstruction |
 | `@xonava/core/quota` | Quota contracts |
 | `@xonava/core/resilience` | Retry, circuit-breaker and bulkhead policy |
@@ -66,19 +66,20 @@ The package root is intentionally small. Everything else is a subpath.
 | `@xonava/core/object-store` | Object-store contract |
 | `@xonava/core/health` | Health contracts |
 | `@xonava/core/secrets` | Opaque secret contract |
-| `@xonava/core/feature-flags` | Trusted feature facts |
+| `@xonava/core/feature-flags` | Trusted feature facts and a guarded provider wrapper |
 | `@xonava/core/business-calendar` | Business-calendar contract |
-| `@xonava/core/persistence` | Provider and repository contracts, routing, scoping, bulk and streaming, and capabilities |
+| `@xonava/core/persistence` | Provider and repository contracts, routing, scoping, bulk and streaming, capabilities, savepoints, durable codecs, and read-source selection |
 | `@xonava/core/query` | Query plans, budgets, projection, consistency, pagination, cursors, and search |
 | `@xonava/core/read-model` | Read-model definition and execution |
 | `@xonava/core/events` | Events, and audit, idempotency, inbox, outbox, and lease contracts |
-| `@xonava/core/operation` | Operations, services, context, budgets, deadlines, and execution |
+| `@xonava/core/operation` | Operations, services, context, budgets, deadlines, typed effects, and execution |
 | `@xonava/core/execution` | Jobs, schedules, retry, progress, and dispatch |
-| `@xonava/core/workflow` | Workflow definitions, state machine, dispatcher, and store |
+| `@xonava/core/workflow` | Workflow definitions, state machine, dispatcher, definition pinning and migration, child workflows, and store |
+| `@xonava/core/admin` | Operator actions behind the `xonava` CLI (shipped in `@xonava/adapters`): `defineOperationsConfig`, `createAdminRunner` |
 | `@xonava/core/security` | Scope resolution and authorized execution plans |
 | `@xonava/core/storage` | Attachment contract |
 | `@xonava/core/bootstrap` | Definition compilation, dependency and readiness checks, and runtime plan |
-| `@xonava/core/serialization` | Canonical JSON, fingerprints, envelopes, codecs, and versions |
+| `@xonava/core/serialization` | Canonical JSON, fingerprints, envelopes, codecs, versions, and the JSON Schema subset validator used by OpenAPI and route contracts |
 
 Only the paths in the package `exports` map are public. Do not deep-import `src` or `dist`.
 
@@ -90,7 +91,9 @@ Only the paths in the package `exports` map are public. Do not deep-import `src`
 - [TypeScript profile](https://github.com/xonava/xonava/blob/main/docs/typescript/README.md)
 - [Specification](https://github.com/xonava/xonava/blob/main/docs/spec/README.md)
 - [Public exports](https://github.com/xonava/xonava/blob/main/docs/reference/package-exports.md)
+- [Understanding errors](https://github.com/xonava/xonava/blob/main/docs/guides/understanding-errors.md): refusals carry a `Fix:` remedy (`error.remedy`)
 - [Known limitations](https://github.com/xonava/xonava/blob/main/docs/KNOWN-LIMITATIONS.md)
+- [Changelog](https://github.com/xonava/xonava/blob/main/CHANGELOG.md)
 
 ## License
 
