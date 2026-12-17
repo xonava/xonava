@@ -4,7 +4,7 @@
   "commit": false,
   "fixed": [["@xonava/core", "@xonava/adapters", "@xonava/testing"]],
   "linked": [],
-  "access": "restricted",
+  "access": "public",
   "baseBranch": "dev",
   "updateInternalDependencies": "patch",
   "ignore": ["@xonava-examples/*"],
