@@ -4,7 +4,7 @@
 
 Register versioned definitions before dispatch. Store implementations come from certified adapters. Handle stale claim/version errors as concurrency outcomes, not generic retries. Workflow durable values are bounded; use `defineWorkflow` and `createWorkflowRegistry`, then dispatch only with a fenced `WorkflowStore`. Workflow steps receive `executionSignal`, `deadline`, and `assertLease`; observe cancellation and re-fence immediately before external effects. `dispatchWorkflows` defaults to a 30-second step timeout (hard maximum five minutes), serializes lease renewal, and bounds claim batches. Do not perform non-idempotent external work under an assumption of exactly-once delivery.
 
-**Definition pinning (always on since 0.8.0; the `pinning` option was removed and is refused).** Register every live version of a workflow type in one registry: `dispatchWorkflows` runs each instance on the definition version stored with it and is never upcast by the dispatcher; one whose version the worker does not register is handed back (`deferred`) and never run on another version. Start instances with `startRegisteredWorkflow({ store, registry }, input)`, which refuses an unregistered version or step. An instance moves to a newer version only through `planWorkflowMigration` and the store's `migrateVersion`, which the operator action `workflows.migrate` (`xonava workflows migrate <instance-id> --to-version <n> --yes`) wraps with authorization and audit: it upcasts the variables through the registry's upcasters, refuses a downgrade, a missing upcaster, a target that does not define the current step and an authority that does not allow the target version, and applies as a compare-and-set that a worker's claim beats. See [workflow](../spec/workflow.md#definition-pinning-normative) and [Upgrading to 0.8.0](../KNOWN-LIMITATIONS.md#upgrading-to-080-workflow-definition-pinning).
+**Definition pinning (always on since 0.8.0; the `pinning` option was removed and is refused).** Register every live version of a workflow type in one registry: `dispatchWorkflows` runs each instance on the definition version stored with it and is never upcast by the dispatcher; one whose version the worker does not register is handed back (`deferred`) and never run on another version. Start instances with `startRegisteredWorkflow({ store, registry }, input)`, which refuses an unregistered version or step. An instance moves to a newer version only through `planWorkflowMigration` and the store's `migrateVersion`, which the operator action `workflows.migrate` (`xonava workflows migrate <instance-id> --to-version <n> --yes`) wraps with authorization and audit: it upcasts the variables through the registry's upcasters, refuses a downgrade, a missing upcaster, a target that does not define the current step and an authority that does not allow the target version, and applies as a compare-and-set that a worker's claim beats. See [workflow](../spec/workflow.md#definition-pinning-normative) and [Upgrading to 0.8.0](../guides/upgrading.md#upgrading-to-080-workflow-definition-pinning).
 
 ## Idempotency retention
 
@@ -107,7 +107,7 @@ export const schedules = pgTable("schedules", {
 })
 ```
 
-The MySQL store reads and writes `failure_count` in the table named by its `tables.schedules` option. Apply the migration for your database first; see [upgrading to 0.4.0](../KNOWN-LIMITATIONS.md#breaking-changes-in-040).
+The MySQL store reads and writes `failure_count` in the table named by its `tables.schedules` option. Apply the migration for your database first; see [upgrading to 0.4.0](../guides/upgrading.md#breaking-changes-in-040).
 
 ## Schedule quarantine
 
@@ -123,7 +123,7 @@ import type { ScheduleQuarantineAdmin } from "@xonava/core/execution"
 const repaired = await (scheduleStore as ScheduleQuarantineAdmin).clearScheduleQuarantine("nightly-report") // true when the row was quarantined
 ```
 
-A row that is cleared but still unreadable is quarantined again by the next claim. On PostgreSQL and D1 map `quarantinedAt` and `quarantineReason` in the schedule column map (the Drizzle exports of `@xonava/adapters/drizzle-pg/schema` and `/drizzle-d1/schema` already do); both columns are required since 0.5.0 (a map without them is a type error, and the store throws `ConfigurationError` at construction). MySQL needs migration `0012`. See [upgrading to 0.4.5](../KNOWN-LIMITATIONS.md#upgrading-to-045-quarantine-and-retention-columns).
+A row that is cleared but still unreadable is quarantined again by the next claim. On PostgreSQL and D1 map `quarantinedAt` and `quarantineReason` in the schedule column map (the Drizzle exports of `@xonava/adapters/drizzle-pg/schema` and `/drizzle-d1/schema` already do); both columns are required since 0.5.0 (a map without them is a type error, and the store throws `ConfigurationError` at construction). MySQL needs migration `0012`. See [upgrading to 0.4.5](../guides/upgrading.md#upgrading-to-045-quarantine-and-retention-columns).
 
 ## Job retention
 
@@ -155,7 +155,7 @@ const { deleted } = await workflowStore.prune({ olderThanMs: 30 * 24 * 60 * 60 *
 - `prune` deletes closed receipts older than the window (by `closed_at`), then consumed receipts older than the window (by `consumed_at`) unless an instance still names the receipt as the one that resumed its current step. Pending receipts of live instances are never deleted. One call deletes at most `limit` receipts in total (default 1000, at most 10000), and the window is at least `MIN_WORKFLOW_SIGNAL_RETENTION_MS` (one day).
 - A pruned id is free again: delivering it to a live instance stores a new receipt. Keep the window longer than any producer retries a signal for.
 - The retention runner calls it through `workflowSignalRetentionPrune(workflowStore, { olderThanMs })`.
-- PostgreSQL `0011`, D1 `0011` and MySQL `0012` add the columns and indexes; apply them before you run 0.4.5 workers. See [upgrading to 0.4.5](../KNOWN-LIMITATIONS.md#upgrading-to-045-quarantine-and-retention-columns).
+- PostgreSQL `0011`, D1 `0011` and MySQL `0012` add the columns and indexes; apply them before you run 0.4.5 workers. See [upgrading to 0.4.5](../guides/upgrading.md#upgrading-to-045-quarantine-and-retention-columns).
 
 ## Child workflows
 

@@ -70,6 +70,9 @@ describe("configurable database and table names",()=>{
     const sequences=new DrizzleMySqlSequenceStore(pool,{database,tables:{sequences:altName("sequences")}})
     expect([await sequences.next("tenant:t1" as never,"invoice","2026"),await sequences.next("tenant:t1" as never,"invoice","2026")]).toEqual([1,2])
     expect(await count(pool,`SELECT COUNT(*) n FROM ${q("sequences")}`)).toBe(1)
+    const provisioned=new DrizzleMySqlSequenceStore(pool,{database,tables:{sequences:altName("sequences")},provision:pool})
+    expect([await provisioned.next("tenant:t2" as never,"invoice","2026"),await provisioned.next("tenant:t2" as never,"invoice","2026")]).toEqual([1,2])
+    expect(await count(pool,`SELECT COUNT(*) n FROM ${q("sequences")}`)).toBe(2)
 
     const temporal=new DrizzleMySqlTemporalHistoryStore<{value:number}>(pool,{database,tables:{temporalHeads:altName("temporal_heads"),temporalRevisions:altName("temporal_revisions"),temporalSnapshots:altName("temporal_snapshots")}})
     const resource={scopeId:"tenant-a" as never,entityType:"invoice",entityId:"alt"}

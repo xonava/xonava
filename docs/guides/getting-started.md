@@ -541,7 +541,7 @@ app.post("/tasks/:id/complete", createHonoHandler(createCompleteTaskHandler(runt
 
 ## 8. Run the framework migrations
 
-The framework keeps its own state in tables of your database: idempotency receipts today, and jobs, workflows, the outbox and more when you use them. Its migrations ship in `@xonava/adapters`, and its schema migrator applies the missing ones in order, under a lock, and never touches your own tables. The application's migrations stay a separate step of yours. `migrate` runs the framework's first and then `migrations/0001_tasks.sql`. See [apply the migrations first](../KNOWN-LIMITATIONS.md#apply-the-migrations-first) for what each framework file adds.
+The framework keeps its own state in tables of your database: idempotency receipts today, and jobs, workflows, the outbox and more when you use them. Its migrations ship in `@xonava/adapters`, and its schema migrator applies the missing ones in order, under a lock, and never touches your own tables. The application's migrations stay a separate step of yours. `migrate` runs the framework's first and then `migrations/0001_tasks.sql`. See [apply the migrations first](upgrading.md#apply-the-migrations-first) for what each framework file adds.
 
 <!-- example: hono-postgres/src/migrate.ts#migrate -->
 ```ts

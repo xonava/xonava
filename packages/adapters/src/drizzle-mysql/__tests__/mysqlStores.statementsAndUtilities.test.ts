@@ -158,7 +158,32 @@ describe("MySQL sequence and job progress statements", () => {
   it("allocates a sequence value with exact SQL and parameters", async () => {
     const scripted = createScriptedMySqlPool(() => ({ insertId: 1 }))
     expect(await new DrizzleMySqlSequenceStore(scripted.pool as never).next("s" as never, "invoice", "2026")).toBe(1)
-    expect(scripted.calls).toEqual([{ via: "pool", sql: "INSERT INTO `sequences`(scope_id,name,period,value) VALUES(?,?,?,LAST_INSERT_ID(1)) ON DUPLICATE KEY UPDATE value=LAST_INSERT_ID(value+1)", params: ["s", "invoice", "2026"] }])
+    expect(scripted.calls).toEqual([{ via: "pool", sql: "INSERT INTO `sequences`(scope_id,name,period,value) VALUES(?,?,?,LAST_INSERT_ID(1)) ON DUPLICATE KEY UPDATE value=LAST_INSERT_ID(IF(value=18446744073709551615,1,value+1))", params: ["s", "invoice", "2026"] }])
+  })
+
+  it("with a provisioning connection, creates a missing row outside the transaction, then updates the committed row inside it", async () => {
+    const provision = createScriptedMySqlPool((call) => (call.sql.startsWith("SELECT") ? [] : { affectedRows: 1 }))
+    const transaction = createScriptedMySqlPool(() => ({ insertId: 1, affectedRows: 1 }))
+    expect(await new DrizzleMySqlSequenceStore(transaction.pool as never, { provision: provision.pool as never }).next("s" as never, "invoice", "2026")).toBe(1)
+    const where = "scope_hash=UNHEX(SHA2(?,256)) AND scope_id=? AND name=? AND period=?"
+    expect(provision.calls).toEqual([
+      { via: "pool", sql: `SELECT 1 AS present FROM \`sequences\` WHERE ${where} LIMIT 1`, params: ["s", "s", "invoice", "2026"] },
+      { via: "pool", sql: "INSERT IGNORE INTO `sequences`(scope_id,name,period,value) VALUES(?,?,?,18446744073709551615)", params: ["s", "invoice", "2026"] },
+    ])
+    expect(transaction.calls).toEqual([{ via: "pool", sql: `UPDATE \`sequences\` SET value=LAST_INSERT_ID(IF(value=18446744073709551615,1,value+1)) WHERE ${where}`, params: ["s", "s", "invoice", "2026"] }])
+  })
+
+  it("with a provisioning connection, does not insert an existing row, and fails closed when the update matches no row", async () => {
+    const present = createScriptedMySqlPool(() => [{ present: 1 }])
+    const transaction = createScriptedMySqlPool(() => ({ insertId: 5, affectedRows: 1 }))
+    expect(await new DrizzleMySqlSequenceStore(transaction.pool as never, { provision: present.pool as never }).next("s" as never, "invoice", "2026")).toBe(5)
+    expect(present.calls.map((call) => call.sql.split(" ")[0])).toEqual(["SELECT"])
+    const vanished = createScriptedMySqlPool(() => ({ insertId: 0, affectedRows: 0 }))
+    await expect(new DrizzleMySqlSequenceStore(vanished.pool as never, { provision: present.pool as never }).next("s" as never, "invoice", "2026")).rejects.toThrow("MySQL sequence allocation failed")
+  })
+
+  it("never returns the unallocated marker or a non-positive value", async () => {
+    for (const insertId of [0, undefined, 2 ** 60]) await expect(new DrizzleMySqlSequenceStore(createScriptedMySqlPool(() => ({ insertId })).pool as never).next("s" as never, "invoice", "2026")).rejects.toThrow("MySQL sequence allocation failed")
   })
 
   const fence = { jobId: "j1", fence: jobFence("j1", "w1", "tok"), attempt: 2 }
