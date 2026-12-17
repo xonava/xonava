@@ -2,7 +2,10 @@
 
 **A TypeScript server framework built from a language-neutral specification, with PostgreSQL, MySQL and Cloudflare D1 behaving the same way.**
 
-[![license: proprietary](https://img.shields.io/badge/license-proprietary-red)](LICENSE)
+[![@xonava/core](https://img.shields.io/npm/v/@xonava/core?label=%40xonava%2Fcore)](https://www.npmjs.com/package/@xonava/core)
+[![@xonava/adapters](https://img.shields.io/npm/v/@xonava/adapters?label=%40xonava%2Fadapters)](https://www.npmjs.com/package/@xonava/adapters)
+[![@xonava/testing](https://img.shields.io/npm/v/@xonava/testing?label=%40xonava%2Ftesting)](https://www.npmjs.com/package/@xonava/testing)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![node >=22](https://img.shields.io/badge/node-%3E%3D22-339933)](https://nodejs.org)
 [![status: experimental](https://img.shields.io/badge/status-experimental-orange)](docs/KNOWN-LIMITATIONS.md)
 
@@ -170,9 +173,9 @@ export const announcements = defineEntity<Announcement, z.infer<typeof body>, z.
 
 | Package | Contents |
 | --- | --- |
-| [`@xonava/core`](packages/core) ([README](packages/core/README.md)) | Capability contracts and semantics. No runtime dependencies. |
-| [`@xonava/adapters`](packages/adapters) ([README](packages/adapters/README.md)) | PostgreSQL, MySQL and D1 persistence through Drizzle, Express, Fastify and Hono bindings, cache and object storage. |
-| [`@xonava/testing`](packages/testing) ([README](packages/testing/README.md)) | Contract and conformance suites for repositories, persistence providers, caches, predicates and ABAC. |
+| [`@xonava/core`](https://www.npmjs.com/package/@xonava/core) ([README](packages/core/README.md)) | Capability contracts and semantics. No runtime dependencies. |
+| [`@xonava/adapters`](https://www.npmjs.com/package/@xonava/adapters) ([README](packages/adapters/README.md)) | PostgreSQL, MySQL and D1 persistence through Drizzle, Express, Fastify and Hono bindings, cache and object storage. |
+| [`@xonava/testing`](https://www.npmjs.com/package/@xonava/testing) ([README](packages/testing/README.md)) | Contract and conformance suites for repositories, persistence providers, caches, predicates and ABAC. |
 
 ## Capabilities
 
@@ -207,7 +210,7 @@ Typechecking an adapter does not show that it meets the contract. Behavior is ch
 ## Documentation
 
 - [Documentation index](docs/README.md)
-- [Installing the packages](docs/guides/installing.md) from GitHub Packages, with authentication and CI access
+- [Installing the packages](docs/guides/installing.md) from npmjs.org, with the peer dependencies by adapter
 - [Getting started](docs/guides/getting-started.md): an empty folder to a tested API, with [two runnable examples](examples/README.md) (Hono on PostgreSQL, and a Cloudflare Worker on D1); see also [using capabilities independently](docs/guides/independent-capabilities.md)
 - [Architecture overview](docs/architecture.md) and [principles](docs/architecture.md#principles)
 - [Specification](docs/spec/README.md) and [TypeScript profile](docs/typescript/README.md)
@@ -231,4 +234,4 @@ Report vulnerabilities privately, not in public issues. See [SECURITY.md](SECURI
 
 ## License
 
-Proprietary. © Suriyaprakash Somu. All rights reserved. Use requires a written licence agreement; see [LICENSE](LICENSE). Versions published earlier under the MIT License stay MIT for those who obtained them.
+[MIT](LICENSE) © Suriyaprakash Somu

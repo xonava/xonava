@@ -72,28 +72,29 @@ Differential testing is randomized: a pass shows that the explored cases agree, 
 
 ## Publishing
 
-The framework is proprietary (see [LICENSE](../../LICENSE)). Its three packages, `@xonava/core`, `@xonava/adapters` and
-`@xonava/testing`, are published **privately to GitHub Packages** (`https://npm.pkg.github.com`, scope `@xonava`, owner
-`xonava`). They are never published to npmjs.org. Each package is `"license": "UNLICENSED"`, has
-`"publishConfig": { "registry": "https://npm.pkg.github.com" }`, and carries a `prepublishOnly` guard. Consumers install them as described in [installing](installing.md).
+The framework is MIT licensed (see [LICENSE](../../LICENSE)). Its three packages, `@xonava/core`, `@xonava/adapters` and
+`@xonava/testing`, are published to **npmjs.org** (`https://registry.npmjs.org`, scope `@xonava`) with provenance. Each package is `"license": "MIT"`, has
+`"publishConfig": { "access": "public", "provenance": true }`, and carries a `prepublishOnly` guard. Consumers install them as described in [installing](installing.md).
+
+**Setup, once.** Add an npm automation token that can publish to the `@xonava` scope as the `NPM_TOKEN` repository secret. The workflow fails before publishing anything when the secret is missing.
 
 **The publish workflow** (`.github/workflows/publish.yml`) is manual (`workflow_dispatch`, input `dist_tag`, default `latest`; use `next` for a prerelease). It runs in this order:
 
 1. Refuses any ref other than `main`.
 2. Runs the release check above as a reusable workflow (`release-check.yml`, `workflow_call`), which emits the certificate sets as the `release-certificates` artifact.
 3. Checks out the commit, runs `npm ci` and `npm run build`, then adds the certificate sets to the adapters package's `dist/certificates` directory.
-4. Refuses the run if the `v<version>` tag exists on origin, or if any of the three packages already has that version on GitHub Packages (`npm view` must report a 404).
-5. Publishes `@xonava/core`, then `@xonava/adapters` (it depends on core), then `@xonava/testing`, each with `--tag <dist_tag>`. Authentication is the run's `GITHUB_TOKEN` (`packages: write`). No npmjs token exists anywhere in the repository or its secrets.
+4. Refuses the run if the `v<version>` tag exists on origin, or if any of the three packages already has that version on npm (`npm view` must report a 404).
+5. Publishes `@xonava/core`, then `@xonava/adapters` (it depends on core), then `@xonava/testing`, each with `--tag <dist_tag>`. Authentication is the `NPM_TOKEN` secret; the run's OIDC identity (`id-token: write`) signs the provenance.
 6. Creates and pushes the annotated tag `v<version>` on the release commit.
 
-Publishing is not atomic. If an adapters or testing publish fails after core is published, fix the cause and publish the remaining packages by hand from `main` at the same commit, then create the tag. Versions on GitHub Packages cannot be republished, so a bad release is superseded by a new patch version.
+Publishing is not atomic. If an adapters or testing publish fails after core is published, fix the cause and publish the remaining packages by hand from `main` at the same commit, then create the tag. Versions on npm cannot be republished, so a bad release is superseded by a new patch version.
 
-**The guard** (`scripts/release/assertPrivateRegistry.mjs`, run by `prepublishOnly` in each package, unit tested in `assertPrivateRegistry.test.mjs`) fails closed. A publish proceeds only when all of these hold:
+**The guard** (`scripts/release/assertPublicRegistry.mjs`, run by `prepublishOnly` in each package, unit tested in `assertPublicRegistry.test.mjs`) fails closed. A publish proceeds only when all of these hold:
 
-- the manifest is not `"private": true`, is `"license": "UNLICENSED"`, and has `publishConfig.registry` equal to `https://npm.pkg.github.com` (a trailing slash is ignored);
-- `npm_config_registry` names that registry for this publish (npm exports it to the script when it is set by a `--registry` flag, the environment or a non-default `.npmrc`; the workflow sets it), and any `npm_config_@xonava:registry` names it too. An unset registry is refused, because npm does not export its default and a default publish could not be told apart from one that goes to npmjs.org;
+- the manifest is not `"private": true`, is `"license": "MIT"`, has `publishConfig.access` `"public"` and `publishConfig.provenance` `true`, and has no `publishConfig.registry` other than `https://registry.npmjs.org`;
+- any registry named for this publish (`npm_config_registry`, or `npm_config_@xonava:registry`, set by a `--registry` flag, the environment or a non-default `.npmrc`) is `https://registry.npmjs.org` (a trailing slash is ignored). An unset registry is npm's default, npmjs.org, and is allowed;
 - for `@xonava/adapters`: `dist/certificates/{pg,mysql,d1}.json` exist, name the matching `@xonava/adapters/drizzle-*` package and this version, and carry the `ADAPTER_BUILD_ID` of the `dist/drizzle-*/buildId.js` that will be published.
 
-`npm publish --registry https://registry.npmjs.org` stops at the guard, and so does a bare `npm publish`. Name the target on every local publish, including a dry run: `npm publish --dry-run --registry=https://npm.pkg.github.com -w packages/core`.
+`npm publish --registry=https://npm.pkg.github.com` stops at the guard. A local dry run is `npm publish --dry-run -w packages/core`.
 
 **Certificates.** Certificate sets are pinned to the build and the commit they were certified from, so publish them only from the release-check run for that commit. Do not publish adapters built locally without the artifact.

@@ -2,7 +2,8 @@
 
 Reference adapters for the `@xonava/core` contracts: PostgreSQL, MySQL, and Cloudflare D1 persistence through Drizzle, Express, Fastify, and Hono HTTP bindings, server composition, cache, and object storage.
 
-[![license: proprietary](https://img.shields.io/badge/license-proprietary-red)](https://github.com/xonava/xonava/blob/main/LICENSE)
+[![npm version](https://img.shields.io/npm/v/@xonava/adapters)](https://www.npmjs.com/package/@xonava/adapters)
+[![license: MIT](https://img.shields.io/npm/l/@xonava/adapters)](https://github.com/xonava/xonava/blob/main/LICENSE)
 [![node >=22](https://img.shields.io/node/v/@xonava/adapters)](https://nodejs.org)
 
 > **Experimental.** Xonava is in its `0.x` series: a minor release may contain breaking changes until `1.0.0`. Pin an exact version. See [Known limitations](https://github.com/xonava/xonava/blob/main/docs/KNOWN-LIMITATIONS.md) before you adopt it.
@@ -163,4 +164,4 @@ Type checking alone does not show that a database adapter meets the contract. Th
 
 ## License
 
-Proprietary. All rights reserved; use requires a written licence agreement. See [LICENSE](https://github.com/xonava/xonava/blob/main/LICENSE).
+[MIT](https://github.com/xonava/xonava/blob/main/LICENSE)
