@@ -9,9 +9,9 @@
 [![node >=22](https://img.shields.io/badge/node-%3E%3D22-339933)](https://nodejs.org)
 [![status: experimental](https://img.shields.io/badge/status-experimental-orange)](docs/KNOWN-LIMITATIONS.md)
 
-Xonava gives backend services the parts that are tedious to get right: entities with tenant scoping and optimistic concurrency, authorization enforced inside queries, transactions, transactional outbox and inbox events, durable jobs, schedules and workflows, caching, rate limiting and resilience. Each capability is a separate subpath of `@xonava/core`, which has no runtime dependencies, so you import only what you use and add the rest later. Reference adapters connect the contracts to PostgreSQL, MySQL, Cloudflare D1, Express, Fastify and Hono. The packages are native ES modules and require Node.js 22 or later.
+Xonava gives backend services the parts that are tedious to get right: entities with tenant scoping and optimistic concurrency, authorization enforced inside queries, transactions, transactional outbox and inbox events, durable jobs, schedules and workflows, caching, rate limiting and resilience. Every route is described by an OpenAPI 3.1 document and a typed client, and the `xonava` command applies the framework's migrations and operates jobs, workflows and the outbox. Each capability is a separate subpath of `@xonava/core`, which has no runtime dependencies, so you import only what you use and add the rest later. Reference adapters connect the contracts to PostgreSQL, MySQL, Cloudflare D1, Express, Fastify and Hono. Xonava is open source under the MIT licence and published to npmjs.org with provenance. The packages are native ES modules and require Node.js 22 or later.
 
-> **Experimental.** Xonava is in its `0.x` series. APIs, persistence schemas and wire formats may change in any minor release before `1.0.0`, and the reference migrations are fixture-derived DDL, not a managed migration tool. Read [Known limitations](docs/KNOWN-LIMITATIONS.md) before adopting it.
+> **Experimental.** Xonava is in its `0.x` series. APIs, persistence schemas and wire formats may change in any minor release before `1.0.0`. The framework's own tables are applied with `xonava migrate`; your application's tables remain yours. Read [Known limitations](docs/KNOWN-LIMITATIONS.md) before adopting it.
 
 ## Why Xonava
 
@@ -21,6 +21,8 @@ Xonava gives backend services the parts that are tedious to get right: entities 
 - **Authorization inside the query.** ABAC policies compile into query predicates and field allowlists, so fields a caller cannot read are also not filterable, sortable or searchable. Writes are checked against the pre-image and the post-image.
 - **Durable side effects.** Events are appended to a transactional outbox in the business transaction. Consumers use an inbox and fenced claims. Jobs, schedules and workflows are stored in your database, with bounded retries, leases, durable timers and idempotent, buffered signals. Exactly-once delivery to external systems is not assumed.
 - **Operations with explicit guarantees.** An operation declares its kind, validation, authorization, atomicity and budget. Optimistic concurrency, idempotency keys and audit records are part of the contract rather than conventions.
+- **Every route described and typed.** CRUD routes, custom operations and hand-written endpoints declared with route contracts produce one OpenAPI 3.1 document, a typed Fetch client (`createCrudClient`, `createOperationClient`) and served API docs, with a breaking-change check against the base branch. Public reads are opt-in, with an explicit anonymous policy.
+- **Refusals that say what to change.** Every refusal names what was refused, why, and a `Fix:` remedy (`error.remedy`).
 - **Resilience primitives.** Rate limiting, quota contracts, jittered and abortable retry, a circuit breaker and a bulkhead.
 - **Bring your own HTTP framework.** Handlers are Fetch-based. Thin bindings mount them on Express 5, Fastify 5 or Hono 4 without changing authorization, validation or concurrency behavior.
 
@@ -47,6 +49,8 @@ npm install hono          # or: fastify, or: express @types/express
 # Conformance suites for your own adapters or tests
 npm install -D @xonava/testing vitest
 ```
+
+The packages come from npmjs.org: no token and no `.npmrc` are needed.
 
 `drizzle-orm` is a required peer dependency of `@xonava/adapters`. `pg`, `mysql2`, `express`, `fastify`, `hono` and the matching `@types` packages are optional peers: install only the ones you use.
 
@@ -183,8 +187,8 @@ Every row is an import path of `@xonava/core`. The [export reference](docs/refer
 
 | Area | Subpaths |
 | --- | --- |
-| Domain, entities, queries, persistence | `domain` (errors, principals, predicates, ABAC), `entity` (definitions, scope, lifecycle), `query` (plans, budgets, cursors, search), `persistence` (providers, repositories, bulk and streaming) |
-| Operations, transactions | `operation` (operations, services, budgets, deadlines), `aggregate` (consistency boundaries across entities) |
+| Domain, entities, queries, persistence | `domain` (errors, principals, predicates, ABAC), `entity` (definitions, scope, lifecycle), `query` (plans, budgets, cursors, search), `persistence` (providers, repositories, bulk and streaming, durable codecs, read sources) |
+| Operations, transactions | `operation` (operations, services, budgets, deadlines, savepoints), `aggregate` (consistency boundaries across entities), `admin` (operator actions behind the `xonava` CLI) |
 | Events, execution | `events` (outbox, inbox, audit, idempotency, leases), `workflow` (state machine, timers, signals, compensation), `execution` (jobs and schedules) |
 | Protection | `cache`, `rate-limit`, `resilience` (retry, circuit breaker, bulkhead), `quota` |
 | Security, operations support | `security` (scope resolution, authorized plans), `secrets`, `feature-flags`, `health`, `telemetry` |
@@ -203,6 +207,9 @@ Every row is an import path of `@xonava/core`. The [export reference](docs/refer
 | HTTP framework | Hono 4 | `@xonava/adapters/hono` |
 | HTTP runtime | Fetch (Bun, Deno, Workers) | `@xonava/adapters/fetch` |
 | HTTP framework | Next.js App Router | `@xonava/adapters/next` |
+| API description | OpenAPI 3.1 document, typed client | `@xonava/adapters/openapi`, `@xonava/adapters/client` |
+| Operations | `xonava migrate`, `xonava doctor` and operator commands | `@xonava/adapters/cli`, `@xonava/adapters/migrate` (bin `xonava`) |
+| Observability, flags | OpenTelemetry tracing, OpenFeature | `@xonava/adapters/opentelemetry`, `@xonava/adapters/openfeature` |
 | Cache, storage | Reference adapters | `@xonava/adapters/cache`, `@xonava/adapters/storage` |
 
 Typechecking an adapter does not show that it meets the contract. Behavior is checked by the suites in [`@xonava/testing`](packages/testing/README.md); see [persistence setup](docs/guides/persistence-setup.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
@@ -214,15 +221,16 @@ Typechecking an adapter does not show that it meets the contract. Behavior is ch
 - [Getting started](docs/guides/getting-started.md): an empty folder to a tested API, with [two runnable examples](examples/README.md) (Hono on PostgreSQL, and a Cloudflare Worker on D1); see also [using capabilities independently](docs/guides/independent-capabilities.md)
 - [Architecture overview](docs/architecture.md) and [principles](docs/architecture.md#principles)
 - [Specification](docs/spec/README.md) and [TypeScript profile](docs/typescript/README.md)
-- Guides: [persistence setup](docs/guides/persistence-setup.md), [events, jobs and workflows](docs/guides/events-and-workflows.md), [create an operation](docs/guides/create-an-operation.md), [transactions and OCC](docs/guides/transactions-and-occ.md), [understanding errors](docs/guides/understanding-errors.md), [ownership for non-staff users](docs/guides/ownership.md), [standalone applications](docs/guides/standalone-application.md), [durable uploads](docs/guides/durable-uploads.md), [supporting reads](docs/guides/supporting-reads.md), [serve API docs and guard the contract](docs/guides/serve-api-docs.md)
-- Reference: [public exports](docs/reference/package-exports.md), [capability catalog](docs/reference/capabilities.md), [how releases are checked](docs/guides/release-checks.md)
+- Guides: [persistence setup](docs/guides/persistence-setup.md), [events, jobs and workflows](docs/guides/events-and-workflows.md), [create an operation](docs/guides/create-an-operation.md), [transactions and OCC](docs/guides/transactions-and-occ.md), [understanding errors](docs/guides/understanding-errors.md), [ownership for non-staff users](docs/guides/ownership.md), [standalone applications](docs/guides/standalone-application.md), [durable uploads](docs/guides/durable-uploads.md), [supporting reads](docs/guides/supporting-reads.md), [declare route contracts](docs/guides/declare-route-contracts.md), [serve a public read](docs/guides/serve-a-public-read.md), [serve API docs and guard the contract](docs/guides/serve-api-docs.md)
+- Reference: [public exports](docs/reference/package-exports.md), [capability catalog](docs/reference/capabilities.md), [the `xonava` CLI](docs/reference/cli.md), [errors](docs/reference/errors.md), [how releases are checked](docs/guides/release-checks.md)
 - [Compatibility and versioning policy](docs/governance.md#compatibility-and-versioning)
+- [Roadmap](docs/ROADMAP.md)
 
 ## Project status
 
 Xonava is experimental. The current release has passed its core, API and architecture gates and the PostgreSQL, MySQL and D1 integration, conformance, race and crash/replay suites. That evidence comes from local multi-backend runs and does not cover your production topology, custom adapters or your own policies; see [how releases are checked](docs/guides/release-checks.md).
 
-Before deploying, read [Known limitations](docs/KNOWN-LIMITATIONS.md). It lists required database migrations, the MySQL UTC session requirement, and accepted differences between databases. Notable changes are in the [changelog](CHANGELOG.md). Until `1.0.0`, pin exact versions: a `0.x` minor release may contain breaking changes.
+Before deploying, read [Known limitations](docs/KNOWN-LIMITATIONS.md). It lists required database migrations, the MySQL UTC session requirement, and accepted differences between databases. Notable changes are in the [changelog](CHANGELOG.md). Until `1.0.0`, pin exact versions: a `0.x` minor release may contain breaking changes. The next planned release is 0.9, the "differentiators" (authorized live queries, PostgreSQL row-level security generated from ABAC policies, a libSQL adapter, compiled predicates); 0.x minors continue past it (0.10 and on), and `1.0` is not scheduled. See the [roadmap](docs/ROADMAP.md).
 
 ## Contributing
 
