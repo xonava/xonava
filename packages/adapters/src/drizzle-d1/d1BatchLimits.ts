@@ -13,7 +13,7 @@ export class D1BatchLimitExceededError extends Error {
   readonly code = "D1_BATCH_LIMIT_EXCEEDED"
 
   constructor(readonly details: D1BatchLimitExceededDetails) {
-    super(`D1 atomic batch exceeds ${details.limit}: ${details.actual} > ${details.maximum}`)
+    super(`D1 atomic batch exceeds ${details.limit}: ${details.actual} > ${details.maximum}, so D1 would reject it as a whole. Fix: stage fewer or smaller statements per batch, or raise limits.${details.limit} in the D1 persistence provider options if your plan allows it.`)
     Object.setPrototypeOf(this, new.target.prototype)
     this.name = "D1BatchLimitExceededError"
   }
@@ -42,10 +42,10 @@ export function estimateD1Statement(command: unknown): D1StatementEstimate {
   try {
     query = command.toSQL()
   } catch {
-    throw new ConfigurationError("D1 atomic batch could not inspect a Drizzle query safely")
+    throw new ConfigurationError("D1 atomic batch could not inspect a Drizzle query safely, so its size limits cannot be checked. Fix: stage executable Drizzle queries whose toSQL() returns { sql, params }.")
   }
   if (typeof query?.sql !== "string" || !Array.isArray(query.params)) {
-    throw new ConfigurationError("D1 atomic batch could not inspect a Drizzle query safely")
+    throw new ConfigurationError("D1 atomic batch could not inspect a Drizzle query safely, so its size limits cannot be checked. Fix: stage executable Drizzle queries whose toSQL() returns { sql, params }.")
   }
 
   return {

@@ -51,8 +51,8 @@ describe("PostgreSQL legacy idempotency scopes", () => {
 
   it("rejects unsafe identifiers without echoing them", async () => {
     const c = client(() => ({ rows: [] }))
-    await expect(migrateLegacyIdempotencyScopes(c, { schema: "a;drop" })).rejects.toThrow(new ConfigurationError("Unsafe PostgreSQL schema name"))
-    await expect(migrateLegacyIdempotencyScopes(c, { tables: { jobs: 'j"x' } })).rejects.toThrow(new ConfigurationError("Unsafe PostgreSQL table name"))
+    await expect(migrateLegacyIdempotencyScopes(c, { schema: "a;drop" })).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe PostgreSQL schema name") }))
+    await expect(migrateLegacyIdempotencyScopes(c, { tables: { jobs: 'j"x' } })).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe PostgreSQL table name") }))
     expect(c.calls).toEqual([])
   })
 

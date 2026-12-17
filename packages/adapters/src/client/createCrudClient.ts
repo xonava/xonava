@@ -40,9 +40,24 @@ function consistencyParameters(resource: CrudClientResources[string], action: "l
   try {
     resolveRequestedReadConsistency(params, readConsistencyRouteFor(resource.definition.readConsistency, action, isPublic))
   } catch (cause) {
-    throw new CrudClientMisuseError(`${cause instanceof Error ? cause.message : "Consistency is not accepted by this route"} (${action}). Fix: send a consistency class the route allows, or change the entity readConsistency.`)
+    throw new CrudClientMisuseError(`The requested read consistency was refused for the ${action} route: ${cause instanceof Error ? cause.message : "Consistency is not accepted by this route"} Fix: send a consistency class the route allows, or change the entity readConsistency.`)
   }
   return params
+}
+
+/**
+ * The paging parameters of a list, checked against the route's pagination before anything is sent (the handler refuses the same
+ * combinations with 400): a cursor route takes `cursor` or `before` and `limit`, an offset route takes `page` and `pageSize`.
+ */
+function assertPagingParameters(resource: CrudClientResources[string], query: object | undefined): void {
+  if (query === undefined) return
+  const given = (name: string): boolean => Object.hasOwn(query, name) && (query as Record<string, unknown>)[name] !== undefined && (query as Record<string, unknown>)[name] !== null
+  const cursorRoute = resource.definition.pagination?.strategy === "cursor"
+  const cursorParameters = ["cursor", "before", "limit"].filter(given)
+  const offsetParameters = ["page", "pageSize"].filter(given)
+  if (cursorRoute && offsetParameters.length > 0) throw new CrudClientMisuseError(`${offsetParameters.join(" and ")} cannot be sent to a cursor-paginated list. Fix: page with cursor or before and limit.`)
+  if (!cursorRoute && cursorParameters.length > 0) throw new CrudClientMisuseError(`${cursorParameters.join(" and ")} cannot be sent to a list that pages by offset. Fix: page with page and pageSize, or declare pagination: { strategy: "cursor" } on the entity.`)
+  if (given("cursor") && given("before")) throw new CrudClientMisuseError("cursor and before cannot be combined. Fix: send the endCursor as cursor to page forward, or the startCursor as before to page back.")
 }
 
 /** The query string of a read: the list query, the `include` parameter (comma-separated) and the consistency parameters. */
@@ -88,6 +103,7 @@ function buildClient(resources: CrudClientResources, options: CrudClientOptions,
     const key = resolveIdempotencyKey(options, operation.idempotency, call.key)
     // A public route is anonymous: the default headers (an `Authorization` token, a CSRF token) are never sent to it.
     const headers = await resolveHeaders(options, { hasBody: call.body !== undefined, key, versioned: operation.versioned, version: call.version, anonymous: operation.exposure === "public" })
+    if (operation.action === "list") assertPagingParameters(resources[operation.resource]!, call.query)
     const queryString = operation.action === "list" || operation.action === "detail" ? serializeReadQuery(operation.action === "list" ? call.query : undefined, includeOf(resources[operation.resource]!, operation.action, call.include), consistencyParameters(resources[operation.resource]!, operation.action, call.consistency, operation.exposure === "public")) : ""
     const url = `${baseUrl}${path}${queryString === "" ? "" : `?${queryString}`}`
     const init: RequestInit = {

@@ -6,7 +6,7 @@ A resetting counter restarts its numbers every period, so its formatted values r
 
 `SequenceStore.next` must run on the same database transaction as the business record that consumes the number. Providers serialize allocation for one `(scope, name, period)` key. A committed allocation is strictly increasing and unique. A rolled-back transaction restores the counter, so it does not create a gap. Applications that allocate and commit separately explicitly forfeit the gapless guarantee.
 
-PostgreSQL and MySQL callers pass a transaction-bound client to their store. D1 callers use `nextWithStatements`; its consumer statements and allocation execute in one atomic D1 batch. Consumer SQL reads the new value from `framework_sequences` using the same scope, name, and period.
+PostgreSQL and MySQL callers pass a transaction-bound client to their store. A MySQL store SHOULD also be given a `provision` connection (a pool or autocommit connection outside the transaction): a missing counter row is then created there as an unallocated row (the maximum `BIGINT UNSIGNED`, never a counter value) and the transaction only updates a committed row, so concurrent first allocations of one key cannot deadlock behind a rolled-back inserter; without it they can, and the caller retries the whole transaction. D1 callers use `nextWithStatements`; its consumer statements and allocation execute in one atomic D1 batch. Consumer SQL reads the new value from `framework_sequences` using the same scope, name, and period.
 
 Scope, name, and period are compared byte-for-byte. Provider schemas therefore use binary/ordinal collations where a database's default collation is case-insensitive.
 

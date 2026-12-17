@@ -45,7 +45,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/adapters/http` | HTTP parsing/handler/error integration; `createApiDocsHandlers`, `ApiDocsOptions`, `ApiDocsAccess` (the shared implementation behind the served API docs) |
 | `@xonava/adapters/migrate` | Framework schema migrators (`createPgSchemaMigrator`, `createMySqlSchemaMigrator`, `createD1SchemaMigrator`) behind `xonava migrate` and `xonava doctor`; Node only (reads the shipped migration files) |
 | `@xonava/adapters/fastify` | Fastify 5 bindings for Fetch handlers and compiled CRUD routes; `fastifyApiDocsPlugin` (served API docs) |
-| `@xonava/adapters/hono` | Hono 4 bindings for Fetch handlers and compiled CRUD routes; `createHonoApiDocsApp` (served API docs) |
+| `@xonava/adapters/hono` | Hono 4 and 5 bindings for Fetch handlers and compiled CRUD routes; `createHonoApiDocsApp` (served API docs) |
 | `@xonava/adapters/fetch` | Dependency-free Fetch router for Bun, Deno and Cloudflare Workers; `createFetchApiDocsHandler` (served API docs) |
 | `@xonava/adapters/next` | Next.js App Router route handlers (no `next` dependency); `createNextApiDocsRoutes` (served API docs) |
 | `@xonava/adapters/express` | Express 5 bindings for Fetch handlers and compiled CRUD routes; `createExpressApiDocsRouter` (served API docs) |

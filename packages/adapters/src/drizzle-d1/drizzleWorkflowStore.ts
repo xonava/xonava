@@ -115,9 +115,9 @@ export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowChildStore
   /** Runs a batch that may insert children, naming a duplicate child key as such. */
   private async runChildBatch(statements:Statement[]):Promise<D1Result[]>{
     try{return await this.db.batch(statements)}catch(error){
-      if(error instanceof Error&&/UNIQUE constraint failed/i.test(error.message))throw new WorkflowChildError("A child key already exists for this parent","CHILD_KEY_DUPLICATE")
+      if(error instanceof Error&&/UNIQUE constraint failed/i.test(error.message))throw new WorkflowChildError("A child key already exists for this parent, and a parent starts each child key only once. Fix: use a different child key, or reuse the child that already exists instead of starting it again.","CHILD_KEY_DUPLICATE")
       // The insert guard of the tree limit overflows an integer on purpose: a failing statement is what aborts the whole batch, and the parent update with it.
-      if(error instanceof Error&&/integer overflow/i.test(error.message))throw new WorkflowChildError("The child workflow tree would exceed its size limit","CHILD_TREE_LIMIT_EXCEEDED")
+      if(error instanceof Error&&/integer overflow/i.test(error.message))throw new WorkflowChildError("The child workflow tree would exceed its size limit, so the parent commit was rolled back. Fix: start fewer descendants in this tree, or raise maxTreeSize on the child plan.","CHILD_TREE_LIMIT_EXCEEDED")
       throw error
     }
   }

@@ -124,12 +124,12 @@ describe("verifyCertificateSet", () => {
       const copy = JSON.parse(JSON.stringify(base()))
       mutate(copy)
       const text = message(() => verifyCertificateSet(copy, { pinnedSha256: pinned, expectedAdapter: { packageName: PG.packageName, adapterBuildId: PG.adapterBuildId }, frameworkVersion: FW }))
-      expect(text).toBe("certificate set for @x/pg: certificate digest mismatch")
+      expect(text).toContain("certificate set for @x/pg: certificate digest mismatch")
     }
   })
 
   it("rejects non-document input and a malformed pin without leaking values", () => {
-    for (const bogus of [null, undefined, 5, "x", [], () => 1]) expect(message(() => verifyCertificateSet(bogus, { pinnedSha256: "0".repeat(64), expectedAdapter: { packageName: "@x/pg", adapterBuildId: "b" }, frameworkVersion: FW }))).toBe("certificate set for @x/pg: certificate digest mismatch")
+    for (const bogus of [null, undefined, 5, "x", [], () => 1]) expect(message(() => verifyCertificateSet(bogus, { pinnedSha256: "0".repeat(64), expectedAdapter: { packageName: "@x/pg", adapterBuildId: "b" }, frameworkVersion: FW }))).toContain("certificate set for @x/pg: certificate digest mismatch")
     expect(() => verify(makeSet([]), { pinnedSha256: "ABC" })).toThrow(/pinned digest/)
   })
 
@@ -140,9 +140,9 @@ describe("verifyCertificateSet", () => {
   })
 
   it("rejects a wrong adapter package, build id and framework version", () => {
-    expect(message(() => verify(makeSet([]), { expectedAdapter: { packageName: "@x/other", adapterBuildId: PG.adapterBuildId } }))).toBe("certificate set for @x/other: adapter package mismatch")
-    expect(message(() => verify(makeSet([]), { expectedAdapter: { packageName: PG.packageName, adapterBuildId: "other" } }))).toBe("certificate set for @x/pg: adapter build id mismatch")
-    expect(message(() => verify(makeSet([]), { frameworkVersion: "0.4.5" }))).toBe("certificate set for @x/pg: framework version mismatch")
+    expect(message(() => verify(makeSet([]), { expectedAdapter: { packageName: "@x/other", adapterBuildId: PG.adapterBuildId } }))).toContain("certificate set for @x/other: adapter package mismatch")
+    expect(message(() => verify(makeSet([]), { expectedAdapter: { packageName: PG.packageName, adapterBuildId: "other" } }))).toContain("certificate set for @x/pg: adapter build id mismatch")
+    expect(message(() => verify(makeSet([]), { frameworkVersion: "0.4.5" }))).toContain("certificate set for @x/pg: framework version mismatch")
   })
 
   it("rejects malformed certification fields and evidence (the checks the compiler once ran on loose certifications)", () => {
@@ -150,12 +150,12 @@ describe("verifyCertificateSet", () => {
       const base = cert("audit.atomic", "proven", PG, over)
       return { ...makeSet([]), certifications: [evidence === undefined ? base : { ...base, evidence: evidence === null ? null : { ...base.evidence, ...evidence } }] }
     }
-    const bad = (set: unknown, text: string) => expect(message(() => verify(set))).toBe(`certificate set for @x/pg: ${text}`)
+    const bad = (set: unknown, text: string) => expect(message(() => verify(set))).toContain(`certificate set for @x/pg: ${text}`)
     bad(withCert({ schema: "other" }), "invalid guarantee certification schema")
     bad(withCert({ schemaVersion: 2 }), "invalid guarantee certification schema")
     bad(withCert({ status: "bad" }), "invalid guarantee status bad")
     // Non-finite and unsafe integers have no canonical JSON form, so the set cannot even be digested.
-    for (const suiteVersion of [Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) expect(message(() => verify(withCert({}, { suiteVersion }), { pinnedSha256: "a".repeat(64) }))).toBe("certificate set for @x/pg: certificate digest mismatch")
+    for (const suiteVersion of [Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) expect(message(() => verify(withCert({}, { suiteVersion }), { pinnedSha256: "a".repeat(64) }))).toContain("certificate set for @x/pg: certificate digest mismatch")
     for (const suiteVersion of [0, -1, 1.5, "1"]) bad(withCert({}, { suiteVersion }), "invalid evidence for audit.atomic")
     for (const artifactSha256 of ["a".repeat(63), "a".repeat(65), "A".repeat(64), "g".repeat(64), "", 5, null, [("a".repeat(64))], `${"a".repeat(64)}\n`, ` ${"a".repeat(64)}`]) bad(withCert({}, { artifactSha256 }), "invalid evidence for audit.atomic")
     bad(withCert({}, { suiteId: "  " }), "evidence.suiteId must be a non-empty string")
@@ -248,7 +248,7 @@ describe("assertCertifiedOperations", () => {
   it("lists each missing guarantee by operation and adapter package only", () => {
     const f = fixture([runner("create", { outbox: true })])
     const text = message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [verify(makeSet(["transaction.interactive"]))] }))
-    expect(text).toBe("operations are not certified (1):\n- create: missing proven outbox.atomic on @x/pg")
+    expect(text).toContain("operations are not certified (1):\n- create: missing proven outbox.atomic on @x/pg")
     expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [] }))).toContain("create: missing proven transaction.interactive on @x/pg")
   })
 
@@ -276,7 +276,7 @@ describe("assertCertifiedOperations", () => {
     const mySet = makeSet(["transaction.interactive"], MY)
     const my = verifyCertificateSet(mySet, { pinnedSha256: canonicalSha256Hex(mySet), expectedAdapter: { packageName: MY.packageName, adapterBuildId: MY.adapterBuildId }, frameworkVersion: FW })
     const text = message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [pg, my] }))
-    expect(text).toBe("operations are not certified (1):\n- on-my: missing proven outbox.atomic on @x/mysql")
+    expect(text).toContain("operations are not certified (1):\n- on-my: missing proven outbox.atomic on @x/mysql")
   })
 
   it("requires the datasource's pinned adapter build id when it declares one", () => {
@@ -286,7 +286,7 @@ describe("assertCertifiedOperations", () => {
 
   it("requires only predicate pushdown equivalence of a plain read", () => {
     const f = fixture([read("plain")])
-    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [] }))).toBe("operations are not certified (1):\n- plain: missing proven predicate.pushdownEquivalence on @x/pg")
+    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [] }))).toContain("operations are not certified (1):\n- plain: missing proven predicate.pushdownEquivalence on @x/pg")
     expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [verify(makeSet([PUSHDOWN]))] })).not.toThrow()
   })
 
@@ -367,7 +367,7 @@ describe("resource datasources", () => {
     const d = deriveGuaranteeRequirements(f.plan, f.runners, ENT).get("w")!
     expect(nonPush(d.requirements).map(r => `${r.datasourceKey ?? "op"}:${r.anyOf[0]}`).sort()).toEqual(["op:transaction.interactive", "secondary:persistence.conditionalAuthorizedMutation"])
     const pgOnly = verify(makeSet(["transaction.interactive", "persistence.conditionalAuthorizedMutation"]))
-    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [pgOnly] }))).toBe("operations are not certified (2):\n- w: missing proven persistence.conditionalAuthorizedMutation on @x/mysql\n- w: missing proven predicate.pushdownEquivalence on @x/mysql")
+    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [pgOnly] }))).toContain("operations are not certified (2):\n- w: missing proven persistence.conditionalAuthorizedMutation on @x/mysql\n- w: missing proven predicate.pushdownEquivalence on @x/mysql")
     expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [pgOnly, mySet(["persistence.conditionalAuthorizedMutation", PUSHDOWN])] })).not.toThrow()
   })
 
@@ -385,12 +385,12 @@ describe("optimistic concurrency derivation", () => {
     expect(flat(d, "a")).toEqual(["persistence.conditionalVersionedMutation", "transaction.interactive"])
     expect(flat(d, "b")).toEqual(["transaction.interactive"])
     expect(flat(d, "c")).toEqual(["transaction.interactive"])
-    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: versioned, certificateSets: [verify(makeSet(["transaction.interactive"]))] }))).toBe("operations are not certified (1):\n- a: missing proven persistence.conditionalVersionedMutation on @x/pg")
+    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: versioned, certificateSets: [verify(makeSet(["transaction.interactive"]))] }))).toContain("operations are not certified (1):\n- a: missing proven persistence.conditionalVersionedMutation on @x/pg")
   })
 
   it("fails closed on a write resource without an entity descriptor and on duplicate descriptors", () => {
     const f = fixture([runner("a", { entity: "ghost" })])
-    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: versioned, certificateSets: [] }))).toBe("a: write resource ghost has no entity descriptor, so its versioning cannot be determined")
+    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: versioned, certificateSets: [] }))).toContain("a: write resource ghost has no entity descriptor, so its versioning cannot be determined")
     expect(() => deriveGuaranteeRequirements(f.plan, f.runners, [{ name: "x" }, { name: "x" }])).toThrow(/duplicate entity descriptor/)
     expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: undefined as never, certificateSets: [] })).toThrow(/entities must be an array/)
   })
@@ -451,17 +451,17 @@ describe("verifyCertificateSet structural checks behind a matching pin", () => {
   for (const [name, mutate, expectedMessage] of cases) {
     it(`rejects ${name}`, () => {
       const doc = base(); mutate(doc)
-      expect(pinned(doc)).toBe(`certificate set for @x/pg: ${expectedMessage}`)
+      expect(pinned(doc)).toContain(`certificate set for @x/pg: ${expectedMessage}`)
     })
   }
 
   it("rejects a malformed call", () => {
-    expect(message(() => verifyCertificateSet({}, undefined as never))).toBe("expectedAdapter.packageName must be a non-empty string")
-    expect(message(() => verifyCertificateSet({}, { expectedAdapter: {} } as never))).toBe("expectedAdapter.packageName must be a non-empty string")
-    expect(message(() => verifyCertificateSet({}, { expectedAdapter: { packageName: "p" } } as never))).toBe("expectedAdapter.adapterBuildId must be a non-empty string")
-    expect(message(() => verifyCertificateSet({}, { expectedAdapter: { packageName: "p", adapterBuildId: "b" }, frameworkVersion: "" } as never))).toBe("frameworkVersion must be a non-empty string")
-    expect(message(() => verifyCertificateSet({}, { expectedAdapter: { packageName: "p", adapterBuildId: "b" }, frameworkVersion: FW, pinnedSha256: 5 } as never))).toBe("certificate set for p: pinned digest is not a sha256 hex string")
-    expect(message(() => verifyCertificateSet({}, { expectedAdapter: { packageName: "p", adapterBuildId: "b" }, frameworkVersion: FW, pinnedSha256: "z".repeat(64) } as never))).toBe("certificate set for p: pinned digest is not a sha256 hex string")
+    expect(message(() => verifyCertificateSet({}, undefined as never))).toContain("expectedAdapter.packageName must be a non-empty string")
+    expect(message(() => verifyCertificateSet({}, { expectedAdapter: {} } as never))).toContain("expectedAdapter.packageName must be a non-empty string")
+    expect(message(() => verifyCertificateSet({}, { expectedAdapter: { packageName: "p" } } as never))).toContain("expectedAdapter.adapterBuildId must be a non-empty string")
+    expect(message(() => verifyCertificateSet({}, { expectedAdapter: { packageName: "p", adapterBuildId: "b" }, frameworkVersion: "" } as never))).toContain("frameworkVersion must be a non-empty string")
+    expect(message(() => verifyCertificateSet({}, { expectedAdapter: { packageName: "p", adapterBuildId: "b" }, frameworkVersion: FW, pinnedSha256: 5 } as never))).toContain("certificate set for p: pinned digest is not a sha256 hex string")
+    expect(message(() => verifyCertificateSet({}, { expectedAdapter: { packageName: "p", adapterBuildId: "b" }, frameworkVersion: FW, pinnedSha256: "z".repeat(64) } as never))).toContain("certificate set for p: pinned digest is not a sha256 hex string")
   })
 
   it("answers isVerifiedCertificateSet and certificateSetProves for non-sets", () => {
@@ -480,7 +480,7 @@ describe("derivation edge cases", () => {
     expect(deriveGuaranteeRequirements(f.plan, f.runners, ENT).get("fb")!.requirements.filter(r => r.anyOf[0] !== PUSHDOWN)).toEqual([{ anyOf: ["transaction.interactive", "transaction.atomicBatch"] }])
     const batchOnly = verify(makeSet(["transaction.atomicBatch"]))
     expect(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [batchOnly] })).not.toThrow()
-    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [] }))).toBe("operations are not certified (2):\n- fb: missing proven transaction.interactive or transaction.atomicBatch on @x/pg\n- fb: missing proven predicate.pushdownEquivalence on @x/pg")
+    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [] }))).toContain("operations are not certified (2):\n- fb: missing proven transaction.interactive or transaction.atomicBatch on @x/pg\n- fb: missing proven predicate.pushdownEquivalence on @x/pg")
   })
 
   it("treats a fixed tenant scope as tenant-scoped", () => {
@@ -516,14 +516,14 @@ describe("derivation edge cases", () => {
 describe("assertCertifiedOperations reporting", () => {
   it("rejects a malformed certificateSets, and an unverified set even when its adapter does not match", () => {
     const f = fixture([runner("op", {})], { datasources: [{ key: "primary", adapter: "@x/elsewhere" }] })
-    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: undefined as never }))).toBe("certificateSets must be an array of verified certificate sets")
-    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [makeSet(["audit.atomic"]) as never] }))).toBe("certificate set is not verified; pass the result of verifyCertificateSet")
+    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: undefined as never }))).toContain("certificateSets must be an array of verified certificate sets")
+    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [makeSet(["audit.atomic"]) as never] }))).toContain("Fix: pass the result of verifyCertificateSet")
   })
 
   it("lists every problem, one per line, ordered by operation key", () => {
     const f = fixture([runner("zeta", { outbox: true }), runner("alpha", { outbox: true }), runner("mid", { outbox: true })])
     const text = message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [verify(makeSet(["transaction.interactive"]))] }))
-    expect(text).toBe("operations are not certified (3):\n- alpha: missing proven outbox.atomic on @x/pg\n- mid: missing proven outbox.atomic on @x/pg\n- zeta: missing proven outbox.atomic on @x/pg")
+    expect(text).toContain("operations are not certified (3):\n- alpha: missing proven outbox.atomic on @x/pg\n- mid: missing proven outbox.atomic on @x/pg\n- zeta: missing proven outbox.atomic on @x/pg")
   })
 })
 
@@ -591,7 +591,7 @@ describe("predicate.pushdownEquivalence derivation", () => {
 
   it("fails startup when the adapter does not prove it", () => {
     const f = fixture([read("plain")])
-    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [verify(makeSet(["transaction.interactive"], PG, {}, false))] }))).toBe("operations are not certified (1):\n- plain: missing proven predicate.pushdownEquivalence on @x/pg")
+    expect(message(() => assertCertifiedOperations({ plan: f.plan, operations: f.runners, entities: ENT, certificateSets: [verify(makeSet(["transaction.interactive"], PG, {}, false))] }))).toContain("operations are not certified (1):\n- plain: missing proven predicate.pushdownEquivalence on @x/pg")
   })
 
   it("is part of V1_REQUIRED_GUARANTEES for every built-in adapter (each proves it against its database)", () => {

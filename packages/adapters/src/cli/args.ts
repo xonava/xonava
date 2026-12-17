@@ -133,7 +133,7 @@ export function usage(): string {
 /** Parses a command line into the validated-shape of a core admin action; the core parser validates it again. */
 export function parseCommandLine(argv: readonly string[], env: Readonly<Record<string, string | undefined>> = {}): ParsedCommand {
   let parsed: ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositionals: true; strict: true }>>
-  try { parsed = parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true }) } catch (error) { throw new UsageError(`${error instanceof Error ? error.message : "Invalid command line"} Fix: run xonava --help to see the accepted options.`) }
+  try { parsed = parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true }) } catch (error) { throw new UsageError(`The command line was refused: ${error instanceof Error ? error.message : "Invalid command line"} Fix: run xonava --help to see the accepted options.`) }
   const { values, positionals } = parsed
   if (values.help === true || positionals.length === 0) return { kind: "help", text: usage() }
   const [group, name, ...rest] = positionals
@@ -143,7 +143,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
     return { kind: "doctor", globals: globalsOf(values, env) }
   }
   const spec = group === undefined || name === undefined ? undefined : Object.hasOwn(COMMANDS, group) ? COMMANDS[group]![name] : undefined
-  if (spec === undefined || !Object.hasOwn(COMMANDS[group!]!, name!)) throw new UsageError(`Unknown command "${positionals.slice(0, 2).join(" ")}". Fix: run xonava --help to list the commands.`)
+  if (spec === undefined || !Object.hasOwn(COMMANDS[group!]!, name!)) throw new UsageError(`Unknown command "${positionals.slice(0, 2).join(" ")}" is not a xonava command, so nothing was run. Fix: run xonava --help to list the commands.`)
   if (rest.length !== spec.positionals.length) throw new UsageError(`${group} ${name} was given the wrong number of arguments. Fix: pass ${spec.positionals.length === 0 ? "no arguments" : spec.positionals.map((p) => `<${p}>`).join(" ")}.`)
   const allowed = new Set<string>([...GLOBAL_FLAGS, ...spec.flags])
   for (const flag of Object.keys(values)) if (!allowed.has(flag)) throw new UsageError(`--${flag} does not apply to ${group} ${name}. Fix: remove --${flag}, or run xonava --help to see its flags.`)

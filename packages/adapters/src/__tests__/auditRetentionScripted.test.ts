@@ -90,7 +90,7 @@ describe("D1 audit retention", () => {
   it("requires an id and a supported createdAt", () => {
     expect(() => new DrizzleD1AuditRetention({} as never, sqliteTable("a", { createdAt: text("c") }))).toThrow(new ConfigurationError("D1 audit retention requires an id column and a createdAt column"))
     expect(() => new DrizzleD1AuditRetention({} as never, sqliteTable("a", { id: text("id") }))).toThrow("D1 audit retention requires an id column and a createdAt column")
-    expect(() => new DrizzleD1AuditRetention({} as never, sqliteTable("a", { id: text("id"), createdAt: integer("c", { mode: "boolean" }) }))).toThrow(new ConfigurationError("D1 audit retention requires a text, integer or timestamp createdAt column"))
+    expect(() => new DrizzleD1AuditRetention({} as never, sqliteTable("a", { id: text("id"), createdAt: integer("c", { mode: "boolean" }) }))).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("D1 audit retention requires a text, integer or timestamp createdAt column") }))
   })
 })
 

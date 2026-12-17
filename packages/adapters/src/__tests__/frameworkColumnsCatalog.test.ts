@@ -32,7 +32,7 @@ const DEFAULT_EDITS: readonly { name: string; edit: Edit; message: (database: st
 const expectMessage = async (promise: Promise<unknown>, message: string) => {
   const error = await promise.then(() => undefined, (caught: unknown) => caught)
   expect(error).toBeInstanceOf(ConfigurationError)
-  expect((error as Error).message).toBe(message)
+  expect((error as Error).message).toContain(message)
 }
 
 // ---- PostgreSQL

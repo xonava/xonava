@@ -45,7 +45,7 @@ describe("PostgreSQL session resolution for framework stores", () => {
       const tenant = createTenantScopedPersistenceProvider(root, "tenant-1")
       const guarded = guardPersistenceIo(root, { clock, io })
       for (const view of [tenant, guarded, createTenantScopedPersistenceProvider(guarded, "tenant-1")]) {
-        expect(() => getDrizzleSession(view)).toThrow(new ConfigurationError("No Drizzle session found for this persistence provider"))
+        expect(() => getDrizzleSession(view)).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("No Drizzle session found for this persistence provider") }))
         expect(pgSessions.resolve(view)).toBe(getDrizzleSession(root))
       }
       await root.runInTransaction(async (tx) => {

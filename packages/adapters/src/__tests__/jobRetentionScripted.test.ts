@@ -74,7 +74,7 @@ describe("PostgreSQL job progress prune", () => {
     const defaults = createScriptedPgPool(() => ({ rows: [] }))
     expect(await new DrizzlePgJobProgressStore(defaults.pool).prune()).toEqual({ deleted: 0 })
     expect(defaults.calls[0]!.sql).toContain('j."status" IN')
-    expect(() => new DrizzlePgJobProgressStore(defaults.pool, { statusColumn: "x; DROP" })).toThrow(new ConfigurationError("Unsafe or missing PostgreSQL column name for job progress 'status'"))
+    expect(() => new DrizzlePgJobProgressStore(defaults.pool, { statusColumn: "x; DROP" })).toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("Unsafe or missing PostgreSQL column name for job progress 'status'") }))
     const refused = createScriptedPgPool(() => ({ rowCount: 0 }))
     await expect(new DrizzlePgJobProgressStore(refused.pool).prune({ limit: 0 })).rejects.toBeInstanceOf(ConfigurationError)
     expect(refused.calls).toEqual([])
@@ -192,7 +192,7 @@ describe("D1 job store prune", () => {
     const odd = sqliteTable("jobs", columns((name) => sqliteText(name), { runAt: ts("run_at"), nextAttemptAt: ts("next_attempt_at"), leaseExpiresAt: sqliteInteger("lease_expires_at"), createdAt: ts("created_at"), startedAt: ts("started_at"), completedAt: sqliteInteger("completed_at", { mode: "boolean" }) }) as never)
     const scripted = createScriptedDb("sqlite", () => [])
     const store = createD1JobStore(scripted.db as never, { jobsTable: odd, executionsTable: execs, columnMap: { jobs: getTableColumns(odd) as never, executions: getTableColumns(execs) as never } })
-    await expect(store.prune({ completedTtlMs: DAY })).rejects.toThrow(new ConfigurationError("D1 job retention requires an integer or timestamp completedAt column"))
+    await expect(store.prune({ completedTtlMs: DAY })).rejects.toThrow(expect.objectContaining({ code: "CONFIGURATION_ERROR", message: expect.stringContaining("D1 job retention requires an integer or timestamp completedAt column") }))
     expect(scripted.ops).toEqual([])
   })
 

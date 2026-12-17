@@ -1,6 +1,8 @@
 import { createAnonymousPrincipal, defineAbacModule, type AbacPolicy, type ExecutionScope } from "@xonava/core/domain"
 import type { CompiledRouteBinding, CompiledScopeResolverBinding } from "@xonava/core/bootstrap"
-import { defineEntity, type CompiledEntityDefinition, type EntityPublicReadConfig } from "@xonava/core/entity"
+import { defineEntity, type CompiledEntityDefinition, type EntityCursorPaginationConfig, type EntityPublicReadConfig } from "@xonava/core/entity"
+import type { CursorIntegrityPort } from "@xonava/core/query"
+import { hmacSha256 } from "@xonava/core/serialization"
 import { createVerifiedScopeResolution } from "@xonava/core/security"
 import { z } from "zod"
 import { InMemoryCacheAdapter } from "../../cache/inMemoryCacheAdapter"
@@ -79,7 +81,16 @@ const idParams = z.object({ id: z.string() })
 const limit = { max: 3, timeWindow: "1 minute", consistency: "best-effort" } as const
 export const publicLimits = { maxPageSize: 5, maxOffset: 50, maxPredicateNodes: 10, maxSortFields: 2 } as const
 
+const cursorKey = new TextEncoder().encode("public-cursor-test-key")
+/** A signing port over a fixed test key. */
+export const cursorIntegrity: CursorIntegrityPort = {
+  sign: async (payload) => hmacSha256(cursorKey, payload),
+  verify: async (payload, signature) => { const expected = hmacSha256(cursorKey, payload); return expected.length === signature.length && expected.every((byte, index) => byte === signature[index]) },
+}
+
 export interface FixtureOptions {
+  /** Page both entities by cursor (the id is the unique field), with these optional settings. */
+  readonly cursors?: Omit<EntityCursorPaginationConfig, "strategy" | "uniqueFields">
   readonly articleOverrides?: Record<string, unknown>
   readonly articlePublic?: Partial<EntityPublicReadConfig> | false
   readonly authorPublic?: EntityPublicReadConfig | false
@@ -95,6 +106,7 @@ export function entities(options: FixtureOptions = {}) {
     entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true },
     filterableColumns: ["id", "name", "email", "listed"], sortableColumns: ["id", "name", "email"], searchableColumns: ["name", "email"], listDefaults: { sortColumn: "id" },
     rateLimit: options.authorRateLimit === false ? {} : { list: limit, detail: limit },
+    ...(options.cursors ? { pagination: { strategy: "cursor", uniqueFields: ["id"], ...options.cursors } } : {}),
     ...(options.authorPublic === false ? {} : {
       publicRead: options.authorPublic ?? {
         catalog: authorCatalog,
@@ -115,6 +127,7 @@ export function entities(options: FixtureOptions = {}) {
     // The hidden fields are deliberately filterable, searchable and sortable: only the projection keeps them out of a public query.
     filterableColumns: ["id", "title", "status", "draftNotes", "internalScore", "authorId"], sortableColumns: ["id", "title", "draftNotes", "internalScore"], searchableColumns: ["title", "draftNotes"], listDefaults: { sortColumn: "id" },
     rateLimit: { list: limit, detail: limit },
+    ...(options.cursors ? { pagination: { strategy: "cursor", uniqueFields: ["id"], ...options.cursors } } : {}),
     relations: { author: { kind: "many-to-one", target: () => author, localKey: "authorId", targetKey: "id" } },
     includes: options.articleIncludes ?? { list: ["author"], detail: ["author"] },
     ...(options.articlePublic === false ? {} : {
@@ -159,6 +172,8 @@ export interface AppOptions extends FixtureOptions {
   readonly resolvedScope?: ExecutionScope
   /** Mount the same entities on authenticated routes too (a twin), to compare what each kind of caller sees. */
   readonly twin?: boolean
+  /** The cursor integrity of the runtime; `null` passes none. */
+  readonly integrity?: CursorIntegrityPort | null
   readonly kinds?: readonly ExecutionScope["kind"][]
   /** The twin authenticated routes read under the anonymous-equivalent policy (published rows only) instead of allow-all. */
   readonly twinPolicy?: "published"
@@ -186,6 +201,7 @@ export function app(options: AppOptions = {}) {
       getCacheAdapter: () => Promise.resolve(cacheAdapter),
       resources: [graph.article, graph.author],
       runtimeCapabilities: { deferredExecution: false, cache: true },
+      ...(options.integrity === null ? {} : { cursorIntegrity: options.integrity ?? cursorIntegrity }),
     }
     return { handlers: CRUD(definition, runtime), normalization: requestNormalization }
   }

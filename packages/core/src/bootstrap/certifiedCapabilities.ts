@@ -54,18 +54,18 @@ function nonEmpty(value: unknown, name: string): asserts value is string { if (t
  * Returns the index key `<package>:<buildId>:<guarantee>`.
  */
 export function assertGuaranteeCertification(cert: GuaranteeCertificationV1, binding: { readonly frameworkVersion: string; readonly sourceRevision: string }): string {
-  if (cert.schema !== GUARANTEE_CERTIFICATION_SCHEMA || cert.schemaVersion !== GUARANTEE_CERTIFICATION_SCHEMA_VERSION) fail("invalid guarantee certification schema")
-  if (!GUARANTEE_IDS.includes(cert.guarantee)) fail(`invalid guarantee ${String(cert.guarantee)}`)
+  if (cert.schema !== GUARANTEE_CERTIFICATION_SCHEMA || cert.schemaVersion !== GUARANTEE_CERTIFICATION_SCHEMA_VERSION) fail("invalid guarantee certification schema, so the certification is not a version this framework reads. Fix: regenerate the certification with this framework version's certification tooling.")
+  if (!GUARANTEE_IDS.includes(cert.guarantee)) fail(`invalid guarantee ${String(cert.guarantee)}, which names no guarantee the framework defines. Fix: certify only guarantees listed in GUARANTEE_IDS.`)
   nonEmpty(cert.adapter?.packageName, "adapter.packageName"); nonEmpty(cert.adapter?.packageVersion, "adapter.packageVersion"); nonEmpty(cert.adapter?.adapterBuildId, "adapter.adapterBuildId")
-  if (!(["proven", "unsupported", "experimental"] as const).includes(cert.status)) fail(`invalid guarantee status ${String(cert.status)}`)
+  if (!(["proven", "unsupported", "experimental"] as const).includes(cert.status)) fail(`invalid guarantee status ${String(cert.status)}: it must be proven, unsupported or experimental. Fix: set the certification status to one of those.`)
   if (cert.status === "proven") {
     const evidence = cert.evidence
-    if (!evidence) fail(`proven certification ${cert.guarantee} has no evidence`)
-    if (!Number.isSafeInteger(evidence.suiteVersion) || evidence.suiteVersion < 1 || typeof evidence.artifactSha256 !== "string" || !HEX_256.test(evidence.artifactSha256)) fail(`invalid evidence for ${cert.guarantee}`)
+    if (!evidence) fail(`proven certification ${cert.guarantee} has no evidence, so nothing backs the claim. Fix: attach the conformance evidence of the run, or set the status to unsupported or experimental.`)
+    if (!Number.isSafeInteger(evidence.suiteVersion) || evidence.suiteVersion < 1 || typeof evidence.artifactSha256 !== "string" || !HEX_256.test(evidence.artifactSha256)) fail(`invalid evidence for ${cert.guarantee}: suiteVersion must be a positive integer and artifactSha256 a sha256 hex digest. Fix: regenerate the evidence with the conformance runner.`)
     nonEmpty(evidence.suiteId, "evidence.suiteId"); nonEmpty(evidence.artifactPath, "evidence.artifactPath")
-    if (evidence.sourceRevision !== binding.sourceRevision || evidence.frameworkVersion !== binding.frameworkVersion) fail(`stale evidence for ${cert.guarantee}`)
-    if (!Number.isFinite(Date.parse(evidence.executedAt))) fail(`invalid evidence timestamp for ${cert.guarantee}`)
-    if (cert.migration.state === "required-not-applied") fail(`required migration not applied for ${cert.guarantee}`)
+    if (evidence.sourceRevision !== binding.sourceRevision || evidence.frameworkVersion !== binding.frameworkVersion) fail(`stale evidence for ${cert.guarantee}, because it was produced for another framework version or source revision. Fix: rerun the conformance suite against this framework build and regenerate the certification.`)
+    if (!Number.isFinite(Date.parse(evidence.executedAt))) fail(`invalid evidence timestamp for ${cert.guarantee}: executedAt is not a parseable date. Fix: regenerate the evidence with the conformance runner.`)
+    if (cert.migration.state === "required-not-applied") fail(`required migration not applied for ${cert.guarantee}, so the proven guarantee does not hold on this schema. Fix: apply the adapter's required migration, then regenerate the certification.`)
   }
   return `${cert.adapter.packageName}:${cert.adapter.adapterBuildId}:${cert.guarantee}`
 }
@@ -85,7 +85,7 @@ export interface VerifyCertificateSetOptions {
 export function verifyCertificateSet(set: unknown, options: VerifyCertificateSetOptions): VerifiedCertificateSet {
   const pkg = options?.expectedAdapter?.packageName
   nonEmpty(pkg, "expectedAdapter.packageName"); nonEmpty(options.expectedAdapter.adapterBuildId, "expectedAdapter.adapterBuildId"); nonEmpty(options.frameworkVersion, "frameworkVersion")
-  const bad = (what: string): never => fail(`certificate set for ${pkg}: ${what}`)
+  const bad = (what: string): never => fail(`certificate set for ${pkg}: ${what}. Fix: pass the certificate set generated for this adapter build and framework version, and the exact sha256 of it as pinnedSha256.`)
   if (typeof options.pinnedSha256 !== "string" || !HEX_256.test(options.pinnedSha256)) bad("pinned digest is not a sha256 hex string")
   // Snapshot first, then digest, check and brand that one snapshot: a getter, a Proxy or a mutable caller object cannot show the
   // digest one document and the checks another. The data-only clone refuses accessors and non-plain prototypes.
@@ -111,7 +111,7 @@ export function verifyCertificateSet(set: unknown, options: VerifyCertificateSet
     const certAdapter = cert.adapter
     if (certAdapter?.packageName !== adapter.packageName || certAdapter.packageVersion !== adapter.packageVersion || certAdapter.adapterBuildId !== adapter.adapterBuildId) bad("certification adapter differs from the set adapter")
     let key: string
-    try { key = assertGuaranteeCertification(cert, { frameworkVersion: doc.frameworkVersion, sourceRevision: doc.frameworkSourceRevision }) } catch (error) { return bad(error instanceof Error ? error.message : "invalid certification") }
+    try { key = assertGuaranteeCertification(cert, { frameworkVersion: doc.frameworkVersion, sourceRevision: doc.frameworkSourceRevision }) } catch (error) { return bad((error instanceof Error ? error.message : "invalid certification").replace(/\.?\s*Fix: [^]*$/, "")) }
     if (seen.has(key)) bad(`duplicate certification ${cert.guarantee}`)
     seen.add(key)
   }
@@ -121,7 +121,7 @@ export function verifyCertificateSet(set: unknown, options: VerifyCertificateSet
 
 /** True when the verified set proves `guarantee`. Experimental and unsupported entries never satisfy a requirement. */
 export function certificateSetProves(set: VerifiedCertificateSet, guarantee: GuaranteeId): boolean {
-  if (!isVerifiedCertificateSet(set)) fail("certificate set is not verified")
+  if (!isVerifiedCertificateSet(set)) fail("certificate set is not verified, so its certifications cannot be trusted. Fix: pass the result of verifyCertificateSet.")
   return set.certifications.some(cert => cert.guarantee === guarantee && cert.status === "proven")
 }
 
@@ -193,7 +193,7 @@ export const GUARANTEE_DERIVATION_RULES: readonly { readonly id: string; readonl
     for (const resource of entry.operation.dataAccess?.resources ?? []) {
       if (resource.kind !== "entity" || resource.access !== "write") continue
       const entity = context.entities.get(resource.key)
-      if (entity === undefined) fail(`${entry.operationKey}: write resource ${resource.key} has no entity descriptor, so its versioning cannot be determined`)
+      if (entity === undefined) fail(`${entry.operationKey}: write resource ${resource.key} has no entity descriptor, so its versioning cannot be determined. Fix: pass the entity descriptor of ${resource.key} in the entities list.`)
       if (entity.versionField !== undefined) out.push({ anyOf: ["persistence.conditionalVersionedMutation"], ...(resource.source === null ? {} : { datasourceKey: resource.source }) })
     }
     return out
@@ -206,7 +206,7 @@ export interface DerivedOperationRequirements { readonly datasourceKey: string |
 export function deriveGuaranteeRequirements(plan: CompiledFrameworkPlan, operations: readonly AnyOperationRunner[], entities: readonly CertifiableEntity[]): ReadonlyMap<string, DerivedOperationRequirements> {
   const byName = new Map<string, CertifiableEntity>()
   for (const entity of entities) {
-    if (byName.has(entity.name)) fail(`duplicate entity descriptor ${entity.name}`)
+    if (byName.has(entity.name)) fail(`duplicate entity descriptor ${entity.name}, so its versioning would be ambiguous. Fix: pass each entity descriptor once.`)
     byName.set(entity.name, entity)
   }
   const manifest = compileInvariantManifest({ plan, operations })
@@ -235,7 +235,7 @@ export interface AssertCertifiedOperationsInput {
 export function assertCertifiedOperations(input: AssertCertifiedOperationsInput): void {
   if (!Array.isArray(input.certificateSets)) fail("certificateSets must be an array of verified certificate sets")
   if (!Array.isArray(input.entities)) fail("entities must be an array of entity descriptors")
-  for (const set of input.certificateSets) if (!isVerifiedCertificateSet(set)) fail("certificate set is not verified; pass the result of verifyCertificateSet")
+  for (const set of input.certificateSets) if (!isVerifiedCertificateSet(set)) fail("certificate set is not verified, so its certifications cannot be trusted. Fix: pass the result of verifyCertificateSet.")
   const problems: string[] = []
   const derived = deriveGuaranteeRequirements(input.plan, input.operations, input.entities)
   for (const [operationKey, { datasourceKey: operationDatasource, requirements }] of [...derived].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
@@ -250,7 +250,7 @@ export function assertCertifiedOperations(input: AssertCertifiedOperationsInput)
     }
   }
   const unique = [...new Set(problems)]
-  if (unique.length > 0) fail(`operations are not certified (${unique.length}):\n${unique.map(p => `- ${p}`).join("\n")}`)
+  if (unique.length > 0) fail(`operations are not certified (${unique.length}):\n${unique.map(p => `- ${p}`).join("\n")}\nFix: pass verified certificate sets whose adapter proves each listed guarantee, or bind the operation to a datasource whose adapter does.`)
 }
 
 /**

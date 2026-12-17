@@ -40,7 +40,11 @@ describe("MySQL byte-exact identifier columns", () => {
   for (const [label, pool] of [["fixture migrations", () => fixture], ["adapter DDL", () => adapter]] as const) {
     describe(label, () => {
       it("sequences count every distinct scope separately", async () => {
-        const store = new DrizzleMySqlSequenceStore(pool())
+        // Both statement shapes (row inserted in the transaction, row provisioned outside it) key on the exact bytes.
+        const inTransaction = new DrizzleMySqlSequenceStore(pool())
+        for (const scope of SCOPES) expect(await inTransaction.next(scope as never, "invoice", "never")).toBe(1)
+        await pool().query("DELETE FROM sequences")
+        const store = new DrizzleMySqlSequenceStore(pool(), { provision: pool() })
         for (const scope of SCOPES) expect(await store.next(scope as never, "invoice", "never")).toBe(1)
         for (const scope of SCOPES) expect(await store.next(scope as never, "invoice", "never")).toBe(2)
         const [rows] = await pool().query<RowDataPacket[]>("SELECT COUNT(*) AS n FROM sequences")
