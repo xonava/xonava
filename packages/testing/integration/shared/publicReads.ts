@@ -274,7 +274,7 @@ export function definePublicCursorSuite(label: string, driver: PublicReadDriver)
         const privatePages = await walk((path) => privatePosts.handlers.list(request(path, { [SESSION_HEADER]: "ok" })), "/posts", limitRows, extra)
         expect(publicPages.map((page) => page.rows)).toEqual(privatePages.map((page) => page.rows.map(pickProjected)))
         expect(publicPages.map((page) => [page.pageInfo.hasNextPage, page.pageInfo.hasPreviousPage])).toEqual(privatePages.map((page) => [page.pageInfo.hasNextPage, page.pageInfo.hasPreviousPage]))
-      }, { runs: 40, describe: (input) => JSON.stringify(input) })
+      }, { runs: 50, describe: (input) => JSON.stringify(input) })
     })(), 120_000)
 
     it("refuses a cursor of another exposure, entity, order, filter or projection, and any forged or altered one", async () => {
