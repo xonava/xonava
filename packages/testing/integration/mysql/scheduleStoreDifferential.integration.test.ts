@@ -7,7 +7,8 @@ import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe, it } from "vitest"
 import { DrizzleMySqlJobStore, DrizzleMySqlScheduleStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl } from "./database.js"
-import { applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration, applyMySqlQuarantineAndRetentionMigration, applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration } from "../../fixtures/mysql/bootstrap.js"
+import { applyMySqlByteExactIdentifiersMigration, applyMySqlDurableExecutionAuthorityMigration, applyMySqlJobScopeKeyMigration, applyMySqlQuarantineAndRetentionMigration, applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration } from "../../fixtures/mysql/bootstrap.js"
+import { assertCreatedScheduleMatchesHostWrittenRow } from "../shared/scheduleCreateScenarios.js"
 import { assertConcurrentClaimInvariants, assertScheduleStoreMatchesReference, scaledTimeoutMs, type ScheduleDriver } from "../shared/scheduleStoreDifferential.js"
 import {
   assertBadScheduleRowIsQuarantined, assertClaimWithoutNowUsesTheClock, assertDispatcherEnqueuesEachOccurrenceOnce, assertElapsedLeaseExpiryFencesOldOwner, assertLiveClaimsDoNotConsumeClaimLimit,
@@ -44,6 +45,7 @@ describe("MySQL schedule store differential", () => {
     await applyMySqlSchemaVersionMigration(pool)
     await applyMySqlScheduleFailureCountMigration(pool)
     await applyMySqlQuarantineAndRetentionMigration(pool)
+    await applyMySqlDurableExecutionAuthorityMigration(pool)
     jobStore = new DrizzleMySqlJobStore(pool)
     driver = {
       label: "mysql", store: new DrizzleMySqlScheduleStore(pool), nullableNextRunAt: true,
@@ -58,6 +60,7 @@ describe("MySQL schedule store differential", () => {
   afterAll(async () => { await pool.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``); await pool.end() })
 
   defineScheduleFencing("mysql", () => driver)
+  it("creates a schedule that is indistinguishable from the row a host writes", async () => { await assertCreatedScheduleMatchesHostWrittenRow(driver, new DrizzleMySqlScheduleStore(pool)) })
   it("matches the reference store over random lifecycle sequences", async () => { await assertScheduleStoreMatchesReference(driver) }, scaledTimeoutMs(120_000))
   it("holds the claim invariants under concurrent workers", async () => { await assertConcurrentClaimInvariants(driver) }, scaledTimeoutMs(120_000))
   it("does not let live claims use up another worker's claim limit", async () => { await assertLiveClaimsDoNotConsumeClaimLimit(driver) })

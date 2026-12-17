@@ -334,8 +334,13 @@ None at present.
   column is `AUTHORITY_INVALID` (terminal), not missing.
 - **Idempotent re-enqueue keeps the first authority.** An enqueue that returns an existing job for the same idempotency key
   returns that job with its original authority; the authority is not part of the job fingerprint.
-- **Schedules have no framework create path.** The host writes the `authority` column; use `encodeScheduleAuthority` for the
-  text. A schedule without authority materializes jobs without authority, which fail closed.
+- **A schedule is created, never edited.** `createScheduleFromOperation` creates a schedule from a trusted operation and
+  `disableScheduleFromOperation` stops one; there is no enable and no update, because the stored authority belongs to the
+  principal that created the schedule (see [schedule creation](spec/execution.md#schedule-creation-normative)).
+  Replace a schedule by disabling it and creating a new id. Schedules written by hand (the host writing the `authority`
+  column with `encodeScheduleAuthority`) keep working; a schedule without authority materializes jobs without authority,
+  which fail closed. A schedule store implements `ScheduleWriteStore` only in the PostgreSQL, MySQL and D1 adapters; the
+  first occurrence is found with the default `Intl` time zone adapter, whatever `tzAdapter` the dispatcher uses afterwards.
 - **Replay authority is recorded, not enforced at run time.** `InboxReplayRequest.authority` (causation `replay`, for the
   record's scope, provenance equal to `requestedBy`) is validated and stored on the replayed record. The inbox consumer is
   your handler, so the framework does not derive its run context from it; read it from the record.

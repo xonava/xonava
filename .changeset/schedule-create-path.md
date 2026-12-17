@@ -1,0 +1,6 @@
+---
+"@xonava/core": patch
+"@xonava/adapters": patch
+---
+
+A schedule can now be created from a trusted operation. `createScheduleFromOperation` (`@xonava/core/execution`) issues the schedule's durable execution authority from the running operation's context, as `captureExecutionAuthority` does for a job enqueue or a workflow start: the schedule's scope and the requester come from that authority, never from the caller. It refuses a job type or version that is not registered, a payload the job rejects, an invalid cron expression or time zone, and a cron expression with no future occurrence, and it is idempotent by schedule id (the same request again returns the existing schedule; another definition or another principal is a `ConflictError`). `disableScheduleFromOperation` stops a schedule of the operation's own scope. The PostgreSQL, MySQL and D1 schedule stores implement the new `ScheduleWriteStore` (`createSchedule`, `getSchedule`, `disableSchedule`) with one atomic insert; a table that cannot hold the schedule's authority, scope key or lifecycle refuses the create. Opt-in and additive: schedules written by hand with `encodeScheduleAuthority` keep working, and no existing signature changes.
