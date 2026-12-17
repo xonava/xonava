@@ -8,7 +8,7 @@ Conformance contracts and test kit for verifying Xonava adapters against persist
 
 > **Experimental.** Xonava is in its `0.x` series: a minor release may contain breaking changes until `1.0.0`. Pin an exact version. See [Known limitations](https://github.com/xonava/xonava/blob/main/docs/KNOWN-LIMITATIONS.md) before you adopt it.
 
-Each export is a function that registers a named Vitest suite checking an implementation against a contract, such as a repository, a persistence provider, or a cache adapter.
+Open source under the MIT licence and published to npmjs.org with provenance. Each export is a function that registers a named Vitest suite checking an implementation against a contract, such as a repository, a persistence provider, or a cache adapter.
 
 ## Install
 
@@ -61,6 +61,7 @@ runPersistenceProviderContractTests("my provider", {
 | `@xonava/testing/contracts/atomic-batch` | Atomic batch contract suite |
 | `@xonava/testing/contracts/cache-adapter` | Cache adapter contract suite |
 | `@xonava/testing/contracts/io-deadline` | Pre-I/O deadline and cancellation contract for the job, schedule and workflow stores |
+| `@xonava/testing/contracts/read-consistency` | Read-consistency contract: class proof per read source, promotion inside a transaction, lag-port reading shape |
 | `@xonava/testing/contracts/object-store` | Object store contract suite |
 | `@xonava/testing/contracts/shared-conformance` | Shared conformance suites for idempotency, outbox replay, audit, cache generation, atomic rollback, and tenant OCC |
 

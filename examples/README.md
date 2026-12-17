@@ -1,6 +1,6 @@
 # Examples
 
-Two small, runnable applications that use the packages exactly as an installed application does: through their public exports only.
+Two small, runnable applications that use the packages exactly as an installed application does: through their public exports only. In your own project you install the packages from npmjs.org with `npm install @xonava/core @xonava/adapters`; here they link to the workspace so the examples test the code in this checkout.
 
 | Example | Stack | What it shows |
 | --- | --- | --- |

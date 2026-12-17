@@ -1,6 +1,6 @@
 # @xonava/adapters
 
-Reference adapters for the `@xonava/core` contracts: PostgreSQL, MySQL, and Cloudflare D1 persistence through Drizzle, Express, Fastify, and Hono HTTP bindings, server composition, cache, and object storage.
+Reference adapters for the `@xonava/core` contracts: PostgreSQL, MySQL, and Cloudflare D1 persistence through Drizzle, Express, Fastify, and Hono HTTP bindings, an OpenAPI 3.1 generator and typed client, served API docs, server composition, cache, object storage, OpenTelemetry and OpenFeature bridges, and the `xonava` command line (`migrate`, `doctor`, and operator actions for jobs, workflows and the outbox).
 
 [![npm version](https://img.shields.io/npm/v/@xonava/adapters)](https://www.npmjs.com/package/@xonava/adapters)
 [![license: MIT](https://img.shields.io/npm/l/@xonava/adapters)](https://github.com/xonava/xonava/blob/main/LICENSE)
@@ -29,7 +29,9 @@ Requires Node.js 22 or later. The package is ESM only.
 | `./fastify` | `fastify` |
 | `./hono` | `hono` |
 | `./fetch`, `./next` | nothing (no framework dependency) |
-| `./cache`, `./storage`, `./http`, `./server` | nothing beyond `drizzle-orm` |
+| `./opentelemetry` | `@opentelemetry/api` |
+| `./openfeature` | `@openfeature/server-sdk` |
+| `./cache`, `./storage`, `./http`, `./server`, `./openapi`, `./client`, `./cli`, `./migrate` | nothing beyond `drizzle-orm` (`./migrate` also needs the driver of the database it migrates) |
 
 For example, PostgreSQL with Hono:
 
@@ -38,7 +40,7 @@ npm install @xonava/adapters drizzle-orm pg hono
 npm install -D @types/pg
 ```
 
-Supported peer ranges: `drizzle-orm` ^0.45.2, `pg` ^8.16.3, `mysql2` ^3.24.4, `express` ^5, `@types/express` ^5, `fastify` ^5, `hono` ^4.
+Supported peer ranges: `drizzle-orm` ^0.45.2, `pg` ^8.16.3, `mysql2` ^3.24.4, `express` ^5, `@types/express` ^5, `fastify` ^5, `hono` ^4, `@opentelemetry/api` ^1.9.0, `@openfeature/server-sdk` ^1.23.0.
 
 ## Usage
 
@@ -120,18 +122,26 @@ const decision = await checkRateLimit({
 | `@xonava/adapters/fastify` | Fastify 5 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/hono` | Hono 4 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/fetch` | Dependency-free Fetch router for Bun, Deno and Cloudflare Workers |
-| `@xonava/adapters/openapi` | `generateOpenApiDocument`: an OpenAPI 3.1 document for the CRUD routes of compiled entity definitions |
-| `@xonava/adapters/client` | `createCrudClient`: a typed Fetch client for the CRUD routes of compiled entity definitions, with automatic idempotency keys and `If-Match` versions |
+| `@xonava/adapters/openapi` | `generateOpenApiDocument`: an OpenAPI 3.1 document for the CRUD routes of compiled entity definitions and for routes declared with `defineRouteContract`; `diffOpenApiDocuments`, which classifies differences as breaking or additive |
+| `@xonava/adapters/client` | `createCrudClient`: a typed Fetch client for the CRUD routes of compiled entity definitions, with automatic idempotency keys and `If-Match` versions; `createOperationClient`: the same for routes declared with `defineRouteContract` |
 | `@xonava/adapters/next` | Next.js App Router route handlers (no `next` dependency) |
 | `@xonava/adapters/express` | Express 5 bindings for Fetch handlers and compiled CRUD routes |
 | `@xonava/adapters/drizzle-pg` | PostgreSQL persistence and durability implementation |
 | `@xonava/adapters/drizzle-mysql` | MySQL persistence and durability implementation |
 | `@xonava/adapters/drizzle-d1` | Cloudflare D1 persistence and durability implementation |
 | `@xonava/adapters/drizzle-pg/schema`, `/drizzle-mysql/schema`, `/drizzle-d1/schema` | The framework tables as Drizzle schema objects, for drizzle-kit |
+| `@xonava/adapters/cli` | The `xonava` command (`runCli`); the package `bin` is `xonava` |
+| `@xonava/adapters/migrate` | Framework schema migrators for PostgreSQL, MySQL and D1, behind `xonava migrate` and `xonava doctor` (Node only) |
+| `@xonava/adapters/opentelemetry` | `createOpenTelemetryTracing`: the core tracing port over `@opentelemetry/api` |
+| `@xonava/adapters/openfeature` | OpenFeature bridges in both directions |
 | `@xonava/adapters/cache` | Reference cache adapters and cache-backed rate-limit stores |
 | `@xonava/adapters/storage` | Reference object storage |
 
 Only the paths in the package `exports` map are public. Do not deep-import `src` or `dist`.
+
+## The `xonava` command
+
+The package installs a `xonava` binary (`npx xonava --help`). `xonava migrate status` and `xonava migrate apply` report and apply the framework's own migrations (never your application's), `xonava doctor` checks a project's wiring, and `jobs`, `workflows` and `outbox` commands run operator actions through your own authorization. The commands load a config module that exports your composed application; the CLI never connects to a database itself. See the [CLI reference](https://github.com/xonava/xonava/blob/main/docs/reference/cli.md).
 
 ## Reference migrations
 
@@ -160,6 +170,8 @@ Type checking alone does not show that a database adapter meets the contract. Th
 - [HTTP framework adapters](https://github.com/xonava/xonava/blob/main/docs/typescript/http-adapters.md)
 - [Adapter authoring](https://github.com/xonava/xonava/blob/main/docs/typescript/adapter-authoring.md)
 - [Writing and testing adapters](https://github.com/xonava/xonava/blob/main/docs/guides/writing-and-testing-adapters.md)
+- [The `xonava` CLI](https://github.com/xonava/xonava/blob/main/docs/reference/cli.md)
+- [Serve API docs and guard the contract](https://github.com/xonava/xonava/blob/main/docs/guides/serve-api-docs.md)
 - [Public exports](https://github.com/xonava/xonava/blob/main/docs/reference/package-exports.md)
 
 ## License
