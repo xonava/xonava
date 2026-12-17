@@ -87,11 +87,11 @@ The framework is MIT licensed (see [LICENSE](../../LICENSE)). Its three packages
 1. Refuses any ref other than `main`.
 2. Runs the release check above as a reusable workflow (`release-check.yml`, `workflow_call`), which emits the certificate sets as the `release-certificates` artifact.
 3. Checks out the commit, runs `npm ci` and `npm run build`, then adds the certificate sets to the adapters package's `dist/certificates` directory.
-4. Refuses the run if the `v<version>` tag exists on origin, or if any of the three packages already has that version on npm (`npm view` must report a 404).
-5. Publishes `@xonava/core`, then `@xonava/adapters` (it depends on core), then `@xonava/testing`, each with `--tag <dist_tag>`. Authentication is trusted publishing through the run's OIDC identity (`id-token: write`), which also signs the provenance; `NPM_TOKEN` is used only by a package with no trusted publisher yet.
+4. Refuses the run if the `v<version>` tag exists on origin. A package already on npm at that version is skipped: it was published by an earlier attempt of this release that stopped part-way. Any `npm view` answer other than the version or a 404 stops the run.
+5. Publishes `@xonava/core`, then `@xonava/adapters` (it depends on core), then `@xonava/testing`, each with `--tag <dist_tag>` through `scripts/release/npmPublishWithRetry.sh`, which retries once, after 90 seconds, only when npm answers 409 "Failed to save packument" (npm's answer to the first publish of a name that was unpublished earlier). Authentication is trusted publishing through the run's OIDC identity (`id-token: write`), which also signs the provenance; `NPM_TOKEN` is used only by a package with no trusted publisher yet.
 6. Creates and pushes the annotated tag `v<version>` on the release commit.
 
-Publishing is not atomic. If an adapters or testing publish fails after core is published, fix the cause and publish the remaining packages by hand from `main` at the same commit, then create the tag. Versions on npm cannot be republished, so a bad release is superseded by a new patch version.
+Publishing is not atomic, but it is resumable. If a publish fails after an earlier package is out, fix the cause and re-run the failed job (or run the workflow again from the same `main` commit): the packages already published are skipped, the rest are published, and the tag is created last. Versions on npm cannot be republished, so a bad release is superseded by a new patch version.
 
 **The guard** (`scripts/release/assertPublicRegistry.mjs`, run by `prepublishOnly` in each package, unit tested in `assertPublicRegistry.test.mjs`) fails closed. A publish proceeds only when all of these hold:
 
