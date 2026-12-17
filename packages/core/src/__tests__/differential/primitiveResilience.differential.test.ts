@@ -54,7 +54,9 @@ function simulate(c: ResilienceCase, abortAt: number | undefined): Model {
   const events: number[] = [0]
   let tie = false
   let br: { status: "closed" | "open" | "half_open"; fails: number; openedAt: number } = { status: "closed", fails: 0, openedAt: 0 }
-  const done = (result: Expected, attempts: number, slotLeaked: boolean): Model => ({ result, events, tie, attempts, slotLeaked, breaker: { status: br.status, fails: br.fails } })
+  // An abort that lands on the very instant of another timer (a backoff ending, a timeout, the work settling) races
+  // that timer by creation order, which the spec does not define: the case is a tie, not a disagreement.
+  const done = (result: Expected, attempts: number, slotLeaked: boolean): Model => ({ result, events, tie: tie || (abortAt !== undefined && events.includes(abortAt)), attempts, slotLeaked, breaker: { status: br.status, fails: br.fails } })
   if (c.preAborted) return done({ kind: "abort", at: 0 }, 0, false)
   const backoff = effectiveBackoff(c)
   const maxAttempts = backoff?.maxAttempts ?? 1
@@ -328,6 +330,24 @@ describe("resilience executor ≡ discrete-event model", () => {
       if (model.tie) return
       await execute(c, c.abortAt, model)
     }, { runs: 250, shrink: shrinkCase, describe: describeCase })
+  })
+
+  it("an abort on the instant a backoff ends is a tie; one tick either side is deterministic", async () => {
+    // Found by "abort wins promptly at its own instant" (seed 2184388501, run 10): the attempt times out at 9 ms, the
+    // equal-jitter backoff (100 ms, rand 0.75) is 87 ms, so the retry would start at 96 ms. An abort at exactly 96 ms
+    // races the backoff timer, so the model must not decide it.
+    const base: ResilienceCase = {
+      steps: [{ kind: "ok", d: 43, err: "permanent", honors: false }], timeoutMs: 9, retry: { maxAttempts: 2, backoffMs: undefined },
+      semantics: "idempotent", breaker: undefined, bulkhead: false, rand: [0.75], preAborted: false, reason: "domTimeout", abortAt: undefined,
+    }
+    expect(simulate(base, 96).tie).toBe(true)
+    for (const [abortAt, attempts] of [[95, 1], [97, 2]] as const) {
+      const model = simulate(base, abortAt)
+      expect(model.tie).toBe(false)
+      expect(model.attempts).toBe(attempts)
+      expect(model.result).toEqual({ kind: "abort", at: abortAt })
+      await execute({ ...base, abortAt }, abortAt, model)
+    }
   })
 
   it("an abort at any instant before completion rejects exactly at that instant", async () => {
