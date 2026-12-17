@@ -119,7 +119,7 @@ describe("PostgreSQL durable execution authority (migration 0009)", () => {
 
   it("an operation run through the pipeline enqueues a job and a workflow that run with exactly its identity and scope", async () => {
     const persistence = createDrizzlePersistenceProvider({ db: drizzle(pool), registry: { get: () => undefined } as never })
-    await assertOperationEnqueuesWithItsOwnAuthority({ persistence, jobStore, workflowStore, shape: "standard" }, "pg-op")
+    await assertOperationEnqueuesWithItsOwnAuthority({ persistence, jobStore, workflowStore, scheduleStore, shape: "standard" }, "pg-op")
   })
 
   it("refuses to store authority through a column map without the authority column", async () => {

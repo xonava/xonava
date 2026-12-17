@@ -1,7 +1,7 @@
 import { expect } from "vitest"
-import { TenantScopeViolationError } from "@xonava/core/domain"
-import { createJobRegistry, dispatchDueJobs, materializeDueSchedules, type JobExecutionContext, type JobRequester, type JobStore, type ScheduleStore } from "@xonava/core/execution"
-import { encodeDurableExecutionAuthority } from "@xonava/core/security"
+import { ConflictError, ConfigurationError, TenantScopeViolationError, ValidationError } from "@xonava/core/domain"
+import { createJobRegistry, dispatchDueJobs, materializeDueSchedules, scheduleCorrelationId, type JobExecutionContext, type JobRequester, type JobStore, type NewSchedule, type ScheduleStore, type ScheduleWriteStore } from "@xonava/core/execution"
+import { decodeDurableExecutionAuthority, encodeDurableExecutionAuthority } from "@xonava/core/security"
 import { createWorkflowRegistry, defineWorkflow, dispatchWorkflows, type WorkflowStepContext, type WorkflowStore } from "@xonava/core/workflow"
 import { authorityFor } from "./executionAuthority.js"
 
@@ -9,7 +9,7 @@ import { authorityFor } from "./executionAuthority.js"
 export interface AuthorityBackend {
   readonly jobStore: JobStore
   readonly workflowStore: WorkflowStore
-  readonly scheduleStore: ScheduleStore
+  readonly scheduleStore: ScheduleStore & ScheduleWriteStore
   /** Inserts a due schedule row of the tenant, with `authority` as its stored column text (null: a row from before the column). */
   insertSchedule(args: { id: string; tenantId: string; jobType: string; jobVersion: number; authority: string | null }): Promise<void>
   rawAuthority(table: "jobs" | "workflows" | "schedules", id: string): Promise<string | null>
@@ -230,6 +230,115 @@ export async function assertScheduleAuthority(backend: AuthorityBackend, prefix:
   expect(oldJob!.authority ?? null).toBeNull()
 }
 
+/**
+ * The framework's schedule create path, on the real stores: the authority it persists runs the occurrence jobs; forged, copied,
+ * cast, cross-scope, wrong-version and other-principal authority creates nothing; the same request is idempotent and any other
+ * request for the id is a conflict; reads and disables stay inside the requester's scope.
+ */
+export async function assertScheduleCreate(backend: AuthorityBackend, prefix: string): Promise<void> {
+  const store = backend.scheduleStore
+  const tenantId = `${prefix}-tc`
+  const otherTenantId = `${prefix}-tc-other`
+  const type = `${prefix}.created`
+  const scope = tenantScope(tenantId)
+  const erin = { scope: "tenant", tenantId, actorId: "erin" } as const
+  const erinAuthority = authorityFor(scope, { actorId: "erin" })
+  const past = new Date("2020-01-01T00:00:00.000Z")
+  const definition = (id: string, over: Partial<NewSchedule> = {}): NewSchedule => ({ id, executionScope: scope, jobType: type, jobVersion: 1, payload: { n: 1 }, cronExpression: "*/5 * * * *", timezone: "UTC", ...over })
+  const create = (schedule: NewSchedule, over: Partial<Parameters<ScheduleWriteStore["createSchedule"]>[0]> = {}) => store.createSchedule({ requester: erin, schedule, authority: erinAuthority, now: past, ...over })
+
+  // Created with the caller's authority, first occurrence found from the creation time in the schedule's zone.
+  const id = `${prefix}-created`
+  const created = await create(definition(id))
+  expect(created.created).toBe(true)
+  expect(created.schedule).toMatchObject({ scheduleId: id, enabled: true, tenantId, executionScope: scope, jobType: type, jobVersion: 1, cronExpression: "*/5 * * * *", timezone: "UTC", lastStatus: null, lifecycle: { paused: false } })
+  expect(created.schedule.nextRunAt!.toISOString()).toBe("2020-01-01T00:05:00.000Z")
+  expect(JSON.parse(created.schedule.payload)).toEqual({ n: 1 })
+  expect(created.schedule.authority).toEqual(erinAuthority)
+  expect(JSON.parse((await backend.rawAuthority("schedules", id))!)).toEqual(JSON.parse(encodeDurableExecutionAuthority(erinAuthority)))
+  expect(await store.getSchedule({ scheduleId: id, requester: erin })).toEqual(created.schedule)
+
+  // Idempotent: the same request again is the existing schedule, whatever the payload's key order; a concurrent burst creates exactly one.
+  expect(await create(definition(id))).toEqual({ created: false, schedule: created.schedule })
+  const burstId = `${prefix}-burst`
+  const burst = await Promise.all(Array.from({ length: 6 }, () => create(definition(burstId, { payload: { b: 2, a: 1 } }))))
+  expect(burst.filter((result) => result.created)).toHaveLength(1)
+  expect(new Set(burst.map((result) => result.schedule.scheduleId))).toEqual(new Set([burstId]))
+  expect(JSON.parse(burst[0]!.schedule.payload)).toEqual({ a: 1, b: 2 })
+
+  // Anything else for the id is a conflict that changes nothing: another definition, another principal, another tenant.
+  await expect(create(definition(id, { cronExpression: "0 * * * *" }))).rejects.toBeInstanceOf(ConflictError)
+  await expect(create(definition(id, { payload: { n: 2 } }))).rejects.toBeInstanceOf(ConflictError)
+  await expect(create(definition(id), { requester: { ...erin, actorId: "mallory" }, authority: authorityFor(scope, { actorId: "mallory" }) })).rejects.toBeInstanceOf(ConflictError)
+  const otherScope = tenantScope(otherTenantId)
+  const otherRequester = { scope: "tenant", tenantId: otherTenantId, actorId: "erin" } as const
+  await expect(store.createSchedule({ requester: otherRequester, schedule: definition(id, { executionScope: otherScope }), authority: authorityFor(otherScope, { actorId: "erin" }), now: past })).rejects.toBeInstanceOf(ConflictError)
+  expect(await store.getSchedule({ scheduleId: id, requester: erin })).toEqual(created.schedule)
+  expect(JSON.parse((await backend.rawAuthority("schedules", id))!)).toEqual(JSON.parse(encodeDurableExecutionAuthority(erinAuthority)))
+  // Reads are scoped: another tenant, the platform and the system do not see it; the system requester sees only system schedules.
+  expect(await store.getSchedule({ scheduleId: id, requester: otherRequester })).toBeNull()
+  expect(await store.getSchedule({ scheduleId: id, requester: { scope: "platform", actorId: "erin" } })).toBeNull()
+  expect(await store.getSchedule({ scheduleId: id, requester: { scope: "system" } })).toBeNull()
+  expect(await store.getSchedule({ scheduleId: `${prefix}-nothing`, requester: erin })).toBeNull()
+
+  // Refused without a trace: nothing core did not issue for this scope, version and actor creates a schedule.
+  const refused: Array<[string, () => Promise<unknown>, new (...args: never[]) => Error]> = []
+  const attempt = (name: string, over: Partial<Parameters<ScheduleWriteStore["createSchedule"]>[0]>, expected: new (...args: never[]) => Error, schedule: Partial<NewSchedule> = {}) => {
+    const refusedId = `${prefix}-refused-${refused.length}-${name.replace(/\W+/g, "-")}`
+    refused.push([refusedId, () => create(definition(refusedId, schedule), over), expected])
+  }
+  const plain = JSON.parse(encodeDurableExecutionAuthority(erinAuthority))
+  attempt("no-authority", { authority: undefined as never }, ValidationError)
+  attempt("spread", { authority: { ...erinAuthority } }, ConfigurationError)
+  attempt("frozen-spread", { authority: Object.freeze({ ...erinAuthority }) }, ConfigurationError)
+  attempt("json-round-trip", { authority: plain }, ConfigurationError)
+  attempt("decoded-copy", { authority: decodeDurableExecutionAuthority(encodeDurableExecutionAuthority(erinAuthority)) }, ConfigurationError)
+  attempt("cast", { authority: { format: "framework.execution-authority", formatVersion: 1, scope } as never }, ConfigurationError)
+  attempt("other-scope", { authority: authorityFor(otherScope, { actorId: "erin" }) }, TenantScopeViolationError)
+  attempt("other-version", { authority: authorityFor(scope, { actorId: "erin", definitionVersion: 2 }) }, ConfigurationError)
+  attempt("as-another-principal", { authority: authorityFor(scope, { actorId: "alice" }) }, TenantScopeViolationError)
+  attempt("requester-of-another-tenant", { requester: otherRequester }, TenantScopeViolationError)
+  attempt("platform-requester", { requester: { scope: "platform", actorId: "erin" } }, TenantScopeViolationError)
+  attempt("bad-cron", {}, ValidationError, { cronExpression: "61 * * * *" })
+  attempt("bad-zone", {}, ValidationError, { timezone: "Mars/Olympus" })
+  attempt("no-future-occurrence", {}, ValidationError, { cronExpression: "0 0 31 2 *" })
+  attempt("bad-payload", {}, ValidationError, { payload: [] as never })
+  for (const [refusedId, run, expected] of refused) {
+    await expect(run(), refusedId).rejects.toBeInstanceOf(expected)
+    expect(await store.getSchedule({ scheduleId: refusedId, requester: erin }), refusedId).toBeNull()
+    expect(await backend.rawAuthority("schedules", refusedId), refusedId).toBeNull()
+  }
+
+  // The stored authority runs every occurrence: the job carries the creator's identity with this schedule as causation.
+  const materialized = await materializeDueSchedules({ scheduleStore: store, jobStore: backend.jobStore, workerId: `${prefix}-create-materializer`, limit: 100, now: new Date() })
+  expect(materialized.errors).toEqual([])
+  const jobs = await backend.jobStore.findPending({ requester: tenantRequester(tenantId), jobType: type })
+  const mine = jobs.filter((job) => job.correlationId === scheduleCorrelationId(id))
+  expect(mine).toHaveLength(1)
+  expect(mine[0]!.authority).toMatchObject({ causation: { kind: "schedule", scheduleId: id }, provenance: erinAuthority.provenance, scope, definitionVersion: 1 })
+  const seen: JobExecutionContext[] = []
+  const ran = await dispatch(backend, jobRegistry(type, seen), tenantId, `${prefix}-create-runner`)
+  expect(ran.succeeded).toBeGreaterThanOrEqual(1)
+  expect(seen.length).toBeGreaterThanOrEqual(1)
+  expect(seen.every((execution) => execution.authority.identity.actor.id === "erin" && execution.authority.source === "stored")).toBe(true)
+
+  // Disable stops the schedule; only its own scope reaches it; repeating it is harmless.
+  const stoppedId = `${prefix}-stopped`
+  const stoppedType = `${type}.stopped`
+  await create(definition(stoppedId, { jobType: stoppedType }))
+  expect(await store.disableSchedule({ scheduleId: stoppedId, requester: otherRequester })).toBe(false)
+  expect(await store.disableSchedule({ scheduleId: stoppedId, requester: { scope: "platform", actorId: "erin" } })).toBe(false)
+  expect(await store.disableSchedule({ scheduleId: `${prefix}-nothing`, requester: erin })).toBe(false)
+  expect((await store.getSchedule({ scheduleId: stoppedId, requester: erin }))!.enabled).toBe(true)
+  expect(await store.disableSchedule({ scheduleId: stoppedId, requester: erin })).toBe(true)
+  expect(await store.disableSchedule({ scheduleId: stoppedId, requester: erin })).toBe(true)
+  expect((await store.getSchedule({ scheduleId: stoppedId, requester: erin }))!.enabled).toBe(false)
+  await materializeDueSchedules({ scheduleStore: store, jobStore: backend.jobStore, workerId: `${prefix}-create-materializer-2`, limit: 100, now: new Date() })
+  expect(await backend.jobStore.findPending({ requester: tenantRequester(tenantId), jobType: stoppedType })).toEqual([])
+  // A replay of the original request after the schedule was disabled still finds it (disabled is runtime state, not definition).
+  expect((await create(definition(stoppedId, { jobType: stoppedType }))).created).toBe(false)
+}
+
 export async function runAuthorityScenarios(backend: AuthorityBackend, prefix: string): Promise<void> {
   await assertJobRunsWithStoredAuthority(backend, prefix)
   await assertForgedAuthorityRefused(backend, prefix)
@@ -237,4 +346,5 @@ export async function runAuthorityScenarios(backend: AuthorityBackend, prefix: s
   await assertRevalidationOnRun(backend, prefix)
   await assertWorkflowAuthority(backend, prefix)
   await assertScheduleAuthority(backend, prefix)
+  await assertScheduleCreate(backend, prefix)
 }
