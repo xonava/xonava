@@ -197,7 +197,7 @@ and a refusal says what to change. Each theme is additive; nothing in core's gua
 | **Refusals that say what to change** | Refusal messages are written one at a time. | Every refusal names what was refused, why, and the change that fixes it, enforced by a test over the error catalogue. |
 | **Getting started and examples** | The getting-started guide is written for contributors. | An application developer's guide from an empty folder to a secured endpoint, and runnable example applications (Hono with PostgreSQL, Cloudflare Workers with D1) built and tested in CI. |
 
-## Next: 0.8.3 — small limitation fixes
+## 0.8.3 — Small limitation fixes (released)
 
 Patch items from [known limitations](KNOWN-LIMITATIONS.md), each additive or a bug fix:
 
@@ -213,13 +213,36 @@ Patch items from [known limitations](KNOWN-LIMITATIONS.md), each additive or a b
 
 Documentation in the same window: move the upgrade sections out of the known-limitations page into an upgrading guide.
 
+## 0.9 — Performance and scale
+
+Cost should grow with what a request asks for (a page, a batch, one row), never with table size, history length or
+policy count, and every trade-off a deployment may want to make differently should be a setting. The
+[December 2026 audit](performance/audit-2026-12.md) found 61 places where that does not hold yet; this release fixes
+them. It is a minor, so defaults may change; each change says what it costs and how to keep the old behaviour. The
+differentiators move to 0.10. Workstreams, in order of impact:
+
+| Workstream | What changes |
+| --- | --- |
+| List totals and deep pages | Bounded totals by default: `pagination.total: "bounded" \| "exact" \| "none"` with a cap (`rowCount` plus `rowCountCapped`), reusing `countUpTo`; the `maxCount` probe folds into it; a `maxOffset` that refuses deep offset pages with a pointer to cursor paging. |
+| Indexes and retention | One migration per database: `job_executions (job_id)`, retention indexes for audit, idempotency, jobs, outbox, delivery records and D1 guard rows, a MySQL `workflows` due index, admin-list indexes, the idempotency finalizer index, and expression indexes for text cursor sorts. Retention for finished workflow instances and their signals, temporal history and sequence periods. |
+| Dispatch loops | The authority-gap count leaves the per-tick path (periodic and bounded); job claims cost what `limit` asks; a `concurrency` setting for claimed jobs; idle backoff; schedule claims without N+1; child settlement batched; indexed discovery of pending deliveries for relays. |
+| Authorization and the operation pipeline | One ABAC bundle resolution per request and a content-addressed bundle cache; policy predicates that grow linearly; operation definitions and read-model plans validated once; field policies precomputed per request, not per row; a short-circuiting predicate evaluator; indexed rule evaluation. |
+| Cache | One shared `CacheService` (single-flight and `maxInFlight` apply), batched generation lookups, finer invalidation than a tenant-wide tag, no tag writes that can never be read, separate namespaces and byte bounds for rate limits and pages. |
+| Search | `fullText` through the `SearchPort`, prefix search that can use an index, minimum term length and a cap; substring `LIKE` stays opt-in. |
+| Round trips and transactions | Batched outbox inserts, fewer statements per workflow commit and job transition, `RETURNING` instead of read-backs, a capped `deleteWhere`, independent queries run in parallel, request bodies parsed after authentication and rate limiting. |
+| Settings | Every hard-coded limit the audit lists becomes configuration with the current value as its default. |
+
+**Evidence.** A scale suite seeds large tables on PostgreSQL, MySQL and D1 and asserts, from `EXPLAIN`, that each hot
+query uses an index and reads a bounded number of rows; it runs in the release check, so a regression fails a release.
+Published benchmarks compare 0.8.3 with 0.9 on the same hardware.
+
 ## After 0.8.1
 
 `0.x` minors continue after 0.9 (0.10, 0.11 and on) until the framework is stable; there is no jump to `1.0` after any
 particular minor. The order below is by value and can change; each item becomes a minor (or part of one) when it is
 planned in detail.
 
-- **Differentiators (0.9).** Authorized live queries fed by the outbox, PostgreSQL row-level security generated from ABAC
+- **Differentiators (0.10).** Authorized live queries fed by the outbox, PostgreSQL row-level security generated from ABAC
   policies, a libSQL adapter, compiled predicates and indexed policy bundles with published benchmarks.
 - **Enterprise business features.** Approvals (maker-checker: a proposed change held unapplied, separation of duties
   enforced by policy, re-authorization and an optimistic-concurrency check when it is applied, N-of-M rules, one audit
