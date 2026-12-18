@@ -219,7 +219,9 @@ Cost should grow with what a request asks for (a page, a batch, one row), never 
 policy count, and every trade-off a deployment may want to make differently should be a setting. The
 [December 2026 audit](performance/audit-2026-12.md) found 61 places where that does not hold yet; this release fixes
 them. It is a minor, so defaults may change; each change says what it costs and how to keep the old behaviour. The
-differentiators move to 0.10. Workstreams, in order of impact:
+differentiators move to 0.10. The working plan, with tasks, settings, breaking changes and the findings each task fixes,
+is [plans/0.9-performance-and-scale.md](plans/0.9-performance-and-scale.md). Status: planned, not started. Workstreams,
+in order of impact:
 
 | Workstream | What changes |
 | --- | --- |
