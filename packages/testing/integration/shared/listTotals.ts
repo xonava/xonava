@@ -127,6 +127,29 @@ export function defineListTotalsSuite(label: string, driver: ListTotalsDriver): 
       }
     })
 
+    it("none, bounded and exact describe the same pages on the real database", async () => {
+      await ready()
+      const exact = handlers(driver, { total: "exact" })
+      const bounded = handlers(driver, { total: "bounded", totalCap: CAP })
+      const none = handlers(driver, { total: "none" })
+      for (const group of ["all", "g9", "g10", "g11"]) {
+        for (const pageSize of [1, 4, 10, 30]) {
+          for (let page = 1; page <= 4; page++) {
+            const query = `${filterQuery(group)}&page=${page}&pageSize=${pageSize}`
+            const e = (await list(exact, query)).body
+            const b = (await list(bounded, query)).body
+            const n = (await list(none, query)).body
+            const label = `${group} page ${page} of ${pageSize}`
+            expect(n.rows.map((row) => row.id), label).toEqual(e.rows.map((row) => row.id))
+            expect(b.rows.map((row) => row.id), label).toEqual(e.rows.map((row) => row.id))
+            expect(n.pageInfo?.hasNextPage, label).toBe(page * pageSize < e.rowCount!)
+            expect(b.rowCount, label).toBe(Math.min(e.rowCount!, CAP))
+            expect(b.rowCountCapped, label).toBe(e.rowCount! > CAP)
+          }
+        }
+      }
+    })
+
     it("an exact total counts every match with COUNT and is unchanged", async () => {
       await ready()
       const h = handlers(driver, { total: "exact" })

@@ -246,3 +246,29 @@ describe("a read scope", () => {
     expect(repo.countUpTo).toHaveBeenCalledWith(filter, 10_001, expect.anything())
   })
 })
+
+describe("the three totals agree", () => {
+  it("none, bounded and exact describe the same pages: hasNextPage is exactly page * pageSize < exact total, and bounded is exact capped", async () => {
+    const CAP = 12
+    for (const size of [0, 1, 2, 9, 12, 13, 24, 25, 40]) {
+      const exact = listHandler(size, { total: "exact" })
+      const bounded = listHandler(size, { total: "bounded", totalCap: CAP })
+      const none = listHandler(size, { total: "none" })
+      for (const pageSize of [1, 3, 7, 10, 25]) {
+        for (let page = 1; page <= Math.ceil(size / pageSize) + 1; page++) {
+          const query = `?page=${page}&pageSize=${pageSize}`
+          const e = (await exact.get(query)).body
+          const b = (await bounded.get(query)).body
+          const n = (await none.get(query)).body
+          const label = `${size} rows, page ${page} of ${pageSize}`
+          expect(n.rows, label).toEqual(e.rows)
+          expect(b.rows, label).toEqual(e.rows)
+          expect(n.pageInfo.hasNextPage, label).toBe(page * pageSize < e.rowCount)
+          expect(n.pageInfo.hasPreviousPage, label).toBe(page > 1)
+          expect(b.rowCount, label).toBe(Math.min(e.rowCount, CAP))
+          expect(b.rowCountCapped, label).toBe(e.rowCount > CAP)
+        }
+      }
+    }
+  })
+})
