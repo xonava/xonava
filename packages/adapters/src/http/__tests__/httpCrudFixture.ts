@@ -17,6 +17,7 @@ export function httpCrudFixture(options: { deny?: boolean; disabled?: boolean; p
     findById: vi.fn(async (id: string) => rows.get(id) ?? null),
     findOneWhere: vi.fn(async (filter: PredicateNode) => select(filter)[0] ?? null),
     findMany: vi.fn(async ({ filter }: { filter?: PredicateNode }) => ({ rows: select(filter), rowCount: select(filter).length, page: 1, pageSize: 20 })),
+    countUpTo: vi.fn(async (filter: PredicateNode | undefined, limit: number) => Math.min(select(filter).length, limit)),
     insert: vi.fn(async (data: Row) => { rows.set(data.id, { ...data }); return { ...data } }),
     update: vi.fn(async (id: string, patch: Partial<Row>) => { const current = rows.get(id); if (!current) throw new Error("missing row"); const updated = { ...current, ...patch, version: current.version + 1 }; rows.set(id, updated); return { ...updated } }),
     delete: vi.fn(async (id: string) => { rows.delete(id) }),

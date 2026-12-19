@@ -47,8 +47,30 @@ describe("cursor pagination in the generated document", () => {
         expect(page.properties.pageInfo).toMatchObject({ type: "object", required: ["kind", "hasNextPage", "hasPreviousPage"], additionalProperties: false, properties: { kind: { const: "cursor" }, startCursor: { type: "string" }, endCursor: { type: "string" }, hasNextPage: { type: "boolean" }, hasPreviousPage: { type: "boolean" } } })
         const offset = listSchema(document({ cursors: false, exposure }), schemaName)
         expect(offset.properties).toHaveProperty("rowCount")
-        expect(offset.properties).not.toHaveProperty("pageInfo")
+        expect(offset.required).toEqual(["rows", "page", "pageSize"])
       })
+    })
+  }
+
+  for (const exposure of ["public", "authenticated"] as const) {
+    const schemaName = exposure === "public" ? "pub_articlePublicList" : "pub_articleList"
+    it(`documents the total of an offset ${exposure} list: rowCount, rowCountCapped, the no-count page shape and the total parameter`, () => {
+      const doc = document({ cursors: false, exposure })
+      const page = listSchema(doc, schemaName)
+      expect(page.properties.rowCount).toMatchObject({ type: "integer", minimum: 0 })
+      expect(page.properties.rowCountCapped).toMatchObject({ type: "boolean" })
+      expect(page.properties.pageInfo).toMatchObject({ type: "object", required: ["kind", "hasNextPage", "hasPreviousPage"], additionalProperties: false, properties: { kind: { const: "offset" }, hasNextPage: { type: "boolean" }, hasPreviousPage: { type: "boolean" } } })
+      expect(page.required).toEqual(["rows", "page", "pageSize"])
+      const total = listParams(doc).find((param) => param.name === "total")!
+      expect(total).toMatchObject({ in: "query", required: false, schema: { type: "string", enum: ["exact", "bounded", "none"] } })
+      expect(total.description).toContain("never more than the route is configured for")
+      const pageParameter = listParams(doc).find((param) => param.name === "page")!
+      expect(pageParameter.description).toContain("refused with 400")
+      expect(pageParameter.description).toContain("cursor route")
+    })
+
+    it(`documents no total parameter on a cursor ${exposure} list`, () => {
+      expect(listParams(document({ cursors: true, exposure })).map((param) => param.name)).not.toContain("total")
     })
   }
 

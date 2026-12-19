@@ -43,7 +43,7 @@ function shared(): Shared {
   const persistence = {
     dialect: "test",
     capabilities: {} as PersistenceProvider["capabilities"],
-    repository: () => ({ findMany: async () => ({ rows: [{ id: "r1", classification: "c", secretValue: "1234" }], rowCount: 1, page: 1, pageSize: 10 }) }),
+    repository: () => ({ countUpTo: async () => 1, findMany: async () => ({ rows: [{ id: "r1", classification: "c", secretValue: "1234" }], rowCount: 1, page: 1, pageSize: 10 }) }),
   } as unknown as PersistenceProvider
   const options = {
     adapterDeps: { resolveAbacBundle: async () => bundle },

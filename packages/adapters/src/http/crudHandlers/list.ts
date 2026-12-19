@@ -28,6 +28,7 @@ import { applyReadSourceHeaders, READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAME
 import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess } from "./publicRead"
 import { resolveListAbacProjection } from "./listAbacProjection"
 import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
+import { assertOffsetDepth, boundedCounter, effectiveTotalMode, parseRequestedTotal, planListTotals, resolveListTotals, settleListTotals, TOTAL_PARAMETER } from "./listTotals"
 import { defaultListQuerySchema, type CrudOptions, type CrudShared, type ReadQuery, type SelectableRow } from "./types"
 import { assertCursorBinding, assertStableCursorSort, compileQueryBudget, decodeCursor, encodeCursor, validateQueryPlan, type CursorPageInfo, type CursorPayloadV1, type ProjectionSpec } from "@xonava/core/query"
 import {
@@ -43,12 +44,17 @@ import {
 
 type ListReadResult<TRow> = {
   rows: TRow[]
-  /** Offset pages only; cursor pages report `pageInfo.hasNextPage`/`hasPreviousPage` and never a total. */
+  /** Offset pages with a total; cursor pages and `total: "none"` pages report `pageInfo.hasNextPage`/`hasPreviousPage` and never a total. */
   rowCount?: number
+  /** A bounded total: `true` when more rows matched than `rowCount` counted. */
+  rowCountCapped?: boolean
   page: number
   pageSize: number
-  pageInfo?: CursorPageInfo
+  pageInfo?: CursorPageInfo | OffsetPageInfo
 }
+
+/** The paging state of an offset page that read no total: whether a page exists on either side. */
+type OffsetPageInfo = { kind: "offset"; hasNextPage: boolean; hasPreviousPage: boolean }
 
 function parseProjection(raw: string | undefined): ProjectionSpec | undefined {
   if (!raw) return undefined
@@ -126,6 +132,7 @@ export function createListHandler<
   // limits, which are enforced separately below; the strict plan budget is
   // compiled once from the budget keys only.
   const queryBudget = compileQueryBudget(queryLimits)
+  const totals = resolveListTotals(options.pagination?.strategy === "offset" ? options.pagination : undefined, queryLimits?.maxOffset)
   const consistencyRoute = readConsistencyRouteFor(options.readConsistency, "list", publicRoute)
   return async (request: Request): Promise<Response> => {
     let requestMetadata: ReturnType<typeof resolveRequestMetadata> | undefined
@@ -196,6 +203,10 @@ export function createListHandler<
       const declaredConsistency = resolveRequestedReadConsistency(new URL(request.url).searchParams, consistencyRoute)
       delete rawQuery[READ_CONSISTENCY_PARAMETER]
       delete rawQuery[READ_MAX_LAG_PARAMETER]
+      // `total` lets a request lower the cost of its own page; it is read here and kept out of the (possibly strict) list-query schema.
+      const requestedTotal = parseRequestedTotal(rawQuery[TOTAL_PARAMETER])
+      delete rawQuery[TOTAL_PARAMETER]
+      const totalMode = effectiveTotalMode(totals.mode, requestedTotal)
       const listQuerySchema = options.validation?.listQuery ?? defaultListQuerySchema
       const parsed = listQuerySchema.parse(rawQuery) as Partial<ReadQuery>
       assertHttpPaginationParameters(rawQuery, options.pagination?.strategy ?? "offset", options.pagination?.strategy === "cursor" && options.pagination.refuseOffsetParameters === true)
@@ -334,27 +345,42 @@ export function createListHandler<
             : abacReadSet ? { fields: [...abacReadSet] } : undefined
           const listRepository = internalRepositoryForDescriptor(operation.persistence, entity)
           const maxCount = queryLimits?.maxCount
-          if (maxCount !== undefined) {
-            // Bounded probe BEFORE the page query: at most maxCount + 1 rows are read, so an oversized result is
-            // rejected without running the page query or an unbounded COUNT. It counts the caller's filter only
-            // (never a cursor position), so the limit means the same on every page.
-            const matching = listRepository.countUpTo
-              ? await listRepository.countUpTo(filter, maxCount + 1)
-              : (await listRepository.findMany({ ...(filter ? { filter } : {}), pagination: { kind: "offset", page: 1, pageSize: 1, includeTotal: true } })).rowCount ?? 0
-            if (matching > maxCount) {
-              throw new ValidationError(`query result count exceeds the configured maximum of ${maxCount}`)
-            }
-          }
-          const raw = await listRepository.findMany({
+          const totalsArgs = { mode: totalMode, cap: totals.cap, maxCount, offsetPage: !cursorConfig }
+          const totalsPlan = planListTotals(totalsArgs)
+          // One bounded count at most: the total of a bounded or exact list, the `maxCount` guard and the total share it.
+          // It counts the caller's filter only (never a cursor position), so the limits mean the same on every page.
+          const countRows = totalsPlan.countLimit === undefined ? undefined : boundedCounter(listRepository, entity.name)
+          const counted = countRows && (() => countRows(filter, totalsPlan.countLimit!))
+          const readPage = () => listRepository.findMany({
             ...(filter ? { filter } : {}),
             ...(sort ? { sort } : {}),
             ...(repositoryProjection ? { projection: repositoryProjection } : {}),
             ...(input.query.consistency ? { consistency: input.query.consistency } : {}),
             pagination: cursorConfig
               ? { kind: "cursor", direction: cursorPayload?.direction ?? "after", ...(cursorPayload ? { values: cursorPayload.values } : {}), limit: input.query.limit ?? input.query.pageSize }
-              : { kind: "offset", page: input.query.page, pageSize: input.query.pageSize, includeTotal: true },
+              : { kind: "offset", page: input.query.page, pageSize: input.query.pageSize, ...(totalsPlan.repositoryTotal ? { includeTotal: true } : {}), ...(totalsPlan.probeNextPage ? { probeNextPage: true } : {}) },
           })
-          let pageInfo = raw.pageInfo?.kind === "cursor" ? raw.pageInfo : undefined
+          let matching: number | undefined
+          let raw: Awaited<ReturnType<typeof readPage>>
+          if (counted && maxCount !== undefined) {
+            // The guard comes first: an oversized result is refused without running the page query.
+            matching = await counted()
+            settleListTotals(totalsArgs, matching)
+            raw = await readPage()
+          } else if (counted) {
+            // Neither statement needs the other: the count and the page run side by side.
+            ;[matching, raw] = await Promise.all([counted(), readPage()])
+          } else {
+            raw = await readPage()
+          }
+          const settled = matching === undefined ? {} : settleListTotals(totalsArgs, matching)
+          // Cursor page info passes through; an offset route also reads the next-page probe, when it asked for one.
+          const cursorInfo = raw.pageInfo?.kind === "cursor" ? raw.pageInfo : undefined
+          let pageInfo: CursorPageInfo | OffsetPageInfo | undefined = cursorInfo ?? (
+            !cursorConfig && raw.pageInfo?.kind === "offset" && raw.pageInfo.hasNextPage !== undefined
+              ? { kind: "offset", hasNextPage: raw.pageInfo.hasNextPage, hasPreviousPage: raw.pageInfo.hasPreviousPage ?? false }
+              : undefined
+          )
           if (cursorConfig && cursorBindings && raw.rows.length > 0 && sort) {
             const valuesFor = (row: Record<string, unknown>) => sort.map(item => {
               const value = row[item.field]
@@ -366,8 +392,8 @@ export function createListHandler<
             const last = raw.rows.at(-1) as Record<string, unknown>
             pageInfo = {
               kind: "cursor",
-              hasNextPage: pageInfo?.hasNextPage ?? false,
-              hasPreviousPage: pageInfo?.hasPreviousPage ?? false,
+              hasNextPage: cursorInfo?.hasNextPage ?? false,
+              hasPreviousPage: cursorInfo?.hasPreviousPage ?? false,
               startCursor: await encodeCursor({ format: "framework.cursor", version: 1, direction: "before", values: valuesFor(first), ...cursorBindings, ...cursorExpiry }, cursorConfig.integrity, cursorConfig.maxCursorBytes),
               endCursor: await encodeCursor({ format: "framework.cursor", version: 1, direction: "after", values: valuesFor(last), ...cursorBindings, ...cursorExpiry }, cursorConfig.integrity, cursorConfig.maxCursorBytes),
             }
@@ -375,7 +401,7 @@ export function createListHandler<
           if (!routed && input.query.consistency !== undefined) readReport = raw.readSource
           return {
             rows: raw.rows as unknown as SelectableRow[],
-            ...(raw.rowCount === undefined || cursorConfig ? {} : { rowCount: raw.rowCount }),
+            ...(cursorConfig ? {} : totalsPlan.repositoryTotal ? (raw.rowCount === undefined ? {} : { rowCount: raw.rowCount }) : settled),
             page: raw.page,
             pageSize: raw.pageSize,
             ...(pageInfo ? { pageInfo } : {}),
@@ -458,9 +484,7 @@ export function createListHandler<
           }
         },
       }
-      if (queryLimits?.maxOffset !== undefined && (query.page - 1) * query.pageSize > queryLimits.maxOffset) {
-        throw new ValidationError(`pagination offset exceeds the configured maximum of ${queryLimits.maxOffset}`)
-      }
+      if (options.pagination?.strategy !== "cursor") assertOffsetDepth(query.page, query.pageSize, totals.maxOffset)
 
         const transformedQuery = options.crud?.list?.transformQuery
         ? (await runOperation<{ query: ReadQuery }, { query: ReadQuery }>({
@@ -501,12 +525,7 @@ export function createListHandler<
         ...(declaredConsistency !== undefined ? { consistency: declaredConsistency } : {}),
       }
       parseProjection(validatedTransformedQuery.fields)
-      if (
-        queryLimits?.maxOffset !== undefined
-        && (validatedTransformedQuery.page - 1) * validatedTransformedQuery.pageSize > queryLimits.maxOffset
-      ) {
-        throw new ValidationError(`pagination offset exceeds the configured maximum of ${queryLimits.maxOffset}`)
-      }
+      if (options.pagination?.strategy !== "cursor") assertOffsetDepth(validatedTransformedQuery.page, validatedTransformedQuery.pageSize, totals.maxOffset)
       const maxFilterBytes = queryLimits?.maxFilterJsonBytes ?? DEFAULT_MAX_QUERY_JSON_BYTES
       if (validatedTransformedQuery.filters !== undefined && new TextEncoder().encode(validatedTransformedQuery.filters).byteLength > maxFilterBytes) {
         throw new ValidationError(`Filters JSON exceeds the maximum of ${maxFilterBytes} UTF-8 bytes`)
@@ -534,6 +553,7 @@ export function createListHandler<
           definition,
            input: { query: validatedTransformedQuery },
         })
+      const cursorStrategy = options.pagination?.strategy === "cursor"
       const cachePartition = deriveSecurityCachePartition({
         bundle: abacBundle,
         context: requestContext,
@@ -556,7 +576,7 @@ export function createListHandler<
                 options.cache.keyPrefix,
                 listCacheScope({ partition: cachePartition.partition, scope: requestContext.scope, scopeId: requestContext.scopeId, cacheScopeKey: readScope.cacheScopeKey }),
                 // A pushed-down page is keyed by the columns it was read with, so it is never served to a request that reads more.
-                serializeCacheKeyPart({ type: "list", query: validatedTransformedQuery, ...(abacReadSet ? { readSet: abacReadSet } : {}) })
+                serializeCacheKeyPart({ type: "list", query: validatedTransformedQuery, total: cursorStrategy ? null : { mode: totalMode, cap: totals.cap }, ...(abacReadSet ? { readSet: abacReadSet } : {}) })
               ),
               resolveList,
               shared.buildReadTags(requestContext)

@@ -10,7 +10,7 @@ import type { DrizzleColumnMap, DrizzleWhereCompiler } from "../drizzle-shared/p
 import { DrizzlePredicateCompiler as DefaultDrizzlePredicateCompiler, compileWhereClause, sortExpression } from "../drizzle-shared/predicateCompiler"
 import { NotFoundError, ValidationError, ConfigurationError, OptimisticConcurrencyError } from "@xonava/core/domain"
 import { getAffectedRows } from "./d1Utils"
-import { DEFAULT_MAX_PAGE_SIZE, resolvePagination } from "../drizzle-shared/pagination"
+import { DEFAULT_MAX_PAGE_SIZE, offsetFetchLimit, offsetWindow, resolvePagination } from "../drizzle-shared/pagination"
 import { assertVersionCanIncrement, assertVersionFieldIsFrameworkManaged, assertVersionedInsertValue, requireMappedVersionColumn, requireOptimisticConcurrencyVersion } from "../drizzle-shared/versioning"
 import { validateQueryPlan } from "@xonava/core/query"
 import { compileCursorPredicate, executionSort, normalizeCursorWindow } from "../drizzle-shared/cursorPagination"
@@ -261,17 +261,6 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
         ? (cursor.values ? (options?.filter ? Predicate.and(options.filter, compileCursorPredicate(sort!, { ...cursor, values: cursor.values })) : compileCursorPredicate(sort!, { ...cursor, values: cursor.values })) : options?.filter)
         : options?.filter
       const whereClause = filter ? compileWhereClause(predicateCompiler, filter) : undefined
-      // The total is opt-in and offset-only. It counts the caller's filter (tenant/ABAC scope included), never the cursor predicate.
-      let rowCount: number | undefined
-      if (!cursor && offsetPagination?.includeTotal === true) {
-        const totalWhere = options?.filter ? compileWhereClause(predicateCompiler, options.filter) : undefined
-        const [countResult] = await args.db
-          .select({ count: count() })
-          .from(args.table)
-          .where(totalWhere)
-          .limit(1)
-        rowCount = Number((countResult as { count?: number } | undefined)?.count ?? 0)
-      }
        const effectiveSort = cursor ? executionSort(sort!, cursor.direction) : sort
        const orderBy = compileOrderBy(effectiveSort, args.columnMap, fallbackSortColumn, primaryKey, primaryKeyColumn, cursor !== undefined)
       const selection = options?.projection
@@ -281,23 +270,40 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
             return [field, column]
           }))
         : undefined
-      const fetched = await args.db
-        .select(...(selection ? [selection] : []))
-        .from(args.table)
-        .where(whereClause)
-        .orderBy(orderBy)
-        .limit(cursor ? pagination.pageSize + 1 : pagination.pageSize)
-        .offset(pagination.offset)
+      const probeNextPage = !cursor && offsetPagination?.probeNextPage === true
+      // The total is opt-in and offset-only. It counts the caller's filter (tenant/ABAC scope included), never the cursor
+      // predicate, and runs beside the page query: neither needs the other.
+      const countTotal = async (): Promise<number> => {
+        const totalWhere = options?.filter ? compileWhereClause(predicateCompiler, options.filter) : undefined
+        const [countResult] = await args.db
+          .select({ count: count() })
+          .from(args.table)
+          .where(totalWhere)
+          .limit(1)
+        return Number((countResult as { count?: number } | undefined)?.count ?? 0)
+      }
+      const [rowCount, fetched] = await Promise.all([
+        !cursor && offsetPagination?.includeTotal === true ? countTotal() : Promise.resolve(undefined),
+        args.db
+          .select(...(selection ? [selection] : []))
+          .from(args.table)
+          .where(whereClause)
+          .orderBy(orderBy)
+          .limit(cursor ? pagination.pageSize + 1 : offsetFetchLimit(pagination.pageSize, probeNextPage))
+          .offset(pagination.offset),
+      ])
 
       const window = cursor ? normalizeCursorWindow(fetched as T[], pagination.pageSize, cursor.direction, cursor.values !== undefined) : undefined
+      const offsetPage = cursor ? undefined : offsetWindow(fetched as T[], pagination.page, pagination.pageSize, probeNextPage)
 
       return {
-        rows: (window?.rows ?? fetched) as T[],
+        rows: (window?.rows ?? offsetPage?.rows ?? fetched) as T[],
         ...(rowCount === undefined ? {} : { rowCount }),
         page: pagination.page,
         pageSize: pagination.pageSize,
         ...(proof ? { readSource: proof } : {}),
         ...(window ? { pageInfo: { kind: "cursor" as const, hasNextPage: window.hasNextPage, hasPreviousPage: window.hasPreviousPage } } : {}),
+        ...(offsetPage?.pageInfo ? { pageInfo: offsetPage.pageInfo } : {}),
       }
     },
     async insert(data: Partial<T>): Promise<T> {

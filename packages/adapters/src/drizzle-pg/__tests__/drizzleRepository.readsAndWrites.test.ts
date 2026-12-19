@@ -167,6 +167,28 @@ describe("repository reads", () => {
     expect(asked.ops.filter((op) => op.fields && "count" in (op.fields as object))).toHaveLength(1)
   })
 
+  it("probeNextPage reads one row past the page, runs no COUNT, and reports whether a page follows without returning the probe row", async () => {
+    const three = [row(), row({ id: "w2" }), row({ id: "w3" })]
+    const more = build(countThen(three, 99))
+    const result = await more.repo.findMany!({ pagination: { kind: "offset", page: 2, pageSize: 2, probeNextPage: true } }) as { rows: unknown[] }
+    expect(result.rows).toHaveLength(2)
+    expect(result).toMatchObject({ page: 2, pageSize: 2, pageInfo: { kind: "offset", page: 2, pageSize: 2, hasNextPage: true, hasPreviousPage: true } })
+    expect(result).not.toHaveProperty("rowCount")
+    expect(more.ops).toHaveLength(1)
+    expect(more.ops[0]).toMatchObject({ limit: 3, offset: 2 })
+    const last = build(countThen(three.slice(0, 2), 99))
+    expect(await last.repo.findMany!({ pagination: { kind: "offset", page: 1, pageSize: 2, probeNextPage: true } })).toMatchObject({ pageInfo: { hasNextPage: false, hasPreviousPage: false } })
+    // Without the probe the page reads exactly pageSize rows and carries no page info.
+    const plain = build(countThen(three.slice(0, 2), 99))
+    const unprobed = await plain.repo.findMany!({ pagination: { kind: "offset", page: 1, pageSize: 2 } })
+    expect(unprobed).not.toHaveProperty("pageInfo")
+    expect(plain.ops[0]).toMatchObject({ limit: 2 })
+    // It combines with a total: one COUNT and one page read.
+    const both = build(countThen(three, 7))
+    expect(await both.repo.findMany!({ pagination: { kind: "offset", page: 1, pageSize: 2, includeTotal: true, probeNextPage: true } })).toMatchObject({ rowCount: 7, pageInfo: { hasNextPage: true } })
+    expect(both.ops).toHaveLength(2)
+  })
+
   it("counts the caller's filter only: the count carries the same WHERE as an offset page and a cursor page has no count", async () => {
     const filter = Predicate.eq("name", "alpha")
     const counted = build(countThen([row()], 4))

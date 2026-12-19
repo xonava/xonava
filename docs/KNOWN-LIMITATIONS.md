@@ -259,11 +259,15 @@ None at present.
   framework's `FORBIDDEN` and `CAPABILITY_REQUIRED` for every authenticated route, and an application error with a
   custom code is a 400 (`PublicBusinessError`) unless the handler answers another status itself. Examples are checked
   against the schema at generation, not against a running handler.
-- **List totals are opt-in.** Offset pagination returns `rowCount` only when the plan sets `includeTotal: true`;
-  cursor pages never carry a total (use `pageInfo.hasNextPage` and `pageInfo.hasPreviousPage`). Repositories may
-  offer `countUpTo(filter, limit)`, and the HTTP list handler uses it to check `queryLimits.maxCount` with a
-  bounded probe before the page query. Offset responses keep `rowCount`; cursor responses omit it. A plan-constrained
-  repository passes the real total through and omits it when its re-check drops a row.
+- **List totals are bounded by default.** Since 0.9 an offset list reports a bounded total: `rowCount` is at most
+  `pagination.totalCap` (default 10 000) and `rowCountCapped` is `true` when more rows matched, so a count above the cap is a
+  lower bound, not the figure. `total: "exact"` restores the full count (a `COUNT(*)`, which grows with the table);
+  `total: "none"` runs no count and reports `pageInfo.hasNextPage`. An offset page deeper than `pagination.maxOffset`
+  (default 10 000 rows) is refused, so deeper reads need cursor pagination. At the repository, offset pagination returns
+  `rowCount` only when the plan sets `includeTotal: true`; cursor pages never carry a total. A list that needs a bounded
+  count needs a repository with `countUpTo(filter, limit)` (all three shipped adapters have it) and is refused without it.
+  `queryLimits.maxCount` shares that one count, and it still probes under `total: "none"` because it bounds the result. A
+  plan-constrained repository passes the real total through and omits it when its re-check drops a row.
 - **List cursors** do not expire unless the entity's cursor `pagination` sets the opt-in `cursorTtlMs` (or the list handler is built with it).
 - **Idempotency scopes have one encoding.** Since 0.5.0 every idempotency scope (HTTP writes, tenant-scoped port checks,
   atomic-batch commits, the job stores) starts with the execution scope id, `fscope:v1:...`; the `tenant:N:` form is no
