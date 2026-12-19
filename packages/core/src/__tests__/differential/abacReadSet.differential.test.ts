@@ -71,7 +71,7 @@ describe("ABAC differential: pushdown read set ⇒ the full row's response", () 
           expect(JSON.stringify(response({ entity, policies, row: narrow, requested }))).toBe(JSON.stringify(response({ entity, policies, row: full, requested })))
         }
       },
-      { runs: 300, ...POLICY_CASE_OPTIONS },
+      { runs: 300, describe: POLICY_CASE_OPTIONS.describe },
     ))
   }
 
@@ -91,7 +91,7 @@ describe("ABAC differential: pushdown read set ⇒ the full row's response", () 
           }
         }
       },
-      { runs: 200, ...POLICY_CASE_OPTIONS },
+      { runs: 200, describe: POLICY_CASE_OPTIONS.describe },
     ).then(() => { expect(detected).toBeGreaterThan(0) })
   })
 })
