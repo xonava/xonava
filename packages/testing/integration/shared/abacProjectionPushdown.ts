@@ -18,12 +18,12 @@ export interface AbacPushdownDriver {
 
 const answer = async (response: Response) => ({ status: response.status, body: await response.text() })
 
-/** The columns named by the select list of the statements that read pd_doc rows (a count is not one). */
+/** The columns named by the select list of the statements that read pd_doc rows (a count, and the bounded `select 1 ... limit` probe, are not). */
 function selectedColumns(statements: readonly string[], table: string): string[][] {
   const lists: string[][] = []
   for (const statement of statements) {
     const match = /^\s*select\s+(.+?)\s+from\s+(.+)$/is.exec(statement)
-    if (!match || !match[2]!.replace(/["`]/g, "").includes(table) || /count\(/i.test(match[1]!)) continue
+    if (!match || !match[2]!.replace(/["`]/g, "").includes(table) || /count\(/i.test(match[1]!) || match[1]!.trim() === "1") continue
     lists.push(match[1]!.split(",").map((part) => part.trim().replace(/^.*\./, "").replace(/["`]/g, "").replace(/\s+as\s+.*$/i, "")))
   }
   return lists
