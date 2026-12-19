@@ -338,6 +338,7 @@ export function inMemoryDatabase() {
       const select = (filter?: PredicateNode) => [...rows.values()].filter((row) => !filter || evaluatePredicate(row, filter))
       return {
         findById: async (id: string) => (rows.has(id) ? { ...rows.get(id) } : null),
+        countUpTo: async (filter: PredicateNode | undefined, limit: number) => Math.min(select(filter).length, limit),
         findMany: async ({ filter }: { filter?: PredicateNode } = {}) => ({ rows: select(filter).map((row) => ({ ...row })), rowCount: select(filter).length, page: 1, pageSize: 100 }),
         insert: async (row: Record<string, unknown>) => {
           if (rows.has(row.id as string)) throw new ConflictError("duplicate primary key")

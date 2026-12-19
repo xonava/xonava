@@ -2,7 +2,8 @@ import type { ListResult, QueryOptions } from "@xonava/core/query"
 
 /**
  * Pages already-filtered in-memory rows the way the repository contract expects: offset pages carry a total only
- * when `includeTotal` is true; cursor pages carry hasNextPage/hasPreviousPage and never a total.
+ * when `includeTotal` is true; `probeNextPage` reports hasNextPage/hasPreviousPage without a total; cursor pages carry
+ * hasNextPage/hasPreviousPage and never a total.
  */
 export function pageInMemoryRows<T>(rows: readonly T[], options: QueryOptions | undefined, defaultPageSize: number): ListResult<T> {
   const requested = options?.pagination
@@ -46,5 +47,6 @@ export function pageInMemoryRows<T>(rows: readonly T[], options: QueryOptions | 
     ...(requested?.includeTotal === true ? { rowCount: rows.length } : {}),
     page,
     pageSize,
+    ...(requested?.probeNextPage === true ? { pageInfo: { kind: "offset" as const, page, pageSize, hasNextPage: rows.length > start + pageSize, hasPreviousPage: page > 1 } } : {}),
   }
 }

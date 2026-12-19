@@ -88,7 +88,7 @@ type Stubs = {
 }
 
 function setup(stubs: Stubs = {}) {
-  const repo = fakeRepo({ findMany: vi.fn(async () => stubs.result ?? page()), ...(stubs.countUpTo ? { countUpTo: stubs.countUpTo } : {}) })
+  const repo = fakeRepo({ findMany: vi.fn(async () => stubs.result ?? page()), countUpTo: stubs.countUpTo ?? vi.fn(async () => Number((stubs.result ?? page()).rowCount ?? 0)) })
   const persistence = persistenceOf(repo)
   const options = baseOptions({
     entity: unscopedEntity(),
@@ -177,24 +177,24 @@ describe("list query parameters", () => {
   it("defaults to the first page of ten", async () => {
     const { handler, find } = setup()
     expect((await get(handler)).status).toBe(200)
-    expect(find()[0]).toEqual({ pagination: { kind: "offset", page: 1, pageSize: 10, includeTotal: true } })
+    expect(find()[0]).toEqual({ pagination: { kind: "offset", page: 1, pageSize: 10 } })
   })
 
   it("passes page, page size and consistency to the repository", async () => {
     const { handler, find } = setup()
     await get(handler, q({ page: "3", pageSize: "7", consistency: "strong" }))
-    expect(find()[0]).toEqual({ consistency: "strong", pagination: { kind: "offset", page: 3, pageSize: 7, includeTotal: true } })
+    expect(find()[0]).toEqual({ consistency: "strong", pagination: { kind: "offset", page: 3, pageSize: 7 } })
     await get(handler, q({ pageSize: "2" }))
-    expect(find()[1]).toEqual({ pagination: { kind: "offset", page: 1, pageSize: 2, includeTotal: true } })
+    expect(find()[1]).toEqual({ pagination: { kind: "offset", page: 1, pageSize: 2 } })
     await get(handler, q({ page: "2" }))
-    expect(find()[2]).toEqual({ pagination: { kind: "offset", page: 2, pageSize: 10, includeTotal: true } })
+    expect(find()[2]).toEqual({ pagination: { kind: "offset", page: 2, pageSize: 10 } })
   })
 
   it("returns the page the repository produced", async () => {
     const rows = rowsFixture()
     const { handler } = setup({ result: page(rows, { page: 4, pageSize: 2, rowCount: 9 }) })
     const body = await json(await get(handler, q({ page: "4", pageSize: "2" })))
-    expect(body).toEqual({ rows: rows.map((row) => expect.objectContaining({ id: row.id })), rowCount: 9, page: 4, pageSize: 2 })
+    expect(body).toEqual({ rows: rows.map((row) => expect.objectContaining({ id: row.id })), rowCount: 9, rowCountCapped: false, page: 4, pageSize: 2 })
   })
 
   it("refuses duplicate query parameters and out-of-range values", async () => {
@@ -220,7 +220,7 @@ describe("offset limits", () => {
     expect((await get(handler, q({ page: "3", pageSize: "10" }))).status).toBe(200)
     const over = await get(handler, q({ page: "4", pageSize: "10" }))
     expect(over.status).toBe(400)
-    expect(lastError()).toEqual(new ValidationError("pagination offset exceeds the configured maximum of 20"))
+    expect(lastError()).toEqual(expect.objectContaining({ message: expect.stringContaining("pagination offset exceeds the configured maximum of 20. Fix: page deeper with cursor pagination") }))
     expect((await get(handler, q({ page: "2", pageSize: "20" }))).status).toBe(200)
     expect((await get(handler, q({ page: "2", pageSize: "21" }))).status).toBe(400)
   })
@@ -230,7 +230,7 @@ describe("offset limits", () => {
     const { handler } = setup({ options: { queryLimits: { maxOffset: 20 }, crud: { list: { transformQuery } } } })
     const response = await get(handler)
     expect(response.status).toBe(400)
-    expect(lastError()).toEqual(new ValidationError("pagination offset exceeds the configured maximum of 20"))
+    expect(lastError()).toEqual(expect.objectContaining({ message: expect.stringContaining("pagination offset exceeds the configured maximum of 20. Fix: page deeper with cursor pagination") }))
     const ok = setup({ options: { queryLimits: { maxOffset: 20 }, crud: { list: { transformQuery: async () => ({ query: { page: 3, pageSize: 10 } }) } } } })
     expect((await get(ok.handler)).status).toBe(200)
   })
@@ -248,15 +248,16 @@ describe("offset limits", () => {
     expect(over.repo.findMany).not.toHaveBeenCalled()
   })
 
-  it("accepts a result count at the boundary, probing first and then reading the page with a total", async () => {
+  it("accepts a result count at the boundary, probing first and then reading the page, with the probe as its exact total", async () => {
     const order: string[] = []
     const countUpTo = vi.fn(async () => { order.push("probe"); return 2 })
     const exact = setup({ options: { queryLimits: { maxCount: 2 } }, countUpTo })
     exact.repo.findMany.mockImplementation(async () => { order.push("page"); return page(rowsFixture(), { rowCount: 2 }) })
-    const response = await get(exact.handler)
+    const response = await get(exact.handler, q({ total: "exact" }))
     expect(response.status).toBe(200)
     expect(order).toEqual(["probe", "page"])
     expect((await json(response)).rowCount).toBe(2)
+    expect(exact.find()[0]?.pagination).toEqual({ kind: "offset", page: 1, pageSize: 10 })
   })
 
   it("applies the probe to the caller's filter and read scope, not to a page position", async () => {
@@ -268,13 +269,12 @@ describe("offset limits", () => {
     expect(scoped.find()[0]?.filter).toEqual(R)
   })
 
-  it("falls back to a one-row page with a total when the repository has no bounded probe", async () => {
-    const over = setup({ options: { queryLimits: { maxCount: 2 } }, result: page(rowsFixture(), { rowCount: 3 }) })
-    expect((await get(over.handler)).status).toBe(400)
-    expect(lastError()).toEqual(new ValidationError("query result count exceeds the configured maximum of 2"))
-    expect(over.find()).toEqual([{ pagination: { kind: "offset", page: 1, pageSize: 1, includeTotal: true } }])
-    const exact = setup({ options: { queryLimits: { maxCount: 2 } }, result: page(rowsFixture(), { rowCount: 2 }) })
-    expect((await get(exact.handler)).status).toBe(200)
+  it("refuses, rather than count without a bound, when the repository has no bounded probe", async () => {
+    const bare = setup({ options: { queryLimits: { maxCount: 2 } } })
+    delete (bare.repo as { countUpTo?: unknown }).countUpTo
+    expect((await get(bare.handler)).status).toBe(500)
+    expect(lastError()).toEqual(expect.objectContaining({ message: expect.stringContaining("does not implement countUpTo") }))
+    expect(bare.repo.findMany).not.toHaveBeenCalled()
   })
 
   it("probes cursor pages too, and cursor pages answer without a total", async () => {
@@ -286,15 +286,17 @@ describe("offset limits", () => {
     const body = await json(await get(ok.handler))
     expect(body).not.toHaveProperty("rowCount")
     expect((ok.find()[0]?.pagination as Record<string, unknown>)).not.toHaveProperty("includeTotal")
+    expect((ok.find()[0]?.pagination as Record<string, unknown>)).not.toHaveProperty("probeNextPage")
     const stray = setup({ defaultSort: SORT_ID, options: cursorOptions(), result: page(rowsFixture(), { rowCount: 7 }) })
     expect(await json(await get(stray.handler))).not.toHaveProperty("rowCount")
   })
 
-  it("omits the probe when no maxCount is configured", async () => {
+  it("counts with the bounded probe, one count at most, even when no maxCount is configured", async () => {
     const countUpTo = vi.fn(async () => 99)
     const free = setup({ countUpTo })
     expect((await get(free.handler)).status).toBe(200)
-    expect(countUpTo).not.toHaveBeenCalled()
+    expect(countUpTo).toHaveBeenCalledTimes(1)
+    expect(countUpTo).toHaveBeenCalledWith(undefined, 10_001, expect.anything())
   })
 })
 
@@ -734,11 +736,11 @@ describe("list hooks", () => {
   it("lets transformQuery merge into the query, or leave it untouched", async () => {
     const merged = setup({ options: { crud: { list: { transformQuery: async () => ({ query: { pageSize: 3 } }) } } } })
     await get(merged.handler, q({ page: "2" }))
-    expect(merged.find()[0]?.pagination).toEqual({ kind: "offset", page: 2, pageSize: 3, includeTotal: true })
+    expect(merged.find()[0]?.pagination).toEqual({ kind: "offset", page: 2, pageSize: 3 })
     for (const result of [undefined, {}, { query: undefined }]) {
       const untouched = setup({ options: { crud: { list: { transformQuery: async () => result } } } })
       expect((await get(untouched.handler, q({ page: "2" }))).status).toBe(200)
-      expect(untouched.find()[0]?.pagination).toEqual({ kind: "offset", page: 2, pageSize: 10, includeTotal: true })
+      expect(untouched.find()[0]?.pagination).toEqual({ kind: "offset", page: 2, pageSize: 10 })
     }
   })
 
@@ -819,7 +821,7 @@ describe("list caching", () => {
     expect((await get(handler, q({ page: "3" }))).status).toBe(200)
     expect(repo.findMany).toHaveBeenCalledTimes(2)
     const ctx = await contextFor("platform", "list")
-    const expected = buildKey("widgets", listCacheScope({ partition: `abac:${bundle.securityDigest}:scope-k`, scope: ctx.scope, scopeId: ctx.scopeId, cacheScopeKey: "scope-k" }), serializeCacheKeyPart({ type: "list", query: { page: 2, pageSize: 10 } }))
+    const expected = buildKey("widgets", listCacheScope({ partition: `abac:${bundle.securityDigest}:scope-k`, scope: ctx.scope, scopeId: ctx.scopeId, cacheScopeKey: "scope-k" }), serializeCacheKeyPart({ type: "list", query: { page: 2, pageSize: 10 }, total: { mode: "bounded", cap: 10_000 } }))
     expect(cache.reads.length).toBeGreaterThan(0)
     expect(cache.reads.some((read) => read.endsWith(`:${expected}`))).toBe(true)
     expect(buildReadTags).toHaveBeenCalled()

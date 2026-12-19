@@ -49,6 +49,7 @@ export function memoryPersistence(tables: Record<string, Row[]>, options: { read
     const created = {
       findById: vi.fn(async (id: string) => { calls.push({ entity: entity.name, method: "findById" }); return (tables[entity.name] ?? []).find((row) => row[pk] === id) ?? null }),
       findOneWhere: vi.fn(async (filter: PredicateNode) => { calls.push({ entity: entity.name, method: "findOneWhere", filter }); return select(entity.name, filter)[0] ?? null }),
+      countUpTo: vi.fn(async (filter: PredicateNode | undefined, limit: number) => Math.min(select(entity.name, filter).length, limit)),
       findMany: vi.fn(async (query?: { filter?: PredicateNode; sort?: Array<{ field: string; direction: string }>; pagination?: { page?: number; pageSize?: number } }) => {
         calls.push({ entity: entity.name, method: "findMany", ...(query?.filter ? { filter: query.filter } : {}), ...(query?.sort ? { sort: query.sort } : {}), ...(query?.pagination ? { pagination: query.pagination } : {}) })
         const rows = select(entity.name, query?.filter)

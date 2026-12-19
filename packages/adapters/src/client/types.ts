@@ -128,6 +128,11 @@ export interface CrudDefaultListQuery {
   readonly cursor?: string
   readonly before?: string
   readonly limit?: number
+  /**
+   * How much to count for an offset page: `none` skips the count and answers `pageInfo.hasNextPage` instead of `rowCount`.
+   * A request can only lower the route's setting (`exact`, then `bounded`, then `none`); a higher value is ignored.
+   */
+  readonly total?: "exact" | "bounded" | "none"
 }
 
 /**
@@ -146,14 +151,26 @@ export interface CrudCursorPageInfo {
   readonly hasPreviousPage: boolean
 }
 
+/** The paging state of an offset page that ran no count (`total: "none"`): whether a page exists on either side. */
+export interface CrudOffsetPageInfo {
+  readonly kind: "offset"
+  readonly hasNextPage: boolean
+  readonly hasPreviousPage: boolean
+}
+
 export interface CrudPage<TRow, TRelations extends object = object> {
   readonly rows: readonly CrudRecordWith<TRow, TRelations>[]
-  /** Offset pages only. */
+  /** Offset pages only: the matching rows, at most the route's `totalCap` when the total is bounded (see `rowCountCapped`). Absent when the page ran no count (`total: "none"`). */
   readonly rowCount?: number
+  /** A bounded total: `true` when more rows match than `rowCount` counted, so `rowCount` is a lower bound. */
+  readonly rowCountCapped?: boolean
   readonly page: number
   readonly pageSize: number
-  /** Cursor paging state; present on a route that paginates by cursor. Pass `endCursor` as `cursor` for the next page and `startCursor` as `before` for the previous one. */
-  readonly pageInfo?: CrudCursorPageInfo
+  /**
+   * Cursor paging state on a route that paginates by cursor (pass `endCursor` as `cursor` for the next page and `startCursor`
+   * as `before` for the previous one), or the next-page state of an offset page that ran no count.
+   */
+  readonly pageInfo?: CrudCursorPageInfo | CrudOffsetPageInfo
 }
 
 /** The body of a create or update the caller may not read back: the write was applied. */

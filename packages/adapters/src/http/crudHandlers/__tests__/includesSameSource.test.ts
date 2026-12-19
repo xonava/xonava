@@ -29,6 +29,7 @@ function source(label: string, calls: Array<{ source: string; entity: string; pl
     dialect: "test",
     capabilities: { interactiveTransactions: true, atomicBatch: false, returningInsert: true, readSessions: false, jsonQueries: false, exactDecimal: false, persistentConnection: false, maxPageSize: 100 },
     repository: (entity: EntityDescriptor<unknown>) => ({
+      countUpTo: vi.fn(async () => 1),
       findMany: vi.fn(async (plan: Record<string, unknown>) => {
         calls.push({ source: label, entity: entity.name, plan })
         const rows = entity.name === "iss_root" ? [{ id: "r1", tenantId: "tenant-1", name: "root" }] : [{ id: "c1", tenantId: "tenant-1", parentId: "r1", name: "child" }]

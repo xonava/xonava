@@ -105,6 +105,12 @@ describe("strict query plan runtime validation", () => {
   it("accepts the opt-in total on offset pagination only, as a boolean", () => {
     expect(() => validateQueryPlan({ pagination: { kind: "offset", page: 1, pageSize: 10, includeTotal: true } })).not.toThrow()
     expect(() => validateQueryPlan({ pagination: { kind: "offset", page: 1, pageSize: 10, includeTotal: false } })).not.toThrow()
+    expect(() => validateQueryPlan({ pagination: { kind: "offset", page: 1, pageSize: 10, probeNextPage: true } })).not.toThrow()
+    expect(() => validateQueryPlan({ pagination: { kind: "offset", page: 1, pageSize: 10, includeTotal: true, probeNextPage: false } })).not.toThrow()
+    for (const probeNextPage of ["yes", 1, null]) {
+      expect(() => validateQueryPlan(malformed({ pagination: { kind: "offset", page: 1, pageSize: 10, probeNextPage } }))).toThrow(/probeNextPage must be a boolean/)
+    }
+    expect(() => validateQueryPlan(malformed({ pagination: { kind: "cursor", after: "token", limit: 10, probeNextPage: true } }))).toThrow(/unknown field/i)
     for (const includeTotal of ["yes", 1, null]) {
       expect(() => validateQueryPlan(malformed({ pagination: { kind: "offset", page: 1, pageSize: 10, includeTotal } }))).toThrow(/includeTotal must be a boolean/)
     }
