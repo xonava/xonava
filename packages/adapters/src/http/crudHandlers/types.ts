@@ -152,6 +152,8 @@ export interface CrudOptions<
   filterFieldMeta?: Record<string, FilterFieldMeta>
   listDefaults?: ListDefaults
   pagination?: ListPaginationConfig
+  /** Declared by the entity: how the list reads rows under an ABAC bundle (projection pushdown). Absent: full rows. */
+  list?: import("@xonava/core/entity").EntityListReadConfig
   optimisticConcurrency?: OptimisticConcurrencyConfig<TRow>
   /**
    * Generic-update settings. `protectedFields` reserves entity fields for

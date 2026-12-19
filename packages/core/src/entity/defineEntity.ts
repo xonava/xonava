@@ -23,6 +23,7 @@ import { ENTITY_DEFINITION_BRAND, registerEntityDefinition } from "./brands"
 import type { EntityIncludeAllowlist, EntityRelations, IncludeBudget, NoIncludes, NoRelations } from "./relations"
 import type { EntityPublicReadConfig } from "./publicRead"
 import type { EntityPaginationConfig } from "./pagination"
+import type { EntityListReadConfig } from "./listRead"
 
 export type CrudRouteKey = "list" | "detail" | "create" | "update" | "delete"
 
@@ -261,6 +262,12 @@ moduleKey: string
    */
   pagination?: EntityPaginationConfig
   /**
+   * How the list route reads rows under an ABAC bundle: `list: { abacProjection: "pushdown" }` reads only the columns a
+   * request's `fields` and the field-visibility policies need, and returns the same response. Additive: without it the list
+   * reads full rows, as before. See `docs/spec/query.md`.
+   */
+  list?: EntityListReadConfig
+  /**
    * The read consistency classes each HTTP read route accepts through the `consistency` query parameter, the floor on a
    * `bounded-stale` request's `maxLagMs`, and whether a bounded-stale read may fall back to the primary. Additive: a route
    * left undeclared accepts `strong`, `session` and `eventual`, as before.
@@ -323,6 +330,7 @@ export interface EntityDefinition<
   filterFieldMeta?: Record<string, FilterFieldMeta>
   listDefaults?: EntityListDefaults
   pagination?: EntityPaginationConfig
+  list?: EntityListReadConfig
   readConsistency?: EntityReadConsistencyConfig
   optimisticConcurrency?: EntityOptimisticConcurrencyConfig<TRow>
   lifecycle: EntityLifecyclePolicy<TRow>
@@ -484,6 +492,7 @@ export function defineEntity<
     ...(input.filterFieldMeta !== undefined ? { filterFieldMeta: cloneAndFreezeDefinition(input.filterFieldMeta) } : {}),
     ...(input.listDefaults !== undefined ? { listDefaults: cloneAndFreezeDefinition(input.listDefaults) } : {}),
     ...(input.pagination !== undefined ? { pagination: cloneAndFreezeDefinition(input.pagination) } : {}),
+    ...(input.list !== undefined ? { list: cloneAndFreezeDefinition(input.list) } : {}),
     ...(input.readConsistency !== undefined ? { readConsistency: cloneAndFreezeDefinition(input.readConsistency) } : {}),
     ...(input.optimisticConcurrency !== undefined ? { optimisticConcurrency: cloneAndFreezeDefinition(input.optimisticConcurrency) } : {}),
     lifecycle: cloneAndFreezeDefinition(input.lifecycle ?? { kind: "hard-delete" }),
