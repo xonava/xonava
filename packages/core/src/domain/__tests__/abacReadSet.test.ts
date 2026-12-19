@@ -110,6 +110,12 @@ describe("resolveAbacReadSet", () => {
     expect(resolve([...policies], [...requested])).toEqual({ kind: "full", reason })
   })
 
+  it("reads everything for a name that is not a string even when a column has that spelling", () => {
+    const numeric = { ...columns, 5: {} }
+    expect(resolveAbacReadSet({ policies: [], moduleKey: "m", columns: numeric, requested: [5 as never], required: [] })).toEqual({ kind: "full", reason: "unknown-column" })
+    expect(resolveAbacReadSet({ policies: [], moduleKey: "m", columns: numeric, requested: ["name"], required: [5 as never] })).toEqual({ kind: "full", reason: "unknown-column" })
+  })
+
   it("reads everything when a required column is not a column", () => {
     expect(resolve([], ["name"], ["id", "ghost"])).toEqual({ kind: "full", reason: "unknown-column" })
   })

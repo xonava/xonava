@@ -24,7 +24,8 @@ describe("assertEntityListRead", () => {
 
   it("refuses a declaration that is not a plain object or has unknown keys", () => {
     for (const bad of [null, "pushdown", [], 1, Object.create({ abacProjection: "pushdown" }) as unknown]) refuse(bad, "list must be an object")
-    refuse({ abacProjectoin: "pushdown" }, 'unknown key "abacProjectoin"')
+    refuse({ abacProjectoin: "pushdown" }, 'unknown key "abacProjectoin". Allowed: abacProjection, projectResultReads. Fix: remove "abacProjectoin" from list.')
+    expect(() => assertEntityListRead(base(), Object.assign(Object.create(null) as object, { abacProjection: "pushdown" }))).not.toThrow()
   })
 
   it("refuses anything but pushdown or full, so a typo never silently reads full or narrow", () => {
@@ -40,7 +41,7 @@ describe("assertEntityListRead", () => {
     refuse({ projectResultReads: "name" }, "projectResultReads must be an array")
     refuse({ projectResultReads: ["nope"] }, '"nope", which is not a field of the entity')
     refuse({ projectResultReads: ["toString"] }, '"toString", which is not a field of the entity')
-    refuse({ projectResultReads: [1] }, "which is not a field of the entity")
+    refuse({ projectResultReads: [1] }, "which is not a field of the entity", base({ fields: { ...fields, 1: {} } }))
     refuse({ projectResultReads: ["name", "name"] }, "lists a field twice")
   })
 })

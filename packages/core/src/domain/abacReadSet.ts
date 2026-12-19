@@ -92,7 +92,6 @@ export interface AbacReadSetArgs {
 export function resolveAbacReadSet(args: AbacReadSetArgs): AbacReadSetResult {
   try {
     if (args.requested.length === 0) return { kind: "full", reason: "no-projection" }
-    if (!Array.isArray(args.policies)) return { kind: "full", reason: "unresolved-condition" }
     const names = new Set<string>([...args.requested, ...args.required])
     for (const policy of selectFieldReadPolicies(args.policies, args.moduleKey)) {
       if (!collectPredicateFields(policy.compiledConditions, names)) return { kind: "full", reason: "unresolved-condition" }

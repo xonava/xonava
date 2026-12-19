@@ -25,10 +25,8 @@ export interface EntityListReadValidationInput {
   readonly hasProjectResult: boolean
 }
 
-const LIST_READ_KEYS = ["abacProjection", "projectResultReads"]
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false
+  if (typeof value !== "object" || value === null) return false
   const prototype = Object.getPrototypeOf(value)
   return prototype === Object.prototype || prototype === null
 }
@@ -37,8 +35,9 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 export function assertEntityListRead(input: EntityListReadValidationInput, list: unknown): void {
   if (list === undefined) return
   const where = `Entity "${input.entityName}" list`
+  const allowed = ["abacProjection", "projectResultReads"]
   if (!isPlainObject(list)) throw new ConfigurationError(`${where} must be an object. Fix: declare list as { abacProjection: "pushdown" }.`)
-  for (const key of Object.keys(list)) if (!LIST_READ_KEYS.includes(key)) throw new ConfigurationError(`${where} has unknown key "${key}". Allowed: ${LIST_READ_KEYS.join(", ")}. Fix: remove "${key}" from list.`)
+  for (const key of Object.keys(list)) if (!allowed.includes(key)) throw new ConfigurationError(`${where} has unknown key "${key}". Allowed: ${allowed.join(", ")}. Fix: remove "${key}" from list.`)
   if (!input.routes.list) throw new ConfigurationError(`${where} is declared but the entity disables the list route, so it could never apply. Fix: enable the list route or remove list.`)
   if (list.abacProjection !== undefined && list.abacProjection !== "pushdown" && list.abacProjection !== "full") {
     throw new ConfigurationError(`${where}.abacProjection must be "pushdown" or "full". Fix: set abacProjection to "pushdown" or "full".`)
