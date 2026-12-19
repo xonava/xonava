@@ -304,6 +304,15 @@ None at present.
   declared with explicit row type arguments alone needs the override type argument on the read (see
   [typed relations](spec/relations.md#typed-relations)).
 
+### Projection pushdown on ABAC lists (0.9, opt-in)
+
+- `list: { abacProjection: "pushdown" }` narrows the read only for a request that names `fields`; a list without `fields` reads every column, as before.
+- It applies to the offset and cursor list routes under an ABAC bundle. A route without a bundle already pushed `fields` down.
+- A `crud.list.projectResult` hook forces a full read unless the entity declares `list.projectResultReads`. A hook that reads a column it did not declare sees it missing (the rows carry the requested fields, the declared columns and the columns the read needs), so declare every column the hook reads.
+- The tenant field is always read (the tenant-scoped persistence verifies every row) and stripped from the response when it was not requested.
+- D1 bills by rows read, not columns, so pushdown does not change its bill; it still narrows decoding and transfer.
+- Making pushdown the default is decided after the parity evidence of 0.9 is in, not in 0.9.
+
 ## Jobs and schedules
 
 - **Reservation versus start.** A claim only reserves a job; the attempt counts when the dispatcher calls `start`
