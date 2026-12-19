@@ -22,6 +22,17 @@ export const FIELD_READ_DEFAULT_KEY = "*"
 const RESTRICTIVENESS: Record<FieldReadMode, number> = { allow: 0, mask: 1, omit: 2 }
 
 /**
+ * The policies whose conditions {@link resolveFieldReadOverrides} evaluates against a record: this module's read policies
+ * that carry `fieldAccess.read`. It is the one definition of that set; `resolveAbacReadSet` names the columns those
+ * conditions read from the same function, so the two cannot drift apart.
+ */
+export function selectFieldReadPolicies(policies: readonly NormalizedAbacPolicy[], moduleKey: string): NormalizedAbacPolicy[] {
+  return policies
+    .filter((policy) => policy.moduleKey === moduleKey && policy.payload.actions.includes("read"))
+    .filter((policy) => policy.payload.fieldAccess?.read)
+}
+
+/**
  * Resolve conditional field-read overrides against a TRUSTED record. The
  * record passed here must be the durable authorized row, never hook-controlled
  * or enriched data, so a representation hook cannot rewrite the attributes that
@@ -34,9 +45,7 @@ export function resolveFieldReadOverrides(args: {
   moduleKey: string
   record: Record<string, unknown>
 }): Record<string, FieldReadOverride> {
-  const matches = args.policies
-    .filter((policy) => policy.moduleKey === args.moduleKey && policy.payload.actions.includes("read"))
-    .filter((policy) => policy.payload.fieldAccess?.read)
+  const matches = selectFieldReadPolicies(args.policies, args.moduleKey)
     // A deny whose condition is UNKNOWN (NULL attribute) still hides its
     // fields, matching the three-valued query scope; an UNKNOWN allow grants
     // nothing.

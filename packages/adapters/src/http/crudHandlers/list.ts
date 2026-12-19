@@ -26,6 +26,7 @@ import { assertDurablePredicate, assertReadSourceSelection, reportReadSourceSele
 import type { ReadSourceReport } from "@xonava/core/query"
 import { applyReadSourceHeaders, READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAMETER, resolveRequestedReadConsistency } from "./readConsistency"
 import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess } from "./publicRead"
+import { resolveListAbacProjection } from "./listAbacProjection"
 import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
 import { defaultListQuerySchema, type CrudOptions, type CrudShared, type ReadQuery, type SelectableRow } from "./types"
 import { assertCursorBinding, assertStableCursorSort, compileQueryBudget, decodeCursor, encodeCursor, validateQueryPlan, type CursorPageInfo, type CursorPayloadV1, type ProjectionSpec } from "@xonava/core/query"
@@ -59,6 +60,11 @@ function parseProjection(raw: string | undefined): ProjectionSpec | undefined {
 function applyProjection(row: SelectableRow, projection: ProjectionSpec | undefined): SelectableRow {
   if (!projection) return row
   return Object.fromEntries(projection.fields.filter(field => Object.hasOwn(row, field)).map(field => [field, row[field]]))
+}
+
+/** The sort fields of a resolved sort; undefined when the sort is invalid (the read then reports its own error and a full read is kept). */
+function safeSortFields(resolve: () => { field: string }[] | undefined): string[] | undefined {
+  try { return (resolve() ?? []).map((item) => item.field) } catch { return undefined }
 }
 
 const STALE_CURSOR_MESSAGE = "Cursor is no longer valid; restart from the first page"
@@ -174,6 +180,13 @@ export function createListHandler<
       const effectiveSearchableColumns = effectiveAllowlist(options.searchableColumns, queryDenials?.search).filter((field) => !outsideProjection(field))
       const effectiveSortableColumns = effectiveAllowlist(options.sortableColumns, queryDenials?.sort).filter((field) => !outsideProjection(field))
       const defaultSortFields = (shared.resolveDefaultSort() ?? []).map((item) => item.field)
+      const resolveSort = (sorting: string | undefined) =>
+        parseSortString(sorting, {
+          allowedFields: effectiveSortableColumns,
+          ...(queryLimits?.maxSortJsonBytes !== undefined ? { maxBytes: queryLimits.maxSortJsonBytes } : {}),
+        }) ?? shared.resolveDefaultSort()
+      // Set once the query is final, before the cache key is built: the columns a pushed-down read fetches (undefined: a full read).
+      let abacReadSet: readonly string[] | undefined
       const rawQuery = parseUniqueQueryParameters(request)
       // `include` is not a list-query field: it is read here, validated against the route's allowlist, and kept out of
       // the (possibly strict) list-query schema.
@@ -267,11 +280,7 @@ export function createListHandler<
           }
           const conjuncts = [...mandatory, ...(search ? [search] : [])]
           const filter: PredicateNode | undefined = conjuncts.length > 1 ? Predicate.and(...conjuncts) : conjuncts[0]
-          const sort =
-            parseSortString(input.query.sorting, {
-              allowedFields: effectiveSortableColumns,
-              ...(queryLimits?.maxSortJsonBytes !== undefined ? { maxBytes: queryLimits.maxSortJsonBytes } : {}),
-            }) ?? shared.resolveDefaultSort()
+          const sort = resolveSort(input.query.sorting)
           const cursorConfig = options.pagination?.strategy === "cursor" ? options.pagination : undefined
           let cursorPayload: CursorPayloadV1 | undefined
           let cursorBindings: Pick<CursorPayloadV1, "routeHash" | "queryHash" | "scopeHash" | "sortHash"> | undefined
@@ -322,7 +331,7 @@ export function createListHandler<
           if (requestedProjection && requestedProjection.fields.some(field => !isEntityField(field) || outsideProjection(field) || queryDenials?.filter.includes(field) || queryDenials?.search.includes(field) || queryDenials?.sort.includes(field))) throw new ValidationError("projection contains a forbidden, hidden, or non-queryable field")
           const repositoryProjection = requestedProjection && !abacBundle && typeof options.crud?.list?.projectResult !== "function"
             ? { fields: [...new Set([...requestedProjection.fields, ...(cursorConfig ? (sort ?? []).map(item => item.field) : [])])] }
-            : undefined
+            : abacReadSet ? { fields: [...abacReadSet] } : undefined
           const listRepository = internalRepositoryForDescriptor(operation.persistence, entity)
           const maxCount = queryLimits?.maxCount
           if (maxCount !== undefined) {
@@ -507,6 +516,18 @@ export function createListHandler<
         throw new ValidationError(`Sorting JSON exceeds the maximum of ${maxSortBytes} UTF-8 bytes`)
       }
 
+      abacReadSet = resolveListAbacProjection({
+        config: options.list,
+        policies: abacBundle?.policies,
+        moduleKey: options.moduleKey,
+        columns: entityFields,
+        primaryKey: entity.primaryKey ?? "id",
+        versionField: entity.versionField,
+        requested: (() => { try { return parseProjection(validatedTransformedQuery.fields)?.fields } catch { return undefined } })(),
+        cursorSortFields: options.pagination?.strategy === "cursor" ? safeSortFields(() => resolveSort(validatedTransformedQuery.sorting)) : [],
+        includeKeys: includePlan?.nodes.map((node) => node.localKey) ?? [],
+        hasProjectResult: typeof options.crud?.list?.projectResult === "function",
+      })
       const resolveList = () =>
         runOperation<{ query: ReadQuery }, ListReadResult<SelectableRow>>({
           operation: readEnvironment,
@@ -534,7 +555,8 @@ export function createListHandler<
               buildKey(
                 options.cache.keyPrefix,
                 listCacheScope({ partition: cachePartition.partition, scope: requestContext.scope, scopeId: requestContext.scopeId, cacheScopeKey: readScope.cacheScopeKey }),
-                serializeCacheKeyPart({ type: "list", query: validatedTransformedQuery })
+                // A pushed-down page is keyed by the columns it was read with, so it is never served to a request that reads more.
+                serializeCacheKeyPart({ type: "list", query: validatedTransformedQuery, ...(abacReadSet ? { readSet: abacReadSet } : {}) })
               ),
               resolveList,
               shared.buildReadTags(requestContext)

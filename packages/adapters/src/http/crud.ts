@@ -174,6 +174,7 @@ function crudOptionsFor(
      sortableColumns: [...compiled.compiledQuery.sortableFields],
       ...(compiled.filterFieldMeta ? { filterFieldMeta: compiled.filterFieldMeta } : {}),
       ...(compiled.listDefaults ? { listDefaults: compiled.listDefaults } : {}),
+      ...(compiled.list ? { list: compiled.list } : {}),
       ...(compiled.readConsistency ? { readConsistency: compiled.readConsistency } : {}),
       ...(runtime.resolveReadPersistence ? { resolveReadPersistence: runtime.resolveReadPersistence } : {}),
       ...(compiled.optimisticConcurrency ? { optimisticConcurrency: compiled.optimisticConcurrency } : {}),
