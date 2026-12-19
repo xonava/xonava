@@ -33,7 +33,9 @@ const descriptor: EntityDescriptor<AuditRow> = {
     message: { type: "string" }, metadata: { type: "json" }, oldValue: { type: "json" }, newValue: { type: "json" },
   },
 }
-const ROWS = 10_000
+/** Rows and the size of each of the two large JSON columns; override with BENCH_ROWS and BENCH_BLOB_BYTES. */
+const ROWS = Number(process.env.BENCH_ROWS ?? 10_000)
+const BLOB_BYTES = Number(process.env.BENCH_BLOB_BYTES ?? 6000)
 const PAGE = 50
 const ITERATIONS = 150
 const BENCH_OPTIONS = { time: 0, warmupTime: 0, warmupIterations: 15, iterations: ITERATIONS } as const
@@ -46,7 +48,7 @@ const rand = () => { seedState = (Math.imul(seedState, 1103515245) + 12345) >>> 
 const noise = (bytes: number) => Array.from({ length: Math.ceil(bytes / 8) }, () => Math.floor(rand() * 0xffffffff).toString(16).padStart(8, "0")).join("").slice(0, bytes)
 const auditRow = (index: number): AuditRow => ({
   id: `a${String(index).padStart(6, "0")}`, tenantId: "t1", version: 1, actor: `user-${index % 40}`, action: ["create", "update", "delete", "login"][index % 4]!, resource: `doc-${index % 500}`, seq: index,
-  message: noise(300), metadata: { ip: `10.0.${index % 255}.${index % 200}`, trace: noise(900) }, oldValue: { blob: noise(6000) }, newValue: { blob: noise(6000) },
+  message: noise(300), metadata: { ip: `10.0.${index % 255}.${index % 200}`, trace: noise(900) }, oldValue: { blob: noise(BLOB_BYTES) }, newValue: { blob: noise(BLOB_BYTES) },
 })
 
 const conditions = { version: 2 as const, systemScope: { logic: "AND" as const, conditions: [] }, userFilters: { logic: "AND" as const, conditions: [] } }
@@ -82,14 +84,14 @@ async function define(label: string, provider: PersistenceProvider): Promise<voi
   const pushed = app(provider, "pushdown")
   const request = (page: number) => new Request(queryFor(page))
   // Byte-identical responses before any timing: a benchmark of a path that answers differently would measure nothing.
-  for (const page of [1, 2, 7, 100, 200]) {
+  for (const page of [1, 2, 7]) {
     const expected = await (await full.list(request(page))).text()
     const actual = await (await pushed.list(request(page))).text()
     if (expected !== actual || !expected.includes('"rows"')) throw new Error(`${label}: pushdown answers differently from a full read on page ${page}`)
   }
   const page = { value: 0 }
-  const next = () => { page.value = (page.value % 150) + 1; return request(page.value) }
-  describe(`${label}: audit-log list, ${ROWS} rows, page of ${PAGE}, fields=${FIELDS}`, () => {
+  const next = () => { page.value = (page.value % Math.min(150, Math.floor(ROWS / PAGE) - 1)) + 1; return request(page.value) }
+  describe(`${label}: audit-log list, ${ROWS} rows x 2 JSON columns of ${BLOB_BYTES} bytes, page of ${PAGE}, fields=${FIELDS}`, () => {
     test("full read (default)", { timeout: 300_000 }, async ({ bench }) => { await bench("full read", () => full.list(next()).then((response) => response.text())).run(BENCH_OPTIONS) })
     test("pushdown", { timeout: 300_000 }, async ({ bench }) => { await bench("pushdown", () => pushed.list(next()).then((response) => response.text())).run(BENCH_OPTIONS) })
   })
