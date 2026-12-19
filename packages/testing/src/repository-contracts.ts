@@ -90,6 +90,33 @@ export function runRepositoryContractTests(
       expect(beyond.rowCount).toBe(3)
     })
 
+    it("Offset pages with probeNextPage report whether a page follows, without a total or the probe row", async () => {
+      for (let i = 0; i < 5; i++) await repo.insert({ id: `probe-row-${i}`, name: "probe-set", value: i })
+      await repo.insert({ id: "probe-other", name: "probe-other", value: 9 })
+      const filter = Predicate.eq("name", "probe-set")
+      const plan = (page: number) => ({ filter, pagination: { kind: "offset" as const, page, pageSize: 2, probeNextPage: true } })
+      const first = await repo.findMany(plan(1))
+      expect(first.rows).toHaveLength(2)
+      expect(first.rowCount).toBeUndefined()
+      expect(first.pageInfo).toMatchObject({ kind: "offset", hasNextPage: true, hasPreviousPage: false })
+      // The next-to-last page still has a next page; the last page, holding exactly the remainder, has none.
+      const nextToLast = await repo.findMany(plan(2))
+      expect(nextToLast.rows).toHaveLength(2)
+      expect(nextToLast.pageInfo).toMatchObject({ hasNextPage: true, hasPreviousPage: true })
+      const last = await repo.findMany(plan(3))
+      expect(last.rows).toHaveLength(1)
+      expect(last.pageInfo).toMatchObject({ hasNextPage: false, hasPreviousPage: true })
+      const beyond = await repo.findMany(plan(9))
+      expect(beyond.rows).toHaveLength(0)
+      expect(beyond.pageInfo).toMatchObject({ hasNextPage: false, hasPreviousPage: true })
+      // A page filled exactly to the end has no next page.
+      const exact = await repo.findMany({ filter, pagination: { kind: "offset", page: 1, pageSize: 5, probeNextPage: true } })
+      expect(exact.rows).toHaveLength(5)
+      expect(exact.pageInfo).toMatchObject({ hasNextPage: false })
+      // Without the probe an offset page carries no page info.
+      expect((await repo.findMany({ filter, pagination: { kind: "offset", page: 1, pageSize: 2 } })).pageInfo).toBeUndefined()
+    })
+
     it("CountUpTo, when offered, counts at most the limit under the given filter", async () => {
       if (!repo.countUpTo) return
       for (let i = 0; i < 4; i++) await repo.insert({ id: `bounded-row-${i}`, name: "bounded-set", value: i })

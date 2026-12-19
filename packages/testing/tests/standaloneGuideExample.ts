@@ -247,6 +247,7 @@ export function inMemoryAnnouncements(seed: Announcement[]) {
   const repository = {
     findById: async (id: string) => rows.get(id) ?? null,
     findOneWhere: async (filter: PredicateNode) => select(filter)[0] ?? null,
+    countUpTo: async (filter: PredicateNode | undefined, limit: number) => Math.min(select(filter).length, limit),
     findMany: async ({ filter }: { filter?: PredicateNode }) => ({ rows: select(filter), rowCount: select(filter).length, page: 1, pageSize: 20 }),
     insert: async (row: Announcement) => { rows.set(row.id, { ...row }); return { ...row } },
     update: async (id: string, patch: Partial<Announcement>) => {

@@ -29,7 +29,7 @@ describe("consistency parameters", () => {
     expect(named(document, "/orders/{id}", "consistency")!.schema).toEqual({ type: "string", enum: ["bounded-stale", "eventual"] })
     expect(named(document, "/orders", "maxLagMs")).toMatchObject({ in: "query", required: false, schema: { type: "integer", minimum: 1500, maximum: 7 * 24 * 60 * 60 * 1000 } })
     expect(named(document, "/orders/{id}", "maxLagMs")).toMatchObject({ schema: { type: "integer", minimum: 200, maximum: 7 * 24 * 60 * 60 * 1000 } })
-    expect(params(document, "/orders").map((entry) => entry.name)).toEqual(["consistency", "fields", "filters", "maxLagMs", "page", "pageSize", "sorting"])
+    expect(params(document, "/orders").map((entry) => entry.name)).toEqual(["consistency", "fields", "filters", "maxLagMs", "page", "pageSize", "sorting", "total"])
     expect(params(document, "/orders/{id}").map((entry) => entry.name)).toEqual(["id", "consistency", "maxLagMs"])
   })
 

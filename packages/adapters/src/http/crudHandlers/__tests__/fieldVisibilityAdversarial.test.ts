@@ -77,6 +77,7 @@ function makeShared(config: {
     dialect: "test",
     capabilities: {} as PersistenceProvider["capabilities"],
     repository: () => ({
+      countUpTo: async () => 1,
       findMany: async () => ({ rows: [DURABLE_ROW], rowCount: 1, page: 1, pageSize: 10 }),
       findById: async () => DURABLE_ROW,
       findOneWhere: async () => DURABLE_ROW,

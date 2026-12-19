@@ -1,5 +1,5 @@
 import { ConfigurationError } from "@xonava/core/domain"
-import { assertPublicReadIncludes, isCompiledEntityDefinition, resolveIncludeAllowlist, type IncludeRoute, type RelationTargetDefinition } from "@xonava/core/entity"
+import { assertPublicReadIncludes, DEFAULT_LIST_MAX_OFFSET, isCompiledEntityDefinition, resolveIncludeAllowlist, type IncludeRoute, type RelationTargetDefinition } from "@xonava/core/entity"
 import { readConsistencyRouteFor } from "../http/crudHandlers/publicRead"
 import { MAX_BOUNDED_STALE_LAG_MS } from "@xonava/core/query"
 import { MAX_LIST_PAGE } from "../http/crudHandlers/types"
@@ -134,13 +134,36 @@ function inputSchema(resource: OpenApiCrudResource, action: "create" | "update")
   }
 }
 
-/** The `properties` and `required` of a list page: an offset page reports `rowCount`, a cursor page reports `pageInfo` and never a total. */
+/**
+ * The `properties` and `required` of a list page: an offset page reports `rowCount` (and `rowCountCapped` when the total is
+ * bounded) or, when it ran no count, `pageInfo` with `hasNextPage`; a cursor page reports `pageInfo` and never a total.
+ */
 function listPageShape(resource: OpenApiCrudResource, rows: OpenApiJson): { properties: Mutable; required: string[] } {
   const rowsSchema: OpenApiJson = { type: "array", items: rows }
   const page: OpenApiJson = { type: "integer", minimum: 1 }
   const pageSize: OpenApiJson = { type: "integer", minimum: 1 }
   if (resource.definition.pagination?.strategy !== "cursor") {
-    return { properties: { rows: rowsSchema, rowCount: { type: "integer", minimum: 0, description: "The total number of matching rows." }, page, pageSize }, required: ["rows", "page", "pageSize"] }
+    return {
+      properties: {
+        rows: rowsSchema,
+        rowCount: { type: "integer", minimum: 0, description: "The number of matching rows: all of them when the total is exact, at most the route's `totalCap` when it is bounded (see `rowCountCapped`). Absent when the page ran no count (`total=none`), which reports `pageInfo` instead." },
+        rowCountCapped: { type: "boolean", description: "Present with a bounded total: `true` when more rows match than `rowCount` counted, so `rowCount` is a lower bound." },
+        page,
+        pageSize,
+        pageInfo: {
+          type: "object",
+          description: "Present when the page ran no count (`total=none`): the page read one row past itself to learn whether another page follows.",
+          properties: {
+            kind: { const: "offset" },
+            hasNextPage: { type: "boolean" },
+            hasPreviousPage: { type: "boolean" },
+          },
+          required: ["kind", "hasNextPage", "hasPreviousPage"],
+          additionalProperties: false,
+        },
+      },
+      required: ["rows", "page", "pageSize"],
+    }
   }
   return {
     properties: {
@@ -193,8 +216,13 @@ function pagingParameters(definition: OpenApiCrudResource["definition"], publicL
   return [
     {
       name: "page", in: "query", required: false,
-      description: "The 1-based page number.",
+      description: `The 1-based page number. A page starting deeper than ${publicLimits === undefined ? `the route's \`maxOffset\` rows (${DEFAULT_LIST_MAX_OFFSET} unless the entity or the application sets another)` : `${publicLimits.maxOffset} rows`} is refused with 400; read deeper with a cursor route.`,
       schema: { type: "integer", minimum: 1, maximum: MAX_LIST_PAGE, default: 1 },
+    },
+    {
+      name: "total", in: "query", required: false,
+      description: "How much to count for this page, never more than the route is configured for: `exact` counts every match, `bounded` counts up to the route's `totalCap` and sets `rowCountCapped`, `none` runs no count and answers `pageInfo.hasNextPage` instead of `rowCount`. A value above the route's setting is ignored; an unknown value is refused with 400.",
+      schema: { type: "string", enum: ["exact", "bounded", "none"] },
     },
     {
       name: "pageSize", in: "query", required: false,

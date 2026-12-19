@@ -29,6 +29,7 @@ function makePersistence(): PersistenceProvider {
     dialect: "test",
     capabilities: {} as PersistenceProvider["capabilities"],
     repository: () => ({
+      countUpTo: async () => 1,
       findMany: async () => ({ rows: [{ id: "row-1", value: "v1" }], rowCount: 1, page: 1, pageSize: 10 }),
       findById: async () => ({ id: "row-1", value: "v1" }),
       findOneWhere: async () => ({ id: "row-1", value: "v1" }),

@@ -19,6 +19,7 @@ function fixture(scope: ExecutionScope) {
     findById: vi.fn(async (id: string) => rows.get(id) ?? null),
     findOneWhere: vi.fn(async (filter: PredicateNode) => select(filter)[0] ?? null),
     findMany: vi.fn(async ({ filter }: { filter?: PredicateNode }) => ({ rows: select(filter), rowCount: select(filter).length, page: 1, pageSize: 20 })),
+    countUpTo: vi.fn(async (filter: PredicateNode | undefined, limit: number) => Math.min(select(filter).length, limit)),
     deleteWhere: vi.fn(async (filter: PredicateNode) => {
       const matches = select(filter)
       for (const row of matches) rows.delete(row.id)
@@ -82,6 +83,7 @@ function platformFixture(options: { facts?: ReturnType<typeof vi.fn>; bundle?: "
     findById: vi.fn(async (id: string) => rows.find((row) => row.id === id) ?? null),
     insert: vi.fn(async (data: Announcement) => { rows.push({ ...data }); return { ...data } }),
     findOneWhere: vi.fn(async (filter: PredicateNode) => rows.find((row) => evaluatePredicate(row, filter)) ?? null),
+    countUpTo: vi.fn(async (filter: PredicateNode | undefined, limit: number) => Math.min(rows.filter((row) => !filter || evaluatePredicate(row, filter)).length, limit)),
     findMany: vi.fn(async ({ filter }: { filter?: PredicateNode }) => {
       const selected = rows.filter((row) => !filter || evaluatePredicate(row, filter))
       return { rows: selected, rowCount: selected.length, page: 1, pageSize: 20 }

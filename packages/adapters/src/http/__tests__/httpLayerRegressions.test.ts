@@ -20,10 +20,12 @@ function memoryPersistence(atomicBatch = false) {
   const rows = new Map<string, Row>()
   const select = (f?: PredicateNode) => [...rows.values()].filter(r => !f || evaluatePredicate(r, f))
   const findMany = vi.fn(async ({ filter }: { filter?: PredicateNode }) => ({ rows: select(filter), rowCount: select(filter).length, page: 1, pageSize: 20 }))
+  const countUpTo = vi.fn(async (filter: PredicateNode | undefined, limit: number) => Math.min(select(filter).length, limit))
   const repository = {
     findById: async (id: string) => rows.get(id) ?? null,
     findOneWhere: async (f: PredicateNode) => select(f)[0] ?? null,
     findMany,
+    countUpTo,
     insert: async (d: Row) => { rows.set(d.id, { ...d }); return { ...d } },
     updateOneWhereReturning: async (f: PredicateNode, p: Partial<Row>) => {
       const c = select(f)[0]

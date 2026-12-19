@@ -117,6 +117,7 @@ export function inMemoryCrudProvider(): PersistenceProvider & { rows: Map<string
   const repository = {
     findById: async (id: string) => rows.get(id) ?? null,
     findOneWhere: async (filter: PredicateNode) => select(filter)[0] ?? null,
+    countUpTo: async (filter: PredicateNode | undefined, limit: number) => Math.min(select(filter).length, limit),
     findMany: async (options: { filter?: PredicateNode; pagination?: { page?: number; pageSize?: number } } = {}) => {
       const all = select(options.filter)
       const page = options.pagination?.page ?? 1

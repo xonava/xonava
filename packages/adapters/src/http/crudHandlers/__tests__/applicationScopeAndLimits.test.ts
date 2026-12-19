@@ -17,6 +17,7 @@ function memoryPersistence() {
     findById: vi.fn(async (id: string) => rows.get(id) ?? null),
     findOneWhere: vi.fn(async (filter: PredicateNode) => select(filter)[0] ?? null),
     findMany: vi.fn(async ({ filter }: { filter?: PredicateNode }) => ({ rows: select(filter), rowCount: select(filter).length, page: 1, pageSize: 20 })),
+    countUpTo: vi.fn(async (filter: PredicateNode | undefined, limit: number) => Math.min(select(filter).length, limit)),
     insert: vi.fn(async (data: Row) => { rows.set(data.id, { ...data }); return { ...data } }),
     updateOneWhereReturning: vi.fn(async (filter: PredicateNode, patch: Partial<Row>) => {
       const current = select(filter)[0]

@@ -171,6 +171,24 @@ describe("MySQL repository findMany", () => {
     expect(asked.selects.map((select) => select.count)).toEqual([true, false])
   })
 
+  it("probeNextPage reads one row past the page, runs no COUNT, and reports whether a page follows without returning the probe row", async () => {
+    const more = capture(rows.slice(0, 3), 99)
+    const result = await more.repo.findMany!({ pagination: { kind: "offset", page: 2, pageSize: 2, probeNextPage: true } }) as { rows: unknown[] }
+    expect(result.rows).toHaveLength(2)
+    expect(result).toMatchObject({ page: 2, pageSize: 2, pageInfo: { kind: "offset", page: 2, pageSize: 2, hasNextPage: true, hasPreviousPage: true } })
+    expect(result).not.toHaveProperty("rowCount")
+    expect(more.selects.map((select) => select.count)).toEqual([false])
+    expect(more.page()).toMatchObject({ limit: 3, offset: 2 })
+    const last = capture(rows.slice(0, 2), 99)
+    expect(await last.repo.findMany!({ pagination: { kind: "offset", page: 1, pageSize: 2, probeNextPage: true } })).toMatchObject({ pageInfo: { hasNextPage: false, hasPreviousPage: false } })
+    const plain = capture(rows.slice(0, 2), 99)
+    expect(await plain.repo.findMany!({ pagination: { kind: "offset", page: 1, pageSize: 2 } })).not.toHaveProperty("pageInfo")
+    expect(plain.page()).toMatchObject({ limit: 2 })
+    const both = capture(rows.slice(0, 3), 7)
+    expect(await both.repo.findMany!({ pagination: { kind: "offset", page: 1, pageSize: 2, includeTotal: true, probeNextPage: true } })).toMatchObject({ rowCount: 7, pageInfo: { hasNextPage: true } })
+    expect(both.selects.map((select) => select.count)).toEqual([true, false])
+  })
+
   it("countUpTo issues a bounded SELECT 1 under the given filter", async () => {
     const f = build(() => [{ one: 1 }, { one: 1 }])
     expect(await f.repo.countUpTo!(Predicate.eq("score", 1), 5)).toBe(2)

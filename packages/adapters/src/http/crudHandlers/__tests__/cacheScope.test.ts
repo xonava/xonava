@@ -79,6 +79,7 @@ function makeShared(
     dialect: "test",
     capabilities: {} as PersistenceProvider["capabilities"],
     repository: () => ({
+      countUpTo: async () => 1,
       findMany: async () => {
         calls.list += 1
         return {
