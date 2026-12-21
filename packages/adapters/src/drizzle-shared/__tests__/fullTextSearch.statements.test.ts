@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest"
 import { PgDialect, pgSchema, pgTable, text } from "drizzle-orm/pg-core"
 import type { SQL } from "drizzle-orm"
-import { createFullTextSearchPort, fullTextSearchIndexSql, prefixSearchIndexSql } from "../fullTextSearch"
-import { createPgFullTextSearchPort } from "../../drizzle-pg/fullTextSearch"
-import { createMySqlFullTextSearchPort } from "../../drizzle-mysql/fullTextSearch"
-import { createD1FullTextSearchPort } from "../../drizzle-d1/fullTextSearch"
+import { createFullTextSearchPort, driverRows, fullTextSearchIndexSql, prefixSearchIndexSql } from "../fullTextSearch"
+import { createPgFullTextSearchPort, pgFullTextIndexSql, pgPrefixSearchIndexSql } from "../../drizzle-pg/fullTextSearch"
+import { createMySqlFullTextSearchPort, mySqlFullTextIndexSql, mySqlPrefixSearchIndexSql } from "../../drizzle-mysql/fullTextSearch"
+import { createD1FullTextSearchPort, d1FullTextIndexSql, d1PrefixSearchIndexSql } from "../../drizzle-d1/fullTextSearch"
 
 const docs = pgTable("docs", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), title: text("title"), body: text("body") })
 const entity = { definition: { name: "doc" }, table: docs, columnMap: { id: docs.id, tenantId: docs.tenantId, title: docs.title, body: docs.body } }
@@ -86,5 +86,26 @@ describe("adapter ports read each driver's result shape", () => {
     expect((await d1.search(request)).hits.map((h) => h.id)).toEqual(["a"])
     const nothing = createPgFullTextSearchPort({ execute: async () => null }, entity, { portKey: "p", fields: ["title", "body"] })
     expect((await nothing.search(request)).hits).toEqual([])
+  })
+})
+
+describe("driver rows and per-adapter statements", () => {
+  it("reads every shape a driver returns and nothing else", () => {
+    const rows = [{ id: "a" }]
+    expect(driverRows(rows)).toBe(rows)
+    expect(driverRows([rows, []])).toBe(rows)
+    expect(driverRows({ rows })).toBe(rows)
+    expect(driverRows([[], []])).toEqual([])
+    expect(driverRows({ rows: "x" })).toEqual([])
+    expect(driverRows(undefined)).toEqual([])
+    expect(driverRows(null)).toEqual([])
+  })
+  it("each adapter emits its own dialect", () => {
+    expect(pgFullTextIndexSql(entity, { fields: ["title"] })[0]).toContain("USING GIN")
+    expect(mySqlFullTextIndexSql(entity, { fields: ["title"] })[0]).toContain("CREATE FULLTEXT INDEX")
+    expect(d1FullTextIndexSql(entity, { fields: ["title"] })[0]).toContain("USING fts5")
+    expect(pgPrefixSearchIndexSql(entity, { fields: ["title"] })[0]).toContain("text_pattern_ops")
+    expect(mySqlPrefixSearchIndexSql(entity, { fields: ["title"] })[0]).toContain("(191)")
+    expect(d1PrefixSearchIndexSql(entity, { fields: ["title"] })[0]).toBe('CREATE INDEX IF NOT EXISTS "docs_title_prefix_idx" ON "docs" ("title");')
   })
 })

@@ -126,6 +126,12 @@ export function prefixSearchIndexSql(dialect: FullTextDialect, entity: FullTextS
   })
 }
 
+/** The rows of a driver result: an array, the `rows` of a node-postgres result, or the first element of a mysql2 `[rows, fields]` pair. */
+export function driverRows(result: unknown): Record<string, unknown>[] {
+  const outer = Array.isArray(result) ? (Array.isArray(result[0]) ? result[0] : result) : (result as { rows?: unknown } | null)?.rows
+  return Array.isArray(outer) ? outer as Record<string, unknown>[] : []
+}
+
 /** Runs one statement and returns its rows; the adapter knows its driver's result shape. */
 export type FullTextRun = (query: SQL) => Promise<readonly Record<string, unknown>[]>
 
