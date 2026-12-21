@@ -325,9 +325,10 @@ describe("d1 job store enqueue writes the exact row", () => {
 
 describe("d1 job store claiming", () => {
   const part = (alias: string) => `"${alias}"."partition_key" = ${J}"partition_key" AND "${alias}"."scope" = ${J}"scope" AND "${alias}"."tenant_id" IS ${J}"tenant_id" AND "${alias}"."scope_key" IS ${J}"scope_key" AND "${alias}"."id" <> ${J}"id"`
-  const sibling = `NOT EXISTS (SELECT 1 FROM "platform_jobs" sibling WHERE ${part("sibling")} AND "sibling"."status" = 'running' AND "sibling"."lease_expires_at" > ${CUR})`
-  const ahead = `NOT EXISTS (SELECT 1 FROM "platform_jobs" ahead WHERE ${part("ahead")} AND (("ahead"."status" IN ('pending', 'retrying') AND "ahead"."attempts" < "ahead"."max_attempts" AND "ahead"."next_attempt_at" <= ?) OR ("ahead"."status" = 'running' AND "ahead"."attempts" < "ahead"."max_attempts" AND "ahead"."lease_expires_at" < ${CUR})) AND ("ahead"."priority", "ahead"."run_at", "ahead"."id") < (${J}"priority", ${J}"run_at", ${J}"id"))`
-  const due = `((${J}"status" in (?, ?) and ${J}"next_attempt_at" <= ? and ${J}"attempts" < ${J}"max_attempts") or (${J}"status" = ? and ${J}"attempts" < ${J}"max_attempts" and ${J}"lease_expires_at" < ${CUR}))`
+  const sibling = `(${J}"partition_key" IS NULL OR NOT EXISTS (SELECT 1 FROM "platform_jobs" sibling WHERE ${part("sibling")} AND "sibling"."status" = 'running' AND "sibling"."lease_expires_at" > ${CUR}))`
+  const ahead = `(${J}"partition_key" IS NULL OR NOT EXISTS (SELECT 1 FROM "platform_jobs" ahead WHERE ${part("ahead")} AND (("ahead"."status" IN ('pending', 'retrying') AND "ahead"."attempts" < "ahead"."max_attempts" AND "ahead"."next_attempt_at" <= ?) OR ("ahead"."status" = 'running' AND "ahead"."attempts" < "ahead"."max_attempts" AND "ahead"."lease_expires_at" < ${CUR})) AND ("ahead"."priority", "ahead"."run_at", "ahead"."id") < (${J}"priority", ${J}"run_at", ${J}"id")))`
+  // The open-status term repeats the partial index predicate (jobs_claim_idx) so SQLite plans the claim over it.
+  const due = `(${J}"status" IN ('pending', 'retrying', 'running') and ((${J}"status" in (?, ?) and ${J}"next_attempt_at" <= ? and ${J}"attempts" < ${J}"max_attempts") or (${J}"status" = ? and ${J}"attempts" < ${J}"max_attempts" and ${J}"lease_expires_at" < ${CUR})))`
   const scripted = (rows: unknown[] = []): ScriptedHandler => (op) => (op.kind === "select" && op.fields ? rows : op.kind === "select" ? [] : changes(1))
 
   it("claims for a tenant requester: dead-letters expired final attempts, selects heads, then claims each one", async () => {
@@ -361,6 +362,26 @@ describe("d1 job store claiming", () => {
     expect(set).toMatchObject({ status: "running", leaseOwner: "w", claimToken: expect.any(String), startedAt: null, nextAttemptAt: null })
     expect(sqlOf(set.leaseExpiresAt)).toEqual({ sql: `CAST((julianday('now') - 2440587.5) * 86400000 + ? AS INTEGER)`, params: [5_000] })
     expect((claim2!.set as { claimToken: string }).claimToken).not.toBe(set.claimToken)
+  })
+
+  it("claims in one statement through UPDATE ... RETURNING when the session offers it, with one fresh token per row, and returns the rows in claim order", async () => {
+    const scripted = createScriptedDb("sqlite", () => [])
+    const captured: Array<{ data: Record<string, unknown>; where: unknown }> = []
+    const returned = [jobRow({ id: "b", priority: 2, claimToken: "t-b" }), jobRow({ id: "a", priority: 1, claimToken: "t-a" })]
+    const session = { ...scripted.db, updateReturning: async (_table: unknown, data: Record<string, unknown>, where: unknown) => { captured.push({ data, where }); return returned } }
+    const store = createDrizzleJobStore(session as never, { jobsTable: jobs, executionsTable: executions, columnMap: { jobs: jobColumns as never, executions: execColumns as never } })
+    const claimed = await store.claimDue({ workerId: "w", leaseDurationMs: 5_000, limit: 2, requester: system, now: RUN_AT })
+    expect(claimed.map((job) => job.id)).toEqual(["a", "b"])
+    expect(scripted.ops.filter((op) => op.kind === "update")).toEqual([])
+    expect(scripted.ops.filter((op) => op.kind === "select")).toHaveLength(1)
+    expect(captured).toHaveLength(1)
+    expect(Object.keys(captured[0]!.data)).toEqual(["status", "leaseOwner", "leaseExpiresAt", "claimToken", "startedAt", "nextAttemptAt"])
+    expect(captured[0]!.data).toMatchObject({ status: "running", leaseOwner: "w", startedAt: null, nextAttemptAt: null })
+    expect(sqlOf(captured[0]!.data.claimToken)).toEqual({ sql: "lower(hex(randomblob(16)))", params: [] })
+    const where = sqlOf(captured[0]!.where)
+    expect(where.sql).toContain(`${J}"id" IN (SELECT ${J}"id" FROM "platform_jobs" WHERE`)
+    expect(where.sql).toContain(`ORDER BY ${J}"priority" asc, ${J}"run_at" asc, ${J}"id" asc LIMIT ?)`)
+    expect(where.params).toContain(2)
   })
 
   it("claims for a system requester with only the scope filter and reads back by the fresh tokens", async () => {

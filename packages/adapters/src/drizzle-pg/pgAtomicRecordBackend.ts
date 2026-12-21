@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg"
 import { uuidv7 } from "uuidv7"
-import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryListSpec, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
+import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryDueSpec, type DeliveryListSpec, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
 
 /** Insert-then-lock rounds tried when a prune removes the row in between. */
 const LOCK_ATTEMPTS = 3
@@ -40,6 +40,18 @@ export class PgAtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     const client = await this.config.pool.connect()
     try {
       const result = await client.query<{ record_key: string; record: TRecord }>(`SELECT record_key, record FROM ${this.table} WHERE ${where.join(" AND ")} ORDER BY record_key LIMIT $${values.length}`, values)
+      return result.rows.map((row) => ({ key: row.record_key, record: row.record }))
+    } finally { client.release() }
+  }
+
+  /**
+   * Due records, oldest first. The predicate and the order spell the expressions of the partial `<table>_due_idx` (0014), so the read is an
+   * index range over the open records only and stops after `limit` rows however large the table is.
+   */
+  async listDue(spec: DeliveryDueSpec): Promise<readonly { readonly key: string; readonly record: TRecord }[]> {
+    const client = await this.config.pool.connect()
+    try {
+      const result = await client.query<{ record_key: string; record: TRecord }>(`SELECT record_key, record FROM ${this.table} WHERE record->>'state' IN ('pending', 'retry_scheduled') AND COALESCE(record->>'nextAttemptAt', '') <= $1::text ORDER BY COALESCE(record->>'nextAttemptAt', ''), record_key LIMIT $2`, [spec.nowIso, spec.limit])
       return result.rows.map((row) => ({ key: row.record_key, record: row.record }))
     } finally { client.release() }
   }

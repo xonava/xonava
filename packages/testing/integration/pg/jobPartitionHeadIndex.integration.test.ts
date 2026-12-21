@@ -68,8 +68,30 @@ ANALYZE ${SCHEMA}.jobs;`)
     expect(String(index.rows[0].indexdef)).toContain("(partition_key, scope, tenant_id, status) WHERE (partition_key IS NOT NULL)")
 
     const after = await explainClaim()
-    expect(after).toMatch(/Index Scan using jobs_partition_head_idx on jobs ahead/)
+    // An index scan, or the bitmap form the planner picks for the OR of the due branches: either way the index serves the lookup.
+    expect(after).toMatch(/(Index Scan using|Bitmap Index Scan on) jobs_partition_head_idx( on jobs ahead)?/)
+    expect(after).toMatch(/on jobs ahead/)
     expect(after).not.toMatch(/Seq Scan on jobs ahead/)
+  }, 60_000)
+
+  it("migration 0014 adds the partial claim-order index and the claim reads only the claimable rows through it", async () => {
+    const statement = (await readPostgresMigration("0014_dispatch_indexes.sql", SCHEMA)).split("\n").find((line) => line.startsWith("CREATE INDEX IF NOT EXISTS jobs_claim_idx"))
+    expect(statement, "0014 creates jobs_claim_idx").toBeDefined()
+    await pool.query(statement!)
+    await pool.query(statement!)
+    await pool.query(`ANALYZE ${SCHEMA}.jobs`)
+    const index = await pool.query("SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = 'jobs_claim_idx'", [SCHEMA])
+    expect(index.rows).toHaveLength(1)
+    expect(String(index.rows[0].indexdef)).toContain("(priority, run_at, id) WHERE (status = ANY (ARRAY['pending'::text, 'retrying'::text, 'running'::text]))")
+    const sparse = await explainClaim()
+    expect(sparse).toMatch(/Index Scan using jobs_claim_idx|Bitmap Index Scan on jobs_claim_idx/)
+    expect(sparse).not.toMatch(/Seq Scan on jobs jobs_1/)
+    // A deep backlog of claimable jobs next to the finished ones: the claim still reads through the partial index, never the whole table. (Whether the planner then walks it in claim order or sorts the due set is its cost choice, not asserted.)
+    await pool.query(`INSERT INTO ${SCHEMA}.jobs(id,tenant_id,scope,status,priority,attempts,max_attempts,run_at,next_attempt_at,partition_key,job_type,job_version,payload,idempotency_scope,fingerprint,created_at) SELECT 'b'||i, 't1', 'tenant', 'pending', i%5, 0, 3, now() - (i || ' seconds')::interval, now() - (i || ' seconds')::interval, NULL, 'x', 1, '{}', 's'||i, 'f', now() FROM generate_series(0,99999) i`)
+    await pool.query(`ANALYZE ${SCHEMA}.jobs`)
+    const deep = await explainClaim()
+    expect(deep).toMatch(/Index Scan using jobs_claim_idx|Bitmap Index Scan on jobs_claim_idx/)
+    expect(deep).not.toMatch(/Seq Scan on jobs jobs_1/)
   }, 60_000)
 
   it("migration 0003 leaves a schema without a jobs table alone (the fixture schema has none)", async () => {

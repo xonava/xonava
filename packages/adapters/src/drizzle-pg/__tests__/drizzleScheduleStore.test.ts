@@ -4,6 +4,7 @@ import { PgDialect, pgTable, text, integer, boolean, timestamp } from "drizzle-o
 import type { SQL } from "drizzle-orm/sql/sql"
 import { createDrizzleScheduleStore, type DrizzleScheduleStoreConfig } from "../drizzleScheduleStore"
 import type { DrizzleSessionLike } from "../drizzleRepository"
+import { claimTokensOf, claimValuesFor } from "../../__tests__/support/claimTokens"
 
 const schedulesTable = pgTable("platform_schedules", {
   id: text("id"),
@@ -59,7 +60,7 @@ function createStore(rows: Record<string, unknown>[], resolveTenantTimezones?: D
       updates.push(values)
       return { where: async () => {
         const rowCount = affectedRows.length > 0 ? affectedRows.shift()! : 1
-        if (rowCount > 0 && rows[0]) Object.assign(rows[0], values)
+        if (rowCount > 0) for (const row of rows) Object.assign(row, claimValuesFor(values, row.id, "pg"))
         return { rowCount }
       } }
     } }),
@@ -107,7 +108,7 @@ describe("PostgreSQL schedule store timezone resolution", () => {
 
     expect(claims[0]?.timezone).toBe("Asia/Kolkata")
     expect(claims[0]?.fence.token).toEqual(expect.any(String))
-    expect(updates[0]?.claimToken).toBe(claims[0]?.fence.token)
+    expect(claimTokensOf(updates[0]!, "pg").get("platform-1")).toBe(claims[0]?.fence.token)
   })
 
   it("uses the configured platform timezone only when the stored timezone is absent", async () => {

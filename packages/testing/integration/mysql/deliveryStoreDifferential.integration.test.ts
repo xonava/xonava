@@ -5,9 +5,10 @@ import mysql from "mysql2/promise"
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
 import { createMySqlInboxStore, createMySqlOutboxStore } from "@xonava/adapters/drizzle-mysql"
+import { readMySqlMigrationStatements } from "../../fixtures/mysql/bootstrap.js"
 import { mysqlCertificationUrl } from "./database.js"
 import { defineDeliveryConcurrency } from "../shared/deliveryStoreDifferentialConcurrency.js"
-import { defineDeliveryDifferential, defineDeliveryPruneScenarios, defineDeliveryRegressions, printCoverage, shiftTimestamps, type DeliveryDriver } from "../shared/deliveryStoreDifferential.js"
+import { defineDeliveryDifferential, defineDeliveryDueScenarios, defineDeliveryPruneScenarios, defineDeliveryRegressions, printCoverage, shiftTimestamps, type DeliveryDriver } from "../shared/deliveryStoreDifferential.js"
 import { defineDeliveryFencing } from "../shared/fencingContracts.js"
 
 const DATABASE = "framework_df_delivery"
@@ -59,10 +60,9 @@ describe("MySQL delivery store differential", () => {
     for (const statement of source.split(";").map((value) => value.trim()).filter(Boolean)) {
       if (/^CREATE TABLE (?:IF NOT EXISTS )?atomic_records\b/.test(statement)) await pool.query(statement)
     }
-    const indexes = await readFile(join(dirname(fileURLToPath(import.meta.url)), "../../fixtures/mysql/migrations/0015_indexes_and_retention.sql"), "utf8")
-    // The delivery prune reads the generated columns that 0015 adds to atomic_records.
-    for (const statement of indexes.split(";").map((value) => value.trim().replace(/^--.*$/gm, "").trim()).filter(Boolean)) {
-      if (/^ALTER TABLE atomic_records\b/.test(statement)) await pool.query(statement)
+    // The delivery prune and discovery read the generated columns that 0015 and 0016 add to atomic_records.
+    for (const file of ["0015_indexes_and_retention.sql", "0016_dispatch_indexes.sql"] as const) {
+      for (const statement of await readMySqlMigrationStatements(file)) if (/^ALTER TABLE atomic_records\b/.test(statement)) await pool.query(statement)
     }
     await pool.query("CREATE TABLE df_effects (id VARCHAR(100) PRIMARY KEY) ENGINE=InnoDB")
   })
@@ -79,4 +79,5 @@ describe("MySQL delivery store differential", () => {
   defineDeliveryDifferential(driver)
   defineDeliveryConcurrency(driver)
   defineDeliveryPruneScenarios(driver)
+  defineDeliveryDueScenarios(driver)
 })

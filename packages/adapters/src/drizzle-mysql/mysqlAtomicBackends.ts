@@ -1,7 +1,7 @@
 import type {Pool,PoolConnection} from "mysql2/promise"
 import {uuidv7} from "uuidv7"
 import type { InboxKey, InboxRecord, LeaseResourceKey, OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
-import {FencedInboxStore,FencedOutboxStore,assertDeliveryPruneSpec,deliveryPruneCutoff,type AtomicRecordBackend,type DeliveryListSpec,type DeliveryPruneSpec} from "../drizzle-shared/fencedDeliveryStateMachine"
+import {FencedInboxStore,FencedOutboxStore,assertDeliveryPruneSpec,deliveryPruneCutoff,type AtomicRecordBackend,type DeliveryDueSpec,type DeliveryListSpec,type DeliveryPruneSpec} from "../drizzle-shared/fencedDeliveryStateMachine"
 import {FencedLeaseStore,type AtomicLeaseBackend,type StoredLease} from "../drizzle-shared/fencedLeaseStore"
 import {mysqlQualifiedTable,resolveMySqlTableNames,type MySqlTableOptions} from "./mysqlIdentifiers"
 
@@ -40,6 +40,20 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
       // The limit is a validated integer (inlined for prepared statements).
       const [rows]=await connection.query(`SELECT record_key,record FROM ${this.table} WHERE ${where.join(" AND ")} ORDER BY record_key LIMIT ${Math.trunc(spec.limit)}`,values)
       return (rows as {record_key:string;record:unknown}[]).map(row=>({key:String(row.record_key),record:parsed<TRecord>(row.record) as TRecord}))
+    }finally{connection.release()}
+  }
+  /** Due records, oldest first. One index range per open state (`atomic_records_due_idx`, 0016) read in index order and merged: MySQL cannot order one scan across two index prefixes. */
+  async listDue(spec:DeliveryDueSpec):Promise<readonly {readonly key:string;readonly record:TRecord}[]>{
+    const connection=await this.pool.getConnection()
+    try{
+      const rows:{record_key:string;record:unknown;record_next_attempt_at:string}[]=[]
+      for(const state of ["pending","retry_scheduled"]){
+        const [found]=await connection.query(`SELECT record_key,record,record_next_attempt_at FROM ${this.table} WHERE record_state=? AND record_next_attempt_at<=? ORDER BY record_next_attempt_at,record_key LIMIT ${Math.trunc(spec.limit)}`,[state,spec.nowIso])
+        rows.push(...(found as typeof rows))
+      }
+      const order=(left:string,right:string)=>left<right?-1:left>right?1:0
+      rows.sort((left,right)=>order(String(left.record_next_attempt_at),String(right.record_next_attempt_at))||order(String(left.record_key),String(right.record_key)))
+      return rows.slice(0,spec.limit).map(row=>({key:String(row.record_key),record:parsed<TRecord>(row.record) as TRecord}))
     }finally{connection.release()}
   }
   async transact<TResult>(key:TKey,transition:Parameters<AtomicRecordBackend<TKey,TRecord>["transact"]>[1]):Promise<TResult>{

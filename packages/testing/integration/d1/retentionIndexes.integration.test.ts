@@ -13,6 +13,9 @@ const cases: ReadonlyArray<readonly [string, string, string]> = [
   ["outbox table prune", "SELECT id FROM outbox_events WHERE created_at < 100 ORDER BY created_at, id LIMIT 10", "outbox_events_created_idx"],
   ["inbox delivery prune", "SELECT record_key FROM framework_inbox_records WHERE json_extract(record, '$.state') = 'processed' AND json_extract(record, '$.processedAt') < '2026-01-01T00:00:00.000Z' LIMIT 10", "framework_inbox_records_processed_idx"],
   ["outbox delivery prune", "SELECT record_key FROM framework_outbox_delivery_records WHERE json_extract(record, '$.state') = 'published' AND json_extract(record, '$.publishedAt') < '2026-01-01T00:00:00.000Z' LIMIT 10", "framework_outbox_delivery_records_published_idx"],
+  ["job claim order", "SELECT id FROM jobs INDEXED BY jobs_claim_idx WHERE status IN ('pending', 'retrying', 'running') ORDER BY priority, run_at, id LIMIT 10", "jobs_claim_idx"],
+  ["inbox due discovery", "SELECT record_key FROM framework_inbox_records INDEXED BY framework_inbox_records_due_idx WHERE json_extract(record, '$.state') IN ('pending', 'retry_scheduled') AND COALESCE(json_extract(record, '$.nextAttemptAt'), '') <= '2026-01-01T00:00:00.000Z' ORDER BY COALESCE(json_extract(record, '$.nextAttemptAt'), ''), record_key LIMIT 10", "framework_inbox_records_due_idx"],
+  ["outbox due discovery", "SELECT record_key FROM framework_outbox_delivery_records INDEXED BY framework_outbox_delivery_records_due_idx WHERE json_extract(record, '$.state') IN ('pending', 'retry_scheduled') AND COALESCE(json_extract(record, '$.nextAttemptAt'), '') <= '2026-01-01T00:00:00.000Z' ORDER BY COALESCE(json_extract(record, '$.nextAttemptAt'), ''), record_key LIMIT 10", "framework_outbox_delivery_records_due_idx"],
   ["job list", "SELECT id FROM jobs WHERE scope = 'tenant' AND tenant_id = 't1' AND id < 'z' ORDER BY id DESC LIMIT 11", "jobs_list_idx"],
   ["job list by status", "SELECT id FROM jobs WHERE scope = 'tenant' AND tenant_id = 't1' AND status = 'failed' AND id < 'z' ORDER BY id DESC LIMIT 11", "jobs_list_status_idx"],
   ["workflow list by status", "SELECT id FROM framework_workflows WHERE status = 'failed' AND id > 'a' ORDER BY id LIMIT 11", "framework_workflows_status_id_idx"],
@@ -22,7 +25,8 @@ const cases: ReadonlyArray<readonly [string, string, string]> = [
   ["sequence period prune", "SELECT scope_id FROM framework_sequences WHERE name = 'inv' AND period < '2026-03' LIMIT 10", "framework_sequences_name_period_idx"],
 ]
 
-describe("D1 retention and admin indexes (0014)", () => {
+// "due discovery" and "job claim order" use INDEXED BY: SQLite then refuses to plan the query unless the partial index applies to it (an empty table has no statistics to steer the free choice).
+describe("D1 retention and admin indexes (0014, 0015)", () => {
   let fixture: (D1Fixture & { cleanup(): Promise<void> }) | undefined
   beforeAll(async () => { fixture = await temporaryD1Fixture() })
   afterAll(async () => { await fixture?.close(); await fixture?.cleanup() })

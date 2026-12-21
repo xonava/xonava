@@ -51,6 +51,10 @@ export interface WorkflowChildOptions {
   readonly maxDepth?: number
   readonly maxChildrenPerParent?: number
   readonly maxTreeSize?: number
+  /** Ended children settled per dispatch tick (1 to 1000, default 50). */
+  readonly settleLimit?: number
+  /** Parents settled at once within a tick (1 to 64, default 1). One parent's children are always settled in order. */
+  readonly settleConcurrency?: number
 }
 
 export function resolveWorkflowChildLimits(options: WorkflowChildOptions | undefined): WorkflowChildLimits {
@@ -62,6 +66,17 @@ export function resolveWorkflowChildLimits(options: WorkflowChildOptions | undef
   const maxTreeSize = options.maxTreeSize ?? DEFAULT_MAX_WORKFLOW_CHILD_TREE_SIZE
   if (!Number.isSafeInteger(maxTreeSize) || maxTreeSize < 1 || maxTreeSize > MAX_WORKFLOW_CHILD_TREE_SIZE) throw new WorkflowDefinitionError(`Workflow childWorkflows.maxTreeSize must be an integer from 1 to ${MAX_WORKFLOW_CHILD_TREE_SIZE}`)
   return Object.freeze({ maxDepth, maxChildrenPerParent, maxTreeSize })
+}
+
+export const MAX_WORKFLOW_CHILD_SETTLE_CONCURRENCY = 64
+
+/** The settle batch size and parallelism the dispatcher passes to `settleWorkflowChildren`; fails closed on a bad value. */
+export function resolveWorkflowChildSettle(options: WorkflowChildOptions): { readonly limit: number; readonly concurrency: number } {
+  const limit = options.settleLimit ?? DEFAULT_WORKFLOW_CHILD_SETTLE_LIMIT
+  const concurrency = options.settleConcurrency ?? 1
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new WorkflowDefinitionError("Workflow childWorkflows.settleLimit must be an integer from 1 to 1000")
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > MAX_WORKFLOW_CHILD_SETTLE_CONCURRENCY) throw new WorkflowDefinitionError(`Workflow childWorkflows.settleConcurrency must be an integer from 1 to ${MAX_WORKFLOW_CHILD_SETTLE_CONCURRENCY}`)
+  return Object.freeze({ limit, concurrency })
 }
 
 /** A child could not be started (depth or fan-out limit, duplicate key, wrong parent). The step fails closed with `code`. */
@@ -268,21 +283,44 @@ export const DEFAULT_WORKFLOW_CHILD_SETTLE_LIMIT = 50
  * is a duplicate (no second wake), and a crash between the delivery and the mark just repeats both. A parent that no longer takes
  * signals (ended, or gone) stores nothing, and the child is marked settled all the same.
  */
-export async function settleWorkflowChildren(store: WorkflowStore & WorkflowChildStore, args: { readonly limit?: number; readonly now?: Date } = {}, io?: IoContext): Promise<SettleWorkflowChildrenResult> {
+export async function settleWorkflowChildren(store: WorkflowStore & WorkflowChildStore, args: { readonly limit?: number; readonly concurrency?: number; readonly now?: Date } = {}, io?: IoContext): Promise<SettleWorkflowChildrenResult> {
   const limit = args.limit ?? DEFAULT_WORKFLOW_CHILD_SETTLE_LIMIT
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new WorkflowDefinitionError("Workflow child settle limit must be an integer from 1 to 1000")
+  const concurrency = args.concurrency ?? 1
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > MAX_WORKFLOW_CHILD_SETTLE_CONCURRENCY) throw new WorkflowDefinitionError(`Workflow child settle concurrency must be an integer from 1 to ${MAX_WORKFLOW_CHILD_SETTLE_CONCURRENCY}`)
   const ended = await store.listUnsettledChildren(limit, io)
   let settled = 0
   let skipped = 0
+  // One parent's children settle in listed order (one at a time); different parents settle side by side.
+  const byParent = new Map<string, typeof ended[number][]>()
   for (const child of ended) {
     const outcome = childOutcome(child)
     const parentId = child.parentId
     const key = child.childKey
     if (outcome === null || typeof parentId !== "string" || typeof key !== "string" || child.id !== workflowChildId(parentId, key)) { skipped++; continue }
-    await store.deliverSignal(issueChildResultDelivery(parentId, child, key, outcome), args.now, io)
-    await store.markChildSettled(child.id, io)
-    settled++
+    const group = byParent.get(parentId)
+    if (group === undefined) byParent.set(parentId, [child])
+    else group.push(child)
   }
+  const groups = [...byParent.values()]
+  let next = 0
+  let failure: { readonly error: unknown } | undefined
+  const worker = async (): Promise<void> => {
+    while (failure === undefined && next < groups.length) {
+      for (const child of groups[next++]!) {
+        try {
+          await store.deliverSignal(issueChildResultDelivery(child.parentId as string, child, child.childKey as string, childOutcome(child)!), args.now, io)
+          await store.markChildSettled(child.id, io)
+          settled++
+        } catch (error) {
+          failure ??= { error }
+          return
+        }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, groups.length)) }, () => worker()))
+  if (failure !== undefined) throw failure.error
   return Object.freeze({ settled, skipped })
 }
 

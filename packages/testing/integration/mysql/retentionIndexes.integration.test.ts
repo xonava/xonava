@@ -18,6 +18,8 @@ const cases: ReadonlyArray<readonly [string, string, string]> = [
   ["outbox table prune", "SELECT id FROM outbox WHERE created_at < 1 ORDER BY created_at, id LIMIT 10", "outbox_created_idx"],
   ["inbox delivery prune", "SELECT record_key FROM atomic_records WHERE record_state = 'processed' AND record_processed_at < '2026-01-01T00:00:00.000Z' ORDER BY record_state, record_processed_at, record_key LIMIT 10", "atomic_records_processed_idx"],
   ["outbox delivery prune", "SELECT record_key FROM atomic_records WHERE record_state = 'published' AND record_published_at < '2026-01-01T00:00:00.000Z' ORDER BY record_state, record_published_at, record_key LIMIT 10", "atomic_records_published_idx"],
+  ["job claim order", "SELECT id FROM jobs WHERE claimable = 1 ORDER BY priority, run_at, id LIMIT 10", "jobs_claim_idx"],
+  ["delivery due discovery", "SELECT record_key FROM atomic_records WHERE record_state = 'pending' AND record_next_attempt_at <= '2026-01-01T00:00:00.000Z' ORDER BY record_next_attempt_at, record_key LIMIT 10", "atomic_records_due_idx"],
   ["job list", "SELECT id FROM jobs WHERE scope = 'tenant' AND tenant_id = 't1' AND id < 'z' ORDER BY id DESC LIMIT 11", "jobs_list_idx"],
   ["job list by status", "SELECT id FROM jobs WHERE scope = 'tenant' AND tenant_id = 't1' AND status = 'failed' AND id < 'z' ORDER BY id DESC LIMIT 11", "jobs_list_status_idx"],
   ["workflow claim", "SELECT id FROM workflows WHERE (status = 'pending' OR (status = 'waiting' AND wake_at <= NOW(3))) AND (lease_expires_at IS NULL OR lease_expires_at < NOW(3)) ORDER BY updated_at LIMIT 10", "workflows_due_idx"],

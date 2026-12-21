@@ -3,6 +3,7 @@ import type { DurableAuthorityProvenanceV1, ExecutionScopeId } from "../../domai
 import type { DurableExecutionAuthorityV1 } from "../../security/durableExecutionAuthority"
 import type { FencingToken } from "../../domain/fencing"
 import type { ReplayGrant } from "./replayGrant"
+import type { ListDueDeliveriesArgs } from "./delivery"
 
 export type InboxState = "pending" | "claimed" | "retry_scheduled" | "processed" | "dead_lettered"
 export interface InboxClaim { readonly token: string; readonly owner: string; readonly claimedAt: string; readonly leaseExpiresAt: string }
@@ -64,6 +65,8 @@ export interface InboxPort {
    * exhausted instead of claiming it.
    */
   claim(key: InboxKey, owner: string, leaseMs: number, maxAttempts?: number, io?: IoContext): Promise<InboxRecord | null>
+  /** Optional. The `pending` and `retry_scheduled` records due at `now`, oldest due first, at most `limit`; claims nothing (see `OutboxStore.listDue`). */
+  listDue?(args: ListDueDeliveriesArgs, io?: IoContext): Promise<readonly InboxRecord[]>
   /** Every method below that takes `fence` throws `FencedOutError` unless it is the live, unexpired claim of exactly this record (`inboxClaimFence`). */
   renew(key: InboxKey, fence: FencingToken, leaseMs: number, io?: IoContext): Promise<InboxRecord>
   acknowledge<T>(key: InboxKey, fence: FencingToken, localMutation: (transaction?: unknown) => Promise<T>, io?: IoContext): Promise<{ record: InboxRecord; result: T }>

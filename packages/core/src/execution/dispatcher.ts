@@ -17,6 +17,8 @@ import type {
 } from "./types"
 import { InvalidJobPayloadError, MalformedJobPayloadError } from "./types"
 import { assertJobScopeMatches, assertTimerDelayWithinLimit } from "./types"
+import { abortableSleep } from "./abortableSleep"
+import { DEFAULT_AUTHORITY_GAP_CHECK_INTERVAL_MS, assertAuthorityGapCheckInterval, authorityGapCheckDue } from "./authorityGapCheck"
 import { createExecutionContext } from "./executionContext"
 import { ConfigurationError, type FencingToken } from "../domain"
 import { DurableExecutionAuthorityError, requiresExecutionAuthorityRevalidation, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator, type ExecutionAuthorityWork } from "../security/durableExecutionAuthority"
@@ -99,6 +101,17 @@ export interface DispatcherConfig {
    * whose handler is already running still records its outcome, so completed work is never lost to a shutdown.
    */
   signal?: AbortSignal
+  /**
+   * Claimed jobs run at once within one tick (1 to `claimLimit`, default 1: one after another). A claimed job's lease is
+   * re-fenced just before it starts, so keep `claimLimit` no larger than `concurrency` times what the lease can wait.
+   */
+  concurrency?: number
+  /**
+   * How often the dispatcher checks for jobs waiting without a stored execution authority: on a worker's first tick, then
+   * at most once per interval (default `DEFAULT_AUTHORITY_GAP_CHECK_INTERVAL_MS`, 5 minutes). `0` checks on every tick. The
+   * check is a bounded existence probe, so its cost does not grow with the backlog.
+   */
+  authorityGapCheckIntervalMs?: number
 }
 
 export interface JobTimeoutPolicy {
@@ -112,25 +125,6 @@ const systemClock: DispatcherClock = {
   sleep: (ms, signal) => abortableSleep(ms, signal),
   setTimeout: (callback, ms) => setTimeout(callback, ms),
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-}
-
-/** setTimeout-backed sleep that clears its timer and resolves early when `signal` aborts. */
-function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve()
-      return
-    }
-    const onAbort = (): void => {
-      clearTimeout(handle)
-      resolve()
-    }
-    const handle = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort)
-      resolve()
-    }, ms)
-    signal?.addEventListener("abort", onAbort, { once: true })
-  })
 }
 
 export function decodeJobPayload<TPayload = Record<string, unknown>>(payload: string, decode: (input: unknown) => TPayload = (input) => input as TPayload): TPayload {
@@ -272,7 +266,7 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   }
   endSpanOk(claimSpan)
   result.claimed = jobs.length
-  if (typeof gated.countWithoutAuthority === "function") {
+  if (typeof gated.countWithoutAuthority === "function" && authorityGapCheckDue(config.store, config.workerId, clock.now(), config.authorityGapCheckIntervalMs)) {
     // A failed count is reported, not read as "nothing is waiting".
     const waiting = await gated.countWithoutAuthority({ requester: config.requester }).catch((error: unknown) => {
       log.warn("Could not count jobs waiting without execution authority", { workerId: config.workerId, error: errorMessage(error) })
@@ -283,43 +277,48 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   log.info("Dispatch claimed jobs", { workerId: config.workerId, claimed: jobs.length, claimLimit: config.claimLimit })
   if (jobs.length === 0) log.debug?.("No jobs to dispatch", { workerId: config.workerId })
 
-  for (const job of jobs) {
-    // One job's failure outside executeJob's own error paths (a throwing idGenerator or clock, a context that cannot be
-    // built) must stay with that job: rejecting here would strand the other claimed jobs until their leases lapse.
-    const runSpan = startSpan(config.tracing, SPAN_NAMES.jobRun, { kind: "internal", attributes: { [SPAN_ATTRIBUTES.jobType]: String(job.jobType), [SPAN_ATTRIBUTES.jobVersion]: job.jobVersion } })
-    const outcome = await executeJob({ ...config, job, log, clock }).catch(async (error: unknown): Promise<JobOutcome> => {
-      endSpanError(runSpan, error)
-      log.error("Job execution setup failed", { jobId: job.id, jobType: job.jobType, error: errorMessage(error) })
-      return releaseAfterSetupFailure({ ...config, job, log, clock }, `Job execution failed before the handler ran: ${errorMessage(error)}`)
-    })
-    if (outcome.kind === "succeeded") endSpanOk(runSpan)
-    else endSpanFailed(runSpan, { code: `JOB_${outcome.kind.toUpperCase()}`, className: "JobOutcome" })
-    if (outcome.kind === "succeeded") result.succeeded++
-    else if (outcome.kind === "failed") result.failed++
-    else if (outcome.kind === "retried") result.retried++
-    else if (outcome.kind === "dead_letter") result.deadLettered++
-    else if (outcome.kind === "stalled") result.stalled++
-    else result.leaseLost++
-    if (outcome.error) {
-      const action = outcome.contractViolation === true ? "store_contract_violation" : outcome.kind === "dead_letter" ? "dead_letter" : outcome.kind === "lease_lost" ? "lease_lost" : outcome.kind === "stalled" ? "stalled" : outcome.kind === "retried" ? "retry" : "failed"
-      result.errors.push({ jobId: job.id, jobType: job.jobType, error: outcome.error, action })
-    }
-    // P2-04 observability: structured per-job outcome logging
-    if (outcome.kind === "succeeded" && !outcome.error) {
-      log.debug?.("Job succeeded", { jobId: job.id, jobType: job.jobType, attempt: outcome.attempt })
-    } else if (outcome.kind === "succeeded" && outcome.error) {
-      log.warn?.("Job succeeded with history error", { jobId: job.id, jobType: job.jobType, error: outcome.error })
-    } else if (outcome.kind === "lease_lost") {
-      log.warn?.("Job lease lost", { jobId: job.id, jobType: job.jobType, fence: job.fence?.resource, error: outcome.error })
-    } else if (outcome.kind === "stalled") {
-      log.error("Job stalled", { jobId: job.id, jobType: job.jobType, error: outcome.error })
-    } else if (outcome.kind === "retried") {
-      // handleJobError already logs retry; add historyError visibility
-      if (outcome.error?.includes("history")) log.warn?.("Job retried with history error", { jobId: job.id, error: outcome.error })
-    } else if (outcome.kind === "failed" || outcome.kind === "dead_letter") {
-      log.error("Job failed", { jobId: job.id, jobType: job.jobType, kind: outcome.kind, error: outcome.error })
+  let nextJob = 0
+  const worker = async (): Promise<void> => {
+    while (nextJob < jobs.length) {
+      const job = jobs[nextJob++]!
+      // One job's failure outside executeJob's own error paths (a throwing idGenerator or clock, a context that cannot be
+      // built) must stay with that job: rejecting here would strand the other claimed jobs until their leases lapse.
+      const runSpan = startSpan(config.tracing, SPAN_NAMES.jobRun, { kind: "internal", attributes: { [SPAN_ATTRIBUTES.jobType]: String(job.jobType), [SPAN_ATTRIBUTES.jobVersion]: job.jobVersion } })
+      const outcome = await executeJob({ ...config, job, log, clock }).catch(async (error: unknown): Promise<JobOutcome> => {
+        endSpanError(runSpan, error)
+        log.error("Job execution setup failed", { jobId: job.id, jobType: job.jobType, error: errorMessage(error) })
+        return releaseAfterSetupFailure({ ...config, job, log, clock }, `Job execution failed before the handler ran: ${errorMessage(error)}`)
+      })
+      if (outcome.kind === "succeeded") endSpanOk(runSpan)
+      else endSpanFailed(runSpan, { code: `JOB_${outcome.kind.toUpperCase()}`, className: "JobOutcome" })
+      if (outcome.kind === "succeeded") result.succeeded++
+      else if (outcome.kind === "failed") result.failed++
+      else if (outcome.kind === "retried") result.retried++
+      else if (outcome.kind === "dead_letter") result.deadLettered++
+      else if (outcome.kind === "stalled") result.stalled++
+      else result.leaseLost++
+      if (outcome.error) {
+        const action = outcome.contractViolation === true ? "store_contract_violation" : outcome.kind === "dead_letter" ? "dead_letter" : outcome.kind === "lease_lost" ? "lease_lost" : outcome.kind === "stalled" ? "stalled" : outcome.kind === "retried" ? "retry" : "failed"
+        result.errors.push({ jobId: job.id, jobType: job.jobType, error: outcome.error, action })
+      }
+      // P2-04 observability: structured per-job outcome logging
+      if (outcome.kind === "succeeded" && !outcome.error) {
+        log.debug?.("Job succeeded", { jobId: job.id, jobType: job.jobType, attempt: outcome.attempt })
+      } else if (outcome.kind === "succeeded" && outcome.error) {
+        log.warn?.("Job succeeded with history error", { jobId: job.id, jobType: job.jobType, error: outcome.error })
+      } else if (outcome.kind === "lease_lost") {
+        log.warn?.("Job lease lost", { jobId: job.id, jobType: job.jobType, fence: job.fence?.resource, error: outcome.error })
+      } else if (outcome.kind === "stalled") {
+        log.error("Job stalled", { jobId: job.id, jobType: job.jobType, error: outcome.error })
+      } else if (outcome.kind === "retried") {
+        // handleJobError already logs retry; add historyError visibility
+        if (outcome.error?.includes("history")) log.warn?.("Job retried with history error", { jobId: job.id, error: outcome.error })
+      } else if (outcome.kind === "failed" || outcome.kind === "dead_letter") {
+        log.error("Job failed", { jobId: job.id, jobType: job.jobType, kind: outcome.kind, error: outcome.error })
+      }
     }
   }
+  await Promise.all(Array.from({ length: Math.min(config.concurrency ?? 1, Math.max(1, jobs.length)) }, () => worker()))
   log.info("Dispatch batch completed", {
     workerId: config.workerId,
     claimed: result.claimed,
@@ -814,6 +813,8 @@ function validateDispatcherConfig(config: DispatcherConfig): void {
     }
     if (config.timeoutPolicy.timeoutMs !== undefined) assertTimerDelayWithinLimit("timeoutMs", config.timeoutPolicy.timeoutMs)
   }
+  if (config.concurrency !== undefined && (!Number.isSafeInteger(config.concurrency) || config.concurrency < 1 || config.concurrency > config.claimLimit)) throw new ConfigurationError("concurrency must be an integer from 1 to claimLimit")
+  assertAuthorityGapCheckInterval(config.authorityGapCheckIntervalMs, "authorityGapCheckIntervalMs")
   if (config.unknownDefinitionMaxDeferralMs !== undefined && (!Number.isFinite(config.unknownDefinitionMaxDeferralMs) || config.unknownDefinitionMaxDeferralMs < 0)) {
     throw new ConfigurationError("unknownDefinitionMaxDeferralMs must be finite and non-negative")
   }

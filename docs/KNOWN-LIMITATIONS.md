@@ -358,8 +358,8 @@ None at present.
   [durable execution authority](spec/execution.md#durable-execution-authority-normative)). Rows that predate the `authority`
   column have `NULL`. The dispatchers never claim them: the job and workflow `claimDue` filter on a non-null authority, so your
   existing queue and in-flight workflows stay pending, untouched, rather than being dead-lettered or failed. There is no opt-in
-  (the 0.4 `legacyAuthority` option was removed in 0.5.0). The dispatcher logs a warning with the number of waiting rows on every
-  dispatch. To see them yourself:
+  (the 0.4 `legacyAuthority` option was removed in 0.5.0). The dispatcher logs a warning when it finds waiting rows: on a worker's first tick and then every `authorityGapCheckIntervalMs` (default 5 minutes, `0` for every tick). The
+  probe is bounded and stops at 1000 rows, so read the logged number as "at least" when it reaches 1000. To see them yourself:
   `SELECT count(*) FROM jobs WHERE authority IS NULL AND status IN ('pending','retrying')` (and the same on the workflows table
   for non-terminal statuses), or call `countWithoutAuthority()` on the stores. **Before upgrading to 0.5.0, drain them** by
   backfilling the column from a trusted source (the text `encodeDurableExecutionAuthority` produces, issued for the row's own

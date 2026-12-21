@@ -26,6 +26,8 @@ describe("MySQL job partition-head index", () => {
     // 0001 creates the jobs table without the index; only the tables the claim touches are needed here.
     for (const statement of await readMySqlMigrationStatements("0001_framework.sql")) if (/\b(jobs|job_executions)\b/.test(statement.split("(")[0]!)) await pool.query(statement)
     await applyMySqlJobScopeKeyMigration(pool)
+    // 0016 adds the `claimable` column the claim tests (and its claim-order key); only its jobs statement applies here, the database has no atomic_records.
+    for (const statement of await readMySqlMigrationStatements("0016_dispatch_indexes.sql")) if (/^ALTER TABLE jobs /.test(statement)) await pool.query(statement)
     // 20 000 rows: mostly finished, 1 500 due in partitions of ~2 rows, 1 500 running (one per partition, as the unique key demands).
     const rows: string[] = []
     for (let i = 0; i < 20_000; i++) {
@@ -76,5 +78,16 @@ describe("MySQL job partition-head index", () => {
     expect(aheadAfter, JSON.stringify(after)).toBeDefined()
     expect(aheadAfter!.key).toBe("jobs_partition_head_idx")
     expect(aheadAfter!.type).toBe("ref")
+  }, 60_000)
+
+  it("migration 0016 gives the claim a claim-order key over the claimable rows, read in order without a filesort", async () => {
+    const [columns] = await pool.query<RowDataPacket[]>("SELECT COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='jobs' AND INDEX_NAME='jobs_claim_idx' ORDER BY SEQ_IN_INDEX")
+    expect(columns.map((row) => row.COLUMN_NAME)).toEqual(["claimable", "priority", "run_at", "id"])
+    await pool.query("ANALYZE TABLE jobs")
+    const plan = await explainClaim()
+    const candidates = plan.find((row) => row.table === "j")
+    expect(candidates, JSON.stringify(plan)).toBeDefined()
+    expect(String(candidates!.key)).toBe("jobs_claim_idx")
+    expect(String(candidates!.Extra ?? "")).not.toContain("filesort")
   }, 60_000)
 })

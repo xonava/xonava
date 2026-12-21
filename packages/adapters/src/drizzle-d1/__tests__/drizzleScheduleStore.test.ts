@@ -4,6 +4,7 @@ import { SQLiteSyncDialect, sqliteTable, text, integer } from "drizzle-orm/sqlit
 import type { SQL } from "drizzle-orm/sql/sql"
 import { createDrizzleScheduleStore, type DrizzleScheduleStoreConfig } from "../drizzleScheduleStore"
 import type { DrizzleSessionLike } from "../drizzleRepository"
+import { claimTokensOf, claimValuesFor } from "../../__tests__/support/claimTokens"
 
 const schedulesTable = sqliteTable("platform_schedules", {
   id: text("id"),
@@ -62,8 +63,8 @@ function createStore(rows: Record<string, unknown>[], resolveTenantTimezones?: D
       const updateIndex = updateCount++
       await beforeUpdate?.()
       const changes = affectedRows.length > 0 ? affectedRows.shift()! : 1
-      const row = rows.length === 1 ? rows[0] : rows[updateIndex % rows.length]
-      if (changes > 0 && row) Object.assign(row, values)
+      void updateIndex
+      if (changes > 0) for (const row of rows) Object.assign(row, claimValuesFor(values, row.id, "sqlite"))
       return { changes }
     } }) }),
   } as unknown as DrizzleSessionLike
@@ -202,19 +203,16 @@ describe("D1 schedule store timezone resolution", () => {
     expect(row.claimToken).toBe(winner?.fence.token)
   })
 
-  it("recovers a partial claim after the claiming worker fails", async () => {
+  it("recovers a claim whose worker died before settling it: every schedule is reclaimed under a fresh token once the lease lapses", async () => {
     const now = new Date("2026-08-11T12:00:00.000Z")
     const rows = [schedule("platform-1", null, "UTC"), schedule("platform-2", null, "UTC")]
     for (const row of rows) row.nextRunAt = now.getTime()
-    let callbackCount = 0
-    const store = createStore(rows, undefined, [1], () => {
-      callbackCount++
-      if (callbackCount === 2) throw new Error("worker crashed after claiming")
-    })
+    const store = createStore(rows)
 
-    await expect(store.claimDueSchedules({ ...claimArgs, now })).rejects.toThrow("worker crashed after claiming")
-    expect(rows[0]?.lastStatus).toBe("running")
-    rows[0]!.leaseExpiresAt = now.getTime()
+    const first = await store.claimDueSchedules({ ...claimArgs, now })
+    expect(first).toHaveLength(2)
+    expect(rows.map((row) => row.lastStatus)).toEqual(["running", "running"])
+    for (const row of rows) row.leaseExpiresAt = now.getTime()
 
     const recovered = await store.claimDueSchedules({
       ...claimArgs,
@@ -223,7 +221,8 @@ describe("D1 schedule store timezone resolution", () => {
     })
 
     expect(recovered).toHaveLength(2)
-    expect(recovered[0]?.fence.token).not.toBe("persisted-platform-1")
+    expect(recovered.map((claim) => claim.fence.token)).not.toContain(first[0]!.fence.token)
+    expect(new Set(recovered.map((claim) => claim.fence.token)).size).toBe(2)
   })
 
   it("reclaims an expired lease at its exact expiry and repairs a missing expiry", async () => {
