@@ -231,6 +231,18 @@ describe("D1 repository against a real SQLite engine: writes", () => {
     expect(repo.updateManyWhere).toBeUndefined
   })
 
+  it("deleteWhere maxRows deletes at most that many matches and refuses an invalid cap before any write", async () => {
+    const repo = noteRepo()
+    for (const id of ["n1", "n2", "n3", "n4", "n5"]) await repo.insert!({ id, body: "x" })
+    expect(await repo.deleteWhere!(Predicate.eq("body", "x"), { maxRows: 2 })).toEqual({ deletedCount: 2 })
+    expect(rowsOf("SELECT id FROM notes")).toHaveLength(3)
+    expect(await repo.deleteWhere!(Predicate.eq("body", "x"), { maxRows: 10 })).toEqual({ deletedCount: 3 })
+    expect(await repo.deleteWhere!(Predicate.eq("body", "x"), { maxRows: 10 })).toEqual({ deletedCount: 0 })
+    await repo.insert!({ id: "n9", body: "x" })
+    for (const bad of [0, -1, 1.5]) await expect(repo.deleteWhere!(Predicate.eq("body", "x"), { maxRows: bad })).rejects.toBeInstanceOf(ValidationError)
+    expect(rowsOf("SELECT id FROM notes")).toHaveLength(1)
+  })
+
   it("exposes no updateManyWhere for versioned entities", () => {
     expect(widgetRepo().updateManyWhere).toBeUndefined()
   })
