@@ -97,6 +97,18 @@ export function defineOutboxTableRetentionScenarios(driver: OutboxTableRetention
     expect(await driver.ids()).toEqual(["u2", "u3"])
   })
 
+  it(`delivery getMany returns what get returns for every key, in key order, null where there is no record (${driver.label})`, async () => {
+    await driver.reset()
+    await published("g-published")
+    await append("g-pending")
+    await deadLettered("g-dead")
+    const keys = ["g-dead", "g-missing", "g-published", "g-pending", "g-dead"].map(key)
+    const many = await delivery.getMany!(keys)
+    expect(many).toEqual(await Promise.all(keys.map((entry) => delivery.get(entry))))
+    expect(many.map((record) => record?.state ?? null)).toEqual(["dead_lettered", null, "published", "pending", "dead_lettered"])
+    expect(await delivery.getMany!([])).toEqual([])
+  })
+
   it(`overlapping outbox table prunes delete each delivered row once (${driver.label})`, async () => {
     await driver.reset()
     const ids = Array.from({ length: 12 }, (_, index) => `row-${String(index).padStart(2, "0")}`)
