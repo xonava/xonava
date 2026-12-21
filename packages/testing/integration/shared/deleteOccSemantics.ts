@@ -111,3 +111,32 @@ export function defineDeleteWhereCap(driver: DeleteOccDriver): void {
     expect(await driver.ids()).toHaveLength(4)
   })
 }
+
+export interface InsertRoundTripsDriver {
+  label: string
+  /** A repository from the adapter's persistence provider (the production path), over a connection that counts its statements. */
+  provided: () => { repo: OccRepository; statements: () => number }
+  reset: () => Promise<void>
+  /** The statements one insert costs on this database: 1 where the row comes back with the INSERT, 2 where it is read back. */
+  insertStatements: number
+}
+
+/** `insert` returns the stored row exactly as a read of it does, and costs the statements the database allows. */
+export function defineInsertRoundTrips(driver: InsertRoundTripsDriver): void {
+  it(`insert returns the row a read returns, in ${driver.insertStatements} statement(s) (${driver.label})`, async () => {
+    await driver.reset()
+    const { repo, statements } = driver.provided()
+    const inserted = await repo.insert({ id: "ins-1", name: "n", version: 1 })
+    expect(statements()).toBe(driver.insertStatements)
+    expect(inserted).toEqual({ id: "ins-1", name: "n", version: 1 })
+    expect(await repo.findById("ins-1")).toEqual(inserted)
+  })
+
+  it(`insert of a duplicate key is the same conflict as before and stores nothing more (${driver.label})`, async () => {
+    await driver.reset()
+    const { repo } = driver.provided()
+    await repo.insert({ id: "ins-2", name: "first", version: 1 })
+    await expect(repo.insert({ id: "ins-2", name: "second", version: 1 })).rejects.toMatchObject({ code: "CONFLICT" })
+    expect(await repo.findById("ins-2")).toEqual({ id: "ins-2", name: "first", version: 1 })
+  })
+}

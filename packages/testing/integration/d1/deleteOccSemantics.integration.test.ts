@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe } from "vitest"
 import { drizzle } from "drizzle-orm/d1"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
-import { createDrizzleRepository } from "@xonava/adapters/drizzle-d1"
+import { createDrizzlePersistenceProvider, createDrizzleRepository, DrizzleEntityRegistry } from "@xonava/adapters/drizzle-d1"
 import type { VersionedEntityDescriptor } from "@xonava/core/persistence"
 import { openD1Fixture, type D1Fixture } from "./database.js"
-import { defineDeleteOccSemantics, defineDeleteWhereCap, type OccItem, type OccRepository } from "../shared/deleteOccSemantics.js"
+import { defineDeleteOccSemantics, defineDeleteWhereCap, defineInsertRoundTrips, type OccItem, type OccRepository } from "../shared/deleteOccSemantics.js"
 
 const items = sqliteTable("df_delete_occ_items", { id: text("id").primaryKey(), name: text("name").notNull(), version: integer("version").notNull() })
 const plainEntity = { name: "items", primaryKey: "id", fields: { id: { type: "string" }, name: { type: "string" }, version: { type: "number" } } } as never
@@ -25,4 +25,5 @@ describe("D1 delete with optimistic concurrency", () => {
     ids: async () => (((await fixture.db.prepare("SELECT id FROM df_delete_occ_items ORDER BY id").all()).results ?? []) as { id: string }[]).map((row) => row.id) }
   defineDeleteOccSemantics(driver)
   defineDeleteWhereCap(driver)
+  defineInsertRoundTrips({ label: "d1", insertStatements: 1, reset: driver.reset, provided: () => { let n = 0; const registry = new DrizzleEntityRegistry().register(plainEntity, items as never, { id: items.id, name: items.name, version: items.version } as never); const provider = createDrizzlePersistenceProvider({ db: drizzle(fixture.db as never, { logger: { logQuery: () => { n += 1 } } }) as never, registry }); return { repo: provider.repository(plainEntity) as unknown as OccRepository, statements: () => n } } })
 })

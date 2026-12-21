@@ -2,10 +2,10 @@ import mysql from "mysql2/promise"
 import { drizzle } from "drizzle-orm/mysql2"
 import { int, mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import { afterAll, beforeAll, describe } from "vitest"
-import { createDrizzleMySqlRepository } from "@xonava/adapters/drizzle-mysql"
+import { createDrizzleMySqlPersistenceProvider, createDrizzleMySqlRepository, DrizzleMySqlEntityRegistry } from "@xonava/adapters/drizzle-mysql"
 import type { VersionedEntityDescriptor } from "@xonava/core/persistence"
 import { mysqlCertificationUrl } from "./database.js"
-import { defineDeleteOccSemantics, defineDeleteWhereCap, type OccItem, type OccRepository } from "../shared/deleteOccSemantics.js"
+import { defineDeleteOccSemantics, defineDeleteWhereCap, defineInsertRoundTrips, type OccItem, type OccRepository } from "../shared/deleteOccSemantics.js"
 
 const DATABASE = "framework_df_delete_occ"
 const items = mysqlTable("items", { id: varchar("id", { length: 100 }).primaryKey(), name: varchar("name", { length: 100 }).notNull(), version: int("version").notNull() })
@@ -40,4 +40,5 @@ describe("MySQL delete with optimistic concurrency", () => {
     ids: async () => ((await pool.query("SELECT id FROM items ORDER BY id"))[0] as { id: string }[]).map((row) => row.id) }
   defineDeleteOccSemantics(driver)
   defineDeleteWhereCap(driver)
+  defineInsertRoundTrips({ label: "mysql", insertStatements: 2, reset: driver.reset, provided: () => { let n = 0; const registry = new DrizzleMySqlEntityRegistry().register(plainEntity, items as never, { id: items.id, name: items.name, version: items.version } as never); const provider = createDrizzleMySqlPersistenceProvider({ db: drizzle(pool, { logger: { logQuery: () => { n += 1 } } }) as never, registry }); return { repo: provider.repository(plainEntity) as unknown as OccRepository, statements: () => n } } })
 })
