@@ -1,0 +1,93 @@
+import pg from "pg"
+import { afterAll, beforeAll } from "vitest"
+import { getTableColumns } from "drizzle-orm"
+import { drizzle } from "drizzle-orm/node-postgres"
+import { integer, pgSchema, text } from "drizzle-orm/pg-core"
+import type { InboxKey, InboxRecord, OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
+import {
+  PgAtomicRecordBackend, DrizzlePgWorkflowStore, createDrizzleJobStore, createDrizzlePersistenceProvider, createDrizzlePgAuditRetention, createDrizzlePgInboxStore,
+  createDrizzlePgOutboxStore, createDrizzlePgOutboxTableRetention, createDrizzleScheduleStore, createPgFullTextSearchPort, createPgSession, pgCursorSortIndexSql, pgFullTextIndexSql, pgPrefixSearchIndexSql,
+} from "@xonava/adapters/drizzle-pg"
+import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
+import { applyShippedPgMigrations } from "../integration/pg/frameworkMigrations.js"
+import { pgCertificationUrl } from "../integration/pg/database.js"
+import { recordPgPool } from "./recorders.js"
+import { seedScaleTables } from "./seedAll.js"
+import { buildScenarios, scaleItemDescriptor, scaleSizes } from "./scenarios.js"
+import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
+import type { SeedDialect } from "./seed.js"
+
+const SCHEMA = "scale_it"
+const sizes = scaleSizes()
+const pool = new pg.Pool({ connectionString: pgCertificationUrl(), max: 6 })
+const planner = new pg.Pool({ connectionString: pgCertificationUrl(), max: 2 })
+const statements: ScaleStatement[] = []
+recordPgPool(pool, statements)
+
+const items = pgSchema(SCHEMA).table("scale_items", { id: text("id").primaryKey(), grp: text("grp").notNull(), seq: integer("seq").notNull(), name: text("name").notNull() })
+const docs = pgSchema(SCHEMA).table("scale_docs", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), title: text("title").notNull(), body: text("body").notNull() })
+const docsEntity = { definition: { name: "doc" }, table: docs, columnMap: { id: docs.id, tenantId: docs.tenantId, title: docs.title, body: docs.body } }
+const itemsEntity = { definition: { name: "scaleItem", pagination: { strategy: "cursor", uniqueFields: ["id"] } }, table: items, columnMap: { id: items.id, grp: items.grp, seq: items.seq, name: items.name } }
+const schema = createPgFrameworkSchema({ schema: SCHEMA })
+const { jobs, jobExecutions: executions, schedules } = schema
+const fillers: Record<string, string> = { "character varying": "'x'::text", text: "'x'::text", integer: "0", bigint: "0", smallint: "0", "double precision": "0", boolean: "true", "timestamp with time zone": "now()", jsonb: "'{}'::jsonb", json: "'{}'::json" }
+
+const dialect: SeedDialect = {
+  run: async (sql) => { await planner.query(sql) },
+  requiredColumns: async (table) => (await planner.query(
+    "SELECT column_name AS name, data_type AS type FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 AND is_nullable = 'NO' AND column_default IS NULL AND is_generated = 'NEVER' AND is_identity = 'NO'",
+    table.split("."),
+  )).rows,
+  filler: (type) => fillers[type] ?? "'x'::text",
+  series: (n) => `FROM generate_series(1, ${n}) AS g(i)`,
+  ts: (secs) => `(now() + (${secs}) * interval '1 second')`,
+  iso: (secs) => `to_char((now() + (${secs}) * interval '1 second') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+  cat: (...parts) => `(${parts.map((part) => `(${part})::text`).join(" || ")})`,
+  pad: (expr, width) => `lpad((${expr})::text, ${width}, '0')`,
+  json: (expr) => `(${expr})::jsonb`,
+}
+
+const nodes = (plan: Record<string, unknown>): Record<string, unknown>[] => [plan, ...((plan.Plans as Record<string, unknown>[] | undefined) ?? []).flatMap(nodes)]
+
+async function explain(statement: ScaleStatement): Promise<PlanVerdict> {
+  const result = await planner.query({ text: `EXPLAIN (FORMAT JSON) ${statement.sql}`, values: [...statement.params] })
+  const root = (result.rows[0]["QUERY PLAN"] as Record<string, unknown>[])[0]!.Plan as Record<string, unknown>
+  const fullScans = nodes(root).filter((node) => node["Node Type"] === "Seq Scan" && big.has(String(node["Relation Name"]))).map((node) => `Seq Scan on ${String(node["Relation Name"])}`)
+  return { fullScans, plan: nodes(root).map((node) => `${String(node["Node Type"])} ${String(node["Relation Name"] ?? "")} ${String(node["Index Name"] ?? "")} rows=${String(node["Plan Rows"])}`).join("\n") }
+}
+const big = new Set(["jobs", "schedules", "workflows", "audit_records", "outbox_events", "inbox_records", "outbox_delivery_records", "scale_items", "scale_docs"])
+
+const providerOf = () => createDrizzlePersistenceProvider({ db: drizzle(pool) as never, registry: { get: (name: string) => name === scaleItemDescriptor.name ? itemsEntity : undefined } as never })
+const session = createPgSession(drizzle(pool) as never)
+const jobConfig = { jobsTable: jobs, executionsTable: executions, executionHistory: "required", columnMap: { jobs: getTableColumns(jobs) as never, executions: getTableColumns(executions) as never } } as const
+const outboxRecords = new PgAtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ pool, table: `${SCHEMA}.outbox_delivery_records`, encodeKey: (key) => `${key.scopeId}:${key.messageId}` })
+const outbox = createDrizzlePgOutboxStore(outboxRecords)
+const inbox = createDrizzlePgInboxStore(new PgAtomicRecordBackend<InboxKey, InboxRecord>({ pool, table: `${SCHEMA}.inbox_records`, encodeKey: (key) => `${key.scopeId}:${key.consumerKey}:${key.messageId}` }))
+const jobStore = createDrizzleJobStore(session, jobConfig)
+
+beforeAll(async () => {
+  await planner.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; CREATE SCHEMA ${SCHEMA}`)
+  await applyShippedPgMigrations(pool, SCHEMA)
+  await planner.query(`CREATE TABLE ${SCHEMA}.scale_items (id text PRIMARY KEY, grp text NOT NULL, seq int NOT NULL, name text NOT NULL); CREATE TABLE ${SCHEMA}.scale_docs (id text PRIMARY KEY, tenant_id text NOT NULL, title text NOT NULL, body text NOT NULL)`)
+  // The indexes a deployment adds for its list routes, and the ones the framework generates from the entity.
+  await planner.query(`CREATE INDEX scale_items_grp_seq_idx ON ${SCHEMA}.scale_items (grp, seq, id); CREATE INDEX scale_items_seq_idx ON ${SCHEMA}.scale_items (seq, id); CREATE UNIQUE INDEX scale_items_name_uq ON ${SCHEMA}.scale_items (name)`)
+  for (const statement of [...pgCursorSortIndexSql(itemsEntity as never, { schema: SCHEMA }), ...pgPrefixSearchIndexSql(itemsEntity as never, { fields: ["name"], schema: SCHEMA } as never), ...pgFullTextIndexSql(docsEntity, { fields: ["title", "body"], schema: SCHEMA } as never)]) await planner.query(statement)
+  await seedScaleTables(dialect, { jobs: `${SCHEMA}.jobs`, schedules: `${SCHEMA}.schedules`, workflows: `${SCHEMA}.workflows`, workflowUpdatedAt: "updated_at", audit: `${SCHEMA}.audit_records`, outboxEvents: `${SCHEMA}.outbox_events`, items: `${SCHEMA}.scale_items`, docs: `${SCHEMA}.scale_docs`, outboxRecords: `${SCHEMA}.outbox_delivery_records`, inboxRecords: `${SCHEMA}.inbox_records` }, sizes)
+  await planner.query(`ANALYZE`)
+})
+afterAll(async () => { await planner.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end(); await planner.end() })
+
+const scenarios = buildScenarios({
+  provider: providerOf,
+  jobs: jobStore as never,
+  schedules: createDrizzleScheduleStore(session, { schedulesTable: schedules, columnMap: { schedules: getTableColumns(schedules) as never } }) as never,
+  workflows: new DrizzlePgWorkflowStore(pool, { schema: SCHEMA }) as never,
+  outbox: outbox as never,
+  inbox: inbox as never,
+  auditRetention: createDrizzlePgAuditRetention(drizzle(pool) as never, schema.auditRecords),
+  outboxTableRetention: createDrizzlePgOutboxTableRetention(drizzle(pool) as never, schema.outboxEvents, { delivery: outbox as never }),
+  fullText: createPgFullTextSearchPort(drizzle(pool) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
+}, {
+  "workflow instance prune": "the prune compares updated_at with clock_timestamp(), a volatile function, which an index condition cannot use: the status index is walked and every finished row is filtered (found by this suite, not yet fixed)",
+})
+defineScaleSuite({ label: "pg", recorded: () => statements, clear: () => { statements.length = 0 }, explain }, scenarios, sizes.jobs)

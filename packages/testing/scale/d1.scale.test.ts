@@ -1,0 +1,95 @@
+import { afterAll, beforeAll } from "vitest"
+import { getTableColumns } from "drizzle-orm"
+import { drizzle } from "drizzle-orm/d1"
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
+import type { InboxKey, InboxRecord, OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
+import {
+  D1AtomicRecordBackend, DrizzleD1InboxStore, DrizzleD1WorkflowStore, DrizzleEntityRegistry, createD1FullTextSearchPort, createDrizzleD1Adapter, createDrizzleD1AuditRetention,
+  createDrizzleD1OutboxStore, createDrizzleD1OutboxTableRetention, createDrizzleJobStore, createDrizzlePersistenceProvider, createDrizzleScheduleStore, d1FullTextIndexSql, d1PrefixSearchIndexSql,
+} from "@xonava/adapters/drizzle-d1"
+import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
+import { openShippedD1Database, type D1Fixture } from "../integration/d1/database.js"
+import { recordD1 } from "./recorders.js"
+import { seedScaleTables } from "./seedAll.js"
+import { buildScenarios, scaleItemDescriptor, scaleSizes, type ScaleStores } from "./scenarios.js"
+import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
+import type { SeedDialect } from "./seed.js"
+
+const sizes = scaleSizes()
+const statements: ScaleStatement[] = []
+const reads = { rows: 0 }
+const big = new Set(["jobs", "schedules", "framework_workflows", "audit_records", "outbox_events", "framework_inbox_records", "framework_outbox_delivery_records", "scale_items", "scale_docs"])
+const items = sqliteTable("scale_items", { id: text("id").primaryKey(), grp: text("grp").notNull(), seq: integer("seq").notNull(), name: text("name").notNull() })
+const docs = sqliteTable("scale_docs", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), title: text("title").notNull(), body: text("body").notNull() })
+const docsEntity = { definition: { name: "doc" }, table: docs, columnMap: { id: docs.id, tenantId: docs.tenantId, title: docs.title, body: docs.body } }
+const schema = createD1FrameworkSchema()
+const { jobs, jobExecutions: executions, schedules } = schema
+const now = "CAST(strftime('%s','now') AS INTEGER)"
+
+let fixture: D1Fixture
+let db: ReturnType<typeof recordD1<never>>
+// The stores need the database opened in beforeAll; the scenarios only touch them when they run.
+let built: ScaleStores
+const stores = new Proxy({} as ScaleStores, { get: (_target, key) => built[key as keyof ScaleStores] })
+
+const dialect = (): SeedDialect => ({
+  run: async (sql) => { await fixture.db.prepare(sql).run() },
+  requiredColumns: async (table) => (((await fixture.db.prepare(`PRAGMA table_xinfo(${table})`).all()).results ?? []) as { name: string; type: string; notnull: number; dflt_value: unknown; hidden: number }[])
+    .filter((column) => column.notnull === 1 && column.dflt_value === null && column.hidden === 0).map((column) => ({ name: column.name, type: column.type })),
+  filler: (type) => (type.toUpperCase() === "INTEGER" ? "0" : "'x'"),
+  series: (n) => `FROM (WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < ${n}) SELECT i FROM s) AS g`,
+  ts: (secs) => `((${now} + (${secs})) * 1000)`,
+  iso: (secs) => `strftime('%Y-%m-%dT%H:%M:%fZ', ${now} + (${secs}), 'unixepoch')`,
+  cat: (...parts) => `(${parts.map((part) => `(${part})`).join(" || ")})`,
+  pad: (expr, width) => `substr('${"0".repeat(width)}' || (${expr}), -${width})`,
+  json: (expr) => expr,
+})
+
+async function explain(statement: ScaleStatement, allowIndexWalk: boolean): Promise<PlanVerdict> {
+  const result = await fixture.db.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).bind(...statement.params).all()
+  const details = ((result.results ?? []) as { detail: string }[]).map((row) => String(row.detail))
+  const bounded = /\blimit\b/i.test(statement.sql)
+  const fullScans = details.filter((detail) => {
+    const scan = /^SCAN (\S+)(.*)$/.exec(detail)
+    if (scan === null || !big.has(scan[1]!)) return false
+    return !scan[2]!.includes("USING") || (!bounded && !allowIndexWalk)
+  })
+  return { fullScans, plan: details.join("\n") }
+}
+
+beforeAll(async () => {
+  fixture = await openShippedD1Database()
+  db = recordD1(fixture.db as never, statements, reads) as never
+  const exec = (sql: string) => fixture.db.exec(sql)
+  await exec("CREATE TABLE scale_items (id TEXT PRIMARY KEY, grp TEXT NOT NULL, seq INTEGER NOT NULL, name TEXT NOT NULL)")
+  await exec("CREATE TABLE scale_docs (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL)")
+  await exec("CREATE INDEX scale_items_grp_seq_idx ON scale_items (grp, seq, id)")
+  await exec("CREATE INDEX scale_items_seq_idx ON scale_items (seq, id)")
+  await exec("CREATE UNIQUE INDEX scale_items_name_uq ON scale_items (name)")
+  const itemsEntity = { definition: { name: "scaleItem" }, table: items, columnMap: { id: items.id, grp: items.grp, seq: items.seq, name: items.name } }
+  for (const statement of [...d1PrefixSearchIndexSql(itemsEntity as never, { fields: ["name"] }), ...d1FullTextIndexSql(docsEntity as never, { fields: ["title", "body"] })]) await fixture.db.prepare(statement).run()
+  await seedScaleTables(dialect(), { jobs: "jobs", schedules: "schedules", workflows: "framework_workflows", workflowUpdatedAt: "updated_at_ms", audit: "audit_records", outboxEvents: "outbox_events", items: "scale_items", docs: "scale_docs", outboxRecords: "framework_outbox_delivery_records", inboxRecords: "framework_inbox_records" }, sizes)
+  await exec("ANALYZE")
+
+  const adapter = createDrizzleD1Adapter(drizzle(db as never) as never)
+  const session = adapter.repository
+  const registry = new DrizzleEntityRegistry().register(scaleItemDescriptor, items, { id: items.id, grp: items.grp, seq: items.seq, name: items.name })
+  const outbox = createDrizzleD1OutboxStore(new D1AtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ database: db as never, table: "framework_outbox_delivery_records", encodeKey: (key) => `${key.scopeId}:${key.messageId}` }))
+  built = {
+    provider: () => createDrizzlePersistenceProvider({ db: session, registry } as never),
+    jobs: createDrizzleJobStore(session, { jobsTable: jobs, executionsTable: executions, executionHistory: "required", columnMap: { jobs: getTableColumns(jobs) as never, executions: getTableColumns(executions) as never } }) as never,
+    schedules: createDrizzleScheduleStore(session, { schedulesTable: schedules, columnMap: { schedules: getTableColumns(schedules) as never } }) as never,
+    workflows: new DrizzleD1WorkflowStore(db as never) as never,
+    outbox: outbox as never,
+    inbox: new DrizzleD1InboxStore(new D1AtomicRecordBackend<InboxKey, InboxRecord>({ database: db as never, table: "framework_inbox_records", encodeKey: (key) => `${key.scopeId}:${key.consumerKey}:${key.messageId}` })) as never,
+    auditRetention: createDrizzleD1AuditRetention(session, schema.auditRecords),
+    outboxTableRetention: createDrizzleD1OutboxTableRetention(drizzle(db as never) as never, schema.outboxEvents, { delivery: outbox as never }),
+    fullText: createD1FullTextSearchPort(drizzle(db as never) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
+  }
+})
+afterAll(async () => { await fixture?.close() })
+
+defineScaleSuite({ label: "d1", recorded: () => statements, clear: () => { statements.length = 0; reads.rows = 0 }, explain, rowsRead: () => reads.rows }, buildScenarios(stores, {
+  "prefix search on the list": "SQLite cannot estimate a LIKE range over bound parameters, so for ORDER BY seq it walks the seq index and filters by name: the rows read follow the position of the matches, not the page (found by this suite, not yet fixed)",
+  "workflow instance prune": "the picking subquery sorts the whole prunable backlog by updated_at_ms across the finished statuses before LIMIT, twice per batch, so rows read grow with the backlog, not the batch (found by this suite, not yet fixed)",
+}), sizes.jobs)

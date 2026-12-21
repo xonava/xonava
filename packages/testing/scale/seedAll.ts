@@ -1,0 +1,81 @@
+import { bucket, seedTable, type SeedDialect } from "./seed.js"
+import type { scaleSizes } from "./scenarios.js"
+
+const DAY = 86_400
+const RECENT = (i: string) => `-(${i} % ${10 * DAY})`
+const OLD = (i: string) => `-(${60 * DAY} + (${i} % ${DAY}))`
+
+/** Table and column names that differ between the databases. */
+export interface SeedNames {
+  readonly jobs: string
+  readonly schedules: string
+  readonly workflows: string
+  readonly workflowUpdatedAt: string
+  readonly audit: string
+  readonly outboxEvents: string
+  readonly items: string
+  readonly docs: string
+  /** The delivery-record tables; MySQL keeps both in one, so the second is `null` and the first holds both kinds. */
+  readonly outboxRecords: string
+  readonly inboxRecords: string | null
+}
+
+/**
+ * Seeds the production shape of each table: nearly every row finished and recent, a small share old enough to prune, a small share
+ * due or failed. The planner then has a real choice, and a query that does not use its index reads a large part of the table.
+ * Delivery records are written as the state fields the generated columns and expression indexes read; the stores decode them
+ * with their own validation, so a record that does not decode fails its scenario.
+ */
+export async function seedScaleTables(d: SeedDialect, names: SeedNames, sizes: ReturnType<typeof scaleSizes>): Promise<void> {
+  const i = "i"
+  // jobs: 0.5% due, 0.5% later, 0.5% failed, 1.5% finished long ago, the rest finished in the last ten days.
+  const jobBucket = (due: string, later: string, failed: string, old: string, recent: string) => bucket(i, 200, [[1, due], [2, later], [3, failed], [6, old]], recent)
+  await seedTable(d, names.jobs, sizes.jobs, {
+    id: d.cat("'job-'", d.pad(i, 9)), scope: "'tenant'", tenant_id: d.cat("'t'", `(${i} % 10)`), payload: d.json("'{}'"), priority: `(${i} % 5)`,
+    idempotency_key: d.cat("'k'", i), idempotency_scope: "'scale'", fingerprint: "'f'",
+    status: jobBucket("'pending'", "'pending'", "'failed'", "'succeeded'", "'succeeded'"),
+    run_at: d.ts(jobBucket(`-(3600 + (${i} % 1000))`, `${DAY}`, RECENT(i), OLD(i), RECENT(i))),
+    created_at: d.ts(RECENT(i)),
+    completed_at: jobBucket("NULL", "NULL", d.ts(RECENT(i)), d.ts(OLD(i)), d.ts(RECENT(i))),
+  })
+  // schedules: 1% due, the rest later.
+  await seedTable(d, names.schedules, sizes.schedules, {
+    id: d.cat("'sch-'", d.pad(i, 9)), scope: "'platform'", payload: d.json("'{}'"), cron_expression: "'* * * * *'", timezone: "'UTC'", overlap_policy: "'skip'", misfire_policy: "'skip'",
+    next_run_at: d.ts(bucket(i, 100, [[1, `-(60 + (${i} % 600))`]], `${DAY} + (${i} % ${30 * DAY})`)),
+  })
+  // workflows: 1% failed, 3% finished long ago, the rest finished in the last ten days.
+  await seedTable(d, names.workflows, sizes.workflows, {
+    id: d.cat("'wf-'", d.pad(i, 9)), workflow_type: d.cat("'type'", `(${i} % 20)`), workflow_version: "1", execution_scope: d.json("'{}'"), current_step: "'end'", variables: d.json("'{}'"),
+    status: bucket(i, 100, [[1, "'failed'"]], "'succeeded'"),
+    [names.workflowUpdatedAt]: d.ts(bucket(i, 100, [[1, RECENT(i)], [4, OLD(i)]], RECENT(i))),
+  })
+  // delivery records: 2% due, 1% retrying later, 2% finished long ago, the rest finished recently.
+  const nextAttempt = d.iso(`(CASE WHEN (${i} % 100) < 2 THEN -(300 + (${i} % 600)) ELSE ${DAY} END)`)
+  const record = (state: string, finishedField: string, finished: string) => d.json(d.cat(`'{"state":"'`, state, `'","nextAttemptAt":"'`, nextAttempt, `'","${finishedField}":"'`, d.iso(finished), `'"}'`))
+  const deliveryRows = (kind: "outbox" | "inbox" | "both", table: string, keyPrefix: string) => {
+    const finishedState = kind === "outbox" ? "'published'" : kind === "inbox" ? "'processed'" : `(CASE WHEN (${i} % 2) = 0 THEN 'published' ELSE 'processed' END)`
+    const state = bucket(i, 100, [[2, "'pending'"], [3, "'retry_scheduled'"]], finishedState)
+    const finished = bucket(i, 100, [[3, RECENT(i)], [5, OLD(i)]], RECENT(i))
+    const field = kind === "inbox" ? "processedAt" : "publishedAt"
+    const body = kind === "both"
+      ? d.json(d.cat(`'{"state":"'`, state, `'","nextAttemptAt":"'`, nextAttempt, `'","publishedAt":"'`, d.iso(finished), `'","processedAt":"'`, d.iso(finished), `'"}'`))
+      : record(state, field, finished)
+    return seedTable(d, table, sizes.records, { record_key: d.cat(`'${keyPrefix}'`, d.pad(i, 9)), record: body })
+  }
+  if (names.inboxRecords === null) await deliveryRows("both", names.outboxRecords, "scope:msg-")
+  else { await deliveryRows("outbox", names.outboxRecords, "scope:msg-"); await deliveryRows("inbox", names.inboxRecords, "scope:consumer:msg-") }
+  await seedTable(d, names.audit, sizes.audit, {
+    id: d.cat("'aud-'", d.pad(i, 9)), action: "'update'", resource_type: "'item'", resource_id: d.cat("'r'", i), actor_id: "'a'", actor_type: "'user'",
+    created_at: d.ts(bucket(i, 100, [[2, OLD(i)]], RECENT(i))),
+  })
+  await seedTable(d, names.outboxEvents, sizes.outboxEvents, {
+    id: d.cat("'ev-'", d.pad(i, 9)), idempotency_scope: "'scale'", idempotency_key: d.cat("'k'", i), event_fingerprint: "'f'", event_type: "'created'", event_version: "1",
+    aggregate_type: "'item'", aggregate_id: d.cat("'r'", i), payload: d.json("'{}'"),
+    occurred_at: d.ts(bucket(i, 100, [[2, OLD(i)]], RECENT(i))),
+    created_at: d.ts(bucket(i, 100, [[2, OLD(i)]], RECENT(i))),
+  })
+  await seedTable(d, names.items, sizes.items, { id: d.cat("'it-'", d.pad(i, 9)), grp: d.cat("'g'", `(${i} % 100)`), seq: i, name: d.cat("'nm'", d.pad(i, 8)) })
+  await seedTable(d, names.docs, sizes.docs, {
+    id: d.cat("'d-'", d.pad(i, 9)), tenant_id: d.cat("'t'", `(${i} % 10)`), title: d.cat("'word'", d.pad(`(${i} % 1000)`, 4), "' title'"), body: d.cat("'lorem ipsum word'", d.pad(`((${i} * 7) % 1000)`, 4)),
+  })
+}
