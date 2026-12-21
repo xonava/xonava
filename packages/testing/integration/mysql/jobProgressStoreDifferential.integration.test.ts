@@ -2,12 +2,12 @@ import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
 import { DrizzleMySqlJobProgressStore } from "@xonava/adapters/drizzle-mysql"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import {
   defineConcurrentReporters, defineJobProgressDifferential, defineJobProgressRegressions, defineSequenceRace, type JobProgressStoreDifferentialDriver,
 } from "../shared/jobProgressStoreDifferential.js"
 
-const DATABASE = "framework_df_job_progress"
+const DATABASE = uniqueMySqlDatabase("job_progress")
 
 function databaseUrl(): string {
   const url = new URL(mysqlCertificationUrl())

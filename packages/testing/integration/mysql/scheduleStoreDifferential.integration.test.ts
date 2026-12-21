@@ -6,7 +6,7 @@ import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe, it } from "vitest"
 import { DrizzleMySqlJobStore, DrizzleMySqlScheduleStore } from "@xonava/adapters/drizzle-mysql"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { applyMySqlByteExactIdentifiersMigration, applyMySqlDurableExecutionAuthorityMigration, applyMySqlJobScopeKeyMigration, applyMySqlQuarantineAndRetentionMigration, applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration } from "../../fixtures/mysql/bootstrap.js"
 import { assertCreatedScheduleMatchesHostWrittenRow } from "../shared/scheduleCreateScenarios.js"
 import { assertConcurrentClaimInvariants, assertScheduleStoreMatchesReference, scaledTimeoutMs, type ScheduleDriver } from "../shared/scheduleStoreDifferential.js"
@@ -16,7 +16,7 @@ import {
 } from "../shared/scheduleStoreDifferentialScenarios.js"
 
 // Own database: other suites share this server.
-const DATABASE = "framework_df_schedules"
+const DATABASE = uniqueMySqlDatabase("schedules")
 const TABLES = new Set(["jobs", "job_executions", "schedules"])
 
 describe("MySQL schedule store differential", () => {

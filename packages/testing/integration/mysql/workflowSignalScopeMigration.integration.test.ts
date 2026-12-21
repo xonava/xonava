@@ -2,15 +2,15 @@ import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzleMySqlWorkflowStore } from "@xonava/adapters/drizzle-mysql"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import {
   applyMySqlByteExactIdentifiersMigration, applyMySqlJobPartitionHeadIndexMigration, applyMySqlJobScopeKeyMigration, applyMySqlQuarantineAndRetentionMigration, applyMySqlScheduleFailureCountMigration,
   applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration, applyMySqlSignalBufferingMigration, applyMySqlWorkflowSignalScopeMigration, readMySqlMigrationStatements,
 } from "../../fixtures/mysql/bootstrap.js"
 
 // Own database: other suites share this server.
-const DATABASE = "framework_mig_signal_scope"
-const EMPTY_DATABASE = "framework_mig_signal_scope_none"
+const DATABASE = uniqueMySqlDatabase("mig_signal_scope")
+const EMPTY_DATABASE = uniqueMySqlDatabase("mig_signal_scope_none")
 
 async function openDatabase(name: string): Promise<Pool> {
   const admin = mysql.createPool({ uri: mysqlCertificationUrl(), connectionLimit: 1 })

@@ -226,9 +226,16 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
     const { olderThanMs, limit } = validateWorkflowInstancePrune(request)
     const workflows = `${this.schema}.workflows`
     const finished = WORKFLOW_PRUNABLE_STATUSES.map((status) => `'${status}'`).join(",")
-    const prunable = (alias: string) => `${alias}.status IN (${finished}) AND ${alias}.updated_at < clock_timestamp() - ($1 * interval '1 millisecond') AND NOT EXISTS (SELECT 1 FROM ${workflows} c WHERE c.parent_id = ${alias}.id) AND (${alias}.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM ${workflows} p WHERE p.id = ${alias}.parent_id AND p.status NOT IN (${finished})))`
+    // A root has no parent, so its parent check finds no row and passes: no `parent_id IS NULL OR` guard, which would make the planner hash every unfinished instance.
+    const conditions = (alias: string, statuses: string) => `${alias}.status IN (${statuses}) AND ${alias}.updated_at < now() - ($1 * interval '1 millisecond') AND NOT EXISTS (SELECT 1 FROM ${workflows} c WHERE c.parent_id = ${alias}.id) AND NOT EXISTS (SELECT 1 FROM ${workflows} p WHERE p.id = ${alias}.parent_id AND p.status NOT IN (${finished}))`
+    const prunable = (alias: string) => conditions(alias, finished)
+    // One ordered, limited read per finished status: each walks `(status, updated_at)` in order and stops after `limit` rows, so a batch reads about
+    // `limit` rows however large the prunable backlog is (one sort across the statuses would read all of it). The oldest `limit` of the branches are then
+    // locked by primary key; the delete checks every condition again.
+    const branches = WORKFLOW_PRUNABLE_STATUSES.map((status) => `(SELECT q.id, q.updated_at FROM ${workflows} q WHERE ${conditions("q", `'${status}'`)} ORDER BY q.updated_at, q.id LIMIT $2)`).join(" UNION ALL ")
+    const picked = `SELECT l.id FROM ${workflows} l WHERE l.id IN (SELECT u.id FROM (${branches}) u ORDER BY u.updated_at, u.id LIMIT $2) ORDER BY l.updated_at, l.id FOR UPDATE SKIP LOCKED`
     const result = await this.pool.query(
-      `WITH gone AS (DELETE FROM ${workflows} w WHERE w.id = ANY(ARRAY(SELECT q.id FROM ${workflows} q WHERE ${prunable("q")} ORDER BY q.updated_at, q.id LIMIT $2 FOR UPDATE SKIP LOCKED)) AND ${prunable("w")} RETURNING w.id), receipts AS (DELETE FROM ${this.schema}.workflow_signals s WHERE s.instance_id IN (SELECT id FROM gone)) SELECT count(*)::int AS deleted FROM gone`,
+      `WITH picked AS MATERIALIZED (${picked}), gone AS (DELETE FROM ${workflows} w USING picked WHERE w.id = picked.id AND ${prunable("w")} RETURNING w.id), receipts AS (DELETE FROM ${this.schema}.workflow_signals s WHERE s.instance_id IN (SELECT id FROM gone)) SELECT count(*)::int AS deleted FROM gone`,
       [olderThanMs, limit],
     )
     return { deleted: Number(result.rows[0]?.deleted ?? 0) }

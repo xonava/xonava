@@ -3,14 +3,14 @@ import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzleMySqlJobStore } from "@xonava/adapters/drizzle-mysql"
 import { applyMySqlJobPartitionHeadIndexMigration, applyMySqlJobScopeKeyMigration, readMySqlMigrationStatements } from "../../fixtures/mysql/bootstrap.js"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 
 /**
  * The partition-head subquery of the claim (`NOT EXISTS (SELECT 1 FROM jobs ahead WHERE ahead.partition_key = j.partition_key ...)`)
  * needs an index on the partition columns: with only jobs_due_idx(status, ...) EXPLAIN scanned the table for every candidate.
  * The statement under test is the one the store really issues (captured from the claim), explained on a populated table in an own database.
  */
-const DATABASE = `framework_df_headidx_${process.pid}`
+const DATABASE = uniqueMySqlDatabase("headidx")
 
 describe("MySQL job partition-head index", () => {
   let admin: Pool

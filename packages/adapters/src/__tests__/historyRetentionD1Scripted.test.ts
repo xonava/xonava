@@ -64,14 +64,18 @@ describe("D1 history retention", () => {
     const { db, calls } = scripted([7, 3])
     expect(await new DrizzleD1WorkflowStore(db).pruneInstances({ olderThanMs: 2 * DAY, limit: 8 })).toEqual({ deleted: 3 })
     expect(calls).toHaveLength(2)
-    expect(calls[0]!.sql).toMatch(/^DELETE FROM framework_workflow_signals WHERE instance_id IN \(SELECT w\.id FROM framework_workflows w/)
-    expect(calls[1]!.sql).toMatch(/^DELETE FROM framework_workflows WHERE id IN \(SELECT w\.id/)
+    expect(calls[0]!.sql).toMatch(/^DELETE FROM framework_workflow_signals WHERE instance_id IN \(SELECT id FROM \(SELECT id,updated_at_ms FROM \(SELECT w\.id,w\.updated_at_ms FROM framework_workflows w/)
+    expect(calls[1]!.sql).toMatch(/^DELETE FROM framework_workflows WHERE id IN \(SELECT id FROM \(SELECT id,updated_at_ms FROM \(SELECT w\.id,w\.updated_at_ms/)
     for (const call of calls) {
-      expect(call.sql).toContain("w.status IN ('succeeded','failed','cancelled','compensation_failed')")
+      // One ordered, limited read per finished status, then the oldest `limit` of them: a batch reads about its size, not the backlog.
+      for (const status of ["succeeded", "failed", "cancelled", "compensation_failed"]) expect(call.sql).toContain(`w.status='${status}'`)
+      expect(call.sql.match(/ UNION ALL /g)).toHaveLength(3)
+      expect(call.sql.match(/ORDER BY w\.updated_at_ms,w\.id LIMIT \?/g)).toHaveLength(4)
+      expect(call.sql).toMatch(/\) ORDER BY updated_at_ms,id LIMIT \?\)$/)
       expect(call.sql).toContain("p.status NOT IN ('succeeded','failed','cancelled','compensation_failed')")
       expect(call.sql).toContain("NOT EXISTS (SELECT 1 FROM framework_workflows c WHERE c.parent_id=w.id)")
-      expect(call.sql).toContain("ORDER BY w.updated_at_ms,w.id LIMIT ?")
-      expect(call.binds).toEqual([2 * DAY, 8])
+      expect(call.sql).not.toContain("parent_id IS NULL OR")
+      expect(call.binds).toEqual([2 * DAY, 8, 2 * DAY, 8, 2 * DAY, 8, 2 * DAY, 8, 8])
     }
   })
   it("workflow instance prune reports zero without a change count and refuses short windows", async () => {
