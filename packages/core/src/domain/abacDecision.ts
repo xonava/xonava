@@ -1,7 +1,8 @@
 import { type PredicateNode } from "./predicate"
 import { resolveTieredDecision } from "./abacTierDecision"
 import { evaluatePredicateTruth } from "./evaluatePredicate"
-import { buildActionScope } from "./abacReadScope"
+import { buildActionScope, policiesForAction } from "./abacReadScope"
+import { freezePredicateTree } from "./freezePredicateTree"
 import { markTrustedPredicate } from "./trustedPredicate"
 import { simplifyPredicate, isAlwaysFalse, isAlwaysTrue } from "./predicateSimplifier"
 import type { NormalizedAbacPolicy, AbacPolicyBundle } from "./abacTypes"
@@ -63,9 +64,7 @@ export function evaluateAbacRecordAction(args: {
   action: string
   record: Record<string, unknown>
 }): AbacDecision {
-  const relevant = args.bundle.policies.filter(
-    (p) => p.moduleKey === args.bundle.moduleKey && p.payload.actions.includes(args.action),
-  )
+  const relevant = policiesForAction(args.bundle, args.action)
 
   const result = resolveTieredDecision({
     policies: relevant,
@@ -157,13 +156,19 @@ export interface AbacCollectionDecision {
   }>
 }
 
+/** Simplified action scopes, per (frozen, per-bundle cached) scope filter. */
+const simplifiedScopes = new WeakMap<object, PredicateNode>()
+
 export function evaluateAbacActionForCollection(args: {
   bundle: AbacPolicyBundle
   action: string
 }): AbacCollectionDecision {
   const scope = buildActionScope({ bundle: args.bundle, action: args.action })
   // A mandatory scope: query budgets validate it separately from caller filters.
-  const simplifiedScope = markTrustedPredicate(simplifyPredicate(scope.filter))
+  // `buildActionScope` returns the one frozen filter of a verified bundle and action, so its simplified form is computed once.
+  let simplified = simplifiedScopes.get(scope.filter)
+  if (!simplified) simplifiedScopes.set(scope.filter, simplified = freezePredicateTree(simplifyPredicate(scope.filter)))
+  const simplifiedScope = markTrustedPredicate(simplified)
 
   if (isAlwaysFalse(simplifiedScope)) {
     return {

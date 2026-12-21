@@ -280,3 +280,31 @@ describe("defect 5: 503 responses carry Retry-After", () => {
     }
   })
 })
+
+describe("write routes ask the host for the ABAC bundle once before the commit", () => {
+  const patch = () => new Request("https://x/people/r1", { method: "PATCH", body: JSON.stringify({ name: "b" }), headers: { "content-type": "application/json", "Idempotency-Key": "k-count", "if-match": '"1"' } })
+  const remove = () => new Request("https://x/people/r1", { method: "DELETE", headers: { "Idempotency-Key": "k-count-delete", "if-match": '"2"' } })
+
+  it("an update resolves the bundle for the access decision once, then once more for the response read after the commit", async () => {
+    const bundle = vi.fn((moduleKey: string) => allowAllAbacBundle(moduleKey))
+    const { handlers, rows } = build({}, { bundle })
+    rows.set("r1", { id: "r1", tenantId: "tenant-1", name: "a", version: 1 })
+    const res = await handlers.update(patch(), { params: Promise.resolve({ id: "r1" }) })
+    expect(res.status).toBe(200)
+    expect(rows.get("r1")?.name).toBe("b")
+    expect(bundle.mock.calls.length).toBeLessThanOrEqual(2)
+  })
+
+  it("answers an update, a refusal and a delete as it did when every use resolved its own bundle", async () => {
+    const bundle = vi.fn((moduleKey: string) => allowAllAbacBundle(moduleKey))
+    const { handlers, rows } = build({}, { bundle })
+    rows.set("r1", { id: "r1", tenantId: "tenant-1", name: "a", version: 1 })
+    expect((await handlers.update(patch(), { params: Promise.resolve({ id: "r1" }) })).status).toBe(200)
+    const stale = await handlers.update(new Request("https://x/people/r1", { method: "PATCH", body: JSON.stringify({ name: "c" }), headers: { "content-type": "application/json", "Idempotency-Key": "k-stale", "if-match": '"1"' } }), { params: Promise.resolve({ id: "r1" }) })
+    expect(stale.status).toBe(409)
+    const before = bundle.mock.calls.length
+    expect((await handlers.delete(remove(), { params: Promise.resolve({ id: "r1" }) })).status).toBe(200)
+    expect(bundle.mock.calls.length - before).toBeLessThanOrEqual(2)
+    expect(rows.has("r1")).toBe(false)
+  })
+})

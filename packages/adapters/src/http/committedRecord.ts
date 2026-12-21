@@ -1,3 +1,4 @@
+import { forgetRequestAbacBundles } from "./requestScopedAbac"
 import {
   ForbiddenError,
   Predicate,
@@ -90,6 +91,8 @@ export async function loadCommittedRecord<TRow extends Record<string, unknown>>(
   const { entity, context } = args
   const structural = buildStructuralScope(entity, context, args.entityScope)
   const requiresAbac = context.identity.actor.kind !== "anonymous"
+  // The write has committed and may have changed policies, so the read-back decides with the bundle as it is now.
+  forgetRequestAbacBundles(context)
   const bundle = requiresAbac
     ? await args.adapterDeps.resolveAbacBundle({ moduleKey: args.moduleKey, context })
     : undefined

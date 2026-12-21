@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { ConfigurationError, Predicate } from "../../domain"
+import { ConfigurationError, Predicate, evaluatePredicate } from "../../domain"
 import { compileRuleSet, evaluateRuleSet, isCompiledRuleSet, type RuleSetDefinition } from ".."
 
 type Action = Readonly<{ type: string; value?: number; dates?: readonly Date[] }>
@@ -174,5 +174,46 @@ describe("business rule engine", () => {
     let invoked = false
     expect(() => compile([rule({ actions: [{ type: "x", get value() { invoked = true; return 1 } }] })])).toThrow()
     expect(invoked).toBe(false)
+  })
+})
+
+describe("rule evaluation fast paths agree with evaluating every predicate", () => {
+  const facts: Array<Record<string, unknown>> = [
+    {}, { region: "eu" }, { region: "us", tier: 1 }, { region: "eu", tier: 1 }, { region: "eu", tier: "1" }, { region: null, tier: 1 },
+    { region: new Date("2024-01-01T00:00:00Z") }, { region: ["eu"] }, { region: "eu", tier: 1, vip: true }, { vip: false, tier: 1 }, { vip: "true" },
+  ]
+  const rules = [
+    rule({ key: "a", when: Predicate.eq("region", "eu") }),
+    rule({ key: "b", when: Predicate.and(Predicate.eq("region", "eu"), Predicate.eq("tier", 1)) }),
+    rule({ key: "c", when: Predicate.and(Predicate.eq("region", "2024-01-01T00:00:00Z"), Predicate.gte("tier", 0)) }),
+    rule({ key: "d", when: Predicate.or(Predicate.eq("region", "us"), Predicate.eq("tier", 1)) }),
+    rule({ key: "e", when: Predicate.and(Predicate.eq("vip", true), Predicate.not(Predicate.eq("region", "us"))) }),
+    rule({ key: "f", when: Predicate.and(Predicate.eq("region", "eu"), Predicate.and(Predicate.eq("tier", 1), Predicate.eq("vip", true))) }),
+    rule({ key: "g", when: Predicate.eq("tier", 1), effectiveFrom: "2030-01-01T00:00:00.000Z" }),
+    rule({ key: "h", when: Predicate.eq("region", 7) }),
+  ]
+  const at = new Date("2025-06-01T00:00:00.000Z")
+
+  it("selects exactly the active rules whose predicate holds, and traces every rule", () => {
+    const compiled = compile(rules)
+    for (const fact of facts) {
+      const result = evaluateRuleSet(compiled, fact, at)
+      const expected = compiled.rules.filter((r) => (r.effectiveFrom === undefined || Date.parse(r.effectiveFrom) <= at.getTime()) && evaluatePredicate(fact as never, r.when)).map((r) => r.key)
+      expect(result.matches.map((m) => m.key).sort(), JSON.stringify(fact)).toEqual(expected.sort())
+      expect(result.trace.map((t) => t.key)).toEqual(compiled.rules.map((r) => r.key))
+      expect(result.trace.filter((t) => t.disposition === "selected").map((t) => t.key).sort()).toEqual(expected.sort())
+      expect(result.trace.find((t) => t.key === "g")!.disposition).toBe("inactive")
+    }
+  })
+
+  it("returns the same matches and actions with the trace switched off, and an empty trace", () => {
+    const compiled = compile(rules)
+    for (const fact of facts) {
+      const full = evaluateRuleSet(compiled, fact, at)
+      const none = evaluateRuleSet(compiled, fact, at, { trace: "none" })
+      expect(none.trace).toEqual([])
+      expect({ ...none, trace: undefined }).toEqual({ ...full, trace: undefined })
+      expect(evaluateRuleSet(compiled, fact, at, { trace: "full" })).toEqual(full)
+    }
   })
 })

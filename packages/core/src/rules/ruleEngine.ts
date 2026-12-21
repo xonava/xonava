@@ -1,7 +1,16 @@
 import { ConfigurationError, ValidationError, compareCodePoints, evaluatePredicate, type PredicateNode } from "../domain"
 import { parseIsoInstant } from "../kernel/isoInstant"
 import { snapshotRuleData } from "./snapshot"
+import { active, mayMatch } from "./ruleIndex"
 import type { CompiledRuleSet, RuleAction, RuleDefinition, RuleEvaluationResult, RuleEvaluationTraceEntry, RuleMatch, RuleSetDefinition } from "./types"
+
+/**
+ * `trace: "full"` (the default) lists every rule with its disposition; `"none"` returns an empty trace, so a large rule
+ * set is not copied into every result. Matches and actions are the same either way.
+ */
+export interface RuleEvaluationOptions {
+  readonly trace?: "full" | "none"
+}
 
 const compiledRuleSets = new WeakSet<object>()
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/
@@ -88,10 +97,6 @@ export function isCompiledRuleSet(value: unknown): value is CompiledRuleSet {
   return typeof value === "object" && value !== null && compiledRuleSets.has(value)
 }
 
-function active(rule: RuleDefinition, now: number): boolean {
-  return (rule.effectiveFrom === undefined || Date.parse(rule.effectiveFrom) <= now) && (rule.effectiveUntil === undefined || now < Date.parse(rule.effectiveUntil))
-}
-
 function compareRules(a: RuleDefinition, b: RuleDefinition): number {
   return b.priority - a.priority || compareCodePoints(a.key, b.key) || b.version - a.version
 }
@@ -102,7 +107,7 @@ function selectWinner<TAction extends RuleAction>(rules: readonly RuleDefinition
   return ordered[0]!
 }
 
-export function evaluateRuleSet<TAction extends RuleAction>(compiled: CompiledRuleSet<TAction>, facts: Readonly<Record<string, unknown>>, evaluatedAt: Date): RuleEvaluationResult<TAction> {
+export function evaluateRuleSet<TAction extends RuleAction>(compiled: CompiledRuleSet<TAction>, facts: Readonly<Record<string, unknown>>, evaluatedAt: Date, options: RuleEvaluationOptions = {}): RuleEvaluationResult<TAction> {
   if (!isCompiledRuleSet(compiled)) throw new ConfigurationError("evaluateRuleSet requires a compiled rule set")
   if (!(evaluatedAt instanceof Date) || Number.isNaN(evaluatedAt.getTime())) throw new ConfigurationError("Rule evaluation requires a valid trusted timestamp")
   const data = snapshotRuleData(facts, "Rule facts", { errorType: ValidationError })
@@ -122,7 +127,7 @@ export function evaluateRuleSet<TAction extends RuleAction>(compiled: CompiledRu
   }
   const matching: RuleDefinition<TAction>[] = []
   for (const rule of current.values()) {
-    if (evaluatePredicate(data, rule.when)) matching.push(rule)
+    if (mayMatch(rule, data) && evaluatePredicate(data, rule.when)) matching.push(rule)
     else trace.set(rule, { key: rule.key, version: rule.version, priority: rule.priority, disposition: "not-matched", ...(rule.conflictKey ? { conflictKey: rule.conflictKey } : {}) })
   }
   let selected: RuleDefinition<TAction>[]
@@ -141,5 +146,5 @@ export function evaluateRuleSet<TAction extends RuleAction>(compiled: CompiledRu
   const selectedSet = new Set(selected)
   for (const rule of matching) trace.set(rule, { key: rule.key, version: rule.version, priority: rule.priority, disposition: selectedSet.has(rule) ? "selected" : "conflict-discarded", ...(rule.conflictKey ? { conflictKey: rule.conflictKey } : {}) })
   const matches: RuleMatch<TAction>[] = selected.map(rule => ({ key: rule.key, version: rule.version, priority: rule.priority, ...(rule.conflictKey ? { conflictKey: rule.conflictKey } : {}), actions: rule.actions }))
-  return snapshotRuleData({ ruleSetKey: compiled.key, ruleSetVersion: compiled.version, evaluatedAt: new Date(evaluatedAt), matches, actions: matches.flatMap(match => match.actions), trace: compiled.rules.map(rule => trace.get(rule)!) }, "Rule evaluation result", { maxNodes: ruleSetNodeBudget(compiled.rules.length) })
+  return snapshotRuleData({ ruleSetKey: compiled.key, ruleSetVersion: compiled.version, evaluatedAt: new Date(evaluatedAt), matches, actions: matches.flatMap(match => match.actions), trace: options.trace === "none" ? [] : compiled.rules.map(rule => trace.get(rule)!) }, "Rule evaluation result", { maxNodes: ruleSetNodeBudget(compiled.rules.length) })
 }

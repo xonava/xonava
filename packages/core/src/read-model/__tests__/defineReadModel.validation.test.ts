@@ -172,3 +172,23 @@ describe("defineReadModel validation", () => {
     expect(out.sources[0]!.sourceKey).toBe("a")
   })
 })
+
+describe("a read-model plan is validated once", () => {
+  it("returns a defined plan unchanged", () => {
+    const defined = defineReadModel(base())
+    expect(defineReadModel(defined)).toBe(defined)
+    expect(Object.isFrozen(defined)).toBe(true)
+  })
+
+  it("validates a copy of a defined plan in full, and refuses a tampered copy", () => {
+    const defined = defineReadModel(base())
+    expect(defineReadModel({ ...defined })).not.toBe(defined)
+    rejects({ ...defined, key: " " }, "Read model key and positive version are required")
+    rejects({ ...defined, maxSourceRows: MAX_READ_MODEL_SOURCE_ROWS + 1 }, `Read model refused: its source row budget exceeds the hard limit of ${MAX_READ_MODEL_SOURCE_ROWS}. Fix: lower the budget.`)
+    rejects({ ...defined, joins: [join({ leftKey: "hidden" })] }, "Read model refused: a join key is not a readable field of its source, so it could expose a hidden field. Fix: join on fields the sources list as readable.")
+  })
+
+  it("refuses an invalid plan every time", () => {
+    for (let attempt = 0; attempt < 3; attempt++) rejects(base({ key: "" }), "Read model key and positive version are required")
+  })
+})
