@@ -328,7 +328,10 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     const j = this.jobs
     const needAuthority = args.requireAuthority === true
     if (needAuthority) assertAuthorityColumn(Boolean(j.authority), "Job store column map")
-     const due = and(or(
+     // SQLite uses a partial index only when a top-level term of the WHERE spells the index predicate, so the open-status
+     // test is stated once more here, in the same literal form as `jobs_claim_idx`; it is implied by the arms below.
+     const claimable = sql`${j.status!} IN ('pending', 'retrying', 'running')`
+     const due = and(claimable, or(
        and(inArray(this.jobs.status!, ["pending", "retrying"]), lte(this.jobs.nextAttemptAt ?? this.jobs.runAt!, now), lt(this.jobs.attempts!, this.jobs.maxAttempts!)),
         and(eq(this.jobs.status!, "running"), lt(this.jobs.attempts!, this.jobs.maxAttempts!), lt(this.jobs.leaseExpiresAt!, d1CurrentEpochMilliseconds())),
       ), ...(needAuthority ? [isNotNull(j.authority!)] : []))

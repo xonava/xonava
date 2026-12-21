@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -184,7 +184,9 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     recordState: recordField("record_state", "state"),
     recordPublishedAt: recordField("record_published_at", "publishedAt"),
     recordProcessedAt: recordField("record_processed_at", "processedAt"),
+    recordNextAttemptAt: varchar("record_next_attempt_at", { length: 64 }).generatedAlwaysAs(sql.raw("COALESCE(JSON_UNQUOTE(JSON_EXTRACT(record, '$.nextAttemptAt')), '')"), { mode: "virtual" }),
   }, (t) => [
+    index(`${names.atomicRecords}_due_idx`).on(t.recordState, t.recordNextAttemptAt, t.recordKey),
     index(`${names.atomicRecords}_published_idx`).on(t.recordState, t.recordPublishedAt),
     index(`${names.atomicRecords}_processed_idx`).on(t.recordState, t.recordProcessedAt),
   ])
@@ -284,7 +286,9 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     completedAt: ms("completed_at"),
     activePartition: id("active_partition", 255).generatedAlwaysAs(sql.raw("CASE WHEN status='running' THEN partition_key ELSE NULL END"), { mode: "stored" }),
     activePartitionTenant: id("active_partition_tenant", 100).generatedAlwaysAs(sql.raw("CASE WHEN status='running' AND partition_key IS NOT NULL THEN COALESCE(tenant_id,scope_key,'') ELSE NULL END"), { mode: "stored" }),
+    claimable: int("claimable").generatedAlwaysAs(sql.raw("status IN ('pending', 'retrying', 'running')"), { mode: "virtual" }),
   }, (t) => [
+    index(`${names.jobs}_claim_idx`).on(t.claimable, t.priority, t.runAt, t.id),
     unique(`${names.jobs}_idempotency_uq`).on(t.idempotencyScope, t.idempotencyKey),
     unique(`${names.jobs}_active_partition_uq`).on(t.activePartition, t.scope, t.activePartitionTenant),
     index(`${names.jobs}_due_idx`).on(t.status, t.nextAttemptAt, t.priority),

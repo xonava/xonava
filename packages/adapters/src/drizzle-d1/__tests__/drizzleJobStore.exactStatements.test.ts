@@ -327,7 +327,8 @@ describe("d1 job store claiming", () => {
   const part = (alias: string) => `"${alias}"."partition_key" = ${J}"partition_key" AND "${alias}"."scope" = ${J}"scope" AND "${alias}"."tenant_id" IS ${J}"tenant_id" AND "${alias}"."scope_key" IS ${J}"scope_key" AND "${alias}"."id" <> ${J}"id"`
   const sibling = `(${J}"partition_key" IS NULL OR NOT EXISTS (SELECT 1 FROM "platform_jobs" sibling WHERE ${part("sibling")} AND "sibling"."status" = 'running' AND "sibling"."lease_expires_at" > ${CUR}))`
   const ahead = `(${J}"partition_key" IS NULL OR NOT EXISTS (SELECT 1 FROM "platform_jobs" ahead WHERE ${part("ahead")} AND (("ahead"."status" IN ('pending', 'retrying') AND "ahead"."attempts" < "ahead"."max_attempts" AND "ahead"."next_attempt_at" <= ?) OR ("ahead"."status" = 'running' AND "ahead"."attempts" < "ahead"."max_attempts" AND "ahead"."lease_expires_at" < ${CUR})) AND ("ahead"."priority", "ahead"."run_at", "ahead"."id") < (${J}"priority", ${J}"run_at", ${J}"id")))`
-  const due = `((${J}"status" in (?, ?) and ${J}"next_attempt_at" <= ? and ${J}"attempts" < ${J}"max_attempts") or (${J}"status" = ? and ${J}"attempts" < ${J}"max_attempts" and ${J}"lease_expires_at" < ${CUR}))`
+  // The open-status term repeats the partial index predicate (jobs_claim_idx) so SQLite plans the claim over it.
+  const due = `(${J}"status" IN ('pending', 'retrying', 'running') and ((${J}"status" in (?, ?) and ${J}"next_attempt_at" <= ? and ${J}"attempts" < ${J}"max_attempts") or (${J}"status" = ? and ${J}"attempts" < ${J}"max_attempts" and ${J}"lease_expires_at" < ${CUR})))`
   const scripted = (rows: unknown[] = []): ScriptedHandler => (op) => (op.kind === "select" && op.fields ? rows : op.kind === "select" ? [] : changes(1))
 
   it("claims for a tenant requester: dead-letters expired final attempts, selects heads, then claims each one", async () => {
