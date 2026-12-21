@@ -101,7 +101,7 @@ describe("the I/O port inventory", () => {
       outboxSink: { append: 1, appendMany: 1 },
       auditSink: { write: 1 },
       auditRetention: { prune: 1 },
-      outboxStore: { append: 1, get: 1, claim: 4, markPublished: 2, recordFailure: 5, listDue: 1 },
+      outboxStore: { append: 1, get: 1, getMany: 1, claim: 4, markPublished: 2, recordFailure: 5, listDue: 1 },
       eventPublisher: { publish: 2 },
       deliveryRetention: { prune: 1 },
       inbox: { observe: 1, get: 1, claim: 4, renew: 3, acknowledge: 3, scheduleRetry: 5, deadLetter: 3, replay: 2, listDue: 1 },

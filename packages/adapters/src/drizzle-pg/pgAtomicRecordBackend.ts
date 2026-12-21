@@ -30,6 +30,17 @@ export class PgAtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     } finally { client.release() }
   }
 
+  async readMany(keys: readonly TKey[]): Promise<readonly (TRecord | null)[]> {
+    if (keys.length === 0) return []
+    const encoded = keys.map((key) => this.config.encodeKey(key))
+    const client = await this.config.pool.connect()
+    try {
+      const result = await client.query<{ record_key: string; record: TRecord }>(`SELECT record_key, record FROM ${this.table} WHERE record_key = ANY($1::text[])`, [encoded])
+      const byKey = new Map(result.rows.map((row) => [row.record_key, row.record]))
+      return encoded.map((key) => byKey.get(key) ?? null)
+    } finally { client.release() }
+  }
+
   async list(spec: DeliveryListSpec): Promise<readonly { readonly key: string; readonly record: TRecord }[]> {
     const where = ["record->>'state' IS NOT NULL"]; const values: unknown[] = []
     const bind = (value: unknown) => { values.push(value); return `$${values.length}::text` }

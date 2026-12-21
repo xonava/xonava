@@ -133,5 +133,10 @@ const PG_OUTBOX_RETENTION_DIALECT = {
   label: "PostgreSQL",
   olderThan: (column: AnyColumn, olderThanMs: number) => sql`${column} < now() - (${olderThanMs} * interval '1 millisecond')`,
   affectedRows: getAffectedRows,
+  // timestamptz keeps microseconds, which a JavaScript Date drops: the resume point travels as text and is cast back in SQL.
+  exactTime: {
+    read: (column: AnyColumn) => sql<string>`${column}::text`,
+    param: (column: AnyColumn, text: string) => sql`${text}::${sql.raw(column.getSQLType())}`,
+  },
 }
 export type { OutboxTableRetentionOptions } from "../drizzle-shared/outboxTableRetention"
