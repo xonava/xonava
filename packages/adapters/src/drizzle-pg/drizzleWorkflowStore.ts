@@ -6,8 +6,8 @@ import { coveringFence } from "../drizzle-shared/fencing"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal, WorkflowSignalDelivery } from "@xonava/core/workflow"
 import { encodeStartAuthority, assertStartableWorkflowId, assertWorkflowSignalDeliverable, assertNoLiveChildrenAtCompletion, assertWorkflowChildPlanAdmissible, WorkflowChildError, type WorkflowChildStartPlan, type WorkflowChildStore } from "@xonava/core/workflow"
 import { AUTHORITY_GAP_PROBE_LIMIT, readStoredAuthority } from "../drizzle-shared/executionAuthority"
-import { assertWorkflowDurableValue, isWorkflowSignalWait, resolveWorkflowSignalDedupe, validateWorkflowSignalPrune, workflowSignalClosedReason } from "@xonava/core/workflow"
-import type { WorkflowSignalPruneRequest, WorkflowSignalPruneResult, WorkflowSignalRetentionPort } from "@xonava/core/workflow"
+import { assertWorkflowDurableValue, isWorkflowSignalWait, resolveWorkflowSignalDedupe, validateWorkflowInstancePrune, validateWorkflowSignalPrune, WORKFLOW_PRUNABLE_STATUSES, workflowSignalClosedReason } from "@xonava/core/workflow"
+import type { WorkflowInstancePruneRequest, WorkflowInstancePruneResult, WorkflowInstanceRetentionPort, WorkflowSignalPruneRequest, WorkflowSignalPruneResult, WorkflowSignalRetentionPort } from "@xonava/core/workflow"
 import { pgSchemaName } from "./pgSchemaName"
 import { pgDate } from "./pgUtils"
 import { normalizeDrizzleError } from "../drizzle-shared/errors"
@@ -37,7 +37,7 @@ function decodeSignal(row: Record<string, unknown> | undefined): WorkflowSignal 
 /** The cancellation transition of one row: compensate first when anything was done, else cancelled at once. Used for a root and for every cascaded descendant. */
 const CANCEL_SET = `status=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN 'compensating' ELSE 'cancelled' END,outcome=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN NULL ELSE 'cancelled' END,failure=jsonb_build_object('code','CANCELLED','message','Workflow was cancelled','step',current_step,'phase','execute','attempt',step_attempt,'at',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),step_attempt=0,waiting_signal=NULL,resume_signal_id=NULL,wake_at=NULL,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()`
 
-export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore, WorkflowSignalRetentionPort, WorkflowAdminPort {
+export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore, WorkflowSignalRetentionPort, WorkflowInstanceRetentionPort, WorkflowAdminPort {
   readonly supportsChildWorkflows = true as const
   private readonly schema: string
   /** @param options.schema PostgreSQL schema holding `workflows` and `workflow_signals` (default `public`). */
@@ -216,6 +216,22 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
     const closed = (await this.pool.query(statement("closed_at", () => ""), [olderThanMs, limit])).rowCount ?? 0
     const consumed = closed >= limit ? 0 : (await this.pool.query(statement("consumed_at", (alias) => ` AND ${unreferenced(alias)}`), [olderThanMs, limit - closed])).rowCount ?? 0
     return { deleted: closed + consumed }
+  }
+  /**
+   * Deletes finished instances last updated more than `olderThanMs` ago by the database clock, with their signal receipts, in one statement: an instance is
+   * prunable when it is finished, no instance names it as parent, and its parent (if any) is finished or gone, so a tree goes from the leaves up. Rows are locked
+   * with SKIP LOCKED and every condition is checked again on delete, so an instance reopened by `reopenCompensation` or a child started meanwhile is kept.
+   */
+  async pruneInstances(request: WorkflowInstancePruneRequest): Promise<WorkflowInstancePruneResult> {
+    const { olderThanMs, limit } = validateWorkflowInstancePrune(request)
+    const workflows = `${this.schema}.workflows`
+    const finished = WORKFLOW_PRUNABLE_STATUSES.map((status) => `'${status}'`).join(",")
+    const prunable = (alias: string) => `${alias}.status IN (${finished}) AND ${alias}.updated_at < clock_timestamp() - ($1 * interval '1 millisecond') AND NOT EXISTS (SELECT 1 FROM ${workflows} c WHERE c.parent_id = ${alias}.id) AND (${alias}.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM ${workflows} p WHERE p.id = ${alias}.parent_id AND p.status NOT IN (${finished})))`
+    const result = await this.pool.query(
+      `WITH gone AS (DELETE FROM ${workflows} w WHERE w.id = ANY(ARRAY(SELECT q.id FROM ${workflows} q WHERE ${prunable("q")} ORDER BY q.updated_at, q.id LIMIT $2 FOR UPDATE SKIP LOCKED)) AND ${prunable("w")} RETURNING w.id), receipts AS (DELETE FROM ${this.schema}.workflow_signals s WHERE s.instance_id IN (SELECT id FROM gone)) SELECT count(*)::int AS deleted FROM gone`,
+      [olderThanMs, limit],
+    )
+    return { deleted: Number(result.rows[0]?.deleted ?? 0) }
   }
   /** Ascending instance id inside the optional status, type and exact execution scope filters; see WorkflowAdminPort. */
   async list(args: ListWorkflowsArgs): Promise<WorkflowPage> {

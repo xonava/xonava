@@ -124,3 +124,22 @@ describe("findMany fail-closed recheck", () => {
     expect(countUpTo).toHaveBeenCalledWith(Predicate.gt("n", 1), 10)
   })
 })
+
+describe("the plan-constrained repository is built once per entity", () => {
+  it("asks the underlying provider once per entity and returns the same constrained repository", () => {
+    const underlying = vi.fn(() => ({ findById: async () => null, findMany: async () => ({ rows: [], rowCount: 0, page: 1, pageSize: 10 }), countUpTo: async () => 0, insert: async () => ({}), update: async () => ({}), delete: async () => undefined }))
+    const base = { dialect: "test", capabilities, repository: underlying } as unknown as PersistenceProvider
+    const constrained = createPlanConstrainedPersistenceProvider(base, plan(Predicate.eq("tenantId", "tenant-1")))
+    const doc = { name: "doc", fields: {} } as never
+    const other = { name: "other", fields: {} } as never
+    const first = constrained.repository(doc)
+    expect(constrained.repository(doc)).toBe(first)
+    expect(constrained.repository(other)).not.toBe(first)
+    expect(constrained.repository(other)).toBe(constrained.repository(other))
+    expect(underlying).toHaveBeenCalledTimes(2)
+    // A second constrained provider has its own plan and its own repositories.
+    const again = createPlanConstrainedPersistenceProvider(base, plan(Predicate.eq("tenantId", "tenant-2")))
+    expect(again.repository(doc)).not.toBe(first)
+    expect(underlying).toHaveBeenCalledTimes(3)
+  })
+})

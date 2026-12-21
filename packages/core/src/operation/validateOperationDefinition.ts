@@ -10,7 +10,23 @@ const AUDIT_GUARANTEES = new Set(["atomic", "durable", "best-effort"])
 const READ_EXPOSURES = ["internal", "protected", "public"] as const
 const RUNTIME_CAPABILITIES = new Set<RuntimeCapability>(["deferredExecution", "objectStore", "cache"])
 
+/**
+ * Definitions this module already validated, cloned and deep-froze. A frozen definition cannot change, so validating it
+ * again would reach the same verdict; `createOperation` validates once and every run reuses the result. A copy or a
+ * spread of a validated definition is a different object, is not in the set and is validated in full.
+ */
+const validatedDefinitions = new WeakSet<object>()
+
 export function validateOperationDefinition<TInput, TResult, TCommand>(
+  definition: OperationDefinition<TInput, TResult, TCommand>,
+): OperationDefinition<TInput, TResult, TCommand> {
+  if (validatedDefinitions.has(definition)) return definition
+  const validated = validateAndFreezeDefinition(definition)
+  validatedDefinitions.add(validated)
+  return validated
+}
+
+function validateAndFreezeDefinition<TInput, TResult, TCommand>(
   definition: OperationDefinition<TInput, TResult, TCommand>,
 ): OperationDefinition<TInput, TResult, TCommand> {
   if (!definition || typeof definition !== "object") {

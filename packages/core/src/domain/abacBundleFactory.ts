@@ -4,6 +4,7 @@ import type { AbacFieldDefinition, AbacModuleCatalog } from "./abacCatalog"
 import { normalizeAbacPolicy } from "./abacPolicyNormalizer"
 import { InvalidPolicyConfigurationError } from "./errors"
 import { bindAbacSecurityDigest } from "./abacBundleIntegrity"
+import { canonicalJsonString } from "../serialization/canonicalJson"
 
 export interface CreateAbacBundleInput {
   provider: AbacPolicyProvider
@@ -114,12 +115,19 @@ export function assertAbacPoliciesMatchCatalog(input: AssertAbacPoliciesMatchCat
  * `VerifiedAbacPolicyBundle` and needs no `assertVerifiedAbacBundle`.
  */
 export async function createAbacBundle(input: CreateAbacBundleInput): Promise<VerifiedAbacPolicyBundle> {
-  const rawPolicies = await input.provider.resolve({
+  return buildAbacBundle(input, await resolveRawPolicies(input))
+}
+
+function resolveRawPolicies(input: CreateAbacBundleInput): Promise<AbacPolicy[]> {
+  return Promise.resolve(input.provider.resolve({
     mode: input.mode,
     moduleKey: input.moduleKey,
     context: input.context,
     ...(input.at ? { at: input.at } : {}),
-  })
+  }))
+}
+
+async function buildAbacBundle(input: CreateAbacBundleInput, rawPolicies: AbacPolicy[]): Promise<VerifiedAbacPolicyBundle> {
 
   if (input.catalog.moduleKey !== input.moduleKey) {
     throw new InvalidPolicyConfigurationError("Catalog moduleKey does not match the input moduleKey, so the policies cannot be checked against it. Fix: pass the catalog of the same module.", {
@@ -193,4 +201,74 @@ export async function createAbacBundle(input: CreateAbacBundleInput): Promise<Ve
     ...(inactivePolicyIds.length > 0 ? { inactivePolicyIds } : {}),
   }
   return bindAbacSecurityDigest(bundle)
+}
+
+export interface AbacBundleCacheOptions {
+  /** Most bundles kept; the least recently used is dropped first. Default 64. */
+  maxEntries?: number
+}
+
+export interface AbacBundleCache {
+  /** The same result as {@link createAbacBundle}, built once per distinct input. */
+  create(input: CreateAbacBundleInput): Promise<VerifiedAbacPolicyBundle>
+  clear(): void
+  readonly size: number
+}
+
+/**
+ * A content-addressed cache for built bundles, and the recommended way to implement `resolveAbacBundle`.
+ *
+ * The provider is asked on every call, so a changed policy is seen at once; what the cache saves is building the bundle.
+ * The key is the SHA-256 of everything the build reads: the mode, module key, context, time, the policies the provider
+ * returned and the catalog. The same content therefore gives the same bundle object (and `securityDigest`), a different
+ * policy, context, time or catalog gives a different one, and nothing is ever served for content it was not built from.
+ * A bundle is deep-frozen, so sharing it between requests is safe. Failures are not cached: input that cannot be built (or
+ * cannot be keyed) takes the same path as {@link createAbacBundle} and raises the same error.
+ */
+export function createAbacBundleCache(options: AbacBundleCacheOptions = {}): AbacBundleCache {
+  const maxEntries = options.maxEntries ?? 64
+  if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) throw new InvalidPolicyConfigurationError("The ABAC bundle cache needs a positive whole number of entries. Fix: set maxEntries to 1 or more.", { moduleKey: "", policyId: null, issues: [] })
+  const entries = new Map<string, VerifiedAbacPolicyBundle>()
+  return {
+    get size() { return entries.size },
+    clear: () => entries.clear(),
+    async create(input) {
+      const rawPolicies = await resolveRawPolicies(input)
+      const key = await contentKey(input, rawPolicies)
+      if (key !== undefined) {
+        const hit = entries.get(key)
+        if (hit) {
+          entries.delete(key)
+          entries.set(key, hit)
+          return hit
+        }
+      }
+      const bundle = await buildAbacBundle(input, rawPolicies)
+      if (key !== undefined) {
+        entries.set(key, bundle)
+        if (entries.size > maxEntries) entries.delete(entries.keys().next().value!)
+      }
+      return bundle
+    },
+  }
+}
+
+async function contentKey(input: CreateAbacBundleInput, rawPolicies: AbacPolicy[]): Promise<string | undefined> {
+  let canonical: string
+  try {
+    canonical = canonicalJsonString({
+      version: 1,
+      mode: input.mode,
+      moduleKey: input.moduleKey,
+      context: input.context,
+      at: input.at ? input.at.toISOString() : null,
+      catalog: input.catalog,
+      policies: rawPolicies,
+    })
+  } catch {
+    // Not representable as canonical JSON (a function, a cycle, a non-finite number): build it uncached.
+    return undefined
+  }
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical))
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }

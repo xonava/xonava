@@ -145,8 +145,8 @@ function fieldPlan(bundle: AbacPolicyBundle): { kind: "static"; plan: Authorizat
  * changes the simplified scope, and then lists every member's policy ID. A statically false policy, or one shadowed by
  * a higher tier, changes nothing and is not listed.
  */
-function scopeRestrictions(bundle: AbacPolicyBundle, relevant: NormalizedAbacPolicy[]): AuthorizationRestriction[] {
-  const scopeOf = (policies: NormalizedAbacPolicy[]) => JSON.stringify(simplifyPredicate(buildScopeFromPolicies(policies, bundle.defaultEffect)))
+function scopeRestrictions(bundle: AbacPolicyBundle, relevant: readonly NormalizedAbacPolicy[]): AuthorizationRestriction[] {
+  const scopeOf = (policies: readonly NormalizedAbacPolicy[]) => JSON.stringify(simplifyPredicate(buildScopeFromPolicies(policies, bundle.defaultEffect)))
   const full = scopeOf(relevant)
   const groups = new Map<string, number[]>()
   relevant.forEach((policy, index) => {

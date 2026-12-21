@@ -1,8 +1,9 @@
 import { Predicate, type PredicateNode } from "./predicate"
 import { buildTieredPolicyOutcome } from "./policyTierResolver"
 import type { AbacPolicyBundle, AbacReadScope, NormalizedAbacPolicy } from "./abacTypes"
-import { assertVerifiedAbacBundle } from "./abacBundleIntegrity"
+import { assertVerifiedAbacBundle, isVerifiedAbacBundle } from "./abacBundleIntegrity"
 import { markTrustedPredicate } from "./trustedPredicate"
+import { freezePredicateTree } from "./freezePredicateTree"
 
 function combineOr(filters: PredicateNode[]): PredicateNode {
   if (filters.length === 0) return Predicate.alwaysFalse()
@@ -16,18 +17,33 @@ function combineAnd(filters: PredicateNode[]): PredicateNode {
   return filters.length === 1 && first !== undefined ? first : Predicate.and(...filters)
 }
 
-/** The bundle's policies that govern `action` in its module. */
-export function policiesForAction(bundle: AbacPolicyBundle, action: string): NormalizedAbacPolicy[] {
-  return bundle.policies.filter(
+/** Per verified bundle (deep-frozen, so it cannot change): the policies of an action and the scope built from them. */
+const actionPolicies = new WeakMap<object, Map<string, readonly NormalizedAbacPolicy[]>>()
+const actionScopes = new WeakMap<object, Map<string, PredicateNode>>()
+
+function remember<T>(cache: WeakMap<object, Map<string, T>>, bundle: AbacPolicyBundle, action: string, compute: () => T): T {
+  // Only a verified bundle is deep-frozen; any other bundle is recomputed every time, as before.
+  if (!isVerifiedAbacBundle(bundle)) return compute()
+  let byAction = cache.get(bundle)
+  if (!byAction) cache.set(bundle, byAction = new Map())
+  if (byAction.has(action)) return byAction.get(action)!
+  const value = compute()
+  byAction.set(action, value)
+  return value
+}
+
+/** The bundle's policies that govern `action` in its module (computed once per verified bundle; do not mutate). */
+export function policiesForAction(bundle: AbacPolicyBundle, action: string): readonly NormalizedAbacPolicy[] {
+  return remember(actionPolicies, bundle, action, () => Object.freeze(bundle.policies.filter(
     (policy) => policy.moduleKey === bundle.moduleKey && policy.payload.actions.includes(action),
-  )
+  )))
 }
 
 /**
  * The tiered row scope of `policies`, before simplification. Shared by enforcement (`buildActionScope`) and the
  * authorization plan explanation, which re-runs it on subsets of the policies to attribute each conjunct.
  */
-export function buildScopeFromPolicies(policies: NormalizedAbacPolicy[], defaultEffect: AbacPolicyBundle["defaultEffect"]): PredicateNode {
+export function buildScopeFromPolicies(policies: readonly NormalizedAbacPolicy[], defaultEffect: AbacPolicyBundle["defaultEffect"]): PredicateNode {
   if (policies.length === 0) return defaultEffect === "allow" ? Predicate.alwaysTrue() : Predicate.alwaysFalse()
   return buildTieredPolicyOutcome({
     policies: policies.map((policy) => ({
@@ -69,7 +85,7 @@ export function buildActionScope(args: {
   action: string
 }): AbacReadScope {
   assertVerifiedAbacBundle(args.bundle)
-  const filter = buildScopeFromPolicies(policiesForAction(args.bundle, args.action), args.bundle.defaultEffect)
+  const filter = remember(actionScopes, args.bundle, args.action, () => freezePredicateTree(buildScopeFromPolicies(policiesForAction(args.bundle, args.action), args.bundle.defaultEffect)))
 
   // A mandatory scope: query budgets validate it separately from caller filters.
   return { filter: markTrustedPredicate(filter), ...(args.bundle.cacheScopeKey !== undefined ? { cacheScopeKey: args.bundle.cacheScopeKey } : {}) }

@@ -51,7 +51,7 @@ async function catalogShapes(db: D1): Promise<Record<string, TableShape>> {
     for (const index of indexes) {
       const indexSql = String((await all(db, "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", index.name))[0]?.sql ?? "")
       const where = /\sWHERE\s(.*)$/is.exec(indexSql)?.[1]
-      indexShapes.push({ name: String(index.name), unique: Number(index.unique) === 1, columns: (await all(db, `PRAGMA index_info('${String(index.name)}')`)).map((column) => String(column.name)), where: where === undefined ? null : normalizeSqlExpression(where) })
+      indexShapes.push({ name: String(index.name), unique: Number(index.unique) === 1, columns: (await all(db, `PRAGMA index_info('${String(index.name)}')`)).filter((column) => column.name !== null).map((column) => String(column.name)), where: where === undefined ? null : normalizeSqlExpression(where) })
     }
     const keys = await all(db, `PRAGMA foreign_key_list('${table}')`)
     shapes.push([table, {
@@ -76,7 +76,7 @@ function drizzleShapes(tables: readonly SQLiteTable[]): Record<string, TableShap
         generated: null, identity: null,
       }])),
       uniques: sortedRecord(config.indexes.filter((index) => index.config.unique).map((index) => [index.config.name, index.config.columns.map((column) => (column as { name: string }).name)])),
-      indexes: sortedRecord(config.indexes.filter((index) => !index.config.unique).map((index) => [index.config.name, { columns: index.config.columns.map((column) => (column as { name: string }).name), where: index.config.where ? normalizeSqlExpression(render(index.config.where)) : null }])),
+      indexes: sortedRecord(config.indexes.filter((index) => !index.config.unique).map((index) => [index.config.name, { columns: index.config.columns.flatMap((column) => typeof (column as { name?: unknown }).name === "string" ? [(column as { name: string }).name] : []), where: index.config.where ? normalizeSqlExpression(render(index.config.where)) : null }])),
       checks: sortedRecord(config.checks.map((check) => { const value = normalizeSqlExpression(render(check.value)); return [value, value] })),
       foreignKeys: sortedRecord(config.foreignKeys.map((key) => {
         const reference = key.reference()

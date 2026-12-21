@@ -159,8 +159,32 @@ function stringMatch(actual: unknown, expected: unknown, test: (actual: string, 
   return test(actual, expected)
 }
 
+/**
+ * For a frozen list of only strings (or only non-NaN numbers) the members as a Set, built once per list. A list that is not
+ * frozen could change between rows, so it is never indexed.
+ */
+const memberSets = new WeakMap<readonly PredicatePrimitive[], { readonly kind: "string" | "number"; readonly set: ReadonlySet<unknown> } | null>()
+
+function memberSet(candidates: readonly PredicatePrimitive[]): { readonly kind: "string" | "number"; readonly set: ReadonlySet<unknown> } | null {
+  if (!Object.isFrozen(candidates)) return null
+  let entry = memberSets.get(candidates)
+  if (entry === undefined) {
+    const present = candidates.filter((candidate) => candidate !== null)
+    const kind = present.length > 0 && present.every((candidate) => typeof candidate === "string") ? "string"
+      : present.length > 0 && present.every((candidate) => typeof candidate === "number" && !Number.isNaN(candidate)) ? "number"
+        : undefined
+    entry = kind === undefined ? null : { kind, set: new Set(present) }
+    memberSets.set(candidates, entry)
+  }
+  return entry
+}
+
 /** Kleene `x = ANY(list)`; null list members are ignored, an empty list is FALSE. */
 function membership(actual: unknown, candidates: readonly PredicatePrimitive[]): Truth {
+  // A string compares only with strings (and instants, which a string-only list has none of); a non-NaN number only with
+  // numbers. So against a homogeneous list the answer is exactly "is it a member", and anything else takes the loop below.
+  const indexed = memberSet(candidates)
+  if (indexed !== null && typeof actual === indexed.kind && !(typeof actual === "number" && Number.isNaN(actual))) return indexed.set.has(actual)
   let truth: Truth = false
   for (const candidate of candidates) {
     if (candidate === null) continue
@@ -289,14 +313,31 @@ function assertSkippedDepth(filters: readonly PredicateNode[], from: number, dep
   return result
 }
 
+/** Height (0 for a leaf) of predicates whose every node is frozen, measured once: a frozen tree cannot change. */
+const frozenHeights = new WeakMap<object, number>()
+
 function assertEvaluationDepth(predicate: PredicateNode, startDepth: number): void {
+  const tooDeep = () => new ValidationError(`Predicate nesting exceeds ${MAX_PREDICATE_EVALUATION_DEPTH} levels`)
+  const known = frozenHeights.get(predicate)
+  if (known !== undefined) {
+    if (startDepth + known > MAX_PREDICATE_EVALUATION_DEPTH) throw tooDeep()
+    return
+  }
   const stack: Array<readonly [PredicateNode, number]> = [[predicate, startDepth]]
+  let height = 0
+  let allFrozen = true
   while (stack.length > 0) {
     const [node, depth] = stack.pop()!
-    if (depth > MAX_PREDICATE_EVALUATION_DEPTH) throw new ValidationError(`Predicate nesting exceeds ${MAX_PREDICATE_EVALUATION_DEPTH} levels`)
+    if (depth > MAX_PREDICATE_EVALUATION_DEPTH) throw tooDeep()
+    height = Math.max(height, depth - startDepth)
+    if (!Object.isFrozen(node)) allFrozen = false
     if (node.kind === "not") stack.push([node.filter, depth + 1])
-    else if ((node.kind === "and" || node.kind === "or") && Array.isArray(node.filters)) for (const child of node.filters) stack.push([child, depth + 1])
+    else if ((node.kind === "and" || node.kind === "or") && Array.isArray(node.filters)) {
+      if (!Object.isFrozen(node.filters)) allFrozen = false
+      for (const child of node.filters) stack.push([child, depth + 1])
+    }
   }
+  if (allFrozen) frozenHeights.set(predicate, height)
 }
 
 /** Evaluates a predicate in three-valued logic; `null` is UNKNOWN. */

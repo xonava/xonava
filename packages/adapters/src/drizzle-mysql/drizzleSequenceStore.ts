@@ -1,5 +1,6 @@
 import type { ExecutionScopeId } from "@xonava/core/domain"
-import type { SequenceStore } from "@xonava/core/sequence"
+import { validateSequencePrune, type SequencePruneRequest, type SequencePruneResult, type SequenceRetentionPort, type SequenceStore } from "@xonava/core/sequence"
+import { isMySqlDeadlock } from "./mysqlUtils"
 import { resolveMySqlTables, type MySqlTableOptions } from "./mysqlIdentifiers"
 interface MySqlResult { insertId?: number }
 export interface MySqlSequenceConnection { query(sql: string, values?: unknown[]): Promise<[unknown, unknown]> }
@@ -22,7 +23,7 @@ export interface DrizzleMySqlSequenceStoreOptions extends MySqlTableOptions<keyo
    */
   readonly provision?: MySqlSequenceConnection
 }
-export class DrizzleMySqlSequenceStore implements SequenceStore {
+export class DrizzleMySqlSequenceStore implements SequenceStore, SequenceRetentionPort {
   private readonly t: Readonly<Record<keyof typeof MYSQL_SEQUENCE_STORE_TABLES, string>>
   private readonly provision: MySqlSequenceConnection | undefined
   constructor(private readonly connection: MySqlSequenceConnection, options: DrizzleMySqlSequenceStoreOptions = {}) { this.t = resolveMySqlTables(MYSQL_SEQUENCE_STORE_TABLES, options); this.provision = options.provision }
@@ -42,6 +43,17 @@ export class DrizzleMySqlSequenceStore implements SequenceStore {
     const updated = await this.connection.query(`UPDATE ${this.t.sequences} SET value=LAST_INSERT_ID(${NEXT_VALUE}) WHERE ${where}`, key)
     if ((updated[0] as { affectedRows?: number }).affectedRows !== 1) throw new Error("MySQL sequence allocation failed")
     return updated
+  }
+  /**
+   * Deletes up to `limit` counter rows of `name` whose period sorts before `beforePeriod` (the column is `ascii_bin`, so this is byte order, and the periods of one
+   * sequence are fixed width). MySQL cannot LIMIT a multi-table DELETE, so the keys come from a derived table; the statement is idempotent, and overlapping prunes can deadlock, so it is repeated.
+   */
+  async prune(request: SequencePruneRequest): Promise<SequencePruneResult> {
+    const { name, beforePeriod, limit } = validateSequencePrune(request)
+    const sql = `DELETE s FROM ${this.t.sequences} s JOIN (SELECT scope_hash, name, period FROM (SELECT q.scope_hash, q.name, q.period FROM ${this.t.sequences} q WHERE q.name = ? AND q.period < ? LIMIT ?) picked) d ON s.scope_hash = d.scope_hash AND s.name = d.name AND s.period = d.period`
+    for (let attempt = 0; ; attempt++) {
+      try { const [result] = await this.connection.query(sql, [name, beforePeriod, limit]); return { deleted: Number((result as { affectedRows?: number }).affectedRows ?? 0) } } catch (error) { if (!isMySqlDeadlock(error) || attempt >= 5) throw error }
+    }
   }
 }
 /** DDL for this store, honouring the same database/table options as the store. */
