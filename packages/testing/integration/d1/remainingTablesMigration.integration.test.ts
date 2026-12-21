@@ -28,7 +28,7 @@ describe("D1 migration 0010_remaining_framework_tables", () => {
     await upgraded.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT, priority INTEGER, next_attempt_at INTEGER, correlation_id TEXT, run_at INTEGER, partition_key TEXT, scope TEXT, tenant_id TEXT, idempotency_scope TEXT, idempotency_key TEXT, owner_note TEXT, completed_at INTEGER)")
     await upgraded.exec("INSERT INTO jobs (id, owner_note) VALUES ('job-1', 'mine')")
     await upgraded.exec("CREATE TABLE audit_records (id TEXT PRIMARY KEY, payload TEXT, created_at INTEGER)")
-    await upgraded.exec("INSERT INTO audit_records VALUES ('a-1', 'mine')")
+    await upgraded.exec("INSERT INTO audit_records (id, payload) VALUES ('a-1', 'mine')")
     await applyShippedD1Migrations(fresh)
   })
   afterAll(async () => { await mf.dispose() })
