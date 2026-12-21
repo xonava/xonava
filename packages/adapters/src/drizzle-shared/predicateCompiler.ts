@@ -516,6 +516,21 @@ function strictBoolean(expression: SQL<unknown>): SQL<unknown> {
 }
 
 /**
+ * The least string greater than every string that starts with `prefix`, under SQLite's BINARY collation (UTF-8 bytes, which order
+ * like code points): the last code point is incremented, and a last code point that cannot be (U+10FFFF) is dropped first.
+ * `undefined` when no such string exists or the prefix is not well-formed (a lone surrogate), so the caller keeps the byte match.
+ */
+export function prefixUpperBound(prefix: string): string | undefined {
+  if (!prefix.isWellFormed()) return undefined
+  const points = [...prefix]
+  while (points.length > 0) {
+    const last = points.pop()!.codePointAt(0)!
+    if (last < 0x10ffff) return points.join("") + String.fromCodePoint(last === 0xd7ff ? 0xe000 : last + 1)
+  }
+  return undefined
+}
+
+/**
  * SQLite's character functions (length, substr) stop at an embedded NUL, so a stored 'a\0b' would answer endsWith('a'). The
  * match runs on bytes instead: well-formed UTF-8 is self-synchronizing, so a byte prefix, suffix or substring equal to the needle's
  * bytes is a prefix, suffix or substring of characters (BLOB functions never stop at NUL).
@@ -526,7 +541,13 @@ function sqliteTextMatch(column: AnyColumn, op: "contains" | "startsWith" | "end
   const bytes = sql`CAST(${column} AS BLOB)`
   const wanted = sql`CAST(${needle} AS BLOB)`
   if (op === "contains") return sql`instr(${bytes}, ${wanted}) > 0`
-  if (op === "startsWith") return sql`instr(${bytes}, ${wanted}) = 1`
+  if (op === "startsWith") {
+    // A range over the column itself, so an index on it serves the prefix; BINARY order is code-point order, so it matches the
+    // same rows as the byte prefix test.
+    const upper = prefixUpperBound(needle)
+    if (upper !== undefined) return sql`(${column} COLLATE BINARY >= ${needle} AND ${column} COLLATE BINARY < ${upper})`
+    return sql`instr(${bytes}, ${wanted}) = 1`
+  }
   // substr of an empty BLOB is NULL, not empty, so the length test makes a string shorter than the needle FALSE (and NULL stays NULL).
   const length = new TextEncoder().encode(needle).byteLength
   return sql`(length(${bytes}) >= ${length} AND substr(${bytes}, ${-length}) = ${wanted})`

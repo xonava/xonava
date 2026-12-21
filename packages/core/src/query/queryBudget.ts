@@ -310,3 +310,8 @@ export function validateQueryPlan(plan: QueryPlan, budget: QueryBudget = DEFAULT
     }
   } finally { leave(plan) }
 }
+
+/** The most columns one search fans out over unless the entity raises `queryLimits.maxSearchableColumns`. */
+export const DEFAULT_MAX_SEARCHABLE_COLUMNS = 3
+/** The shortest search text (in code points) a list accepts unless the entity sets `queryLimits.minSearchChars`: one letter would read most of a table. */
+export const DEFAULT_MIN_SEARCH_CHARS = 2

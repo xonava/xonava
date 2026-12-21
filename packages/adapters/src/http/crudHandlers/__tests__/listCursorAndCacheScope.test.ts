@@ -137,10 +137,10 @@ describe("list cursor bindings", () => {
   })
 
   it("rejects a cursor replayed with a different search term", async () => {
-    const first = await list(entity("orders"), `?filters=${search("a")}`)
+    const first = await list(entity("orders"), `?filters=${search("ab")}`)
     expect(first.status, await first.clone().text()).toBe(200)
     const cursor = findEndCursor(await first.json())
-    expect((await list(entity("orders"), `?filters=${search("b")}&cursor=${cursor}`)).status).toBe(400)
+    expect((await list(entity("orders"), `?filters=${search("bc")}&cursor=${cursor}`)).status).toBe(400)
   })
 })
 

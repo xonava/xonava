@@ -76,6 +76,14 @@ Traceability: `packages/core/src/query/readConsistency.ts`, `packages/core/src/p
 
 ## Errors and conformance
 
+## List search (0.9)
+
+A list request searches with the entity's `searchStrategy`. The default is **prefix** (`term%`): an index on the column can serve it, so a search reads a bounded number of rows. **Substring** (`%term%`) reads the whole table and is an explicit opt-in: `searchStrategy: { kind: "contains" }`. **Full text** (`{ kind: "fullText", portKey }`) is served by the bound `SearchPort` (`CRUD()` `searchPorts`): the port returns the keys of the matching rows, and the list reads only those rows under the same structural scope, ABAC read scope and caller filter as any list. A port can therefore narrow a list and can never widen it.
+
+Limits, all checked before any query runs: a search text is at least `queryLimits.minSearchChars` characters (default 2, counted in code points) and at most `maxSearchBytes`; one search fans out over at most `queryLimits.maxSearchableColumns` columns (default 3; a declaration of more fails at startup, a full-text index is exempt). A column the caller is denied search on is never searched and never offered to a port. A full-text strategy whose port is missing, whose key differs, or which may return more keys than the plan's `maxInValues` fails at startup; a port result is validated like any other (count, consistency, identifiers, finite scores, only requested fields) and a malformed one is a server fault, never a partial answer. Full text never degrades to prefix or substring, and a public list refuses it.
+
+The ports of `@xonava/adapters` read PostgreSQL `tsvector` (GIN), MySQL `FULLTEXT` and SQLite/D1 FTS5 indexes that the application creates from `*FullTextIndexSql`. A port searches exactly the fields its index covers; a caller denied one of them is refused. A D1 database without FTS5, or without the FTS5 table, is refused with a `Fix:` message and is never scanned. A tenant-scoped port refuses every scope but a tenant and matches only that tenant's rows. The ports return at most `maxResults` keys (default 100), so a full-text list pages within the best matches.
+
 Unknown/forbidden fields, operators, sort/projection entries, over-budget plans, invalid consistency, and malformed cursors are validation or authorization failures as appropriate. Unsupported search/consistency is capability failure, and an unprovable read consistency class is a `ReadConsistencyUnprovableError` ([read consistency classes](#read-consistency-classes)). Conformance covers normalization, budgets, hostile predicates, field disclosure, stable ties, page gaps/duplicates, both directions, tampering, expiry, and provider equivalence.
 
 Traceability: `packages/core/src/query`; shared/provider pagination and cursor tests.

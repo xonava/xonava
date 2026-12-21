@@ -57,7 +57,7 @@ const ent = (rest: string) => `Entity "person" ${rest}`
 describe("assertEntityQueryLimits", () => {
   it("accepts undefined and every declared limit key with a positive safe integer", () => {
     expect(() => assertEntityQueryLimits("person", undefined)).not.toThrow()
-    for (const key of [...Object.keys(DEFAULT_QUERY_BUDGET), "maxSearchableColumns", "maxOffset", "maxCount"]) {
+    for (const key of [...Object.keys(DEFAULT_QUERY_BUDGET), "maxSearchableColumns", "minSearchChars", "maxOffset", "maxCount"]) {
       expect(() => assertEntityQueryLimits("person", { [key]: 1 })).not.toThrow()
     }
   })
@@ -464,6 +464,14 @@ describe("validateEntity audit, search, cache and validation schemas", () => {
       expect(() => run(audit({ name: classification })), classification).not.toThrow()
     }
     expect(() => run(audit(undefined))).not.toThrow()
+  })
+
+  it("refuses more searchable columns than one search may fan out over, at startup", () => {
+    const wide = (extra: Loose) => make({ searchableColumns: ["a", "b", "c", "d"], ...extra }, {}, { a: { type: "string" }, b: { type: "string" }, c: { type: "string" }, d: { type: "string" } })
+    expect(failure(wide({}))).toBe(ent("declares 4 searchableColumns, more than the 3 one search may fan out over, so every search would be refused. Fix: declare at most 3 searchableColumns, raise queryLimits.maxSearchableColumns, or use a fullText searchStrategy."))
+    expect(() => run(wide({ queryLimits: { maxSearchableColumns: 4 } }))).not.toThrow()
+    expect(() => run(wide({ searchStrategy: { kind: "fullText", portKey: "search" } }))).not.toThrow()
+    expect(() => run(wide({ queryLimits: { maxSearchableColumns: 3 }, searchableColumns: ["a", "b", "c"] }))).not.toThrow()
   })
 
   it("validates the search strategy", () => {

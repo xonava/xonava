@@ -37,6 +37,11 @@ export interface CrudRuntime {
   outboxSinkFactory?: (context: RequestContext, persistence?: PersistenceProvider) => OutboxSink
   runtimeCapabilities?: RuntimeCapabilities
   /**
+   * The providers of entities that declare `searchStrategy: { kind: "fullText", portKey }`, by port key. CRUD() refuses to
+   * build the list of such an entity without the port it names, so a missing provider fails at startup and never as a scan.
+   */
+  searchPorts?: Readonly<Record<string, import("@xonava/core/query").SearchPort>>
+  /**
    * The key that signs and verifies list cursors. Required by an entity that declares `pagination: { strategy: "cursor" }`,
    * for its public and its authenticated list routes alike (a cursor is bound to the route's exposure, so neither accepts the
    * other's). Rotate it with `createRotatingCursorIntegrity`.
@@ -190,6 +195,7 @@ function crudOptionsFor(
      searchableColumns: [...compiled.compiledQuery.searchableFields],
      ...(compiled.queryLimits ? { queryLimits: compiled.queryLimits } : {}),
      ...(compiled.searchStrategy ? { searchStrategy: compiled.searchStrategy } : {}),
+     ...(compiled.searchStrategy?.kind === "fullText" && compiled.searchStrategy.portKey !== undefined && runtime.searchPorts?.[compiled.searchStrategy.portKey] ? { searchPort: runtime.searchPorts[compiled.searchStrategy.portKey]! } : {}),
      filterableColumns: [...compiled.compiledQuery.filterableFields],
      sortableColumns: [...compiled.compiledQuery.sortableFields],
       ...(compiled.filterFieldMeta ? { filterFieldMeta: compiled.filterFieldMeta } : {}),

@@ -80,7 +80,9 @@ describe("drizzle predicate compiler", () => {
     const prefix = dialect.sqlToQuery(compileDrizzlePredicate(Predicate.startsWith("genericName", "As"), columnMap))
     const suffix = dialect.sqlToQuery(compileDrizzlePredicate(Predicate.endsWith("genericName", "in"), columnMap))
     const empty = dialect.sqlToQuery(compileDrizzlePredicate(Predicate.contains("genericName", ""), columnMap))
-    expect(prefix.sql).toBe('COALESCE(instr(CAST("drug_formulary"."generic_name" AS BLOB), CAST(? AS BLOB)) = 1, FALSE)')
+    // A prefix is a range over the column itself ("As" up to, not including, "At"), so an index on the column serves it.
+    expect(prefix.sql).toBe('COALESCE(("drug_formulary"."generic_name" COLLATE BINARY >= ? AND "drug_formulary"."generic_name" COLLATE BINARY < ?), FALSE)')
+    expect(prefix.params).toEqual(["As", "At"])
     expect(suffix.sql).toBe('COALESCE((length(CAST("drug_formulary"."generic_name" AS BLOB)) >= ? AND substr(CAST("drug_formulary"."generic_name" AS BLOB), ?) = CAST(? AS BLOB)), FALSE)')
     expect(suffix.params).toEqual([2, -2, "in"])
     expect(empty.sql).toBe('COALESCE("drug_formulary"."generic_name" = "drug_formulary"."generic_name", FALSE)')

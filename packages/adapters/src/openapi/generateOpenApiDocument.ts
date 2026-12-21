@@ -247,7 +247,7 @@ function listQueryParameters(resource: OpenApiCrudResource, isPublic: boolean): 
     ...Object.entries(definition.filterFieldMeta ?? {}).filter(([, meta]) => typeof meta.columnName === "string" && filterableColumns.includes(meta.columnName)).map(([alias]) => alias),
   ])
   const searchable = sortedUnique(compiledQuery.searchableFields.filter(within))
-  const searchEnabled = searchable.length > 0 && definition.searchStrategy?.kind !== "fullText"
+  const searchEnabled = searchable.length > 0
   const conditionProperties: Mutable = {
     field: { type: "string", enum: filterable },
     operator: { type: "string", enum: FILTER_OPERATORS },
@@ -261,7 +261,7 @@ function listQueryParameters(resource: OpenApiCrudResource, isPublic: boolean): 
     type: "object",
     properties: {
       logic: { enum: ["AND", "OR"] },
-      ...(searchEnabled ? { search: { type: "string", description: `Substring search over: ${searchable.join(", ")}.` } } : {}),
+      ...(searchEnabled ? { search: { type: "string", description: `${definition.searchStrategy?.kind === "contains" ? "Substring" : definition.searchStrategy?.kind === "fullText" ? "Full-text" : "Prefix"} search over: ${searchable.join(", ")}.` } } : {}),
       conditions: filterable.length === 0
         ? { type: "array", maxItems: 0 }
         : { type: "array", items: { type: "object", properties: conditionProperties } },

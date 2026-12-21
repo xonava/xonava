@@ -105,7 +105,7 @@ const queryGrant = pol("grant", "allow", 5, Predicate.alwaysTrue(), undefined, D
 export async function bundleFor(scenario: Scenario | undefined, moduleKey = DOC_MODULE, grants = true) {
   const policies = moduleKey === DOC_MODULE
     ? [everyRow(), ...(grants ? [queryGrant] : []), ...(scenario?.policies ?? [])]
-    : [everyRow(moduleKey), pol("person-mask", "allow", 10, Predicate.alwaysTrue(), { secret: "mask" }, moduleKey)]
+    : [everyRow(moduleKey), pol("person-mask", "allow", 10, Predicate.alwaysTrue(), { id: "allow", tenantId: "allow", name: "allow", secret: "mask" }, moduleKey)]
   return bindAbacSecurityDigest({ mode: "tenant", moduleKey, policies, context: { scenario: scenario?.name ?? "none" }, defaultEffect: "deny", fieldCatalog: {}, cacheScopeKey: `pd-${scenario?.name ?? "none"}` })
 }
 
@@ -127,6 +127,10 @@ export interface PushdownAppOptions {
   readonly cache?: InMemoryCacheAdapter
   /** False: no query grants, so a field a policy masks or omits cannot be asked for, filtered or sorted by. Default true. */
   readonly grants?: boolean
+  /** The tenant the session belongs to. Default {@link TENANT}. */
+  readonly tenant?: string
+  /** The entity's cache invalidation mode. Default: the framework's. */
+  readonly invalidation?: "entity" | "entity+scope"
 }
 
 /** The hook reads `body`: a title is suffixed by whether a body exists. It must see the column it declares. */
@@ -140,7 +144,7 @@ export function pushdownEntities(options: Omit<PushdownAppOptions, "provider" | 
   } as never)
   const doc: Def = defineEntity({
     moduleKey: DOC_MODULE, routes: { create: false, update: false, delete: false },
-    cache: { tag: "pd-doc", keyPrefix: "pd-doc" }, audit: false, validation: { idParams },
+    cache: { tag: "pd-doc", keyPrefix: "pd-doc", ...(options.invalidation !== undefined ? { invalidation: options.invalidation } : {}) }, audit: false, validation: { idParams },
     entity: docDescriptor, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true },
     filterableColumns: ["id", "title", "status", "owner", "classification", "ranking", "secret"],
     sortableColumns: ["id", "title", "status", "ranking", "secret"], searchableColumns: ["title", "secret"], listDefaults: { sortColumn: "id" },
@@ -165,7 +169,7 @@ export function pushdownApp(options: PushdownAppOptions) {
       resolveModuleAuthorizationFacts: ({ moduleKey: asked }: { moduleKey: string }) => allowAllModuleFacts({ moduleKey: asked }),
       resolveAbacBundle: ({ moduleKey: asked }: { moduleKey: string }) => bundleFor(options.scenario, asked, options.grants !== false),
     } as never,
-    requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: TENANT }), moduleKey),
+    requestNormalization: canonicalRequestNormalization(trustedSession({ kind: "tenant", tenantId: options.tenant ?? TENANT }), moduleKey),
     scope: { scope: "tenant" as const },
     createPersistence: options.provider,
     getCacheAdapter: () => Promise.resolve(cache),

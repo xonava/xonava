@@ -175,7 +175,8 @@ describe.skipIf(!enabled)("PostgreSQL cache-generation atomicity proof", () => {
     const payload = new InMemoryCacheAdapter()
     const cache = new CacheService({ adapter: new SharedGenerationCacheAdapter({ payload, generations: createDbTagGenerationStore({ db, table: generationTable }) }), correctnessCritical: true })
     await cache.getOrSet("row", async () => "old", [tag])
-    const oldKey = (await payload.getTagKeys(tag))[0]
+    // A correctness-critical cache writes no tag membership, so the entry is found by its generation-qualified key.
+    const oldKey = [...(payload as unknown as { values: Map<string, unknown> }).values.keys()].find((key) => key.startsWith("__generation__:") && !key.startsWith('__generation__:"nonce"'))
     if (!oldKey) throw new Error("cache proof did not record the old generation key")
 
     await db.transaction(async (tx) => {

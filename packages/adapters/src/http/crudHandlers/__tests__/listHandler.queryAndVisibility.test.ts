@@ -567,7 +567,7 @@ describe("cursor pagination", () => {
     const bundle = await allowAllAbacBundle(MODULE_KEY)
     spy.denials = { filter: [], search: [], sort: [] }
     const { handler } = cursorSetup({ bundle, cacheScopeKey: "scope-k", options: { entity: unscopedEntity({ namespace: "crm" }) } })
-    const filters = JSON.stringify({ search: "a" })
+    const filters = JSON.stringify({ search: "ab" })
     const info = await pageInfoOf(await get(handler, q({ filters, fields: "id", consistency: "strong" })))
     const end = await decode(info.endCursor)
     const { scopeId } = await (await contextFor("platform", "list"))
@@ -825,7 +825,8 @@ describe("list caching", () => {
     expect(cache.reads.length).toBeGreaterThan(0)
     expect(cache.reads.some((read) => read.endsWith(`:${expected}`))).toBe(true)
     expect(buildReadTags).toHaveBeenCalled()
-    expect(cache.tagged.map(([tag]) => tag)).toContain("tag-a")
+    // A correctness-critical (ABAC) read writes no tag membership: the generation alone retires entries.
+    expect(cache.tagged).toEqual([])
   })
 
   it("does not cache when caching is off, unscoped or hook-dependent", async () => {

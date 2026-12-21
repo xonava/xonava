@@ -1127,6 +1127,10 @@
                       "AND",
                       "OR"
                     ]
+                  },
+                  "search": {
+                    "description": "Full-text search over: name.",
+                    "type": "string"
                   }
                 },
                 "type": "object"
