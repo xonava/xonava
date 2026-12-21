@@ -794,6 +794,12 @@ describe("read access and rate limits", () => {
 
   it("builds the read tags from the cache tag and the context", async () => {
     const { buildReadTags } = createShared(optionsOf({ cache: { enabled: true, tag: "people", keyPrefix: "p" } }), routes, { enabled: false, key: undefined })
-    expect(buildReadTags(tenantCtx("t1"))).toEqual([encodeTenantCacheTag("t1", "people"), encodeTenantCacheTag("t1", "scope")])
+    expect(buildReadTags(tenantCtx("t1"))).toEqual([encodeTenantCacheTag("t1", "people"), encodeTenantCacheTag("t1", "people#list")])
+    expect(buildReadTags(tenantCtx("t1"), "r1")).toEqual([encodeTenantCacheTag("t1", "people"), encodeTenantCacheTag("t1", "people#row:r1")])
+  })
+
+  it("keeps the tenant-wide scope tag only under invalidation \"entity+scope\"", async () => {
+    const { buildReadTags } = createShared(optionsOf({ cache: { enabled: true, tag: "people", keyPrefix: "p", invalidation: "entity+scope" } }), routes, { enabled: false, key: undefined })
+    expect(buildReadTags(tenantCtx("t1"), "r1")).toEqual([encodeTenantCacheTag("t1", "people"), encodeTenantCacheTag("t1", "scope")])
   })
 })

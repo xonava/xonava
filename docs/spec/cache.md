@@ -20,6 +20,8 @@ A provider that stores values, tag lists, revisions, or generation counters in o
 
 `getOrSet` never caches `undefined`: a resolver that returns `undefined` yields that result to the caller, nothing is stored, and the resolver runs again on the next lookup (a lookup reads `undefined` as a miss, so a stored one would only be reported by membership checks and never served).
 
+A tagged lookup MAY read the key nonce and the tag generations concurrently and MAY read all generations with one `getTagGenerations` call, which MUST answer one generation per requested tag in order; any other answer MUST fail closed. A correctness-critical service MUST NOT depend on tag membership and SHOULD NOT write it. Invalidating several tags MUST attempt every tag and then report the first failure. After a tagged hit's payload read the service re-reads the generations unless `recheckOnHit` is `false`.
+
 In-flight coalescing MAY combine misses in one service instance. It MUST be bounded and MUST NOT imply cross-process single-flight behavior or provide correctness.
 
 ## Errors

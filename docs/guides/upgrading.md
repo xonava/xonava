@@ -262,6 +262,14 @@ time zone tables loaded.
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
 
+### Upgrading to 0.9.0: cache keys and invalidation
+
+- **Caches start cold.** Cache tags and generation-qualified keys change (a list tag and a per-row tag are new), so every cached page misses once after the upgrade. Old generation rows are never read again.
+- **A write retires less.** A create retires the entity's cached lists; an update or delete retires the lists and the written row's detail. The tenant-wide `scope` tag is no longer advanced. If a read's visibility depends on other entities' data, set `cache: { invalidation: "entity+scope" }` on the entity to restore the old behaviour.
+- **Anything that advances the entity's own cache tag** (`cache.tag`, tenant-encoded) still retires every cached read of that entity.
+- **`InMemoryCacheAdapter` namespaces.** Rate-limit buckets and nonces no longer count against `maxEntries`; they have `maxRateLimitEntries` and `maxNonceEntries` (default 10 000 each). Size `maxEntries` for pages alone.
+- A custom `CacheAdapter` may add `getTagGenerations(tags)` to answer all generations in one call; without it the cache reads one tag per call.
+
 ### Upgrading to 0.8.0: workflow definition pinning
 
 **What fails now.** Definition pinning is the only behaviour and the `pinning` option of `dispatchWorkflows` is gone. Passing

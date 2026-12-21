@@ -1,4 +1,5 @@
-import { CacheService, buildKey, serializeCacheKeyPart } from "@xonava/core/cache"
+import { buildKey, serializeCacheKeyPart } from "@xonava/core/cache"
+import { applicationCacheService } from "../../cache/applicationCacheService"
 import { buildAuditRecord } from "@xonava/core/events"
 import { internalRepositoryForDescriptor } from "../../repository/dynamicRepository"
 import {
@@ -186,17 +187,14 @@ export function createDetailHandler<
         options.cache.enabled === true && cachePartition.canCache && declaredConsistency === undefined
       const result =
         useCache
-          ? await new CacheService({
-              adapter: await options.getCacheAdapter(),
-              correctnessCritical: Boolean(abacBundle),
-            }).getOrSet(
+          ? await applicationCacheService(await options.getCacheAdapter(), Boolean(abacBundle)).getOrSet(
               buildKey(
                 options.cache.keyPrefix,
                 listCacheScope({ partition: cachePartition.partition, scope: requestContext.scope, scopeId: requestContext.scopeId, cacheScopeKey: readScope.cacheScopeKey }),
                 serializeCacheKeyPart({ type: "detail", id })
               ),
               resolveDetail,
-              shared.buildReadTags(requestContext)
+              shared.buildReadTags(requestContext, id)
             )
           : await resolveDetail()
       if (

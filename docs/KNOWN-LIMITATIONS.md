@@ -324,6 +324,15 @@ None at present.
 - **Rule evaluation is still linear in the rules.** Windows are parsed once and a rule whose top-level equality cannot hold is skipped before its predicate is evaluated, but there is no inverted index; `trace: "none"` removes the per-rule trace from the result (the default stays `"full"`).
 - **Left as it was.** The plan-constrained repository still proves every stored row's durable round trip for the recheck (skipping it would change a refusal), and masking still computes the HMAC per masked value. The 10 000-node caps on plans and definitions are unchanged.
 
+### Cache (0.9)
+
+- **Single-flight is per process.** One `CacheService` per adapter and mode serves every CRUD read and invalidation, so concurrent misses of one key in one process run one resolver. Different processes still each resolve a miss; it is an optimization, never a correctness mechanism.
+- **Invalidation is per entity and per row by default.** A create retires the entity's cached lists; an update or delete retires the lists and that row's cached detail. Reads of other entities and of other rows survive. An entity whose read visibility depends on other entities' data must set `cache: { invalidation: "entity+scope" }`; the framework cannot see such a dependency. A row id longer than 128 bytes, or not a string or number, has no tag of its own and retires every read of the entity.
+- **The second generation read after a hit stays on by default.** `CacheConfig.recheckOnHit: false` skips it; a hit is then as fresh as the request's start, which is what every caller who saw an invalidation complete can observe.
+- **Batched generation reads are optional on an adapter.** An adapter without `getTagGenerations` is read one tag per call. KV payload adapters and the in-memory adapter keep that path.
+- **The in-memory adapter's byte bound counts encoded UTF-16 units, not process memory.** `maxBytes` and `maxEntryBytes` bound cached pages only; rate-limit buckets and nonces are bounded by entry count in their own namespaces.
+- **KV still writes a revision beside each value.** Skipping it for keys that are never tag-deleted is not done.
+
 ### Projection pushdown on ABAC lists (0.9, opt-in)
 
 - `list: { abacProjection: "pushdown" }` narrows the read only for a request that names `fields`; a list without `fields` reads every column, as before.

@@ -224,6 +224,11 @@ export interface CacheAdapter {
   deleteTag(tag: string, io?: IoContext): Promise<void>
   /** Best-effort epoch primitives used to fence in-flight resolver writes. */
   getTagGeneration?(tag: string, io?: IoContext): Promise<string | undefined>
+  /**
+   * Optional batch form of {@link getTagGeneration}: one answer per requested tag, in the same order, from one backend
+   * round trip where the backend allows. The cache falls back to one `getTagGeneration` call per tag when it is absent.
+   */
+  getTagGenerations?(tags: readonly string[], io?: IoContext): Promise<(string | undefined)[]>
   /** Atomically advances and returns a tag generation when the backend supports it. */
   advanceTagGeneration?(tag: string, io?: IoContext): Promise<string>
 }
@@ -266,6 +271,13 @@ export interface CacheConfig {
    * process and instance), and the generation primitives.
    */
   correctnessCritical?: boolean
+  /**
+   * Re-read the tag generations after a tagged hit's payload read and serve the hit only if they did not move.
+   * Default `true`. The generation is already part of the storage key, so a hit whose generation moved between the two
+   * reads was current when the request began; `false` skips the second lookup and costs no freshness that a caller who
+   * saw an invalidation complete before sending the request could observe.
+   */
+  recheckOnHit?: boolean
 }
 
 export interface CacheTelemetry {
@@ -310,6 +322,7 @@ export class CacheService {
   private readonly maxInFlight: number
   private readonly telemetry: TelemetryPort | CacheTelemetry | undefined
   private readonly correctnessCritical: boolean
+  private readonly recheckOnHit: boolean
 
   constructor(config: CacheConfig & { adapter: CacheAdapter }) {
     this.adapter = config.adapter
@@ -319,6 +332,7 @@ export class CacheService {
     assertPositiveSafeInteger(this.maxInFlight, "Cache maxInFlight", ConfigurationError)
     this.telemetry = config.telemetry
     this.correctnessCritical = config.correctnessCritical === true
+    this.recheckOnHit = config.recheckOnHit !== false
     if (
       this.correctnessCritical &&
       (this.adapter.capabilities?.tagGenerationConsistency !== "linearizable" ||
@@ -342,18 +356,18 @@ export class CacheService {
     const effectiveTtlMs = ttlMs ?? this.defaultTtlMs
     assertPositiveSafeInteger(effectiveTtlMs, "Cache TTL", ValidationError)
     this.requireSharedGeneration(tags)
-    const generation = tags.length > 0
-      ? await this.getTagGeneration(tags)
-      : undefined
     // A tagged entry is stored under its generation and the key's nonce. delete() and set() cannot derive the
-    // generation (they are not given the tags), so they retire the nonce instead; see keyNonceKey.
-    const nonceAtStart = generation === undefined ? undefined : await this.readKeyNonce(key)
+    // generation (they are not given the tags), so they retire the nonce instead; see keyNonceKey. The two reads do
+    // not depend on each other, so they run together; the nonce is checked again before any write.
+    const [generation, nonceAtStart] = tags.length > 0
+      ? await Promise.all([this.getTagGeneration(tags), this.readKeyNonce(key)])
+      : [undefined, undefined]
     const joinKey = generation === undefined ? key : this.generationKey(key, generation)
     const existing = generation === undefined
       ? await this.read<T>(key)
       : nonceAtStart === undefined ? undefined : await this.read<T>(this.generationKey(key, generation, nonceAtStart))
     if (existing !== undefined && this.localClearEpoch === clearEpoch) {
-      const currentGeneration = tags.length > 0 ? await this.getTagGeneration(tags) : undefined
+      const currentGeneration = tags.length > 0 && this.recheckOnHit ? await this.getTagGeneration(tags) : generation
       if (this.localClearEpoch === clearEpoch && currentGeneration === generation) return existing
     }
 
@@ -401,12 +415,16 @@ export class CacheService {
         return value
       }
 
-      for (const tag of tags) {
-        try {
-          await this.adapter.addToTag(tag, storageKey)
-        } catch {
-          // Cache tags are an invalidation hint, not a correctness boundary.
-        }
+      // A correctness-critical cache retires entries through the generation alone: membership lists are never read for
+      // invalidation, so writing them would only cost round trips and storage.
+      if (!this.correctnessCritical) {
+        await Promise.all(tags.map(async (tag) => {
+          try {
+            await this.adapter.addToTag(tag, storageKey)
+          } catch {
+            // Cache tags are an invalidation hint, not a correctness boundary.
+          }
+        }))
       }
 
       return value
@@ -546,9 +564,9 @@ export class CacheService {
 
   async invalidateTags(tags: string[]): Promise<void> {
     assertTags(tags)
-    for (const tag of tags) {
-      await this.invalidateTag(tag)
-    }
+    // Every tag is advanced even if one fails; the first failure is then reported. The advances are independent rows.
+    const results = await Promise.allSettled(tags.map((tag) => this.invalidateTag(tag)))
+    for (const result of results) if (result.status === "rejected") throw result.reason
   }
 
   async addToTag(tag: string, key: string): Promise<void> {
@@ -589,7 +607,8 @@ export class CacheService {
     }
     const epochAtStart = this.localFallbackEpoch
     try {
-      const generations = await Promise.all(tags.map((tag) => this.adapter.getTagGeneration!(tag)))
+      const generations = await this.readGenerations(tags)
+      if (generations.length !== tags.length) throw new CacheAdapterError("getTagGenerations")
       for (const generation of generations) {
         if (generation !== undefined && (typeof generation !== "string" || utf8Bytes(generation) > MAX_CACHE_TAG_BYTES)) {
           throw new CacheAdapterError("getTagGeneration")
@@ -611,6 +630,16 @@ export class CacheService {
       }
       return this.fallbackGeneration()
     }
+  }
+
+  private readGenerations(tags: string[]): Promise<(string | undefined)[]> {
+    // Tags are unique (assertTags), so the answers line up with the request one to one.
+    const batch = this.adapter.getTagGenerations
+    if (!batch || tags.length < 2) return Promise.all(tags.map((tag) => this.adapter.getTagGeneration!(tag)))
+    return batch.call(this.adapter, tags).then((answers) => {
+      if (!Array.isArray(answers)) throw new CacheAdapterError("getTagGenerations")
+      return answers
+    })
   }
 
   private async advanceTagGeneration(tag: string): Promise<void> {

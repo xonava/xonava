@@ -17,7 +17,7 @@ import type { AtomicBatchItem, PersistenceProvider } from "@xonava/core/persiste
 import { createTenantScopedIdempotencyPort, createTenantScopedPersistenceProvider } from "@xonava/core/persistence"
 import type { RuntimeCapabilities } from "@xonava/core/bootstrap"
 import { CacheBackedRateLimitStore } from "../cache"
-import { CacheService } from "@xonava/core/cache"
+import { applicationCacheService } from "../cache/applicationCacheService"
 import { frameworkJson } from "./handleFrameworkCoreError"
 import { frameworkErrorResponse } from "./requestErrorReporter"
 import { parseJsonBodySafely, parseUniqueQueryParameters, resolveRequestMetadata } from "./requestBody"
@@ -443,7 +443,7 @@ export function createFrameworkWriteHandler<
         const invalidateAfterCommit = async (): Promise<void> => {
           if (!invalidationTags || atomicCacheGeneration) return
           if (!cacheAdapter) throw new ConfigurationError(`Cache invalidation for "${args.moduleKey}" requires an available cache adapter`)
-          await new CacheService({ adapter: cacheAdapter, correctnessCritical: true }).invalidateTags(invalidationTags)
+          await applicationCacheService(cacheAdapter, true).invalidateTags(invalidationTags)
         }
 
         let idempotency: { port: SerializedResponseIdempotencyPort; request: { scope: string; key: string; fingerprint: string; leaseDurationMs: number }; token: string } | undefined
@@ -513,7 +513,7 @@ export function createFrameworkWriteHandler<
               if (!cacheAdapter) {
                 throw new ConfigurationError(`Cache invalidation for "${args.moduleKey}" requires an available cache adapter`)
               }
-              await new CacheService({ adapter: cacheAdapter, correctnessCritical: true }).invalidateTags([...acquired.invalidations])
+              await applicationCacheService(cacheAdapter, true).invalidateTags([...acquired.invalidations])
             }
             if (resource && args.recoverCommittedResponse) {
               const recovered = await args.recoverCommittedResponse({ resource, context: requestContext })

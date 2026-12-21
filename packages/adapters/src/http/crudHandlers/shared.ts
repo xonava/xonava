@@ -583,6 +583,48 @@ export function buildScopeCacheTags(tag: string, context: RequestContext): strin
   return [...new Set(tags)]
 }
 
+/** Longest row id that gets its own cache tag; a longer id falls back to the entity-wide tags on both sides. */
+const MAX_ROW_TAG_ID_BYTES = 128
+
+/** The tags of one entity in one scope, before any finer split. `scopeTag` is the tenant-wide hot tag of the legacy mode. */
+function entityCacheTags(tag: string, context: RequestContext): string[] {
+  return context.scope.kind === "tenant" ? [encodeTenantCacheTag(context.scope.tenantId, tag)] : [`${tag}:${context.scopeId}`, tag]
+}
+
+/** A tag finer than the entity's: the same namespace and ownership, so a tenant batch may still advance it. */
+function fineCacheTag(tag: string, suffix: string, context: RequestContext): string {
+  return context.scope.kind === "tenant" ? encodeTenantCacheTag(context.scope.tenantId, `${tag}${suffix}`) : `${tag}${suffix}:${context.scopeId}`
+}
+
+function rowCacheSuffix(id: unknown): string | undefined {
+  if (typeof id !== "string" && typeof id !== "number") return undefined
+  const text = String(id)
+  return new TextEncoder().encode(text).length <= MAX_ROW_TAG_ID_BYTES ? `#row:${text}` : undefined
+}
+
+/**
+ * The tags a cached read depends on. `"entity+scope"` is the coarse set (`buildScopeCacheTags`). `"entity"` (the default)
+ * keeps the entity's own tags, which anything that writes the entity's table may still advance to retire every read,
+ * and adds a list tag or, for a detail read, a row tag, which only CRUD writes advance.
+ */
+export function buildCrudReadTags(tag: string, context: RequestContext, mode: "entity" | "entity+scope", id?: string): string[] {
+  if (mode === "entity+scope") return buildScopeCacheTags(tag, context)
+  const rowSuffix = id === undefined ? undefined : rowCacheSuffix(id)
+  return [...entityCacheTags(tag, context), fineCacheTag(tag, rowSuffix ?? "#list", context)]
+}
+
+/**
+ * The tags a CRUD write advances. A create changes lists only. An update or delete changes the lists and the one row, and
+ * advances the entity-wide tags instead when the row has no tag of its own (fail closed: that retires every read).
+ */
+export function buildCrudInvalidationTags(tag: string, context: RequestContext, mode: "entity" | "entity+scope", id?: unknown): string[] {
+  if (mode === "entity+scope") return buildScopeCacheTags(tag, context)
+  const list = fineCacheTag(tag, "#list", context)
+  if (id === undefined) return [list]
+  const rowSuffix = rowCacheSuffix(id)
+  return rowSuffix === undefined ? [...entityCacheTags(tag, context), list] : [list, fineCacheTag(tag, rowSuffix, context)]
+}
+
 /** Whether the entity's policy asks for a capability check and under which key. */
 export function capabilityModeOf(options: Pick<CrudOptions<any, any, any, any, any>, "policy">): { enabled: boolean; key: string | undefined } {
   return options.policy.skipCapabilityCheck === true ? { enabled: false, key: undefined } : options.policy.customCapabilityKey ? { enabled: true, key: options.policy.customCapabilityKey } : { enabled: false, key: undefined }
@@ -612,7 +654,7 @@ export function createShared<
   | "resolveReadScopeForContext"
 > {
   const deps = options.adapterDeps
-  const buildReadTags = (context: RequestContext) => buildScopeCacheTags(options.cache.tag, context)
+  const buildReadTags = (context: RequestContext, id?: string) => buildCrudReadTags(options.cache.tag, context, options.cache.invalidation ?? "entity", id)
   const enforceReadRateLimit = async (
     route: "list" | "detail",
     config:
