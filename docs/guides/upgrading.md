@@ -16,6 +16,9 @@ sections first, then the notes for every version between your current release an
   - [Rolling deployment order](#rolling-deployment-order)
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
+  - [Upgrading to 0.9.0: from 0.8.x](#upgrading-to-090-from-08x)
+  - [Upgrading to 0.9.0: settings](#upgrading-to-090-settings)
+  - [Upgrading to 0.9.0: cache keys and invalidation](#upgrading-to-090-cache-keys-and-invalidation)
   - [Upgrading to 0.8.0: workflow definition pinning](#upgrading-to-080-workflow-definition-pinning)
   - [Upgrading to 0.7.0: strict effect typing](#upgrading-to-070-strict-effect-typing)
   - [Upgrading to 0.6.1: D1 guard row retention](#upgrading-to-061-d1-guard-row-retention)
@@ -264,6 +267,18 @@ time zone tables loaded.
 ## Upgrade notes by version
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
+
+### Upgrading to 0.9.0: from 0.8.x
+
+0.9.0 is a minor release: five defaults change and six migrations are new. Do the steps in this order.
+
+1. **Apply the migrations before any 0.9 instance starts** (see [Apply the migrations first](#apply-the-migrations-first)): PostgreSQL `0013_indexes_and_retention.sql` and `0014_dispatch_indexes.sql`, MySQL `0015` and `0016`, D1 `0014` and `0015`. A compiled plan reaches READY only after the schema version check, which lists them. They add indexes (and virtual generated columns on MySQL); on a large PostgreSQL table, create the indexes with `CONCURRENTLY` by hand.
+2. **Offset list totals are bounded.** `rowCount` stops at `totalCap` (10 000) and `rowCountCapped` is `true` when more rows matched; an offset page deeper than `maxOffset` (10 000) is refused with a `Fix:` that points to cursor pagination. To restore 0.8, set `pagination: { strategy: "offset", total: "exact" }` on the entity (or `pagination: { total: "exact" }` in `CRUD()`) and raise `maxOffset` (or `queryLimits.maxOffset`).
+3. **A repository behind a list route needs `countUpTo(filter, limit)`.** The PostgreSQL, MySQL and D1 repositories have it; a test double or custom repository must add it, or the route must use `total: "exact"` without `maxCount`.
+4. **Search is prefix by default.** `term%` replaces `%term%`, a search text must be at least `queryLimits.minSearchChars` (2) characters, and an entity may declare at most `queryLimits.maxSearchableColumns` (3) `searchableColumns` or fail at startup. To restore 0.8, set `searchStrategy: { kind: "contains" }` and raise the limits, or move to `searchStrategy: { kind: "fullText", portKey }` with the generated full-text index.
+5. **Caches start cold and invalidate finer.** See [cache keys and invalidation](#upgrading-to-090-cache-keys-and-invalidation); `cache: { invalidation: "entity+scope" }` restores the tenant-wide tag.
+6. **The authority-gap warning is periodic.** It runs every `authorityGapCheckIntervalMs` (5 minutes); `0` checks on every tick, as in 0.8.
+7. Everything else (settings, projection pushdown, the dispatcher `concurrency`, new retention prunes, `appendMany`, `listDue`) is opt-in or keeps today's value; see [settings](#upgrading-to-090-settings) and the [changelog](../../CHANGELOG.md).
 
 ### Upgrading to 0.9.0: settings
 

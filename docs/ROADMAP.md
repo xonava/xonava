@@ -220,7 +220,7 @@ policy count, and every trade-off a deployment may want to make differently shou
 [December 2026 audit](performance/audit-2026-12.md) found 61 places where that does not hold yet; this release fixes
 them. It is a minor, so defaults may change; each change says what it costs and how to keep the old behaviour. The
 differentiators move to 0.10. The working plan, with tasks, settings, breaking changes and the findings each task fixes,
-is [plans/0.9-performance-and-scale.md](plans/0.9-performance-and-scale.md). Status: in progress (workstreams 1 and 4a done). Workstreams,
+is [plans/0.9-performance-and-scale.md](plans/0.9-performance-and-scale.md). Status: released in 0.9.0 (2026-12-21). Workstreams,
 in order of impact:
 
 | Workstream | What changes |
@@ -232,7 +232,7 @@ in order of impact:
 | Authorization and the operation pipeline | One ABAC bundle resolution per request and a content-addressed bundle cache; policy predicates that grow linearly; operation definitions and read-model plans validated once; field policies precomputed per request, not per row; a short-circuiting predicate evaluator; indexed rule evaluation. |
 | Cache | One shared `CacheService` (single-flight and `maxInFlight` apply), batched generation lookups, finer invalidation than a tenant-wide tag, no tag writes that can never be read, separate namespaces and byte bounds for rate limits and pages. |
 | Search | `fullText` through the `SearchPort`, prefix search that can use an index, minimum term length and a cap; substring `LIKE` stays opt-in. |
-| Round trips and transactions | Batched outbox inserts, fewer statements per workflow commit and job transition, `RETURNING` instead of read-backs, a capped `deleteWhere`, independent queries run in parallel, request bodies parsed after authentication and rate limiting. |
+| Round trips and transactions | Batched outbox inserts, fewer statements per workflow commit and job transition, `RETURNING` instead of read-backs, a capped `deleteWhere`, independent queries run in parallel. Request bodies parsed after authentication and rate limiting (H12) moved to 0.10. |
 | Settings | Every hard-coded limit the audit lists becomes configuration with the current value as its default, validated at startup with a `Fix:` message, and listed in one [reference table](reference/performance-settings.md). |
 
 **Evidence.** A scale suite seeds large tables on PostgreSQL, MySQL and D1 and asserts, from `EXPLAIN`, that each hot
@@ -245,6 +245,7 @@ Published benchmarks compare 0.8.3 with 0.9 on the same hardware.
 particular minor. The order below is by value and can change; each item becomes a minor (or part of one) when it is
 planned in detail.
 
+- **Request bodies after authentication (0.10, H12).** Parse a request body only after authentication and rate limiting. It changes the specified error order (TM8), so it needs a threat-model decision first; deferred from 0.9.
 - **Differentiators (0.10).** Authorized live queries fed by the outbox, PostgreSQL row-level security generated from ABAC
   policies, a libSQL adapter, compiled predicates and indexed policy bundles with published benchmarks.
 - **Enterprise business features.** Approvals (maker-checker: a proposed change held unapplied, separation of duties

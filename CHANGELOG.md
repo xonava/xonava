@@ -7,6 +7,207 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and [docs/guides/upgrading.md](docs/guides/upgrading.md) for deployment requirements and upgrade steps.
 
+## [0.9.0] — 2026-12-21
+
+Performance and scale. A request's cost now grows with what it asks for (a page, a batch, one row), not with table
+size, history length, tenant count or policy count, and every hard-coded limit the December 2026 audit named is a
+setting. It is a minor, so five defaults change; each is listed below with the setting that restores the 0.8 behaviour.
+**Six migrations must be applied before 0.9 starts** (PostgreSQL `0013` and `0014`, MySQL `0015` and `0016`, D1 `0014`
+and `0015`). Everything else is additive or opt-in.
+
+### Upgrade notes
+
+1. **Apply the new migrations first**, then deploy 0.9 (the schema version check lists them): PostgreSQL
+   `0013_indexes_and_retention.sql` and `0014_dispatch_indexes.sql`, MySQL `0015_indexes_and_retention.sql` and
+   `0016_dispatch_indexes.sql`, D1 `0014_indexes_and_retention.sql` and `0015_dispatch_indexes.sql`. They add indexes
+   (and, on MySQL, virtual generated columns); the PostgreSQL and D1 statements are `IF NOT EXISTS` and safe to rerun,
+   the MySQL `ALTER`s run once, in order. To build indexes on a large PostgreSQL table without the lock, create them
+   with `CONCURRENTLY` by hand. A compiled plan reaches READY only after the schema version check, which lists the new files, so apply them before
+   the first 0.9 instance starts (see the rolling deployment order).
+2. **Offset list totals are bounded by default.** `rowCount` stops at `totalCap` (default 10 000) and the response
+   carries `rowCountCapped: true` when more rows matched; a deeper offset page is refused. Restore the 0.8 behaviour
+   with `pagination: { strategy: "offset", total: "exact" }` on the entity (or `pagination: { total: "exact" }` in
+   `CRUD()`), and raise `maxOffset` (or `queryLimits.maxOffset`) if you serve pages deeper than 10 000 rows. Raise
+   `totalCap` to keep a bounded count with a higher ceiling.
+3. **A repository behind a list route must implement `countUpTo(filter, limit)`.** Bounded totals and
+   `queryLimits.maxCount` are refused on a repository without it instead of counting in full. The PostgreSQL, MySQL and
+   D1 repositories implement it; add it to a test double or custom repository, or set `total: "exact"` (and drop
+   `maxCount`) on the routes that use one.
+4. **List search is prefix by default, at least 2 characters, over at most 3 columns.** `?search=` now matches
+   `term%`, not `%term%`. Restore the old mode with `searchStrategy: { kind: "contains" }`. A search text shorter than
+   `queryLimits.minSearchChars` (default 2) is refused: set it to `1` to allow single characters. An entity that
+   declares more than `queryLimits.maxSearchableColumns` (default 3) `searchableColumns` fails at startup with a `Fix:`
+   message: raise the limit, or use `searchStrategy: { kind: "fullText", portKey }`.
+5. **Caches start cold, and a write retires less.** Cache tags and keys change, so every cached page misses once. A
+   create, update or delete advances the entity's own list (and row) tags instead of the tenant-wide `scope` tag, but
+   only for an entity whose cached reads provably depend on its own rows; any other entity keeps the tenant-wide tag.
+   Restore the old invalidation everywhere with `cache: { invalidation: "entity+scope" }` on the entity. `InMemoryCacheAdapter`
+   keeps rate-limit buckets and nonces in their own bounded namespaces (`maxRateLimitEntries`, `maxNonceEntries`, 10 000
+   each), so size `maxEntries` for pages alone.
+6. **The authority-gap warning runs less often.** It runs on a worker's first tick and then every
+   `authorityGapCheckIntervalMs` (default 5 minutes). Set `authorityGapCheckIntervalMs: 0` to check on every tick, as
+   before. `countWithoutAuthority` is a bounded probe that stops at 1000 rows.
+7. **Create text cursor sort indexes** for your own entities if you want text keyset pages served by an index: generate
+   them with `pgCursorSortIndexSql` or `mysqlCursorSortIndexSql`. Nothing fails without them.
+8. To use the new options: see the sections below. Every other setting added in 0.9 defaults to today's value; the
+   [performance settings reference](docs/reference/performance-settings.md) lists each name, default and range.
+
+### Changes
+
+#### List totals and deep pages (breaking default)
+
+`pagination.total` on the entity and per route through `CRUD(definition, { pagination })` is `"bounded"` (new default),
+`"exact"` or `"none"`. A bounded list counts through `countUpTo(filter, totalCap + 1)`, never `COUNT(*)`, and returns
+`rowCount` (at most the cap, default 10 000) with `rowCountCapped: true` when more rows matched. `"none"` runs no count:
+the page reads `pageSize + 1` rows and returns `pageInfo: { kind: "offset", hasNextPage, hasPreviousPage }` with no
+`rowCount`. A request may lower its own cost with `?total=` (`exact`, then `bounded`, then `none`) and never raises a
+route above its setting; an unknown value is refused with a `Fix:` message. `pagination.maxOffset` (default 10 000 rows)
+refuses a deeper offset page before any read, with a `Fix:` that points to cursor pagination; the tighter of it and
+`queryLimits.maxOffset` applies.
+
+A list runs at most one count: the `queryLimits.maxCount` probe is folded into the bounded count, and the count runs
+beside the page query (when `maxCount` is set the guard still runs first). Repositories accept `probeNextPage: true`
+for offset pagination. OpenAPI documents `rowCountCapped`, the `pageInfo` of a no-count page and the `total` parameter
+(additive changes to the baseline), and the typed client exposes `total`, `rowCountCapped` and `CrudOffsetPageInfo`.
+The list cache key includes the effective total mode and cap.
+
+**To restore 0.8:** `total: "exact"` and a raised `maxOffset`; see upgrade note 2.
+
+#### Search without a table scan (breaking default)
+
+The default search mode changes from substring to prefix (`term%`), which an index can serve; on D1 a prefix match is a
+range over the column. A search text must be at least `queryLimits.minSearchChars` (default 2) characters, and one
+search fans out over at most `queryLimits.maxSearchableColumns` (default 3) columns.
+`searchStrategy: { kind: "fullText", portKey }` is now served by the list through the `SearchPort` passed to `CRUD()` as
+`searchPorts`, under the same tenant, ABAC and caller filters as before; it fails at startup when the port is missing,
+mismatched or may return more keys than `maxInValues`. `@xonava/adapters/drizzle-pg`, `drizzle-mysql` and
+`drizzle-d1` export `create{Pg,MySql,D1}FullTextSearchPort`, `*FullTextIndexSql` (a GIN `tsvector` index, a `FULLTEXT`
+index, an FTS5 table with its triggers) and `*PrefixSearchIndexSql`. D1 refuses with a `Fix:` message when FTS5 or its
+table is missing and never scans. No migration: the index statements are for your own migrations.
+
+**To restore 0.8:** `searchStrategy: { kind: "contains" }`, `queryLimits.minSearchChars: 1`, and a raised
+`queryLimits.maxSearchableColumns`; see upgrade note 4.
+
+#### Indexes and retention (migrations pg 0013, mysql 0015, d1 0014)
+
+New indexes for `job_executions (job_id)`, audit `created_at`, idempotency receipts by expiry and finalizer state,
+jobs by terminal time, outbox by state and time, delivery records by state and time (expression indexes on PostgreSQL
+and D1, virtual generated columns on MySQL), the MySQL workflow due poll, admin lists for jobs and workflows, D1 guard
+rows by `created_at_ms`, temporal snapshots by time and sequence rows by name and period. The job prune runs the
+`job_executions` orphan sweep only after a batch that deleted jobs, and the delivery prune uses the new indexes (the
+same rows are selected). `pgCursorSortIndexSql` and `mysqlCursorSortIndexSql` generate the `COLLATE "C"` and
+`CONVERT ... COLLATE` expression indexes for text cursor sorts from an entity's declared unique sort fields, and fail
+closed on an unknown field.
+
+New runner prunes with `olderThan` and batch settings like the existing ones: `workflowInstanceRetentionPrune`
+(finished instances and their signals, at least 24 hours), `temporalRetentionPrune` (revisions and snapshots older than
+the newest snapshot before the cutoff) and `sequenceRetentionPrune` (periods before the cutoff, at least two periods
+kept, never for a `never` reset). Stores implement `WorkflowInstanceRetentionPort`, `TemporalRetentionPort` and
+`SequenceRetentionPort`. The MySQL workflow claim retries a deadlock (the claim transaction rolls back whole).
+
+The workflow-instance prune reads about one batch, not the backlog: PostgreSQL compares the cutoff with `now()` instead
+of `clock_timestamp()` so the `(status, updated_at)` index serves it, PostgreSQL and D1 read each finished status in
+index order with its own `LIMIT`, and the picked PostgreSQL rows are locked by primary key after the limit.
+
+**To restore 0.8:** the migrations only add indexes and columns; there is nothing to switch back, and the new prunes
+run only if you schedule them.
+
+#### Cheaper dispatch loops (migrations pg 0014, mysql 0016, d1 0015)
+
+The authority-gap warning is checked on a worker's first tick and then every `authorityGapCheckIntervalMs` (default
+5 minutes; `0` checks on every tick, as in 0.8), and `countWithoutAuthority` stops at 1000 rows. `DispatcherConfig.concurrency`
+(default 1) runs claimed jobs side by side. `childWorkflows.settleLimit` and `settleConcurrency` batch child-workflow
+settlement. `runDispatchLoop({ tick, pollIntervalMs, maxIdleIntervalMs, idleBackoffMultiplier, jitter, signal })`
+(`@xonava/core/execution`) lengthens the wait after each empty claim; the default keeps a flat interval.
+
+Store changes, no API change: the PostgreSQL and D1 job claims skip the partition checks for jobs without a partition
+key; the D1 claim is one `UPDATE ... RETURNING` when the session offers it; the MySQL claim reads the claimed rows back
+in one statement; the schedule claim on all three databases is a fixed three statements, with `FOR UPDATE SKIP LOCKED`
+on PostgreSQL. Migration `dispatch_indexes` adds a partial `jobs_claim_idx (priority, run_at, id)` over the claimable
+jobs (MySQL: a virtual `jobs.claimable` column) and a partial due index on the inbox and outbox delivery records (MySQL:
+a virtual `atomic_records.record_next_attempt_at` column). `OutboxStore.listDue` and `InboxPort.listDue` (optional,
+additive; `ListDueDeliveriesArgs`, `MAX_DUE_DELIVERY_LIMIT`) return the due `pending` and `retry_scheduled` records
+oldest first; the shipped stores implement them and a relay claims what it found with `claim`.
+
+**To restore 0.8:** `authorityGapCheckIntervalMs: 0`, and leave `concurrency` at 1 (its default).
+
+#### Projection pushdown on ABAC lists (opt-in)
+
+`list: { abacProjection: "pushdown" }` on an entity (default `"full"`, so nothing changes unless you set it) makes a
+list request that names `fields` read only those columns, the sort fields of a cursor route, the foreign keys an
+`include` needs, the primary key and version, and every column named by the conditions of the module's read policies
+that carry `fieldAccess.read`. The response is byte-identical to a full read. Fail closed: a name that is not a declared
+column, a malformed policy condition, a request without `fields`, and a `crud.list.projectResult` hook that does not
+declare `list.projectResultReads` all keep the full-row read. A pushed-down page is cached under a key that includes its
+read set. `@xonava/core/domain` exports `resolveAbacReadSet`, `collectPredicateFields` and `selectFieldReadPolicies`;
+`@xonava/core/entity` exports `EntityListReadConfig` and `assertEntityListRead`. The benchmark is
+`npm run bench:abac-pushdown -w @xonava/testing`.
+
+#### Authorization and the operation pipeline
+
+Same decisions, less work per request. `createAbacBundleCache({ maxEntries })` (`@xonava/core/domain`) is the
+recommended way to implement `resolveAbacBundle`: it asks the policy provider on every call and returns the same
+verified bundle for the same policies, context, catalog, mode and time. A request resolves one ABAC bundle per module and
+the CRUD handlers share it, so a write no longer asks the host again inside its transaction; handlers skip repeated
+digest and durable-predicate checks on a verified bundle. The tiered ABAC scope is right-nested and linear in the number
+of policies (a single-tier scope is byte-identical). The predicate evaluator checks depth once per frozen node and looks
+`in` lists up in a set; the plan-constrained repository is built once per entity. `createOperation` and
+`defineReadModel` validate a definition once (a copy or a spread is validated in full). `evaluateRuleSet(compiled,
+facts, at, { trace: "none" })` skips the per-rule trace (the default `"full"` is unchanged). `@xonava/core/domain` also
+exports `isVerifiedAbacBundle`, `isVerifiedPolicyList`, `createAbacBundleCache`, `AbacBundleCache` and
+`AbacBundleCacheOptions`; `@xonava/core/rules` exports `RuleEvaluationOptions`; `policiesForAction` returns a read-only
+list.
+
+#### Cache
+
+One `CacheService` per adapter and mode serves every CRUD read and invalidation, so single-flight and `maxInFlight`
+apply across requests. A cache access costs fewer round trips: the key nonce is read together with the tag generations,
+all generations come from one `getTagGenerations` call (new optional `CacheAdapter` method; `DbTagGenerationStore`, the
+MySQL store and `SharedGenerationCacheAdapter` implement it as one `IN` statement), tag memberships are no longer written
+by a correctness-critical cache, and tags advance concurrently. `CacheConfig.recheckOnHit` (default `true`) can skip the
+second generation read after a hit. Invalidation is finer where it is provably safe (see upgrade note 5);
+`cache: { invalidation: "entity" | "entity+scope" }` always wins, and anything that advances the entity's own cache tag
+still retires every read of the entity. `InMemoryCacheAdapter` accepts `maxRateLimitEntries`, `maxNonceEntries`,
+`maxBytes` and `maxEntryBytes`.
+
+**To restore 0.8:** `cache: { invalidation: "entity+scope" }`; caches start cold either way.
+
+#### Fewer statements and round trips
+
+Results, errors, atomicity and rollback are unchanged; each saving is measured by a statement-counting test.
+`OutboxSink.appendMany` (optional) stages all of an operation's outbox records, durable audit entries included, in one
+call (N records cost 2 statements instead of N or 2N). `deleteWhere` on PostgreSQL returns the keys of the deleted rows
+and takes an opt-in `maxRows` on all three databases. The outbox table prune checks a page of delivery records with one
+read (`OutboxStore.getMany`) and resumes after the rows it examined, so undelivered rows at the head no longer hide the
+deliverable ones. Atomic delivery-record transitions take 4 statements on PostgreSQL (was 6) and 3 on MySQL (was 4); a
+plain workflow commit is one statement on PostgreSQL and MySQL; signal delivery drops a duplicate lookup; the PostgreSQL
+schedule claim takes its winners from the claim `UPDATE`; D1 `insert` uses `INSERT ... RETURNING`. Cursor pages on
+PostgreSQL and D1 compare `(a, b, id) > (?, ?, ?)` when every sort column shares a direction, so the composite index
+serves the page (MySQL keeps the OR form, which it plans as a range scan). Create and update build their response from
+the returned row when the structural and read scopes provably admit it, and a single-row update that pins the primary
+key skips the candidate lookup (PostgreSQL, D1). Opt-in: `lagProbeTtlMs` on `createPgReplicationLagPort` and
+`createMySqlReplicationLagPort` (default 0) and `includeLimits.concurrency` (default 1, ceiling 8).
+
+Not in this release: reading request bodies after authentication (it changes the specified error order, TM8, and needs
+a threat-model decision; planned for 0.10).
+
+#### Performance settings
+
+Every hard-coded limit the audit named that bounds cost is a setting whose default is today's value, validated when the
+entity, operation, store or adapter is built, with a `Fix:` message: `includeLimits.keysPerQuery` and `pageSize`,
+`audit.valueLimits: { maxNodes, maxDepth }` (`@xonava/core/events` exports `AuditValueLimits`,
+`ResolvedAuditValueLimits`, `resolveAuditValueLimits` and `sanitizeAuditValue`), read-model `maxIndexedRows`,
+`deadLetterSweepLimit`, `deliveryCheckConcurrency`, `sweepBatch` on `InMemoryCacheAdapter` and `InMemoryRateLimitStore`,
+and `maxTagMembers` on `KvCacheAdapter`. The dispatcher, workflow and dispatch-loop settings now fail with a `Fix:`
+message too. One table lists them all: [performance settings](docs/reference/performance-settings.md).
+
+#### Evidence
+
+`npm run test:scale:<db>` seeds large tables on PostgreSQL, MySQL and D1 and asserts from `EXPLAIN` (and, on D1, the
+rows read) that each hot query uses an index and reads a bounded number of rows; it runs in the release check.
+`npm run bench:compare` runs the same list, get, update, dispatch-tick and prune-batch workloads against 0.8.3 and the
+built workspace on one PostgreSQL server. See [release checks](docs/guides/release-checks.md#scale-suite).
+
 ## [0.8.3] — 2026-12-17
 
 Closes seven known limitations: public reads page by cursor, schedules can be created from an operation, D1
