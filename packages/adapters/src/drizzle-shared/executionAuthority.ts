@@ -19,3 +19,9 @@ export function readStoredAuthority(raw: unknown): DurableExecutionAuthorityV1 |
 export function assertAuthorityColumn(hasColumn: boolean, store: string): void {
   if (!hasColumn) throw new ConfigurationError(`${store} has no 'authority' column, so execution authority cannot be persisted. Fix: apply the durable execution authority migration (0.4.3) and map the column`)
 }
+
+/**
+ * `countWithoutAuthority` reads at most this many rows. Its only consumer is the dispatcher's authority-gap warning, which needs
+ * to know that some work is waiting, not how much: a bounded probe costs the same however large the backlog or history grows.
+ */
+export const AUTHORITY_GAP_PROBE_LIMIT = 1000

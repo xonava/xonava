@@ -68,7 +68,9 @@ ANALYZE ${SCHEMA}.jobs;`)
     expect(String(index.rows[0].indexdef)).toContain("(partition_key, scope, tenant_id, status) WHERE (partition_key IS NOT NULL)")
 
     const after = await explainClaim()
-    expect(after).toMatch(/Index Scan using jobs_partition_head_idx on jobs ahead/)
+    // An index scan, or the bitmap form the planner picks for the OR of the due branches: either way the index serves the lookup.
+    expect(after).toMatch(/(Index Scan using|Bitmap Index Scan on) jobs_partition_head_idx( on jobs ahead)?/)
+    expect(after).toMatch(/on jobs ahead/)
     expect(after).not.toMatch(/Seq Scan on jobs ahead/)
   }, 60_000)
 

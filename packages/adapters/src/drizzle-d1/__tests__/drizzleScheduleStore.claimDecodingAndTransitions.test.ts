@@ -1,3 +1,4 @@
+import { claimTokensOf } from "../../__tests__/support/claimTokens"
 import { describe, expect, it } from "vitest"
 import { scheduleFence } from "../../drizzle-shared/__tests__/fenceFixtures"
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
@@ -72,7 +73,7 @@ describe("d1 schedule store claim row decoding", () => {
     const readback = f.ops[f.ops.length - 1]!
     expect(readback.kind).toBe("select")
     expect(readback.limit).toBe(1)
-    const token = (f.ops[1]!.set as { claimToken: string }).claimToken
+    const token = claimTokensOf(f.ops[1]!.set as Record<string, unknown>, "sqlite").get("s1")
     expect(norm(readback.where!.sql)).toContain('(("platform_schedules"."id" = ? and "platform_schedules"."claim_token" = ?) and "platform_schedules"."lease_owner" = ? and "platform_schedules"."last_status" = ? and "platform_schedules"."lease_expires_at" >')
     expect(readback.where!.params).toEqual(["s1", token, "w", "running"])
   })

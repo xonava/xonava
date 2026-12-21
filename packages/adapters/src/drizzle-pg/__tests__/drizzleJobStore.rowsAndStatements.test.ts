@@ -264,8 +264,8 @@ describe("job store enqueue writes the exact row", () => {
 
 describe("job store claiming", () => {
   const part = (alias: string) => `"${alias}"."partition_key" = ${J}"partition_key" AND "${alias}"."scope" = ${J}"scope" AND "${alias}"."tenant_id" IS NOT DISTINCT FROM ${J}"tenant_id" AND "${alias}"."scope_key" IS NOT DISTINCT FROM ${J}"scope_key" AND "${alias}"."id" <> ${J}"id"`
-  const sibling = `NOT EXISTS (SELECT 1 FROM "platform_jobs" sibling WHERE ${part("sibling")} AND "sibling"."status" = 'running' AND "sibling"."lease_expires_at" > now())`
-  const ahead = `NOT EXISTS (SELECT 1 FROM "platform_jobs" ahead WHERE ${part("ahead")} AND (("ahead"."status" IN ('pending', 'retrying') AND "ahead"."attempts" < "ahead"."max_attempts" AND "ahead"."next_attempt_at" <= $X) OR ("ahead"."status" = 'running' AND "ahead"."attempts" < "ahead"."max_attempts" AND "ahead"."lease_expires_at" < now())) AND ("ahead"."priority", "ahead"."run_at", "ahead"."id") < (${J}"priority", ${J}"run_at", ${J}"id"))`
+  const sibling = `(${J}"partition_key" IS NULL OR NOT EXISTS (SELECT 1 FROM "platform_jobs" sibling WHERE ${part("sibling")} AND "sibling"."status" = 'running' AND "sibling"."lease_expires_at" > now()))`
+  const ahead = `(${J}"partition_key" IS NULL OR NOT EXISTS (SELECT 1 FROM "platform_jobs" ahead WHERE ${part("ahead")} AND (("ahead"."status" IN ('pending', 'retrying') AND "ahead"."attempts" < "ahead"."max_attempts" AND "ahead"."next_attempt_at" <= $X) OR ("ahead"."status" = 'running' AND "ahead"."attempts" < "ahead"."max_attempts" AND "ahead"."lease_expires_at" < now())) AND ("ahead"."priority", "ahead"."run_at", "ahead"."id") < (${J}"priority", ${J}"run_at", ${J}"id")))`
   const dueClause = (first: number) => `((${J}"status" in ($${first}, $${first + 1}) and ${J}"attempts" < ${J}"max_attempts" and ${J}"next_attempt_at" <= $${first + 2}) or (${J}"status" = $${first + 3} and ${J}"attempts" < ${J}"max_attempts" and ${J}"lease_expires_at" < now()))`
 
   it("claims for a tenant requester: dead-letters expired final attempts, then locks and claims the head of each partition", async () => {

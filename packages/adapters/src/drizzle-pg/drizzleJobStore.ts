@@ -25,7 +25,7 @@ import { pageFromRows } from "@xonava/core/domain"
 import { TERMINAL_JOB_STATUSES, validateJobPrune, type JobPruneRequest, type JobPruneResult, type JobRetentionPort } from "@xonava/core/execution"
 import { assertRequesterCanEnqueueScope, assertJobScopeCanEnqueue, assertDurableJob, assertDurableIdentifier, requesterJobScope, requesterTenantId, scheduleCorrelationId, CorruptJobMetadataError, JobIdempotencyConflictError } from "@xonava/core/execution"
 import { buildJobFingerprintInput, decodeStoredJobMaxAttempts, encodeStoredJobMaxAttempts, fingerprintJob, jobFingerprintMatches } from "@xonava/core/execution"
-import { assertAuthorityColumn, readStoredAuthority } from "../drizzle-shared/executionAuthority"
+import { AUTHORITY_GAP_PROBE_LIMIT, assertAuthorityColumn, readStoredAuthority } from "../drizzle-shared/executionAuthority"
 import { encodeEnqueueAuthority } from "@xonava/core/execution"
 import { decodePersistedJobFingerprint, decodePersistedJobScope, encodeJobScope, jobIdempotencyScope, readPersistedScopeKey, requesterIdempotencyScope } from "../drizzle-shared/jobScope"
 import { uuidv7 } from "uuidv7"
@@ -379,11 +379,12 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
       OR (${this.aliased(alias, j.status!)} = 'running' AND ${this.aliased(alias, j.attempts!)} < ${this.aliased(alias, j.maxAttempts!)} AND ${this.aliased(alias, j.leaseExpiresAt!)} < now()))`
     // queue-overlap serialization: at most one job of the same partition
     // (within the same scope and tenant) may be running at a time.
-    const noRunningSibling = sql`NOT EXISTS (SELECT 1 FROM ${this.jobsTable} sibling WHERE ${this.samePartition("sibling")} AND ${this.aliased("sibling", j.status!)} = 'running' AND ${this.aliased("sibling", j.leaseExpiresAt!)} > now())`
+    // A job with no partition key has no siblings (NULL never equals), so both checks are skipped for it instead of probing per row.
+    const noRunningSibling = sql`(${j.partitionKey!} IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.jobsTable} sibling WHERE ${this.samePartition("sibling")} AND ${this.aliased("sibling", j.status!)} = 'running' AND ${this.aliased("sibling", j.leaseExpiresAt!)} > now()))`
     // Only the head of each partition is a candidate, so a busy partition can
     // neither fill the LIMIT nor have two of its jobs claimed in one batch.
-    const isPartitionHead = sql`NOT EXISTS (SELECT 1 FROM ${this.jobsTable} ahead WHERE ${this.samePartition("ahead")} AND ${dueFor("ahead")}
-      AND (${this.aliased("ahead", j.priority!)}, ${this.aliased("ahead", j.runAt!)}, ${this.aliased("ahead", j.id!)}) < (${j.priority!}, ${j.runAt!}, ${j.id!}))`
+    const isPartitionHead = sql`(${j.partitionKey!} IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.jobsTable} ahead WHERE ${this.samePartition("ahead")} AND ${dueFor("ahead")}
+      AND (${this.aliased("ahead", j.priority!)}, ${this.aliased("ahead", j.runAt!)}, ${this.aliased("ahead", j.id!)}) < (${j.priority!}, ${j.runAt!}, ${j.id!})))`
     const eligible = and(due, ...(scope ? [scope] : []), noRunningSibling, isPartitionHead)
     // Row locks with SKIP LOCKED let concurrent claimers take disjoint batches.
     // ARRAY(subquery) is an uncorrelated InitPlan, so the locking LIMIT runs
@@ -583,7 +584,9 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
 
   async countWithoutAuthority(args: { requester: GetJobByIdArgs["requester"] }): Promise<number> {
     if (!this.jobs.authority) return 0
-    const rows = await this.db.select({ waiting: sql<number>`count(*)` }).from(this.jobsTable).where(and(inArray(this.jobs.status!, ["pending", "retrying"]), isNull(this.jobs.authority), ...this.requesterFilters(args.requester))).limit(1)
+    // Bounded: the inner SELECT stops after AUTHORITY_GAP_PROBE_LIMIT rows, so the cost does not grow with the backlog.
+    const waiting = and(inArray(this.jobs.status!, ["pending", "retrying"]), isNull(this.jobs.authority), ...this.requesterFilters(args.requester))
+    const rows = await this.db.select({ waiting: sql<number>`count(*)` }).from(this.jobsTable).where(sql`${this.jobs.id!} IN (SELECT ${this.jobs.id!} FROM ${this.jobsTable} WHERE ${waiting} LIMIT ${AUTHORITY_GAP_PROBE_LIMIT})`).limit(1)
     return Number((rows[0] as { waiting?: unknown } | undefined)?.waiting ?? 0)
   }
 

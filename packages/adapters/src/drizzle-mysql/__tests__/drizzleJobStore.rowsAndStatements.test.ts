@@ -254,7 +254,7 @@ describe("MySQL job store: exact statements", () => {
       [SWEEP_SELECT, ["system", 100]],
       [CLAIM_SELECT, ["system", LATER, LATER, 5]],
       [CLAIM_UPDATE, ["w", expect.any(String), 1_500, "a"]],
-      ["SELECT * FROM `jobs` WHERE id=?", ["a"]],
+      ["SELECT * FROM `jobs` WHERE id IN (?)", [["a"]]],
     ])
     expect(scripted.events).toEqual(["begin", "commit", "release"])
   })

@@ -4,6 +4,7 @@ import { getTableColumns } from "drizzle-orm"
 import { boolean, integer, pgTable, text, timestamp } from "drizzle-orm/pg-core"
 import { ConfigurationError, ValidationError } from "@xonava/core/domain"
 import { createDrizzleScheduleStore } from "../drizzleScheduleStore"
+import { claimTokensOf } from "../../__tests__/support/claimTokens"
 import { createScriptedDb, renderSql, type ScriptedHandler, type ScriptedOp } from "../../__tests__/support/scriptedDb"
 
 const NOW = new Date("2026-03-01T10:00:00.000Z")
@@ -76,22 +77,26 @@ describe("schedule store claiming statements", () => {
     expect(Object.keys(ops[0]!.fields as object)).toEqual(["id", "scope", "jobType", "jobVersion", "tenantId", "payload", "cronExpression", "timezone", "overlapPolicy", "misfirePolicy", "nextRunAt", "lastRunAt", "lastStatus"])
   })
 
-  it("claims each candidate under the same lifecycle conditions and a database-clock lease, then re-reads the winners under their tokens", async () => {
-    const { store, ops } = build(claimResponder([scheduleRow({ id: "a" }), scheduleRow({ id: "b" })]))
+  it("claims every candidate in one UPDATE under the same lifecycle conditions and a database-clock lease, then re-reads the winners under their own tokens", async () => {
+    const { store, ops } = build(claimResponder([scheduleRow({ id: "a" }), scheduleRow({ id: "b" })], [2]))
     const claims = await store.claimDueSchedules(claimArgs)
-    const [, claimA, claimB, reread] = ops
-    const lifecycle = `"schedules"."paused" = $4 and ("schedules"."effective_from" is null or "schedules"."effective_from" <= $5) and ("schedules"."effective_until" is null or "schedules"."effective_until" > $6) and ("schedules"."remaining_occurrences" is null or "schedules"."remaining_occurrences" > $7) and ${CLAIMABLE_TAIL.replace("$N1", "$8")}`
-    for (const [op, id] of [[claimA, "a"], [claimB, "b"]] as const) {
-      expect(whereOf(op)).toEqual({ sql: `("schedules"."id" = $1 and "schedules"."enabled" = $2 and "schedules"."next_run_at" <= $3 and "schedules"."quarantined_at" is null and ${lifecycle}`, params: [id, true, ISO, false, ISO, ISO, 0, ISO] })
-      expect(Object.keys(op!.set as object)).toEqual(["lastStatus", "leaseOwner", "claimToken", "leaseExpiresAt"])
-      expect(op!.set).toMatchObject({ lastStatus: "running", leaseOwner: "w1", claimToken: expect.any(String) })
-      expect(renderedSet(op, "leaseExpiresAt")).toEqual({ sql: "now() + ($1 * interval '1 millisecond')", params: [60_000] })
-    }
-    expect((claimA!.set as { claimToken: string }).claimToken).not.toBe((claimB!.set as { claimToken: string }).claimToken)
-    const tokens = [(claimA!.set as { claimToken: string }).claimToken, (claimB!.set as { claimToken: string }).claimToken]
+    expect(ops.map((op) => op.kind)).toEqual(["select", "update", "select"])
+    const [, claim, reread] = ops
+    const lifecycle = `"schedules"."paused" = $5 and ("schedules"."effective_from" is null or "schedules"."effective_from" <= $6) and ("schedules"."effective_until" is null or "schedules"."effective_until" > $7) and ("schedules"."remaining_occurrences" is null or "schedules"."remaining_occurrences" > $8) and ${CLAIMABLE_TAIL.replace("$N1", "$9")}`
+    // Rows are locked in id order and skipped when held, so two workers claiming the same candidates never deadlock.
+    expect(whereOf(claim)).toEqual({
+      sql: `("schedules"."id" = ANY(ARRAY(SELECT "schedules"."id" FROM "schedules" WHERE "schedules"."id" in ($1, $2) ORDER BY "schedules"."id" FOR UPDATE SKIP LOCKED)) and "schedules"."enabled" = $3 and "schedules"."next_run_at" <= $4 and "schedules"."quarantined_at" is null and ${lifecycle}`,
+      params: ["a", "b", true, ISO, false, ISO, ISO, 0, ISO],
+    })
+    expect(Object.keys(claim!.set as object)).toEqual(["lastStatus", "leaseOwner", "claimToken", "leaseExpiresAt"])
+    expect(claim!.set).toMatchObject({ lastStatus: "running", leaseOwner: "w1" })
+    expect(renderedSet(claim, "leaseExpiresAt")).toEqual({ sql: "now() + ($1 * interval '1 millisecond')", params: [60_000] })
+    const tokens = claimTokensOf(claim!.set as Record<string, unknown>, "pg")
+    expect([...tokens.keys()]).toEqual(["a", "b"])
+    expect(tokens.get("a")).not.toBe(tokens.get("b"))
     expect(whereOf(reread)).toEqual({
       sql: `((("schedules"."id" = $1 and "schedules"."claim_token" = $2) or ("schedules"."id" = $3 and "schedules"."claim_token" = $4)) and "schedules"."lease_owner" = $5 and "schedules"."last_status" = $6 and "schedules"."lease_expires_at" > now())`,
-      params: ["a", tokens[0], "b", tokens[1], "w1", "running"],
+      params: ["a", tokens.get("a"), "b", tokens.get("b"), "w1", "running"],
     })
     expect(reread).toMatchObject({ kind: "select", limit: 2 })
     expect(claims.map((claim) => claim.scheduleId)).toEqual(["a", "b"])

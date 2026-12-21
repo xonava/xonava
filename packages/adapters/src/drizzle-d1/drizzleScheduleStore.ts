@@ -1,5 +1,6 @@
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
-import { and, asc, eq, gt, isNotNull, isNull, lte, or, sql, type AnyColumn } from "drizzle-orm"
+import { perRowClaimToken } from "../drizzle-shared/claimTokens"
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, or, sql, type AnyColumn } from "drizzle-orm"
 import { uuidv7 } from "uuidv7"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { ConfigurationError, createFencingToken, fencingResource } from "@xonava/core/domain"
@@ -97,22 +98,21 @@ export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAd
     const eligible = await this.db.select(selection).from(this.config.schedulesTable).where(and(eq(schedules.enabled!, true), lte(schedules.nextRunAt!, now), ...lifecycleConditions, notBackingOff, leaseFree))
       .orderBy(sql`${asc(schedules.nextRunAt!)}`).limit(args.limit).offset(0)
     const priorStatuses = new Map((eligible as Record<string, unknown>[]).map((row) => [row.id as string, row.lastStatus as string | null]))
-    const claimed: Array<{ id: string; token: string }> = []
-    for (const row of eligible as Record<string, unknown>[]) {
-      const claimToken = uuidv7()
-      const result = await this.db.update(this.config.schedulesTable).set({ lastStatus: "running", leaseOwner: args.workerId, leaseExpiresAt, claimToken }).where(and(
-        eq(schedules.id!, row.id as string), eq(schedules.enabled!, true), lte(schedules.nextRunAt!, now), notBackingOff, isNull(schedules.quarantinedAt),
-        // The read above is only a candidate scan. Ownership is won here by
-        // the conditional update, which D1 serializes per database.
-        leaseFree,
-      ))
-      if (getAffectedRows(result) > 0) claimed.push({ id: row.id as string, token: claimToken })
-    }
-    if (claimed.length === 0) return []
+    if (eligible.length === 0) return []
+    const candidateIds = (eligible as Record<string, unknown>[]).map((row) => row.id as string)
+    // One conditional UPDATE claims every candidate still eligible (D1 serializes it per database): each row gets its own
+    // token, and the re-read keeps exactly the rows won here.
+    const tokens = new Map(candidateIds.map((id) => [id, uuidv7()]))
+    const updated = await this.db.update(this.config.schedulesTable).set({ lastStatus: "running", leaseOwner: args.workerId, leaseExpiresAt, claimToken: perRowClaimToken(schedules.id!, tokens) }).where(and(
+      inArray(schedules.id!, candidateIds), eq(schedules.enabled!, true), lte(schedules.nextRunAt!, now), notBackingOff, isNull(schedules.quarantinedAt), leaseFree,
+    ))
+    if (getAffectedRows(updated) === 0) return []
     const rows = await this.db.select().from(this.config.schedulesTable).where(and(
-      or(...claimed.map(({ id, token }) => and(eq(schedules.id!, id), eq(schedules.claimToken!, token)))),
+      or(...candidateIds.map((id) => and(eq(schedules.id!, id), eq(schedules.claimToken!, tokens.get(id)!)))),
       eq(schedules.leaseOwner!, args.workerId), eq(schedules.lastStatus!, "running"), gt(schedules.leaseExpiresAt!, d1CurrentEpochMilliseconds()),
-    )).limit(claimed.length)
+    )).limit(candidateIds.length)
+    const won = new Set((rows as Record<string, unknown>[]).map((row) => row.id as string))
+    const claimed = candidateIds.filter((id) => won.has(id)).map((id) => ({ id }))
     // The re-read has no defined order; hand the claims back oldest-due first, the order they were won in.
     const claimOrder = new Map(claimed.map(({ id }, index) => [id, index]))
     const resultClaims: FencedScheduleClaim[] = []

@@ -25,7 +25,7 @@ import { REQUEUEABLE_JOB_STATUSES, validateJobList, type JobAdminPort, type JobP
 import { pageFromRows } from "@xonava/core/domain"
 import { TERMINAL_JOB_STATUSES, validateJobPrune, type JobPruneRequest, type JobPruneResult, type JobRetentionPort } from "@xonava/core/execution"
 import { buildJobFingerprintInput, decodeStoredJobMaxAttempts, encodeStoredJobMaxAttempts, fingerprintJob, jobFingerprintMatches } from "@xonava/core/execution"
-import { assertAuthorityColumn, readStoredAuthority } from "../drizzle-shared/executionAuthority"
+import { AUTHORITY_GAP_PROBE_LIMIT, assertAuthorityColumn, readStoredAuthority } from "../drizzle-shared/executionAuthority"
 import { encodeEnqueueAuthority } from "@xonava/core/execution"
 import { decodePersistedJobFingerprint, decodePersistedJobScope, encodeJobScope, jobIdempotencyScope, readPersistedScopeKey, requesterIdempotencyScope } from "../drizzle-shared/jobScope"
 import { uuidv7 } from "uuidv7"
@@ -338,36 +338,44 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     // queue-overlap serialization: at most one job of the same partition (within the same scope and tenant) may be
     // running at a time. The NOT EXISTS is evaluated inside the claim UPDATE, so it atomically fences two workers
     // racing to claim the same partition.
-    const noRunningSibling = sql`NOT EXISTS (SELECT 1 FROM ${this.jobsTable} sibling WHERE ${this.samePartition("sibling")} AND ${this.aliased("sibling", j.status!)} = 'running' AND ${this.aliased("sibling", j.leaseExpiresAt!)} > ${d1CurrentEpochMilliseconds()})`
+    // A job with no partition key has no siblings (NULL never equals), so both partition checks are skipped for it instead of probing per row.
+    const noRunningSibling = sql`(${j.partitionKey!} IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.jobsTable} sibling WHERE ${this.samePartition("sibling")} AND ${this.aliased("sibling", j.status!)} = 'running' AND ${this.aliased("sibling", j.leaseExpiresAt!)} > ${d1CurrentEpochMilliseconds()}))`
     const dueNow = d1DriverValue(j.nextAttemptAt ?? j.runAt!, now)
     const dueFor = (alias: string) => sql`${needAuthority ? sql`${this.aliased(alias, j.authority!)} IS NOT NULL AND ` : sql``}((${this.aliased(alias, j.status!)} IN ('pending', 'retrying') AND ${this.aliased(alias, j.attempts!)} < ${this.aliased(alias, j.maxAttempts!)} AND ${this.aliased(alias, j.nextAttemptAt ?? j.runAt!)} <= ${dueNow})
       OR (${this.aliased(alias, j.status!)} = 'running' AND ${this.aliased(alias, j.attempts!)} < ${this.aliased(alias, j.maxAttempts!)} AND ${this.aliased(alias, j.leaseExpiresAt!)} < ${d1CurrentEpochMilliseconds()}))`
     // Only the head of each partition is a candidate, so a busy partition can neither fill the LIMIT (starving jobs
     // of other partitions behind it) nor have two of its jobs selected in one batch.
-    const isPartitionHead = sql`NOT EXISTS (SELECT 1 FROM ${this.jobsTable} ahead WHERE ${this.samePartition("ahead")} AND ${dueFor("ahead")}
-      AND (${this.aliased("ahead", j.priority!)}, ${this.aliased("ahead", j.runAt!)}, ${this.aliased("ahead", j.id!)}) < (${j.priority!}, ${j.runAt!}, ${j.id!}))`
-    const eligible = await this.db.select({ id: this.jobs.id! }).from(this.jobsTable).where(and(due, ...(scope ? [scope] : []), noRunningSibling, isPartitionHead))
-       .orderBy(sql`${asc(this.jobs.priority!)}, ${asc(this.jobs.runAt!)}, ${asc(this.jobs.id!)}`).limit(args.limit).offset(0)
+    const isPartitionHead = sql`(${j.partitionKey!} IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.jobsTable} ahead WHERE ${this.samePartition("ahead")} AND ${dueFor("ahead")}
+      AND (${this.aliased("ahead", j.priority!)}, ${this.aliased("ahead", j.runAt!)}, ${this.aliased("ahead", j.id!)}) < (${j.priority!}, ${j.runAt!}, ${j.id!})))`
+    const eligible = and(due, ...(scope ? [scope] : []), noRunningSibling, isPartitionHead)
+    const order = sql`${asc(this.jobs.priority!)}, ${asc(this.jobs.runAt!)}, ${asc(this.jobs.id!)}`
+    const inOrder = (rows: StoredJob[]) => rows.sort((left, right) => left.priority - right.priority || left.runAt.getTime() - right.runAt.getTime() || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+    const reserve = (claimToken: unknown) => ({ status: "running", leaseOwner: args.workerId, leaseExpiresAt, claimToken, startedAt: null, nextAttemptAt: null })
+    if (typeof this.db.updateReturning === "function") {
+      // One statement, one round trip however many rows it claims: the candidate ids (partition heads only, in claim order,
+      // limited) are claimed in place with a per-row token and read back by RETURNING. The due and sibling checks are
+      // repeated in the UPDATE so a row another writer changed in between is left alone.
+      const candidates = sql`SELECT ${j.id!} FROM ${this.jobsTable} WHERE ${eligible} ORDER BY ${order} LIMIT ${args.limit}`
+      const claimed = await this.db.updateReturning(this.jobsTable, reserve(sql`lower(hex(randomblob(16)))`), and(sql`${j.id!} IN (${candidates})`, due, ...(scope ? [scope] : []), noRunningSibling))
+      return inOrder(claimed.map((row) => toStoredJob(row as Record<string, unknown>)))
+    }
+    // A session without UPDATE ... RETURNING claims the candidates one by one and reads them back.
+    const candidates = await this.db.select({ id: this.jobs.id! }).from(this.jobsTable).where(eligible).orderBy(order).limit(args.limit).offset(0)
     const claimedIds: string[] = []
     const claimTokens = new Map<string, string>()
-    for (const row of eligible as { id: string }[]) {
+    for (const row of candidates as { id: string }[]) {
       const claimToken = uuidv7()
-      const result = await this.db.update(this.jobsTable).set({
-          // Reserve only: the attempt counts at `start`, which also stamps startedAt.
-          status: "running", leaseOwner: args.workerId, leaseExpiresAt, claimToken,
-        startedAt: null, nextAttemptAt: null,
-       }).where(and(eq(this.jobs.id!, row.id), due, ...(scope ? [scope] : []), noRunningSibling))
-       if (getAffectedRows(result) > 0) {
-         claimedIds.push(row.id)
-         claimTokens.set(row.id, claimToken)
-       }
+      const result = await this.db.update(this.jobsTable).set(reserve(claimToken)).where(and(eq(this.jobs.id!, row.id), due, ...(scope ? [scope] : []), noRunningSibling))
+      if (getAffectedRows(result) > 0) {
+        claimedIds.push(row.id)
+        claimTokens.set(row.id, claimToken)
+      }
     }
     if (claimedIds.length === 0) return []
     const tokenReadback = [...claimTokens.entries()].map(([id, token]) => and(eq(this.jobs.id!, id), eq(this.jobs.claimToken!, token)))
     const claimed = await this.db.select().from(this.jobsTable).where(and(
-       // Read back by the fresh claim token only: a short lease that elapsed
-       // meanwhile must not hide the reservation.
-       or(...tokenReadback), eq(this.jobs.leaseOwner!, args.workerId),
+      // Read back by the fresh claim token only: a short lease that elapsed meanwhile must not hide the reservation.
+      or(...tokenReadback), eq(this.jobs.leaseOwner!, args.workerId),
     )).limit(claimedIds.length)
     return claimed.map((row: unknown) => toStoredJob(row as Record<string, unknown>))
   }
@@ -565,7 +573,9 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
 
   async countWithoutAuthority(args: { requester: GetJobByIdArgs["requester"] }): Promise<number> {
     if (!this.jobs.authority) return 0
-    const rows = await this.db.select({ waiting: sql<number>`count(*)` }).from(this.jobsTable).where(and(inArray(this.jobs.status!, ["pending", "retrying"]), isNull(this.jobs.authority), ...this.requesterFilters(args.requester))).limit(1)
+    // Bounded: the inner SELECT stops after AUTHORITY_GAP_PROBE_LIMIT rows, so the cost does not grow with the backlog.
+    const waiting = and(inArray(this.jobs.status!, ["pending", "retrying"]), isNull(this.jobs.authority), ...this.requesterFilters(args.requester))
+    const rows = await this.db.select({ waiting: sql<number>`count(*)` }).from(this.jobsTable).where(sql`${this.jobs.id!} IN (SELECT ${this.jobs.id!} FROM ${this.jobsTable} WHERE ${waiting} LIMIT ${AUTHORITY_GAP_PROBE_LIMIT})`).limit(1)
     return Number((rows[0] as { waiting?: unknown } | undefined)?.waiting ?? 0)
   }
 
