@@ -82,7 +82,10 @@ describe("MySQL workflow store: commit", () => {
   it("commits a plain transition under the fence", async () => {
     const { store, calls, events } = build((call) => (has(call, "FOR UPDATE") ? [{ id: "wf1" }] : header(1)))
     expect(await store.commit(fence, instance({ failure: { code: "F", message: "m", step: "s", phase: "execute", attempt: 1, at: NOW } }))).toBe(true)
-    expect(events).toEqual(["begin", "commit", "release"])
+    // One UPDATE on the pool: no connection, no transaction, no lock read; the lease is checked in the same statement.
+    expect(events).toEqual([])
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.sql).toContain("AND lease_expires_at>UTC_TIMESTAMP(3)")
     const update = calls.find((call) => call.sql.startsWith("UPDATE `workflows`"))!
     expect(update.params.slice(0, 3)).toEqual([1, "running", "charge"])
     expect(update.params[9]).toContain('"code":"F"')
@@ -92,8 +95,10 @@ describe("MySQL workflow store: commit", () => {
 
   it("rolls back when the fence no longer matches", async () => {
     const { store, events } = build(() => [])
-    expect(await store.commit(fence, instance())).toBe(false)
+    expect(await store.commit(fence, instance({ status: "succeeded" }))).toBe(false)
     expect(events).toEqual(["begin", "rollback", "release"])
+    expect(await build(() => header(0)).store.commit(fence, instance())).toBe(false)
+    expect(await build(() => header(2)).store.commit(fence, instance())).toBe(false)
   })
 
   it("resumes a signal wait from the oldest buffered receipt, or parks when none is pending", async () => {
@@ -118,13 +123,15 @@ describe("MySQL workflow store: commit", () => {
   it("rolls back and rethrows on statement failures, even when the rollback itself fails", async () => {
     const boom = new Error("update failed")
     const failing = build((call) => { if (call.sql.startsWith("UPDATE `workflows`")) throw boom; return [{ id: "wf1" }] })
-    await expect(failing.store.commit(fence, instance())).rejects.toBe(boom)
+    const waiting = instance({ status: "waiting", waitingSignal: "go" })
+    await expect(failing.store.commit(fence, waiting)).rejects.toBe(boom)
     expect(failing.events).toEqual(["begin", "rollback", "release"])
+    await expect(build(() => { throw boom }).store.commit(fence, instance())).rejects.toBe(boom)
     const scripted = createScriptedMySqlPool((call) => { if (call.sql.startsWith("UPDATE")) throw boom; return [{ id: "wf1" }] })
     const connection = await scripted.pool.getConnection()
     connection.rollback = async () => { throw new Error("rollback failed") }
     const store = new DrizzleMySqlWorkflowStore(scripted.pool as never)
-    await expect(store.commit(fence, instance())).rejects.toBe(boom)
+    await expect(store.commit(fence, waiting)).rejects.toBe(boom)
   })
 })
 
@@ -159,7 +166,11 @@ describe("MySQL workflow store: signals and cancellation", () => {
     const unknown = build(delivery(null))
     expect(await unknown.store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: false })
     expect(unknown.events).toEqual(["begin", "rollback", "release"])
-    expect(await build(delivery({ status: "running", revision: 1 }, { duplicateId: true })).store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: true })
+    // A live instance's duplicate is found by the insert's unique key (no lookup first); a terminal instance's still answers as a duplicate.
+    const live = build(delivery({ status: "running", revision: 1 }, { duplicateId: true }))
+    expect(await live.store.deliverSignal(signal)).toEqual({ delivered: true, duplicate: false })
+    expect(live.calls.some((call) => call.sql.startsWith("SELECT id FROM `workflow_signals`"))).toBe(false)
+    expect(await build(delivery({ status: "cancelled", revision: 1 }, { duplicateId: true })).store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: true })
     const terminal = build(delivery({ status: "cancelled", revision: 1 }))
     expect(await terminal.store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: false })
     expect(terminal.calls.some((call) => has(call, "INSERT INTO"))).toBe(false)
@@ -167,9 +178,9 @@ describe("MySQL workflow store: signals and cancellation", () => {
     expect(await raced.store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: true })
   })
 
-  it("scopes the duplicate lookup to the instance by default", async () => {
+  it("scopes the duplicate lookup of a terminal instance to the instance by default (a live one relies on the insert)", async () => {
     for (const dedupe of [undefined, "instance"] as const) {
-      const f = build(delivery({ status: "running", revision: 1 }))
+      const f = build(delivery({ status: "succeeded", revision: 1 }))
       await f.store.deliverSignal({ ...signal, ...(dedupe ? { dedupe } : {}) })
       const lookup = f.calls.find((call) => has(call, "SELECT id FROM `workflow_signals` WHERE id=?"))!
       expect(lookup.sql).toBe("SELECT id FROM `workflow_signals` WHERE id=? AND instance_id=?")

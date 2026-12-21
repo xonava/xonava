@@ -1,7 +1,8 @@
 import { pgSchemaName } from "./pgSchemaName"
 import { pgDate } from "./pgUtils"
 import type { NewTemporalRevision, TemporalHistoryStore, TemporalResource, TemporalRevision, TemporalRevisionPage, TemporalSnapshot } from "@xonava/core/temporal"
-import { validateTemporalRevision, validateTemporalSnapshot } from "@xonava/core/temporal"
+import { validateTemporalPrune, validateTemporalRevision, validateTemporalSnapshot } from "@xonava/core/temporal"
+import type { TemporalPruneRequest, TemporalPruneResult, TemporalRetentionPort } from "@xonava/core/temporal"
 import { ConflictError } from "@xonava/core/domain"
 
 interface PgResult { rows: Record<string, unknown>[] }
@@ -11,7 +12,7 @@ function decode<T extends Readonly<Record<string, unknown>>>(row: Record<string,
   return validateTemporalRevision({ scopeId: String(row.scope_id) as TemporalResource["scopeId"], entityType: String(row.entity_type), entityId: String(row.entity_id), revision: Number(row.revision), occurredAt: pgDate(row.occurred_at), kind: row.kind as TemporalRevision["kind"], state: row.state == null ? null : json<T>(row.state), ...(row.entity_version == null ? {} : { entityVersion: Number(row.entity_version) }), ...(row.event_id == null ? {} : { eventId: String(row.event_id) }), ...(row.audit_id == null ? {} : { auditId: String(row.audit_id) }) })
 }
 
-export class DrizzlePgTemporalHistoryStore<T extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>> implements TemporalHistoryStore<T> {
+export class DrizzlePgTemporalHistoryStore<T extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>> implements TemporalHistoryStore<T>, TemporalRetentionPort {
   constructor(private readonly db: PgTemporalClient, private readonly schema = "public") { pgSchemaName(schema) }
   async append(value: NewTemporalRevision<T>): Promise<TemporalRevision<T>> {
     const input = validateTemporalRevision({ ...value, revision: 1 })
@@ -24,6 +25,21 @@ export class DrizzlePgTemporalHistoryStore<T extends Readonly<Record<string, unk
     const result = await this.db.query(`WITH advanced AS (UPDATE ${h} SET revision=revision+1,occurred_at=$4,kind=$5::text WHERE scope_id=$1 AND entity_type=$2 AND entity_id=$3 AND occurred_at<=$4 AND ((kind='deleted' AND $5::text='restored') OR (kind<>'deleted' AND $5::text IN ('updated','deleted'))) RETURNING revision), created AS (INSERT INTO ${h}(scope_id,entity_type,entity_id,revision,occurred_at,kind) SELECT $1,$2,$3,1,$4,$5::text WHERE $5::text='created' AND NOT EXISTS (SELECT 1 FROM advanced) ON CONFLICT(scope_id,entity_type,entity_id) DO NOTHING RETURNING revision), next AS (SELECT revision FROM advanced UNION ALL SELECT revision FROM created) INSERT INTO ${this.schema}.temporal_revisions(scope_id,entity_type,entity_id,revision,occurred_at,kind,state,entity_version,event_id,audit_id) SELECT $1,$2,$3,next.revision,$4,$5::text,$6::jsonb,$7,$8,$9 FROM next RETURNING *`, [input.scopeId, input.entityType, input.entityId, input.occurredAt, input.kind, input.state === null ? null : JSON.stringify(input.state), input.entityVersion ?? null, input.eventId ?? null, input.auditId ?? null])
     if (!result.rows[0]) throw new ConflictError("Temporal revision rejected: not chronological, not a valid lifecycle transition, or the entity already exists")
     return decode<T>(result.rows[0])
+  }
+  /**
+   * Deletes history a snapshot makes unreachable (see `TemporalPruneRequest`): per resource, the newest snapshot older than `olderThanMs` by the database clock is the
+   * floor; revisions up to it, then older snapshots, go, at most `limit` rows in all. The floor snapshot itself is never deleted, and a resource without one is untouched.
+   */
+  async prune(request: TemporalPruneRequest): Promise<TemporalPruneResult> {
+    const { olderThanMs, limit } = validateTemporalPrune(request)
+    const snapshots = `${this.schema}.temporal_snapshots`, revisions = `${this.schema}.temporal_revisions`
+    const floors = `SELECT scope_id, entity_type, entity_id, MAX(revision) AS revision FROM ${snapshots} WHERE occurred_at < clock_timestamp() - ($1 * interval '1 millisecond') GROUP BY scope_id, entity_type, entity_id`
+    const doomed = (table: string, comparison: "<=" | "<") => `SELECT t.scope_id, t.entity_type, t.entity_id, t.revision FROM (${floors}) f JOIN ${table} t ON t.scope_id = f.scope_id AND t.entity_type = f.entity_type AND t.entity_id = f.entity_id AND t.revision ${comparison} f.revision LIMIT $2`
+    const removed = (await this.db.query(`WITH gone AS (DELETE FROM ${revisions} WHERE (scope_id, entity_type, entity_id, revision) IN (${doomed(revisions, "<=")}) RETURNING 1) SELECT count(*)::int AS deleted FROM gone`, [olderThanMs, limit])).rows[0]?.deleted
+    const revisionRows = Number(removed ?? 0)
+    if (revisionRows >= limit) return { deleted: revisionRows }
+    const older = (await this.db.query(`WITH gone AS (DELETE FROM ${snapshots} WHERE (scope_id, entity_type, entity_id, revision) IN (${doomed(snapshots, "<")}) RETURNING 1) SELECT count(*)::int AS deleted FROM gone`, [olderThanMs, limit - revisionRows])).rows[0]?.deleted
+    return { deleted: revisionRows + Number(older ?? 0) }
   }
   async saveSnapshot(value: TemporalSnapshot<T>): Promise<void> { const s = validateTemporalSnapshot(value); await this.db.query(`INSERT INTO ${this.schema}.temporal_snapshots(scope_id,entity_type,entity_id,revision,occurred_at,state) VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT DO NOTHING`, [s.scopeId, s.entityType, s.entityId, s.revision, s.occurredAt, s.state === null ? null : JSON.stringify(s.state)]) }
   async latestSnapshot(resource: TemporalResource, asOf: Date): Promise<TemporalSnapshot<T> | null> { const result = await this.db.query(`SELECT * FROM ${this.schema}.temporal_snapshots WHERE scope_id=$1 AND entity_type=$2 AND entity_id=$3 AND occurred_at<=$4 ORDER BY revision DESC LIMIT 1`, [resource.scopeId, resource.entityType, resource.entityId, asOf]); const row = result.rows[0]; return row ? validateTemporalSnapshot({ ...resource, revision: Number(row.revision), occurredAt: pgDate(row.occurred_at), state: row.state == null ? null : json<T>(row.state) }) : null }

@@ -1,6 +1,6 @@
 {
   "name": "@xonava/testing",
-  "version": "0.8.3",
+  "version": "0.9.0",
   "description": "Conformance contracts and test kit for verifying server framework adapters against persistence, cache, concurrency, and access-policy guarantees.",
   "keywords": [
     "server",
@@ -89,14 +89,18 @@
   "scripts": {
     "build": "tsc -b tsconfig.build.json --force && node ../../scripts/verification/rewriteBuildExtensions.mjs ../core ../adapters .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint src tests fixtures integration crash conformance bench soak --max-warnings=0",
+    "lint": "eslint src tests fixtures integration scale crash conformance bench benchdb soak --max-warnings=0",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:mutation": "stryker run",
     "bench": "vitest bench --run",
+    "bench:abac-pushdown": "vitest bench --run --config vitest.bench-db.config.ts",
     "test:property": "vitest run tests/property.test.ts",
     "test:race": "vitest run tests/race.test.ts",
     "test:crash": "vitest run tests/crash-recovery.test.ts",
+    "test:scale:pg": "vitest run --config vitest.scale.config.ts scale/pg",
+    "test:scale:d1": "vitest run --config vitest.scale.config.ts scale/d1",
+    "test:scale:mysql": "vitest run --config vitest.scale.config.ts scale/mysql",
     "test:integration:pg": "vitest run --config vitest.integration.config.ts integration/pg",
     "test:integration:d1": "vitest run --config vitest.integration.config.ts integration/d1",
     "test:integration:mysql": "vitest run --config vitest.integration.config.ts integration/mysql",
@@ -121,15 +125,15 @@
     "@opentelemetry/sdk-trace-base": "2.12.0",
     "@types/pg": "8.23.1",
     "@vitest/coverage-v8": "^5.0.5",
-    "@xonava/adapters": "0.8.3",
+    "@xonava/adapters": "0.9.0",
     "drizzle-orm": "0.45.4",
     "esbuild": "0.28.2",
-    "miniflare": "4.20260730.0",
-    "mysql2": "^3.26.0",
+    "miniflare": "5.20261208.1",
+    "mysql2": "^3.27.0",
     "pg": "8.23.1",
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@xonava/core": "0.8.3"
+    "@xonava/core": "0.9.0"
   }
 }

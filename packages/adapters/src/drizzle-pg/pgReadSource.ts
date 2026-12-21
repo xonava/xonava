@@ -2,6 +2,8 @@ import { sql } from "drizzle-orm"
 import type { DatasourceCapabilities, SourceLagPort, SourceLagReading } from "@xonava/core/persistence"
 import { assertIoActive, type IoContext } from "@xonava/core/operation"
 import type { PgDatabaseLike } from "./pgSession"
+import { cacheLagProbe, type LagProbeCacheOptions } from "../drizzle-shared/lagProbeCache"
+export type { LagProbeCacheOptions } from "../drizzle-shared/lagProbeCache"
 
 function rowsOf(result: unknown): Record<string, unknown>[] {
   const rows = Array.isArray(result) ? result : (result as { rows?: unknown } | null)?.rows
@@ -12,9 +14,10 @@ function rowsOf(result: unknown): Record<string, unknown>[] {
  * Reports how far the PostgreSQL server behind `db` trails its primary, measured on the server: milliseconds since the last
  * replayed transaction (`pg_last_xact_replay_timestamp`). A primary (not in recovery) reports zero. A replica that has replayed
  * nothing reports `unknown`. An idle replica's figure grows although it is caught up: that over-reports the lag, never under-reports it.
+ * `lagProbeTtlMs` shares one probe between the reads inside that window (default 0: a probe per read); see LagProbeCacheOptions.
  */
-export function createPgReplicationLagPort(db: Pick<PgDatabaseLike, "execute">, clock: () => number = Date.now): SourceLagPort {
-  return Object.freeze({
+export function createPgReplicationLagPort(db: Pick<PgDatabaseLike, "execute">, clock: () => number = Date.now, options: LagProbeCacheOptions = {}): SourceLagPort {
+  return cacheLagProbe(Object.freeze({
     async readLag(io?: IoContext): Promise<SourceLagReading> {
       assertIoActive(io, { now: () => new Date(clock()) })
       const result = await db.execute(sql`select case when pg_is_in_recovery() then extract(epoch from (clock_timestamp() - pg_last_xact_replay_timestamp())) * 1000 else 0 end as lag_ms`)
@@ -22,7 +25,7 @@ export function createPgReplicationLagPort(db: Pick<PgDatabaseLike, "execute">, 
       const lagMs = value === null || value === undefined ? Number.NaN : Number(value)
       return Number.isFinite(lagMs) && lagMs >= 0 ? { kind: "lag", lagMs, observedAtMs: clock() } : { kind: "unknown" }
     },
-  })
+  }), options, clock)
 }
 
 /**

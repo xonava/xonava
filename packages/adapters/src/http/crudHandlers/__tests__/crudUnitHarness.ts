@@ -52,6 +52,7 @@ export function fakeRepo(over: Record<string, unknown> = {}) {
     findById: vi.fn(async () => null),
     findOneWhere: vi.fn(async () => null),
     findMany: vi.fn(async () => ({ rows: [], rowCount: 0, page: 1, pageSize: 1 })),
+    countUpTo: vi.fn(async () => 0),
     insert: vi.fn(async (data: Record<string, unknown>) => ({ ...data })),
     update: vi.fn(async () => ({})),
     updateOneWhereReturning: vi.fn(async () => null),
@@ -63,6 +64,7 @@ export function fakeRepo(over: Record<string, unknown> = {}) {
     findById?: ReturnType<typeof vi.fn>
     findOneWhere?: ReturnType<typeof vi.fn>
     findMany: ReturnType<typeof vi.fn>
+    countUpTo?: ReturnType<typeof vi.fn>
     insert: ReturnType<typeof vi.fn>
     update: ReturnType<typeof vi.fn>
     updateOneWhereReturning?: ReturnType<typeof vi.fn>

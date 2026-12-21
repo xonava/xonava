@@ -394,7 +394,7 @@ describe("completion and receipts", () => {
     const invalidateTags = vi.fn(() => ["t"])
     const h = makeWrite(idempotentConfig({ getCacheAdapter: async () => recordingCache().adapter, invalidateTags, validation: { body: passthroughSchema } }))
     await h.send({ body: '{"a":1}' })
-    expect(invalidateTags).toHaveBeenCalledWith({ validatedBody: { a: 1 }, validatedParams: undefined, validatedQuery: undefined }, expect.objectContaining({ scopeId: PLATFORM_SCOPE_ID }))
+    expect(invalidateTags).toHaveBeenCalledWith({ validatedBody: { a: 1 }, validatedParams: undefined, validatedQuery: undefined }, expect.objectContaining({ scopeId: PLATFORM_SCOPE_ID }), expect.anything())
   })
 
   it("fails the response when physical invalidation fails and keeps the reservation uncompleted", async () => {

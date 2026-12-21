@@ -1,4 +1,4 @@
-import { Miniflare } from "miniflare"
+import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { afterAll, beforeAll, describe } from "vitest"
 import { createD1FrameworkSchemaCheck, createD1SchemaGuard } from "@xonava/adapters/drizzle-d1"
 import { applyShippedD1Migrations } from "./frameworkMigrations.js"
@@ -19,7 +19,7 @@ const DAMAGE: Record<SchemaDamage, string> = {
 
 describe("D1: the opt-in column comparison against the shipped Drizzle schema", () => {
   const bindings = [undefined, ...SCHEMA_DAMAGES].map(bindingFor)
-  const mf = new Miniflare({ modules: true, script: "export default { fetch() { return new Response(null) } }", compatibilityDate: "2025-09-01", d1Databases: Object.fromEntries(bindings.map((binding) => [binding, `columns-${binding.toLowerCase()}`])) })
+  const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: "export default { fetch() { return new Response(null) } }", compatibilityDate: "2025-09-01", d1Databases: Object.fromEntries(bindings.map((binding) => [binding, `columns-${binding.toLowerCase()}`])) }))
   const databases = new Map<string, D1>()
   const database = (damage: SchemaDamage | undefined): D1 => databases.get(bindingFor(damage))!
   beforeAll(async () => {

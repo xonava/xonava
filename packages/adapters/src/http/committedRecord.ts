@@ -1,8 +1,10 @@
+import { forgetRequestAbacBundles } from "./requestScopedAbac"
 import {
   ForbiddenError,
   Predicate,
   assertAbacSecurityDigest,
   createAbacAuthorizer,
+  evaluatePredicate,
   projectResponseRecord,
   resolveFieldReadOverrides,
   type FieldReadOverride,
@@ -80,16 +82,36 @@ export type LoadedCommittedRecord<TRow extends Record<string, unknown>> =
   | { kind: "revision-unavailable" }
   | { kind: "deleted" }
 
+/** Whether the written row is the row `id` and the scope admits it; false on any doubt, so the caller reads instead. */
+function admits(row: Record<string, unknown>, primaryKey: string, id: string, scope: Parameters<typeof evaluatePredicate>[1] | undefined): boolean {
+  if (row[primaryKey] !== id) return false
+  if (scope === undefined) return true
+  try {
+    return evaluatePredicate(row, scope)
+  } catch {
+    return false
+  }
+}
+
 /**
  * The single committed-read path shared by built-in create/update (initial
  * response and idempotent recovery) and the public {@link readCommittedRecord}.
  */
 export async function loadCommittedRecord<TRow extends Record<string, unknown>>(
-  args: ReadCommittedRecordArgs<TRow>,
+  args: ReadCommittedRecordArgs<TRow> & {
+    /**
+     * The row the write returned, read inside the writing transaction. When the structural and read scopes provably admit it
+     * (the core evaluator answers TRUE), it is the row a re-read in that transaction would return, so the re-read is skipped.
+     * Anything else (a scope that does not admit it, an evaluator error, a different id) reads as before.
+     */
+    written?: TRow
+  },
 ): Promise<LoadedCommittedRecord<TRow>> {
   const { entity, context } = args
   const structural = buildStructuralScope(entity, context, args.entityScope)
   const requiresAbac = context.identity.actor.kind !== "anonymous"
+  // The write has committed and may have changed policies, so the read-back decides with the bundle as it is now.
+  forgetRequestAbacBundles(context)
   const bundle = requiresAbac
     ? await args.adapterDeps.resolveAbacBundle({ moduleKey: args.moduleKey, context })
     : undefined
@@ -107,7 +129,7 @@ export async function loadCommittedRecord<TRow extends Record<string, unknown>>(
     pagination: { kind: "offset", page: 1, pageSize: 1 },
   })).rows[0] ?? null
 
-  const readable = await readOne(scope)
+  const readable = args.written !== undefined && admits(args.written, primaryKey, args.id, scope) ? args.written : await readOne(scope)
   if (!readable) {
     // Without a read scope the scoped read already was the structural read, so
     // a miss is a deletion. Otherwise ask the structural scope alone (never an

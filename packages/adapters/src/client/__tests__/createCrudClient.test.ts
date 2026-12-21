@@ -32,6 +32,19 @@ describe("list", () => {
     expect(result).not.toHaveProperty("idempotencyKey")
   })
 
+  it("sends total as a scalar and decodes a page that ran no count and a bounded one", async () => {
+    const none = setup(json({ rows: [], page: 1, pageSize: 5, pageInfo: { kind: "offset", hasNextPage: true, hasPreviousPage: false } }))
+    const skipped = await none.client.orders.list({ total: "none" })
+    expect(new URL(only(none.requests).url).searchParams.get("total")).toBe("none")
+    expect(skipped.ok && skipped.data.pageInfo).toEqual({ kind: "offset", hasNextPage: true, hasPreviousPage: false })
+    expect(skipped.ok && skipped.data.rowCount).toBeUndefined()
+    const bounded = setup(json({ rows: [], rowCount: 10000, rowCountCapped: true, page: 1, pageSize: 5 }))
+    const capped = await bounded.client.orders.list()
+    expect(capped.ok && capped.data.rowCountCapped).toBe(true)
+    // @ts-expect-error an unknown total is a type error
+    void none.client.orders.list({ total: "everything" })
+  })
+
   it("serializes the query the way the list handler reads it", async () => {
     const { client, requests } = setup(json({ rows: [], page: 2, pageSize: 5 }))
     await client.orders.list({

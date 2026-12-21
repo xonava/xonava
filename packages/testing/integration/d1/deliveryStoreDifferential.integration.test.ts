@@ -4,7 +4,7 @@ import type { InboxKey, InboxRecord, OutboxDeliveryKey, OutboxDeliveryRecord } f
 import { D1AtomicRecordBackend, DrizzleD1InboxStore, createDrizzleD1OutboxStore } from "@xonava/adapters/drizzle-d1"
 import { openD1Fixture, type D1Fixture } from "./database.js"
 import { defineDeliveryConcurrency } from "../shared/deliveryStoreDifferentialConcurrency.js"
-import { defineDeliveryDifferential, defineDeliveryPruneScenarios, defineDeliveryRegressions, printCoverage, shiftTimestamps, type DeliveryDriver } from "../shared/deliveryStoreDifferential.js"
+import { defineDeliveryDifferential, defineDeliveryDueScenarios, defineDeliveryPruneScenarios, defineDeliveryRegressions, printCoverage, shiftTimestamps, type DeliveryDriver } from "../shared/deliveryStoreDifferential.js"
 import { INBOX_KEYS, inboxRecordFor } from "../shared/deliveryStoreDifferentialModel.js"
 import { defineDeliveryFencing } from "../shared/fencingContracts.js"
 
@@ -61,6 +61,7 @@ describe("D1 delivery store differential", () => {
   defineDeliveryDifferential(driver)
   defineDeliveryConcurrency(driver)
   defineDeliveryPruneScenarios(driver)
+  defineDeliveryDueScenarios(driver)
 
   it("acknowledgeBatch requires at least one business statement and changes nothing otherwise", async () => {
     await driver.reset()

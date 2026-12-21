@@ -85,7 +85,7 @@ describe("the I/O port inventory", () => {
   it("covers every port the framework adapters implement", () => {
     expect(ports.map(([name]) => name)).toEqual([
       "repository", "atomicBatch", "cache", "rateLimitStore", "idempotency", "outboxSink", "auditSink", "auditRetention", "outboxStore", "eventPublisher",
-      "deliveryRetention", "inbox", "lease", "jobStore", "jobRetention", "jobAdmin", "workflowAdmin", "outboxAdmin", "jobAdminBatch", "workflowAdminBatch", "outboxAdminBatch", "jobProgress", "scheduleStore", "scheduleWriteStore", "workflowStore", "workflowChildStore", "workflowSignalRetention",
+      "deliveryRetention", "inbox", "lease", "jobStore", "jobRetention", "jobAdmin", "workflowAdmin", "outboxAdmin", "jobAdminBatch", "workflowAdminBatch", "outboxAdminBatch", "jobProgress", "scheduleStore", "scheduleWriteStore", "workflowStore", "workflowChildStore", "workflowSignalRetention", "workflowInstanceRetention", "temporalRetention", "sequenceRetention",
       "sequenceStore", "temporalHistory", "sourceLag",
     ])
     expect(methods.length).toBeGreaterThanOrEqual(90)
@@ -98,13 +98,13 @@ describe("the I/O port inventory", () => {
       cache: { get: 1, set: 3, delete: 1, has: 1, clear: 0, addToTag: 2, getTagKeys: 1, deleteTag: 1, getTagGeneration: 1, advanceTagGeneration: 1 },
       rateLimitStore: { increment: 2, consume: 1, incrementAtomically: 2, consumeAtomically: 1 },
       idempotency: { acquire: 1, renew: 1, complete: 1, abandon: 1, claimPendingInvalidations: 1, ackClaimedInvalidation: 1, completeClaimedInvalidation: 1, prune: 1, markCommittedInTransaction: 2 },
-      outboxSink: { append: 1 },
+      outboxSink: { append: 1, appendMany: 1 },
       auditSink: { write: 1 },
       auditRetention: { prune: 1 },
-      outboxStore: { append: 1, get: 1, claim: 4, markPublished: 2, recordFailure: 5 },
+      outboxStore: { append: 1, get: 1, getMany: 1, claim: 4, markPublished: 2, recordFailure: 5, listDue: 1 },
       eventPublisher: { publish: 2 },
       deliveryRetention: { prune: 1 },
-      inbox: { observe: 1, get: 1, claim: 4, renew: 3, acknowledge: 3, scheduleRetry: 5, deadLetter: 3, replay: 2 },
+      inbox: { observe: 1, get: 1, claim: 4, renew: 3, acknowledge: 3, scheduleRetry: 5, deadLetter: 3, replay: 2, listDue: 1 },
       lease: { acquire: 3, renew: 3, release: 2, assertCurrent: 2 },
       jobStore: Object.fromEntries(["enqueue", "getById", "getByCorrelationId", "getLatestPriorScheduleExecution", "getByIdempotencyKey", "claimDue", "start", "renewLease", "markSucceeded", "markRetrying", "markFailed", "release", "cancel", "findPending", "countWithoutAuthority"].map((method) => [method, { field: 0 }])),
       jobRetention: { prune: 1 },
@@ -120,6 +120,9 @@ describe("the I/O port inventory", () => {
       workflowStore: { start: 1, get: 1, claimDue: 1, countWithoutAuthority: 0, assertLease: 1, renewLease: 2, commit: 2, deliverSignal: 2, cancel: 2, getSignal: 2, getSignalById: 2 },
       workflowChildStore: { commitWithChildren: 3, listUnsettledChildren: 1, markChildSettled: 1, listChildren: 2 },
       workflowSignalRetention: { prune: 1 },
+      workflowInstanceRetention: { pruneInstances: 1 },
+      temporalRetention: { prune: 1 },
+      sequenceRetention: { prune: 1 },
       sequenceStore: { next: 3 },
       temporalHistory: { append: 1, saveSnapshot: 1, latestSnapshot: 2, revisions: 2 },
       sourceLag: { readLag: 0 },

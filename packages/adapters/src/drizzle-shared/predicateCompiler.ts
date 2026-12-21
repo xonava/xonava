@@ -1,6 +1,7 @@
 import {
   Param,
   and,
+  bindIfParam,
   eq,
   gt,
   gte,
@@ -16,7 +17,9 @@ import {
   type AnyColumn,
   type SQL,
 } from "drizzle-orm"
-import { ConfigurationError, parseRfc3339Timestamp } from "@xonava/core/domain"
+import { ConfigurationError, Predicate, parseRfc3339Timestamp } from "@xonava/core/domain"
+import { compileCursorPredicate, type CursorBoundary } from "./cursorPagination"
+import type { SortSpec } from "@xonava/core/query"
 import type {
   PredicateCompiler,
   PredicateCondition,
@@ -516,6 +519,21 @@ function strictBoolean(expression: SQL<unknown>): SQL<unknown> {
 }
 
 /**
+ * The least string greater than every string that starts with `prefix`, under SQLite's BINARY collation (UTF-8 bytes, which order
+ * like code points): the last code point is incremented, and a last code point that cannot be (U+10FFFF) is dropped first.
+ * `undefined` when no such string exists or the prefix is not well-formed (a lone surrogate), so the caller keeps the byte match.
+ */
+export function prefixUpperBound(prefix: string): string | undefined {
+  if (!prefix.isWellFormed()) return undefined
+  const points = [...prefix]
+  while (points.length > 0) {
+    const last = points.pop()!.codePointAt(0)!
+    if (last < 0x10ffff) return points.join("") + String.fromCodePoint(last === 0xd7ff ? 0xe000 : last + 1)
+  }
+  return undefined
+}
+
+/**
  * SQLite's character functions (length, substr) stop at an embedded NUL, so a stored 'a\0b' would answer endsWith('a'). The
  * match runs on bytes instead: well-formed UTF-8 is self-synchronizing, so a byte prefix, suffix or substring equal to the needle's
  * bytes is a prefix, suffix or substring of characters (BLOB functions never stop at NUL).
@@ -526,7 +544,13 @@ function sqliteTextMatch(column: AnyColumn, op: "contains" | "startsWith" | "end
   const bytes = sql`CAST(${column} AS BLOB)`
   const wanted = sql`CAST(${needle} AS BLOB)`
   if (op === "contains") return sql`instr(${bytes}, ${wanted}) > 0`
-  if (op === "startsWith") return sql`instr(${bytes}, ${wanted}) = 1`
+  if (op === "startsWith") {
+    // A range over the column itself, so an index on it serves the prefix; BINARY order is code-point order, so it matches the
+    // same rows as the byte prefix test.
+    const upper = prefixUpperBound(needle)
+    if (upper !== undefined) return sql`(${column} COLLATE BINARY >= ${needle} AND ${column} COLLATE BINARY < ${upper})`
+    return sql`instr(${bytes}, ${wanted}) = 1`
+  }
   // substr of an empty BLOB is NULL, not empty, so the length test makes a string shorter than the needle FALSE (and NULL stays NULL).
   const length = new TextEncoder().encode(needle).byteLength
   return sql`(length(${bytes}) >= ${length} AND substr(${bytes}, ${-length}) = ${wanted})`
@@ -680,6 +704,39 @@ function compileCondition(columnMap: DrizzleColumnMap, condition: PredicateCondi
   }
 }
 
+/** Databases whose planner answers a row-value keyset comparison from a composite index (EXPLAIN-verified per dialect). */
+const ROW_VALUE_KEYSET_DIALECTS: ReadonlySet<PredicateDialect> = new Set<PredicateDialect>(["postgres", "sqlite"])
+
+/**
+ * The cursor boundary as one row-value comparison, `(a, b, id) > (?, ?, ?)`, or undefined when the OR-of-AND form must be used.
+ * It is the same lexicographic order, so it is emitted only where nothing can differ: at least two sort columns, one direction
+ * for all of them, no explicit NULL placement and no NULL cursor value, and every operand a plain comparable bound (no
+ * out-of-range, incomparable, NaN-capable or clamped literal, which the single-column compiler answers specially). Each side is
+ * the exact expression the single-column ordered comparison uses, so the row comparison agrees with ORDER BY.
+ */
+function compileRowValueKeyset(columnMap: DrizzleColumnMap, sort: readonly SortSpec[], boundary: CursorBoundary, options: PredicateCompilerOptions): SQL<unknown> | undefined {
+  if (sort.length < 2 || boundary.values.length !== sort.length) return undefined
+  const first = sort[0]!.direction
+  const lefts: Array<AnyColumn | SQL<unknown>> = []
+  const rights: Array<ReturnType<typeof bindIfParam>> = []
+  for (const [index, spec] of sort.entries()) {
+    const value = boundary.values[index]
+    if (spec.direction !== first || spec.nulls !== undefined || value === null || value === undefined) return undefined
+    const column = Object.hasOwn(columnMap, spec.field) ? columnMap[spec.field] : undefined
+    if (column === undefined) return undefined
+    const comparison = new Comparison(column, options)
+    if (comparison.holdsNaN()) return undefined
+    const operand = comparison.operand(value, "ordered")
+    if (typeof operand === "symbol") return undefined
+    const range = comparison.integerRange()
+    if (range !== undefined && !(Number.isInteger(value) && (value as number) > range.lo && (value as number) < range.hi)) return undefined
+    lefts.push(operand.left as AnyColumn | SQL<unknown>)
+    rights.push(bindIfParam(operand.right, operand.left as SQL<unknown>))
+  }
+  const greater = (first === "asc") === (boundary.direction === "after")
+  return sql`(${sql.join(lefts, sql`, `)}) ${sql.raw(greater ? ">" : "<")} (${sql.join(rights, sql`, `)})`
+}
+
 /**
  * Compiles the neutral predicate AST with SQL-native Kleene three-valued
  * logic, which is the normative predicate semantics shared with the core
@@ -707,6 +764,16 @@ export class DrizzlePredicateCompiler implements PredicateCompiler<SQL<unknown>>
     if (this.compile !== DrizzlePredicateCompiler.prototype.compile) return this.compile(filter)
     if (filter.kind === "literal") return this.compileNode(filter)
     return sql`(${this.compileNode(filter)})`
+  }
+
+  /**
+   * The keyset boundary of a cursor page as a row-value comparison, for the dialects whose planner uses an index for it, or
+   * undefined when the portable OR-of-AND predicate (`compileCursorPredicate`) must be used instead.
+   */
+  compileKeyset(sort: readonly SortSpec[], boundary: CursorBoundary): SQL<unknown> | undefined {
+    if (this.compile !== DrizzlePredicateCompiler.prototype.compile) return undefined
+    if (!ROW_VALUE_KEYSET_DIALECTS.has(this.options.dialect ?? "generic")) return undefined
+    return compileRowValueKeyset(this.columnMap, sort, boundary, this.options)
   }
 
   private compileNode(filter: PredicateNode): SQL<unknown> {
@@ -738,7 +805,23 @@ export class DrizzlePredicateCompiler implements PredicateCompiler<SQL<unknown>>
  * also offers `compileWhere` (as {@link DrizzlePredicateCompiler} does), WHERE
  * clauses use that index-usable form.
  */
-export type DrizzleWhereCompiler = PredicateCompiler<SQL<unknown>> & { compileWhere?: (filter: PredicateNode) => SQL<unknown> }
+export type DrizzleWhereCompiler = PredicateCompiler<SQL<unknown>> & {
+  compileWhere?: (filter: PredicateNode) => SQL<unknown>
+  compileKeyset?: (sort: readonly SortSpec[], boundary: CursorBoundary) => SQL<unknown> | undefined
+}
+
+/**
+ * The WHERE clause of a cursor page: the caller's filter AND the keyset boundary. The boundary is a row-value comparison when the
+ * compiler offers one for this sort, and the portable OR-of-AND predicate otherwise.
+ */
+export function compileCursorWhere(compiler: DrizzleWhereCompiler, filter: PredicateNode | undefined, sort: readonly SortSpec[], boundary: CursorBoundary): SQL<unknown> {
+  const rowValue = compiler.compileKeyset?.(sort, boundary)
+  if (rowValue === undefined) {
+    const keyset = compileCursorPredicate(sort, boundary)
+    return compileWhereClause(compiler, filter ? Predicate.and(filter, keyset) : keyset)
+  }
+  return filter ? sql`(${compileWhereClause(compiler, filter)}) and (${rowValue})` : rowValue
+}
 
 export function compileWhereClause(compiler: DrizzleWhereCompiler, filter: PredicateNode): SQL<unknown> {
   return typeof compiler.compileWhere === "function" ? compiler.compileWhere(filter) : compiler.compile(filter)
@@ -746,4 +829,16 @@ export function compileWhereClause(compiler: DrizzleWhereCompiler, filter: Predi
 
 export function compileDrizzlePredicate(filter: PredicateNode, columnMap: DrizzleColumnMap, options: PredicateCompilerOptions = {}): SQL<unknown> {
   return new DrizzlePredicateCompiler(columnMap, options).compile(filter)
+}
+
+/**
+ * The text of the expression a cursor page sorts a character column by (what {@link sortExpression} renders), or undefined when the column
+ * is not character data: numbers, temporal values and uuids sort by the column itself, so their own index already serves a cursor page.
+ * The expression index {@link cursorSortIndexSql} creates is built from this text, so the two cannot drift.
+ */
+export function cursorSortKeyText(column: AnyColumn, options: PredicateCompilerOptions & { readonly dialect: "postgres" | "mysql" }): string | undefined {
+  if (classify(column, options.dialect).cls !== "text") return undefined
+  const quoted = options.dialect === "postgres" ? `"${column.name.replaceAll("\"", "\"\"")}"` : `\`${column.name.replaceAll("`", "``")}\``
+  if (options.dialect === "postgres") return `(${quoted} COLLATE "C")`
+  return options.mysqlBinaryCollation === true ? quoted : `(CONVERT(${quoted} USING utf8mb4) COLLATE utf8mb4_0900_bin)`
 }

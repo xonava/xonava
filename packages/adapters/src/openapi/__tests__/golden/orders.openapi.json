@@ -893,14 +893,39 @@
             "minimum": 1,
             "type": "integer"
           },
+          "pageInfo": {
+            "additionalProperties": false,
+            "description": "Present when the page ran no count (`total=none`): the page read one row past itself to learn whether another page follows.",
+            "properties": {
+              "hasNextPage": {
+                "type": "boolean"
+              },
+              "hasPreviousPage": {
+                "type": "boolean"
+              },
+              "kind": {
+                "const": "offset"
+              }
+            },
+            "required": [
+              "kind",
+              "hasNextPage",
+              "hasPreviousPage"
+            ],
+            "type": "object"
+          },
           "pageSize": {
             "minimum": 1,
             "type": "integer"
           },
           "rowCount": {
-            "description": "The total number of matching rows.",
+            "description": "The number of matching rows: all of them when the total is exact, at most the route's `totalCap` when it is bounded (see `rowCountCapped`). Absent when the page ran no count (`total=none`), which reports `pageInfo` instead.",
             "minimum": 0,
             "type": "integer"
+          },
+          "rowCountCapped": {
+            "description": "Present with a bounded total: `true` when more rows match than `rowCount` counted, so `rowCount` is a lower bound.",
+            "type": "boolean"
           },
           "rows": {
             "items": {
@@ -1078,7 +1103,7 @@
                     ]
                   },
                   "search": {
-                    "description": "Substring search over: name.",
+                    "description": "Prefix search over: name.",
                     "type": "string"
                   }
                 },
@@ -1089,7 +1114,7 @@
             }
           },
           {
-            "description": "The 1-based page number.",
+            "description": "The 1-based page number. A page starting deeper than the route's `maxOffset` rows (10000 unless the entity or the application sets another) is refused with 400; read deeper with a cursor route.",
             "in": "query",
             "name": "page",
             "required": false,
@@ -1142,6 +1167,20 @@
                 "type": "array"
               },
               "maxLength": 65536,
+              "type": "string"
+            }
+          },
+          {
+            "description": "How much to count for this page, never more than the route is configured for: `exact` counts every match, `bounded` counts up to the route's `totalCap` and sets `rowCountCapped`, `none` runs no count and answers `pageInfo.hasNextPage` instead of `rowCount`. A value above the route's setting is ignored; an unknown value is refused with 400.",
+            "in": "query",
+            "name": "total",
+            "required": false,
+            "schema": {
+              "enum": [
+                "exact",
+                "bounded",
+                "none"
+              ],
               "type": "string"
             }
           }

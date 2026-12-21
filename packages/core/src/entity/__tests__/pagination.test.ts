@@ -30,7 +30,25 @@ describe("assertEntityPagination", () => {
     refuse({}, 'strategy must be "offset" or "cursor"')
     refuse({ strategy: "keyset" }, 'strategy must be "offset" or "cursor"')
     refuse({ strategy: "offset", uniqueFields: ["id"] }, 'unknown key "uniqueFields" for the offset strategy')
+    refuse(cursor({ total: "none" }), 'unknown key "total"')
+    refuse(cursor({ maxOffset: 10 }), 'unknown key "maxOffset"')
     refuse(cursor({ extra: 1 }), 'unknown key "extra"')
+  })
+
+  it("accepts the offset total, cap and depth settings", () => {
+    for (const total of ["exact", "bounded", "none"]) expect(() => assertEntityPagination(base(), { strategy: "offset", total })).not.toThrow()
+    expect(() => assertEntityPagination(base(), { strategy: "offset", total: "none", totalCap: 1, maxOffset: 0 })).not.toThrow()
+    expect(() => assertEntityPagination(base(), { strategy: "offset", totalCap: 10_000, maxOffset: 2 ** 53 - 1 })).not.toThrow()
+  })
+
+  it("treats a setting that is explicitly undefined as not declared", () => {
+    expect(() => assertEntityPagination(base(), { strategy: "offset", total: undefined, totalCap: undefined, maxOffset: undefined })).not.toThrow()
+  })
+
+  it("refuses an offset total that is not a mode, and a cap or depth that is not an integer in range, with a Fix", () => {
+    for (const bad of ["None", "all", "", 1, null, true]) refuse({ strategy: "offset", total: bad }, 'total must be "exact", "bounded" or "none". Fix:')
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, "10", null]) refuse({ strategy: "offset", totalCap: bad }, "totalCap must be a positive safe integer. Fix:")
+    for (const bad of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, "10", null]) refuse({ strategy: "offset", maxOffset: bad }, "maxOffset must be a non-negative safe integer. Fix:")
   })
 
   it("refuses a cursor strategy for an entity without a list route", () => {

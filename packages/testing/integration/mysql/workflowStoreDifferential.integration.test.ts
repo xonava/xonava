@@ -3,13 +3,13 @@ import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
 import { DrizzleMySqlWorkflowStore } from "@xonava/adapters/drizzle-mysql"
 import { bootstrapMySqlFixture } from "../../fixtures/mysql/bootstrap.js"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { defineStoreContractDifferential, printCoverage, type DbReceipt, type WorkflowStoreDriver } from "../shared/workflowStoreDifferential.js"
 import { defineWorkflowConcurrency } from "../shared/workflowStoreDifferentialConcurrency.js"
 import { defineWorkflowFencing } from "../shared/fencingContracts.js"
 
 // Own database: other suites use the same server concurrently.
-const DATABASE = "framework_df_workflows"
+const DATABASE = uniqueMySqlDatabase("workflows")
 
 describe("MySQL workflow store differential", () => {
   let admin: Pool

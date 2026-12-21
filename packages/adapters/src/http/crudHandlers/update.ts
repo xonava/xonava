@@ -146,30 +146,35 @@ export function createUpdateHandler<
       let updateOptions:
         | { optimisticConcurrency: { expectedVersion: EntityVersion } }
         | undefined
-      const current = repo.findOneWhere
-        ? await repo.findOneWhere(filter)
-        : (await repo.findMany({ filter, pagination: { kind: "offset", page: 1, pageSize: 1 } })).rows[0] ?? null
-      if (!current) throw new NotFoundError(`${entity.name} not found`)
-      if (operation.enforceAbac) enforceUpdateImages(operation.enforceAbac, current, input.patch as object)
       const config = concurrency()
-      if (config) {
-        const existingVersion = current[config.versionField]
-        const incoming = input.expectedVersion
-        if (typeof existingVersion !== "number")
-          throw new ConfigurationError(
-            `Optimistic concurrency for "${entity.name}" requires numeric version field "${config.versionField}"`
+      // The row is read here only for what needs it before the write: the ABAC before-image and the version comparison (which
+      // also tells a stale version from a missing row). Without both, the single-row UPDATE with this filter answers "not found"
+      // itself, so the extra read is skipped.
+      if (config || operation.enforceAbac || !repo.updateOneWhereReturning) {
+        const current = repo.findOneWhere
+          ? await repo.findOneWhere(filter)
+          : (await repo.findMany({ filter, pagination: { kind: "offset", page: 1, pageSize: 1 } })).rows[0] ?? null
+        if (!current) throw new NotFoundError(`${entity.name} not found`)
+        if (operation.enforceAbac) enforceUpdateImages(operation.enforceAbac, current, input.patch as object)
+        if (config) {
+          const existingVersion = current[config.versionField]
+          const incoming = input.expectedVersion
+          if (typeof existingVersion !== "number")
+            throw new ConfigurationError(
+              `Optimistic concurrency for "${entity.name}" requires numeric version field "${config.versionField}"`
+            )
+          if (typeof incoming !== "number")
+            throw new PreconditionRequiredError("If-Match")
+          if (incoming !== existingVersion)
+            throw new ConflictError(
+              "This record was modified by another user. Please reload and try again."
+            )
+          filter = Predicate.and(
+            filter,
+            Predicate.eq(config.versionField, incoming)
           )
-        if (typeof incoming !== "number")
-          throw new PreconditionRequiredError("If-Match")
-        if (incoming !== existingVersion)
-          throw new ConflictError(
-            "This record was modified by another user. Please reload and try again."
-          )
-        filter = Predicate.and(
-          filter,
-          Predicate.eq(config.versionField, incoming)
-        )
-        updateOptions = { optimisticConcurrency: { expectedVersion: incoming } }
+          updateOptions = { optimisticConcurrency: { expectedVersion: incoming } }
+        }
       }
       if (repo.updateOneWhereReturning) {
         const updated = await repo.updateOneWhereReturning(
@@ -196,6 +201,7 @@ export function createUpdateHandler<
           adapterDeps: options.adapterDeps,
           ...(options.entityScope !== undefined ? { entityScope: options.entityScope } : {}),
           id: input.id,
+          written: updated,
           ...(committedVersion !== undefined ? { committedVersion: committedVersion as EntityVersion } : {}),
         })
         return { record: updated, committedRead, hookPersistence: operation.persistence }
@@ -388,6 +394,7 @@ export function createUpdateHandler<
             action: `${options.audit?.resource ?? entity.name}.updated`,
             resourceType: options.audit?.resource ?? entity.name,
             ...(options.audit?.fieldClassification ? { fieldClassification: options.audit.fieldClassification } : {}),
+            ...(options.audit?.valueLimits ? { valueLimits: options.audit.valueLimits } : {}),
             ...(options.audit?.required !== undefined ? { required: options.audit.required } : {}),
             ...(options.audit?.auditGuarantee !== undefined ? { auditGuarantee: options.audit.auditGuarantee } : {}),
             ...(options.audit?.requiredStateSemantics !== undefined ? { requiredStateSemantics: options.audit.requiredStateSemantics } : {}),

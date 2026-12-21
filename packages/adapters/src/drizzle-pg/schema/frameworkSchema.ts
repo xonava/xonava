@@ -6,7 +6,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTa
  * The PostgreSQL reference migrations (`migrations/postgres/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children"])
+export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes"])
 
 /**
  * Default physical names of the PostgreSQL framework tables, as the reference migrations create them. The stores that read and
@@ -94,6 +94,9 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     rootId: text("root_id"),
   }, (t) => [
     index(`${names.workflows}_due_idx`).on(t.status, t.wakeAt, t.leaseExpiresAt, t.updatedAt),
+    index(`${names.workflows}_status_id_idx`).on(t.status, t.id),
+    index(`${names.workflows}_type_id_idx`).on(t.workflowType, t.id),
+    index(`${names.workflows}_status_updated_idx`).on(t.status, t.updatedAt),
     uniqueIndex(`${names.workflows}_parent_key_uq`).on(t.parentId, t.childKey).where(sql.raw("parent_id IS NOT NULL")),
     index(`${names.workflows}_root_idx`).on(t.rootId).where(sql.raw("root_id IS NOT NULL")),
     index(`${names.workflows}_settle_idx`).on(t.settlePendingAt).where(sql.raw("settle_pending_at IS NOT NULL")),
@@ -155,7 +158,11 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     unique(`${names.jobs}_idempotency_uq`).on(t.idempotencyScope, t.idempotencyKey),
     index(`${names.jobs}_due_idx`).on(t.status, t.nextAttemptAt, t.priority),
     index(`${names.jobs}_correlation_idx`).on(t.correlationId, t.runAt),
+    index(`${names.jobs}_completed_idx`).on(t.status, t.completedAt),
+    index(`${names.jobs}_list_idx`).on(t.scope, t.tenantId, t.id),
+    index(`${names.jobs}_list_status_idx`).on(t.scope, t.tenantId, t.status, t.id),
     index(`${names.jobs}_partition_head_idx`).on(t.partitionKey, t.scope, t.tenantId, t.status).where(sql.raw("partition_key IS NOT NULL")),
+    index(`${names.jobs}_claim_idx`).on(t.priority, t.runAt, t.id).where(sql.raw("status = ANY (ARRAY['pending', 'retrying', 'running'])")),
   ])
 
   const jobExecutions = table(names.jobExecutions, {
@@ -167,7 +174,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     errorMessage: text("error_message"),
     startedAt: timestamptz("started_at").notNull(),
     finishedAt: timestamptz("finished_at").notNull(),
-  })
+  }, (t) => [index(`${names.jobExecutions}_job_idx`).on(t.jobId)])
 
   const schedules = table(names.schedules, {
     id: text("id").primaryKey(),
@@ -222,6 +229,9 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
   }, (t) => [
     primaryKey({ name: `${names.idempotencyReceipts}_pkey`, columns: [t.scope, t.key] }),
     unique(`${names.idempotencyReceipts}_id_uq`).on(t.id),
+    index(`${names.idempotencyReceipts}_completed_idx`).on(t.completedAt).where(sql.raw("status = 'completed'")),
+    index(`${names.idempotencyReceipts}_abandoned_idx`).on(t.createdAt).where(sql.raw("status = 'in-progress'")),
+    index(`${names.idempotencyReceipts}_finalizer_idx`).on(t.finalizerClaimExpiresAt).where(sql.raw("status = 'business-committed' AND pending_invalidations IS NOT NULL")),
   ])
 
   const auditRecords = table(names.auditRecords, {
@@ -236,7 +246,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     oldValue: text("old_value"),
     newValue: text("new_value"),
     metadata: text("metadata"),
-  })
+  }, (t) => [index(`${names.auditRecords}_created_idx`).on(t.createdAt)])
 
   const outboxEvents = table(names.outboxEvents, {
     id: text("id").primaryKey(),
@@ -252,7 +262,10 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     provenance: jsonb("provenance"),
     occurredAt: timestamptz("occurred_at").notNull(),
     createdAt: timestamptz("created_at").notNull().default(sql`now()`),
-  }, (t) => [unique(`${names.outboxEvents}_scope_key_uq`).on(t.idempotencyScope, t.idempotencyKey)])
+  }, (t) => [
+    unique(`${names.outboxEvents}_scope_key_uq`).on(t.idempotencyScope, t.idempotencyKey),
+    index(`${names.outboxEvents}_created_idx`).on(t.createdAt, t.id),
+  ])
 
   const tagGenerations = table(names.tagGenerations, {
     tag: text("tag").primaryKey(),
@@ -268,13 +281,18 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     updatedAt: timestamptz("updated_at").notNull(),
   })
 
-  const recordTable = (name: string) => table(name, {
+  // The delivery prune reads `state` and one time field of the JSON record; the index spells the expressions the prune spells.
+  const recordTable = (name: string, timeField: "processedAt" | "publishedAt") => table(name, {
     recordKey: text("record_key").primaryKey(),
     record: jsonb("record").notNull(),
     revision: bigintNumber("revision").notNull().default(0),
-  })
-  const inboxRecords = recordTable(names.inboxRecords)
-  const outboxDeliveryRecords = recordTable(names.outboxDeliveryRecords)
+  }, (t) => [
+    index(`${name}_${timeField === "processedAt" ? "processed" : "published"}_idx`).on(sql`(record->>'state')`, sql.raw(`(record->>'${timeField}')`)),
+    // Due discovery: oldest-due first among the not-yet-terminal states.
+    index(`${name}_due_idx`).on(sql`(COALESCE(record->>'nextAttemptAt', ''))`, t.recordKey).where(sql.raw("record->>'state' = ANY (ARRAY['pending', 'retry_scheduled'])")),
+  ])
+  const inboxRecords = recordTable(names.inboxRecords, "processedAt")
+  const outboxDeliveryRecords = recordTable(names.outboxDeliveryRecords, "publishedAt")
 
   const leaseRecords = table(names.leaseRecords, {
     resourceKey: text("resource_key").primaryKey(),
@@ -325,6 +343,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
   }, (t) => [
     primaryKey({ name: `${names.temporalSnapshots}_pkey`, columns: [t.scopeId, t.entityType, t.entityId, t.revision] }),
     check(`${names.temporalSnapshots}_revision_check`, sql.raw("revision >= 0")),
+    index(`${names.temporalSnapshots}_occurred_idx`).on(t.occurredAt),
   ])
 
   const sequences = table(names.sequences, {
@@ -335,6 +354,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
   }, (t) => [
     primaryKey({ name: `${names.sequences}_pkey`, columns: [t.scopeId, t.name, t.period] }),
     check(`${names.sequences}_value_check`, sql.raw("value > 0")),
+    index(`${names.sequences}_name_period_idx`).on(t.name, t.period),
   ])
 
   const schemaVersion = table(names.schemaVersion, {

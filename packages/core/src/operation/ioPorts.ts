@@ -24,6 +24,9 @@ import type { TemporalHistoryStore } from "../temporal/types"
 import type { WorkflowStore } from "../workflow/store"
 import type { WorkflowChildStore } from "../workflow/childWorkflows"
 import type { WorkflowSignalRetentionPort } from "../workflow/signalRetention"
+import type { WorkflowInstanceRetentionPort } from "../workflow/instanceRetention"
+import type { TemporalRetentionPort } from "../temporal/retention"
+import type { SequenceRetentionPort } from "../sequence/retention"
 import type { WorkflowAdminPort } from "../workflow/workflowAdmin"
 import type { AdminJobBatchPlans, AdminOutboxBatchPlans, AdminWorkflowBatchPlans } from "../admin/config"
 import type { IoSpec } from "./ioGuard"
@@ -77,16 +80,16 @@ export const IDEMPOTENCY_IO: IoSpec<IdempotencyPort & IdempotencyFinalizationPor
   prune: 1, markCommittedInTransaction: 2,
 })
 
-export const OUTBOX_SINK_IO: IoSpec<OutboxSink> = Object.freeze({ append: 1 })
+export const OUTBOX_SINK_IO: IoSpec<OutboxSink> = Object.freeze({ append: 1, appendMany: 1 })
 export const AUDIT_SINK_IO: IoSpec<AuditSink> = Object.freeze({ write: 1 })
 export const AUDIT_RETENTION_IO: IoSpec<AuditRetentionPort> = Object.freeze({ prune: 1 })
 
-export const OUTBOX_STORE_IO: IoSpec<OutboxStore> = Object.freeze({ append: 1, get: 1, claim: 4, markPublished: 2, recordFailure: 5 })
+export const OUTBOX_STORE_IO: IoSpec<OutboxStore> = Object.freeze({ append: 1, get: 1, getMany: 1, claim: 4, markPublished: 2, recordFailure: 5, listDue: 1 })
 /** `publish(envelope, signal?, io?)`: the delivery runner's work signal is its own parameter. */
 export const EVENT_PUBLISHER_IO: IoSpec<EventPublisher> = Object.freeze({ publish: 2 })
 export const OUTBOX_RETENTION_IO: IoSpec<OutboxRetentionPort & InboxRetentionPort & OutboxTableRetentionPort> = Object.freeze({ prune: 1 })
 
-export const INBOX_IO: IoSpec<InboxPort> = Object.freeze({ observe: 1, get: 1, claim: 4, renew: 3, acknowledge: 3, scheduleRetry: 5, deadLetter: 3, replay: 2 })
+export const INBOX_IO: IoSpec<InboxPort> = Object.freeze({ observe: 1, get: 1, claim: 4, renew: 3, acknowledge: 3, scheduleRetry: 5, deadLetter: 3, replay: 2, listDue: 1 })
 
 export const LEASE_IO: IoSpec<LeasePort> = Object.freeze({ acquire: 3, renew: 3, release: 2, assertCurrent: 2 })
 
@@ -120,9 +123,12 @@ export const WORKFLOW_STORE_IO: IoSpec<WorkflowStore> = Object.freeze({
 /** The child workflow store surface (docs/spec/workflow.md, "Child workflows"): the commit that starts children carries `io` at index 3. */
 export const WORKFLOW_CHILD_STORE_IO: IoSpec<WorkflowChildStore> = Object.freeze({ commitWithChildren: 3, listUnsettledChildren: 1, markChildSettled: 1, listChildren: 2 })
 export const WORKFLOW_SIGNAL_RETENTION_IO: IoSpec<WorkflowSignalRetentionPort> = Object.freeze({ prune: 1 })
+export const WORKFLOW_INSTANCE_RETENTION_IO: IoSpec<WorkflowInstanceRetentionPort> = Object.freeze({ pruneInstances: 1 })
 
 export const SEQUENCE_STORE_IO: IoSpec<SequenceStore> = Object.freeze({ next: 3 })
 export const TEMPORAL_HISTORY_IO: IoSpec<TemporalHistoryStore> = Object.freeze({ append: 1, saveSnapshot: 1, latestSnapshot: 2, revisions: 2 })
+export const TEMPORAL_RETENTION_IO: IoSpec<TemporalRetentionPort> = Object.freeze({ prune: 1 })
+export const SEQUENCE_RETENTION_IO: IoSpec<SequenceRetentionPort> = Object.freeze({ prune: 1 })
 
 /** The replication-lag port a replica reports through: `readLag(io?)`. */
 export const SOURCE_LAG_IO: IoSpec<SourceLagPort> = Object.freeze({ readLag: 0 })
@@ -156,6 +162,9 @@ export const IO_PORT_SPECS = Object.freeze({
   workflowStore: WORKFLOW_STORE_IO,
   workflowChildStore: WORKFLOW_CHILD_STORE_IO,
   workflowSignalRetention: WORKFLOW_SIGNAL_RETENTION_IO,
+  workflowInstanceRetention: WORKFLOW_INSTANCE_RETENTION_IO,
+  temporalRetention: TEMPORAL_RETENTION_IO,
+  sequenceRetention: SEQUENCE_RETENTION_IO,
   sequenceStore: SEQUENCE_STORE_IO,
   temporalHistory: TEMPORAL_HISTORY_IO,
   sourceLag: SOURCE_LAG_IO,

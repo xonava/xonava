@@ -31,8 +31,9 @@ function build(handler: ScriptedHandler, columns: Record<string, unknown> = allC
 }
 /** A scan that finds `rows`, claims that win every race, and a re-read that returns the rows as running. */
 const responder = (rows: Record<string, unknown>[], quarantineAffected = 1): ScriptedHandler => (op) => {
+  if (op.kind === "update" && op.returning) return rows.map((row) => ({ ...row, lastStatus: "running", "~leaseHeld": true }))
   if (op.kind === "update") return affected(isQuarantine(op) ? quarantineAffected : 1)
-  return op.fields !== undefined ? rows : rows.map((row) => ({ ...row, lastStatus: "running" }))
+  return rows
 }
 
 describe("PostgreSQL schedule quarantine", () => {

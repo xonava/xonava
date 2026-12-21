@@ -9,10 +9,13 @@ import type { RequestContext } from "@xonava/core/domain"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "../server"
 import { createCrudHandlersInternal, type CrudOptions } from "./createCrudHandlers"
 import type { ListPaginationConfig, ResolveReadPersistence } from "./crudHandlers/types"
+import { assertOffsetPaginationSettings } from "@xonava/core/entity"
+import type { ListTotalsSettings } from "./crudHandlers/listTotals"
 export type { ResolveReadPersistence, ResolvedReadPersistence } from "./crudHandlers/types"
 import { buildCrudIncludeConfig } from "./crudHandlers/includes"
 import { isPublicRouteBinding } from "./crudHandlers/publicRead"
 import { withDurableAbacGuard } from "./durableAbac"
+import { withRequestScopedAbacBundle } from "./requestScopedAbac"
 import type { CrudScopeConfig } from "./createFrameworkWriteHandler"
 
 type SelectableRow = Record<string, unknown>
@@ -34,11 +37,22 @@ export interface CrudRuntime {
   outboxSinkFactory?: (context: RequestContext, persistence?: PersistenceProvider) => OutboxSink
   runtimeCapabilities?: RuntimeCapabilities
   /**
+   * The providers of entities that declare `searchStrategy: { kind: "fullText", portKey }`, by port key. CRUD() refuses to
+   * build the list of such an entity without the port it names, so a missing provider fails at startup and never as a scan.
+   */
+  searchPorts?: Readonly<Record<string, import("@xonava/core/query").SearchPort>>
+  /**
    * The key that signs and verifies list cursors. Required by an entity that declares `pagination: { strategy: "cursor" }`,
    * for its public and its authenticated list routes alike (a cursor is bound to the route's exposure, so neither accepts the
    * other's). Rotate it with `createRotatingCursorIntegrity`.
    */
   cursorIntegrity?: CursorIntegrityPort
+  /**
+   * Overrides, for this deployment's list route, the `total`, `totalCap` and `maxOffset` the entity declares in its offset
+   * `pagination` (each setting that is left out keeps the entity's). A request may still lower its own total with
+   * `?total=none`. Refused for an entity that paginates by cursor.
+   */
+  pagination?: ListTotalsSettings
   /**
    * Fields reserved for business actions. A generic update that patches any
    * of them is refused with ForbiddenError; change them through a business
@@ -102,6 +116,17 @@ export function CRUD<
     )
   }
 
+  if (runtime.pagination !== undefined) {
+    if (compiled.pagination?.strategy === "cursor") {
+      throw new ConfigurationError(`Entity "${compiled.entity.name}" paginates by cursor, so CRUD() pagination settings (total, totalCap, maxOffset) do not apply. Fix: remove pagination from the CRUD() runtime, or declare offset pagination.`)
+    }
+    if (typeof runtime.pagination !== "object" || runtime.pagination === null || Array.isArray(runtime.pagination)) throw new ConfigurationError(`CRUD() pagination for "${compiled.entity.name}" must be an object. Fix: pass { total?, totalCap?, maxOffset? }.`)
+    for (const key of Object.keys(runtime.pagination)) {
+      if (!["total", "totalCap", "maxOffset"].includes(key)) throw new ConfigurationError(`CRUD() pagination for "${compiled.entity.name}" has unknown key "${key}". Allowed: total, totalCap, maxOffset. Fix: remove "${key}".`)
+    }
+    assertOffsetPaginationSettings(`CRUD() pagination for "${compiled.entity.name}"`, runtime.pagination as Record<string, unknown>)
+  }
+
   const protectedFields = runtime.update?.protectedFields
   if (protectedFields !== undefined) {
     const unknown = protectedFields.filter((field) => !Object.hasOwn(compiled.entity.fields, field))
@@ -142,7 +167,7 @@ function crudOptionsFor(
   protectedFields: readonly string[] | undefined,
 ): CrudOptions<any, any, any, any, any> {
   return {
-    adapterDeps: withDurableAbacGuard(compiled.entity, runtime.adapterDeps),
+    adapterDeps: withDurableAbacGuard(compiled.entity, withRequestScopedAbacBundle(runtime.adapterDeps)),
     requestNormalization: runtime.requestNormalization,
     scope: runtime.scope,
      moduleKey: compiled.moduleKey,
@@ -170,16 +195,32 @@ function crudOptionsFor(
      searchableColumns: [...compiled.compiledQuery.searchableFields],
      ...(compiled.queryLimits ? { queryLimits: compiled.queryLimits } : {}),
      ...(compiled.searchStrategy ? { searchStrategy: compiled.searchStrategy } : {}),
+     ...(compiled.searchStrategy?.kind === "fullText" && compiled.searchStrategy.portKey !== undefined && runtime.searchPorts?.[compiled.searchStrategy.portKey] ? { searchPort: runtime.searchPorts[compiled.searchStrategy.portKey]! } : {}),
      filterableColumns: [...compiled.compiledQuery.filterableFields],
      sortableColumns: [...compiled.compiledQuery.sortableFields],
       ...(compiled.filterFieldMeta ? { filterFieldMeta: compiled.filterFieldMeta } : {}),
       ...(compiled.listDefaults ? { listDefaults: compiled.listDefaults } : {}),
+      ...(compiled.list ? { list: compiled.list } : {}),
       ...(compiled.readConsistency ? { readConsistency: compiled.readConsistency } : {}),
       ...(runtime.resolveReadPersistence ? { resolveReadPersistence: runtime.resolveReadPersistence } : {}),
       ...(compiled.optimisticConcurrency ? { optimisticConcurrency: compiled.optimisticConcurrency } : {}),
       ...(compiled.publicRead ? { publicRead: compiled.publicRead } : {}),
-      ...(compiled.pagination?.strategy === "cursor" && runtime.cursorIntegrity !== undefined ? { pagination: cursorPaginationOf(compiled.pagination, runtime.cursorIntegrity) } : {}),
+      ...(compiled.pagination?.strategy === "cursor"
+        ? (runtime.cursorIntegrity !== undefined ? { pagination: cursorPaginationOf(compiled.pagination, runtime.cursorIntegrity) } : {})
+        : { pagination: offsetPaginationOf(compiled.pagination, runtime.pagination) }),
       ...(protectedFields !== undefined ? { update: { protectedFields: [...protectedFields] } } : {}),
+  }
+}
+
+/** The handler pagination of an offset list: the entity's settings, each overridden by the runtime's when it names one. */
+function offsetPaginationOf(declared: { readonly total?: ListTotalsSettings["total"]; readonly totalCap?: number; readonly maxOffset?: number } | undefined, override: ListTotalsSettings | undefined): ListPaginationConfig {
+  const pick = <K extends keyof ListTotalsSettings>(key: K) => override?.[key] ?? declared?.[key]
+  const total = pick("total"), totalCap = pick("totalCap"), maxOffset = pick("maxOffset")
+  return {
+    strategy: "offset",
+    ...(total !== undefined ? { total } : {}),
+    ...(totalCap !== undefined ? { totalCap } : {}),
+    ...(maxOffset !== undefined ? { maxOffset } : {}),
   }
 }
 

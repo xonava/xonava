@@ -1,12 +1,12 @@
 import { ConfigurationError, ValidationError } from "../domain/errors"
 import type { IoContext } from "../operation/deadline"
 import type { IncludeNode, IncludePlan } from "./includePlan"
-import { INCLUDE_KEYS_PER_QUERY, type RelationTargetDefinition } from "./relations"
+import type { RelationTargetDefinition } from "./relations"
 
 /** One page of a batched lookup the reader is asked to run against an included entity. */
 export interface IncludeReadRequest {
   readonly node: IncludeNode
-  /** Distinct, non-null key values to match against `node.targetKey`. At most `INCLUDE_KEYS_PER_QUERY`. */
+  /** Distinct, non-null key values to match against `node.targetKey`. At most the entity's `includeLimits.keysPerQuery` (default `INCLUDE_KEYS_PER_QUERY`). */
   readonly keys: readonly unknown[]
   /** 1-based page of the keyed result, ordered by the target's primary key. */
   readonly page: number
@@ -101,8 +101,35 @@ export async function prepareIncludes(args: { readonly plan: IncludePlan; readon
 
 async function attachNodes(parents: readonly Row[], nodes: readonly IncludeNode[], plan: IncludePlan, reader: AuthorizedIncludeReader, state: IncludeState, io: IoContext | undefined): Promise<Row[]> {
   let current: Row[] = parents.map((row) => ({ ...row }))
-  for (const node of nodes) current = await attachNode(current, node, plan, reader, state, io)
-  return current
+  const { concurrency } = plan.budget
+  if (concurrency <= 1 || nodes.length <= 1) {
+    for (const node of nodes) current = await attachNode(current, node, plan, reader, state, io)
+    return current
+  }
+  // Sibling relations read different keys of the same parents and each adds only its own property (a relation never shares a
+  // field's name), so they can be read together and merged in plan order: the rows are exactly what the sequential loop builds.
+  const attached = await runLimited(nodes.length, concurrency, (index) => attachNode(current, nodes[index]!, plan, reader, state, io))
+  return current.map((row, rowIndex) => {
+    const merged: Record<string, unknown> = { ...row }
+    nodes.forEach((node, nodeIndex) => { merged[node.name] = attached[nodeIndex]![rowIndex]![node.name] })
+    return merged
+  })
+}
+
+/** Runs `count` tasks, at most `limit` at a time, starting them in order. Every started task finishes before this settles; the error of the lowest index is the one thrown, and no task starts after one has failed. */
+async function runLimited<T>(count: number, limit: number, task: (index: number) => Promise<T>): Promise<T[]> {
+  const results: T[] = new Array<T>(count)
+  const errors: { index: number; error: unknown }[] = []
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (errors.length === 0 && next < count) {
+      const index = next++
+      try { results[index] = await task(index) } catch (error) { errors.push({ index, error }) }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, count) }, worker))
+  if (errors.length > 0) throw errors.sort((a, b) => a.index - b.index)[0]!.error
+  return results
 }
 
 async function attachNode(parents: Row[], node: IncludeNode, plan: IncludePlan, reader: AuthorizedIncludeReader, state: IncludeState, io: IoContext | undefined): Promise<Row[]> {
@@ -119,13 +146,13 @@ async function attachNode(parents: Row[], node: IncludeNode, plan: IncludePlan, 
   })
   const entries: IncludeReadEntry[] = []
   const keys = [...distinct.values()]
-  for (let offset = 0; offset < keys.length; offset += INCLUDE_KEYS_PER_QUERY) {
-    const chunk = keys.slice(offset, offset + INCLUDE_KEYS_PER_QUERY)
+  for (let offset = 0; offset < keys.length; offset += budget.keysPerQuery) {
+    const chunk = keys.slice(offset, offset + budget.keysPerQuery)
     const wanted = new Set(chunk.map((key) => keyIdentity(key)!))
     for (let page = 1; ; page += 1) {
       if (state.queries >= budget.maxQueries) throw new ValidationError("include exceeds the maximum number of lookups")
       state.queries += 1
-      const result = await reader.readPage({ node, keys: chunk, page, pageSize: INCLUDE_PAGE_SIZE, ...(io ? { io } : {}) })
+      const result = await reader.readPage({ node, keys: chunk, page, pageSize: budget.pageSize, ...(io ? { io } : {}) })
       if (!result || !Array.isArray(result.entries) || !Number.isSafeInteger(result.pageSize) || result.pageSize < 1 || result.entries.length > result.pageSize) {
         throw new ConfigurationError("An include reader returned a malformed page, so related rows cannot be attached. Fix: make the reader return { rows } with an array of records.")
       }

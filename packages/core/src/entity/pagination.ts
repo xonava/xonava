@@ -16,7 +16,47 @@ export interface EntityCursorPaginationConfig {
   readonly cursorTtlMs?: number
 }
 
-export type EntityPaginationConfig = { readonly strategy: "offset" } | EntityCursorPaginationConfig
+/** How a list reports its total: `exact` counts every match, `bounded` counts up to `totalCap`, `none` runs no count. */
+export type EntityListTotalMode = "exact" | "bounded" | "none"
+
+/** The total of a bounded list stops counting here unless `totalCap` says otherwise. */
+export const DEFAULT_LIST_TOTAL_CAP = 10_000
+/** An offset page deeper than this many rows is refused unless `maxOffset` says otherwise. */
+export const DEFAULT_LIST_MAX_OFFSET = 10_000
+
+/**
+ * Offset pagination of an entity's list route (the default strategy). Every setting is optional and can be tightened per
+ * request (`?total=none`) or overridden per route through `CRUD()`.
+ */
+export interface EntityOffsetPaginationConfig {
+  readonly strategy: "offset"
+  /**
+   * What a page reports as its total (default `"bounded"`). `"bounded"` counts at most `totalCap` rows and sets
+   * `rowCountCapped` when more match; `"exact"` counts every match; `"none"` runs no count and reports
+   * `pageInfo.hasNextPage` instead of `rowCount`.
+   */
+  readonly total?: EntityListTotalMode
+  /** The most rows a bounded total counts (default 10 000). */
+  readonly totalCap?: number
+  /** The deepest offset, in rows, a page may start at (default 10 000); deeper pages are refused and must use a cursor. */
+  readonly maxOffset?: number
+}
+
+export type EntityPaginationConfig = EntityOffsetPaginationConfig | EntityCursorPaginationConfig
+
+const TOTAL_MODES: readonly string[] = ["exact", "bounded", "none"]
+
+/** Whether a value is one of the three total modes. */
+export function isListTotalMode(value: unknown): value is EntityListTotalMode {
+  return typeof value === "string" && TOTAL_MODES.includes(value)
+}
+
+/** Validates the settings an offset pagination (an entity's or a route's) may carry; `where` names the declaration in errors. */
+export function assertOffsetPaginationSettings(where: string, settings: Record<string, unknown>): void {
+  if (settings.total !== undefined && !isListTotalMode(settings.total)) throw new ConfigurationError(`${where}.total must be "exact", "bounded" or "none". Fix: set total to one of them.`)
+  if (settings.totalCap !== undefined && !(Number.isSafeInteger(settings.totalCap) && (settings.totalCap as number) > 0)) throw new ConfigurationError(`${where}.totalCap must be a positive safe integer. Fix: set totalCap to the most rows a bounded total should count.`)
+  if (settings.maxOffset !== undefined && !(Number.isSafeInteger(settings.maxOffset) && (settings.maxOffset as number) >= 0)) throw new ConfigurationError(`${where}.maxOffset must be a non-negative safe integer. Fix: set maxOffset to the deepest offset, in rows, a page may start at.`)
+}
 
 export interface EntityPaginationValidationInput {
   readonly entityName: string
@@ -27,6 +67,7 @@ export interface EntityPaginationValidationInput {
   readonly publicListFields: readonly string[] | undefined
 }
 
+const OFFSET_KEYS = ["strategy", "total", "totalCap", "maxOffset"]
 const CURSOR_KEYS = ["strategy", "uniqueFields", "nullableFields", "maxCursorBytes", "cursorTtlMs"]
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -54,7 +95,8 @@ export function assertEntityPagination(input: EntityPaginationValidationInput, p
   const where = `Entity "${input.entityName}" pagination`
   if (!isPlainObject(pagination)) throw new ConfigurationError(`${where} must be an object. Fix: declare pagination as { strategy: "offset" } or { strategy: "cursor", uniqueFields: [...] }.`)
   if (pagination.strategy === "offset") {
-    for (const key of Object.keys(pagination)) if (key !== "strategy") throw new ConfigurationError(`${where} has unknown key "${key}" for the offset strategy. Fix: remove "${key}", or use strategy "cursor".`)
+    for (const key of Object.keys(pagination)) if (!OFFSET_KEYS.includes(key)) throw new ConfigurationError(`${where} has unknown key "${key}" for the offset strategy. Allowed: ${OFFSET_KEYS.join(", ")}. Fix: remove "${key}", or use strategy "cursor".`)
+    assertOffsetPaginationSettings(where, pagination)
     return
   }
   if (pagination.strategy !== "cursor") throw new ConfigurationError(`${where}.strategy must be "offset" or "cursor". Fix: set strategy to "offset" or "cursor".`)

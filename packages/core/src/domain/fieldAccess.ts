@@ -1,4 +1,5 @@
 import { evaluatePredicateTruth } from "./evaluatePredicate"
+import { isVerifiedPolicyList } from "./abacBundleIntegrity"
 import { evaluateWriteConditionTruth } from "./abacWriteMatch"
 import { ForbiddenError } from "./errors"
 import type { NormalizedAbacPolicy } from "./abacTypes"
@@ -22,6 +23,34 @@ export const FIELD_READ_DEFAULT_KEY = "*"
 const RESTRICTIVENESS: Record<FieldReadMode, number> = { allow: 0, mask: 1, omit: 2 }
 
 /**
+ * The policies whose conditions {@link resolveFieldReadOverrides} evaluates against a record: this module's read policies
+ * that carry `fieldAccess.read`. It is the one definition of that set; `resolveAbacReadSet` names the columns those
+ * conditions read from the same function, so the two cannot drift apart.
+ */
+export function selectFieldReadPolicies(policies: readonly NormalizedAbacPolicy[], moduleKey: string): NormalizedAbacPolicy[] {
+  return policies
+    .filter((policy) => policy.moduleKey === moduleKey && policy.payload.actions.includes("read"))
+    .filter((policy) => policy.payload.fieldAccess?.read)
+}
+
+/**
+ * The field-read policies of `moduleKey`, highest priority first, computed once per policy list. The list of a verified bundle
+ * is deep-frozen and cannot change, so rows reuse it; any other list is selected again for every call, as before.
+ * Sorting before the per-row filter equals filtering then sorting: the sort is stable and the filter keeps relative order.
+ */
+const fieldReadPolicyCache = new WeakMap<readonly NormalizedAbacPolicy[], Map<string, readonly NormalizedAbacPolicy[]>>()
+
+function orderedFieldReadPolicies(policies: readonly NormalizedAbacPolicy[], moduleKey: string): readonly NormalizedAbacPolicy[] {
+  const compute = () => selectFieldReadPolicies(policies, moduleKey).sort((left, right) => right.priority - left.priority)
+  if (!isVerifiedPolicyList(policies)) return compute()
+  let byModule = fieldReadPolicyCache.get(policies)
+  if (!byModule) fieldReadPolicyCache.set(policies, byModule = new Map())
+  let selected = byModule.get(moduleKey)
+  if (!selected) byModule.set(moduleKey, selected = Object.freeze(compute()))
+  return selected
+}
+
+/**
  * Resolve conditional field-read overrides against a TRUSTED record. The
  * record passed here must be the durable authorized row, never hook-controlled
  * or enriched data, so a representation hook cannot rewrite the attributes that
@@ -34,9 +63,7 @@ export function resolveFieldReadOverrides(args: {
   moduleKey: string
   record: Record<string, unknown>
 }): Record<string, FieldReadOverride> {
-  const matches = args.policies
-    .filter((policy) => policy.moduleKey === args.moduleKey && policy.payload.actions.includes("read"))
-    .filter((policy) => policy.payload.fieldAccess?.read)
+  const matches = orderedFieldReadPolicies(args.policies, args.moduleKey)
     // A deny whose condition is UNKNOWN (NULL attribute) still hides its
     // fields, matching the three-valued query scope; an UNKNOWN allow grants
     // nothing.
@@ -44,7 +71,6 @@ export function resolveFieldReadOverrides(args: {
       const truth = evaluatePredicateTruth(args.record, policy.compiledConditions)
       return truth === true || (truth === null && policy.effect !== "allow")
     })
-    .sort((left, right) => right.priority - left.priority)
 
   const overrides: Record<string, FieldReadOverride> = {}
   const priorities = new Map<string, number>()

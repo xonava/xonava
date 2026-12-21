@@ -35,6 +35,7 @@ function makePersistence(supportTx = false) {
       interactiveTransactions: supportTx,
     } as PersistenceProvider["capabilities"],
     repository: () => ({
+      countUpTo: async () => 1,
       findMany: async () => ({
         rows: [{ id: "row-1", value: "v" }],
         rowCount: 1,

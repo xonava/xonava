@@ -5,16 +5,18 @@ import type { RateLimitConfig, RateLimitPolicy } from "../rate-limit/rateLimit"
 import { isRuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import { assertCapabilityConfigValid, resolveCapabilityKey } from "./capabilityCheck"
 import { entityFieldClassifications, queryableFieldFilter } from "./queryableFields"
-import { DEFAULT_QUERY_BUDGET } from "../query/queryBudget"
+import { DEFAULT_MAX_SEARCHABLE_COLUMNS, DEFAULT_QUERY_BUDGET } from "../query/queryBudget"
 import { validateRelationDeclarations } from "./relations"
 import { assertEntityReadConsistency } from "./readConsistencyPolicy"
 import { assertEntityPublicRead } from "./publicRead"
 import { assertEntityPagination } from "./pagination"
+import { assertEntityListRead } from "./listRead"
 
 /** Every key an entity may declare in `queryLimits`; anything else is a configuration error. */
 const ENTITY_QUERY_LIMIT_KEYS: ReadonlySet<string> = new Set([
   ...Object.keys(DEFAULT_QUERY_BUDGET),
   "maxSearchableColumns",
+  "minSearchChars",
   "maxOffset",
   "maxCount",
 ])
@@ -314,6 +316,11 @@ export function validateEntity<
     throw new ConfigurationError(`Entity "${entityName}" uses fullText search without a SearchPort key, so no provider can be bound. Fix: set searchStrategy.portKey to the key of a registered SearchPort.`)
   }
 
+  const searchColumnCap = input.queryLimits?.maxSearchableColumns ?? DEFAULT_MAX_SEARCHABLE_COLUMNS
+  if (input.searchStrategy?.kind !== "fullText" && (input.searchableColumns?.length ?? 0) > searchColumnCap) {
+    throw new ConfigurationError(`Entity "${entityName}" declares ${input.searchableColumns!.length} searchableColumns, more than the ${searchColumnCap} one search may fan out over, so every search would be refused. Fix: declare at most ${searchColumnCap} searchableColumns, raise queryLimits.maxSearchableColumns, or use a fullText searchStrategy.`)
+  }
+
   if (input.cache !== false && input.cache !== undefined && (!input.cache.tag || !input.cache.keyPrefix)) {
     throw new ConfigurationError(
       `Entity "${input.entity.name}" has cache enabled but no cache tag or keyPrefix, so cached rows could not be invalidated. Fix: set cache.tag and cache.keyPrefix, or set cache to false.`,
@@ -334,6 +341,7 @@ export function validateEntity<
 
   validateCrudLifecycle(input.crud, entityName)
   assertEntityPagination({ entityName, fields, routes, listDefaults: input.listDefaults, publicListFields: (input.publicRead as { list?: { fields?: readonly string[] } } | undefined)?.list?.fields }, input.pagination)
+  assertEntityListRead({ entityName, fields, routes, hasProjectResult: typeof (input.crud as { list?: { projectResult?: unknown } } | undefined)?.list?.projectResult === "function" }, input.list)
   assertEntityPublicRead({
     entityName,
     moduleKey: input.moduleKey,

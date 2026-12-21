@@ -1,7 +1,7 @@
 import type {Pool,PoolConnection} from "mysql2/promise"
 import {uuidv7} from "uuidv7"
 import type { InboxKey, InboxRecord, LeaseResourceKey, OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
-import {FencedInboxStore,FencedOutboxStore,assertDeliveryPruneSpec,deliveryPruneCutoff,type AtomicRecordBackend,type DeliveryListSpec,type DeliveryPruneSpec} from "../drizzle-shared/fencedDeliveryStateMachine"
+import {FencedInboxStore,FencedOutboxStore,assertDeliveryPruneSpec,deliveryPruneCutoff,type AtomicRecordBackend,type DeliveryDueSpec,type DeliveryListSpec,type DeliveryPruneSpec} from "../drizzle-shared/fencedDeliveryStateMachine"
 import {FencedLeaseStore,type AtomicLeaseBackend,type StoredLease} from "../drizzle-shared/fencedLeaseStore"
 import {mysqlQualifiedTable,resolveMySqlTableNames,type MySqlTableOptions} from "./mysqlIdentifiers"
 
@@ -30,6 +30,7 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
   /** @param options.database optional database (MySQL schema) qualifier for `table`. */
   constructor(private readonly pool:Pick<Pool,"getConnection">,table:string,private readonly encodeKey:(key:TKey)=>string,options:{database?:string}={}){this.table=mysqlQualifiedTable(table,options.database)}
   async read(key:TKey):Promise<TRecord|null>{const connection=await this.pool.getConnection();try{const [rows]=await connection.query(`SELECT record FROM ${this.table} WHERE record_key=?`,[this.encodeKey(key)]);return parsed<TRecord>((rows as {record:unknown}[])[0]?.record)}finally{connection.release()}}
+  async readMany(keys:readonly TKey[]):Promise<readonly (TRecord|null)[]>{if(keys.length===0)return [];const encoded=keys.map(key=>this.encodeKey(key));const connection=await this.pool.getConnection();try{const [rows]=await connection.query(`SELECT record_key,record FROM ${this.table} WHERE record_key IN (?)`,[encoded]);const byKey=new Map((rows as {record_key:string;record:unknown}[]).map(row=>[row.record_key,parsed<TRecord>(row.record)]));return encoded.map(key=>byKey.get(key)??null)}finally{connection.release()}}
   async list(spec:DeliveryListSpec):Promise<readonly {readonly key:string;readonly record:TRecord}[]>{
     const where=["record IS NOT NULL"];const values:unknown[]=[]
     if(spec.state!==undefined){where.push("JSON_UNQUOTE(JSON_EXTRACT(record,'$.state'))=?");values.push(spec.state)}
@@ -42,16 +43,31 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
       return (rows as {record_key:string;record:unknown}[]).map(row=>({key:String(row.record_key),record:parsed<TRecord>(row.record) as TRecord}))
     }finally{connection.release()}
   }
+  /** Due records, oldest first. One index range per open state (`atomic_records_due_idx`, 0016) read in index order and merged: MySQL cannot order one scan across two index prefixes. */
+  async listDue(spec:DeliveryDueSpec):Promise<readonly {readonly key:string;readonly record:TRecord}[]>{
+    const connection=await this.pool.getConnection()
+    try{
+      const rows:{record_key:string;record:unknown;record_next_attempt_at:string}[]=[]
+      for(const state of ["pending","retry_scheduled"]){
+        const [found]=await connection.query(`SELECT record_key,record,record_next_attempt_at FROM ${this.table} WHERE record_state=? AND record_next_attempt_at<=? ORDER BY record_next_attempt_at,record_key LIMIT ${Math.trunc(spec.limit)}`,[state,spec.nowIso])
+        rows.push(...(found as typeof rows))
+      }
+      const order=(left:string,right:string)=>left<right?-1:left>right?1:0
+      rows.sort((left,right)=>order(String(left.record_next_attempt_at),String(right.record_next_attempt_at))||order(String(left.record_key),String(right.record_key)))
+      return rows.slice(0,spec.limit).map(row=>({key:String(row.record_key),record:parsed<TRecord>(row.record) as TRecord}))
+    }finally{connection.release()}
+  }
   async transact<TResult>(key:TKey,transition:Parameters<AtomicRecordBackend<TKey,TRecord>["transact"]>[1]):Promise<TResult>{
     const recordKey=this.encodeKey(key)
     return withTransactionRetry(this.pool,async connection=>{
-      // Lock the row, creating a placeholder when it is absent; retried if a prune deletes it between insert and lock.
+      // Lock the row; the placeholder is inserted only when the lock found none, and the pair is retried if a prune deletes the row between insert and lock.
       let current:{record:unknown}|undefined
       for(let attempt=0;current===undefined;attempt++){
-        if(attempt===LOCK_ATTEMPTS)throw new Error("Atomic-record row could not be locked")
-        await connection.query(`INSERT IGNORE INTO ${this.table}(record_key,record,revision) VALUES(?,NULL,0)`,[recordKey])
         const [rows]=await connection.query(`SELECT record FROM ${this.table} WHERE record_key=? FOR UPDATE`,[recordKey])
         current=(rows as {record:unknown}[])[0]
+        if(current!==undefined)break
+        if(attempt===LOCK_ATTEMPTS)throw new Error("Atomic-record row could not be locked")
+        await connection.query(`INSERT IGNORE INTO ${this.table}(record_key,record,revision) VALUES(?,NULL,0)`,[recordKey])
       }
       const [times]=await connection.query(`SELECT ${DB_NOW_MS} now`)
       const now=databaseInstant((times as {now:unknown}[])[0]!.now)
@@ -70,8 +86,10 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
     return withTransactionRetry(this.pool,async connection=>{
       const [times]=await connection.query(`SELECT ${DB_NOW_MS} now`)
       const cutoff=deliveryPruneCutoff(databaseInstant((times as {now:unknown}[])[0]!.now),spec.ttlMs)
-      // The field is one of two validated literals; the limit is a validated integer (inlined for prepared statements).
-      const [result]=await connection.query(`DELETE FROM ${this.table} WHERE JSON_UNQUOTE(JSON_EXTRACT(record,'$.state'))=? AND JSON_UNQUOTE(JSON_EXTRACT(record,'$.${spec.timeField}'))<? ORDER BY record_key LIMIT ${spec.limit}`,[spec.state,cutoff])
+      // The state and time field are read through the virtual columns of 0015 (the same JSON_UNQUOTE(JSON_EXTRACT(...)) values), so the (state, time) index serves the
+      // prune and rows lock in index order. The column is one of two validated names; the limit is a validated integer (inlined for prepared statements).
+      const timeColumn=spec.timeField==="publishedAt"?"record_published_at":"record_processed_at"
+      const [result]=await connection.query(`DELETE FROM ${this.table} WHERE record_state=? AND ${timeColumn}<? ORDER BY record_state, ${timeColumn}, record_key LIMIT ${spec.limit}`,[spec.state,cutoff])
       return affected(result)
     })
   }

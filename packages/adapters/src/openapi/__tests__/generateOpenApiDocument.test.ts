@@ -91,7 +91,7 @@ describe("paths and operations", () => {
 
   it("sorts parameters path, query, then header, by name", () => {
     expect(parameters(document, "/orders/{id}", "patch").map((entry) => `${entry.in}:${entry.name}`)).toEqual(["path:id", "header:Idempotency-Key", "header:If-Match"])
-    expect(parameters(document, "/orders", "get").map((entry) => `${entry.in}:${entry.name}`)).toEqual(["query:consistency", "query:fields", "query:filters", "query:page", "query:pageSize", "query:sorting"])
+    expect(parameters(document, "/orders", "get").map((entry) => `${entry.in}:${entry.name}`)).toEqual(["query:consistency", "query:fields", "query:filters", "query:page", "query:pageSize", "query:sorting", "query:total"])
     expect(parameters(document, "/orders/{id}", "get").map((entry) => entry.name)).toEqual(["id", "consistency"])
   })
 
@@ -106,7 +106,7 @@ describe("query parameters", () => {
   const query = (name: string) => parameter(document, "/orders", "get", name)
 
   it("documents the pagination the handler accepts and nothing for cursors", () => {
-    expect(query("page")).toEqual({ name: "page", in: "query", required: false, description: "The 1-based page number.", schema: { type: "integer", minimum: 1, maximum: 1_000_000, default: 1 } })
+    expect(query("page")).toEqual({ name: "page", in: "query", required: false, description: "The 1-based page number. A page starting deeper than the route's `maxOffset` rows (10000 unless the entity or the application sets another) is refused with 400; read deeper with a cursor route.", schema: { type: "integer", minimum: 1, maximum: 1_000_000, default: 1 } })
     expect(query("pageSize")).toEqual({ name: "pageSize", in: "query", required: false, description: "The number of rows per page.", schema: { type: "integer", minimum: 1, maximum: 100, default: 10 } })
     expect(parameters(document, "/orders", "get").map((entry) => entry.name)).not.toEqual(expect.arrayContaining(["cursor"]))
     expect(parameters(document, "/orders", "get").map((entry) => entry.name)).not.toContain("before")
@@ -124,7 +124,7 @@ describe("query parameters", () => {
     expect(filters.maxLength).toBe(65536)
     expect(filters.contentSchema.properties).toEqual({
       logic: { enum: ["AND", "OR"] },
-      search: { type: "string", description: "Substring search over: name." },
+      search: { type: "string", description: "Prefix search over: name." },
       conditions: { type: "array", items: { type: "object", properties: {
         field: { type: "string", enum: ["quantity", "status"] },
         operator: { type: "string", enum: ["between", "contains", "endsWith", "eq", "gt", "gte", "in", "isEmpty", "isFalse", "isNotEmpty", "isNotNull", "isNull", "isTrue", "lt", "lte", "neq", "startsWith"] },
@@ -143,10 +143,11 @@ describe("query parameters", () => {
     expect(filters.contentSchema.properties).not.toHaveProperty("search")
   })
 
-  it("leaves search out under a full-text strategy, which the handler refuses", () => {
+  it("documents search under a full-text strategy, which the list serves through its SearchPort", () => {
     const fullText = gen({ input: { searchStrategy: { kind: "fullText", portKey: "search" } } })
     const filters = parameter(fullText, "/orders", "get", "filters").schema as { contentSchema: { properties: Record<string, unknown> } }
-    expect(filters.contentSchema.properties).not.toHaveProperty("search")
+    expect(filters.contentSchema.properties).toHaveProperty("search")
+    expect(filters.contentSchema.properties.search).toMatchObject({ description: expect.stringContaining("Full-text search") })
     const prefix = gen({ input: { searchStrategy: { kind: "prefix" } } })
     expect((parameter(prefix, "/orders", "get", "filters").schema as { contentSchema: { properties: Record<string, unknown> } }).contentSchema.properties).toHaveProperty("search")
   })
@@ -271,14 +272,16 @@ describe("record, list and outcome schemas", () => {
     expect(record.properties.version).toEqual({ type: "number" })
   })
 
-  it("describes the offset page envelope, without cursor page info", () => {
+  it("describes the offset page envelope: a total, whether it is capped, and the page info of a page that ran no count", () => {
     expect(schemas(document).orderList).toEqual({
       type: "object", description: "One page of records.", additionalProperties: false, required: ["rows", "page", "pageSize"],
       properties: {
         rows: { type: "array", items: { $ref: "#/components/schemas/order" } },
-        rowCount: { type: "integer", minimum: 0, description: "The total number of matching rows." },
+        rowCount: expect.objectContaining({ type: "integer", minimum: 0, description: expect.stringContaining("Absent when the page ran no count") }),
+        rowCountCapped: expect.objectContaining({ type: "boolean" }),
         page: { type: "integer", minimum: 1 },
         pageSize: { type: "integer", minimum: 1 },
+        pageInfo: expect.objectContaining({ type: "object", required: ["kind", "hasNextPage", "hasPreviousPage"], properties: { kind: { const: "offset" }, hasNextPage: { type: "boolean" }, hasPreviousPage: { type: "boolean" } } }),
       },
     })
   })

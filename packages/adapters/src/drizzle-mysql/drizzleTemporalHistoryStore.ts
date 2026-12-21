@@ -1,7 +1,9 @@
 import type { NewTemporalRevision, TemporalHistoryStore, TemporalResource, TemporalRevision, TemporalRevisionPage, TemporalSnapshot } from "@xonava/core/temporal"
-import { validateTemporalRevision, validateTemporalSnapshot } from "@xonava/core/temporal"
+import { validateTemporalPrune, validateTemporalRevision, validateTemporalSnapshot } from "@xonava/core/temporal"
+import type { TemporalPruneRequest, TemporalPruneResult, TemporalRetentionPort } from "@xonava/core/temporal"
 import { ConflictError } from "@xonava/core/domain"
 import { resolveMySqlTables, type MySqlTableOptions } from "./mysqlIdentifiers"
+import { isMySqlDeadlock } from "./mysqlUtils"
 export interface MySqlTemporalConnection { query(sql: string, values?: unknown[]): Promise<[unknown, unknown]>; beginTransaction?(): Promise<void>; commit?(): Promise<void>; rollback?(): Promise<void>; release?(): void }
 export interface MySqlTemporalPool extends MySqlTemporalConnection { getConnection(): Promise<MySqlTemporalConnection> }
 const rows = (value: unknown): Record<string, unknown>[] => value as Record<string, unknown>[]
@@ -11,10 +13,28 @@ function decode<T extends Readonly<Record<string, unknown>>>(row: Record<string,
 export const MYSQL_TEMPORAL_STORE_TABLES = Object.freeze({ temporalHeads: "temporal_heads", temporalRevisions: "temporal_revisions", temporalSnapshots: "temporal_snapshots" })
 export type MySqlTemporalTable = keyof typeof MYSQL_TEMPORAL_STORE_TABLES
 export type DrizzleMySqlTemporalHistoryStoreOptions = MySqlTableOptions<MySqlTemporalTable>
-export class DrizzleMySqlTemporalHistoryStore<T extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>> implements TemporalHistoryStore<T> {
+export class DrizzleMySqlTemporalHistoryStore<T extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>> implements TemporalHistoryStore<T>, TemporalRetentionPort {
   private readonly t: Readonly<Record<MySqlTemporalTable, string>>
   constructor(private readonly db: MySqlTemporalPool | MySqlTemporalConnection, options: DrizzleMySqlTemporalHistoryStoreOptions = {}) { this.t = resolveMySqlTables(MYSQL_TEMPORAL_STORE_TABLES, options) }
   private async session<R>(work: (connection: MySqlTemporalConnection) => Promise<R>): Promise<R> { if ("getConnection" in this.db) { const connection = await this.db.getConnection(); try { await connection.beginTransaction!(); const result = await work(connection); await connection.commit!(); return result } catch (error) { await connection.rollback!(); throw error } finally { connection.release?.() } } return work(this.db) }
+  /**
+   * Deletes history a snapshot makes unreachable (see `TemporalPruneRequest`): per resource, the newest snapshot older than `olderThanMs` by the database clock is the
+   * floor; revisions up to it, then older snapshots, go, at most `limit` rows in all. The floor snapshot itself is never deleted, and a resource without one is untouched.
+   * MySQL cannot LIMIT a multi-table DELETE, so the doomed keys come from a derived table; each statement is idempotent, and overlapping prunes can deadlock, so it is repeated.
+   */
+  async prune(request: TemporalPruneRequest): Promise<TemporalPruneResult> {
+    const { olderThanMs, limit } = validateTemporalPrune(request)
+    const floors = `SELECT scope_hash, entity_type, entity_id, MAX(revision) AS revision FROM ${this.t.temporalSnapshots} WHERE occurred_at < TIMESTAMPADD(MICROSECOND, -? * 1000, UTC_TIMESTAMP(3)) GROUP BY scope_hash, entity_type, entity_id`
+    const statement = (table: string, comparison: "<=" | "<") => `DELETE t FROM ${table} t JOIN (SELECT scope_hash, entity_type, entity_id, revision FROM (SELECT x.scope_hash, x.entity_type, x.entity_id, x.revision FROM (${floors}) f JOIN ${table} x ON x.scope_hash = f.scope_hash AND x.entity_type = f.entity_type AND x.entity_id = f.entity_id AND x.revision ${comparison} f.revision LIMIT ?) picked) d ON t.scope_hash = d.scope_hash AND t.entity_type = d.entity_type AND t.entity_id = d.entity_id AND t.revision = d.revision`
+    const run = async (sql: string, batch: number): Promise<number> => {
+      for (let attempt = 0; ; attempt++) {
+        try { const [result] = await this.db.query(sql, [olderThanMs, batch]); return Number((result as { affectedRows?: number }).affectedRows ?? 0) } catch (error) { if (!isMySqlDeadlock(error) || attempt >= 5) throw error }
+      }
+    }
+    const revisionRows = await run(statement(this.t.temporalRevisions, "<="), limit)
+    if (revisionRows >= limit) return { deleted: revisionRows }
+    return { deleted: revisionRows + await run(statement(this.t.temporalSnapshots, "<"), limit - revisionRows) }
+  }
   async append(value: NewTemporalRevision<T>): Promise<TemporalRevision<T>> {
     const input = validateTemporalRevision({ ...value, revision: 1 })
     return this.session(async connection => {

@@ -101,6 +101,10 @@ export function createDrizzleSession(db: DrizzleD1Database<Record<string, never>
       }
     },
 
+    async insertReturning(table: AnySQLiteTable, data: unknown): Promise<unknown[]> {
+      return await (db.insert as (t: AnySQLiteTable) => { values: (d: unknown) => { returning: () => Promise<unknown[]> } })(table).values(data).returning()
+    },
+
     async updateReturning(table: AnySQLiteTable, data: unknown, whereClause: unknown): Promise<unknown[]> {
       return await db.update(table).set(data as Record<string, unknown>).where(whereClause as never).returning()
     },

@@ -32,8 +32,11 @@ describe("MySQL schedule quarantine", () => {
     const quarantine = calls.find((call) => call.sql.includes("quarantined_at=UTC_TIMESTAMP(3)"))!
     expect(quarantine.sql).toBe("UPDATE `schedules` SET quarantined_at=UTC_TIMESTAMP(3),quarantine_reason=?,worker_id=NULL,claim_token=NULL,lease_expires_at=NULL WHERE id=?")
     expect(quarantine.params).toEqual(["invalid_scope", "bad"])
-    // The bad row is never leased: only the two good rows get a lease update.
-    expect(calls.filter((call) => call.sql.includes("last_status='running'")).map((call) => call.params[3])).toEqual(["a", "c"])
+    // The bad row is never leased: one batch lease update names only the two good rows, each under its own token.
+    const leases = calls.filter((call) => call.sql.includes("last_status='running'"))
+    expect(leases).toHaveLength(1)
+    expect(leases[0]!.params[leases[0]!.params.length - 1]).toEqual(["a", "c"])
+    expect(leases[0]!.params.slice(1, 5).filter((_, index) => index % 2 === 0)).toEqual(["a", "c"])
     expect(events).toEqual(["begin", "commit", "reported", "release"])
   })
 

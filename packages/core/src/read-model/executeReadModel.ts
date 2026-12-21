@@ -10,7 +10,7 @@ export const MAX_READ_MODEL_TIMEOUT_MS = 300_000
 const rank={eventual:0,session:1,strong:2} as const
 
 function sanitize(rows:readonly Readonly<Record<string,unknown>>[],source:CompiledMultiSourceReadPlan["sources"][number]):Readonly<Record<string,unknown>>[]{
-  return rows.filter(row=>evaluatePredicate(row as Record<string,unknown>,source.mandatoryPredicate)).map(row=>Object.freeze(Object.fromEntries([...source.readableFields].filter(field=>Object.hasOwn(row,field)).map(field=>[field,row[field]]))))
+  return rows.filter(row=>evaluatePredicate(row,source.mandatoryPredicate)).map(row=>Object.freeze(Object.fromEntries([...source.readableFields].filter(field=>Object.hasOwn(row,field)).map(field=>[field,row[field]]))))
 }
 
 /**
@@ -30,8 +30,8 @@ function joinKey(value:unknown):unknown {
   }
 }
 
-function joinRows(left:readonly Record<string,Readonly<Record<string,unknown>>>[],right:readonly Readonly<Record<string,unknown>>[],join:CompiledReadJoin,maxOutputRows:number,indexedRows:{value:number}):Record<string,Readonly<Record<string,unknown>>>[]{
-  if(indexedRows.value+right.length>MAX_READ_MODEL_INDEXED_ROWS) throw new ConfigurationError(`Read-model indexed row budget exceeded (${MAX_READ_MODEL_INDEXED_ROWS}), so the join is refused instead of truncated. Fix: filter the sources to fewer rows, or split the read model.`)
+function joinRows(left:readonly Record<string,Readonly<Record<string,unknown>>>[],right:readonly Readonly<Record<string,unknown>>[],join:CompiledReadJoin,maxOutputRows:number,indexedRows:{value:number},maxIndexedRows:number):Record<string,Readonly<Record<string,unknown>>>[]{
+  if(indexedRows.value+right.length>maxIndexedRows) throw new ConfigurationError(`Read-model indexed row budget exceeded (${maxIndexedRows}), so the join is refused instead of truncated. Fix: filter the sources to fewer rows, or split the read model.`)
   indexedRows.value+=right.length
   const index=new Map<unknown,Readonly<Record<string,unknown>>[]>()
   for(const candidate of right){
@@ -145,7 +145,7 @@ export async function executeReadModel(plan:CompiledMultiSourceReadPlan,executor
     const first=available[0]
     let rows:Record<string,Readonly<Record<string,unknown>>>[]=first?sanitize(results.get(first.sourceKey)!.rows,first).map(row=>({[first.sourceKey]:row})):[]
     const indexedRows={value:0}
-    for(const join of plan.joins){if(failed.includes(join.leftSourceKey)||failed.includes(join.rightSourceKey))continue;const rightSource=plan.sources.find(source=>source.sourceKey===join.rightSourceKey)!;rows=joinRows(rows,sanitize(results.get(join.rightSourceKey)!.rows,rightSource),join,plan.maxOutputRows,indexedRows)}
+    for(const join of plan.joins){if(failed.includes(join.leftSourceKey)||failed.includes(join.rightSourceKey))continue;const rightSource=plan.sources.find(source=>source.sourceKey===join.rightSourceKey)!;rows=joinRows(rows,sanitize(results.get(join.rightSourceKey)!.rows,rightSource),join,plan.maxOutputRows,indexedRows,plan.maxIndexedRows??MAX_READ_MODEL_INDEXED_ROWS)}
     if(rows.length>plan.maxOutputRows)throw new ConfigurationError("Read-model output row budget exceeded, so the result is refused instead of truncated. Fix: filter the sources, or raise the output row budget.")
     return Object.freeze({rows:Object.freeze(rows.map(Object.freeze)),metadata:Object.freeze({consistency:plan.consistency,sourceConsistency:Object.freeze(sourceConsistency),failedSources:Object.freeze(failed),missingData:failed.length>0,incompleteAggregates:failed.length>0&&plan.aggregatePermissions.length>0})})
   } finally {

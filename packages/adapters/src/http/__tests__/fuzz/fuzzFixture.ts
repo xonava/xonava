@@ -103,6 +103,7 @@ export function createFuzzFixture(): FuzzFixture {
   const repository = {
     findById: async (id: string) => { guard("find"); return rows.get(id) ?? null },
     findOneWhere: async (filter: PredicateNode) => { guard("find"); return select(filter)[0] ?? null },
+    countUpTo: async (filter: PredicateNode | undefined, limit: number) => { guard("find"); return Math.min(select(filter).length, limit) },
     findMany: async (args: { filter?: PredicateNode; sort?: Array<{ field: string; direction: "asc" | "desc" }>; pagination?: { kind: string; page?: number; pageSize?: number; direction?: "after" | "before"; values?: unknown[]; limit?: number } }) => {
       guard("find")
       let matched = select(args.filter)

@@ -19,11 +19,20 @@ const readGenerationSql=(table:string)=>`SELECT generation FROM ${table} WHERE s
 const advanceGenerationSql=(table:string)=>`INSERT INTO ${table}(scope,generation) VALUES(?,LAST_INSERT_ID(1)) ON DUPLICATE KEY UPDATE generation=LAST_INSERT_ID(generation+1)`
 const lastInsertIdSql="SELECT LAST_INSERT_ID() generation"
 
+type GenerationRows=(RowDataPacket&{scope:string;generation:number|string})[]
+/** One `WHERE scope IN (...)` statement; a tag with no row has generation "0". */
+async function readGenerations(tags:readonly string[],fetch:(unique:string[])=>Promise<GenerationRows>):Promise<string[]>{
+  const unique=[...new Set(tags)]
+  if(unique.length===0)return []
+  const byTag=new Map((await fetch(unique)).map((row)=>[String(row.scope),String(row.generation)]))
+  return tags.map((tag)=>byTag.get(tag)??"0")
+}
 export class MySqlTagGenerationStore implements TagGenerationStore{
   private readonly table:string
   /** @param tableOrOptions a table name or `{database?, tables?: {cacheGenerations?}}`. */
   constructor(private readonly pool:Pick<Pool,"query"|"getConnection">,tableOrOptions:string|MySqlTagGenerationStoreOptions="cache_generations"){this.table=resolveMySqlTables(MYSQL_TAG_GENERATION_TABLES,typeof tableOrOptions==="string"?{tables:{cacheGenerations:tableOrOptions}}:tableOrOptions).cacheGenerations}
   async getTagGeneration(tag:string){const [rows]=await this.pool.query<(RowDataPacket&{generation:number|string})[]>(readGenerationSql(this.table),[tag]);return rows[0]?String(rows[0].generation):"0"}
+  async getTagGenerations(tags:readonly string[]){return readGenerations(tags,async(unique)=>{const [rows]=await this.pool.query<GenerationRows>(`SELECT scope,generation FROM ${this.table} WHERE scope IN (${unique.map(()=>"?").join(",")})`,unique);return rows})}
   /** Standalone: opens its own transaction on its own connection and commits the advance before returning. */
   async advanceTagGeneration(tag:string){const connection=await this.pool.getConnection();try{await connection.beginTransaction();await connection.query<ResultSetHeader>(advanceGenerationSql(this.table),[tag]);const [rows]=await connection.query<(RowDataPacket&{generation:number|string})[]>(lastInsertIdSql);await connection.commit();return String(rows[0]!.generation)}catch(error){await connection.rollback();throw new CacheAdapterError("advanceTagGeneration",{cause:error})}finally{connection.release()}}
   /**
@@ -39,6 +48,7 @@ export class MySqlTagGenerationStore implements TagGenerationStore{
 class JoinedMySqlTagGenerationStore implements TagGenerationStore{
   constructor(private readonly session:MySqlDatabaseLike,private readonly table:string){}
   async getTagGeneration(tag:string){const [rows]=await this.run(sql`SELECT generation FROM ${sql.raw(this.table)} WHERE scope=${tag}`);const row=rows[0];return row?String(row.generation):"0"}
+  async getTagGenerations(tags:readonly string[]){return readGenerations(tags,async(unique)=>(await this.session.execute(sql`SELECT scope,generation FROM ${sql.raw(this.table)} WHERE scope IN (${sql.join(unique.map((tag)=>sql`${tag}`),sql`, `)})`) as unknown as [GenerationRows,unknown])[0])}
   async advanceTagGeneration(tag:string){
     try{
       await this.run(sql`INSERT INTO ${sql.raw(this.table)}(scope,generation) VALUES(${tag},LAST_INSERT_ID(1)) ON DUPLICATE KEY UPDATE generation=LAST_INSERT_ID(generation+1)`)

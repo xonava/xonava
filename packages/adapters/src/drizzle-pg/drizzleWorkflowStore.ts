@@ -5,9 +5,9 @@ import { createFencingToken, fencingResource } from "@xonava/core/domain"
 import { coveringFence } from "../drizzle-shared/fencing"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal, WorkflowSignalDelivery } from "@xonava/core/workflow"
 import { encodeStartAuthority, assertStartableWorkflowId, assertWorkflowSignalDeliverable, assertNoLiveChildrenAtCompletion, assertWorkflowChildPlanAdmissible, WorkflowChildError, type WorkflowChildStartPlan, type WorkflowChildStore } from "@xonava/core/workflow"
-import { readStoredAuthority } from "../drizzle-shared/executionAuthority"
-import { assertWorkflowDurableValue, isWorkflowSignalWait, resolveWorkflowSignalDedupe, validateWorkflowSignalPrune, workflowSignalClosedReason } from "@xonava/core/workflow"
-import type { WorkflowSignalPruneRequest, WorkflowSignalPruneResult, WorkflowSignalRetentionPort } from "@xonava/core/workflow"
+import { AUTHORITY_GAP_PROBE_LIMIT, readStoredAuthority } from "../drizzle-shared/executionAuthority"
+import { assertWorkflowDurableValue, isWorkflowSignalWait, resolveWorkflowSignalDedupe, validateWorkflowInstancePrune, validateWorkflowSignalPrune, WORKFLOW_PRUNABLE_STATUSES, workflowSignalClosedReason } from "@xonava/core/workflow"
+import type { WorkflowInstancePruneRequest, WorkflowInstancePruneResult, WorkflowInstanceRetentionPort, WorkflowSignalPruneRequest, WorkflowSignalPruneResult, WorkflowSignalRetentionPort } from "@xonava/core/workflow"
 import { pgSchemaName } from "./pgSchemaName"
 import { pgDate } from "./pgUtils"
 import { normalizeDrizzleError } from "../drizzle-shared/errors"
@@ -18,7 +18,7 @@ interface PgClient { query(text: string, values?: unknown[]): Promise<PgResult>;
 interface PgPool extends PgClient { connect(): Promise<PgClient> }
 
 function decode(row: Record<string, unknown>): WorkflowInstance {
-  return { id: String(row.id), workflowType: String(row.workflow_type), workflowVersion: Number(row.workflow_version), executionScope: JSON.parse(String(JSON.stringify(row.execution_scope))), status: row.status as WorkflowInstance["status"], currentStep: String(row.current_step), variables: JSON.parse(String(JSON.stringify(row.variables))), stepAttempt: Number(row.step_attempt), compensationStack: JSON.parse(String(JSON.stringify(row.compensation_stack))), waitingSignal: row.waiting_signal == null ? null : String(row.waiting_signal), wakeAt: row.wake_at == null ? null : pgDate(row.wake_at), outcome: row.outcome == null ? null : row.outcome as WorkflowInstance["outcome"], revision: Number(row.revision), resumeSignalId: row.resume_signal_id == null ? null : String(row.resume_signal_id), failure: decodeWorkflowFailure(row.failure), authority: readStoredAuthority(row.authority), parentId: row.parent_id == null ? null : String(row.parent_id), childKey: row.child_key == null ? null : String(row.child_key), depth: Number(row.depth ?? 0), leaseOwner: row.lease_owner == null ? null : String(row.lease_owner), claimToken: row.claim_token == null ? null : String(row.claim_token), leaseExpiresAt: row.lease_expires_at == null ? null : pgDate(row.lease_expires_at), createdAt: pgDate(row.created_at), updatedAt: pgDate(row.updated_at) }
+  return { id: String(row.id), workflowType: String(row.workflow_type), workflowVersion: Number(row.workflow_version), executionScope: row.execution_scope as WorkflowInstance["executionScope"], status: row.status as WorkflowInstance["status"], currentStep: String(row.current_step), variables: row.variables as WorkflowInstance["variables"], stepAttempt: Number(row.step_attempt), compensationStack: row.compensation_stack as WorkflowInstance["compensationStack"], waitingSignal: row.waiting_signal == null ? null : String(row.waiting_signal), wakeAt: row.wake_at == null ? null : pgDate(row.wake_at), outcome: row.outcome == null ? null : row.outcome as WorkflowInstance["outcome"], revision: Number(row.revision), resumeSignalId: row.resume_signal_id == null ? null : String(row.resume_signal_id), failure: decodeWorkflowFailure(row.failure), authority: readStoredAuthority(row.authority), parentId: row.parent_id == null ? null : String(row.parent_id), childKey: row.child_key == null ? null : String(row.child_key), depth: Number(row.depth ?? 0), leaseOwner: row.lease_owner == null ? null : String(row.lease_owner), claimToken: row.claim_token == null ? null : String(row.claim_token), leaseExpiresAt: row.lease_expires_at == null ? null : pgDate(row.lease_expires_at), createdAt: pgDate(row.created_at), updatedAt: pgDate(row.updated_at) }
 }
 
 const TERMINAL_STATUSES = new Set(["succeeded", "failed", "cancelled", "compensation_failed"])
@@ -37,7 +37,10 @@ function decodeSignal(row: Record<string, unknown> | undefined): WorkflowSignal 
 /** The cancellation transition of one row: compensate first when anything was done, else cancelled at once. Used for a root and for every cascaded descendant. */
 const CANCEL_SET = `status=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN 'compensating' ELSE 'cancelled' END,outcome=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN NULL ELSE 'cancelled' END,failure=jsonb_build_object('code','CANCELLED','message','Workflow was cancelled','step',current_step,'phase','execute','attempt',step_attempt,'at',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),step_attempt=0,waiting_signal=NULL,resume_signal_id=NULL,wake_at=NULL,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()`
 
-export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore, WorkflowSignalRetentionPort, WorkflowAdminPort {
+/** The columns a committed step writes (parameters $1-$9, $14, $15), shared by the transactional and the single-statement commit. */
+const COMMIT_SET = "workflow_version=$1,status=$2,current_step=$3,variables=$4,step_attempt=$5,compensation_stack=$6,waiting_signal=$7,wake_at=$8,outcome=$9,failure=$14,resume_signal_id=$15,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()"
+
+export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore, WorkflowSignalRetentionPort, WorkflowInstanceRetentionPort, WorkflowAdminPort {
   readonly supportsChildWorkflows = true as const
   private readonly schema: string
   /** @param options.schema PostgreSQL schema holding `workflows` and `workflow_signals` (default `public`). */
@@ -45,7 +48,7 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
   async start(input: StartWorkflowInput): Promise<WorkflowInstance> { assertStartableWorkflowId(input.id); assertWorkflowDurableValue(input.variables); const authority = encodeStartAuthority(input); const result = await this.pool.query(`INSERT INTO ${this.schema}.workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables${authority === null ? "" : ",authority"}) VALUES ($1,$2,$3,$4,'pending',$5,$6${authority === null ? "" : ",$7"}) RETURNING *`, [input.id,input.workflowType,input.workflowVersion,JSON.stringify(input.executionScope),input.initialStep,JSON.stringify(input.variables),...(authority === null ? [] : [authority])]); return decode(result.rows[0]!) }
   async get(id: string): Promise<WorkflowInstance | null> { const result = await this.pool.query(`SELECT * FROM ${this.schema}.workflows WHERE id=$1`, [id]); return result.rows[0] ? decode(result.rows[0]) : null }
   async claimDue(args: { workerId: string; limit: number; leaseDurationMs: number; now?: Date; requireAuthority?: boolean }): Promise<readonly WorkflowClaim[]> { if(!Number.isSafeInteger(args.limit)||args.limit<=0||!Number.isFinite(args.leaseDurationMs)||args.leaseDurationMs<0)return []; const result = await this.pool.query(`WITH due AS (SELECT id FROM ${this.schema}.workflows WHERE (status='pending' OR (status='compensating' AND (wake_at IS NULL OR wake_at<=clock_timestamp())) OR (status='waiting' AND wake_at IS NOT NULL AND wake_at<=clock_timestamp())) AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())${args.requireAuthority === true ? " AND authority IS NOT NULL" : ""} ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT $1) UPDATE ${this.schema}.workflows w SET status=CASE WHEN w.status='waiting' THEN 'pending' ELSE w.status END, lease_owner=$2,claim_token=gen_random_uuid()::text,lease_expires_at=clock_timestamp()+($3*interval '1 millisecond'),step_attempt=step_attempt+1,revision=revision+1,updated_at=clock_timestamp() FROM due WHERE w.id=due.id RETURNING w.*`, [args.limit,args.workerId,args.leaseDurationMs]); return result.rows.map(row => { const instance=decode(row); return { instance, fence: createFencingToken(fencingResource("workflow", instance.id), args.workerId, instance.claimToken!) } }) }
-  async countWithoutAuthority(): Promise<number> { const result = await this.pool.query(`SELECT count(*) AS waiting FROM ${this.schema}.workflows WHERE authority IS NULL AND status NOT IN ('succeeded','failed','cancelled','compensation_failed')`); return Number(result.rows[0]?.waiting ?? 0) }
+  async countWithoutAuthority(): Promise<number> { const result = await this.pool.query(`SELECT count(*) AS waiting FROM (SELECT 1 FROM ${this.schema}.workflows WHERE authority IS NULL AND status NOT IN ('succeeded','failed','cancelled','compensation_failed') LIMIT ${AUTHORITY_GAP_PROBE_LIMIT}) AS authority_gap`); return Number(result.rows[0]?.waiting ?? 0) }
   async assertLease(fence: WorkflowFence): Promise<boolean> { const claim=coveringFence(fence.fence,"workflow",fence.instanceId);if(!claim)return false; const result=await this.pool.query(`SELECT 1 FROM ${this.schema}.workflows WHERE id=$1 AND lease_owner=$2 AND claim_token=$3 AND revision=$4 AND lease_expires_at>clock_timestamp()`,[fence.instanceId,claim.owner,claim.token,fence.revision]);return result.rowCount===1 }
   async renewLease(fence: WorkflowFence, extendByMs: number): Promise<boolean> { const claim=coveringFence(fence.fence,"workflow",fence.instanceId);if(!claim)return false; if(!Number.isFinite(extendByMs)||extendByMs<=0)return false; const result=await this.pool.query(`UPDATE ${this.schema}.workflows SET lease_expires_at=GREATEST(lease_expires_at,clock_timestamp()+($5*interval '1 millisecond')) WHERE id=$1 AND lease_owner=$2 AND claim_token=$3 AND revision=$4 AND lease_expires_at>clock_timestamp()`,[fence.instanceId,claim.owner,claim.token,fence.revision,extendByMs]);return result.rowCount===1 }
   /**
@@ -65,6 +68,12 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
    */
   async commitWithChildren(fence: WorkflowFence, next: WorkflowInstance, children: readonly WorkflowChildStartPlan[]): Promise<boolean> {
     const claim=coveringFence(fence.fence,"workflow",fence.instanceId);if(!claim)return false;
+    // A step that starts no child, waits for no signal and does not end the instance needs no lock, no read and no transaction:
+    // the one UPDATE carries the whole fence (owner, token, revision, a live lease) and the row lock is taken by the UPDATE itself.
+    if (children.length === 0 && !isWorkflowSignalWait(next) && next.status !== "succeeded" && workflowSignalClosedReason(next.status) === null && !CASCADING_STATUSES.has(next.status)) {
+      const result = await this.pool.query(`UPDATE ${this.schema}.workflows SET ${COMMIT_SET} WHERE id=$10 AND lease_owner=$11 AND claim_token=$12 AND revision=$13 AND lease_expires_at>clock_timestamp()`, [next.workflowVersion, next.status, next.currentStep, JSON.stringify(next.variables), next.stepAttempt, JSON.stringify(next.compensationStack), next.waitingSignal, next.wakeAt, next.outcome, fence.instanceId, claim.owner, claim.token, fence.revision, encodeWorkflowFailure(next.failure), next.resumeSignalId ?? null])
+      return result.rowCount === 1
+    }
     const client = await this.pool.connect()
     try {
       await client.query("BEGIN")
@@ -83,7 +92,7 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
         buffered = consumed.rows[0] ? String(consumed.rows[0].id) : null
       }
       // A consumed receipt stores the resumed shape (resumeWorkflowFromBufferedSignal): pending, attempt 0, no timer, resume receipt set.
-      await client.query(`UPDATE ${this.schema}.workflows SET workflow_version=$1,status=$2,current_step=$3,variables=$4,step_attempt=$5,compensation_stack=$6,waiting_signal=$7,wake_at=$8,outcome=$9,failure=$14,resume_signal_id=$15,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id=$10 AND lease_owner=$11 AND claim_token=$12 AND revision=$13`, [next.workflowVersion, buffered ? "pending" : next.status, next.currentStep, JSON.stringify(next.variables), buffered ? 0 : next.stepAttempt, JSON.stringify(next.compensationStack), next.waitingSignal, buffered ? null : next.wakeAt, next.outcome, fence.instanceId, claim.owner, claim.token, fence.revision, encodeWorkflowFailure(next.failure), buffered ?? next.resumeSignalId ?? null])
+      await client.query(`UPDATE ${this.schema}.workflows SET ${COMMIT_SET} WHERE id=$10 AND lease_owner=$11 AND claim_token=$12 AND revision=$13`, [next.workflowVersion, buffered ? "pending" : next.status, next.currentStep, JSON.stringify(next.variables), buffered ? 0 : next.stepAttempt, JSON.stringify(next.compensationStack), next.waitingSignal, buffered ? null : next.wakeAt, next.outcome, fence.instanceId, claim.owner, claim.token, fence.revision, encodeWorkflowFailure(next.failure), buffered ?? next.resumeSignalId ?? null])
       // An instance that ends takes its pending receipts with it, in this transaction: the instance row is locked, so a delivery either committed
       // before (and is closed here) or runs after this commit and finds the instance terminal (and stores nothing).
       const closedReason = workflowSignalClosedReason(next.status)
@@ -151,14 +160,17 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
       // check to every instance; concurrent global deliveries of one id serialize on a transaction-scoped advisory lock, so the
       // loser sees the winner's committed row.
       if (global) await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`${this.schema}.workflow_signals:${signal.id}`])
-      if ((await client.query(`SELECT 1 FROM ${this.schema}.workflow_signals WHERE id=$1${global ? "" : " AND instance_id=$2"} LIMIT 1`, global ? [signal.id] : [signal.id, signal.instanceId])).rowCount === 1) { await client.query("ROLLBACK"); return { delivered: false, duplicate: true } }
-      if (TERMINAL_STATUSES.has(String(row.status))) { await client.query("ROLLBACK"); return { delivered: false, duplicate: false } }
+      // The per-instance duplicate is what the insert below detects (its conflict key), so it is read first only where the insert is not
+      // reached or does not see it: a global check across instances, and a terminal instance (a duplicate there still answers as one).
+      const terminal = TERMINAL_STATUSES.has(String(row.status))
+      if ((global || terminal) && (await client.query(`SELECT 1 FROM ${this.schema}.workflow_signals WHERE id=$1${global ? "" : " AND instance_id=$2"} LIMIT 1`, global ? [signal.id] : [signal.id, signal.instanceId])).rowCount === 1) { await client.query("ROLLBACK"); return { delivered: false, duplicate: true } }
+      if (terminal) { await client.query("ROLLBACK"); return { delivered: false, duplicate: false } }
       const inserted = await client.query(`INSERT INTO ${this.schema}.workflow_signals (id,instance_id,name,payload) VALUES ($1,$2,$3,$4) ON CONFLICT (instance_id,id) DO NOTHING RETURNING id`, [signal.id, signal.instanceId, signal.name, JSON.stringify(signal.payload)])
       // Same (instance, id) inserted concurrently by a delivery that did not hold our row lock: the loser is a duplicate.
       if (inserted.rowCount !== 1) { await client.query("ROLLBACK"); return { delivered: false, duplicate: true } }
       if (row.status === "waiting" && row.wake_at == null && row.waiting_signal === signal.name) {
-        const consumed = await client.query(`UPDATE ${this.schema}.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE seq=(SELECT seq FROM ${this.schema}.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL AND closed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id`, [signal.instanceId, signal.name, Number(row.revision) + 1])
-        await client.query(`UPDATE ${this.schema}.workflows SET status='pending',wake_at=NULL,step_attempt=0,resume_signal_id=$2,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1`, [signal.instanceId, consumed.rows[0]!.id])
+        // Consume the oldest pending receipt of the name and wake the instance in one statement (the receipt just inserted guarantees one exists).
+        await client.query(`WITH consumed AS (UPDATE ${this.schema}.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE seq=(SELECT seq FROM ${this.schema}.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL AND closed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id) UPDATE ${this.schema}.workflows SET status='pending',wake_at=NULL,step_attempt=0,resume_signal_id=(SELECT id FROM consumed),revision=revision+1,updated_at=clock_timestamp() WHERE id=$1`, [signal.instanceId, signal.name, Number(row.revision) + 1])
       }
       await client.query("COMMIT")
       return { delivered: true, duplicate: false }
@@ -216,6 +228,29 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
     const closed = (await this.pool.query(statement("closed_at", () => ""), [olderThanMs, limit])).rowCount ?? 0
     const consumed = closed >= limit ? 0 : (await this.pool.query(statement("consumed_at", (alias) => ` AND ${unreferenced(alias)}`), [olderThanMs, limit - closed])).rowCount ?? 0
     return { deleted: closed + consumed }
+  }
+  /**
+   * Deletes finished instances last updated more than `olderThanMs` ago by the database clock, with their signal receipts, in one statement: an instance is
+   * prunable when it is finished, no instance names it as parent, and its parent (if any) is finished or gone, so a tree goes from the leaves up. Rows are locked
+   * with SKIP LOCKED and every condition is checked again on delete, so an instance reopened by `reopenCompensation` or a child started meanwhile is kept.
+   */
+  async pruneInstances(request: WorkflowInstancePruneRequest): Promise<WorkflowInstancePruneResult> {
+    const { olderThanMs, limit } = validateWorkflowInstancePrune(request)
+    const workflows = `${this.schema}.workflows`
+    const finished = WORKFLOW_PRUNABLE_STATUSES.map((status) => `'${status}'`).join(",")
+    // A root has no parent, so its parent check finds no row and passes: no `parent_id IS NULL OR` guard, which would make the planner hash every unfinished instance.
+    const conditions = (alias: string, statuses: string) => `${alias}.status IN (${statuses}) AND ${alias}.updated_at < now() - ($1 * interval '1 millisecond') AND NOT EXISTS (SELECT 1 FROM ${workflows} c WHERE c.parent_id = ${alias}.id) AND NOT EXISTS (SELECT 1 FROM ${workflows} p WHERE p.id = ${alias}.parent_id AND p.status NOT IN (${finished}))`
+    const prunable = (alias: string) => conditions(alias, finished)
+    // One ordered, limited read per finished status: each walks `(status, updated_at)` in order and stops after `limit` rows, so a batch reads about
+    // `limit` rows however large the prunable backlog is (one sort across the statuses would read all of it). The oldest `limit` of the branches are then
+    // locked by primary key; the delete checks every condition again.
+    const branches = WORKFLOW_PRUNABLE_STATUSES.map((status) => `(SELECT q.id, q.updated_at FROM ${workflows} q WHERE ${conditions("q", `'${status}'`)} ORDER BY q.updated_at, q.id LIMIT $2)`).join(" UNION ALL ")
+    const picked = `SELECT l.id FROM ${workflows} l WHERE l.id IN (SELECT u.id FROM (${branches}) u ORDER BY u.updated_at, u.id LIMIT $2) ORDER BY l.updated_at, l.id FOR UPDATE SKIP LOCKED`
+    const result = await this.pool.query(
+      `WITH picked AS MATERIALIZED (${picked}), gone AS (DELETE FROM ${workflows} w USING picked WHERE w.id = picked.id AND ${prunable("w")} RETURNING w.id), receipts AS (DELETE FROM ${this.schema}.workflow_signals s WHERE s.instance_id IN (SELECT id FROM gone)) SELECT count(*)::int AS deleted FROM gone`,
+      [olderThanMs, limit],
+    )
+    return { deleted: Number(result.rows[0]?.deleted ?? 0) }
   }
   /** Ascending instance id inside the optional status, type and exact execution scope filters; see WorkflowAdminPort. */
   async list(args: ListWorkflowsArgs): Promise<WorkflowPage> {

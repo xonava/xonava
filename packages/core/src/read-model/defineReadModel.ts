@@ -11,7 +11,17 @@ export const MAX_READ_MODEL_SOURCE_ROWS = 100_000
 export const MAX_READ_MODEL_OUTPUT_ROWS = 100_000
 export const MAX_READ_MODEL_INDEXED_ROWS = 250_000
 
+/** Plans `defineReadModel` already validated and froze. A frozen plan cannot change, so it is not validated again. */
+const definedPlans=new WeakSet<object>()
+
 export function defineReadModel(input:CompiledMultiSourceReadPlan):CompiledMultiSourceReadPlan {
+  if(definedPlans.has(input)) return input
+  const defined=validateAndFreezePlan(input)
+  definedPlans.add(defined)
+  return defined
+}
+
+function validateAndFreezePlan(input:CompiledMultiSourceReadPlan):CompiledMultiSourceReadPlan {
   if(typeof input.key !== "string" || !input.key.trim()||!Number.isSafeInteger(input.version)||input.version<1) throw new ConfigurationError("Read model key and positive version are required")
   if(input.sources.length>MAX_READ_MODEL_SOURCES) throw new ConfigurationError(`Read model refused: it has more sources than the hard limit of ${MAX_READ_MODEL_SOURCES}. Fix: split it into smaller read models.`)
   if(input.joins.length>MAX_READ_MODEL_JOINS) throw new ConfigurationError(`Read model refused: it has more joins than the hard limit of ${MAX_READ_MODEL_JOINS}. Fix: split it into smaller read models.`)
@@ -38,6 +48,7 @@ export function defineReadModel(input:CompiledMultiSourceReadPlan):CompiledMulti
   if(!Number.isSafeInteger(input.maxSourceRows)||input.maxSourceRows<1||!Number.isSafeInteger(input.maxOutputRows)||input.maxOutputRows<1) throw new ConfigurationError("Read model row budgets must be positive")
   if(input.maxSourceRows>MAX_READ_MODEL_SOURCE_ROWS) throw new ConfigurationError(`Read model refused: its source row budget exceeds the hard limit of ${MAX_READ_MODEL_SOURCE_ROWS}. Fix: lower the budget.`)
   if(input.maxOutputRows>MAX_READ_MODEL_OUTPUT_ROWS) throw new ConfigurationError(`Read model refused: its output row budget exceeds the hard limit of ${MAX_READ_MODEL_OUTPUT_ROWS}. Fix: lower the budget.`)
+  if(input.maxIndexedRows!==undefined&&(!Number.isSafeInteger(input.maxIndexedRows)||input.maxIndexedRows<1||input.maxIndexedRows>MAX_READ_MODEL_INDEXED_ROWS)) throw new ConfigurationError(`Read model refused: its indexed row budget must be a whole number from 1 to ${MAX_READ_MODEL_INDEXED_ROWS}. Fix: set maxIndexedRows inside that range, or remove it to use ${MAX_READ_MODEL_INDEXED_ROWS}.`)
   assertQueryBudget(input.budget)
   return cloneAndFreezeDefinition({...input,sources:input.sources.map(source=>({...source,
     readableFields:readonlySet(source.readableFields),filterableFields:readonlySet(source.filterableFields),

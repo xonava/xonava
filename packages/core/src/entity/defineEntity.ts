@@ -1,4 +1,4 @@
-import type { AuditFieldClassifications } from "../events/durability/audit"
+import { resolveAuditValueLimits, type AuditFieldClassifications, type AuditValueLimits } from "../events/durability/audit"
 import type { EntityDescriptor, ReadOnlyPersistenceProvider } from "../persistence/provider"
 import type { RateLimitConfig, RateLimitPolicy } from "../rate-limit/rateLimit"
 import type { ValidationSchema, ValidationSchemaInput } from "../kernel/validation"
@@ -23,6 +23,7 @@ import { ENTITY_DEFINITION_BRAND, registerEntityDefinition } from "./brands"
 import type { EntityIncludeAllowlist, EntityRelations, IncludeBudget, NoIncludes, NoRelations } from "./relations"
 import type { EntityPublicReadConfig } from "./publicRead"
 import type { EntityPaginationConfig } from "./pagination"
+import type { EntityListReadConfig } from "./listRead"
 
 export type CrudRouteKey = "list" | "detail" | "create" | "update" | "delete"
 
@@ -60,6 +61,8 @@ export interface EntityAuditConfig {
   includeValues: boolean
   readAudit: boolean
   fieldClassification?: AuditFieldClassifications
+  /** How much of a before/after value one record keeps (default 10 000 nodes, depth 64); the rest is `"[truncated]"`. */
+  valueLimits?: AuditValueLimits
   required?: boolean
   auditGuarantee?: "atomic" | "durable" | "best-effort"
   fallbackAuditGuarantee?: "best-effort"
@@ -74,6 +77,8 @@ export interface EntityQueryLimits {
   maxProjectionFields?: number
   maxSearchBytes?: number
   maxSearchableColumns?: number
+  /** The shortest search text a list accepts, in characters (default 2). */
+  minSearchChars?: number
   maxOffset?: number
   maxCount?: number
 }
@@ -87,6 +92,13 @@ export interface EntitySearchStrategy {
 export interface EntityCacheConfig {
   tag: string
   keyPrefix: string
+  /**
+   * Which tags a CRUD write retires. Unset: `"entity"` when a cached read provably depends on the entity's own rows (no include, no read hook, no external search, ABAC conditions over its own columns), else `"entity+scope"`. `"entity"`: the entity's list tag and the written row's own tag, so a write
+   * to one row leaves every other row's cached detail alone. `"entity+scope"`: also the tenant-wide `scope` tag, which every
+   * cached read of every entity in the tenant depends on. Choose it only when a read's visibility depends on data of other
+   * entities that this entity's writes cannot see.
+   */
+  invalidation?: "entity" | "entity+scope"
 }
 
 export interface EntityIdempotencyConfig {
@@ -261,6 +273,12 @@ moduleKey: string
    */
   pagination?: EntityPaginationConfig
   /**
+   * How the list route reads rows under an ABAC bundle: `list: { abacProjection: "pushdown" }` reads only the columns a
+   * request's `fields` and the field-visibility policies need, and returns the same response. Additive: without it the list
+   * reads full rows, as before. See `docs/spec/query.md`.
+   */
+  list?: EntityListReadConfig
+  /**
    * The read consistency classes each HTTP read route accepts through the `consistency` query parameter, the floor on a
    * `bounded-stale` request's `maxLagMs`, and whether a bounded-stale read may fall back to the primary. Additive: a route
    * left undeclared accepts `strong`, `session` and `eventual`, as before.
@@ -323,6 +341,7 @@ export interface EntityDefinition<
   filterFieldMeta?: Record<string, FilterFieldMeta>
   listDefaults?: EntityListDefaults
   pagination?: EntityPaginationConfig
+  list?: EntityListReadConfig
   readConsistency?: EntityReadConsistencyConfig
   optimisticConcurrency?: EntityOptimisticConcurrencyConfig<TRow>
   lifecycle: EntityLifecyclePolicy<TRow>
@@ -351,7 +370,7 @@ export type BrandedEntityDefinition<
 const DEFAULT_AUDIT_EMIT_ON: Array<"create" | "update" | "delete"> = ["create", "update", "delete"]
 
 const ROUTE_KEYS = ["list", "detail", "create", "update", "delete"] as const
-const AUDIT_KEYS = ["resource", "emitOn", "includeValues", "readAudit", "fieldClassification", "required", "auditGuarantee", "fallbackAuditGuarantee", "requiredStateSemantics"] as const
+const AUDIT_KEYS = ["resource", "emitOn", "includeValues", "readAudit", "fieldClassification", "valueLimits", "required", "auditGuarantee", "fallbackAuditGuarantee", "requiredStateSemantics"] as const
 const VALIDATION_KEYS = ["idParams", "createBody", "updateBody", "listQuery"] as const
 
 /**
@@ -425,6 +444,7 @@ export function defineEntity<
   assertKnownKeys(input.entity.name, "audit", input.audit, AUDIT_KEYS)
   assertKnownKeys(input.entity.name, "routes", input.routes, ROUTE_KEYS)
   assertKnownKeys(input.entity.name, "validation", input.validation, VALIDATION_KEYS)
+  if (input.cache && input.cache.invalidation !== undefined && input.cache.invalidation !== "entity" && input.cache.invalidation !== "entity+scope") throw new ConfigurationError(`Entity "${input.entity.name}" cache.invalidation must be "entity" or "entity+scope". Fix: use one of them, or omit it for "entity".`)
   // A global entity tag in the tenant tag namespace could be advanced by that tenant's atomic batches.
   if (input.cache && typeof input.cache.tag === "string" && input.cache.tag.startsWith(TENANT_CACHE_TAG_PREFIX)) throw new ConfigurationError(`Entity "${input.entity.name}" cache tag must not start with the reserved "${TENANT_CACHE_TAG_PREFIX}" prefix.`)
   if (input.cache && Object.hasOwn(input.cache, "enabled")) throw new ConfigurationError(`Entity "${input.entity.name}" cache must use false or a configuration object without enabled.`)
@@ -467,10 +487,12 @@ export function defineEntity<
       ...(input.audit?.fallbackAuditGuarantee !== undefined ? { fallbackAuditGuarantee: input.audit.fallbackAuditGuarantee } : {}),
       ...(input.audit?.requiredStateSemantics !== undefined ? { requiredStateSemantics: input.audit.requiredStateSemantics } : {}),
       ...(input.audit?.fieldClassification ? { fieldClassification: { ...input.audit.fieldClassification } } : {}),
+      ...(input.audit?.valueLimits !== undefined ? { valueLimits: { ...resolveAuditValueLimits(input.audit.valueLimits, `Entity "${input.entity.name}"`) } } : {}),
     },
     cache: input.cache === false || input.cache === undefined ? false : {
       tag: input.cache?.tag ?? defaultCacheNamespace(input.moduleKey, input.entity),
       keyPrefix: input.cache?.keyPrefix ?? defaultCacheNamespace(input.moduleKey, input.entity),
+      ...(input.cache?.invalidation !== undefined ? { invalidation: input.cache.invalidation } : {}),
     },
     idempotency: input.idempotency === false ? false : cloneAndFreezeDefinition(input.idempotency ?? {}),
     rateLimit: input.rateLimit ? cloneAndFreezeDefinition(input.rateLimit) : {},
@@ -484,6 +506,7 @@ export function defineEntity<
     ...(input.filterFieldMeta !== undefined ? { filterFieldMeta: cloneAndFreezeDefinition(input.filterFieldMeta) } : {}),
     ...(input.listDefaults !== undefined ? { listDefaults: cloneAndFreezeDefinition(input.listDefaults) } : {}),
     ...(input.pagination !== undefined ? { pagination: cloneAndFreezeDefinition(input.pagination) } : {}),
+    ...(input.list !== undefined ? { list: cloneAndFreezeDefinition(input.list) } : {}),
     ...(input.readConsistency !== undefined ? { readConsistency: cloneAndFreezeDefinition(input.readConsistency) } : {}),
     ...(input.optimisticConcurrency !== undefined ? { optimisticConcurrency: cloneAndFreezeDefinition(input.optimisticConcurrency) } : {}),
     lifecycle: cloneAndFreezeDefinition(input.lifecycle ?? { kind: "hard-delete" }),

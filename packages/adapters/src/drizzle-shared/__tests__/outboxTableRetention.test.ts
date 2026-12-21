@@ -54,6 +54,51 @@ describe("outbox table retention", () => {
     expect(scripted.ops[1]!.where!.params.slice(0, -1)).toEqual(ids.filter((_, index) => index % 2 === 0))
   })
 
+  it("checks a page with one getMany read when the store has it, and agrees with the per-row path", async () => {
+    const ids = Array.from({ length: 40 }, (_, index) => `m${index}`)
+    const states: Record<string, OutboxDeliveryRecord["state"]> = Object.fromEntries(ids.map((id, index) => [id, index % 3 === 0 ? "published" : "pending"]))
+    const perRow = state(states)
+    const getMany = vi.fn(async (keys: readonly OutboxDeliveryKey[]) => keys.map((key) => ({ state: states[key.messageId] }) as OutboxDeliveryRecord))
+    const run = async (delivery: Parameters<typeof createDrizzlePgOutboxTableRetention>[2]["delivery"]) => {
+      const scripted = createScriptedDb("pg", (op) => (op.kind === "select" ? ids.map((id) => row(id)) : { rowCount: 14 }))
+      const result = await createDrizzlePgOutboxTableRetention(scripted.db as never, pgOutbox, { delivery }).prune({ olderThanMs: 1 })
+      return { result, deleted: scripted.ops[1]!.where!.params.slice(0, -1) }
+    }
+    const batched = await run({ get: perRow.get, getMany })
+    expect(getMany).toHaveBeenCalledTimes(1)
+    expect(getMany.mock.calls[0]![0]).toHaveLength(40)
+    expect(perRow.get).not.toHaveBeenCalled()
+    expect(batched).toEqual(await run(perRow))
+    expect(batched.result).toEqual({ deleted: 14, undelivered: 26 })
+  })
+
+  it("reads only the id, scope and age columns for the default key, and every column for a custom key", async () => {
+    const wide = pgTable("outbox", { id: pgText("id"), idempotencyScope: pgText("idempotency_scope"), createdAt: timestamp("created_at"), payload: pgText("payload") })
+    const lean = createScriptedDb("pg", () => [])
+    await createDrizzlePgOutboxTableRetention(lean.db as never, wide, { delivery: state({}) }).prune({ olderThanMs: 1 })
+    expect(Object.keys(lean.ops[0]!.fields as object)).toEqual(["id", "createdAt", "idempotencyScope", "createdAtExact"])
+    const full = createScriptedDb("pg", () => [])
+    await createDrizzlePgOutboxTableRetention(full.db as never, wide, { delivery: state({}), deliveryKey: (r) => ({ messageId: String(r.id), scopeId: "s" as never }) }).prune({ olderThanMs: 1 })
+    expect(Object.keys(full.ops[0]!.fields as object)).toEqual(["id", "idempotencyScope", "createdAt", "payload", "createdAtExact"])
+  })
+
+  it("resumes after the last row it examined while pages are full, and starts over once it reaches the end", async () => {
+    const exact = (id: string) => ({ ...row(id), createdAtExact: "1970-01-01 00:00:00.000123+00" })
+    const pages = [[exact("a"), exact("b")], [exact("c"), exact("d")], [exact("e")], [exact("a"), exact("b")]]
+    let call = 0
+    const scripted = createScriptedDb("pg", (op) => (op.kind === "select" ? pages[call++]! : { rowCount: 0 }))
+    const retention = createDrizzlePgOutboxTableRetention(scripted.db as never, pgOutbox, { delivery: state({}) })
+    for (let i = 0; i < 4; i++) await retention.prune({ olderThanMs: 1, limit: 2 })
+    const wheres = scripted.ops.filter((op) => op.kind === "select").map((op) => op.where!.sql)
+    expect(wheres[0]).not.toContain("\"id\" >")
+    expect(wheres[1]).toContain("\"outbox\".\"id\" > $")
+    expect(wheres[2]).toContain("\"outbox\".\"id\" > $")
+    expect(wheres[3]).not.toContain("\"id\" >")
+    expect(scripted.ops.filter((op) => op.kind === "select")[1]!.where!.params.slice(1)).toEqual(["1970-01-01 00:00:00.000123+00", "1970-01-01 00:00:00.000123+00", "b"])
+    // The resume point is the exact text of the timestamp, cast back in SQL: a Date would drop the microseconds.
+    expect(wheres[1]).toContain("::timestamp")
+  })
+
   it("uses a custom delivery key, and requires one without an idempotencyScope column", async () => {
     const bare = pgTable("outbox", { id: pgText("id"), tenant: pgText("tenant"), createdAt: timestamp("created_at") })
     expect(() => createDrizzlePgOutboxTableRetention({} as never, bare, { delivery: state({}) })).toThrow(new ConfigurationError("PostgreSQL outbox table retention requires an idempotencyScope column or a deliveryKey option"))

@@ -4,11 +4,11 @@ import { afterAll, beforeAll, describe } from "vitest"
 import { drizzle } from "drizzle-orm/mysql2"
 import { createDrizzleMySqlOutboxTableRetention, createMySqlOutboxStore } from "@xonava/adapters/drizzle-mysql"
 import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { OUTBOX_RETENTION_SCOPE, defineOutboxTableRetentionScenarios } from "../shared/outboxTableRetention.js"
 import { applyShippedMySqlMigrations, mysqlPoolFor } from "./frameworkMigrations.js"
 
-const DATABASE = "framework_df_outbox_retention"
+const DATABASE = uniqueMySqlDatabase("outbox_retention")
 // The table is the shipped one: the reference migrations applied to a database of its own, mapped with the adapter's Drizzle schema.
 const { outbox } = createMySqlFrameworkSchema()
 

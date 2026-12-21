@@ -16,6 +16,9 @@ sections first, then the notes for every version between your current release an
   - [Rolling deployment order](#rolling-deployment-order)
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
+  - [Upgrading to 0.9.0: from 0.8.x](#upgrading-to-090-from-08x)
+  - [Upgrading to 0.9.0: settings](#upgrading-to-090-settings)
+  - [Upgrading to 0.9.0: cache keys and invalidation](#upgrading-to-090-cache-keys-and-invalidation)
   - [Upgrading to 0.8.0: workflow definition pinning](#upgrading-to-080-workflow-definition-pinning)
   - [Upgrading to 0.7.0: strict effect typing](#upgrading-to-070-strict-effect-typing)
   - [Upgrading to 0.6.1: D1 guard row retention](#upgrading-to-061-d1-guard-row-retention)
@@ -75,6 +78,12 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0012_workflow_children.sql`           | Yes (0.8.0, opt-in; the schema version check lists it); adds `parent_id`, `child_key`, `depth`, `settle_pending_at` and `root_id` to `workflows` with a unique key on (`parent_id`, `child_key`) and an index on `settle_pending_at` (the workflow store reads and writes them on every commit); apply it after `0011` |
 | MySQL      | `0014_workflow_children.sql`           | Yes (0.8.0, opt-in; the schema version check lists it); adds `parent_id`, `child_key`, `depth`, `settle_pending_at`, `root_id`, `tree_size` and `has_children` (set when an instance starts its first child; the cancel cascade skips the gap-locking scan by `parent_id` for instances that never had one) to `workflows` with a unique key and an index (instant column adds on MySQL 8.0.12 or later); apply it once, after `0013` |
 | D1         | `0013_workflow_children.sql`           | Yes (0.8.0, opt-in; the schema version check lists it); adds `parent_id`, `child_key`, `depth`, `settle_pending_at_ms` and `root_id` to `framework_workflows` with a unique index and two indexes; apply it once, after `0012` |
+| PostgreSQL | `0013_indexes_and_retention.sql`       | Yes (0.9.0; the schema version check lists it); indexes only (`job_executions`, audit, idempotency, jobs, outbox, delivery records, workflows, temporal snapshots, sequences); `CREATE INDEX IF NOT EXISTS`, so it is safe to rerun; apply it before 0.9.0 starts (build large tables with `CONCURRENTLY` by hand if you cannot take the lock) |
+| MySQL      | `0015_indexes_and_retention.sql`       | Yes (0.9.0; the schema version check lists it); adds keys and three virtual generated columns on `atomic_records` (`record_state`, `record_published_at`, `record_processed_at`; the delivery prune reads them); the `ALTER`s cannot be guarded, so apply it once, after `0014` |
+| D1         | `0014_indexes_and_retention.sql`       | Yes (0.9.0; the schema version check lists it); indexes only, `IF NOT EXISTS`; apply it once, after `0013` |
+| PostgreSQL | `0014_dispatch_indexes.sql`            | Yes (0.9.0; the schema version check lists it); indexes only: `jobs_claim_idx` (the claim order over claimable jobs) and a partial `<table>_due_idx` on the inbox and outbox delivery records (what `listDue` reads); `CREATE INDEX IF NOT EXISTS`, safe to rerun; apply it after `0013` and before 0.9.0 starts (build large tables with `CONCURRENTLY` by hand if you cannot take the lock) |
+| MySQL      | `0016_dispatch_indexes.sql`            | Yes (0.9.0; the schema version check lists it); adds the virtual `jobs.claimable` column with `jobs_claim_idx`, and the virtual `atomic_records.record_next_attempt_at` column with `atomic_records_due_idx`; the `ALTER`s cannot be guarded, so apply it once, after `0015` |
+| D1         | `0015_dispatch_indexes.sql`            | Yes (0.9.0; the schema version check lists it); indexes only, `IF NOT EXISTS`; apply it once, after `0014` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -258,6 +267,30 @@ time zone tables loaded.
 ## Upgrade notes by version
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
+
+### Upgrading to 0.9.0: from 0.8.x
+
+0.9.0 is a minor release: five defaults change and six migrations are new. Do the steps in this order.
+
+1. **Apply the migrations before any 0.9 instance starts** (see [Apply the migrations first](#apply-the-migrations-first)): PostgreSQL `0013_indexes_and_retention.sql` and `0014_dispatch_indexes.sql`, MySQL `0015` and `0016`, D1 `0014` and `0015`. A compiled plan reaches READY only after the schema version check, which lists them. They add indexes (and virtual generated columns on MySQL); on a large PostgreSQL table, create the indexes with `CONCURRENTLY` by hand.
+2. **Offset list totals are bounded.** `rowCount` stops at `totalCap` (10 000) and `rowCountCapped` is `true` when more rows matched; an offset page deeper than `maxOffset` (10 000) is refused with a `Fix:` that points to cursor pagination. To restore 0.8, set `pagination: { strategy: "offset", total: "exact" }` on the entity (or `pagination: { total: "exact" }` in `CRUD()`) and raise `maxOffset` (or `queryLimits.maxOffset`).
+3. **A repository behind a list route needs `countUpTo(filter, limit)`.** The PostgreSQL, MySQL and D1 repositories have it; a test double or custom repository must add it, or the route must use `total: "exact"` without `maxCount`.
+4. **Search is prefix by default.** `term%` replaces `%term%`, a search text must be at least `queryLimits.minSearchChars` (2) characters, and an entity may declare at most `queryLimits.maxSearchableColumns` (3) `searchableColumns` or fail at startup. To restore 0.8, set `searchStrategy: { kind: "contains" }` and raise the limits, or move to `searchStrategy: { kind: "fullText", portKey }` with the generated full-text index.
+5. **Caches start cold and invalidate finer.** See [cache keys and invalidation](#upgrading-to-090-cache-keys-and-invalidation); `cache: { invalidation: "entity+scope" }` restores the tenant-wide tag.
+6. **The authority-gap warning is periodic.** It runs every `authorityGapCheckIntervalMs` (5 minutes); `0` checks on every tick, as in 0.8.
+7. Everything else (settings, projection pushdown, the dispatcher `concurrency`, new retention prunes, `appendMany`, `listDue`) is opt-in or keeps today's value; see [settings](#upgrading-to-090-settings) and the [changelog](../../CHANGELOG.md).
+
+### Upgrading to 0.9.0: settings
+
+Nothing to change. Every limit the performance audit named as hard-coded is now a setting with the 0.8 value as its default; see the [performance settings reference](../reference/performance-settings.md) for each name, default and range. A value outside its range fails at startup with a `Fix:` message, so a typo never reaches a request.
+
+### Upgrading to 0.9.0: cache keys and invalidation
+
+- **Caches start cold.** Cache tags and generation-qualified keys change (a list tag and a per-row tag are new), so every cached page misses once after the upgrade. Old generation rows are never read again.
+- **A write retires less, where that is provably safe.** A create retires the entity's cached lists; an update or delete retires the lists and the written row's detail, and the tenant-wide `scope` tag is not advanced, but only for an entity whose cached reads provably depend on its own rows alone: no `include` allowlist, no `projectResult` or other function in `crud.list` / `crud.detail`, no full-text search strategy, and an ABAC bundle whose conditions are well formed and name only the entity's columns. Every other entity, and any case the framework cannot tell, keeps the old tenant-wide behaviour with no change on your side. Set `cache: { invalidation: "entity" }` or `"entity+scope"` to override the rule either way.
+- **Anything that advances the entity's own cache tag** (`cache.tag`, tenant-encoded) still retires every cached read of that entity.
+- **`InMemoryCacheAdapter` namespaces.** Rate-limit buckets and nonces no longer count against `maxEntries`; they have `maxRateLimitEntries` and `maxNonceEntries` (default 10 000 each). Size `maxEntries` for pages alone.
+- A custom `CacheAdapter` may add `getTagGenerations(tags)` to answer all generations in one call; without it the cache reads one tag per call.
 
 ### Upgrading to 0.8.0: workflow definition pinning
 

@@ -3,7 +3,7 @@ import { testAuthority } from "../../execution/__tests__/authorityFixtures"
 import {
   MAX_WORKFLOW_CHILDREN_PER_PARENT, MAX_WORKFLOW_CHILDREN_PER_STEP, MAX_WORKFLOW_CHILD_TREE_SIZE, assertNoLiveChildrenAtCompletion, MAX_WORKFLOW_CHILD_DEPTH, WorkflowChildError, assertIssuedWorkflowChildPlan, assertStartableWorkflowId,
   assertWellFormedChildStarts, assertWorkflowChildPlanAdmissible, assertWorkflowSignalDeliverable, buildWorkflowChildResult, canListWorkflowChildren, childOutcome,
-  isIssuedWorkflowChildPlan, isWorkflowChildSignalName, planWorkflowChildren, resolveWorkflowChildLimits, settleWorkflowChildren, supportsWorkflowChildren, workflowChildId,
+  isIssuedWorkflowChildPlan, isWorkflowChildSignalName, planWorkflowChildren, resolveWorkflowChildLimits, resolveWorkflowChildSettle, settleWorkflowChildren, supportsWorkflowChildren, workflowChildId,
   workflowChildKeyOfSignalName, workflowChildSignalName,
 } from "../childWorkflows"
 import { defineWorkflow } from "../workflowDefinition"
@@ -233,6 +233,56 @@ describe("child workflows: settlement", () => {
     const { store: s } = store([])
     for (const limit of [1, 1000, 50]) expect(await settleWorkflowChildren(s, { limit })).toEqual({ settled: 0, skipped: 0 })
     for (const limit of [0, 1001, 1.5, Number.NaN]) await expect(settleWorkflowChildren(s, { limit })).rejects.toThrow("Workflow child settle limit must be an integer from 1 to 1000")
+  })
+  describe("concurrency", () => {
+    const child = (parent: string, key: string) => instance({ id: `wfchild:${parent}:${key}`, parentId: parent, childKey: key })
+    function slowStore(rows: WorkflowInstance[], failOn?: string) {
+      let inFlight = 0
+      let peak = 0
+      const log: string[] = []
+      const store = {
+        listUnsettledChildren: async () => rows,
+        deliverSignal: async (delivery: { id: string }) => {
+          inFlight++; peak = Math.max(peak, inFlight)
+          await new Promise((resolve) => setTimeout(resolve, 5))
+          inFlight--
+          if (delivery.id === failOn) throw new Error("delivery failed")
+          log.push(`deliver:${delivery.id}`)
+          return { delivered: true, duplicate: false }
+        },
+        markChildSettled: async (id: string) => { log.push(`mark:${id}`) },
+      } as never
+      return { store, log, peak: () => peak }
+    }
+    const rows = [child("p1", "a"), child("p1", "b"), child("p2", "a"), child("p2", "b"), child("p3", "a")]
+    it("settles different parents side by side and one parent's children in order", async () => {
+      const h = slowStore(rows)
+      expect(await settleWorkflowChildren(h.store, { concurrency: 3 })).toEqual({ settled: 5, skipped: 0 })
+      expect(h.peak()).toBe(3)
+      for (const parent of ["p1", "p2"]) expect(h.log.filter((entry) => entry.includes(`:${parent}:`))).toEqual([`deliver:wfchild:${parent}:a`, `mark:wfchild:${parent}:a`, `deliver:wfchild:${parent}:b`, `mark:wfchild:${parent}:b`])
+    })
+    it("settles one at a time by default", async () => {
+      const h = slowStore(rows)
+      await settleWorkflowChildren(h.store)
+      expect(h.peak()).toBe(1)
+      expect(h.log).toEqual(rows.flatMap((row) => [`deliver:${row.id}`, `mark:${row.id}`]))
+    })
+    it("stops starting parents after a failure, rethrows it, and leaves the failed child unmarked", async () => {
+      const h = slowStore([child("p1", "a"), child("p2", "a"), child("p3", "a")], "wfchild:p1:a")
+      await expect(settleWorkflowChildren(h.store, { concurrency: 1 })).rejects.toThrow("delivery failed")
+      expect(h.log).toEqual([])
+    })
+    it("validates the concurrency at its bounds", async () => {
+      const h = slowStore([])
+      for (const concurrency of [1, 64]) expect(await settleWorkflowChildren(h.store, { concurrency })).toEqual({ settled: 0, skipped: 0 })
+      for (const concurrency of [0, 65, 1.5, Number.NaN]) await expect(settleWorkflowChildren(h.store, { concurrency })).rejects.toThrow("Workflow child settle concurrency must be an integer from 1 to 64")
+    })
+    it("resolves the dispatcher's settle options with defaults and fails closed", () => {
+      expect(resolveWorkflowChildSettle({})).toEqual({ limit: 50, concurrency: 1 })
+      expect(resolveWorkflowChildSettle({ settleLimit: 1000, settleConcurrency: 64 })).toEqual({ limit: 1000, concurrency: 64 })
+      for (const bad of [{ settleLimit: 0 }, { settleLimit: 1001 }, { settleLimit: 1.5 }]) expect(() => resolveWorkflowChildSettle(bad)).toThrow(/settleLimit/)
+      for (const bad of [{ settleConcurrency: 0 }, { settleConcurrency: 65 }, { settleConcurrency: 1.5 }]) expect(() => resolveWorkflowChildSettle(bad)).toThrow(/settleConcurrency/)
+    })
   })
   it("asks the store for the limit it was given, defaulting to 50", async () => {
     const limits: number[] = []

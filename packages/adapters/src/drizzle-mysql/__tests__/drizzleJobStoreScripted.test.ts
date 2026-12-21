@@ -120,11 +120,13 @@ describe("MySQL job store: claiming", () => {
       if (call.sql.startsWith("SELECT id,attempt,worker_id")) return []
       if (call.sql.startsWith("SELECT j.*")) return [jobRow({ id: "a" }), jobRow({ id: "b" }), jobRow({ id: "c" })]
       if (call.sql.startsWith("UPDATE")) return header(call.params[3] === "c" ? 0 : 1)
-      return [jobRow({ id: String(call.params[0]), status: "running", attempt: 1, worker_id: "w" })]
+      // One read-back of every claimed row, by id.
+      return (call.params[0] as string[]).map((id) => jobRow({ id, status: "running", attempt: 1, worker_id: "w" }))
     })
     const store = new DrizzleMySqlJobStore(scripted.pool as never)
     const claimed = await store.claimDue({ workerId: "w", leaseDurationMs: 1_000, limit: 5, requester: system, now: RUN_AT })
     expect(claimed.map((job) => job.id)).toEqual(["a", "b"])
+    expect(scripted.calls.filter((c) => c.sql.startsWith("SELECT * FROM")).map((c) => c.params)).toEqual([[["a", "b"]]])
     expect(scripted.events).toEqual(["begin", "commit", "release"])
     expect(scripted.calls.find((c) => c.sql.startsWith("SELECT j.*"))!.params).toEqual(["system", RUN_AT, RUN_AT, 5])
   })

@@ -9,7 +9,7 @@ import { CRUD, type CrudRuntime } from "@xonava/adapters/http"
 import type { FrameworkAdapterDeps, FrameworkRequestNormalization } from "@xonava/adapters/server"
 import type { CompiledRouteBinding } from "@xonava/core/bootstrap"
 import {
-  createAbacBundle,
+  createAbacBundleCache,
   defineAbacModule,
   evaluatePredicate,
   type AbacPolicy,
@@ -101,13 +101,17 @@ export const policyProvider: AbacPolicyProvider = {
   },
 }
 
+// One cache for the application: the policy provider is asked on every call, so a changed policy takes effect at once, and
+// the bundle is built once per distinct policy set, context and catalog.
+const bundles = createAbacBundleCache()
+
 export const adapterDeps: FrameworkAdapterDeps = {
   assertValidCsrf: () => undefined,
   // CRUD writes require an Idempotency-Key and a transaction-integrated idempotency port. Use your database's store in production.
   createIdempotencyPort: inMemoryIdempotencyPort,
   async resolveAbacBundle({ moduleKey, context }) {
     if (context.scope.kind !== "platform") return null
-    return createAbacBundle({
+    return bundles.create({
       provider: policyProvider,
       mode: "platform",
       moduleKey,
@@ -247,6 +251,7 @@ export function inMemoryAnnouncements(seed: Announcement[]) {
   const repository = {
     findById: async (id: string) => rows.get(id) ?? null,
     findOneWhere: async (filter: PredicateNode) => select(filter)[0] ?? null,
+    countUpTo: async (filter: PredicateNode | undefined, limit: number) => Math.min(select(filter).length, limit),
     findMany: async ({ filter }: { filter?: PredicateNode }) => ({ rows: select(filter), rowCount: select(filter).length, page: 1, pageSize: 20 }),
     insert: async (row: Announcement) => { rows.set(row.id, { ...row }); return { ...row } },
     update: async (id: string, patch: Partial<Announcement>) => {

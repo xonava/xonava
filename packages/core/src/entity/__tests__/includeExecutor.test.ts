@@ -74,6 +74,17 @@ describe("prepareIncludes and attach", () => {
     expect(requests.map((request) => request.keys.length)).toEqual([INCLUDE_KEYS_PER_QUERY, 1])
   })
 
+  it("includeLimits.keysPerQuery and pageSize lower the chunk and page size, and each chunk still counts as a lookup", async () => {
+    const parents = Array.from({ length: 5 }, (_, index) => ({ id: `u${index}`, orgId: `o${index}` }))
+    const { reader, requests } = memoryReader(data)
+    await run(["org"], parents, reader, includeGraph({ limits: { keysPerQuery: 2, pageSize: 7 } }))
+    expect(requests.map((request) => request.keys.length)).toEqual([2, 2, 1])
+    const paged = memoryReader({ ...data, post: [] })
+    await run(["posts"], [users[0]!], paged.reader, includeGraph({ limits: { pageSize: 7 } }))
+    expect(paged.requests.map((request) => request.pageSize)).toEqual([7])
+    await expect(run(["org"], parents, memoryReader(data).reader, includeGraph({ limits: { keysPerQuery: 1, maxQueries: 4 } }))).rejects.toThrow(/lookups/)
+  })
+
   it("pages a lookup until a short page, and counts every page against the lookup budget", async () => {
     const manyPosts = Array.from({ length: 5 }, (_, index) => ({ id: `p${index}`, tenantId: "t1", authorId: "u1", title: "t" }))
     const { reader, requests } = memoryReader({ ...data, post: manyPosts }, { pageSize: 2 })
@@ -255,5 +266,85 @@ describe("a reader that breaks its contract is never trusted", () => {
   it("refuses a to-one relation that matches more than one row", async () => {
     const duplicated = memoryReader({ organization: [{ id: "o1", name: "a" }, { id: "o1", name: "b" }] })
     await expect(prepare(duplicated.reader)).rejects.toThrow(/more than one row/)
+  })
+})
+
+describe("include concurrency (includeLimits.concurrency)", () => {
+  const slowReader = (inner: AuthorizedIncludeReader, track: { inFlight: number; peak: number }): AuthorizedIncludeReader => ({
+    authorize: (target) => inner.authorize(target),
+    readPage: async (request) => {
+      track.inFlight += 1
+      track.peak = Math.max(track.peak, track.inFlight)
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      try { return await inner.readPage(request) } finally { track.inFlight -= 1 }
+    },
+  })
+  const attachWith = async (concurrency: number, paths: string[], reader: AuthorizedIncludeReader) => {
+    const graph = includeGraph({ limits: { concurrency } })
+    return run(paths, users, reader, graph)
+  }
+
+  it("reads sibling relations one at a time by default and together when it is raised, with identical rows and the same lookups", async () => {
+    const sequential = { inFlight: 0, peak: 0 }
+    const parallel = { inFlight: 0, peak: 0 }
+    const a = memoryReader(data)
+    const b = memoryReader(data)
+    const one = await attachWith(1, ["org", "posts"], slowReader(a.reader, sequential))
+    const four = await attachWith(4, ["org", "posts"], slowReader(b.reader, parallel))
+    expect(sequential.peak).toBe(1)
+    expect(parallel.peak).toBe(2)
+    expect(JSON.stringify(four)).toBe(JSON.stringify(one))
+    expect(Object.keys(four[0]!)).toEqual(Object.keys(one[0]!))
+    expect(b.requests.map((request) => request.node.name).sort()).toEqual(a.requests.map((request) => request.node.name).sort())
+  })
+
+  it("never has more siblings in flight than the limit, and still returns the sequential result for nested includes", async () => {
+    const track = { inFlight: 0, peak: 0 }
+    const m = memoryReader(data)
+    const nested = await attachWith(2, ["org", "posts", "posts.author"], slowReader(m.reader, track))
+    expect(track.peak).toBeLessThanOrEqual(2)
+    expect(JSON.stringify(nested)).toBe(JSON.stringify(await attachWith(1, ["org", "posts", "posts.author"], memoryReader(data).reader)))
+  })
+
+  it("runs exactly `concurrency` siblings together when there are more siblings than the limit, with sequential rows", async () => {
+    const paths = ["org", "org2", "posts"]
+    const sequential = JSON.stringify(await attachWith(1, paths, memoryReader(data).reader))
+    for (const [limit, expectedPeak] of [[2, 2], [3, 3], [8, 3]] as const) {
+      const track = { inFlight: 0, peak: 0 }
+      const result = await attachWith(limit, paths, slowReader(memoryReader(data).reader, track))
+      expect(track.peak).toBe(expectedPeak)
+      expect(JSON.stringify(result)).toBe(sequential)
+    }
+  })
+
+  it("stops starting siblings after one fails and still waits for those already started", async () => {
+    const started: string[] = []
+    let live = 0
+    const reader: AuthorizedIncludeReader = {
+      authorize: () => undefined,
+      readPage: async (request) => {
+        started.push(request.node.name); live += 1
+        await new Promise((resolve) => setTimeout(resolve, 2))
+        live -= 1
+        if (request.node.name === "org") throw new Error("broken org")
+        return { rows: [], hasMore: false } as never
+      },
+    }
+    await expect(attachWith(2, ["org", "org2", "posts"], reader)).rejects.toThrow("broken org")
+    expect(live).toBe(0)
+    expect(started).toEqual(["org", "org2"])
+  })
+
+  it("keeps the query budget exact and fails with the error of the first relation in plan order", async () => {
+    const graph = includeGraph({ limits: { concurrency: 4, maxQueries: 1 } })
+    const m = memoryReader(data)
+    await expect(run(["org", "posts"], users, slowReader(m.reader, { inFlight: 0, peak: 0 }), graph)).rejects.toThrow(new ValidationError("include exceeds the maximum number of lookups"))
+    expect(m.requests.length).toBeLessThanOrEqual(1)
+    const broken: AuthorizedIncludeReader = { authorize: () => undefined, readPage: async (request) => { throw new Error(`broken ${request.node.name}`) } }
+    await expect(attachWith(4, ["org", "posts"], broken)).rejects.toThrow("broken org")
+  })
+
+  it("refuses a concurrency that is not a positive whole number or is above the ceiling", () => {
+    for (const bad of [0, -1, 1.5, 9]) expect(() => includeGraph({ limits: { concurrency: bad } })).toThrow(ConfigurationError)
   })
 })

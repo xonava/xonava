@@ -271,3 +271,25 @@ export function replayInboxRecord(record: InboxRecord, request: { requestedBy: D
   if (request.authority !== undefined) assertReplayAuthority(record, request.authority, request.requestedBy)
   return { ...withoutRetryTime(record), state: "pending", attempt: 0, replayGeneration: generation, claim: null, replay: { kind: "replayed", replayGeneration: generation, requestedAt: iso(request.now), requestedBy: request.requestedBy, reason: request.reason, ...(request.authority !== undefined ? { authority: request.authority } : {}) }, lastObservedAt: iso(request.now) }
 }
+
+/** Most records one due-discovery call returns. */
+export const MAX_DUE_DELIVERY_LIMIT = 1000
+
+/**
+ * Arguments of `listDue` on `OutboxStore` and `InboxPort`: the records a relay can claim now, oldest due first.
+ * Discovery is read-only; the relay then claims each record with `claim`, which stays the one atomic, fenced transition.
+ */
+export interface ListDueDeliveriesArgs {
+  /** How many records to return, 1 to `MAX_DUE_DELIVERY_LIMIT`. */
+  readonly limit: number
+  /** The instant "due" is judged at; defaults to the caller's clock. A record with no `nextAttemptAt` is due at any instant. */
+  readonly now?: Date
+}
+
+/** Validates `ListDueDeliveriesArgs` and returns the limit and the instant as the ISO string the records store `nextAttemptAt` in. */
+export function validateListDueDeliveries(args: ListDueDeliveriesArgs): { readonly limit: number; readonly nowIso: string } {
+  if (!Number.isSafeInteger(args.limit) || args.limit < 1 || args.limit > MAX_DUE_DELIVERY_LIMIT) throw new ConfigurationError(`Due-delivery discovery limit must be an integer from 1 to ${MAX_DUE_DELIVERY_LIMIT}. Fix: pass a limit in range.`)
+  const now = args.now ?? new Date()
+  if (!(now instanceof Date) || Number.isNaN(now.getTime())) throw new ConfigurationError("Due-delivery discovery `now` must be a valid Date. Fix: pass a valid Date or omit it.")
+  return { limit: args.limit, nowIso: now.toISOString() }
+}

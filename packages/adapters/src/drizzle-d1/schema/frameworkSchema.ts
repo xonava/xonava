@@ -7,7 +7,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, resolveFrameworkTableNames } from "../.
  * The D1 reference migrations (`migrations/d1/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children"])
+export const D1_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_assertion_retention", "0013_workflow_children", "0014_indexes_and_retention", "0015_dispatch_indexes"])
 
 /**
  * Default physical names of the D1 framework tables, as the reference migrations create them. The workflow, progress, record,
@@ -95,6 +95,9 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     rootId: text("root_id"),
   }, (t) => [
     index(`${names.workflows}_due_idx`).on(t.status, t.wakeAtMs, t.leaseExpiresAtMs, t.updatedAtMs),
+    index(`${names.workflows}_status_id_idx`).on(t.status, t.id),
+    index(`${names.workflows}_type_id_idx`).on(t.workflowType, t.id),
+    index(`${names.workflows}_status_updated_idx`).on(t.status, t.updatedAtMs),
     uniqueIndex(`${names.workflows}_parent_key_uq`).on(t.parentId, t.childKey).where(sql.raw("parent_id IS NOT NULL")),
     index(`${names.workflows}_root_idx`).on(t.rootId).where(sql.raw("root_id IS NOT NULL")),
     index(`${names.workflows}_settle_idx`).on(t.settlePendingAtMs).where(sql.raw("settle_pending_at_ms IS NOT NULL")),
@@ -154,7 +157,11 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     uniqueIndex(`${names.jobs}_idempotency_uq`).on(t.idempotencyScope, t.idempotencyKey),
     index(`${names.jobs}_due_idx`).on(t.status, t.nextAttemptAt, t.priority),
     index(`${names.jobs}_correlation_idx`).on(t.correlationId, t.runAt),
+    index(`${names.jobs}_completed_idx`).on(t.status, t.completedAt),
+    index(`${names.jobs}_list_idx`).on(t.scope, t.tenantId, t.id),
+    index(`${names.jobs}_list_status_idx`).on(t.scope, t.tenantId, t.status, t.id),
     index(`${names.jobs}_partition_head_idx`).on(t.partitionKey, t.scope, t.tenantId, t.status).where(sql.raw("partition_key IS NOT NULL")),
+    index(`${names.jobs}_claim_idx`).on(t.priority, t.runAt, t.id).where(sql.raw("status IN ('pending', 'retrying', 'running')")),
   ])
 
   const jobExecutions = sqliteTable(names.jobExecutions, {
@@ -166,7 +173,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     errorMessage: text("error_message"),
     startedAt: ms("started_at").notNull(),
     finishedAt: ms("finished_at").notNull(),
-  })
+  }, (t) => [index(`${names.jobExecutions}_job_idx`).on(t.jobId)])
 
   const schedules = sqliteTable(names.schedules, {
     id: text("id").primaryKey(),
@@ -218,7 +225,12 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     finalizerClaimExpiresAt: number("finalizer_claim_expires_at"),
     createdAt: number("created_at").notNull(),
     completedAt: number("completed_at"),
-  }, (t) => [uniqueIndex(`${names.idempotencyReceipts}_scope_key_uq`).on(t.scope, t.key)])
+  }, (t) => [
+    uniqueIndex(`${names.idempotencyReceipts}_scope_key_uq`).on(t.scope, t.key),
+    index(`${names.idempotencyReceipts}_completed_idx`).on(t.completedAt).where(sql.raw("status = 'completed'")),
+    index(`${names.idempotencyReceipts}_abandoned_idx`).on(t.createdAt).where(sql.raw("status = 'in-progress'")),
+    index(`${names.idempotencyReceipts}_finalizer_idx`).on(t.finalizerClaimExpiresAt).where(sql.raw("status = 'business-committed' AND pending_invalidations IS NOT NULL")),
+  ])
 
   // Carries the adapter-owned capability token: the `idempotency_assertions_ownership_fence` trigger of the reference migration is installed.
   // Guard rows (idempotency commits and `__mutation__` guards) are written with createdAtMs (0012) and pruned by the assertion retention.
@@ -230,7 +242,10 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     expectedAffectedRows: number("expected_affected_rows"),
     actualAffectedRows: number("actual_affected_rows"),
     createdAtMs: number("created_at_ms"),
-  }, () => [check(`${names.idempotencyAssertions}_check`, sql.raw("expected_affected_rows IS NULL OR expected_affected_rows = actual_affected_rows"))]), { idempotencyAssertionCapability: D1_IDEMPOTENCY_ASSERTION_CAPABILITY })
+  }, (t) => [
+    check(`${names.idempotencyAssertions}_check`, sql.raw("expected_affected_rows IS NULL OR expected_affected_rows = actual_affected_rows")),
+    index(`${names.idempotencyAssertions}_created_idx`).on(t.createdAtMs),
+  ]), { idempotencyAssertionCapability: D1_IDEMPOTENCY_ASSERTION_CAPABILITY })
 
   const auditRecords = sqliteTable(names.auditRecords, {
     id: text("id").primaryKey(),
@@ -244,7 +259,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     oldValue: text("old_value"),
     newValue: text("new_value"),
     metadata: text("metadata"),
-  })
+  }, (t) => [index(`${names.auditRecords}_created_idx`).on(t.createdAt)])
 
   const outboxEvents = sqliteTable(names.outboxEvents, {
     id: text("id").primaryKey(),
@@ -260,7 +275,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     provenance: text("provenance", { mode: "json" }),
     occurredAt: ms("occurred_at").notNull(),
     createdAt: ms("created_at").notNull().default(sql`CAST(unixepoch('subsec')*1000 AS INTEGER)`),
-  }, (t) => [uniqueIndex(`${names.outboxEvents}_scope_key_uq`).on(t.idempotencyScope, t.idempotencyKey)])
+  }, (t) => [uniqueIndex(`${names.outboxEvents}_scope_key_uq`).on(t.idempotencyScope, t.idempotencyKey), index(`${names.outboxEvents}_created_idx`).on(t.createdAt, t.id)])
 
   const tagGenerations = sqliteTable(names.tagGenerations, {
     tag: text("tag").primaryKey(),
@@ -276,13 +291,18 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     updatedAtMs: number("updated_at_ms").notNull(),
   })
 
-  const recordTable = (name: string) => sqliteTable(name, {
+  // The delivery prune reads `state` and one time field of the JSON record; the index spells the expressions the prune spells.
+  const recordTable = (name: string, timeField: "processedAt" | "publishedAt") => sqliteTable(name, {
     recordKey: text("record_key").primaryKey(),
     record: text("record").notNull(),
     revision: number("revision").notNull().default(0),
-  })
-  const inboxRecords = recordTable(names.inboxRecords)
-  const outboxDeliveryRecords = recordTable(names.outboxDeliveryRecords)
+  }, (t) => [
+    index(`${name}_${timeField === "processedAt" ? "processed" : "published"}_idx`).on(sql`json_extract(record, '$.state')`, sql.raw(`json_extract(record, '$.${timeField}')`)),
+    // Due discovery: oldest-due first among the not-yet-terminal states.
+    index(`${name}_due_idx`).on(sql`COALESCE(json_extract(record, '$.nextAttemptAt'), '')`, t.recordKey).where(sql.raw("json_extract(record, '$.state') IN ('pending', 'retry_scheduled')")),
+  ])
+  const inboxRecords = recordTable(names.inboxRecords, "processedAt")
+  const outboxDeliveryRecords = recordTable(names.outboxDeliveryRecords, "publishedAt")
 
   const leaseRecords = sqliteTable(names.leaseRecords, {
     resourceKey: text("resource_key").primaryKey(),
@@ -332,6 +352,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
   }, (t) => [
     primaryKey({ columns: [t.scopeId, t.entityType, t.entityId, t.revision] }),
     check(`${names.temporalSnapshots}_revision_check`, sql.raw("revision >= 0")),
+    index(`${names.temporalSnapshots}_occurred_idx`).on(t.occurredAtMs),
   ])
 
   const sequences = sqliteTable(names.sequences, {
@@ -342,6 +363,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
   }, (t) => [
     primaryKey({ columns: [t.scopeId, t.name, t.period] }),
     check(`${names.sequences}_value_check`, sql.raw("value > 0")),
+    index(`${names.sequences}_name_period_idx`).on(t.name, t.period),
   ])
 
   const schemaVersion = sqliteTable(names.schemaVersion, {

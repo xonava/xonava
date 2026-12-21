@@ -1,4 +1,4 @@
-import { Miniflare } from "miniflare"
+import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { is, SQL } from "drizzle-orm"
 import { getTableConfig, SQLiteSyncDialect, type SQLiteTable } from "drizzle-orm/sqlite-core"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
@@ -51,7 +51,7 @@ async function catalogShapes(db: D1): Promise<Record<string, TableShape>> {
     for (const index of indexes) {
       const indexSql = String((await all(db, "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", index.name))[0]?.sql ?? "")
       const where = /\sWHERE\s(.*)$/is.exec(indexSql)?.[1]
-      indexShapes.push({ name: String(index.name), unique: Number(index.unique) === 1, columns: (await all(db, `PRAGMA index_info('${String(index.name)}')`)).map((column) => String(column.name)), where: where === undefined ? null : normalizeSqlExpression(where) })
+      indexShapes.push({ name: String(index.name), unique: Number(index.unique) === 1, columns: (await all(db, `PRAGMA index_info('${String(index.name)}')`)).filter((column) => column.name !== null).map((column) => String(column.name)), where: where === undefined ? null : normalizeSqlExpression(where) })
     }
     const keys = await all(db, `PRAGMA foreign_key_list('${table}')`)
     shapes.push([table, {
@@ -76,7 +76,7 @@ function drizzleShapes(tables: readonly SQLiteTable[]): Record<string, TableShap
         generated: null, identity: null,
       }])),
       uniques: sortedRecord(config.indexes.filter((index) => index.config.unique).map((index) => [index.config.name, index.config.columns.map((column) => (column as { name: string }).name)])),
-      indexes: sortedRecord(config.indexes.filter((index) => !index.config.unique).map((index) => [index.config.name, { columns: index.config.columns.map((column) => (column as { name: string }).name), where: index.config.where ? normalizeSqlExpression(render(index.config.where)) : null }])),
+      indexes: sortedRecord(config.indexes.filter((index) => !index.config.unique).map((index) => [index.config.name, { columns: index.config.columns.flatMap((column) => typeof (column as { name?: unknown }).name === "string" ? [(column as { name: string }).name] : []), where: index.config.where ? normalizeSqlExpression(render(index.config.where)) : null }])),
       checks: sortedRecord(config.checks.map((check) => { const value = normalizeSqlExpression(render(check.value)); return [value, value] })),
       foreignKeys: sortedRecord(config.foreignKeys.map((key) => {
         const reference = key.reference()
@@ -90,7 +90,7 @@ function drizzleShapes(tables: readonly SQLiteTable[]): Record<string, TableShap
 const missingTable = `D1 framework schema version table xonava_schema_version is missing, so the schema version cannot be verified (missing: ${D1_FRAMEWORK_MIGRATIONS.join(", ")}). Fix: apply the reference migrations.`
 
 describe("D1 framework schema matches the shipped reference migrations", () => {
-  const mf = new Miniflare({ modules: true, script: "export default { fetch() { return new Response(null) } }", compatibilityDate: "2025-09-01", d1Databases: { DB: "framework-schema", VERSIONS: "framework-schema-version" } })
+  const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: "export default { fetch() { return new Response(null) } }", compatibilityDate: "2025-09-01", d1Databases: { DB: "framework-schema", VERSIONS: "framework-schema-version" } }))
   let db: D1
   let versions: D1
   let skipped: string[] = []

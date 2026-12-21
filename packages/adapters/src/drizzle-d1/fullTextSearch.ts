@@ -1,0 +1,20 @@
+import type { SQL } from "drizzle-orm"
+import type { SearchPort } from "@xonava/core/query"
+import { createFullTextSearchPort, driverRows, fullTextSearchIndexSql, prefixSearchIndexSql, type FullTextIndexOptions, type FullTextPortOptions, type FullTextSearchEntity } from "../drizzle-shared/fullTextSearch"
+
+export type { FullTextIndexOptions, FullTextPortOptions, FullTextSearchEntity }
+
+/**
+ * A `SearchPort` over the full-text index that {@link d1FullTextIndexSql} creates, for an entity with
+ * `searchStrategy: { kind: "fullText", portKey }`. Pass it to CRUD() as `searchPorts`. It returns the keys of the matching rows only:
+ * the list reads those rows under its own structural, ABAC and caller filters, so the port widens nothing.
+ */
+export function createD1FullTextSearchPort(db: { all(query: SQL): Promise<unknown> }, entity: FullTextSearchEntity, options: FullTextPortOptions): SearchPort {
+  return createFullTextSearchPort("sqlite", entity, async (query) => driverRows(await db.all(query)), options)
+}
+
+/** The statements that create the full-text index the port reads (see `fullTextSearchIndexSql`). */
+export const d1FullTextIndexSql = (entity: FullTextSearchEntity, options: FullTextIndexOptions): string[] => fullTextSearchIndexSql("sqlite", entity, options)
+
+/** The statements that create the index a prefix search (`term%`) over `fields` needs. */
+export const d1PrefixSearchIndexSql = (entity: FullTextSearchEntity, options: Pick<FullTextIndexOptions, "fields" | "schema">): string[] => prefixSearchIndexSql("sqlite", entity, options)

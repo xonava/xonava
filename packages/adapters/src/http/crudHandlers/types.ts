@@ -83,13 +83,14 @@ export interface AuditConfig {
   includeValues?: boolean
   readAudit?: boolean
   fieldClassification?: import("@xonava/core/events").AuditFieldClassifications
+  valueLimits?: import("@xonava/core/events").AuditValueLimits
   required?: boolean
   auditGuarantee?: "atomic" | "durable" | "best-effort"
   requiredStateSemantics?: "committed-state"
 }
 export type ListDefaults = { sortColumn?: string; sortDesc?: boolean }
 export type ListPaginationConfig =
-  | { strategy: "offset" }
+  | ({ strategy: "offset" } & import("./listTotals").ListTotalsSettings)
   | { strategy: "cursor"; integrity: CursorIntegrityPort; uniqueFields: readonly string[]; nullableFields?: readonly string[]; maxCursorBytes?: number; /** Opt-in cursor lifetime in milliseconds; issued cursors then carry an integrity-protected expiry. */ cursorTtlMs?: number; /** Set by `CRUD()`: `page` and `pageSize` are refused outright on the route, even without a cursor (a direct handler user keeps the lenient default). */ refuseOffsetParameters?: boolean }
 export type OptimisticConcurrencyConfig<TRow extends SelectableRow> = {
   versionField?: keyof TRow & string
@@ -132,7 +133,7 @@ export interface CrudOptions<
   entity: EntityDescriptor<TRow>
   entityScope?: EntityScopeDefinition
   policy: CapabilityCheckConfig
-  cache: { enabled?: boolean; tag: string; keyPrefix: string }
+  cache: { enabled?: boolean; tag: string; keyPrefix: string; invalidation?: "entity" | "entity+scope" }
   getCacheAdapter: () => Promise<CacheAdapter>
   getRateLimitStore?: () => Promise<import("@xonava/core/rate-limit").RateLimitStore>
   createPersistence: (context: RequestContext) => PersistenceProvider
@@ -147,11 +148,15 @@ export interface CrudOptions<
   searchableColumns?: string[]
   queryLimits?: EntityQueryLimitsWithBytes
   searchStrategy?: import("@xonava/core/entity").EntitySearchStrategy
+  /** The provider a `fullText` searchStrategy reads its matching keys from. */
+  searchPort?: import("@xonava/core/query").SearchPort
   filterableColumns?: string[]
   sortableColumns?: string[]
   filterFieldMeta?: Record<string, FilterFieldMeta>
   listDefaults?: ListDefaults
   pagination?: ListPaginationConfig
+  /** Declared by the entity: how the list reads rows under an ABAC bundle (projection pushdown). Absent: full rows. */
+  list?: import("@xonava/core/entity").EntityListReadConfig
   optimisticConcurrency?: OptimisticConcurrencyConfig<TRow>
   /**
    * Generic-update settings. `protectedFields` reserves entity fields for
@@ -217,9 +222,11 @@ export type CrudShared<
   writeRuntimeCapabilities: RuntimeCapabilities
   invalidateTags?: (
     validated: ScopedFrameworkValidatedContext,
-    context: RequestContext
+    context: RequestContext,
+    bundle: import("../../server").AbacBundle | null
   ) => string[] | Promise<string[]>
-  buildReadTags: (context: RequestContext) => string[]
+  /** The tags a cached read depends on; a detail read passes the row id. */
+  buildReadTags: (context: RequestContext, id?: string, bundle?: import("../../server").AbacBundle | null) => string[]
   resolveDefaultSort: () =>
     import("@xonava/core/query").SortSpec[] | undefined
   enforceReadRateLimit: (

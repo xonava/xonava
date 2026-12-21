@@ -303,7 +303,7 @@ describe("MySQL atomic record backend", () => {
     const result = await backend.transact<string>(key, ((...args: unknown[]) => { seen = args; return { record: { n: 2 }, result: "done" } }) as never)
     expect(result).toBe("done")
     expect(scripted.calls.map((call) => [call.sql, call.params])).toEqual([
-      ["INSERT IGNORE INTO `app`.`atomic_records`(record_key,record,revision) VALUES(?,NULL,0)", ["the-key"]],
+      // An existing row is locked first; the placeholder insert that used to precede this read now happens only when the lock finds no row (4 statements became 3).
       ["SELECT record FROM `app`.`atomic_records` WHERE record_key=? FOR UPDATE", ["the-key"]],
       ["SELECT CAST(TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(3)) DIV 1000 AS UNSIGNED) now", []],
       ["UPDATE `app`.`atomic_records` SET record=?,revision=revision+1 WHERE record_key=?", ['{"n":2}', "the-key"]],
@@ -327,7 +327,7 @@ describe("MySQL atomic record backend", () => {
     let current: unknown = "unset"
     expect(await new MySqlAtomicRecordBackend(recovered.pool as never, "atomic_records", () => "k").transact(key, ((value: unknown) => { current = value; return { record: {}, result: 7 } }) as never)).toBe(7)
     expect(current).toBeNull()
-    expect(recovered.calls.filter((call) => call.sql.startsWith("INSERT IGNORE"))).toHaveLength(2)
+    expect(recovered.calls.filter((call) => call.sql.startsWith("INSERT IGNORE"))).toHaveLength(1)
     const gone = createScriptedMySqlPool(responder(undefined))
     const transition = vi.fn()
     await expect(new MySqlAtomicRecordBackend(gone.pool as never, "atomic_records", () => "k").transact(key, transition as never)).rejects.toThrow("Atomic-record row could not be locked")

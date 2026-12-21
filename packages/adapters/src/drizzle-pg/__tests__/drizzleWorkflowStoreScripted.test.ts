@@ -70,21 +70,22 @@ describe("PostgreSQL workflow store: reads and claims", () => {
 })
 
 describe("PostgreSQL workflow store: commit", () => {
-  it("commits a plain transition inside a transaction with the fence in both statements", async () => {
+  it("commits a plain transition with one UPDATE that carries the whole fence and a live lease, outside a transaction", async () => {
     const { store, calls, events } = build((call) => (matches(call, "FOR UPDATE") ? { rows: [{}], rowCount: 1 } : { rows: [], rowCount: 1 }))
     expect(await store.commit(fence, instance({ failure: { code: "F", message: "m", step: "s", phase: "execute", attempt: 1, at: NOW } }))).toBe(true)
-    expect(calls.map((c) => c.sql.trim().split(/\s+/)[0])).toEqual(["BEGIN", "SELECT", "UPDATE", "COMMIT"])
-    const update = calls[2]!
+    expect(calls.map((c) => c.sql.trim().split(/\s+/)[0])).toEqual(["UPDATE"])
+    expect(calls[0]!.sql).toContain("AND revision=$13 AND lease_expires_at>clock_timestamp()")
+    const update = calls[0]!
     expect(update.params.slice(0, 3)).toEqual([1, "running", "charge"])
     expect(update.params).toEqual(expect.arrayContaining(["wf1", "w1", "tok", 3]))
     expect(update.params[13]).toContain('"code":"F"')
     expect(update.params[14]).toBeNull()
-    expect(events.at(-1)).toBe("release")
+    expect(events).not.toContain("release")
   })
 
   it("rolls back and reports false when the fence no longer matches", async () => {
     const { store, calls } = build(() => ({ rows: [], rowCount: 0 }))
-    expect(await store.commit(fence, instance())).toBe(false)
+    expect(await store.commit(fence, instance({ status: "succeeded" }))).toBe(false)
     expect(calls.map((c) => c.sql.trim().split(/\s+/)[0])).toEqual(["BEGIN", "SELECT", "ROLLBACK"])
   })
 
@@ -115,11 +116,12 @@ describe("PostgreSQL workflow store: commit", () => {
   it("rolls back and rethrows when a statement fails, tolerating a failing rollback", async () => {
     const boom = new Error("update failed")
     const { store, events } = build((call) => { if (matches(call, "UPDATE public.workflows")) throw boom; return { rows: [{}], rowCount: 1 } })
-    await expect(store.commit(fence, instance())).rejects.toBe(boom)
+    const waiting = instance({ status: "waiting", waitingSignal: "go", wakeAt: null })
+    await expect(store.commit(fence, waiting)).rejects.toBe(boom)
     expect(events).toContain("ROLLBACK")
     expect(events.at(-1)).toBe("release")
     const noRollback = build((call) => { if (matches(call, "FOR UPDATE")) return { rows: [{}], rowCount: 1 }; if (call.sql.startsWith("ROLLBACK")) throw new Error("rollback failed"); throw boom })
-    await expect(noRollback.store.commit(fence, instance())).rejects.toBe(boom)
+    await expect(noRollback.store.commit(fence, waiting)).rejects.toBe(boom)
   })
 })
 
@@ -143,8 +145,11 @@ describe("PostgreSQL workflow store: signals and cancellation", () => {
   it("consumes the oldest receipt and wakes an instance waiting for that name", async () => {
     const { store, calls } = build(delivery({ status: "waiting", wake_at: null, waiting_signal: "go", revision: 4 }))
     expect(await store.deliverSignal(signal)).toEqual({ delivered: true, duplicate: false })
-    expect(calls.find((c) => matches(c, "SET consumed_at"))!.params).toEqual(["wf1", "go", 5])
-    expect(calls.find((c) => matches(c, "SET status='pending'"))!.params).toEqual(["wf1", "s1"])
+    // One statement consumes the receipt and wakes the instance.
+    const wake = calls.filter((c) => matches(c, "SET consumed_at"))
+    expect(wake).toHaveLength(1)
+    expect(wake[0]!.params).toEqual(["wf1", "go", 5])
+    expect(matches(wake[0]!, "SET status='pending'")).toBe(true)
   })
 
   it("does not wake an instance waiting for another name or on a timer", async () => {
@@ -157,19 +162,24 @@ describe("PostgreSQL workflow store: signals and cancellation", () => {
 
   it("reports unknown instances, duplicate ids, terminal instances and lost insert races", async () => {
     expect(await build(delivery(null)).store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: false })
-    expect(await build(delivery({ status: "running", revision: 1 }, { duplicateId: true })).store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: true })
+    // A live instance's duplicate is found by the insert's conflict key (no lookup first); a terminal instance's still answers as a duplicate.
+    expect(await build(delivery({ status: "failed", revision: 1 }, { duplicateId: true })).store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: true })
     expect(await build(delivery({ status: "failed", revision: 1 })).store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: false })
     expect(await build(delivery({ status: "running", revision: 1 }, { inserted: 0 })).store.deliverSignal(signal)).toEqual({ delivered: false, duplicate: true })
   })
 
-  it("looks the id up per instance by default and across every instance, under an advisory lock, for global dedupe", async () => {
+  it("looks a duplicate up per instance only for a terminal instance, and across every instance under an advisory lock for global dedupe", async () => {
     const state = { status: "running", wake_at: null, waiting_signal: null, revision: 1 }
     const plain = build(delivery(state))
     await plain.store.deliverSignal(signal)
-    const scoped = plain.calls.find((c) => matches(c, "SELECT 1 FROM public.workflow_signals"))!
+    // Per instance the insert's conflict key is the duplicate check: no lookup, no lock.
+    expect(plain.calls.some((c) => matches(c, "SELECT 1 FROM public.workflow_signals"))).toBe(false)
+    expect(plain.calls.some((c) => matches(c, "pg_advisory_xact_lock"))).toBe(false)
+    const terminal = build(delivery({ ...state, status: "succeeded" }))
+    await terminal.store.deliverSignal(signal)
+    const scoped = terminal.calls.find((c) => matches(c, "SELECT 1 FROM public.workflow_signals"))!
     expect(scoped.sql).toContain("AND instance_id=$2")
     expect(scoped.params).toEqual(["s1", "wf1"])
-    expect(plain.calls.some((c) => matches(c, "pg_advisory_xact_lock"))).toBe(false)
     const global = build(delivery(state))
     await global.store.deliverSignal({ ...signal, dedupe: "global" })
     const lookup = global.calls.find((c) => matches(c, "SELECT 1 FROM public.workflow_signals"))!

@@ -3,9 +3,9 @@ import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzleMySqlJobStore, DrizzleMySqlScheduleStore, DrizzleMySqlWorkflowStore } from "@xonava/adapters/drizzle-mysql"
 import { createJobRegistry, dispatchDueJobs, type JobExecutionContext } from "@xonava/core/execution"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import {
-  applyMySqlByteExactIdentifiersMigration, applyMySqlDurableExecutionAuthorityMigration, applyMySqlJobPartitionHeadIndexMigration, applyMySqlJobScopeKeyMigration,
+  applyMySqlByteExactIdentifiersMigration, applyMySqlDurableExecutionAuthorityMigration, applyMySqlJobPartitionHeadIndexMigration, applyMySqlJobScopeKeyMigration, applyMySqlJobClaimOrderMigration,
   applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration, applyMySqlSignalBufferingMigration,
   applyMySqlQuarantineAndRetentionMigration, applyMySqlWorkflowChildrenMigration, applyMySqlWorkflowSignalScopeMigration, readMySqlMigrationStatements,
 } from "../../fixtures/mysql/bootstrap.js"
@@ -18,7 +18,7 @@ import { runAuthorityScenarios, tenantRequester, type AuthorityBackend } from ".
 
 // Own database: other suites share this server. It is built at 0009 (every reference migration before 0010), seeded with rows from
 // before the migration, and 0010 is applied on top.
-const DATABASE = "framework_authority_it"
+const DATABASE = uniqueMySqlDatabase("authority_it")
 const LEGACY_TENANT = "pre-0010-tenant"
 
 async function openDatabase(name: string): Promise<Pool> {
@@ -45,6 +45,7 @@ describe("MySQL durable execution authority (migration 0010)", () => {
     await applyMySqlScheduleNextRunNullableMigration(pool)
     await applyMySqlJobPartitionHeadIndexMigration(pool)
     await applyMySqlJobScopeKeyMigration(pool)
+    await applyMySqlJobClaimOrderMigration(pool)
     await applyMySqlByteExactIdentifiersMigration(pool)
     await applyMySqlSchemaVersionMigration(pool)
     await applyMySqlScheduleFailureCountMigration(pool)

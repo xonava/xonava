@@ -242,6 +242,7 @@ None at present.
   - A predicate literal, a cursor value, a semantic atomic-batch command value, an ABAC policy literal and an
     audit or outbox image carry the encoded form, not the domain value. Repositories take and return the domain form.
   - A relation `localKey`, a primary key, tenant, version, soft-delete and entity-scope field cannot be a codec field.
+  - List search defaults to a prefix match since 0.9; `searchStrategy: { kind: "contains" }` restores substring and reads the whole table. A prefix match is served by an index only if you create it (`*PrefixSearchIndexSql`; PostgreSQL needs `text_pattern_ops` unless the column uses the `C` collation; MySQL and D1 compare under the column's collation, and D1 only for BINARY text). Full-text search reads only the best `maxResults` (default 100) matches, so it does not page through every match and reports no exact total; a search term is refused below `minSearchChars` (2) and across more than `maxSearchableColumns` (3) columns. A full-text index covers one fixed field set: a caller denied search on one of its fields is refused, not searched on fewer. MySQL full-text uses the server's minimum token size and stop words; PostgreSQL uses the `simple` configuration unless you choose one; D1 needs FTS5 and its virtual table, which is not part of an export.
   - `searchableColumns` never accepts a codec field; `contains`, `startsWith`, `endsWith`, `isEmpty`, `isNotEmpty`,
     `isTrue`, `isFalse`, `includesAny` and `includesAll` are refused on one. `eq`, `neq` and `in` need
     `preserves.equality`; `gt`, `gte`, `lt`, `lte` and `between`, and sorts and cursor pagination, need `preserves.order`.
@@ -259,11 +260,15 @@ None at present.
   framework's `FORBIDDEN` and `CAPABILITY_REQUIRED` for every authenticated route, and an application error with a
   custom code is a 400 (`PublicBusinessError`) unless the handler answers another status itself. Examples are checked
   against the schema at generation, not against a running handler.
-- **List totals are opt-in.** Offset pagination returns `rowCount` only when the plan sets `includeTotal: true`;
-  cursor pages never carry a total (use `pageInfo.hasNextPage` and `pageInfo.hasPreviousPage`). Repositories may
-  offer `countUpTo(filter, limit)`, and the HTTP list handler uses it to check `queryLimits.maxCount` with a
-  bounded probe before the page query. Offset responses keep `rowCount`; cursor responses omit it. A plan-constrained
-  repository passes the real total through and omits it when its re-check drops a row.
+- **List totals are bounded by default.** Since 0.9 an offset list reports a bounded total: `rowCount` is at most
+  `pagination.totalCap` (default 10 000) and `rowCountCapped` is `true` when more rows matched, so a count above the cap is a
+  lower bound, not the figure. `total: "exact"` restores the full count (a `COUNT(*)`, which grows with the table);
+  `total: "none"` runs no count and reports `pageInfo.hasNextPage`. An offset page deeper than `pagination.maxOffset`
+  (default 10 000 rows) is refused, so deeper reads need cursor pagination. At the repository, offset pagination returns
+  `rowCount` only when the plan sets `includeTotal: true`; cursor pages never carry a total. A list that needs a bounded
+  count needs a repository with `countUpTo(filter, limit)` (all three shipped adapters have it) and is refused without it.
+  `queryLimits.maxCount` shares that one count, and it still probes under `total: "none"` because it bounds the result. A
+  plan-constrained repository passes the real total through and omits it when its re-check drops a row.
 - **List cursors** do not expire unless the entity's cursor `pagination` sets the opt-in `cursorTtlMs` (or the list handler is built with it).
 - **Idempotency scopes have one encoding.** Since 0.5.0 every idempotency scope (HTTP writes, tenant-scoped port checks,
   atomic-batch commits, the job stores) starts with the execution scope id, `fscope:v1:...`; the `tenant:N:` form is no
@@ -291,6 +296,12 @@ None at present.
   or whose replication threads are stopped. A promoted read inside a transaction whose source is not among the read
   model's sources is refused, not read from a replica. Replica routing is not part of the certificate sets (see
   [Certification scope](#certification-scope)).
+- **Workflow, temporal and sequence retention (0.9).** `workflowInstanceRetentionPrune`, `temporalRetentionPrune` and
+  `sequenceRetentionPrune` are runner prunes only; like the audit, idempotency and inbox prunes they have no admin or CLI action.
+  Only finished workflow instances older than the window (at least 24 hours) are deleted, with their signals, once their children are gone.
+  Temporal pruning keeps heads and one snapshot per resource; an as-of read before that snapshot returns "no history", not an error.
+  A pruned sequence period restarts at 1 if it is allocated again, so keep at least two periods and never prune a `never` reset.
+  The job prune sweeps `job_executions` orphans only after a batch that deleted jobs, so a leftover orphan waits for the next deleting batch.
 - **Outbox table retention.** Outbox table rows are deleted only once the delivery store reports
   their event published, so keep that retention shorter than the delivery-record retention.
 
@@ -303,6 +314,57 @@ None at present.
   a definition whose relation types TypeScript can infer or that carries them as explicit type arguments; a definition
   declared with explicit row type arguments alone needs the override type argument on the read (see
   [typed relations](spec/relations.md#typed-relations)).
+
+### Authorization and the operation pipeline (0.9)
+
+- **One bundle per module per request.** The CRUD handlers share the first `resolveAbacBundle` answer for a request context and module, so a host that returned different bundles within one request now sees one call, and the write transaction no longer asks the host (a second pool connection) when the pre-transaction check already did. The response read back after a commit asks again, because the write may have changed policies. A failed resolution is not remembered. The sharing is by the identity of the request context; a host that wants a bundle fresh for every use must resolve it outside `resolveAbacBundle`.
+- **`createAbacBundleCache` keeps the policy fetch exact.** It asks the provider on every call and keys on the content it returned, so a changed policy is seen at once; it does not skip the fetch. The key is a SHA-256 over the canonical JSON of the policies, context, catalog, mode and time, so its cost grows with their size (once per call, instead of the normalisation, compilation, three clones and the digest). Input that is not canonical JSON is built uncached. The cache is per process and bounded (`maxEntries`, default 64).
+- **Per-bundle derived data is cached on the verified bundle only.** The action scope, its simplified form, the policies of an action and the ordered field-read policies are computed once per verified (deep-frozen) bundle. A bundle that is not verified, and a policy list that is not a verified bundle's, is never cached.
+- **Frozen predicates take the fast paths.** `in` lists become sets and the depth check is measured once only for frozen predicate nodes and frozen lists (a verified bundle's are). A predicate or list that is not frozen is evaluated as before.
+- **Definitions are validated once.** `createOperation` and `defineReadModel` register what they validated; handing the frozen result back is not validated again, while a copy or a spread is. An object a definition holds that the framework does not own (a class instance, for example) is shared, not frozen, and its later changes are not re-checked on a run.
+- **Rule evaluation is still linear in the rules.** Windows are parsed once and a rule whose top-level equality cannot hold is skipped before its predicate is evaluated, but there is no inverted index; `trace: "none"` removes the per-rule trace from the result (the default stays `"full"`).
+- **Left as it was.** The plan-constrained repository still proves every stored row's durable round trip for the recheck (skipping it would change a refusal), and masking still computes the HMAC per masked value. The 10 000-node caps on plans and definitions are unchanged.
+
+### Round trips and transactions (0.9)
+
+- **Create and update answer from the written row; proven identical to a re-read.** `integration/shared/writeResponseParity.ts` runs on PostgreSQL, MySQL and D1: masked and omitted fields, field-read overrides, database defaults, a generated column, a clock timestamp, the version, a tenant scope and an excluding scope give byte-identical responses either way; a row the scopes do not admit is always read back. Create and update responses carry no `include` relations, so that case does not arise.
+- **`OutboxSink.appendMany` stages a whole operation's records at once.** The pipeline uses it when the sink has it (the shipped PostgreSQL, MySQL and D1 sinks do) and appends record by record otherwise. A batch is one multi-row insert plus at most one read for the rows the insert skipped (a replay, or a repeat inside the batch), with the fingerprint check `append` applies to each. D1 splits a batch under its 100-parameter statement limit. A record that fails validation now fails before any record of its batch is written; inside the operation's transaction the outcome is the same, because a failure rolls the transaction back. Audit entries that use the durable guarantee travel in the same batch as outbox records; a plain audit sink still writes one entry.
+- **`deleteWhere` takes an opt-in `maxRows`.** A positive integer deletes at most that many matching rows per call and `deletedCount` says whether to call again; absent, every match is deleted as before. PostgreSQL no longer ships the deleted rows back, only their keys.
+- **Outbox table prune resumes where it stopped.** Each call examines the oldest `limit` rows after the last one the previous call examined (the position is kept in memory per prune instance), so a backlog of undelivered rows at the head no longer hides the deliverable rows behind it. A call that reaches the end starts the next sweep at the oldest row, and a process restart starts there too; a row that is published behind the position is found on the next sweep. A page of old rows is checked with one delivery read (`OutboxStore.getMany`, optional; the shipped stores have it) instead of one read per row. On PostgreSQL the position is the exact `created_at` text, because a JavaScript `Date` would drop its microseconds.
+- **Atomic delivery-record transitions take fewer statements.** PostgreSQL: lock the row and read the clock in one statement, insert the placeholder only for a key never seen before (6 statements became 4). MySQL: lock first, insert the placeholder only when the lock finds no row (4 became 3). D1 already ran its transition as one batch. Required-history job transitions on PostgreSQL clear the claim token in the one update (5 statements became 4). D1 `insert` returns the stored row with `INSERT ... RETURNING` (2 statements became 1). MySQL has no `RETURNING`, so its insert still reads the row back.
+- **`lagProbeTtlMs` shares a replica lag probe (opt-in).** `createPgReplicationLagPort(db, clock, { lagProbeTtlMs })` and the MySQL equivalent reuse one lag reading for that many milliseconds and share one probe between reads that overlap. The default is 0, a probe per read. A reused reading keeps its observation time and the read adds the time since then, so the lag a bounded-stale read proves never drops below the real lag; the cost is that a replica which caught up shows its old lag until the window ends.
+- **`includeLimits.concurrency` reads sibling relations together (opt-in).** Default 1, ceiling 8. The rows and the budgets are the same for any value; on a failure the relations already started finish and the first in plan order reports its error. It does not help inside a single transaction connection.
+- **Cursor pages compute their binding digests together,** and the route digest once per handler. The cursors are byte-identical to before.
+- **Cursor pages compare a row value where the database uses the index for it.** On PostgreSQL and D1 a cursor page whose sort columns share one direction, with no explicit NULL placement and no NULL cursor value, filters on `(a, b, id) > (?, ?, ?)` (`<` for descending or a previous page), each side the exact expression the single-column comparison and the sort use; the rows are the same as the OR-of-AND form's. Anything else (mixed directions, NULL placement, a bound the single-column compiler answers specially such as a fraction against an integer column, a NaN-capable float column, an unknown field) keeps the OR-of-AND form. MySQL 8 plans the row form as an index scan with a filter, not a range, so MySQL keeps the OR form.
+- **A create or update response comes from the row the write returned when the scopes provably admit it.** The structural and read scopes are evaluated on that row with the core evaluator (the normative semantics); a `TRUE` skips the second read in the writing transaction, anything else (a scope that does not admit it, an evaluator error, another id) reads back exactly as before, so a row outside the caller's read scope still answers the acknowledgement. An update reads its row before the write only when an ABAC before-image or a version comparison needs it; otherwise the single-row UPDATE answers "not found" itself. A single-row update whose filter pins the primary key skips the candidate lookup on PostgreSQL and D1 (a primary key is unique, so the lookup could only repeat the UPDATE's filter). MySQL keeps its candidate lookup and read-back.
+- **A plain workflow commit is one statement.** On PostgreSQL and MySQL a step that starts no child, waits for no signal and does not end the instance (so closes no receipt and cancels no descendant) is one UPDATE carrying the owner, token, revision and a live lease (D1 already ran it as one). Signal delivery to a live instance relies on the insert's unique key for the duplicate (a terminal instance and global dedupe still look first), and PostgreSQL consumes the receipt and wakes the instance in one statement. The PostgreSQL schedule claim reads its winners from the claim UPDATE's `RETURNING` (a zero-length lease still wins nothing).
+- **`includeLimits.keysPerQuery` and `includeLimits.pageSize`** (default and ceiling 100, the repository's limits) set the keys per `in` lookup and the related rows per page; lower values send more, smaller statements, each counted in `maxQueries`.
+- **Not done in 0.9.** (1) Request bodies are still parsed before authentication, because the CSRF and body-check order is specified and tested (TM8) and moving it changes which error a refused caller sees; it needs a decision on that order. (2) MySQL create, update and claims keep their read-backs and per-row statements (no `RETURNING`), and the D1 and MySQL schedule claims keep their statement counts. (3) Canonical JSON still takes its passes.
+
+### Settings (0.9)
+
+- **One reference table.** Every performance setting, its default, where it is set and what it bounds is in [performance settings](reference/performance-settings.md). A setting that is not set changes nothing, and a bad value fails when the entity, operation, store or adapter is built, with a `Fix:` message.
+- **New settings:** `includeLimits.keysPerQuery` and `pageSize` (lower only: the ceiling is the repository's own limit), `audit.valueLimits` (`maxNodes`, `maxDepth`) on an entity or operation, read-model `maxIndexedRows` (lower only), `deadLetterSweepLimit` on the three job stores, `deliveryCheckConcurrency` on outbox table retention, `sweepBatch` on `InMemoryCacheAdapter` and `InMemoryRateLimitStore`, and `maxTagMembers` on `KvCacheAdapter`.
+- **Fixed on purpose.** Canonical JSON limits (part of the format version), cache key, tag and part limits (backing stores cap keys themselves), the authorization snapshot and definition node caps (a fail-closed guard), and the predicate evaluation depth. The table lists each with its reason.
+- **Audit truncation is silent.** A value past `audit.valueLimits` becomes `"[truncated]"`, as it always did past the old fixed limits; raising the limits makes the record larger, so size the audit table for it.
+
+### Cache (0.9)
+
+- **Single-flight is per process.** One `CacheService` per adapter and mode serves every CRUD read and invalidation, so concurrent misses of one key in one process run one resolver. Different processes still each resolve a miss; it is an optimization, never a correctness mechanism.
+- **Invalidation is per entity and per row only where it is provable.** Narrow invalidation applies only when the framework can prove that a cached read depends on nothing but the entity's own rows: no `include` allowlist, no `projectResult` or other function in `crud.list` / `crud.detail`, no full-text search strategy, and an ABAC bundle (if any) whose every policy condition is well formed and names only columns of the entity. Anything else, including a case it cannot tell, keeps the tenant-wide `scope` tag exactly as before. An explicit `cache.invalidation` always wins. Then a create retires the entity's cached lists and an update or delete retires the lists and that row's cached detail; reads of other entities and rows survive. An explicit `"entity"` is the author's assertion, not checked. A row id longer than 128 bytes, or not a string or number, has no tag of its own and retires every read of the entity.
+- **The second generation read after a hit stays on by default.** `CacheConfig.recheckOnHit: false` skips it; a hit is then as fresh as the request's start, which is what every caller who saw an invalidation complete can observe.
+- **Batched generation reads are optional on an adapter.** An adapter without `getTagGenerations` is read one tag per call. KV payload adapters and the in-memory adapter keep that path.
+- **The in-memory adapter's byte bound counts encoded UTF-16 units, not process memory.** `maxBytes` and `maxEntryBytes` bound cached pages only; rate-limit buckets and nonces are bounded by entry count in their own namespaces.
+- **KV still writes a revision beside each value.** Skipping it for keys that are never tag-deleted is not done.
+
+### Projection pushdown on ABAC lists (0.9, opt-in)
+
+- `list: { abacProjection: "pushdown" }` narrows the read only for a request that names `fields`; a list without `fields` reads every column, as before.
+- It applies to the offset and cursor list routes under an ABAC bundle. A route without a bundle already pushed `fields` down.
+- A `crud.list.projectResult` hook forces a full read unless the entity declares `list.projectResultReads`. A hook that reads a column it did not declare sees it missing (the rows carry the requested fields, the declared columns and the columns the read needs), so declare every column the hook reads.
+- The tenant field is always read (the tenant-scoped persistence verifies every row) and stripped from the response when it was not requested.
+- D1 bills by rows read, not columns, so pushdown does not change its bill; it still narrows decoding and transfer.
+- Making pushdown the default is decided after the parity evidence of 0.9 is in, not in 0.9.
 
 ## Jobs and schedules
 
@@ -329,8 +391,8 @@ None at present.
   [durable execution authority](spec/execution.md#durable-execution-authority-normative)). Rows that predate the `authority`
   column have `NULL`. The dispatchers never claim them: the job and workflow `claimDue` filter on a non-null authority, so your
   existing queue and in-flight workflows stay pending, untouched, rather than being dead-lettered or failed. There is no opt-in
-  (the 0.4 `legacyAuthority` option was removed in 0.5.0). The dispatcher logs a warning with the number of waiting rows on every
-  dispatch. To see them yourself:
+  (the 0.4 `legacyAuthority` option was removed in 0.5.0). The dispatcher logs a warning when it finds waiting rows: on a worker's first tick and then every `authorityGapCheckIntervalMs` (default 5 minutes, `0` for every tick). The
+  probe is bounded and stops at 1000 rows, so read the logged number as "at least" when it reaches 1000. To see them yourself:
   `SELECT count(*) FROM jobs WHERE authority IS NULL AND status IN ('pending','retrying')` (and the same on the workflows table
   for non-terminal statuses), or call `countWithoutAuthority()` on the stores. **Before upgrading to 0.5.0, drain them** by
   backfilling the column from a trusted source (the text `encodeDurableExecutionAuthority` produces, issued for the row's own

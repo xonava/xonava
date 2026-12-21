@@ -92,6 +92,17 @@ describe("list cursor bindings", () => {
     expect(response.status, await response.clone().text()).toBe(200)
   })
 
+  it("issues the same cursors on every request of one handler, and accepts them on it, and still binds the route per handler", async () => {
+    const handler = createListHandler(shared(entity("orders")))
+    const issue = async (query = "") => findEndCursor(JSON.parse(await (await handler(new Request(`https://example.test/items${query}`))).text()))!
+    const first = await issue()
+    expect(await issue()).toBe(first)
+    const next = await handler(new Request(`https://example.test/items?cursor=${first}`))
+    expect(next.status, await next.clone().text()).toBe(200)
+    // Another handler (another entity) does not share the memoized route binding.
+    expect((await list(entity("invoices"), `?cursor=${first}`)).status).toBe(400)
+  })
+
   it("rejects a cursor replayed against another entity of the same module", async () => {
     const cursor = await endCursor(entity("orders"))
     expect((await list(entity("invoices"), `?cursor=${cursor}`)).status).toBe(400)
@@ -126,10 +137,10 @@ describe("list cursor bindings", () => {
   })
 
   it("rejects a cursor replayed with a different search term", async () => {
-    const first = await list(entity("orders"), `?filters=${search("a")}`)
+    const first = await list(entity("orders"), `?filters=${search("ab")}`)
     expect(first.status, await first.clone().text()).toBe(200)
     const cursor = findEndCursor(await first.json())
-    expect((await list(entity("orders"), `?filters=${search("b")}&cursor=${cursor}`)).status).toBe(400)
+    expect((await list(entity("orders"), `?filters=${search("bc")}&cursor=${cursor}`)).status).toBe(400)
   })
 })
 

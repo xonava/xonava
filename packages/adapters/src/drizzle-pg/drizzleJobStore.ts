@@ -1,4 +1,5 @@
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
+import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
 import { and, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lte, lt, ne, or, sql, asc, type AnyColumn, type SQL } from "drizzle-orm"
 import { ConfigurationError, ConflictError, FENCED_OUT, createFencingToken, fencingResource } from "@xonava/core/domain"
 import { coveringFence } from "../drizzle-shared/fencing"
@@ -25,7 +26,7 @@ import { pageFromRows } from "@xonava/core/domain"
 import { TERMINAL_JOB_STATUSES, validateJobPrune, type JobPruneRequest, type JobPruneResult, type JobRetentionPort } from "@xonava/core/execution"
 import { assertRequesterCanEnqueueScope, assertJobScopeCanEnqueue, assertDurableJob, assertDurableIdentifier, requesterJobScope, requesterTenantId, scheduleCorrelationId, CorruptJobMetadataError, JobIdempotencyConflictError } from "@xonava/core/execution"
 import { buildJobFingerprintInput, decodeStoredJobMaxAttempts, encodeStoredJobMaxAttempts, fingerprintJob, jobFingerprintMatches } from "@xonava/core/execution"
-import { assertAuthorityColumn, readStoredAuthority } from "../drizzle-shared/executionAuthority"
+import { AUTHORITY_GAP_PROBE_LIMIT, assertAuthorityColumn, readStoredAuthority } from "../drizzle-shared/executionAuthority"
 import { encodeEnqueueAuthority } from "@xonava/core/execution"
 import { decodePersistedJobFingerprint, decodePersistedJobScope, encodeJobScope, jobIdempotencyScope, readPersistedScopeKey, requesterIdempotencyScope } from "../drizzle-shared/jobScope"
 import { uuidv7 } from "uuidv7"
@@ -38,6 +39,8 @@ export interface DrizzleJobStoreConfig {
   jobsTable: AnyPgTable
   executionsTable: AnyPgTable
   executionHistory?: "best_effort" | "required"
+  /** Final-attempt jobs whose lease expired that one claim moves to dead_letter (default 100, 1 to 1000). A larger sweep clears a backlog faster and holds the claim longer. */
+  deadLetterSweepLimit?: number
   columnMap: {
     jobs: DrizzleColumnMap
     executions: DrizzleColumnMap
@@ -69,7 +72,7 @@ function pgText(value: string): string {
 }
 
 /** Most exhausted expired leases dead-lettered by one claimDue call; the rest wait for the next call. */
-const DEAD_LETTER_SWEEP_LIMIT = 100
+const DEFAULT_DEAD_LETTER_SWEEP_LIMIT = 100
 
 /** Stable, sanitized reason recorded when a final attempt's lease expires. */
 export const LEASE_EXPIRED_ON_FINAL_ATTEMPT = "Lease expired on final attempt"
@@ -146,6 +149,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
   ] as const
 
   private readonly jobs: DrizzleColumnMap
+  private readonly deadLetterSweepLimit: number
   private readonly executions: DrizzleColumnMap
 
   constructor(private readonly db: DrizzleSessionLike, config: DrizzleJobStoreConfig) {
@@ -154,6 +158,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     this.jobsTable = config.jobsTable
     this.executionsTable = config.executionsTable
     this.executionHistory = config.executionHistory ?? "best_effort"
+    this.deadLetterSweepLimit = resolveIntegerSetting({ name: "deadLetterSweepLimit", value: config.deadLetterSweepLimit, defaultValue: DEFAULT_DEAD_LETTER_SWEEP_LIMIT, min: 1, max: 1000 })
     if (this.executionHistory === "required" && typeof this.db.atomicJobTransition !== "function") {
       throw new ConfigurationError("executionHistory 'required' requires a session that provides atomicJobTransition")
     }
@@ -379,11 +384,12 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
       OR (${this.aliased(alias, j.status!)} = 'running' AND ${this.aliased(alias, j.attempts!)} < ${this.aliased(alias, j.maxAttempts!)} AND ${this.aliased(alias, j.leaseExpiresAt!)} < now()))`
     // queue-overlap serialization: at most one job of the same partition
     // (within the same scope and tenant) may be running at a time.
-    const noRunningSibling = sql`NOT EXISTS (SELECT 1 FROM ${this.jobsTable} sibling WHERE ${this.samePartition("sibling")} AND ${this.aliased("sibling", j.status!)} = 'running' AND ${this.aliased("sibling", j.leaseExpiresAt!)} > now())`
+    // A job with no partition key has no siblings (NULL never equals), so both checks are skipped for it instead of probing per row.
+    const noRunningSibling = sql`(${j.partitionKey!} IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.jobsTable} sibling WHERE ${this.samePartition("sibling")} AND ${this.aliased("sibling", j.status!)} = 'running' AND ${this.aliased("sibling", j.leaseExpiresAt!)} > now()))`
     // Only the head of each partition is a candidate, so a busy partition can
     // neither fill the LIMIT nor have two of its jobs claimed in one batch.
-    const isPartitionHead = sql`NOT EXISTS (SELECT 1 FROM ${this.jobsTable} ahead WHERE ${this.samePartition("ahead")} AND ${dueFor("ahead")}
-      AND (${this.aliased("ahead", j.priority!)}, ${this.aliased("ahead", j.runAt!)}, ${this.aliased("ahead", j.id!)}) < (${j.priority!}, ${j.runAt!}, ${j.id!}))`
+    const isPartitionHead = sql`(${j.partitionKey!} IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.jobsTable} ahead WHERE ${this.samePartition("ahead")} AND ${dueFor("ahead")}
+      AND (${this.aliased("ahead", j.priority!)}, ${this.aliased("ahead", j.runAt!)}, ${this.aliased("ahead", j.id!)}) < (${j.priority!}, ${j.runAt!}, ${j.id!})))`
     const eligible = and(due, ...(scope ? [scope] : []), noRunningSibling, isPartitionHead)
     // Row locks with SKIP LOCKED let concurrent claimers take disjoint batches.
     // ARRAY(subquery) is an uncorrelated InitPlan, so the locking LIMIT runs
@@ -406,7 +412,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
   private async deadLetterExhaustedLeases(scope: SQL | undefined): Promise<void> {
     const j = this.jobs
     const expired = and(eq(j.status!, "running"), lt(j.leaseExpiresAt!, sql`now()`), sql`${j.attempts!} >= ${j.maxAttempts!}`, ...(scope ? [scope] : []))
-    const rows = await this.db.select().from(this.jobsTable).where(expired).limit(DEAD_LETTER_SWEEP_LIMIT) as Record<string, unknown>[]
+    const rows = await this.db.select().from(this.jobsTable).where(expired).limit(this.deadLetterSweepLimit) as Record<string, unknown>[]
     for (const row of rows) {
       const token = uuidv7()
       const attempt = row.attempts as number
@@ -459,7 +465,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
   /**
    * Deletes up to `limit` terminal jobs whose `completedAt` is older than `completedTtlMs` by the database clock, then
    * their execution history. Jobs go first: a crash in between leaves only history rows without a job, which the
-   * bounded orphan sweep of the next call removes. ARRAY(...) runs the SKIP LOCKED subquery once, so the limit holds.
+   * bounded orphan sweep of the next call that deletes jobs removes. ARRAY(...) runs the SKIP LOCKED subquery once, so the limit holds.
    */
   async prune(request: JobPruneRequest): Promise<JobPruneResult> {
     const { completedTtlMs, limit } = validateJobPrune(request)
@@ -468,8 +474,12 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     const removed = await this.db.delete(this.jobsTable)
       .where(sql`${id} = ANY(ARRAY(SELECT ${id} FROM ${this.jobsTable} WHERE ${expired} LIMIT ${limit} FOR UPDATE SKIP LOCKED)) AND ${expired}`)
       .returning<{ id: string }>({ id })
-    if (removed.length > 0) await this.db.delete(this.executionsTable).where(inArray(this.execJobId, removed.map((row) => row.id)))
-    await this.db.delete(this.executionsTable).where(sql`${this.execId} = ANY(ARRAY(SELECT ${this.execId} FROM ${this.executionsTable} WHERE NOT EXISTS (SELECT 1 FROM ${this.jobsTable} WHERE ${id} = ${this.execJobId}) LIMIT ${limit}))`)
+    // The orphan sweep reads the execution history without an index that could serve it, so it runs only after a batch that deleted jobs
+    // (the only way a crash between the two deletes leaves orphans); an idle prune costs one indexed read of `jobs`.
+    if (removed.length > 0) {
+      await this.db.delete(this.executionsTable).where(inArray(this.execJobId, removed.map((row) => row.id)))
+      await this.db.delete(this.executionsTable).where(sql`${this.execId} = ANY(ARRAY(SELECT ${this.execId} FROM ${this.executionsTable} WHERE NOT EXISTS (SELECT 1 FROM ${this.jobsTable} WHERE ${id} = ${this.execJobId}) LIMIT ${limit}))`)
+    }
     return { deleted: removed.length }
   }
 
@@ -583,7 +593,9 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
 
   async countWithoutAuthority(args: { requester: GetJobByIdArgs["requester"] }): Promise<number> {
     if (!this.jobs.authority) return 0
-    const rows = await this.db.select({ waiting: sql<number>`count(*)` }).from(this.jobsTable).where(and(inArray(this.jobs.status!, ["pending", "retrying"]), isNull(this.jobs.authority), ...this.requesterFilters(args.requester))).limit(1)
+    // Bounded: the inner SELECT stops after AUTHORITY_GAP_PROBE_LIMIT rows, so the cost does not grow with the backlog.
+    const waiting = and(inArray(this.jobs.status!, ["pending", "retrying"]), isNull(this.jobs.authority), ...this.requesterFilters(args.requester))
+    const rows = await this.db.select({ waiting: sql<number>`count(*)` }).from(this.jobsTable).where(sql`${this.jobs.id!} IN (SELECT ${this.jobs.id!} FROM ${this.jobsTable} WHERE ${waiting} LIMIT ${AUTHORITY_GAP_PROBE_LIMIT})`).limit(1)
     return Number((rows[0] as { waiting?: unknown } | undefined)?.waiting ?? 0)
   }
 

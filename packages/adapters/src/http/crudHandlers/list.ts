@@ -1,4 +1,5 @@
-import { CacheService, buildKey, serializeCacheKeyPart } from "@xonava/core/cache"
+import { buildKey, serializeCacheKeyPart } from "@xonava/core/cache"
+import { applicationCacheService } from "../../cache/applicationCacheService"
 import { buildAuditRecord } from "@xonava/core/events"
 import { internalRepositoryForDescriptor } from "../../repository/dynamicRepository"
 import {
@@ -17,16 +18,18 @@ import {
   resolveFieldReadOverrides,
   type PredicateNode,
 } from "@xonava/core/domain"
-import { DEFAULT_MAX_QUERY_JSON_BYTES, filtersToPredicate, parseSortString } from "../filterInterop"
+import { DEFAULT_MAX_QUERY_JSON_BYTES, filtersToPredicate, parseSortString, searchTextOf, type FullTextMatches } from "../filterInterop"
 import { fingerprintJson } from "../idempotency"
 import { parseUniqueQueryParameters, resolveRequestMetadata } from "../requestBody"
 import { frameworkJson } from "../handleFrameworkCoreError"
 import { frameworkErrorResponse } from "../requestErrorReporter"
 import { assertDurablePredicate, assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
-import type { ReadSourceReport } from "@xonava/core/query"
+import { validateSearchRequest, validateSearchResult, type ReadSourceReport } from "@xonava/core/query"
 import { applyReadSourceHeaders, READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAMETER, resolveRequestedReadConsistency } from "./readConsistency"
 import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess } from "./publicRead"
+import { resolveListAbacProjection } from "./listAbacProjection"
 import { attachRequestedIncludes, prepareRequestedIncludes, resolveRequestedIncludes } from "./includes"
+import { assertOffsetDepth, boundedCounter, effectiveTotalMode, parseRequestedTotal, planListTotals, resolveListTotals, settleListTotals, TOTAL_PARAMETER } from "./listTotals"
 import { defaultListQuerySchema, type CrudOptions, type CrudShared, type ReadQuery, type SelectableRow } from "./types"
 import { assertCursorBinding, assertStableCursorSort, compileQueryBudget, decodeCursor, encodeCursor, validateQueryPlan, type CursorPageInfo, type CursorPayloadV1, type ProjectionSpec } from "@xonava/core/query"
 import {
@@ -42,12 +45,17 @@ import {
 
 type ListReadResult<TRow> = {
   rows: TRow[]
-  /** Offset pages only; cursor pages report `pageInfo.hasNextPage`/`hasPreviousPage` and never a total. */
+  /** Offset pages with a total; cursor pages and `total: "none"` pages report `pageInfo.hasNextPage`/`hasPreviousPage` and never a total. */
   rowCount?: number
+  /** A bounded total: `true` when more rows matched than `rowCount` counted. */
+  rowCountCapped?: boolean
   page: number
   pageSize: number
-  pageInfo?: CursorPageInfo
+  pageInfo?: CursorPageInfo | OffsetPageInfo
 }
+
+/** The paging state of an offset page that read no total: whether a page exists on either side. */
+type OffsetPageInfo = { kind: "offset"; hasNextPage: boolean; hasPreviousPage: boolean }
 
 function parseProjection(raw: string | undefined): ProjectionSpec | undefined {
   if (!raw) return undefined
@@ -59,6 +67,11 @@ function parseProjection(raw: string | undefined): ProjectionSpec | undefined {
 function applyProjection(row: SelectableRow, projection: ProjectionSpec | undefined): SelectableRow {
   if (!projection) return row
   return Object.fromEntries(projection.fields.filter(field => Object.hasOwn(row, field)).map(field => [field, row[field]]))
+}
+
+/** The sort fields of a resolved sort; undefined when the sort is invalid (the read then reports its own error and a full read is kept). */
+function safeSortFields(resolve: () => { field: string }[] | undefined): string[] | undefined {
+  try { return (resolve() ?? []).map((item) => item.field) } catch { return undefined }
 }
 
 const STALE_CURSOR_MESSAGE = "Cursor is no longer valid; restart from the first page"
@@ -120,7 +133,20 @@ export function createListHandler<
   // limits, which are enforced separately below; the strict plan budget is
   // compiled once from the budget keys only.
   const queryBudget = compileQueryBudget(queryLimits)
+  // A full-text list asks its SearchPort for the matching keys and reads only those rows, under the same structural, ABAC and
+  // caller predicates as any list. The keys travel as one `in` list, so the port may never return more than the plan allows.
+  const searchPort = options.searchStrategy?.kind === "fullText" ? options.searchPort : undefined
+  if (options.searchStrategy?.kind === "fullText") {
+    if (searchPort === undefined || searchPort.capability.portKey !== options.searchStrategy.portKey) {
+      throw new ConfigurationError(`The list of ${options.moduleKey} uses fullText search but no SearchPort "${options.searchStrategy.portKey}" is bound. Fix: pass it in CRUD() runtime searchPorts.`)
+    }
+    if (searchPort.capability.maxResults > queryBudget.maxInValues) {
+      throw new ConfigurationError(`SearchPort "${searchPort.capability.portKey}" may return ${searchPort.capability.maxResults} keys but one list plan allows ${queryBudget.maxInValues} values in a list. Fix: lower the port's maxResults, or raise queryLimits.maxInValues of the entity.`)
+    }
+  }
+  const totals = resolveListTotals(options.pagination?.strategy === "offset" ? options.pagination : undefined, queryLimits?.maxOffset)
   const consistencyRoute = readConsistencyRouteFor(options.readConsistency, "list", publicRoute)
+  let routeHashOfHandler: Promise<string> | undefined
   return async (request: Request): Promise<Response> => {
     let requestMetadata: ReturnType<typeof resolveRequestMetadata> | undefined
     try {
@@ -174,6 +200,13 @@ export function createListHandler<
       const effectiveSearchableColumns = effectiveAllowlist(options.searchableColumns, queryDenials?.search).filter((field) => !outsideProjection(field))
       const effectiveSortableColumns = effectiveAllowlist(options.sortableColumns, queryDenials?.sort).filter((field) => !outsideProjection(field))
       const defaultSortFields = (shared.resolveDefaultSort() ?? []).map((item) => item.field)
+      const resolveSort = (sorting: string | undefined) =>
+        parseSortString(sorting, {
+          allowedFields: effectiveSortableColumns,
+          ...(queryLimits?.maxSortJsonBytes !== undefined ? { maxBytes: queryLimits.maxSortJsonBytes } : {}),
+        }) ?? shared.resolveDefaultSort()
+      // Set once the query is final, before the cache key is built: the columns a pushed-down read fetches (undefined: a full read).
+      let abacReadSet: readonly string[] | undefined
       const rawQuery = parseUniqueQueryParameters(request)
       // `include` is not a list-query field: it is read here, validated against the route's allowlist, and kept out of
       // the (possibly strict) list-query schema.
@@ -183,6 +216,10 @@ export function createListHandler<
       const declaredConsistency = resolveRequestedReadConsistency(new URL(request.url).searchParams, consistencyRoute)
       delete rawQuery[READ_CONSISTENCY_PARAMETER]
       delete rawQuery[READ_MAX_LAG_PARAMETER]
+      // `total` lets a request lower the cost of its own page; it is read here and kept out of the (possibly strict) list-query schema.
+      const requestedTotal = parseRequestedTotal(rawQuery[TOTAL_PARAMETER])
+      delete rawQuery[TOTAL_PARAMETER]
+      const totalMode = effectiveTotalMode(totals.mode, requestedTotal)
       const listQuerySchema = options.validation?.listQuery ?? defaultListQuerySchema
       const parsed = listQuerySchema.parse(rawQuery) as Partial<ReadQuery>
       assertHttpPaginationParameters(rawQuery, options.pagination?.strategy ?? "offset", options.pagination?.strategy === "cursor" && options.pagination.refuseOffsetParameters === true)
@@ -254,6 +291,17 @@ export function createListHandler<
           ]
           let search: PredicateNode | undefined
           if (input.query.filters) {
+            let fullText: FullTextMatches | undefined
+            if (searchPort !== undefined) {
+              const text = searchTextOf(input.query.filters, effectiveSearchableColumns, queryLimits, options.searchStrategy)
+              // Only the columns this caller may search reach the provider; a denied column is never matched.
+              const searchRequest = { scope: requestContext.scope, text: text ?? "", fields: effectiveSearchableColumns, limit: searchPort.capability.maxResults, consistency: "strong" as const, signal: request.signal }
+              if (text !== undefined) {
+                validateSearchRequest(searchPort.capability, searchRequest)
+                const result = validateSearchResult(searchPort.capability, searchRequest, await searchPort.search(searchRequest))
+                fullText = { idField: entity.primaryKey ?? "id", ids: result.hits.map((hit) => hit.id) }
+              }
+            }
             search = filtersToPredicate(
               input.query.filters,
               effectiveSearchableColumns,
@@ -261,17 +309,14 @@ export function createListHandler<
               options.filterFieldMeta,
               queryLimits,
               options.searchStrategy,
+              fullText,
             )
             // A comparison the codec of a field does not preserve is the caller's to correct here: its entity declaration is fine.
             try { assertDurablePredicate(entity, search) } catch (error) { throw error instanceof ConfigurationError ? new ValidationError(error.message) : error }
           }
           const conjuncts = [...mandatory, ...(search ? [search] : [])]
           const filter: PredicateNode | undefined = conjuncts.length > 1 ? Predicate.and(...conjuncts) : conjuncts[0]
-          const sort =
-            parseSortString(input.query.sorting, {
-              allowedFields: effectiveSortableColumns,
-              ...(queryLimits?.maxSortJsonBytes !== undefined ? { maxBytes: queryLimits.maxSortJsonBytes } : {}),
-            }) ?? shared.resolveDefaultSort()
+          const sort = resolveSort(input.query.sorting)
           const cursorConfig = options.pagination?.strategy === "cursor" ? options.pagination : undefined
           let cursorPayload: CursorPayloadV1 | undefined
           let cursorBindings: Pick<CursorPayloadV1, "routeHash" | "queryHash" | "scopeHash" | "sortHash"> | undefined
@@ -287,13 +332,15 @@ export function createListHandler<
             // projection, consistency mode or security context. A public route adds its exposure to the route binding,
             // so a cursor of an authenticated route of the entity is never valid on the public one, and the other way round
             // (an authenticated route keeps the binding it always had, so the cursors it issued stay valid).
-            cursorBindings = {
-              routeHash: await fingerprintJson({ moduleKey: options.moduleKey, entity: { name: entity.name, namespace: entity.namespace ?? null }, route: "list", ...(publicRoute ? { exposure: "public" } : {}) }),
+            // The four digests do not depend on each other; the route one depends only on the handler, so it is computed once.
+            const [routeHash, queryHash, scopeHash, sortHash] = await Promise.all([
+              (routeHashOfHandler ??= fingerprintJson({ moduleKey: options.moduleKey, entity: { name: entity.name, namespace: entity.namespace ?? null }, route: "list", ...(publicRoute ? { exposure: "public" } : {}) })),
               // Bound to the class, not the bound: a client may keep paging while it changes `maxLagMs`.
-              queryHash: await fingerprintJson({ filters: input.query.filters ?? null, fields: input.query.fields ?? null, consistency: typeof input.query.consistency === "object" ? input.query.consistency.class : input.query.consistency ?? null }),
-              scopeHash: await fingerprintJson({ scopeId: requestContext.scopeId, cacheScopeKey: readScope.cacheScopeKey ?? null, securityDigest: abacBundle?.securityDigest ?? null }),
-              sortHash: await fingerprintJson(sort),
-            }
+              fingerprintJson({ filters: input.query.filters ?? null, fields: input.query.fields ?? null, consistency: typeof input.query.consistency === "object" ? input.query.consistency.class : input.query.consistency ?? null }),
+              fingerprintJson({ scopeId: requestContext.scopeId, cacheScopeKey: readScope.cacheScopeKey ?? null, securityDigest: abacBundle?.securityDigest ?? null }),
+              fingerprintJson(sort),
+            ])
+            cursorBindings = { routeHash, queryHash, scopeHash, sortHash }
             // Opt-in expiry: one clock read per request sets both the expiry on
             // issued cursors and the reference time used when decoding them.
             if (cursorConfig.cursorTtlMs !== undefined) {
@@ -322,30 +369,45 @@ export function createListHandler<
           if (requestedProjection && requestedProjection.fields.some(field => !isEntityField(field) || outsideProjection(field) || queryDenials?.filter.includes(field) || queryDenials?.search.includes(field) || queryDenials?.sort.includes(field))) throw new ValidationError("projection contains a forbidden, hidden, or non-queryable field")
           const repositoryProjection = requestedProjection && !abacBundle && typeof options.crud?.list?.projectResult !== "function"
             ? { fields: [...new Set([...requestedProjection.fields, ...(cursorConfig ? (sort ?? []).map(item => item.field) : [])])] }
-            : undefined
+            : abacReadSet ? { fields: [...abacReadSet] } : undefined
           const listRepository = internalRepositoryForDescriptor(operation.persistence, entity)
           const maxCount = queryLimits?.maxCount
-          if (maxCount !== undefined) {
-            // Bounded probe BEFORE the page query: at most maxCount + 1 rows are read, so an oversized result is
-            // rejected without running the page query or an unbounded COUNT. It counts the caller's filter only
-            // (never a cursor position), so the limit means the same on every page.
-            const matching = listRepository.countUpTo
-              ? await listRepository.countUpTo(filter, maxCount + 1)
-              : (await listRepository.findMany({ ...(filter ? { filter } : {}), pagination: { kind: "offset", page: 1, pageSize: 1, includeTotal: true } })).rowCount ?? 0
-            if (matching > maxCount) {
-              throw new ValidationError(`query result count exceeds the configured maximum of ${maxCount}`)
-            }
-          }
-          const raw = await listRepository.findMany({
+          const totalsArgs = { mode: totalMode, cap: totals.cap, maxCount, offsetPage: !cursorConfig }
+          const totalsPlan = planListTotals(totalsArgs)
+          // One bounded count at most: the total of a bounded or exact list, the `maxCount` guard and the total share it.
+          // It counts the caller's filter only (never a cursor position), so the limits mean the same on every page.
+          const countRows = totalsPlan.countLimit === undefined ? undefined : boundedCounter(listRepository, entity.name)
+          const counted = countRows && (() => countRows(filter, totalsPlan.countLimit!))
+          const readPage = () => listRepository.findMany({
             ...(filter ? { filter } : {}),
             ...(sort ? { sort } : {}),
             ...(repositoryProjection ? { projection: repositoryProjection } : {}),
             ...(input.query.consistency ? { consistency: input.query.consistency } : {}),
             pagination: cursorConfig
               ? { kind: "cursor", direction: cursorPayload?.direction ?? "after", ...(cursorPayload ? { values: cursorPayload.values } : {}), limit: input.query.limit ?? input.query.pageSize }
-              : { kind: "offset", page: input.query.page, pageSize: input.query.pageSize, includeTotal: true },
+              : { kind: "offset", page: input.query.page, pageSize: input.query.pageSize, ...(totalsPlan.repositoryTotal ? { includeTotal: true } : {}), ...(totalsPlan.probeNextPage ? { probeNextPage: true } : {}) },
           })
-          let pageInfo = raw.pageInfo?.kind === "cursor" ? raw.pageInfo : undefined
+          let matching: number | undefined
+          let raw: Awaited<ReturnType<typeof readPage>>
+          if (counted && maxCount !== undefined) {
+            // The guard comes first: an oversized result is refused without running the page query.
+            matching = await counted()
+            settleListTotals(totalsArgs, matching)
+            raw = await readPage()
+          } else if (counted) {
+            // Neither statement needs the other: the count and the page run side by side.
+            ;[matching, raw] = await Promise.all([counted(), readPage()])
+          } else {
+            raw = await readPage()
+          }
+          const settled = matching === undefined ? {} : settleListTotals(totalsArgs, matching)
+          // Cursor page info passes through; an offset route also reads the next-page probe, when it asked for one.
+          const cursorInfo = raw.pageInfo?.kind === "cursor" ? raw.pageInfo : undefined
+          let pageInfo: CursorPageInfo | OffsetPageInfo | undefined = cursorInfo ?? (
+            !cursorConfig && raw.pageInfo?.kind === "offset" && raw.pageInfo.hasNextPage !== undefined
+              ? { kind: "offset", hasNextPage: raw.pageInfo.hasNextPage, hasPreviousPage: raw.pageInfo.hasPreviousPage ?? false }
+              : undefined
+          )
           if (cursorConfig && cursorBindings && raw.rows.length > 0 && sort) {
             const valuesFor = (row: Record<string, unknown>) => sort.map(item => {
               const value = row[item.field]
@@ -355,18 +417,24 @@ export function createListHandler<
             })
             const first = raw.rows[0] as Record<string, unknown>
             const last = raw.rows.at(-1) as Record<string, unknown>
+            const signedPageCursors = async () => {
+              const [startCursor, endCursor] = await Promise.all([
+                encodeCursor({ format: "framework.cursor", version: 1, direction: "before", values: valuesFor(first), ...cursorBindings, ...cursorExpiry }, cursorConfig.integrity, cursorConfig.maxCursorBytes),
+                encodeCursor({ format: "framework.cursor", version: 1, direction: "after", values: valuesFor(last), ...cursorBindings, ...cursorExpiry }, cursorConfig.integrity, cursorConfig.maxCursorBytes),
+              ])
+              return { startCursor, endCursor }
+            }
             pageInfo = {
               kind: "cursor",
-              hasNextPage: pageInfo?.hasNextPage ?? false,
-              hasPreviousPage: pageInfo?.hasPreviousPage ?? false,
-              startCursor: await encodeCursor({ format: "framework.cursor", version: 1, direction: "before", values: valuesFor(first), ...cursorBindings, ...cursorExpiry }, cursorConfig.integrity, cursorConfig.maxCursorBytes),
-              endCursor: await encodeCursor({ format: "framework.cursor", version: 1, direction: "after", values: valuesFor(last), ...cursorBindings, ...cursorExpiry }, cursorConfig.integrity, cursorConfig.maxCursorBytes),
+              hasNextPage: cursorInfo?.hasNextPage ?? false,
+              hasPreviousPage: cursorInfo?.hasPreviousPage ?? false,
+              ...await signedPageCursors(),
             }
           }
           if (!routed && input.query.consistency !== undefined) readReport = raw.readSource
           return {
             rows: raw.rows as unknown as SelectableRow[],
-            ...(raw.rowCount === undefined || cursorConfig ? {} : { rowCount: raw.rowCount }),
+            ...(cursorConfig ? {} : totalsPlan.repositoryTotal ? (raw.rowCount === undefined ? {} : { rowCount: raw.rowCount }) : settled),
             page: raw.page,
             pageSize: raw.pageSize,
             ...(pageInfo ? { pageInfo } : {}),
@@ -449,9 +517,7 @@ export function createListHandler<
           }
         },
       }
-      if (queryLimits?.maxOffset !== undefined && (query.page - 1) * query.pageSize > queryLimits.maxOffset) {
-        throw new ValidationError(`pagination offset exceeds the configured maximum of ${queryLimits.maxOffset}`)
-      }
+      if (options.pagination?.strategy !== "cursor") assertOffsetDepth(query.page, query.pageSize, totals.maxOffset)
 
         const transformedQuery = options.crud?.list?.transformQuery
         ? (await runOperation<{ query: ReadQuery }, { query: ReadQuery }>({
@@ -492,12 +558,7 @@ export function createListHandler<
         ...(declaredConsistency !== undefined ? { consistency: declaredConsistency } : {}),
       }
       parseProjection(validatedTransformedQuery.fields)
-      if (
-        queryLimits?.maxOffset !== undefined
-        && (validatedTransformedQuery.page - 1) * validatedTransformedQuery.pageSize > queryLimits.maxOffset
-      ) {
-        throw new ValidationError(`pagination offset exceeds the configured maximum of ${queryLimits.maxOffset}`)
-      }
+      if (options.pagination?.strategy !== "cursor") assertOffsetDepth(validatedTransformedQuery.page, validatedTransformedQuery.pageSize, totals.maxOffset)
       const maxFilterBytes = queryLimits?.maxFilterJsonBytes ?? DEFAULT_MAX_QUERY_JSON_BYTES
       if (validatedTransformedQuery.filters !== undefined && new TextEncoder().encode(validatedTransformedQuery.filters).byteLength > maxFilterBytes) {
         throw new ValidationError(`Filters JSON exceeds the maximum of ${maxFilterBytes} UTF-8 bytes`)
@@ -507,12 +568,25 @@ export function createListHandler<
         throw new ValidationError(`Sorting JSON exceeds the maximum of ${maxSortBytes} UTF-8 bytes`)
       }
 
+      abacReadSet = resolveListAbacProjection({
+        config: options.list,
+        policies: abacBundle?.policies,
+        moduleKey: options.moduleKey,
+        columns: entityFields,
+        primaryKey: entity.primaryKey ?? "id",
+        versionField: entity.versionField,
+        requested: (() => { try { return parseProjection(validatedTransformedQuery.fields)?.fields } catch { return undefined } })(),
+        cursorSortFields: options.pagination?.strategy === "cursor" ? safeSortFields(() => resolveSort(validatedTransformedQuery.sorting)) : [],
+        includeKeys: includePlan?.nodes.map((node) => node.localKey) ?? [],
+        hasProjectResult: typeof options.crud?.list?.projectResult === "function",
+      })
       const resolveList = () =>
         runOperation<{ query: ReadQuery }, ListReadResult<SelectableRow>>({
           operation: readEnvironment,
           definition,
            input: { query: validatedTransformedQuery },
         })
+      const cursorStrategy = options.pagination?.strategy === "cursor"
       const cachePartition = deriveSecurityCachePartition({
         bundle: abacBundle,
         context: requestContext,
@@ -527,17 +601,15 @@ export function createListHandler<
         options.cache.enabled === true && cachePartition.canCache && declaredConsistency === undefined
       const result =
         useCache
-          ? await new CacheService({
-              adapter: await options.getCacheAdapter(),
-              correctnessCritical: Boolean(abacBundle),
-            }).getOrSet(
+          ? await applicationCacheService(await options.getCacheAdapter(), Boolean(abacBundle)).getOrSet(
               buildKey(
                 options.cache.keyPrefix,
                 listCacheScope({ partition: cachePartition.partition, scope: requestContext.scope, scopeId: requestContext.scopeId, cacheScopeKey: readScope.cacheScopeKey }),
-                serializeCacheKeyPart({ type: "list", query: validatedTransformedQuery })
+                // A pushed-down page is keyed by the columns it was read with, so it is never served to a request that reads more.
+                serializeCacheKeyPart({ type: "list", query: validatedTransformedQuery, total: cursorStrategy ? null : { mode: totalMode, cap: totals.cap }, ...(abacReadSet ? { readSet: abacReadSet } : {}) })
               ),
               resolveList,
-              shared.buildReadTags(requestContext)
+              shared.buildReadTags(requestContext, undefined, abacBundle)
             )
           : await resolveList()
       if (

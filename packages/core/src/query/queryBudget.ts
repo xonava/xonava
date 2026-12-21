@@ -275,13 +275,14 @@ export function validateQueryPlan(plan: QueryPlan, budget: QueryBudget = DEFAULT
       }
     }
     if (own(root, "pagination")) {
-      const pagination = dataRecord(root.pagination, "query pagination", ["kind", "page", "pageSize", "includeTotal", "after", "before", "limit"])
+      const pagination = dataRecord(root.pagination, "query pagination", ["kind", "page", "pageSize", "includeTotal", "probeNextPage", "after", "before", "limit"])
       const kind = required(pagination, "kind", "query pagination")
       if (kind === "offset") {
-        const offset = dataRecord(root.pagination, "offset pagination", ["kind", "page", "pageSize", "includeTotal"])
+        const offset = dataRecord(root.pagination, "offset pagination", ["kind", "page", "pageSize", "includeTotal", "probeNextPage"])
         positiveInteger(required(offset, "page", "offset pagination"), "offset pagination.page")
         positiveInteger(required(offset, "pageSize", "offset pagination"), "offset pagination.pageSize")
         if (own(offset, "includeTotal") && typeof offset.includeTotal !== "boolean") fail("offset pagination.includeTotal must be a boolean")
+        if (own(offset, "probeNextPage") && typeof offset.probeNextPage !== "boolean") fail("offset pagination.probeNextPage must be a boolean")
       } else if (kind === "cursor") {
         const cursor = dataRecord(root.pagination, "cursor pagination", ["kind", "after", "before", "limit"])
         positiveInteger(required(cursor, "limit", "cursor pagination"), "cursor pagination.limit")
@@ -309,3 +310,8 @@ export function validateQueryPlan(plan: QueryPlan, budget: QueryBudget = DEFAULT
     }
   } finally { leave(plan) }
 }
+
+/** The most columns one search fans out over unless the entity raises `queryLimits.maxSearchableColumns`. */
+export const DEFAULT_MAX_SEARCHABLE_COLUMNS = 3
+/** The shortest search text (in code points) a list accepts unless the entity sets `queryLimits.minSearchChars`: one letter would read most of a table. */
+export const DEFAULT_MIN_SEARCH_CHARS = 2

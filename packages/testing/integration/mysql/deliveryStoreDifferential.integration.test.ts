@@ -5,12 +5,13 @@ import mysql from "mysql2/promise"
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
 import { createMySqlInboxStore, createMySqlOutboxStore } from "@xonava/adapters/drizzle-mysql"
-import { mysqlCertificationUrl } from "./database.js"
+import { readMySqlMigrationStatements } from "../../fixtures/mysql/bootstrap.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { defineDeliveryConcurrency } from "../shared/deliveryStoreDifferentialConcurrency.js"
-import { defineDeliveryDifferential, defineDeliveryPruneScenarios, defineDeliveryRegressions, printCoverage, shiftTimestamps, type DeliveryDriver } from "../shared/deliveryStoreDifferential.js"
+import { defineDeliveryDifferential, defineDeliveryDueScenarios, defineDeliveryPruneScenarios, defineDeliveryRegressions, printCoverage, shiftTimestamps, type DeliveryDriver } from "../shared/deliveryStoreDifferential.js"
 import { defineDeliveryFencing } from "../shared/fencingContracts.js"
 
-const DATABASE = "framework_df_delivery"
+const DATABASE = uniqueMySqlDatabase("delivery")
 
 function databaseUrl(): string {
   const url = new URL(mysqlCertificationUrl())
@@ -59,6 +60,10 @@ describe("MySQL delivery store differential", () => {
     for (const statement of source.split(";").map((value) => value.trim()).filter(Boolean)) {
       if (/^CREATE TABLE (?:IF NOT EXISTS )?atomic_records\b/.test(statement)) await pool.query(statement)
     }
+    // The delivery prune and discovery read the generated columns that 0015 and 0016 add to atomic_records.
+    for (const file of ["0015_indexes_and_retention.sql", "0016_dispatch_indexes.sql"] as const) {
+      for (const statement of await readMySqlMigrationStatements(file)) if (/^ALTER TABLE atomic_records\b/.test(statement)) await pool.query(statement)
+    }
     await pool.query("CREATE TABLE df_effects (id VARCHAR(100) PRIMARY KEY) ENGINE=InnoDB")
   })
   afterAll(async () => {
@@ -74,4 +79,5 @@ describe("MySQL delivery store differential", () => {
   defineDeliveryDifferential(driver)
   defineDeliveryConcurrency(driver)
   defineDeliveryPruneScenarios(driver)
+  defineDeliveryDueScenarios(driver)
 })

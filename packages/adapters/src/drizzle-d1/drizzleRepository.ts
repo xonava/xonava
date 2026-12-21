@@ -1,19 +1,21 @@
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
-import { and, asc, count, desc, eq, sql, type AnyColumn, type SQL } from "drizzle-orm"
+import { and, asc, count, desc, eq, inArray, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { assertEntityVersion } from "@xonava/core/serialization"
+import { resolveDeleteCap } from "../drizzle-shared/deleteCap"
 import { assertRepositoryReadConsistency, assertRepositoryReadSource, assertVersionedWriteHasExpectedVersion, withDurableCodecs, type RepositoryReadSource, type DeleteOptions, type EntityDescriptor, type UnversionedEntityDescriptor, type UnversionedRepository, type UpdateWhereOptions, type VersionedEntityDescriptor, type VersionedRepository } from "@xonava/core/persistence"
 import type { ListResult, QueryOptions, SortSpec } from "@xonava/core/query"
 import type { InternalDynamicRepository } from "../repository/dynamicRepository"
 import { Predicate, type PredicateNode } from "@xonava/core/domain"
 import type { DrizzleColumnMap, DrizzleWhereCompiler } from "../drizzle-shared/predicateCompiler"
-import { DrizzlePredicateCompiler as DefaultDrizzlePredicateCompiler, compileWhereClause, sortExpression } from "../drizzle-shared/predicateCompiler"
+import { DrizzlePredicateCompiler as DefaultDrizzlePredicateCompiler, compileCursorWhere, compileWhereClause, sortExpression } from "../drizzle-shared/predicateCompiler"
 import { NotFoundError, ValidationError, ConfigurationError, OptimisticConcurrencyError } from "@xonava/core/domain"
 import { getAffectedRows } from "./d1Utils"
-import { DEFAULT_MAX_PAGE_SIZE, resolvePagination } from "../drizzle-shared/pagination"
+import { DEFAULT_MAX_PAGE_SIZE, offsetFetchLimit, offsetWindow, resolvePagination } from "../drizzle-shared/pagination"
 import { assertVersionCanIncrement, assertVersionFieldIsFrameworkManaged, assertVersionedInsertValue, requireMappedVersionColumn, requireOptimisticConcurrencyVersion } from "../drizzle-shared/versioning"
 import { validateQueryPlan } from "@xonava/core/query"
-import { compileCursorPredicate, executionSort, normalizeCursorWindow } from "../drizzle-shared/cursorPagination"
+import { executionSort, normalizeCursorWindow } from "../drizzle-shared/cursorPagination"
+import { filterPinsPrimaryKey } from "../drizzle-shared/primaryKeyPin"
 import { rethrowNormalizedDrizzleError } from "../drizzle-shared/errors"
 
 type SelectableRow = Record<string, unknown>
@@ -46,6 +48,8 @@ export interface DrizzleSessionLike {
   // Keep the executable Drizzle insert builder visible to D1 idempotency and outbox code.
   insert: (table: AnySQLiteTable) => { values: (data: unknown) => unknown }
   update: (table: AnySQLiteTable) => { set: (data: unknown) => { where: (whereClause: SQL<unknown> | undefined) => Promise<DrizzleUpdateResult> } }
+  /** Insert and read the stored row back in one statement (`INSERT ... RETURNING`). Optional: the repository inserts, then selects, without it. */
+  insertReturning?: (table: AnySQLiteTable, data: unknown) => Promise<unknown[]>
   updateReturning?: (table: AnySQLiteTable, data: unknown, whereClause: SQL<unknown> | undefined) => Promise<unknown[]>
   delete: (table: AnySQLiteTable) => { where: (whereClause: SQL<unknown> | undefined) => Promise<DrizzleUpdateResult> }
 }
@@ -257,21 +261,9 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
       const sort = options?.sort
       if (cursor && (!sort || sort.length === 0)) throw new ValidationError("cursor pagination requires an explicit stable sort")
       const pagination = resolvePagination(cursor ? { kind: "offset", page: 1, pageSize: cursor.limit } : offsetPagination, maxPageSize, args.maxOffset)
-      const filter = cursor
-        ? (cursor.values ? (options?.filter ? Predicate.and(options.filter, compileCursorPredicate(sort!, { ...cursor, values: cursor.values })) : compileCursorPredicate(sort!, { ...cursor, values: cursor.values })) : options?.filter)
-        : options?.filter
-      const whereClause = filter ? compileWhereClause(predicateCompiler, filter) : undefined
-      // The total is opt-in and offset-only. It counts the caller's filter (tenant/ABAC scope included), never the cursor predicate.
-      let rowCount: number | undefined
-      if (!cursor && offsetPagination?.includeTotal === true) {
-        const totalWhere = options?.filter ? compileWhereClause(predicateCompiler, options.filter) : undefined
-        const [countResult] = await args.db
-          .select({ count: count() })
-          .from(args.table)
-          .where(totalWhere)
-          .limit(1)
-        rowCount = Number((countResult as { count?: number } | undefined)?.count ?? 0)
-      }
+      const whereClause = cursor?.values
+        ? compileCursorWhere(predicateCompiler, options?.filter, sort!, { ...cursor, values: cursor.values })
+        : options?.filter ? compileWhereClause(predicateCompiler, options.filter) : undefined
        const effectiveSort = cursor ? executionSort(sort!, cursor.direction) : sort
        const orderBy = compileOrderBy(effectiveSort, args.columnMap, fallbackSortColumn, primaryKey, primaryKeyColumn, cursor !== undefined)
       const selection = options?.projection
@@ -281,36 +273,57 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
             return [field, column]
           }))
         : undefined
-      const fetched = await args.db
-        .select(...(selection ? [selection] : []))
-        .from(args.table)
-        .where(whereClause)
-        .orderBy(orderBy)
-        .limit(cursor ? pagination.pageSize + 1 : pagination.pageSize)
-        .offset(pagination.offset)
+      const probeNextPage = !cursor && offsetPagination?.probeNextPage === true
+      // The total is opt-in and offset-only. It counts the caller's filter (tenant/ABAC scope included), never the cursor
+      // predicate, and runs beside the page query: neither needs the other.
+      const countTotal = async (): Promise<number> => {
+        const totalWhere = options?.filter ? compileWhereClause(predicateCompiler, options.filter) : undefined
+        const [countResult] = await args.db
+          .select({ count: count() })
+          .from(args.table)
+          .where(totalWhere)
+          .limit(1)
+        return Number((countResult as { count?: number } | undefined)?.count ?? 0)
+      }
+      const [rowCount, fetched] = await Promise.all([
+        !cursor && offsetPagination?.includeTotal === true ? countTotal() : Promise.resolve(undefined),
+        args.db
+          .select(...(selection ? [selection] : []))
+          .from(args.table)
+          .where(whereClause)
+          .orderBy(orderBy)
+          .limit(cursor ? pagination.pageSize + 1 : offsetFetchLimit(pagination.pageSize, probeNextPage))
+          .offset(pagination.offset),
+      ])
 
       const window = cursor ? normalizeCursorWindow(fetched as T[], pagination.pageSize, cursor.direction, cursor.values !== undefined) : undefined
+      const offsetPage = cursor ? undefined : offsetWindow(fetched as T[], pagination.page, pagination.pageSize, probeNextPage)
 
       return {
-        rows: (window?.rows ?? fetched) as T[],
+        rows: (window?.rows ?? offsetPage?.rows ?? fetched) as T[],
         ...(rowCount === undefined ? {} : { rowCount }),
         page: pagination.page,
         pageSize: pagination.pageSize,
         ...(proof ? { readSource: proof } : {}),
         ...(window ? { pageInfo: { kind: "cursor" as const, hasNextPage: window.hasNextPage, hasPreviousPage: window.hasPreviousPage } } : {}),
+        ...(offsetPage?.pageInfo ? { pageInfo: offsetPage.pageInfo } : {}),
       }
     },
     async insert(data: Partial<T>): Promise<T> {
       assertVersionedInsertValue(args.entity, data)
+      const id = data[primaryKey] as TId | undefined
+      let inserted: T | null | undefined
       try {
-        await args.db.insert(args.table).values(data)
+        // One statement when the key is known up front and the session can return the row it stored; a key the database
+        // generates is read back after the insert, as before.
+        if (id !== undefined && args.db.insertReturning) [inserted] = await args.db.insertReturning(args.table, data) as T[]
+        else await args.db.insert(args.table).values(data)
       } catch (error) {
         rethrowConstraintError(error, constraintMap)
       }
 
-      const id = data[primaryKey] as TId | undefined
       if (id === undefined) throw new Error(`Inserted ${args.entity.name} record is missing primary key value`)
-      const inserted = await fetchFirstByWhere<T>({
+      inserted ??= await fetchFirstByWhere<T>({
         db: args.db,
         table: args.table,
         whereClause: eq(primaryKeyColumn, id as never),
@@ -430,9 +443,11 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
       if (options?.optimisticConcurrency) {
         whereClause = and(whereClause, eq(versionColumn!, options.optimisticConcurrency.expectedVersion as never))!
       }
+      const cap = resolveDeleteCap(args.entity.name, options?.maxRows)
+      const capped = cap === undefined ? whereClause : inArray(primaryKeyColumn, args.db.select({ key: primaryKeyColumn }).from(args.table).where(whereClause).limit(cap) as never)
       const result = await args.db
         .delete(args.table)
-        .where(whereClause)
+        .where(capped)
 
       const deletedCount = getAffectedRows(result)
       if (options?.optimisticConcurrency && deletedCount === 0) {
@@ -460,16 +475,17 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
       const mappedVersionColumn = requireMappedVersionColumn(args.entity, versionField, args.columnMap)
        requireOptimisticConcurrencyVersion(args.entity, options?.optimisticConcurrency !== undefined)
       const compiledFilter = compileWhereClause(predicateCompiler, filter)
-      const matchingRows = await fetchMatchingPrimaryKeys<{ primaryKey: TId }>({
+      // A filter that pins the primary key matches at most one row: the candidate lookup would only repeat the UPDATE's own filter.
+      const matchingRows = filterPinsPrimaryKey(filter, primaryKey) ? undefined : await fetchMatchingPrimaryKeys<{ primaryKey: TId }>({
         db: args.db,
         table: args.table,
         whereClause: compiledFilter,
         primaryKeyColumn,
       })
-      if (matchingRows.length > 1) {
+      if (matchingRows && matchingRows.length > 1) {
         throw new ValidationError(`${args.entity.name} updateOneWhereReturning matched multiple rows`)
       }
-      if (matchingRows.length === 0) {
+      if (matchingRows && matchingRows.length === 0) {
         if (options?.optimisticConcurrency) {
           throw new OptimisticConcurrencyError(
              `${args.entity.name} version mismatch: expected version ${options.optimisticConcurrency.expectedVersion}`,
@@ -478,7 +494,7 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
         return null
       }
 
-      let whereClause: SQL<unknown> = sql`${compiledFilter} AND ${eq(primaryKeyColumn, matchingRows[0]!.primaryKey)}`
+      let whereClause: SQL<unknown> = matchingRows ? sql`${compiledFilter} AND ${eq(primaryKeyColumn, matchingRows[0]!.primaryKey)}` : compiledFilter
       let setData = data as Record<string, unknown>
       if (versionField) {
          const versionColumn = mappedVersionColumn!

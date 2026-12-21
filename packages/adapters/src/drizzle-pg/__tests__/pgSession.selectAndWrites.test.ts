@@ -97,20 +97,25 @@ describe("createPgSession atomicJobTransition", () => {
     historyWhere: "hw",
   }) as never
 
-  it("applies: updates, writes history, then clears the claim token inside one transaction", async () => {
+  it("applies: one update that leaves the claim token cleared, then the history row, inside one transaction (three statements, not four)", async () => {
     const f = fakeDb({ rowCount: 1 })
     const out = await createPgSession(f.db).atomicJobTransition!(request())
     expect(out).toEqual({ applied: true, historyId: "h1" })
     expect(f.calls.map((c) => c.path)).toEqual([
       "update", "update.set", "update.set.where",
       "insert", "insert.values",
-      "update", "update.set", "update.set.where",
     ])
     expect(f.calls[1]?.args).toEqual([{ status: "done" }])
     expect(f.calls[2]?.args).toEqual(["uw"])
     expect(f.calls[4]?.args).toEqual([{ id: "h1" }])
-    expect(f.calls[6]?.args).toEqual([{ claimToken: null }])
-    expect(f.calls[7]?.args).toEqual(["hw"])
+  })
+
+  it("never stores the history id the job store stamps into claimToken: the row is written with the token already cleared", async () => {
+    const f = fakeDb({ rowCount: 1 })
+    const stamped = { ...request(), updateSet: { status: "done", claimToken: "h1", leaseOwner: null } } as never
+    await createPgSession(f.db).atomicJobTransition!(stamped)
+    expect(f.calls[1]?.args).toEqual([{ status: "done", claimToken: null, leaseOwner: null }])
+    expect(f.calls.filter((c) => c.path === "update.set")).toHaveLength(1)
   })
 
   it("a fenced-out transition (0 rows) writes no history and reports not applied", async () => {

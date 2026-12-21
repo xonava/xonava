@@ -99,6 +99,7 @@ export function createCreateHandler<
          adapterDeps: options.adapterDeps,
          ...(options.entityScope !== undefined ? { entityScope: options.entityScope } : {}),
          id: input.id,
+         written: record,
          ...(committedVersion !== undefined ? { committedVersion: committedVersion as EntityVersion } : {}),
        })
        return { record, committedRead, hookPersistence: operation.persistence }
@@ -204,6 +205,7 @@ export function createCreateHandler<
             action: `${options.audit?.resource ?? entity.name}.created`,
             resourceType: options.audit?.resource ?? entity.name,
             ...(options.audit?.fieldClassification ? { fieldClassification: options.audit.fieldClassification } : {}),
+            ...(options.audit?.valueLimits ? { valueLimits: options.audit.valueLimits } : {}),
             ...(options.audit?.required !== undefined ? { required: options.audit.required } : {}),
             ...(options.audit?.auditGuarantee !== undefined ? { auditGuarantee: options.audit.auditGuarantee } : {}),
             ...(options.audit?.requiredStateSemantics !== undefined ? { requiredStateSemantics: options.audit.requiredStateSemantics } : {}),

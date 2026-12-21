@@ -5,6 +5,10 @@ import {
   type OutboxRetentionPort, type OutboxTableRetentionPort,
 } from "../events"
 import { validateWorkflowSignalPrune, type WorkflowSignalRetentionPort } from "../workflow/signalRetention"
+import { validateWorkflowInstancePrune, type WorkflowInstanceRetentionPort } from "../workflow/instanceRetention"
+import { validateTemporalPrune, type TemporalRetentionPort } from "../temporal/retention"
+import { sequenceRetentionCutoff, validateSequencePrune, DEFAULT_SEQUENCE_PRUNE_LIMIT, type SequenceRetentionPort } from "../sequence/retention"
+import type { SequenceDefinition } from "../sequence/types"
 import { validateJobProgressPrune, validateJobPrune, type JobProgressRetentionPort, type JobRetentionPort } from "./jobRetention"
 import type { RetentionPrune } from "./retentionRunner"
 
@@ -70,4 +74,35 @@ export function assertionRetentionPrune(store: AssertionRetentionPort, options: 
 export function workflowSignalRetentionPrune(store: WorkflowSignalRetentionPort, options: RetentionPruneOptions & { readonly olderThanMs: number }): RetentionPrune {
   const { limit } = validateWorkflowSignalPrune({ olderThanMs: options.olderThanMs, ...(options.limit === undefined ? {} : { limit: options.limit }) })
   return { name: options.name ?? "workflow-signals", limit, run: (batch, io) => store.prune({ olderThanMs: options.olderThanMs, limit: batch }, ...ioArgs(io)) }
+}
+
+/**
+ * Deletes finished workflow instances (and their signal receipts) older than `olderThanMs`, children before their parents; live
+ * instances and the children a live parent still replays are kept. See `WorkflowInstancePruneRequest`.
+ */
+export function workflowInstanceRetentionPrune(store: WorkflowInstanceRetentionPort, options: RetentionPruneOptions & { readonly olderThanMs: number }): RetentionPrune {
+  const { limit } = validateWorkflowInstancePrune({ olderThanMs: options.olderThanMs, ...(options.limit === undefined ? {} : { limit: options.limit }) })
+  return { name: options.name ?? "workflow-instances", limit, run: (batch, io) => store.pruneInstances({ olderThanMs: options.olderThanMs, limit: batch }, ...ioArgs(io)) }
+}
+
+/** Deletes temporal history below the newest snapshot older than `olderThanMs` of each resource. See `TemporalPruneRequest`. */
+export function temporalRetentionPrune(store: TemporalRetentionPort, options: RetentionPruneOptions & { readonly olderThanMs: number }): RetentionPrune {
+  const { limit } = validateTemporalPrune({ olderThanMs: options.olderThanMs, ...(options.limit === undefined ? {} : { limit: options.limit }) })
+  return { name: options.name ?? "temporal-history", limit, run: (batch, io) => store.prune({ olderThanMs: options.olderThanMs, limit: batch }, ...ioArgs(io)) }
+}
+
+/**
+ * Deletes the counter rows of the closed periods of one resetting sequence, keeping the current period and the `keepPeriods - 1` before it
+ * (at least two). The cutoff is computed from `now` at each run; register one prune per sequence. See `sequenceRetentionCutoff`.
+ */
+export function sequenceRetentionPrune(store: SequenceRetentionPort, options: RetentionPruneOptions & { readonly definition: SequenceDefinition; readonly keepPeriods: number; readonly now?: () => Date }): RetentionPrune {
+  const now = options.now ?? (() => new Date())
+  const limit = options.limit ?? DEFAULT_SEQUENCE_PRUNE_LIMIT
+  const cutoff = () => sequenceRetentionCutoff(options.definition, options.keepPeriods, now())
+  return {
+    name: options.name ?? `sequence:${options.definition.name}`,
+    limit: validateSequencePrune({ name: options.definition.name, beforePeriod: "0000", limit }).limit,
+    validate: () => { cutoff() },
+    run: (batch, io) => store.prune({ name: options.definition.name, beforePeriod: cutoff(), limit: batch }, ...ioArgs(io)),
+  }
 }

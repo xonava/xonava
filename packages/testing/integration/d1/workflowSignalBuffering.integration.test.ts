@@ -1,4 +1,4 @@
-import { Miniflare } from "miniflare"
+import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { ASYNC_D1_WORKER_SCRIPT, asyncD1Binding } from "./asyncD1.js"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzleD1WorkflowStore } from "@xonava/adapters/drizzle-d1"
@@ -57,7 +57,7 @@ describe("D1 buffered workflow signals", () => {
   })
 
   it("migration 0002 marks receipts stored before it as consumed, in delivery order, and leaves later receipts pending", async () => {
-    const mf = new Miniflare({ modules: true, script: ASYNC_D1_WORKER_SCRIPT, compatibilityDate: "2025-09-01", d1Databases: { DB: "signal-backfill" } })
+    const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: ASYNC_D1_WORKER_SCRIPT, compatibilityDate: "2025-09-01", d1Databases: { DB: "signal-backfill" } }))
     try {
       const db = tolerateStaleConnections(asyncD1Binding(mf))
       await db.exec(await readD1Migration("0001_framework.sql"))

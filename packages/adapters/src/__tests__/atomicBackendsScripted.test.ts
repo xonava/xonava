@@ -77,10 +77,12 @@ describe("PostgreSQL atomic record backend", () => {
 
   it("reads records and runs transitions under a row lock with database time", async () => {
     let record: unknown = null
+    let exists = false
     const scripted = createScriptedPgPool((call) => {
-      if (call.sql.startsWith("SELECT record FROM") && call.sql.includes("FOR UPDATE")) return [{ record }]
+      // The lock and the clock are one statement; the placeholder row is inserted only when the lock found none.
+      if (call.sql.startsWith("WITH locked")) return exists ? [{ record, now: new Date("2026-01-01T00:00:00.000Z") }] : []
+      if (call.sql.startsWith("INSERT")) { exists = true; return { rows: [], rowCount: 1 } }
       if (call.sql.startsWith("SELECT record FROM")) return record === null ? [] : [{ record }]
-      if (call.sql.startsWith("SELECT clock_timestamp()")) return [{ now: new Date("2026-01-01T00:00:00.000Z") }]
       if (call.sql.startsWith("UPDATE")) { record = JSON.parse(String(call.params[1])); return { rows: [], rowCount: 1 } }
       return { rows: [], rowCount: 1 }
     })

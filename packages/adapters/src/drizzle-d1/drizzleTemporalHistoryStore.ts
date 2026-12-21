@@ -1,12 +1,28 @@
 import type { NewTemporalRevision, TemporalHistoryStore, TemporalResource, TemporalRevision, TemporalRevisionPage, TemporalSnapshot } from "@xonava/core/temporal"
-import { validateTemporalRevision, validateTemporalSnapshot } from "@xonava/core/temporal"
+import { validateTemporalPrune, validateTemporalRevision, validateTemporalSnapshot } from "@xonava/core/temporal"
+import type { TemporalPruneRequest, TemporalPruneResult, TemporalRetentionPort } from "@xonava/core/temporal"
 export interface D1TemporalStatement { bind(...values: unknown[]): D1TemporalStatement; run(): Promise<{ meta?: { changes?: number } }>; all(): Promise<{ results?: Record<string, unknown>[] }>; first(): Promise<Record<string, unknown> | null> }
 interface D1Like { prepare(sql: string): D1TemporalStatement; batch(statements: D1TemporalStatement[]): Promise<unknown[]> }
 const parse = <T>(value: unknown): T => JSON.parse(String(value)) as T
 function decode<T extends Readonly<Record<string, unknown>>>(row: Record<string, unknown>): TemporalRevision<T> { return validateTemporalRevision({ scopeId: String(row.scope_id) as TemporalResource["scopeId"], entityType: String(row.entity_type), entityId: String(row.entity_id), revision: Number(row.revision), occurredAt: new Date(Number(row.occurred_at_ms)), kind: row.kind as TemporalRevision["kind"], state: row.state == null ? null : parse<T>(row.state), ...(row.entity_version == null ? {} : { entityVersion: Number(row.entity_version) }), ...(row.event_id == null ? {} : { eventId: String(row.event_id) }), ...(row.audit_id == null ? {} : { auditId: String(row.audit_id) }) }) }
-export class DrizzleD1TemporalHistoryStore<T extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>> implements TemporalHistoryStore<T> {
+export class DrizzleD1TemporalHistoryStore<T extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>> implements TemporalHistoryStore<T>, TemporalRetentionPort {
   constructor(private readonly db: D1Like) {}
   async append(value: NewTemporalRevision<T>): Promise<TemporalRevision<T>> { return this.appendWithStatements(value, []) }
+  /**
+   * Deletes history a snapshot makes unreachable (see `TemporalPruneRequest`): per resource, the newest snapshot older than `olderThanMs` by the database clock is the
+   * floor; revisions up to it, then older snapshots, go, at most `limit` rows in all. The floor snapshot itself is never deleted, and a resource without one is untouched.
+   */
+  async prune(request: TemporalPruneRequest): Promise<TemporalPruneResult> {
+    const { olderThanMs, limit } = validateTemporalPrune(request)
+    // The newest snapshot older than the cutoff per resource, written without GROUP BY: SQLite would otherwise scan the primary key to avoid a sort, instead of reading the (small) set the time index selects.
+    const cutoff = "CAST(unixepoch('subsec')*1000 AS INTEGER) - ?"
+    const floors = `SELECT s.scope_id, s.entity_type, s.entity_id, s.revision FROM framework_temporal_snapshots s WHERE s.occurred_at_ms < ${cutoff} AND NOT EXISTS (SELECT 1 FROM framework_temporal_snapshots n WHERE n.scope_id = s.scope_id AND n.entity_type = s.entity_type AND n.entity_id = s.entity_id AND n.revision > s.revision AND n.occurred_at_ms < ${cutoff})`
+    const statement = (table: string, comparison: "<=" | "<") => `DELETE FROM ${table} WHERE (scope_id, entity_type, entity_id, revision) IN (SELECT x.scope_id, x.entity_type, x.entity_id, x.revision FROM (${floors}) f JOIN ${table} x ON x.scope_id = f.scope_id AND x.entity_type = f.entity_type AND x.entity_id = f.entity_id AND x.revision ${comparison} f.revision LIMIT ?)`
+    const run = async (table: string, comparison: "<=" | "<", batch: number): Promise<number> => (await this.db.prepare(statement(table, comparison)).bind(olderThanMs, olderThanMs, batch).run()).meta?.changes ?? 0
+    const revisionRows = await run("framework_temporal_revisions", "<=", limit)
+    if (revisionRows >= limit) return { deleted: revisionRows }
+    return { deleted: revisionRows + await run("framework_temporal_snapshots", "<", limit - revisionRows) }
+  }
   /** Commits participant statements and the history append in one D1 batch. */
   async appendWithStatements(value: NewTemporalRevision<T>, participantStatements: readonly D1TemporalStatement[]): Promise<TemporalRevision<T>> {
     const input = validateTemporalRevision({ ...value, revision: 1 })

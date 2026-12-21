@@ -2,6 +2,7 @@ import type { IoContext } from "../../operation/deadline"
 import type { EventEnvelope } from "../eventEnvelope"
 import type { ExecutionScopeId } from "../../domain"
 import type { FencingToken } from "../../domain/fencing"
+import type { ListDueDeliveriesArgs } from "./delivery"
 
 export type OutboxDeliveryState = "pending" | "claimed" | "published" | "retry_scheduled" | "dead_lettered"
 export interface OutboxDeliveryRecord {
@@ -20,11 +21,22 @@ export interface OutboxStore {
   append(record: OutboxDeliveryRecord, io?: IoContext): Promise<OutboxDeliveryRecord>
   get(key: OutboxDeliveryKey, io?: IoContext): Promise<OutboxDeliveryRecord | null>
   /**
+   * Optional batch form of `get`: the record for each key, in key order (`null` where there is none), in one read. It must
+   * agree with `get` for every key. Outbox table retention uses it to check a page of old rows in one round trip.
+   */
+  getMany?(keys: readonly OutboxDeliveryKey[], io?: IoContext): Promise<readonly (OutboxDeliveryRecord | null)[]>
+  /**
    * Runs claimOutboxDelivery atomically. Stores MUST forward `maxAttempts`;
    * the claim then dead-letters (and returns) a record whose attempts are
    * exhausted instead of claiming it.
    */
   claim(key: OutboxDeliveryKey, owner: string, leaseMs: number, maxAttempts?: number, io?: IoContext): Promise<OutboxDeliveryRecord | null>
+  /**
+   * Optional. The `pending` and `retry_scheduled` deliveries due at `now`, oldest due first, at most `limit`: a relay's
+   * discovery read, served by the due index (docs/spec/events/outbox-inbox.md). It claims nothing; claim each with `claim`.
+   * A store without it keeps compiling; a relay then enumerates through the admin `list`.
+   */
+  listDue?(args: ListDueDeliveriesArgs, io?: IoContext): Promise<readonly OutboxDeliveryRecord[]>
   /** Throws `FencedOutError` unless `fence` is the live, unexpired claim of exactly this delivery (`outboxClaimFence`). */
   markPublished(key: OutboxDeliveryKey, fence: FencingToken, io?: IoContext): Promise<OutboxDeliveryRecord>
   recordFailure(key: OutboxDeliveryKey, fence: FencingToken, code: string, delayMs: number, maxAttempts: number, io?: IoContext): Promise<OutboxDeliveryRecord>

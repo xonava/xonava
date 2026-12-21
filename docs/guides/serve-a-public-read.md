@@ -21,7 +21,7 @@ Requirements: a `rateLimit` for the route, `resolveClientIp` in the HTTP depende
 
 ## Page by cursor
 
-A public list pages by offset unless the entity declares cursor pagination. Declare it on the entity and give `CRUD()` the key that signs cursors:
+A public list pages by offset unless the entity declares cursor pagination (an offset list reports a bounded total by default; see [page a list and choose its total](list-pagination-and-totals.md)). Declare it on the entity and give `CRUD()` the key that signs cursors:
 
 ```ts
 const article = defineEntity({

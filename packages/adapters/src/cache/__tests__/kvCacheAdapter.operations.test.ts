@@ -336,6 +336,13 @@ describe("KvCacheAdapter tags", () => {
     expect(members.at(-1)?.key).toBe("__cache__:newest")
   })
 
+  it("maxTagMembers lowers the tag list length", async () => {
+    const kv = new FakeKv()
+    const cache = new KvCacheAdapter(kv as never, { maxTagMembers: 3 })
+    for (const key of ["a", "b", "c", "d"]) await cache.addToTag("t", key)
+    expect((kv.json("__cache__:__tag__:t") as Array<{ key: string }>).map((member) => member.key)).toEqual(["__cache__:b", "__cache__:c", "__cache__:d"])
+  })
+
   it("getTagKeys returns logical keys, tolerates string members and an absent tag", async () => {
     const { kv, cache } = setup()
     expect(await cache.getTagKeys("none")).toEqual([])

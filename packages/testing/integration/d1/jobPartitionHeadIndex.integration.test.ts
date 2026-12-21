@@ -64,6 +64,18 @@ describe("D1 job partition-head index", () => {
     expect(after.some((detail) => /^SCAN ahead/.test(detail)), after.join("\n")).toBe(false)
   }, 60_000)
 
+  it("migration 0015 adds the partial claim-order index and the claim plan uses it", async () => {
+    expect(await applyD1Migration(fixture.db, "0015_dispatch_indexes.sql")).toBe(true)
+    await fixture.db.exec("ANALYZE")
+    const index = (await fixture.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'jobs_claim_idx'").all()).results as Array<{ sql: string }>
+    expect(index).toHaveLength(1)
+    expect(index[0]!.sql).toContain("(priority, run_at, id) WHERE status IN ('pending', 'retrying', 'running')")
+    const plan = await explainClaim()
+    // The candidate select walks the claimable rows in claim order: the planner matches the partial index and needs no sort.
+    expect(plan.some((detail) => /^(SCAN|SEARCH) jobs(_\d+)? USING (COVERING )?INDEX jobs_claim_idx/.test(detail)), plan.join("\n")).toBe(true)
+    expect(plan.some((detail) => /USE TEMP B-TREE FOR ORDER BY/.test(detail)), plan.join("\n")).toBe(false)
+  }, 60_000)
+
   it("bootstrapping a fixture without a jobs table skips the index instead of failing", async () => {
     const empty = await temporaryD1Fixture()
     try {

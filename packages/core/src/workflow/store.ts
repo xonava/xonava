@@ -81,7 +81,7 @@ export interface WorkflowStore {
    * or restarts them, instead of being claimed and failed.
    */
   claimDue(args: { workerId: string; limit: number; leaseDurationMs: number; now?: Date; requireAuthority?: boolean }, io?: IoContext): Promise<readonly WorkflowClaim[]>
-  /** Optional: how many non-terminal instances have no stored execution authority (what `requireAuthority` leaves unclaimed). */
+  /** Optional: how many non-terminal instances have no stored execution authority (what `requireAuthority` leaves unclaimed). A store may stop counting at a bound; read any positive value as "some are waiting". */
   countWithoutAuthority?(io?: IoContext): Promise<number>
   /** Proves that the claim is still current immediately before external activity execution. */
   assertLease(fence: WorkflowFence, io?: IoContext): Promise<boolean>

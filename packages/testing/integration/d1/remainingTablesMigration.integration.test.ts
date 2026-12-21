@@ -1,4 +1,4 @@
-import { Miniflare } from "miniflare"
+import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { assertD1FrameworkSchemaVersion } from "@xonava/adapters/drizzle-d1"
 import { applyShippedD1Migrations, d1MigrationStatements } from "./frameworkMigrations.js"
@@ -10,7 +10,7 @@ const all = async (db: D1, sql: string, ...values: unknown[]): Promise<Row[]> =>
 const NEW_TABLES = ["jobs", "job_executions", "schedules", "idempotency_receipts", "idempotency_assertions", "audit_records", "outbox_events", "tag_generations"]
 
 describe("D1 migration 0010_remaining_framework_tables", () => {
-  const mf = new Miniflare({ modules: true, script: "export default { fetch() { return new Response(null) } }", compatibilityDate: "2025-09-01", d1Databases: { UPGRADED: "remaining-upgraded", FRESH: "remaining-fresh" } })
+  const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: "export default { fetch() { return new Response(null) } }", compatibilityDate: "2025-09-01", d1Databases: { UPGRADED: "remaining-upgraded", FRESH: "remaining-fresh" } }))
   let upgraded: D1
   let fresh: D1
   const tables = async (db: D1) => (await all(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name")).map((row) => String(row.name))
@@ -23,12 +23,12 @@ describe("D1 migration 0010_remaining_framework_tables", () => {
   beforeAll(async () => {
     upgraded = await mf.getD1Database("UPGRADED")
     fresh = await mf.getD1Database("FRESH")
-    // A database that ran 0001 to 0009, with the deployment's own jobs table (the standard column names, one extra column) and its own audit table.
+    // A database that ran 0001 to 0009, with the deployment's own jobs table (the standard column names, one extra column) and its own audit table (both carry the columns the 0014 indexes name).
     await applyShippedD1Migrations(upgraded, 9)
-    await upgraded.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT, priority INTEGER, next_attempt_at INTEGER, correlation_id TEXT, run_at INTEGER, partition_key TEXT, scope TEXT, tenant_id TEXT, idempotency_scope TEXT, idempotency_key TEXT, owner_note TEXT)")
+    await upgraded.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT, priority INTEGER, next_attempt_at INTEGER, correlation_id TEXT, run_at INTEGER, partition_key TEXT, scope TEXT, tenant_id TEXT, idempotency_scope TEXT, idempotency_key TEXT, owner_note TEXT, completed_at INTEGER)")
     await upgraded.exec("INSERT INTO jobs (id, owner_note) VALUES ('job-1', 'mine')")
-    await upgraded.exec("CREATE TABLE audit_records (id TEXT PRIMARY KEY, payload TEXT)")
-    await upgraded.exec("INSERT INTO audit_records VALUES ('a-1', 'mine')")
+    await upgraded.exec("CREATE TABLE audit_records (id TEXT PRIMARY KEY, payload TEXT, created_at INTEGER)")
+    await upgraded.exec("INSERT INTO audit_records (id, payload) VALUES ('a-1', 'mine')")
     await applyShippedD1Migrations(fresh)
   })
   afterAll(async () => { await mf.dispose() })
@@ -45,7 +45,7 @@ describe("D1 migration 0010_remaining_framework_tables", () => {
     expect(await columns(upgraded, "jobs")).toContain("owner_note")
     expect(await columns(upgraded, "jobs")).not.toContain("authority")
     expect(await all(upgraded, "SELECT id, owner_note FROM jobs")).toEqual([{ id: "job-1", owner_note: "mine" }])
-    expect(await columns(upgraded, "audit_records")).toEqual(["id", "payload"])
+    expect(await columns(upgraded, "audit_records")).toEqual(["id", "payload", "created_at"])
     expect(await all(upgraded, "SELECT payload FROM audit_records")).toEqual([{ payload: "mine" }])
   })
 
@@ -80,6 +80,6 @@ describe("D1 migration 0010_remaining_framework_tables", () => {
     expect(await columns(fresh, "jobs")).toEqual(expect.arrayContaining(["scope_key", "authority", "partition_key"]))
     expect(await columns(fresh, "schedules")).toEqual(expect.arrayContaining(["scope_key", "failure_count", "authority"]))
     expect((await all(fresh, "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'jobs' AND name NOT LIKE 'sqlite_%' ORDER BY name")).map((row) => row.name)).toEqual(
-      ["jobs_correlation_idx", "jobs_due_idx", "jobs_idempotency_uq", "jobs_partition_head_idx"])
+      ["jobs_claim_idx", "jobs_completed_idx", "jobs_correlation_idx", "jobs_due_idx", "jobs_idempotency_uq", "jobs_list_idx", "jobs_list_status_idx", "jobs_partition_head_idx"])
   })
 })
