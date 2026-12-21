@@ -78,6 +78,6 @@ describe("PostgreSQL migration 0010_remaining_framework_tables", () => {
     expect(await columns(FRESH, "jobs")).toEqual(expect.arrayContaining(["scope_key", "authority", "partition_key"]))
     expect(await columns(FRESH, "schedules")).toEqual(expect.arrayContaining(["scope_key", "failure_count", "authority"]))
     expect((await pool.query(`SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = 'jobs' ORDER BY indexname`, [FRESH])).rows.map((row) => row.indexname)).toEqual(
-      ["jobs_correlation_idx", "jobs_due_idx", "jobs_idempotency_uq", "jobs_partition_head_idx", "jobs_pkey"])
+      ["jobs_completed_idx", "jobs_correlation_idx", "jobs_due_idx", "jobs_idempotency_uq", "jobs_list_idx", "jobs_list_status_idx", "jobs_partition_head_idx", "jobs_pkey"])
   })
 })
