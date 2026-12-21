@@ -1,7 +1,8 @@
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
-import { and, asc, count, desc, eq, sql, type AnyColumn, type SQL } from "drizzle-orm"
+import { and, asc, count, desc, eq, inArray, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import { assertEntityVersion, assertEntityVersionCanIncrement } from "@xonava/core/serialization"
+import { resolveDeleteCap } from "../drizzle-shared/deleteCap"
 import { assertRepositoryReadConsistency, assertRepositoryReadSource, assertVersionedWriteHasExpectedVersion, withDurableCodecs, type RepositoryReadSource, type DeleteOptions, type EntityDescriptor, type UnversionedEntityDescriptor, type UnversionedRepository, type UpdateWhereOptions, type VersionedEntityDescriptor, type VersionedRepository } from "@xonava/core/persistence"
 import type { ListResult, QueryOptions, SortSpec } from "@xonava/core/query"
 import type { InternalDynamicRepository } from "../repository/dynamicRepository"
@@ -569,10 +570,14 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
           const versionPredicate = eq(versionColumn!, options.optimisticConcurrency.expectedVersion as never)
           whereClause = whereClause ? (and(whereClause, versionPredicate) ?? versionPredicate) : versionPredicate
         }
+        const cap = resolveDeleteCap(args.entity.name, options?.maxRows)
+        // Only the key comes back: the caller needs the count, not every column of every deleted row. A cap deletes through a
+        // key sub-select, so one call locks and logs at most `maxRows` rows.
+        const capped = cap === undefined ? whereClause : inArray(primaryKeyColumn, args.db.select({ key: primaryKeyColumn }).from(args.table).where(whereClause).limit(cap) as never)
         const deleted = await args.db
           .delete(args.table)
-          .where(whereClause)
-          .returning<T>()
+          .where(capped)
+          .returning<unknown>({ key: primaryKeyColumn })
 
         if (options?.optimisticConcurrency && deleted.length === 0) {
           const existing = await fetchMatchingPrimaryKeys({ db: args.db, table: args.table, whereClause: unversionedWhere!, primaryKeyColumn })

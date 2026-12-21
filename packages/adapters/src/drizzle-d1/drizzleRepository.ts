@@ -1,7 +1,8 @@
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
-import { and, asc, count, desc, eq, sql, type AnyColumn, type SQL } from "drizzle-orm"
+import { and, asc, count, desc, eq, inArray, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { assertEntityVersion } from "@xonava/core/serialization"
+import { resolveDeleteCap } from "../drizzle-shared/deleteCap"
 import { assertRepositoryReadConsistency, assertRepositoryReadSource, assertVersionedWriteHasExpectedVersion, withDurableCodecs, type RepositoryReadSource, type DeleteOptions, type EntityDescriptor, type UnversionedEntityDescriptor, type UnversionedRepository, type UpdateWhereOptions, type VersionedEntityDescriptor, type VersionedRepository } from "@xonava/core/persistence"
 import type { ListResult, QueryOptions, SortSpec } from "@xonava/core/query"
 import type { InternalDynamicRepository } from "../repository/dynamicRepository"
@@ -436,9 +437,11 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
       if (options?.optimisticConcurrency) {
         whereClause = and(whereClause, eq(versionColumn!, options.optimisticConcurrency.expectedVersion as never))!
       }
+      const cap = resolveDeleteCap(args.entity.name, options?.maxRows)
+      const capped = cap === undefined ? whereClause : inArray(primaryKeyColumn, args.db.select({ key: primaryKeyColumn }).from(args.table).where(whereClause).limit(cap) as never)
       const result = await args.db
         .delete(args.table)
-        .where(whereClause)
+        .where(capped)
 
       const deletedCount = getAffectedRows(result)
       if (options?.optimisticConcurrency && deletedCount === 0) {
