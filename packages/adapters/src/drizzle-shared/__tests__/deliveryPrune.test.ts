@@ -88,12 +88,12 @@ describe("PostgreSQL delivery record prune", () => {
     expect(await backend.prune(published)).toBe(3)
     expect(scripted.calls.map((call) => [call.sql, call.params])).toEqual([
       ["SELECT clock_timestamp() AS now", []],
-      ["DELETE FROM app.records WHERE record_key = ANY(ARRAY(SELECT record_key FROM app.records WHERE record->>'state' = $1::text AND record->>$2::text < $3::text LIMIT $4 FOR UPDATE SKIP LOCKED)) AND record->>'state' = $1::text AND record->>$2::text < $3::text", ["published", "publishedAt", "2026-01-09T00:00:00.000Z", 25]],
+      ["DELETE FROM app.records WHERE record_key = ANY(ARRAY(SELECT record_key FROM app.records WHERE record->>'state' = $1::text AND record->>'publishedAt' < $2::text LIMIT $3 FOR UPDATE SKIP LOCKED)) AND record->>'state' = $1::text AND record->>'publishedAt' < $2::text", ["published", "2026-01-09T00:00:00.000Z", 25]],
     ])
     expect(scripted.events.at(-1)).toBe("release")
     const empty = createScriptedPgPool((call: PoolCall) => (call.sql.startsWith("SELECT clock_timestamp()") ? [{ now: NOW }] : { rows: [] }))
     expect(await new PgAtomicRecordBackend({ pool: empty.pool, table: "records", encodeKey: () => "k" }).prune(processed)).toBe(0)
-    expect(empty.calls[1]!.params).toEqual(["processed", "processedAt", "2026-01-09T00:00:00.000Z", 7])
+    expect(empty.calls[1]!.params).toEqual(["processed", "2026-01-09T00:00:00.000Z", 7])
   })
 
   it("validates the spec first and releases the connection on failure", async () => {
@@ -114,7 +114,7 @@ describe("MySQL delivery record prune", () => {
     expect(await new MySqlAtomicRecordBackend(scripted.pool as never, "atomic_records", () => "k", { database: "app" }).prune(processed)).toBe(2)
     expect(scripted.calls.map((call) => [call.sql, call.params])).toEqual([
       ["SELECT CAST(TIMESTAMPDIFF(MICROSECOND,'1970-01-01 00:00:00',UTC_TIMESTAMP(3)) DIV 1000 AS UNSIGNED) now", []],
-      ["DELETE FROM `app`.`atomic_records` WHERE JSON_UNQUOTE(JSON_EXTRACT(record,'$.state'))=? AND JSON_UNQUOTE(JSON_EXTRACT(record,'$.processedAt'))<? ORDER BY record_key LIMIT 7", ["processed", "2026-01-09T00:00:00.000Z"]],
+      ["DELETE FROM `app`.`atomic_records` WHERE record_state=? AND record_processed_at<? ORDER BY record_state, record_processed_at, record_key LIMIT 7", ["processed", "2026-01-09T00:00:00.000Z"]],
     ])
     expect(scripted.events).toEqual(["begin", "commit", "release"])
   })

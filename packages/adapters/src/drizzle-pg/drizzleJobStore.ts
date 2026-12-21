@@ -459,7 +459,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
   /**
    * Deletes up to `limit` terminal jobs whose `completedAt` is older than `completedTtlMs` by the database clock, then
    * their execution history. Jobs go first: a crash in between leaves only history rows without a job, which the
-   * bounded orphan sweep of the next call removes. ARRAY(...) runs the SKIP LOCKED subquery once, so the limit holds.
+   * bounded orphan sweep of the next call that deletes jobs removes. ARRAY(...) runs the SKIP LOCKED subquery once, so the limit holds.
    */
   async prune(request: JobPruneRequest): Promise<JobPruneResult> {
     const { completedTtlMs, limit } = validateJobPrune(request)
@@ -468,8 +468,12 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     const removed = await this.db.delete(this.jobsTable)
       .where(sql`${id} = ANY(ARRAY(SELECT ${id} FROM ${this.jobsTable} WHERE ${expired} LIMIT ${limit} FOR UPDATE SKIP LOCKED)) AND ${expired}`)
       .returning<{ id: string }>({ id })
-    if (removed.length > 0) await this.db.delete(this.executionsTable).where(inArray(this.execJobId, removed.map((row) => row.id)))
-    await this.db.delete(this.executionsTable).where(sql`${this.execId} = ANY(ARRAY(SELECT ${this.execId} FROM ${this.executionsTable} WHERE NOT EXISTS (SELECT 1 FROM ${this.jobsTable} WHERE ${id} = ${this.execJobId}) LIMIT ${limit}))`)
+    // The orphan sweep reads the execution history without an index that could serve it, so it runs only after a batch that deleted jobs
+    // (the only way a crash between the two deletes leaves orphans); an idle prune costs one indexed read of `jobs`.
+    if (removed.length > 0) {
+      await this.db.delete(this.executionsTable).where(inArray(this.execJobId, removed.map((row) => row.id)))
+      await this.db.delete(this.executionsTable).where(sql`${this.execId} = ANY(ARRAY(SELECT ${this.execId} FROM ${this.executionsTable} WHERE NOT EXISTS (SELECT 1 FROM ${this.jobsTable} WHERE ${id} = ${this.execJobId}) LIMIT ${limit}))`)
+    }
     return { deleted: removed.length }
   }
 

@@ -74,7 +74,7 @@ async function drizzleShapes(pool: pg.Pool, schema: string, tables: readonly PgT
         ...config.uniqueConstraints.map((unique): [string, string[]] => [unique.name!, unique.columns.map((column) => column.name)]),
         ...config.indexes.filter((index) => index.config.unique).map((index): [string, string[]] => [index.config.name!, index.config.columns.map((column) => (column as { name: string }).name)]),
       ]),
-      indexes: sortedRecord(config.indexes.filter((index) => !index.config.unique).map((index) => [index.config.name!, { columns: index.config.columns.map((column) => (column as { name: string }).name), where: index.config.where ? normalizeSqlExpression(render(index.config.where)) : null }])),
+      indexes: sortedRecord(config.indexes.filter((index) => !index.config.unique).map((index) => [index.config.name!, { columns: index.config.columns.flatMap((column) => typeof (column as { name?: unknown }).name === "string" ? [(column as { name: string }).name] : []), where: index.config.where ? normalizeSqlExpression(render(index.config.where)) : null }])),
       checks: sortedRecord(checks),
       foreignKeys: sortedRecord(config.foreignKeys.map((key) => {
         const reference = key.reference()

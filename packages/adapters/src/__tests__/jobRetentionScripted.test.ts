@@ -45,11 +45,10 @@ describe("PostgreSQL job store prune", () => {
     expect(deletes[2]!.where!.params).toEqual([5])
   })
 
-  it("skips the history delete when nothing was pruned, still sweeps orphans, and validates first", async () => {
+  it("skips the history delete and the orphan sweep when nothing was pruned, and validates first", async () => {
     const { scripted, store } = build([])
     expect(await store.prune({ completedTtlMs: DAY })).toEqual({ deleted: 0 })
-    expect(scripted.ops.filter((op) => op.kind === "delete")).toHaveLength(2)
-    expect(scripted.ops.at(-1)!.where!.params).toEqual([1000])
+    expect(scripted.ops.filter((op) => op.kind === "delete")).toHaveLength(1)
     const refused = build(["j1"])
     await expect(refused.store.prune({ completedTtlMs: DAY - 1 })).rejects.toBeInstanceOf(ConfigurationError)
     expect(refused.scripted.ops).toEqual([])
@@ -100,7 +99,7 @@ describe("MySQL job store prune", () => {
   it("commits without deleting when nothing is old enough, retries deadlocks a bounded number of times, and validates first", async () => {
     const empty = createScriptedMySqlPool(respond([], 0))
     expect(await new DrizzleMySqlJobStore(empty.pool as never).prune({ completedTtlMs: DAY })).toEqual({ deleted: 0 })
-    expect(empty.calls.map((call) => call.sql.split(" ")[0])).toEqual(["SELECT", "DELETE"])
+    expect(empty.calls.map((call) => call.sql.split(" ")[0])).toEqual(["SELECT"])
     let failures = 5
     const flaky = createScriptedMySqlPool((call) => { if (call.sql.startsWith("SELECT id") && failures-- > 0) throw Object.assign(new Error("deadlock"), { errno: 1213 }); return respond(["a"], 1)(call) })
     expect(await new DrizzleMySqlJobStore(flaky.pool as never).prune({ completedTtlMs: DAY })).toEqual({ deleted: 1 })
@@ -196,11 +195,10 @@ describe("D1 job store prune", () => {
     expect(scripted.ops).toEqual([])
   })
 
-  it("only sweeps orphans when nothing is old enough, and validates first", async () => {
+  it("runs no delete and no orphan sweep when nothing is old enough, and validates first", async () => {
     const { scripted, store } = build([], 0)
     expect(await store.prune({ completedTtlMs: DAY })).toEqual({ deleted: 0 })
-    expect(scripted.ops.map((op) => op.kind)).toEqual(["select", "delete"])
-    expect(scripted.ops[1]!.where!.params).toEqual([1000])
+    expect(scripted.ops.map((op) => op.kind)).toEqual(["select"])
     const refused = build(["a"], 1)
     await expect(refused.store.prune({ completedTtlMs: DAY, limit: 0 })).rejects.toBeInstanceOf(ConfigurationError)
     expect(refused.scripted.ops).toEqual([])

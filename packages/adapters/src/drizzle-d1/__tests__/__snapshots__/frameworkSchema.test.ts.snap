@@ -15,6 +15,7 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column old_value text [SQLiteText]",
     "column new_value text [SQLiteText]",
     "column metadata text [SQLiteText]",
+    "index audit_records_created_idx (created_at)",
   ],
   "idempotencyAssertions": [
     "table idempotency_assertions",
@@ -25,6 +26,7 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column expected_affected_rows integer [SQLiteInteger]",
     "column actual_affected_rows integer [SQLiteInteger]",
     "column created_at_ms integer [SQLiteInteger]",
+    "index idempotency_assertions_created_idx (created_at_ms)",
     "check idempotency_assertions_check expected_affected_rows IS NULL OR expected_affected_rows = actual_affected_rows",
   ],
   "idempotencyReceipts": [
@@ -46,12 +48,16 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column created_at integer [SQLiteInteger] not null",
     "column completed_at integer [SQLiteInteger]",
     "unique index idempotency_receipts_scope_key_uq (scope, key)",
+    "index idempotency_receipts_completed_idx (completed_at) where status = 'completed'",
+    "index idempotency_receipts_abandoned_idx (created_at) where status = 'in-progress'",
+    "index idempotency_receipts_finalizer_idx (finalizer_claim_expires_at) where status = 'business-committed' AND pending_invalidations IS NOT NULL",
   ],
   "inboxRecords": [
     "table framework_inbox_records",
     "column record_key text [SQLiteText] not null primary key",
     "column record text [SQLiteText] not null",
     "column revision integer [SQLiteInteger] not null default 0",
+    "index framework_inbox_records_processed_idx (json_extract(record, '$.state'), json_extract(record, '$.processedAt'))",
   ],
   "jobExecutions": [
     "table job_executions",
@@ -63,6 +69,7 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column error_message text [SQLiteText]",
     "column started_at integer [SQLiteTimestamp] not null",
     "column finished_at integer [SQLiteTimestamp] not null",
+    "index job_executions_job_idx (job_id)",
   ],
   "jobProgress": [
     "table job_progress",
@@ -106,6 +113,9 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "unique index jobs_idempotency_uq (idempotency_scope, idempotency_key)",
     "index jobs_due_idx (status, next_attempt_at, priority)",
     "index jobs_correlation_idx (correlation_id, run_at)",
+    "index jobs_completed_idx (status, completed_at)",
+    "index jobs_list_idx (scope, tenant_id, id)",
+    "index jobs_list_status_idx (scope, tenant_id, status, id)",
     "index jobs_partition_head_idx (partition_key, scope, tenant_id, status) where partition_key IS NOT NULL",
   ],
   "leaseRecords": [
@@ -119,6 +129,7 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column record_key text [SQLiteText] not null primary key",
     "column record text [SQLiteText] not null",
     "column revision integer [SQLiteInteger] not null default 0",
+    "index framework_outbox_delivery_records_published_idx (json_extract(record, '$.state'), json_extract(record, '$.publishedAt'))",
   ],
   "outboxEvents": [
     "table outbox_events",
@@ -136,6 +147,7 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column occurred_at integer [SQLiteTimestamp] not null",
     "column created_at integer [SQLiteTimestamp] not null default CAST(unixepoch('subsec')*1000 AS INTEGER)",
     "unique index outbox_events_scope_key_uq (idempotency_scope, idempotency_key)",
+    "index outbox_events_created_idx (created_at, id)",
   ],
   "schedules": [
     "table schedules",
@@ -183,6 +195,7 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column period text [SQLiteText] not null",
     "column value integer [SQLiteInteger] not null",
     "primary key framework_sequences_scope_id_name_period_pk (scope_id, name, period)",
+    "index framework_sequences_name_period_idx (name, period)",
     "check framework_sequences_value_check value > 0",
   ],
   "tagGenerations": [
@@ -229,6 +242,7 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column occurred_at_ms integer [SQLiteInteger] not null",
     "column state text [SQLiteText]",
     "primary key framework_temporal_snapshots_scope_id_entity_type_entity_id_revision_pk (scope_id, entity_type, entity_id, revision)",
+    "index framework_temporal_snapshots_occurred_idx (occurred_at_ms)",
     "check framework_temporal_snapshots_revision_check revision >= 0",
   ],
   "workflowSignals": [
@@ -280,6 +294,9 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column settle_pending_at_ms integer [SQLiteInteger]",
     "column root_id text [SQLiteText]",
     "index framework_workflows_due_idx (status, wake_at_ms, lease_expires_at_ms, updated_at_ms)",
+    "index framework_workflows_status_id_idx (status, id)",
+    "index framework_workflows_type_id_idx (workflow_type, id)",
+    "index framework_workflows_status_updated_idx (status, updated_at_ms)",
     "unique index framework_workflows_parent_key_uq (parent_id, child_key) where parent_id IS NOT NULL",
     "index framework_workflows_root_idx (root_id) where root_id IS NOT NULL",
     "index framework_workflows_settle_idx (settle_pending_at_ms) where settle_pending_at_ms IS NOT NULL",

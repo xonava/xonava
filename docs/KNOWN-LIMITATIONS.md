@@ -295,6 +295,12 @@ None at present.
   or whose replication threads are stopped. A promoted read inside a transaction whose source is not among the read
   model's sources is refused, not read from a replica. Replica routing is not part of the certificate sets (see
   [Certification scope](#certification-scope)).
+- **Workflow, temporal and sequence retention (0.9).** `workflowInstanceRetentionPrune`, `temporalRetentionPrune` and
+  `sequenceRetentionPrune` are runner prunes only; like the audit, idempotency and inbox prunes they have no admin or CLI action.
+  Only finished workflow instances older than the window (at least 24 hours) are deleted, with their signals, once their children are gone.
+  Temporal pruning keeps heads and one snapshot per resource; an as-of read before that snapshot returns "no history", not an error.
+  A pruned sequence period restarts at 1 if it is allocated again, so keep at least two periods and never prune a `never` reset.
+  The job prune sweeps `job_executions` orphans only after a batch that deleted jobs, so a leftover orphan waits for the next deleting batch.
 - **Outbox table retention.** Outbox table rows are deleted only once the delivery store reports
   their event published, so keep that retention shorter than the delivery-record retention.
 

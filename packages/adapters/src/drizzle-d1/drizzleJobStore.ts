@@ -440,17 +440,15 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
   /**
    * Deletes up to `limit` terminal jobs whose `completedAt` is older than `completedTtlMs` by the database clock, then
    * the execution history of the selected jobs that are gone. Jobs go first: a failure in between leaves only history
-   * rows without a job, which the bounded orphan sweep of the next call removes. The condition is re-checked on delete.
+   * rows without a job, which the bounded orphan sweep of the next call that deletes jobs removes. The condition is re-checked on delete.
    */
   async prune(request: JobPruneRequest): Promise<JobPruneResult> {
     const { completedTtlMs, limit } = validateJobPrune(request)
     const id = this.jobs.id!
     const expired = and(inArray(this.jobs.status!, [...TERMINAL_JOB_STATUSES]), sql`${this.jobs.completedAt!} < ${d1ColumnCutoff(this.jobs.completedAt!, completedTtlMs, "D1 job retention requires an integer or timestamp completedAt column")}`)
     const selected = (await this.db.select({ id }).from(this.jobsTable).where(expired).orderBy(asc(id)).limit(limit).offset(0) as Array<{ id: string }>).map((row) => row.id)
-    if (selected.length === 0) {
-      await this.sweepOrphanHistory(limit)
-      return { deleted: 0 }
-    }
+    // The orphan sweep scans the execution history, so it runs only after a batch that deleted jobs (the only way a crash leaves orphans).
+    if (selected.length === 0) return { deleted: 0 }
     const deleted = getAffectedRows(await this.db.delete(this.jobsTable).where(and(inArray(id, selected), expired)))
     await this.db.delete(this.executionsTable).where(and(inArray(this.execJobId, selected), sql`NOT EXISTS (SELECT 1 FROM ${this.jobsTable} WHERE ${id} = ${this.execJobId})`))
     await this.sweepOrphanHistory(limit)

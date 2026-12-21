@@ -39,7 +39,7 @@ async function catalogShapes(pool: Pool, database: string): Promise<Record<strin
         const extra = String(column.extra)
         return [String(column.name), {
           default: column.dflt === null ? null : normalizeDefault(String(column.dflt)),
-          generated: extra.includes("STORED GENERATED") ? normalizeSqlExpression(`${String(column.generation)} stored`) : null,
+          generated: extra.includes("STORED GENERATED") ? normalizeSqlExpression(`${String(column.generation)} stored`) : extra.includes("VIRTUAL GENERATED") ? normalizeSqlExpression(`${String(column.generation)} virtual`) : null,
           identity: extra.includes("auto_increment") ? "auto_increment" : null,
           collation: column.collation === null ? null : String(column.collation),
         }]

@@ -39,7 +39,7 @@ export interface ColumnShape {
  * identifiers, character-set introducers (`_latin1'x'`), escape backslashes, parentheses and whitespace.
  */
 export function normalizeSqlExpression(value: string): string {
-  return value.toLowerCase().replace(/\\/g, "").replace(/_[a-z0-9]+'/g, "'").replace(/[`"()\s]/g, "")
+  return value.toLowerCase().replace(/\\/g, "").replace(/::text/g, "").replace(/_[a-z0-9]+'/g, "'").replace(/[`"()\s]/g, "")
 }
 
 const migrationsRoot = join(dirname(fileURLToPath(import.meta.url)), "../../../adapters/migrations")
