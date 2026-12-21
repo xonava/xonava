@@ -1,4 +1,4 @@
-import { Miniflare } from "miniflare"
+import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { is, SQL } from "drizzle-orm"
 import { getTableConfig, SQLiteSyncDialect, type SQLiteTable } from "drizzle-orm/sqlite-core"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
@@ -90,7 +90,7 @@ function drizzleShapes(tables: readonly SQLiteTable[]): Record<string, TableShap
 const missingTable = `D1 framework schema version table xonava_schema_version is missing, so the schema version cannot be verified (missing: ${D1_FRAMEWORK_MIGRATIONS.join(", ")}). Fix: apply the reference migrations.`
 
 describe("D1 framework schema matches the shipped reference migrations", () => {
-  const mf = new Miniflare({ modules: true, script: "export default { fetch() { return new Response(null) } }", compatibilityDate: "2025-09-01", d1Databases: { DB: "framework-schema", VERSIONS: "framework-schema-version" } })
+  const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: "export default { fetch() { return new Response(null) } }", compatibilityDate: "2025-09-01", d1Databases: { DB: "framework-schema", VERSIONS: "framework-schema-version" } }))
   let db: D1
   let versions: D1
   let skipped: string[] = []

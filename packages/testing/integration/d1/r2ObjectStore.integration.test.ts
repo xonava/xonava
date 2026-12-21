@@ -1,4 +1,4 @@
-import { Miniflare } from "miniflare"
+import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import type { ObjectStore } from "@xonava/core/object-store"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { R2ObjectStore } from "@xonava/adapters/storage"
@@ -11,7 +11,7 @@ let mf: Miniflare
 let bucket: Bucket
 
 beforeAll(async () => {
-  mf = new Miniflare({ modules: true, script: WORKER_SCRIPT, compatibilityDate: "2025-09-01", r2Buckets: ["BUCKET"] })
+  mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: WORKER_SCRIPT, compatibilityDate: "2025-09-01", r2Buckets: ["BUCKET"] }))
   bucket = (await mf.getR2Bucket("BUCKET")) as unknown as Bucket
 })
 afterAll(async () => { await mf.dispose() })

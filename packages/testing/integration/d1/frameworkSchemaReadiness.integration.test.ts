@@ -1,4 +1,4 @@
-import { Miniflare } from "miniflare"
+import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { afterAll, beforeAll, describe } from "vitest"
 import { createD1FrameworkSchemaCheck, createD1LegacyIdempotencyScopeCheck, createD1SchemaGuard } from "@xonava/adapters/drizzle-d1"
 import { D1_FRAMEWORK_MIGRATIONS } from "@xonava/adapters/drizzle-d1/schema"
@@ -9,7 +9,7 @@ type D1 = Awaited<ReturnType<Miniflare["getD1Database"]>>
 const LAST_BEFORE_VERSION_TABLE = 5
 
 describe("D1: READY requires the framework schema version check", () => {
-  const mf = new Miniflare({ modules: true, script: "export default { fetch() { return new Response(null) } }", compatibilityDate: "2025-09-01", d1Databases: { MIGRATED: "readiness-migrated", MISSING_ROWS: "readiness-missing-rows", BEFORE_VERSION_TABLE: "readiness-before-version" } })
+  const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: "export default { fetch() { return new Response(null) } }", compatibilityDate: "2025-09-01", d1Databases: { MIGRATED: "readiness-migrated", MISSING_ROWS: "readiness-missing-rows", BEFORE_VERSION_TABLE: "readiness-before-version" } }))
   let migrated: D1
   let missingRows: D1
   let beforeVersionTable: D1

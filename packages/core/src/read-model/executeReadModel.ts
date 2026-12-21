@@ -10,7 +10,7 @@ export const MAX_READ_MODEL_TIMEOUT_MS = 300_000
 const rank={eventual:0,session:1,strong:2} as const
 
 function sanitize(rows:readonly Readonly<Record<string,unknown>>[],source:CompiledMultiSourceReadPlan["sources"][number]):Readonly<Record<string,unknown>>[]{
-  return rows.filter(row=>evaluatePredicate(row as Record<string,unknown>,source.mandatoryPredicate)).map(row=>Object.freeze(Object.fromEntries([...source.readableFields].filter(field=>Object.hasOwn(row,field)).map(field=>[field,row[field]]))))
+  return rows.filter(row=>evaluatePredicate(row,source.mandatoryPredicate)).map(row=>Object.freeze(Object.fromEntries([...source.readableFields].filter(field=>Object.hasOwn(row,field)).map(field=>[field,row[field]]))))
 }
 
 /**
