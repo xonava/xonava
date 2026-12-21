@@ -21,6 +21,11 @@ export interface OutboxStore {
   append(record: OutboxDeliveryRecord, io?: IoContext): Promise<OutboxDeliveryRecord>
   get(key: OutboxDeliveryKey, io?: IoContext): Promise<OutboxDeliveryRecord | null>
   /**
+   * Optional batch form of `get`: the record for each key, in key order (`null` where there is none), in one read. It must
+   * agree with `get` for every key. Outbox table retention uses it to check a page of old rows in one round trip.
+   */
+  getMany?(keys: readonly OutboxDeliveryKey[], io?: IoContext): Promise<readonly (OutboxDeliveryRecord | null)[]>
+  /**
    * Runs claimOutboxDelivery atomically. Stores MUST forward `maxAttempts`;
    * the claim then dead-letters (and returns) a record whose attempts are
    * exhausted instead of claiming it.

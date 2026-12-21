@@ -101,8 +101,35 @@ export async function prepareIncludes(args: { readonly plan: IncludePlan; readon
 
 async function attachNodes(parents: readonly Row[], nodes: readonly IncludeNode[], plan: IncludePlan, reader: AuthorizedIncludeReader, state: IncludeState, io: IoContext | undefined): Promise<Row[]> {
   let current: Row[] = parents.map((row) => ({ ...row }))
-  for (const node of nodes) current = await attachNode(current, node, plan, reader, state, io)
-  return current
+  const { concurrency } = plan.budget
+  if (concurrency <= 1 || nodes.length <= 1) {
+    for (const node of nodes) current = await attachNode(current, node, plan, reader, state, io)
+    return current
+  }
+  // Sibling relations read different keys of the same parents and each adds only its own property (a relation never shares a
+  // field's name), so they can be read together and merged in plan order: the rows are exactly what the sequential loop builds.
+  const attached = await runLimited(nodes.length, concurrency, (index) => attachNode(current, nodes[index]!, plan, reader, state, io))
+  return current.map((row, rowIndex) => {
+    const merged: Record<string, unknown> = { ...row }
+    nodes.forEach((node, nodeIndex) => { merged[node.name] = attached[nodeIndex]![rowIndex]![node.name] })
+    return merged
+  })
+}
+
+/** Runs `count` tasks, at most `limit` at a time, starting them in order. Every started task finishes before this settles; the error of the lowest index is the one thrown, and no task starts after one has failed. */
+async function runLimited<T>(count: number, limit: number, task: (index: number) => Promise<T>): Promise<T[]> {
+  const results: T[] = new Array<T>(count)
+  const errors: { index: number; error: unknown }[] = []
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (errors.length === 0 && next < count) {
+      const index = next++
+      try { results[index] = await task(index) } catch (error) { errors.push({ index, error }) }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, count) }, worker))
+  if (errors.length > 0) throw errors.sort((a, b) => a.index - b.index)[0]!.error
+  return results
 }
 
 async function attachNode(parents: Row[], node: IncludeNode, plan: IncludePlan, reader: AuthorizedIncludeReader, state: IncludeState, io: IoContext | undefined): Promise<Row[]> {

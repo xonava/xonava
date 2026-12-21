@@ -22,9 +22,10 @@ export function includeGraph(options: { readonly limits?: Partial<IncludeBudget>
     entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true }, cache: false, audit: false, ...readOnly,
     relations: {
       org: { kind: "many-to-one", target: () => organization, localKey: "orgId", targetKey: "id" },
+      org2: { kind: "many-to-one", target: () => organization, localKey: "orgId", targetKey: "id" },
       posts: { kind: "one-to-many", target: () => post, localKey: "id", targetKey: "authorId" },
     },
-    includes: { list: options.userIncludes ?? ["org", "posts", "posts.author"], detail: options.userIncludes ?? ["org", "posts", "posts.author"] },
+    includes: { list: options.userIncludes ?? ["org", "org2", "posts", "posts.author"], detail: options.userIncludes ?? ["org", "org2", "posts", "posts.author"] },
     ...(options.limits ? { includeLimits: options.limits } : {}),
   } as never)
   const post: Def = defineEntity({

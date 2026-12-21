@@ -42,6 +42,21 @@ describe("workflow store reads and claims", () => {
     expect(started.failure).toMatchObject({ code: "X", attempt: 1 })
   })
 
+  it("decodes the jsonb columns to exactly what the old stringify-and-parse round trip produced, without cloning them", async () => {
+    const variables = { n: 1, nested: { list: [1, "two", null, { three: true }], empty: {} }, text: "line\nbreak \u2603", big: 12345678901234, none: null }
+    const stack = [{ step: "a", input: { k: [1, 2] } }, "plain"]
+    const row = workflowRow({ variables, compensation_stack: stack })
+    const { store } = build(() => [row])
+    const loaded = (await store.get("wf1"))!
+    const oldDecode = (value: unknown): unknown => JSON.parse(String(JSON.stringify(value)))
+    expect(loaded.variables).toEqual(oldDecode(variables))
+    expect(loaded.compensationStack).toEqual(oldDecode(stack))
+    expect(loaded.executionScope).toEqual(oldDecode(scope))
+    // The driver parsed these once already; they are handed on as they are.
+    expect(loaded.variables).toBe(variables)
+    expect(loaded.compensationStack).toBe(stack)
+  })
+
   it("decodes absent optional columns as null", async () => {
     const { store } = build(() => [workflowRow()])
     const loaded = await store.get("wf1")
