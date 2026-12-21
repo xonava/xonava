@@ -15,6 +15,7 @@ import { DEFAULT_MAX_PAGE_SIZE, offsetFetchLimit, offsetWindow, resolvePaginatio
 import { assertVersionCanIncrement, assertVersionFieldIsFrameworkManaged, assertVersionedInsertValue, requireMappedVersionColumn, requireOptimisticConcurrencyVersion } from "../drizzle-shared/versioning"
 import { validateQueryPlan } from "@xonava/core/query"
 import { executionSort, normalizeCursorWindow } from "../drizzle-shared/cursorPagination"
+import { filterPinsPrimaryKey } from "../drizzle-shared/primaryKeyPin"
 import { rethrowNormalizedDrizzleError } from "../drizzle-shared/errors"
 
 type SelectableRow = Record<string, unknown>
@@ -474,16 +475,17 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
       const mappedVersionColumn = requireMappedVersionColumn(args.entity, versionField, args.columnMap)
        requireOptimisticConcurrencyVersion(args.entity, options?.optimisticConcurrency !== undefined)
       const compiledFilter = compileWhereClause(predicateCompiler, filter)
-      const matchingRows = await fetchMatchingPrimaryKeys<{ primaryKey: TId }>({
+      // A filter that pins the primary key matches at most one row: the candidate lookup would only repeat the UPDATE's own filter.
+      const matchingRows = filterPinsPrimaryKey(filter, primaryKey) ? undefined : await fetchMatchingPrimaryKeys<{ primaryKey: TId }>({
         db: args.db,
         table: args.table,
         whereClause: compiledFilter,
         primaryKeyColumn,
       })
-      if (matchingRows.length > 1) {
+      if (matchingRows && matchingRows.length > 1) {
         throw new ValidationError(`${args.entity.name} updateOneWhereReturning matched multiple rows`)
       }
-      if (matchingRows.length === 0) {
+      if (matchingRows && matchingRows.length === 0) {
         if (options?.optimisticConcurrency) {
           throw new OptimisticConcurrencyError(
              `${args.entity.name} version mismatch: expected version ${options.optimisticConcurrency.expectedVersion}`,
@@ -492,7 +494,7 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
         return null
       }
 
-      let whereClause: SQL<unknown> = sql`${compiledFilter} AND ${eq(primaryKeyColumn, matchingRows[0]!.primaryKey)}`
+      let whereClause: SQL<unknown> = matchingRows ? sql`${compiledFilter} AND ${eq(primaryKeyColumn, matchingRows[0]!.primaryKey)}` : compiledFilter
       let setData = data as Record<string, unknown>
       if (versionField) {
          const versionColumn = mappedVersionColumn!

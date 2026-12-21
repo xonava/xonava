@@ -166,7 +166,8 @@ describe("create execute", () => {
   })
 
   it("reads the committed row only at the version the insert returned", async () => {
-    const { capture, operation } = await ready({}, { findMany: vi.fn(async () => rowsOf(row({ version: 2 }))) })
+    // The inserted row is outside the structural (tenant) scope, so it is read back, and the stored version is not the one inserted.
+    const { capture, operation } = await ready({}, { insert: vi.fn(async () => row({ tenantId: "other" })), findMany: vi.fn(async () => rowsOf(row({ version: 2 }))) })
     const result = await capture.definition.execute({ operation, input: input() } as never) as { committedRead: { kind: string } }
     expect(result.committedRead.kind).toBe("revision-unavailable")
   })
@@ -181,7 +182,7 @@ describe("create execute", () => {
   it("reads back under the entity's structural scope", async () => {
     const scopeFilter = Predicate.eq("name", "visible")
     const options = { entity: unscopedEntity(), entityScope: { kind: "platform", scopeFilter }, scope: { scope: "platform" } }
-    const repo = fakeRepo({ findMany: vi.fn(async () => rowsOf(row({ name: "visible" }))) })
+    const repo = fakeRepo({ insert: vi.fn(async () => row({ name: "hidden" })), findMany: vi.fn(async () => rowsOf(row({ name: "visible" }))) })
     const persistence = persistenceOf(repo)
     const capture = build(baseOptions({ ...options, createPersistence: () => persistence }))
     const context = await contextFor("platform", "create")
@@ -236,7 +237,17 @@ describe("create before and after", () => {
     const executed = await capture.definition.execute({ operation, input: input() } as never)
     const outcome = await capture.definition.after?.({ operation, input: input(), result: executed } as never)
     expect(outcome).toEqual({ record: expect.objectContaining({ id: "w1", name: "n", version: 1 }) })
-    expect(repo.findMany).toHaveBeenCalledTimes(1)
+    // The scopes admit the inserted row, so no second read runs.
+    expect(repo.findMany).not.toHaveBeenCalled()
+  })
+
+  it("reads the row back when the inserted row is not provably admitted, or is not the row asked for", async () => {
+    for (const written of [row({ tenantId: "other" }), row({ id: "w2" })]) {
+      const { capture, operation, repo } = await ready({}, { insert: vi.fn(async () => written), findMany: vi.fn(async () => rowsOf(row())) })
+      const executed = await capture.definition.execute({ operation, input: input() } as never)
+      expect(repo.findMany).toHaveBeenCalledTimes(1)
+      expect(executed).toMatchObject({ committedRead: { kind: "record" } })
+    }
   })
 
   it("rereads on the batch path, which has no committed read, at the predicted version", async () => {
@@ -259,7 +270,7 @@ describe("create before and after", () => {
 
   it("answers the acknowledgement when the committed row is not readable", async () => {
     const gone = await ready({}, { findMany: vi.fn(async () => rowsOf()) })
-    const executed = await gone.capture.definition.execute({ operation: gone.operation, input: input() } as never)
+    const executed = { record: row() }
     expect(await gone.capture.definition.after?.({ operation: gone.operation, input: input(), result: executed } as never)).toEqual({ success: true, reason: "CREATED_OUTSIDE_READ_SCOPE" })
   })
 
@@ -404,7 +415,7 @@ describe("create recovery", () => {
     expect(await capture.recoverCommittedResponse({ resource: { entity: MODULE_KEY, id: "w1" }, context } as never)).toEqual({ record: expect.objectContaining({ version: 9 }) })
 
     const scopeFilter = Predicate.eq("name", "visible")
-    const repo = fakeRepo({ findMany: vi.fn(async () => rowsOf(row({ name: "visible" }))) })
+    const repo = fakeRepo({ insert: vi.fn(async () => row({ name: "hidden" })), findMany: vi.fn(async () => rowsOf(row({ name: "visible" }))) })
     const persistence = persistenceOf(repo)
     const scoped = build(baseOptions({ entity: unscopedEntity(), entityScope: { kind: "platform", scopeFilter }, scope: { scope: "platform" }, createPersistence: () => persistence }))
     await scoped.recoverCommittedResponse({ resource: { entity: MODULE_KEY, id: "w1" }, context: await contextFor("platform", "create") } as never)
