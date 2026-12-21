@@ -154,6 +154,12 @@ export function normalizeOutboxRecord(record: ClassifiedNewOutboxRecord, default
 
 export interface OutboxSink {
   append(record: OutboxRecord, io?: IoContext): Promise<void>
+  /**
+   * Optional batch form of `append`: stages every record in order, in as few statements as the store allows. It must agree
+   * with calling `append` for each record in turn: the same idempotent replays and the same fingerprint-conflict refusal.
+   * The operation pipeline uses it when the sink has it and loops over `append` otherwise.
+   */
+  appendMany?(records: readonly OutboxRecord[], io?: IoContext): Promise<void>
 }
 
 export interface OutboxSinkFactory {

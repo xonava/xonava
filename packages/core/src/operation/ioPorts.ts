@@ -80,7 +80,7 @@ export const IDEMPOTENCY_IO: IoSpec<IdempotencyPort & IdempotencyFinalizationPor
   prune: 1, markCommittedInTransaction: 2,
 })
 
-export const OUTBOX_SINK_IO: IoSpec<OutboxSink> = Object.freeze({ append: 1 })
+export const OUTBOX_SINK_IO: IoSpec<OutboxSink> = Object.freeze({ append: 1, appendMany: 1 })
 export const AUDIT_SINK_IO: IoSpec<AuditSink> = Object.freeze({ write: 1 })
 export const AUDIT_RETENTION_IO: IoSpec<AuditRetentionPort> = Object.freeze({ prune: 1 })
 

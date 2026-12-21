@@ -98,7 +98,7 @@ describe("the I/O port inventory", () => {
       cache: { get: 1, set: 3, delete: 1, has: 1, clear: 0, addToTag: 2, getTagKeys: 1, deleteTag: 1, getTagGeneration: 1, advanceTagGeneration: 1 },
       rateLimitStore: { increment: 2, consume: 1, incrementAtomically: 2, consumeAtomically: 1 },
       idempotency: { acquire: 1, renew: 1, complete: 1, abandon: 1, claimPendingInvalidations: 1, ackClaimedInvalidation: 1, completeClaimedInvalidation: 1, prune: 1, markCommittedInTransaction: 2 },
-      outboxSink: { append: 1 },
+      outboxSink: { append: 1, appendMany: 1 },
       auditSink: { write: 1 },
       auditRetention: { prune: 1 },
       outboxStore: { append: 1, get: 1, claim: 4, markPublished: 2, recordFailure: 5, listDue: 1 },
