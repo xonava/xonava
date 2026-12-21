@@ -20,8 +20,8 @@ describe("PostgreSQL migration 0010_remaining_framework_tables", () => {
     for (const schema of [UPGRADED, FRESH]) await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
     // A database that ran 0001 to 0009 (its own jobs table and its own table of the audit shape, as the documentation asked for before 0010).
     await applyShippedPgMigrations(pool, UPGRADED, 9)
-    await pool.query(`CREATE TABLE ${UPGRADED}.jobs (id text PRIMARY KEY, job_type text, owner_note text); INSERT INTO ${UPGRADED}.jobs VALUES ('job-1', 'send', 'mine')`)
-    await pool.query(`CREATE TABLE ${UPGRADED}.audit_records (id text PRIMARY KEY, payload text); INSERT INTO ${UPGRADED}.audit_records VALUES ('a-1', 'mine')`)
+    await pool.query(`CREATE TABLE ${UPGRADED}.jobs (id text PRIMARY KEY, job_type text, owner_note text, status text, completed_at timestamptz, scope text, tenant_id text); INSERT INTO ${UPGRADED}.jobs VALUES ('job-1', 'send', 'mine')`)
+    await pool.query(`CREATE TABLE ${UPGRADED}.audit_records (id text PRIMARY KEY, payload text, created_at timestamptz); INSERT INTO ${UPGRADED}.audit_records (id, payload) VALUES ('a-1', 'mine')`)
     await applyShippedPgMigrations(pool, FRESH)
   })
   afterAll(async () => {
@@ -40,9 +40,9 @@ describe("PostgreSQL migration 0010_remaining_framework_tables", () => {
   })
 
   it("leaves a table of the same name that the deployment created exactly as it is", async () => {
-    expect(await columns(UPGRADED, "jobs")).toEqual(["id", "job_type", "owner_note"])
+    expect(await columns(UPGRADED, "jobs")).toEqual(["id", "job_type", "owner_note", "status", "completed_at", "scope", "tenant_id"])
     expect((await pool.query(`SELECT id, owner_note FROM ${UPGRADED}.jobs`)).rows).toEqual([{ id: "job-1", owner_note: "mine" }])
-    expect(await columns(UPGRADED, "audit_records")).toEqual(["id", "payload"])
+    expect(await columns(UPGRADED, "audit_records")).toEqual(["id", "payload", "created_at"])
     expect((await pool.query(`SELECT payload FROM ${UPGRADED}.audit_records`)).rows).toEqual([{ payload: "mine" }])
   })
 
@@ -71,7 +71,7 @@ describe("PostgreSQL migration 0010_remaining_framework_tables", () => {
       expect((await pool.query(`SELECT count(*)::int AS n FROM ${schema}.xonava_schema_version WHERE migration_id = '0010_remaining_framework_tables'`)).rows[0].n).toBe(1)
       await expect(assertPgFrameworkSchemaVersion(pool, { schema })).resolves.toBeUndefined()
     }
-    expect(await columns(UPGRADED, "jobs")).toEqual(["id", "job_type", "owner_note"])
+    expect(await columns(UPGRADED, "jobs")).toEqual(["id", "job_type", "owner_note", "status", "completed_at", "scope", "tenant_id"])
   })
 
   it("gives a new database every column the earlier files add to jobs, schedules and workflows", async () => {
