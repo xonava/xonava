@@ -711,10 +711,11 @@ describe("update authorization and commit hooks", () => {
 describe("update audit definition", () => {
   it("describes the updated resource with the configured audit options", () => {
     const fieldClassification = { name: "pii" } as never
-    const audit = build(baseOptions({ audit: { enabled: true, resource: "Widget", fieldClassification, required: false, auditGuarantee: "atomic", requiredStateSemantics: "committed-state" } })).definition.audit
+    const audit = build(baseOptions({ audit: { enabled: true, resource: "Widget", fieldClassification, valueLimits: { maxNodes: 9 }, required: false, auditGuarantee: "atomic", requiredStateSemantics: "committed-state" } })).definition.audit
     expect(audit?.action).toBe("Widget.updated")
     expect(audit?.resourceType).toBe("Widget")
     expect(audit?.fieldClassification).toBe(fieldClassification)
+    expect(audit?.valueLimits).toEqual({ maxNodes: 9 })
     expect(audit?.required).toBe(false)
     expect(audit?.auditGuarantee).toBe("atomic")
     expect(audit?.requiredStateSemantics).toBe("committed-state")
@@ -726,7 +727,7 @@ describe("update audit definition", () => {
     const audit = build(baseOptions({ audit: { enabled: true } })).definition.audit
     expect(audit?.action).toBe("widget.updated")
     expect(audit?.resourceType).toBe("widget")
-    for (const key of ["fieldClassification", "required", "auditGuarantee", "requiredStateSemantics"]) expect(key in (audit ?? {})).toBe(false)
+    for (const key of ["fieldClassification", "valueLimits", "required", "auditGuarantee", "requiredStateSemantics"]) expect(key in (audit ?? {})).toBe(false)
   })
 
   it("resolves the resource id from the committed record, or the input id when none is readable", () => {

@@ -1,4 +1,4 @@
-import type { AuditFieldClassifications } from "../events/durability/audit"
+import { resolveAuditValueLimits, type AuditFieldClassifications, type AuditValueLimits } from "../events/durability/audit"
 import type { EntityDescriptor, ReadOnlyPersistenceProvider } from "../persistence/provider"
 import type { RateLimitConfig, RateLimitPolicy } from "../rate-limit/rateLimit"
 import type { ValidationSchema, ValidationSchemaInput } from "../kernel/validation"
@@ -61,6 +61,8 @@ export interface EntityAuditConfig {
   includeValues: boolean
   readAudit: boolean
   fieldClassification?: AuditFieldClassifications
+  /** How much of a before/after value one record keeps (default 10 000 nodes, depth 64); the rest is `"[truncated]"`. */
+  valueLimits?: AuditValueLimits
   required?: boolean
   auditGuarantee?: "atomic" | "durable" | "best-effort"
   fallbackAuditGuarantee?: "best-effort"
@@ -368,7 +370,7 @@ export type BrandedEntityDefinition<
 const DEFAULT_AUDIT_EMIT_ON: Array<"create" | "update" | "delete"> = ["create", "update", "delete"]
 
 const ROUTE_KEYS = ["list", "detail", "create", "update", "delete"] as const
-const AUDIT_KEYS = ["resource", "emitOn", "includeValues", "readAudit", "fieldClassification", "required", "auditGuarantee", "fallbackAuditGuarantee", "requiredStateSemantics"] as const
+const AUDIT_KEYS = ["resource", "emitOn", "includeValues", "readAudit", "fieldClassification", "valueLimits", "required", "auditGuarantee", "fallbackAuditGuarantee", "requiredStateSemantics"] as const
 const VALIDATION_KEYS = ["idParams", "createBody", "updateBody", "listQuery"] as const
 
 /**
@@ -485,6 +487,7 @@ export function defineEntity<
       ...(input.audit?.fallbackAuditGuarantee !== undefined ? { fallbackAuditGuarantee: input.audit.fallbackAuditGuarantee } : {}),
       ...(input.audit?.requiredStateSemantics !== undefined ? { requiredStateSemantics: input.audit.requiredStateSemantics } : {}),
       ...(input.audit?.fieldClassification ? { fieldClassification: { ...input.audit.fieldClassification } } : {}),
+      ...(input.audit?.valueLimits !== undefined ? { valueLimits: { ...resolveAuditValueLimits(input.audit.valueLimits, `Entity "${input.entity.name}"`) } } : {}),
     },
     cache: input.cache === false || input.cache === undefined ? false : {
       tag: input.cache?.tag ?? defaultCacheNamespace(input.moduleKey, input.entity),

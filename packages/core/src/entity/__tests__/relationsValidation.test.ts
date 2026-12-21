@@ -99,8 +99,8 @@ describe("compileIncludeBudget messages", () => {
   })
 
   it("holds the documented defaults and ceilings, frozen", () => {
-    expect(DEFAULT_INCLUDE_BUDGET).toEqual({ maxDepth: 2, maxRelations: 5, maxQueries: 8, maxFanout: 50, maxRows: 500, concurrency: 1 })
-    expect(MAX_INCLUDE_BUDGET).toEqual({ maxDepth: 4, maxRelations: 16, maxQueries: 32, maxFanout: 1000, maxRows: 10000, concurrency: 8 })
+    expect(DEFAULT_INCLUDE_BUDGET).toEqual({ maxDepth: 2, maxRelations: 5, maxQueries: 8, maxFanout: 50, maxRows: 500, concurrency: 1, keysPerQuery: 100, pageSize: 100 })
+    expect(MAX_INCLUDE_BUDGET).toEqual({ maxDepth: 4, maxRelations: 16, maxQueries: 32, maxFanout: 1000, maxRows: 10000, concurrency: 8, keysPerQuery: 100, pageSize: 100 })
     expect(Object.isFrozen(DEFAULT_INCLUDE_BUDGET)).toBe(true)
     expect(Object.isFrozen(MAX_INCLUDE_BUDGET)).toBe(true)
     expect(Object.isFrozen(compileIncludeBudget("thing", { maxDepth: 1 }))).toBe(true)
@@ -109,7 +109,7 @@ describe("compileIncludeBudget messages", () => {
 
 describe("include budget constants", () => {
   it("pins the defaults and ceilings", () => {
-    expect({ ...DEFAULT_INCLUDE_BUDGET }).toEqual({ maxDepth: 2, maxRelations: 5, maxQueries: 8, maxFanout: 50, maxRows: 500, concurrency: 1 })
-    expect({ ...MAX_INCLUDE_BUDGET }).toEqual({ maxDepth: 4, maxRelations: 16, maxQueries: 32, maxFanout: 1000, maxRows: 10_000, concurrency: 8 })
+    expect({ ...DEFAULT_INCLUDE_BUDGET }).toEqual({ maxDepth: 2, maxRelations: 5, maxQueries: 8, maxFanout: 50, maxRows: 500, concurrency: 1, keysPerQuery: 100, pageSize: 100 })
+    expect({ ...MAX_INCLUDE_BUDGET }).toEqual({ maxDepth: 4, maxRelations: 16, maxQueries: 32, maxFanout: 1000, maxRows: 10_000, concurrency: 8, keysPerQuery: 100, pageSize: 100 })
   })
 })

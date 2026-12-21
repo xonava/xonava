@@ -83,6 +83,7 @@ export interface AuditConfig {
   includeValues?: boolean
   readAudit?: boolean
   fieldClassification?: import("@xonava/core/events").AuditFieldClassifications
+  valueLimits?: import("@xonava/core/events").AuditValueLimits
   required?: boolean
   auditGuarantee?: "atomic" | "durable" | "best-effort"
   requiredStateSemantics?: "committed-state"

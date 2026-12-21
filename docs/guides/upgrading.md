@@ -265,6 +265,10 @@ time zone tables loaded.
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
 
+### Upgrading to 0.9.0: settings
+
+Nothing to change. Every limit the performance audit named as hard-coded is now a setting with the 0.8 value as its default; see the [performance settings reference](../reference/performance-settings.md) for each name, default and range. A value outside its range fails at startup with a `Fix:` message, so a typo never reaches a request.
+
 ### Upgrading to 0.9.0: cache keys and invalidation
 
 - **Caches start cold.** Cache tags and generation-qualified keys change (a list tag and a per-row tag are new), so every cached page misses once after the upgrade. Old generation rows are never read again.

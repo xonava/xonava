@@ -355,11 +355,12 @@ describe("create authorization and commit hooks", () => {
 describe("create audit definition", () => {
   it("describes the created resource with the configured audit options", () => {
     const fieldClassification = { name: "pii" } as never
-    const capture = build(baseOptions({ audit: { enabled: true, resource: "Widget", fieldClassification, required: false, auditGuarantee: "atomic", requiredStateSemantics: "committed-state" } }))
+    const capture = build(baseOptions({ audit: { enabled: true, resource: "Widget", fieldClassification, valueLimits: { maxNodes: 9 }, required: false, auditGuarantee: "atomic", requiredStateSemantics: "committed-state" } }))
     const audit = capture.definition.audit
     expect(audit?.action).toBe("Widget.created")
     expect(audit?.resourceType).toBe("Widget")
     expect(audit?.fieldClassification).toBe(fieldClassification)
+    expect(audit?.valueLimits).toEqual({ maxNodes: 9 })
     expect(audit?.required).toBe(false)
     expect(audit?.auditGuarantee).toBe("atomic")
     expect(audit?.requiredStateSemantics).toBe("committed-state")
@@ -372,7 +373,7 @@ describe("create audit definition", () => {
     const audit = capture.definition.audit
     expect(audit?.action).toBe("widget.created")
     expect(audit?.resourceType).toBe("widget")
-    for (const key of ["fieldClassification", "required", "auditGuarantee", "requiredStateSemantics", "extractNewValue"]) expect(key in (audit ?? {})).toBe(false)
+    for (const key of ["fieldClassification", "valueLimits", "required", "auditGuarantee", "requiredStateSemantics", "extractNewValue"]) expect(key in (audit ?? {})).toBe(false)
   })
 
   it("includes the new value only on request, projecting the record", () => {

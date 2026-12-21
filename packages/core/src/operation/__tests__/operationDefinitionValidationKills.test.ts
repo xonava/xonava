@@ -101,6 +101,9 @@ describe("operation definition shape", () => {
     expect(() => validateOperationDefinition(read({ audit: audit({ auditGuarantee: "forever" }) }))).toThrow(
       "Invalid audit guarantee for operation op.",
     )
+    expect(() => validateOperationDefinition(read({ audit: audit({ valueLimits: { maxNodes: 0 } }) }))).toThrow(/Operation op audit value limit maxNodes must be a whole number from 1 to 100000\. Fix:/)
+    expect(() => validateOperationDefinition(read({ audit: audit({ valueLimits: { maxDepth: 257 } }) }))).toThrow(/maxDepth must be a whole number from 1 to 256/)
+    expect(() => validateOperationDefinition(read({ audit: audit({ valueLimits: { maxNodes: 100_000, maxDepth: 256 } }) }))).not.toThrow()
     expect(() => validateOperationDefinition(read({ audit: audit({ fallbackAuditGuarantee: "durable" }) }))).toThrow(
       "Invalid fallback audit guarantee for operation op.",
     )

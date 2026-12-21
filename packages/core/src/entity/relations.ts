@@ -81,12 +81,16 @@ export interface IncludeBudget {
    * The query and row budgets above hold exactly either way.
    */
   readonly concurrency: number
+  /** Keys in one batched lookup (the `in` list). Lowering it sends smaller statements and more of them. The ceiling is the repository's `in` limit, which is also the default. */
+  readonly keysPerQuery: number
+  /** Related rows in one page of one lookup. Lowering it reads smaller pages and more of them. The ceiling is the repository's page size, which is also the default. */
+  readonly pageSize: number
 }
 
-export const DEFAULT_INCLUDE_BUDGET: IncludeBudget = Object.freeze({ maxDepth: 2, maxRelations: 5, maxQueries: 8, maxFanout: 50, maxRows: 500, concurrency: 1 })
+export const DEFAULT_INCLUDE_BUDGET: IncludeBudget = Object.freeze({ maxDepth: 2, maxRelations: 5, maxQueries: 8, maxFanout: 50, maxRows: 500, concurrency: 1, keysPerQuery: 100, pageSize: 100 })
 
 /** Ceilings no entity may raise a budget above. */
-export const MAX_INCLUDE_BUDGET: IncludeBudget = Object.freeze({ maxDepth: 4, maxRelations: 16, maxQueries: 32, maxFanout: 1000, maxRows: 10_000, concurrency: 8 })
+export const MAX_INCLUDE_BUDGET: IncludeBudget = Object.freeze({ maxDepth: 4, maxRelations: 16, maxQueries: 32, maxFanout: 1000, maxRows: 10_000, concurrency: 8, keysPerQuery: 100, pageSize: 100 })
 
 /** Keys per `in` lookup: the query budget's `maxInValues`, so a lookup is never refused by the repository. */
 export const INCLUDE_KEYS_PER_QUERY = 100

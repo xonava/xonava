@@ -44,10 +44,10 @@ export async function runDispatchLoop(options: DispatchLoopOptions): Promise<voi
   const jitter = options.jitter ?? 0
   if (typeof options.tick !== "function") throw new ConfigurationError("runDispatchLoop tick must be a function")
   if (!(signal instanceof AbortSignal)) throw new ConfigurationError("runDispatchLoop signal must be an AbortSignal")
-  if (!Number.isSafeInteger(pollIntervalMs) || pollIntervalMs < 1 || pollIntervalMs > MAX_LOOP_INTERVAL_MS) throw new ConfigurationError("pollIntervalMs must be a positive integer within the platform timer limit")
-  if (!Number.isSafeInteger(maxIdle) || maxIdle < pollIntervalMs || maxIdle > MAX_LOOP_INTERVAL_MS) throw new ConfigurationError("maxIdleIntervalMs must be an integer from pollIntervalMs to the platform timer limit")
-  if (!Number.isFinite(multiplier) || multiplier < 1) throw new ConfigurationError("idleBackoffMultiplier must be a number of at least 1")
-  if (!Number.isFinite(jitter) || jitter < 0 || jitter > 1) throw new ConfigurationError("jitter must be a number from 0 to 1")
+  if (!Number.isSafeInteger(pollIntervalMs) || pollIntervalMs < 1 || pollIntervalMs > MAX_LOOP_INTERVAL_MS) throw new ConfigurationError("pollIntervalMs must be a positive integer within the platform timer limit. Fix: set pollIntervalMs to a whole number of milliseconds from 1 to 2147483647.")
+  if (!Number.isSafeInteger(maxIdle) || maxIdle < pollIntervalMs || maxIdle > MAX_LOOP_INTERVAL_MS) throw new ConfigurationError("maxIdleIntervalMs must be an integer from pollIntervalMs to the platform timer limit. Fix: set maxIdleIntervalMs between pollIntervalMs and 2147483647, or remove it to disable backoff.")
+  if (!Number.isFinite(multiplier) || multiplier < 1) throw new ConfigurationError("idleBackoffMultiplier must be a number of at least 1. Fix: set idleBackoffMultiplier to 1 (no backoff) or more.")
+  if (!Number.isFinite(jitter) || jitter < 0 || jitter > 1) throw new ConfigurationError("jitter must be a number from 0 to 1. Fix: set jitter between 0 and 1.")
   const random = options.random ?? Math.random
   const sleep = options.sleep ?? abortableSleep
   let wait = pollIntervalMs

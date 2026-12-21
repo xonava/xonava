@@ -74,8 +74,8 @@ export const MAX_WORKFLOW_CHILD_SETTLE_CONCURRENCY = 64
 export function resolveWorkflowChildSettle(options: WorkflowChildOptions): { readonly limit: number; readonly concurrency: number } {
   const limit = options.settleLimit ?? DEFAULT_WORKFLOW_CHILD_SETTLE_LIMIT
   const concurrency = options.settleConcurrency ?? 1
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new WorkflowDefinitionError("Workflow childWorkflows.settleLimit must be an integer from 1 to 1000")
-  if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > MAX_WORKFLOW_CHILD_SETTLE_CONCURRENCY) throw new WorkflowDefinitionError(`Workflow childWorkflows.settleConcurrency must be an integer from 1 to ${MAX_WORKFLOW_CHILD_SETTLE_CONCURRENCY}`)
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new WorkflowDefinitionError("Workflow childWorkflows.settleLimit must be an integer from 1 to 1000. Fix: set settleLimit inside that range.")
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > MAX_WORKFLOW_CHILD_SETTLE_CONCURRENCY) throw new WorkflowDefinitionError(`Workflow childWorkflows.settleConcurrency must be an integer from 1 to ${MAX_WORKFLOW_CHILD_SETTLE_CONCURRENCY}. Fix: set settleConcurrency inside that range.`)
   return Object.freeze({ limit, concurrency })
 }
 
