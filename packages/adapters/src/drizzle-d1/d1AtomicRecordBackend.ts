@@ -25,6 +25,19 @@ export class D1AtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     const row = await this.config.database.prepare(`SELECT record FROM ${this.table} WHERE record_key = ?`).bind(this.config.encodeKey(key)).first<{ record: string }>()
     return row ? JSON.parse(row.record) as TRecord : null
   }
+  async readMany(keys: readonly TKey[]): Promise<readonly (TRecord | null)[]> {
+    const encoded = keys.map((key) => this.config.encodeKey(key))
+    const byKey = new Map<string, TRecord>()
+    // D1 binds at most 100 parameters per statement.
+    for (let start = 0; start < encoded.length; start += 90) {
+      const chunk = encoded.slice(start, start + 90)
+      const statement = this.config.database.prepare(`SELECT record_key, record FROM ${this.table} WHERE record_key IN (${chunk.map(() => "?").join(", ")})`).bind(...chunk)
+      if (typeof statement.all !== "function") throw new Error("This D1 statement cannot list rows")
+      const result = await statement.all<{ record_key: string; record: string }>()
+      for (const row of result.results ?? []) byKey.set(row.record_key, JSON.parse(row.record) as TRecord)
+    }
+    return encoded.map((key) => byKey.get(key) ?? null)
+  }
   async list(spec: DeliveryListSpec): Promise<readonly { readonly key: string; readonly record: TRecord }[]> {
     const where = ["json_extract(record, '$.state') IS NOT NULL"]; const values: unknown[] = []
     if (spec.state !== undefined) { where.push("json_extract(record, '$.state') = ?"); values.push(spec.state) }

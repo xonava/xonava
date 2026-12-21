@@ -74,6 +74,43 @@ function mutation(extra: Record<string, unknown> = {}): never {
   } as never
 }
 
+describe("outbox batch staging", () => {
+  const twoRecords = (): never => mutation({
+    audit: { action: "orders.place", resourceType: "order", resolveResourceId: () => "res", auditGuarantee: "durable" },
+  })
+
+  it("hands every record of the operation to appendMany in one call, in append order, with a traced span each", async () => {
+    const tracing = createRecordingTracing()
+    const calls: OutboxRecord[][] = []
+    const single: OutboxRecord[] = []
+    const sink = { append: async (record: OutboxRecord) => { single.push(record) }, appendMany: async (records: readonly OutboxRecord[]) => { calls.push([...records]) } }
+    const { env } = environment({ tracing, auditSinkFactory: undefined, outboxSinkFactory: { create: () => sink } })
+    await runOperation({ operation: env, definition: twoRecords(), input: {} })
+    expect(single).toEqual([])
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.map((record) => record.type)).toEqual(["order.placed", "framework.audit.write"])
+    const spans = tracing.byName(SPAN_NAMES.outboxAppend)
+    expect(spans).toHaveLength(2)
+    expect(spans.every((span) => span.ended && span.status === "ok")).toBe(true)
+    expect(calls[0]![0]!.traceContext).toEqual({ traceparent: `00-${spans[0]!.traceId}-${spans[0]!.spanId}-01` })
+    expect(calls[0]![1]!.traceContext).toBeUndefined()
+  })
+
+  it("matches the per-record path: same records reach the sink and the failure is rethrown with every span errored", async () => {
+    const viaAppend = environment({ auditSinkFactory: undefined })
+    await runOperation({ operation: viaAppend.env, definition: twoRecords(), input: {} })
+    const batched: OutboxRecord[] = []
+    const viaBatch = environment({ auditSinkFactory: undefined, outboxSinkFactory: { create: () => ({ append: async () => undefined, appendMany: async (records: readonly OutboxRecord[]) => { batched.push(...records) } }) } })
+    await runOperation({ operation: viaBatch.env, definition: twoRecords(), input: {} })
+    expect(batched).toEqual(viaAppend.appended)
+
+    const tracing = createRecordingTracing()
+    const failing = environment({ tracing, auditSinkFactory: undefined, outboxSinkFactory: { create: () => ({ append: async () => undefined, appendMany: async () => { throw new Error("batch refused") } }) } })
+    await expect(runOperation({ operation: failing.env, definition: twoRecords(), input: {} })).rejects.toThrow("batch refused")
+    expect(tracing.byName(SPAN_NAMES.outboxAppend).map((span) => span.status)).toEqual(["error", "error"])
+  })
+})
+
 describe("operation spans", () => {
   it("builds operation > transaction > (authorize, outbox append) for a mutation with an outbox append", async () => {
     const tracing = createRecordingTracing()

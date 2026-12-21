@@ -62,6 +62,12 @@ export interface DeleteOptions {
   idempotent?: boolean
   /** Delete only when the row still has this version. */
   optimisticConcurrency?: { expectedVersion: EntityVersion }
+  /**
+   * `deleteWhere` only: delete at most this many matching rows in the call (a positive safe integer; anything else is
+   * refused). `deletedCount` tells the caller whether to call again: a count below `maxRows` means nothing matching is left.
+   * Absent, the call deletes every match, as before.
+   */
+  maxRows?: number
 }
 
 /**

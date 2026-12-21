@@ -146,6 +146,7 @@ export function createListHandler<
   }
   const totals = resolveListTotals(options.pagination?.strategy === "offset" ? options.pagination : undefined, queryLimits?.maxOffset)
   const consistencyRoute = readConsistencyRouteFor(options.readConsistency, "list", publicRoute)
+  let routeHashOfHandler: Promise<string> | undefined
   return async (request: Request): Promise<Response> => {
     let requestMetadata: ReturnType<typeof resolveRequestMetadata> | undefined
     try {
@@ -331,13 +332,15 @@ export function createListHandler<
             // projection, consistency mode or security context. A public route adds its exposure to the route binding,
             // so a cursor of an authenticated route of the entity is never valid on the public one, and the other way round
             // (an authenticated route keeps the binding it always had, so the cursors it issued stay valid).
-            cursorBindings = {
-              routeHash: await fingerprintJson({ moduleKey: options.moduleKey, entity: { name: entity.name, namespace: entity.namespace ?? null }, route: "list", ...(publicRoute ? { exposure: "public" } : {}) }),
+            // The four digests do not depend on each other; the route one depends only on the handler, so it is computed once.
+            const [routeHash, queryHash, scopeHash, sortHash] = await Promise.all([
+              (routeHashOfHandler ??= fingerprintJson({ moduleKey: options.moduleKey, entity: { name: entity.name, namespace: entity.namespace ?? null }, route: "list", ...(publicRoute ? { exposure: "public" } : {}) })),
               // Bound to the class, not the bound: a client may keep paging while it changes `maxLagMs`.
-              queryHash: await fingerprintJson({ filters: input.query.filters ?? null, fields: input.query.fields ?? null, consistency: typeof input.query.consistency === "object" ? input.query.consistency.class : input.query.consistency ?? null }),
-              scopeHash: await fingerprintJson({ scopeId: requestContext.scopeId, cacheScopeKey: readScope.cacheScopeKey ?? null, securityDigest: abacBundle?.securityDigest ?? null }),
-              sortHash: await fingerprintJson(sort),
-            }
+              fingerprintJson({ filters: input.query.filters ?? null, fields: input.query.fields ?? null, consistency: typeof input.query.consistency === "object" ? input.query.consistency.class : input.query.consistency ?? null }),
+              fingerprintJson({ scopeId: requestContext.scopeId, cacheScopeKey: readScope.cacheScopeKey ?? null, securityDigest: abacBundle?.securityDigest ?? null }),
+              fingerprintJson(sort),
+            ])
+            cursorBindings = { routeHash, queryHash, scopeHash, sortHash }
             // Opt-in expiry: one clock read per request sets both the expiry on
             // issued cursors and the reference time used when decoding them.
             if (cursorConfig.cursorTtlMs !== undefined) {
@@ -414,12 +417,18 @@ export function createListHandler<
             })
             const first = raw.rows[0] as Record<string, unknown>
             const last = raw.rows.at(-1) as Record<string, unknown>
+            const signedPageCursors = async () => {
+              const [startCursor, endCursor] = await Promise.all([
+                encodeCursor({ format: "framework.cursor", version: 1, direction: "before", values: valuesFor(first), ...cursorBindings, ...cursorExpiry }, cursorConfig.integrity, cursorConfig.maxCursorBytes),
+                encodeCursor({ format: "framework.cursor", version: 1, direction: "after", values: valuesFor(last), ...cursorBindings, ...cursorExpiry }, cursorConfig.integrity, cursorConfig.maxCursorBytes),
+              ])
+              return { startCursor, endCursor }
+            }
             pageInfo = {
               kind: "cursor",
               hasNextPage: cursorInfo?.hasNextPage ?? false,
               hasPreviousPage: cursorInfo?.hasPreviousPage ?? false,
-              startCursor: await encodeCursor({ format: "framework.cursor", version: 1, direction: "before", values: valuesFor(first), ...cursorBindings, ...cursorExpiry }, cursorConfig.integrity, cursorConfig.maxCursorBytes),
-              endCursor: await encodeCursor({ format: "framework.cursor", version: 1, direction: "after", values: valuesFor(last), ...cursorBindings, ...cursorExpiry }, cursorConfig.integrity, cursorConfig.maxCursorBytes),
+              ...await signedPageCursors(),
             }
           }
           if (!routed && input.query.consistency !== undefined) readReport = raw.readSource

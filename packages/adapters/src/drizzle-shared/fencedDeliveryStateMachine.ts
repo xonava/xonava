@@ -54,6 +54,8 @@ export interface AtomicRecordBackend<TKey, TRecord> {
   prune?(spec: DeliveryPruneSpec): Promise<number>
   transact<TResult>(key: TKey, transition: (current: TRecord | null, backendNow: Date, freshToken: () => string, transaction?: unknown) => { readonly record: TRecord; readonly result: TResult } | Promise<{ readonly record: TRecord; readonly result: TResult }>): Promise<TResult>
   read(key: TKey): Promise<TRecord | null>
+  /** The record for each key, in key order (`null` where there is none), in one query. Optional: the store reads one key at a time without it. */
+  readMany?(keys: readonly TKey[]): Promise<readonly (TRecord | null)[]>
 }
 
 async function listDueWith<TRecord>(backend: { listDue?(spec: DeliveryDueSpec): Promise<readonly { readonly key: string; readonly record: TRecord }[]> }, args: ListDueDeliveriesArgs) {
@@ -154,6 +156,11 @@ export class FencedOutboxStore implements OutboxStore, OutboxRetentionPort, Outb
     return this.backend.transact({ messageId: record.envelope.messageId, scopeId: record.scopeId }, (current) => { const next = appendOutboxDelivery(current, record); return { record: next, result: next } })
   }
   get(key: OutboxDeliveryKey) { return this.backend.read(key) }
+  /** One backend read for the whole batch when the backend has `readMany`, else one read per key; see OutboxStore.getMany. */
+  async getMany(keys: readonly OutboxDeliveryKey[]): Promise<readonly (OutboxDeliveryRecord | null)[]> {
+    if (keys.length === 0) return []
+    return this.backend.readMany ? this.backend.readMany(keys) : Promise.all(keys.map((key) => this.backend.read(key)))
+  }
   claim(key: OutboxDeliveryKey, owner: string, leaseMs: number, maxAttempts?: number): Promise<OutboxDeliveryRecord | null> {
     return this.backend.transact<OutboxDeliveryRecord | null>(key, (current, now, freshToken) => {
       const record = existing(current)

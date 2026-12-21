@@ -21,12 +21,15 @@ export function createPgSession(db: PgDatabaseLike): DrizzleSessionLike {
     async atomicJobTransition(args) {
       return db.transaction(async (tx) => {
         const session = createPgSession(tx)
-        const result = await session.update(args.updateTable).set(args.updateSet).where(args.updateWhere)
+        // The job store stamps the history id into `claimToken` so a session that writes history in a separate statement can find the
+        // row again; here the history row is written from its own values, so the token is never stored: the one UPDATE leaves the
+        // claim token cleared, which is where the second UPDATE of this transaction used to leave it.
+        const updateSet = "claimToken" in (args.updateSet as object) ? { ...(args.updateSet as object), claimToken: null } : args.updateSet
+        const result = await session.update(args.updateTable).set(updateSet).where(args.updateWhere)
         // node-postgres reports `rowCount`, not `affectedRows`; a fenced-out
         // transition must never write history or report applied.
         if (getAffectedRows(result) === 0) return { applied: false, historyId: args.historyValues.id as string }
         await session.insert(args.historyTable).values(args.historyValues)
-        await session.update(args.updateTable).set({ claimToken: null }).where(args.historyWhere)
         return { applied: true, historyId: args.historyValues.id as string }
       })
     },

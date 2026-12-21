@@ -1,7 +1,8 @@
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
-import { and, asc, count, desc, eq, sql, type AnyColumn, type SQL } from "drizzle-orm"
+import { and, asc, count, desc, eq, inArray, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { assertEntityVersion } from "@xonava/core/serialization"
+import { resolveDeleteCap } from "../drizzle-shared/deleteCap"
 import { assertRepositoryReadConsistency, assertRepositoryReadSource, assertVersionedWriteHasExpectedVersion, withDurableCodecs, type RepositoryReadSource, type DeleteOptions, type EntityDescriptor, type UnversionedEntityDescriptor, type UnversionedRepository, type UpdateWhereOptions, type VersionedEntityDescriptor, type VersionedRepository } from "@xonava/core/persistence"
 import type { ListResult, QueryOptions, SortSpec } from "@xonava/core/query"
 import type { InternalDynamicRepository } from "../repository/dynamicRepository"
@@ -46,6 +47,8 @@ export interface DrizzleSessionLike {
   // Keep the executable Drizzle insert builder visible to D1 idempotency and outbox code.
   insert: (table: AnySQLiteTable) => { values: (data: unknown) => unknown }
   update: (table: AnySQLiteTable) => { set: (data: unknown) => { where: (whereClause: SQL<unknown> | undefined) => Promise<DrizzleUpdateResult> } }
+  /** Insert and read the stored row back in one statement (`INSERT ... RETURNING`). Optional: the repository inserts, then selects, without it. */
+  insertReturning?: (table: AnySQLiteTable, data: unknown) => Promise<unknown[]>
   updateReturning?: (table: AnySQLiteTable, data: unknown, whereClause: SQL<unknown> | undefined) => Promise<unknown[]>
   delete: (table: AnySQLiteTable) => { where: (whereClause: SQL<unknown> | undefined) => Promise<DrizzleUpdateResult> }
 }
@@ -308,15 +311,19 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
     },
     async insert(data: Partial<T>): Promise<T> {
       assertVersionedInsertValue(args.entity, data)
+      const id = data[primaryKey] as TId | undefined
+      let inserted: T | null | undefined
       try {
-        await args.db.insert(args.table).values(data)
+        // One statement when the key is known up front and the session can return the row it stored; a key the database
+        // generates is read back after the insert, as before.
+        if (id !== undefined && args.db.insertReturning) [inserted] = await args.db.insertReturning(args.table, data) as T[]
+        else await args.db.insert(args.table).values(data)
       } catch (error) {
         rethrowConstraintError(error, constraintMap)
       }
 
-      const id = data[primaryKey] as TId | undefined
       if (id === undefined) throw new Error(`Inserted ${args.entity.name} record is missing primary key value`)
-      const inserted = await fetchFirstByWhere<T>({
+      inserted ??= await fetchFirstByWhere<T>({
         db: args.db,
         table: args.table,
         whereClause: eq(primaryKeyColumn, id as never),
@@ -436,9 +443,11 @@ function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: Cre
       if (options?.optimisticConcurrency) {
         whereClause = and(whereClause, eq(versionColumn!, options.optimisticConcurrency.expectedVersion as never))!
       }
+      const cap = resolveDeleteCap(args.entity.name, options?.maxRows)
+      const capped = cap === undefined ? whereClause : inArray(primaryKeyColumn, args.db.select({ key: primaryKeyColumn }).from(args.table).where(whereClause).limit(cap) as never)
       const result = await args.db
         .delete(args.table)
-        .where(whereClause)
+        .where(capped)
 
       const deletedCount = getAffectedRows(result)
       if (options?.optimisticConcurrency && deletedCount === 0) {

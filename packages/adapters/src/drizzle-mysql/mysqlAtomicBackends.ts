@@ -30,6 +30,7 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
   /** @param options.database optional database (MySQL schema) qualifier for `table`. */
   constructor(private readonly pool:Pick<Pool,"getConnection">,table:string,private readonly encodeKey:(key:TKey)=>string,options:{database?:string}={}){this.table=mysqlQualifiedTable(table,options.database)}
   async read(key:TKey):Promise<TRecord|null>{const connection=await this.pool.getConnection();try{const [rows]=await connection.query(`SELECT record FROM ${this.table} WHERE record_key=?`,[this.encodeKey(key)]);return parsed<TRecord>((rows as {record:unknown}[])[0]?.record)}finally{connection.release()}}
+  async readMany(keys:readonly TKey[]):Promise<readonly (TRecord|null)[]>{if(keys.length===0)return [];const encoded=keys.map(key=>this.encodeKey(key));const connection=await this.pool.getConnection();try{const [rows]=await connection.query(`SELECT record_key,record FROM ${this.table} WHERE record_key IN (?)`,[encoded]);const byKey=new Map((rows as {record_key:string;record:unknown}[]).map(row=>[row.record_key,parsed<TRecord>(row.record)]));return encoded.map(key=>byKey.get(key)??null)}finally{connection.release()}}
   async list(spec:DeliveryListSpec):Promise<readonly {readonly key:string;readonly record:TRecord}[]>{
     const where=["record IS NOT NULL"];const values:unknown[]=[]
     if(spec.state!==undefined){where.push("JSON_UNQUOTE(JSON_EXTRACT(record,'$.state'))=?");values.push(spec.state)}
@@ -59,13 +60,14 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
   async transact<TResult>(key:TKey,transition:Parameters<AtomicRecordBackend<TKey,TRecord>["transact"]>[1]):Promise<TResult>{
     const recordKey=this.encodeKey(key)
     return withTransactionRetry(this.pool,async connection=>{
-      // Lock the row, creating a placeholder when it is absent; retried if a prune deletes it between insert and lock.
+      // Lock the row; the placeholder is inserted only when the lock found none, and the pair is retried if a prune deletes the row between insert and lock.
       let current:{record:unknown}|undefined
       for(let attempt=0;current===undefined;attempt++){
-        if(attempt===LOCK_ATTEMPTS)throw new Error("Atomic-record row could not be locked")
-        await connection.query(`INSERT IGNORE INTO ${this.table}(record_key,record,revision) VALUES(?,NULL,0)`,[recordKey])
         const [rows]=await connection.query(`SELECT record FROM ${this.table} WHERE record_key=? FOR UPDATE`,[recordKey])
         current=(rows as {record:unknown}[])[0]
+        if(current!==undefined)break
+        if(attempt===LOCK_ATTEMPTS)throw new Error("Atomic-record row could not be locked")
+        await connection.query(`INSERT IGNORE INTO ${this.table}(record_key,record,revision) VALUES(?,NULL,0)`,[recordKey])
       }
       const [times]=await connection.query(`SELECT ${DB_NOW_MS} now`)
       const now=databaseInstant((times as {now:unknown}[])[0]!.now)

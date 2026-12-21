@@ -73,6 +73,42 @@ export function defineOutboxTableRetentionScenarios(driver: OutboxTableRetention
     expect(await driver.ids()).toEqual([])
   })
 
+  it(`outbox table prune moves past a head of undelivered rows instead of re-reading it, and starts over at the end (${driver.label})`, async () => {
+    await driver.reset()
+    for (const [index, id] of ["u1", "u2", "u3"].entries()) {
+      await append(id)
+      await driver.insert(id, 6 * HOUR - index * MINUTE)
+    }
+    for (const [index, id] of ["p1", "p2", "p3"].entries()) {
+      await published(id)
+      await driver.insert(id, 4 * HOUR - index * MINUTE)
+    }
+    // limit 2: the first page is two undelivered rows, which used to block every later page.
+    expect(await driver.retention.prune({ olderThanMs: HOUR, limit: 2 })).toEqual({ deleted: 0, undelivered: 2 })
+    expect(await driver.retention.prune({ olderThanMs: HOUR, limit: 2 })).toEqual({ deleted: 1, undelivered: 1 })
+    expect(await driver.retention.prune({ olderThanMs: HOUR, limit: 2 })).toEqual({ deleted: 2, undelivered: 0 })
+    expect(await driver.ids()).toEqual(["u1", "u2", "u3"])
+    // A full page does not say where the end is: the next call finds nothing past it, and the sweep starts over at the oldest row.
+    expect(await driver.retention.prune({ olderThanMs: HOUR, limit: 2 })).toEqual({ deleted: 0, undelivered: 0 })
+    // So a row published in the meantime is found.
+    const claimed = await delivery.claim(key("u1"), "relay", MINUTE)
+    await delivery.markPublished(key("u1"), outboxClaimFence(claimed!)!)
+    expect(await driver.retention.prune({ olderThanMs: HOUR, limit: 2 })).toEqual({ deleted: 1, undelivered: 1 })
+    expect(await driver.ids()).toEqual(["u2", "u3"])
+  })
+
+  it(`delivery getMany returns what get returns for every key, in key order, null where there is no record (${driver.label})`, async () => {
+    await driver.reset()
+    await published("g-published")
+    await append("g-pending")
+    await deadLettered("g-dead")
+    const keys = ["g-dead", "g-missing", "g-published", "g-pending", "g-dead"].map(key)
+    const many = await delivery.getMany!(keys)
+    expect(many).toEqual(await Promise.all(keys.map((entry) => delivery.get(entry))))
+    expect(many.map((record) => record?.state ?? null)).toEqual(["dead_lettered", null, "published", "pending", "dead_lettered"])
+    expect(await delivery.getMany!([])).toEqual([])
+  })
+
   it(`overlapping outbox table prunes delete each delivered row once (${driver.label})`, async () => {
     await driver.reset()
     const ids = Array.from({ length: 12 }, (_, index) => `row-${String(index).padStart(2, "0")}`)

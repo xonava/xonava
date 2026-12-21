@@ -294,7 +294,7 @@ async function persistOutbox(operation: InternalOperationRunContext, parent: Spa
   if (!factory) throw new OutboxSinkMissingError("Outbox write refused: no outbox sink factory is bound, so the message could not be staged. Fix: bind an outbox sink factory when composing the runtime.")
   const sink = guardIo(factory.create(operation.persistence), OUTBOX_SINK_IO, ioBindingOf(operation))
   const tracing = operation.services.tracing
-  for (const record of records) {
+  const stage = (record: (typeof records)[number]) => {
     // One producer span per appended record. A durable record carries the span's W3C context so the delivery runner and the
     // consumer continue this trace; an internal record is never published and carries none. Only the event type is an attribute.
     const span = startSpan(tracing, SPAN_NAMES.outboxAppend, {
@@ -303,13 +303,30 @@ async function persistOutbox(operation: InternalOperationRunContext, parent: Spa
       attributes: { [SPAN_ATTRIBUTES.outboxEventType]: String(record.type) },
     })
     const traceContext = record.kind === "internal" || record.traceContext !== undefined ? undefined : injectTraceContext(tracing, span)
+    const prepared = {
+      ...record,
+      id: record.id || operation.services.idGenerator(),
+      occurredAt: record.occurredAt ?? operation.services.clock.now(),
+      ...(traceContext !== undefined ? { traceContext } : {}),
+    }
+    return { span, prepared }
+  }
+  if (sink.appendMany !== undefined) {
+    // A sink with a batch form stages every record in one call; each record still gets its own span, ended with the batch.
+    const staged = records.map(stage)
     try {
-      await sink.append({
-        ...record,
-        id: record.id || operation.services.idGenerator(),
-        occurredAt: record.occurredAt ?? operation.services.clock.now(),
-        ...(traceContext !== undefined ? { traceContext } : {}),
-      })
+      await sink.appendMany(staged.map((entry) => entry.prepared))
+    } catch (error) {
+      for (const entry of staged) endSpanError(entry.span, error)
+      throw error
+    }
+    for (const entry of staged) endSpanOk(entry.span)
+    return
+  }
+  for (const record of records) {
+    const { span, prepared } = stage(record)
+    try {
+      await sink.append(prepared)
       endSpanOk(span)
     } catch (error) {
       endSpanError(span, error)
