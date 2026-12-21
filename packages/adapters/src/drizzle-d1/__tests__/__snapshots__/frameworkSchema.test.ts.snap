@@ -195,6 +195,7 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column period text [SQLiteText] not null",
     "column value integer [SQLiteInteger] not null",
     "primary key framework_sequences_scope_id_name_period_pk (scope_id, name, period)",
+    "index framework_sequences_name_period_idx (name, period)",
     "check framework_sequences_value_check value > 0",
   ],
   "tagGenerations": [
@@ -241,6 +242,7 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column occurred_at_ms integer [SQLiteInteger] not null",
     "column state text [SQLiteText]",
     "primary key framework_temporal_snapshots_scope_id_entity_type_entity_id_revision_pk (scope_id, entity_type, entity_id, revision)",
+    "index framework_temporal_snapshots_occurred_idx (occurred_at_ms)",
     "check framework_temporal_snapshots_revision_check revision >= 0",
   ],
   "workflowSignals": [
