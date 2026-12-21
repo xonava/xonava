@@ -14280,8 +14280,9 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
   "{"kind":"condition","field":"j","op":"startsWith","value":"a%_\\\\!b"}": {
     "params": [
       "a%_\\!b",
+      "a%_\\!c",
     ],
-    "sql": "COALESCE(instr(CAST("t"."j" AS BLOB), CAST(? AS BLOB)) = 1, FALSE)",
+    "sql": "COALESCE(("t"."j" COLLATE BINARY >= ? AND "t"."j" COLLATE BINARY < ?), FALSE)",
   },
   "{"kind":"condition","field":"missing","op":"eq","value":1}": "THROW Predicate references unmapped field "missing"",
   "{"kind":"condition","field":"n","op":"between","value":{"from":1,"to":5}}": {
@@ -14706,20 +14707,23 @@ exports[`predicate compiler row-matching SQL, sqlite #3 > emits the exact SQL te
   "{"kind":"condition","field":"s","op":"startsWith","value":"!%"}": {
     "params": [
       "!%",
+      "!&",
     ],
-    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) = 1, FALSE)",
+    "sql": "COALESCE(("t"."s" COLLATE BINARY >= ? AND "t"."s" COLLATE BINARY < ?), FALSE)",
   },
   "{"kind":"condition","field":"s","op":"startsWith","value":"a"}": {
     "params": [
       "a",
+      "b",
     ],
-    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) = 1, FALSE)",
+    "sql": "COALESCE(("t"."s" COLLATE BINARY >= ? AND "t"."s" COLLATE BINARY < ?), FALSE)",
   },
   "{"kind":"condition","field":"s","op":"startsWith","value":"a%_\\\\!b"}": {
     "params": [
       "a%_\\!b",
+      "a%_\\!c",
     ],
-    "sql": "COALESCE(instr(CAST("t"."s" AS BLOB), CAST(? AS BLOB)) = 1, FALSE)",
+    "sql": "COALESCE(("t"."s" COLLATE BINARY >= ? AND "t"."s" COLLATE BINARY < ?), FALSE)",
   },
   "{"kind":"condition","field":"s","op":"startsWith","value":{}}": "THROW Predicate operator startsWith requires a scalar value",
   "{"kind":"condition","field":"toString","op":"eq","value":1}": "THROW Predicate references unmapped field "toString"",
