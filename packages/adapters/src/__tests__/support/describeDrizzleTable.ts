@@ -30,7 +30,7 @@ function describe(config: ConfigLike, render: Render, foreignTableName: (table: 
     lines.push(parts.join(" "))
   }
   for (const key of config.primaryKeys) lines.push(`primary key ${key.getName()} ${columns(key.columns)}`)
-  for (const index of config.indexes) lines.push(`${index.config.unique ? "unique index" : "index"} ${index.config.name} ${columns(index.config.columns)}${index.config.where ? ` where ${render(index.config.where)}` : ""}`)
+  for (const index of config.indexes) lines.push(`${index.config.unique ? "unique index" : "index"} ${index.config.name} (${index.config.columns.map((column) => (is(column, SQL) ? render(column as unknown as SQL) : (column as { name: string }).name)).join(", ")})${index.config.where ? ` where ${render(index.config.where)}` : ""}`)
   for (const unique of config.uniqueConstraints) lines.push(`unique ${unique.name ?? "?"} ${columns(unique.columns)}`)
   for (const check of config.checks) lines.push(`check ${check.name} ${render(check.value)}`)
   for (const key of config.foreignKeys) {

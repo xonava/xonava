@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -124,7 +124,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     oldValue: json("old_value"),
     newValue: json("new_value"),
     metadata: json("metadata"),
-  })
+  }, (t) => [index(`${names.audit}_created_idx`).on(t.createdAt)])
 
   const outbox = table(names.outbox, {
     id: id("id", 100).primaryKey(),
@@ -139,7 +139,10 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     payload: json("payload").notNull(),
     occurredAt: ms("occurred_at").notNull(),
     createdAt: ms("created_at").notNull().default(NOW),
-  }, (t) => [unique(`${names.outbox}_scope_key_uq`).on(t.idempotencyScope, t.idempotencyKey)])
+  }, (t) => [
+    unique(`${names.outbox}_scope_key_uq`).on(t.idempotencyScope, t.idempotencyKey),
+    index(`${names.outbox}_created_idx`).on(t.createdAt, t.id),
+  ])
 
   const cacheGenerations = table(names.cacheGenerations, {
     scope: id("scope", 256).primaryKey(),
@@ -166,13 +169,24 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
   }, (t) => [
     primaryKey({ columns: [t.scope, t.key] }),
     unique(`${names.idempotency}_id_uq`).on(t.id),
+    index(`${names.idempotency}_completed_idx`).on(t.status, t.completedAt),
+    index(`${names.idempotency}_abandoned_idx`).on(t.status, t.createdAt),
+    index(`${names.idempotency}_finalizer_idx`).on(t.status, t.finalizerClaimExpiresAt),
   ])
 
+  // The delivery prune reads these three virtual columns over the JSON record instead of evaluating JSON_EXTRACT per row.
+  const recordField = (name: string, field: string) => id(name, 64).generatedAlwaysAs(sql.raw(`JSON_UNQUOTE(JSON_EXTRACT(record, '$.${field}'))`), { mode: "virtual" })
   const atomicRecords = table(names.atomicRecords, {
     recordKey: id("record_key", 512).primaryKey(),
     record: json("record"),
     revision: bigintNumber("revision").notNull().default(0),
-  })
+    recordState: recordField("record_state", "state"),
+    recordPublishedAt: recordField("record_published_at", "publishedAt"),
+    recordProcessedAt: recordField("record_processed_at", "processedAt"),
+  }, (t) => [
+    index(`${names.atomicRecords}_published_idx`).on(t.recordState, t.recordPublishedAt),
+    index(`${names.atomicRecords}_processed_idx`).on(t.recordState, t.recordProcessedAt),
+  ])
 
   const leases = table(names.leases, {
     resourceKey: id("resource_key", 512).primaryKey(),
@@ -211,6 +225,10 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     treeSize: int("tree_size").notNull().default(0),
   }, (t) => [
     unique(`${names.workflows}_parent_key_uq`).on(t.parentId, t.childKey),
+    index(`${names.workflows}_due_idx`).on(t.status, t.wakeAt, t.leaseExpiresAt, t.updatedAt),
+    index(`${names.workflows}_status_id_idx`).on(t.status, t.id),
+    index(`${names.workflows}_type_id_idx`).on(t.workflowType, t.id),
+    index(`${names.workflows}_status_updated_idx`).on(t.status, t.updatedAt),
     index(`${names.workflows}_settle_idx`).on(t.settlePendingAt),
   ])
 
@@ -270,6 +288,9 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     unique(`${names.jobs}_active_partition_uq`).on(t.activePartition, t.scope, t.activePartitionTenant),
     index(`${names.jobs}_due_idx`).on(t.status, t.nextAttemptAt, t.priority),
     index(`${names.jobs}_correlation_idx`).on(t.correlationId, t.runAt),
+    index(`${names.jobs}_completed_idx`).on(t.status, t.completedAt),
+    index(`${names.jobs}_list_idx`).on(t.scope, t.tenantId, t.id),
+    index(`${names.jobs}_list_status_idx`).on(t.scope, t.tenantId, t.status, t.id),
     index(`${names.jobs}_partition_head_idx`).on(t.partitionKey, t.scope, t.tenantId, t.status),
   ])
 
@@ -282,7 +303,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     errorMessage: text("error_message"),
     startedAt: ms("started_at").notNull(),
     finishedAt: ms("finished_at").notNull(),
-  })
+  }, (t) => [index(`${names.jobExecutions}_job_idx`).on(t.jobId)])
 
   const jobProgress = table(names.jobProgress, {
     jobId: id("job_id", 100).primaryKey(),

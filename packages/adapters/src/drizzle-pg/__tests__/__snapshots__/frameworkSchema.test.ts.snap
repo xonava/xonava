@@ -15,6 +15,7 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column old_value text [PgText]",
     "column new_value text [PgText]",
     "column metadata text [PgText]",
+    "index audit_records_created_idx (created_at)",
   ],
   "idempotencyReceipts": [
     "table idempotency_receipts",
@@ -35,6 +36,9 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column created_at timestamp with time zone [PgTimestamp] not null default now()",
     "column completed_at timestamp with time zone [PgTimestamp]",
     "primary key idempotency_receipts_pkey (scope, key)",
+    "index idempotency_receipts_completed_idx (completed_at) where status = 'completed'",
+    "index idempotency_receipts_abandoned_idx (created_at) where status = 'in-progress'",
+    "index idempotency_receipts_finalizer_idx (finalizer_claim_expires_at) where status = 'business-committed' AND pending_invalidations IS NOT NULL",
     "unique idempotency_receipts_id_uq (id)",
   ],
   "inboxRecords": [
@@ -42,6 +46,7 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column record_key text [PgText] not null primary key",
     "column record jsonb [PgJsonb] not null",
     "column revision bigint [PgBigInt53] not null default 0",
+    "index inbox_records_processed_idx ((record->>'state'), (record->>'processedAt'))",
   ],
   "jobExecutions": [
     "table job_executions",
@@ -53,6 +58,7 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column error_message text [PgText]",
     "column started_at timestamp with time zone [PgTimestamp] not null",
     "column finished_at timestamp with time zone [PgTimestamp] not null",
+    "index job_executions_job_idx (job_id)",
   ],
   "jobProgress": [
     "table job_progress",
@@ -95,6 +101,9 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column completed_at timestamp with time zone [PgTimestamp]",
     "index jobs_due_idx (status, next_attempt_at, priority)",
     "index jobs_correlation_idx (correlation_id, run_at)",
+    "index jobs_completed_idx (status, completed_at)",
+    "index jobs_list_idx (scope, tenant_id, id)",
+    "index jobs_list_status_idx (scope, tenant_id, status, id)",
     "index jobs_partition_head_idx (partition_key, scope, tenant_id, status) where partition_key IS NOT NULL",
     "unique jobs_idempotency_uq (idempotency_scope, idempotency_key)",
   ],
@@ -109,6 +118,7 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column record_key text [PgText] not null primary key",
     "column record jsonb [PgJsonb] not null",
     "column revision bigint [PgBigInt53] not null default 0",
+    "index outbox_delivery_records_published_idx ((record->>'state'), (record->>'publishedAt'))",
   ],
   "outboxEvents": [
     "table outbox_events",
@@ -125,6 +135,7 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column provenance jsonb [PgJsonb]",
     "column occurred_at timestamp with time zone [PgTimestamp] not null",
     "column created_at timestamp with time zone [PgTimestamp] not null default now()",
+    "index outbox_events_created_idx (created_at, id)",
     "unique outbox_events_scope_key_uq (idempotency_scope, idempotency_key)",
   ],
   "schedules": [
@@ -272,6 +283,9 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column settle_pending_at timestamp with time zone [PgTimestamp]",
     "column root_id text [PgText]",
     "index workflows_due_idx (status, wake_at, lease_expires_at, updated_at)",
+    "index workflows_status_id_idx (status, id)",
+    "index workflows_type_id_idx (workflow_type, id)",
+    "index workflows_status_updated_idx (status, updated_at)",
     "unique index workflows_parent_key_uq (parent_id, child_key) where parent_id IS NOT NULL",
     "index workflows_root_idx (root_id) where root_id IS NOT NULL",
     "index workflows_settle_idx (settle_pending_at) where settle_pending_at IS NOT NULL",

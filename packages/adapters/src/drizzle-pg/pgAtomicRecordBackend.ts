@@ -55,8 +55,9 @@ export class PgAtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     try {
       const now = (await client.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now
       const cutoff = deliveryPruneCutoff(now, spec.ttlMs)
-      const expired = "record->>'state' = $1::text AND record->>$2::text < $3::text"
-      const result = await client.query(`DELETE FROM ${this.table} WHERE record_key = ANY(ARRAY(SELECT record_key FROM ${this.table} WHERE ${expired} LIMIT $4 FOR UPDATE SKIP LOCKED)) AND ${expired}`, [spec.state, spec.timeField, cutoff, spec.limit])
+      // The field is one of two validated literals, inlined so the predicate has the shape of the expression index (0013).
+      const expired = `record->>'state' = $1::text AND record->>'${spec.timeField}' < $2::text`
+      const result = await client.query(`DELETE FROM ${this.table} WHERE record_key = ANY(ARRAY(SELECT record_key FROM ${this.table} WHERE ${expired} LIMIT $3 FOR UPDATE SKIP LOCKED)) AND ${expired}`, [spec.state, cutoff, spec.limit])
       return result.rowCount ?? 0
     } finally { client.release() }
   }
