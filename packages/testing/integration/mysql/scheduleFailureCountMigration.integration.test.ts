@@ -2,14 +2,14 @@ import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzleMySqlScheduleStore } from "@xonava/adapters/drizzle-mysql"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import {
   applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration, applyMySqlQuarantineAndRetentionMigration, applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration, readMySqlMigrationStatements,
 } from "../../fixtures/mysql/bootstrap.js"
 
 // Own databases: other suites share this server.
-const DATABASE = "framework_mig_schedule_failures"
-const EMPTY_DATABASE = "framework_mig_schedule_failures_none"
+const DATABASE = uniqueMySqlDatabase("mig_schedule_failures")
+const EMPTY_DATABASE = uniqueMySqlDatabase("mig_schedule_failures_none")
 const insert = (id: string, extra: string) => `INSERT INTO schedules(id,scope,job_type,job_version,tenant_id,payload,cron_expression,timezone,overlap_policy,misfire_policy,next_run_at,last_status,last_error,worker_id,lease_expires_at,claim_token) VALUES('${id}','system','job',1,NULL,JSON_OBJECT(),'*/5 * * * *','UTC','allow','fire_now',${extra})`
 
 async function openDatabase(name: string): Promise<Pool> {

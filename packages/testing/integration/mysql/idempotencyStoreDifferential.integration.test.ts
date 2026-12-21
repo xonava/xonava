@@ -4,12 +4,12 @@ import { drizzle } from "drizzle-orm/mysql2"
 import { afterAll, beforeAll, describe } from "vitest"
 import { createDrizzleMySqlIdempotencyStore, createDrizzleMySqlPersistenceProvider, DrizzleMySqlEntityRegistry } from "@xonava/adapters/drizzle-mysql"
 import { mysqlIdempotency } from "../../fixtures/mysql/schema.js"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { defineConcurrentAcquireRaces, defineConcurrentFinalizerClaims, defineConcurrentOwnershipRaces, defineConcurrentPruneRaces } from "../shared/idempotencyStoreDifferentialConcurrency.js"
 import { canonicalJson } from "../shared/idempotencyStoreDifferentialModel.js"
 import { defineIdempotencyDifferential, defineIdempotencyPruneScenarios, defineIdempotencyRegressions, printCoverage, type IdempotencyDifferentialDriver, type RawIdempotencyRow } from "../shared/idempotencyStoreDifferential.js"
 
-const DATABASE = "framework_df_idempotency"
+const DATABASE = uniqueMySqlDatabase("idempotency")
 // The fixture table of 0001_framework.sql with 0006_byte_exact_identifiers.sql in an isolated database. scope and key use a NO PAD binary collation (utf8mb4_bin is PAD SPACE): identities are
 // case-sensitive, and the fixture's default case-insensitive collation makes `K` replay `k` (reported as a finding).
 const DDL = `CREATE TABLE idempotency (

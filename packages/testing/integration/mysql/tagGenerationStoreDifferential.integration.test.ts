@@ -3,13 +3,13 @@ import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
 import { createMySqlTagGenerationStore } from "@xonava/adapters/drizzle-mysql"
 import { readMySqlMigrationStatements } from "../../fixtures/mysql/bootstrap.js"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import {
   defineConcurrentInvalidation, defineKvConcurrentInvalidation, defineKvGenerationDifferential, defineTagGenerationDifferential, defineTagGenerationRegressions,
   type TagGenerationStoreDifferentialDriver,
 } from "../shared/tagGenerationStoreDifferential.js"
 
-const DATABASE = "framework_df_tag_generation"
+const DATABASE = uniqueMySqlDatabase("tag_generation")
 
 // The shipped cache_generations DDL: the table of 0001_framework.sql with 0006_byte_exact_identifiers.sql, created in an isolated database.
 async function generationsDdl(): Promise<string[]> {

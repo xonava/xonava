@@ -3,9 +3,9 @@ import type { Pool, PoolConnection } from "mysql2/promise"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzleMySqlWorkflowStore } from "@xonava/adapters/drizzle-mysql"
 import { bootstrapMySqlFixture } from "../../fixtures/mysql/bootstrap.js"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 
-const DATABASE = "framework_signal_lock_scope"
+const DATABASE = uniqueMySqlDatabase("signal_lock_scope")
 const scope = { kind: "tenant", tenantId: "t1" } as const
 
 /**

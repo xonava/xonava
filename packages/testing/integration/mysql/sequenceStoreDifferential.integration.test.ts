@@ -2,12 +2,12 @@ import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
 import { DrizzleMySqlSequenceStore, MYSQL_SEQUENCE_UNALLOCATED, mysqlSequenceSchemaSql } from "@xonava/adapters/drizzle-mysql"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import {
   defineConcurrentAllocation, defineConcurrentTransactions, defineSequenceDifferential, defineSequenceRegressions, type SequenceStoreDifferentialDriver,
 } from "../shared/sequenceStoreDifferential.js"
 
-const DATABASE = "framework_df_sequence"
+const DATABASE = uniqueMySqlDatabase("sequence")
 
 function databaseUrl(): string {
   const url = new URL(mysqlCertificationUrl())
