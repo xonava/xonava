@@ -59,6 +59,11 @@ describe("MySQL delivery store differential", () => {
     for (const statement of source.split(";").map((value) => value.trim()).filter(Boolean)) {
       if (/^CREATE TABLE (?:IF NOT EXISTS )?atomic_records\b/.test(statement)) await pool.query(statement)
     }
+    const indexes = await readFile(join(dirname(fileURLToPath(import.meta.url)), "../../fixtures/mysql/migrations/0015_indexes_and_retention.sql"), "utf8")
+    // The delivery prune reads the generated columns that 0015 adds to atomic_records.
+    for (const statement of indexes.split(";").map((value) => value.trim().replace(/^--.*$/gm, "").trim()).filter(Boolean)) {
+      if (/^ALTER TABLE atomic_records\b/.test(statement)) await pool.query(statement)
+    }
     await pool.query("CREATE TABLE df_effects (id VARCHAR(100) PRIMARY KEY) ENGINE=InnoDB")
   })
   afterAll(async () => {

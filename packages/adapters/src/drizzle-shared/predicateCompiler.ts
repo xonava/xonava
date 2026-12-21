@@ -747,3 +747,15 @@ export function compileWhereClause(compiler: DrizzleWhereCompiler, filter: Predi
 export function compileDrizzlePredicate(filter: PredicateNode, columnMap: DrizzleColumnMap, options: PredicateCompilerOptions = {}): SQL<unknown> {
   return new DrizzlePredicateCompiler(columnMap, options).compile(filter)
 }
+
+/**
+ * The text of the expression a cursor page sorts a character column by (what {@link sortExpression} renders), or undefined when the column
+ * is not character data: numbers, temporal values and uuids sort by the column itself, so their own index already serves a cursor page.
+ * The expression index {@link cursorSortIndexSql} creates is built from this text, so the two cannot drift.
+ */
+export function cursorSortKeyText(column: AnyColumn, options: PredicateCompilerOptions & { readonly dialect: "postgres" | "mysql" }): string | undefined {
+  if (classify(column, options.dialect).cls !== "text") return undefined
+  const quoted = options.dialect === "postgres" ? `"${column.name.replaceAll("\"", "\"\"")}"` : `\`${column.name.replaceAll("`", "``")}\``
+  if (options.dialect === "postgres") return `(${quoted} COLLATE "C")`
+  return options.mysqlBinaryCollation === true ? quoted : `(CONVERT(${quoted} USING utf8mb4) COLLATE utf8mb4_0900_bin)`
+}

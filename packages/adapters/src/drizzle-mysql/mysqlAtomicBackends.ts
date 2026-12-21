@@ -70,8 +70,10 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
     return withTransactionRetry(this.pool,async connection=>{
       const [times]=await connection.query(`SELECT ${DB_NOW_MS} now`)
       const cutoff=deliveryPruneCutoff(databaseInstant((times as {now:unknown}[])[0]!.now),spec.ttlMs)
-      // The field is one of two validated literals; the limit is a validated integer (inlined for prepared statements).
-      const [result]=await connection.query(`DELETE FROM ${this.table} WHERE JSON_UNQUOTE(JSON_EXTRACT(record,'$.state'))=? AND JSON_UNQUOTE(JSON_EXTRACT(record,'$.${spec.timeField}'))<? ORDER BY record_key LIMIT ${spec.limit}`,[spec.state,cutoff])
+      // The state and time field are read through the virtual columns of 0015 (the same JSON_UNQUOTE(JSON_EXTRACT(...)) values), so the (state, time) index serves the
+      // prune and rows lock in index order. The column is one of two validated names; the limit is a validated integer (inlined for prepared statements).
+      const timeColumn=spec.timeField==="publishedAt"?"record_published_at":"record_processed_at"
+      const [result]=await connection.query(`DELETE FROM ${this.table} WHERE record_state=? AND ${timeColumn}<? ORDER BY record_state, ${timeColumn}, record_key LIMIT ${spec.limit}`,[spec.state,cutoff])
       return affected(result)
     })
   }

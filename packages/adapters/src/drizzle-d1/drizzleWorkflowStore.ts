@@ -6,8 +6,8 @@ import { coveringFence } from "../drizzle-shared/fencing"
 import { readStoredAuthority } from "../drizzle-shared/executionAuthority"
 import type { StartWorkflowInput, WorkflowFence, WorkflowStore } from "@xonava/core/workflow"
 import type { WorkflowClaim, WorkflowInstance, WorkflowSignal, WorkflowSignalDelivery } from "@xonava/core/workflow"
-import { assertWorkflowDurableValue, isWorkflowSignalWait, resolveWorkflowSignalDedupe, validateWorkflowSignalPrune, workflowSignalClosedReason } from "@xonava/core/workflow"
-import type { WorkflowSignalPruneRequest, WorkflowSignalPruneResult, WorkflowSignalRetentionPort } from "@xonava/core/workflow"
+import { assertWorkflowDurableValue, isWorkflowSignalWait, resolveWorkflowSignalDedupe, validateWorkflowInstancePrune, validateWorkflowSignalPrune, WORKFLOW_PRUNABLE_STATUSES, workflowSignalClosedReason } from "@xonava/core/workflow"
+import type { WorkflowInstancePruneRequest, WorkflowInstancePruneResult, WorkflowInstanceRetentionPort, WorkflowSignalPruneRequest, WorkflowSignalPruneResult, WorkflowSignalRetentionPort } from "@xonava/core/workflow"
 import { decodeWorkflowFailure, encodeWorkflowFailure } from "../drizzle-shared/workflowFailureCodec"
 
 interface D1Result { success: boolean; meta?: { changes?: number }; results?: Record<string, unknown>[] }
@@ -26,7 +26,7 @@ const CANCEL_SET = "status=CASE WHEN json_array_length(compensation_stack)>0 THE
 /** Every descendant of the parent bound to `?`, at any depth. */
 const DESCENDANTS = "WITH RECURSIVE d(id) AS (SELECT id FROM framework_workflows WHERE parent_id=? UNION ALL SELECT w.id FROM framework_workflows w JOIN d ON w.parent_id=d.id)"
 function decodeSignal(row: Record<string,unknown>|null): WorkflowSignal|null { if(!row) return null; let payload:unknown; try { payload=JSON.parse(String(row.payload)) } catch { return null } if(!payload||typeof payload!=="object"||Array.isArray(payload)) return null; return { id:String(row.id),instanceId:String(row.instance_id),name:String(row.name),payload:payload as Record<string,unknown>,deliveredAt:new Date(Number(row.delivered_at_ms)) } }
-export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowChildStore, WorkflowSignalRetentionPort, WorkflowAdminPort {
+export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowChildStore, WorkflowSignalRetentionPort, WorkflowInstanceRetentionPort, WorkflowAdminPort {
   readonly supportsChildWorkflows = true as const
   constructor(private readonly db:D1Database){}
   async start(input:StartWorkflowInput):Promise<WorkflowInstance>{ assertStartableWorkflowId(input.id); assertWorkflowDurableValue(input.variables); const authority=encodeStartAuthority(input); await this.db.prepare(`INSERT INTO framework_workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables${authority===null?"":",authority"},created_at_ms,updated_at_ms) VALUES (?,?,?,?, 'pending',?,?${authority===null?"":",?"},CAST(unixepoch('subsec')*1000 AS INTEGER),CAST(unixepoch('subsec')*1000 AS INTEGER))`).bind(input.id,input.workflowType,input.workflowVersion,JSON.stringify(input.executionScope),input.initialStep,JSON.stringify(input.variables),...(authority===null?[]:[authority])).run(); return (await this.get(input.id))! }
@@ -170,6 +170,21 @@ export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowChildStore
     const closed=(await this.db.prepare(statement("closed_at_ms","")).bind(olderThanMs,limit).run()).meta?.changes??0
     const consumed=closed>=limit?0:(await this.db.prepare(statement("consumed_at_ms",unreferenced)).bind(olderThanMs,limit-closed).run()).meta?.changes??0
     return {deleted:closed+consumed}
+  }
+  /**
+   * Deletes finished instances last updated more than `olderThanMs` ago by the database clock, with their signal receipts, in one atomic batch: an instance is
+   * prunable when it is finished, no instance names it as parent, and its parent (if any) is finished or gone, so a tree goes from the leaves up. Both statements
+   * select the same instances (the selection does not depend on the receipts), and D1 serializes writes, so the batch cannot delete receipts of an instance it keeps.
+   */
+  async pruneInstances(request:WorkflowInstancePruneRequest):Promise<WorkflowInstancePruneResult>{
+    const {olderThanMs,limit}=validateWorkflowInstancePrune(request)
+    const finished=WORKFLOW_PRUNABLE_STATUSES.map(status=>`'${status}'`).join(",")
+    const picked=`SELECT w.id FROM framework_workflows w WHERE w.status IN (${finished}) AND w.updated_at_ms<${NOW}-? AND NOT EXISTS (SELECT 1 FROM framework_workflows c WHERE c.parent_id=w.id) AND (w.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM framework_workflows p WHERE p.id=w.parent_id AND p.status NOT IN (${finished}))) ORDER BY w.updated_at_ms,w.id LIMIT ?`
+    const results=await this.db.batch([
+      this.db.prepare(`DELETE FROM framework_workflow_signals WHERE instance_id IN (${picked})`).bind(olderThanMs,limit),
+      this.db.prepare(`DELETE FROM framework_workflows WHERE id IN (${picked})`).bind(olderThanMs,limit),
+    ])
+    return {deleted:results[1]?.meta?.changes??0}
   }
   /** The latest receipt of this name by delivery order, pending or consumed (name-based lookup; see `getSignalById`). */
   async getSignal(instanceId:string,name:string):Promise<WorkflowSignal|null>{ return decodeSignal(await this.db.prepare("SELECT id,instance_id,name,payload,delivered_at_ms FROM framework_workflow_signals WHERE instance_id=? AND name=? ORDER BY seq DESC LIMIT 1").bind(instanceId,name).first()) }

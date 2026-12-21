@@ -9,9 +9,9 @@ import {uuidv7} from "uuidv7"
 import { TimeoutError } from "@xonava/core/domain"
 import type { StartWorkflowInput, WorkflowFence, WorkflowStore } from "@xonava/core/workflow"
 import type {WorkflowClaim,WorkflowInstance,WorkflowSignal,WorkflowSignalDelivery} from "@xonava/core/workflow"
-import {assertWorkflowDurableValue,isWorkflowSignalWait,resolveWorkflowSignalDedupe,validateWorkflowSignalPrune,workflowSignalClosedReason} from "@xonava/core/workflow"
-import type {WorkflowSignalPruneRequest,WorkflowSignalPruneResult,WorkflowSignalRetentionPort} from "@xonava/core/workflow"
-import {retryOnMySqlDeadlock} from "./mysqlUtils"
+import {assertWorkflowDurableValue,isWorkflowSignalWait,resolveWorkflowSignalDedupe,validateWorkflowInstancePrune,validateWorkflowSignalPrune,WORKFLOW_PRUNABLE_STATUSES,workflowSignalClosedReason} from "@xonava/core/workflow"
+import type {WorkflowInstancePruneRequest,WorkflowInstancePruneResult,WorkflowInstanceRetentionPort,WorkflowSignalPruneRequest,WorkflowSignalPruneResult,WorkflowSignalRetentionPort} from "@xonava/core/workflow"
+import {isMySqlDeadlock,retryOnMySqlDeadlock} from "./mysqlUtils"
 import {resolveMySqlTables,type MySqlTableOptions} from "./mysqlIdentifiers"
 import {decodeWorkflowFailure,encodeWorkflowFailure} from "../drizzle-shared/workflowFailureCodec"
 
@@ -41,7 +41,7 @@ const PRUNE_DEADLOCK_RETRIES=5
  * deadlocked (error 1213) or queued behind each other. Ordering by the index's own column order keeps the lock to this instance's pending receipts
  * without an index hint (a hint would break renamed tables, whose index names are not derived from the table name).
  */
-export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildStore,WorkflowSignalRetentionPort,WorkflowAdminPort{
+export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildStore,WorkflowSignalRetentionPort,WorkflowInstanceRetentionPort,WorkflowAdminPort{
   readonly supportsChildWorkflows=true as const
   private readonly t:Readonly<Record<keyof typeof MYSQL_WORKFLOW_STORE_TABLES,string>>
   constructor(private readonly pool:Pick<Pool,"query"|"getConnection">,options:DrizzleMySqlWorkflowStoreOptions={}){this.t=resolveMySqlTables(MYSQL_WORKFLOW_STORE_TABLES,options)}
@@ -54,7 +54,9 @@ export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildSto
   async migrateVersion(plan:WorkflowMigrationPlan):Promise<boolean>{assertIssuedWorkflowMigrationPlan(plan);const [changed]=await this.pool.query<ResultSetHeader>(`UPDATE ${this.t.workflows} SET workflow_version=?,variables=?,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=UTC_TIMESTAMP(3) WHERE id=? AND workflow_type=? AND workflow_version=? AND revision=? AND status IN (${WORKFLOW_MIGRATABLE_STATUSES.map(()=>"?").join(",")}) AND (lease_expires_at IS NULL OR lease_expires_at<=UTC_TIMESTAMP(3))`,[plan.toVersion,JSON.stringify(plan.variables),plan.instanceId,plan.workflowType,plan.fromVersion,plan.expectedRevision,...WORKFLOW_MIGRATABLE_STATUSES]);return changed.affectedRows===1}
   async get(id:string){const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.workflows} WHERE id=?`,[id]);return rows[0]?decode(rows[0]):null}
   async countWithoutAuthority():Promise<number>{const [rows]=await this.pool.query<Row[]>(`SELECT COUNT(*) AS waiting FROM ${this.t.workflows} WHERE authority IS NULL AND status NOT IN ('succeeded','failed','cancelled','compensation_failed')`);return Number(rows[0]?.waiting??0)}
-  async claimDue(args:{workerId:string;limit:number;leaseDurationMs:number;now?:Date;requireAuthority?:boolean}):Promise<readonly WorkflowClaim[]>{if(!Number.isSafeInteger(args.limit)||args.limit<=0||!Number.isFinite(args.leaseDurationMs)||args.leaseDurationMs<0)return [];const connection=await this.pool.getConnection();try{await connection.beginTransaction();const [rows]=await connection.query<Row[]>(`SELECT id FROM ${this.t.workflows} WHERE (status='pending' OR (status='compensating' AND (wake_at IS NULL OR wake_at<=UTC_TIMESTAMP(3))) OR (status='waiting' AND wake_at IS NOT NULL AND wake_at<=UTC_TIMESTAMP(3))) AND (lease_expires_at IS NULL OR lease_expires_at<=UTC_TIMESTAMP(3))${args.requireAuthority===true?" AND authority IS NOT NULL":""} ORDER BY updated_at LIMIT ? FOR UPDATE SKIP LOCKED`,[args.limit]);const claimed:WorkflowClaim[]=[];for(const row of rows){const token=uuidv7();await connection.query(`UPDATE ${this.t.workflows} SET status=IF(status='waiting','pending',status),lease_owner=?,claim_token=?,lease_expires_at=TIMESTAMPADD(MICROSECOND,?*1000,UTC_TIMESTAMP(3)),step_attempt=step_attempt+1,revision=revision+1,updated_at=UTC_TIMESTAMP(3) WHERE id=?`,[args.workerId,token,args.leaseDurationMs,row.id]);const [fresh]=await connection.query<Row[]>(`SELECT * FROM ${this.t.workflows} WHERE id=?`,[row.id]);{const instance=decode(fresh[0]!);claimed.push({instance,fence:createFencingToken(fencingResource("workflow",instance.id),args.workerId,token)})}}await connection.commit();return claimed}catch(error){await connection.rollback();throw error}finally{connection.release()}}
+  /** The claim transaction rolls back whole on a deadlock, so it is retried: the due-poll keys make concurrent claims lock index entries in different orders. */
+  async claimDue(args:{workerId:string;limit:number;leaseDurationMs:number;now?:Date;requireAuthority?:boolean}):Promise<readonly WorkflowClaim[]>{return retryOnMySqlDeadlock(()=>this.claimDueOnce(args),PRUNE_DEADLOCK_RETRIES)}
+  private async claimDueOnce(args:{workerId:string;limit:number;leaseDurationMs:number;now?:Date;requireAuthority?:boolean}):Promise<readonly WorkflowClaim[]>{if(!Number.isSafeInteger(args.limit)||args.limit<=0||!Number.isFinite(args.leaseDurationMs)||args.leaseDurationMs<0)return [];const connection=await this.pool.getConnection();try{await connection.beginTransaction();const [rows]=await connection.query<Row[]>(`SELECT id FROM ${this.t.workflows} WHERE (status='pending' OR (status='compensating' AND (wake_at IS NULL OR wake_at<=UTC_TIMESTAMP(3))) OR (status='waiting' AND wake_at IS NOT NULL AND wake_at<=UTC_TIMESTAMP(3))) AND (lease_expires_at IS NULL OR lease_expires_at<=UTC_TIMESTAMP(3))${args.requireAuthority===true?" AND authority IS NOT NULL":""} ORDER BY updated_at LIMIT ? FOR UPDATE SKIP LOCKED`,[args.limit]);const claimed:WorkflowClaim[]=[];for(const row of rows){const token=uuidv7();await connection.query(`UPDATE ${this.t.workflows} SET status=IF(status='waiting','pending',status),lease_owner=?,claim_token=?,lease_expires_at=TIMESTAMPADD(MICROSECOND,?*1000,UTC_TIMESTAMP(3)),step_attempt=step_attempt+1,revision=revision+1,updated_at=UTC_TIMESTAMP(3) WHERE id=?`,[args.workerId,token,args.leaseDurationMs,row.id]);const [fresh]=await connection.query<Row[]>(`SELECT * FROM ${this.t.workflows} WHERE id=?`,[row.id]);{const instance=decode(fresh[0]!);claimed.push({instance,fence:createFencingToken(fencingResource("workflow",instance.id),args.workerId,token)})}}await connection.commit();return claimed}catch(error){await connection.rollback();throw error}finally{connection.release()}}
   async assertLease(fence:WorkflowFence){const claim=coveringFence(fence.fence,"workflow",fence.instanceId);if(!claim)return false;const [rows]=await this.pool.query<Row[]>(`SELECT id FROM ${this.t.workflows} WHERE id=? AND lease_owner=? AND claim_token=? AND revision=? AND lease_expires_at>UTC_TIMESTAMP(3)`,[fence.instanceId,claim.owner,claim.token,fence.revision]);return rows.length===1}
   async renewLease(fence:WorkflowFence,extendByMs:number){const claim=coveringFence(fence.fence,"workflow",fence.instanceId);if(!claim)return false;if(!Number.isFinite(extendByMs)||extendByMs<=0)return false;const [result]=await this.pool.query<ResultSetHeader>(`UPDATE ${this.t.workflows} SET lease_expires_at=GREATEST(lease_expires_at,TIMESTAMPADD(MICROSECOND,?*1000,UTC_TIMESTAMP(3))) WHERE id=? AND lease_owner=? AND claim_token=? AND revision=? AND lease_expires_at>UTC_TIMESTAMP(3)`,[extendByMs,fence.instanceId,claim.owner,claim.token,fence.revision]);return result.affectedRows===1}
   /**
@@ -157,6 +159,36 @@ export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildSto
     const closed=await run(statement("closed_at",()=>""),limit)
     const consumed=closed>=limit?0:await run(statement("consumed_at",unreferenced),limit-closed)
     return {deleted:closed+consumed}
+  }
+  /**
+   * Deletes finished instances last updated more than `olderThanMs` ago by the database clock, with their signal receipts, in one transaction: an instance is
+   * prunable when it is finished, has no child left (`has_children` skips the lookup for the instances that never started one), and its parent (if any) is finished or gone, so a tree goes from
+   * the leaves up. The rows are locked with SKIP LOCKED first, so nothing the prune deletes can change state meanwhile; overlapping prunes can deadlock, so the transaction is retried.
+   */
+  async pruneInstances(request:WorkflowInstancePruneRequest):Promise<WorkflowInstancePruneResult>{
+    const {olderThanMs,limit}=validateWorkflowInstancePrune(request)
+    const finished=WORKFLOW_PRUNABLE_STATUSES.map(status=>`'${status}'`).join(",")
+    for(let attempt=0;;attempt++){
+      const connection=await this.pool.getConnection()
+      try{
+        await connection.beginTransaction()
+        // LIMIT is a validated integer, inlined because server-side prepared LIMIT parameters reject some numeric types.
+        const [rows]=await connection.query<Row[]>(`SELECT w.id FROM ${this.t.workflows} w WHERE w.status IN (${finished}) AND w.updated_at<TIMESTAMPADD(MICROSECOND,-?*1000,UTC_TIMESTAMP(3)) AND (w.has_children=0 OR NOT EXISTS (SELECT 1 FROM ${this.t.workflows} c WHERE c.parent_id=w.id)) AND (w.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.t.workflows} p WHERE p.id=w.parent_id AND p.status NOT IN (${finished}))) ORDER BY w.updated_at,w.id LIMIT ${limit} FOR UPDATE SKIP LOCKED`,[olderThanMs])
+        const ids=rows.map(row=>String(row.id))
+        let deleted=0
+        if(ids.length>0){
+          await connection.query(`DELETE FROM ${this.t.workflowSignals} WHERE instance_id IN (?)`,[ids])
+          const [result]=await connection.query<ResultSetHeader>(`DELETE FROM ${this.t.workflows} WHERE id IN (?)`,[ids])
+          deleted=result.affectedRows
+        }
+        await connection.commit()
+        return {deleted}
+      }catch(error){
+        await connection.rollback()
+        if(isMySqlDeadlock(error)&&attempt<PRUNE_DEADLOCK_RETRIES)continue
+        throw error
+      }finally{connection.release()}
+    }
   }
   /** The latest receipt of this name by delivery order, pending or consumed (name-based lookup; see `getSignalById`). */
   async getSignal(instanceId:string,name:string):Promise<WorkflowSignal|null>{const [rows]=await this.pool.query<Row[]>(`SELECT id,instance_id,name,payload,delivered_at FROM ${this.t.workflowSignals} WHERE instance_id=? AND name=? ORDER BY seq DESC LIMIT 1`,[instanceId,name]);return decodeSignal(rows[0])}

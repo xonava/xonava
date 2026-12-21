@@ -173,9 +173,12 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
         throw error
       }finally{connection.release()}
     }
-    // MySQL cannot LIMIT a multi-table DELETE, so the orphan ids come from a derived table.
-    // Overlapping prunes can deadlock on this sweep as well; it is a single idempotent statement, so it is repeated.
-    await retryOnMySqlDeadlock(()=>this.pool.query(`DELETE FROM ${this.t.jobExecutions} WHERE id IN (SELECT id FROM (SELECT e.id FROM ${this.t.jobExecutions} e LEFT JOIN ${this.t.jobs} j ON j.id=e.job_id WHERE j.id IS NULL ORDER BY e.id LIMIT ${limit}) orphans)`),PRUNE_DEADLOCK_RETRIES)
+    // The sweep scans the execution history, so it runs only after a batch that deleted jobs (the only way a crash between the two deletes leaves orphans).
+    if(deleted>0){
+      // MySQL cannot LIMIT a multi-table DELETE, so the orphan ids come from a derived table.
+      // Overlapping prunes can deadlock on this sweep as well; it is a single idempotent statement, so it is repeated.
+      await retryOnMySqlDeadlock(()=>this.pool.query(`DELETE FROM ${this.t.jobExecutions} WHERE id IN (SELECT id FROM (SELECT e.id FROM ${this.t.jobExecutions} e LEFT JOIN ${this.t.jobs} j ON j.id=e.job_id WHERE j.id IS NULL ORDER BY e.id LIMIT ${limit}) orphans)`),PRUNE_DEADLOCK_RETRIES)
+    }
     return {deleted}
   }
   markSucceeded(args:CompleteJobArgs){return this.transition({...args,status:"succeeded",set:"status='succeeded',result_payload=?,completed_at=UTC_TIMESTAMP(3),worker_id=NULL,claim_token=NULL,lease_expires_at=NULL",values:[args.result?JSON.stringify(args.result):null]})}
