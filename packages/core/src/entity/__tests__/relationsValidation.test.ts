@@ -98,6 +98,12 @@ describe("compileIncludeBudget messages", () => {
     }
   })
 
+  it("takes keysPerQuery and pageSize from 1 up to the repository's 100, and refuses more, zero and fractions", () => {
+    expect(compileIncludeBudget("E", { keysPerQuery: 25, pageSize: 1 })).toMatchObject({ keysPerQuery: 25, pageSize: 1 })
+    expect(compileIncludeBudget("E", { keysPerQuery: 100, pageSize: 100 })).toMatchObject({ keysPerQuery: 100, pageSize: 100 })
+    for (const key of ["keysPerQuery", "pageSize"]) for (const value of [101, 0, -1, 1.5, Number.NaN]) expect(() => compileIncludeBudget("E", { [key]: value }), `${key} ${value}`).toThrow(ConfigurationError)
+  })
+
   it("holds the documented defaults and ceilings, frozen", () => {
     expect(DEFAULT_INCLUDE_BUDGET).toEqual({ maxDepth: 2, maxRelations: 5, maxQueries: 8, maxFanout: 50, maxRows: 500, concurrency: 1, keysPerQuery: 100, pageSize: 100 })
     expect(MAX_INCLUDE_BUDGET).toEqual({ maxDepth: 4, maxRelations: 16, maxQueries: 32, maxFanout: 1000, maxRows: 10000, concurrency: 8, keysPerQuery: 100, pageSize: 100 })

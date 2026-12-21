@@ -30,9 +30,10 @@ describe("MySQL workflow store: closing pending receipts", () => {
     for (const [status, reason] of reasons) {
       const { store, calls, events } = build(locked)
       expect(await store.commit(fence, instance({ status: status as never, ...(status === "waiting" ? { wakeAt: new Date(9_000) } : {}) })), status).toBe(true)
-      expect(events, status).toEqual(["begin", "commit", "release"])
-      // A status that ends the instance's work also cancels its live descendants: one locking select of its children, last before the commit.
       const cascades = ["failed", "compensation_failed", "cancelled", "compensating"].includes(status)
+      // A plain step is one UPDATE on the pool; a status that ends the instance's work (and a signal wait) keeps the locking transaction.
+      expect(events, status).toEqual(reason === null && !cascades ? [] : ["begin", "commit", "release"])
+      // A status that ends the instance's work also cancels its live descendants: one locking select of its children, last before the commit.
       expect(calls.some((call) => call.sql === CHILDREN && JSON.stringify(call.params) === '[["wf1"]]'), status).toBe(cascades)
       if (reason === null) expect(closes(calls), status).toEqual([]); else {
         expect(closes(calls).map((call) => [call.sql, call.params]), status).toEqual([[CLOSE, [reason, ["wf1"]]]])

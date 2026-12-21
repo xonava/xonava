@@ -46,8 +46,9 @@ describe("PostgreSQL schedule store: claiming", () => {
   const claimResponder = (rows: Record<string, unknown>[], claimed: number[] = rows.map(() => 1)): ScriptedHandler => {
     let update = 0
     return (op) => {
-      if (op.kind === "update") return affected(claimed[update++] ?? 0)
-      return op.fields !== undefined ? rows : rows.map((row) => ({ ...row, lastStatus: "running" }))
+      if (op.kind === "update" && op.returning) return (claimed[update++] ?? 0) > 0 ? rows.map((row) => ({ ...row, lastStatus: "running", "~leaseHeld": true })) : []
+      if (op.kind === "update") return affected(1)
+      return rows
     }
   }
 
@@ -74,8 +75,8 @@ describe("PostgreSQL schedule store: claiming", () => {
     expect(update.where!.sql).toContain('"paused" =')
     expect(update.where!.sql).toContain("now()")
     const orderPreserved = build(claimResponder([scheduleRow({ id: "a" }), scheduleRow({ id: "b" })], [1, 1]))
-    const rereadReversed: ScriptedHandler = (op) => (op.kind === "update" ? affected(1) : op.fields !== undefined ? [scheduleRow({ id: "a" }), scheduleRow({ id: "b" })] : [scheduleRow({ id: "b" }), scheduleRow({ id: "a" })])
-    expect((await build(rereadReversed).store.claimDueSchedules(claimArgs)).map((claim) => claim.scheduleId)).toEqual(["a", "b"])
+    const returnedReversed: ScriptedHandler = (op) => (op.kind === "update" ? [scheduleRow({ id: "b" }), scheduleRow({ id: "a" })].map((row) => ({ ...row, "~leaseHeld": true })) : [scheduleRow({ id: "a" }), scheduleRow({ id: "b" })])
+    expect((await build(returnedReversed).store.claimDueSchedules(claimArgs)).map((claim) => claim.scheduleId)).toEqual(["a", "b"])
     void orderPreserved
   })
 

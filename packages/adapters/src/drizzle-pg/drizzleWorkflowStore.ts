@@ -37,6 +37,9 @@ function decodeSignal(row: Record<string, unknown> | undefined): WorkflowSignal 
 /** The cancellation transition of one row: compensate first when anything was done, else cancelled at once. Used for a root and for every cascaded descendant. */
 const CANCEL_SET = `status=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN 'compensating' ELSE 'cancelled' END,outcome=CASE WHEN jsonb_array_length(compensation_stack)>0 THEN NULL ELSE 'cancelled' END,failure=jsonb_build_object('code','CANCELLED','message','Workflow was cancelled','step',current_step,'phase','execute','attempt',step_attempt,'at',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),step_attempt=0,waiting_signal=NULL,resume_signal_id=NULL,wake_at=NULL,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()`
 
+/** The columns a committed step writes (parameters $1-$9, $14, $15), shared by the transactional and the single-statement commit. */
+const COMMIT_SET = "workflow_version=$1,status=$2,current_step=$3,variables=$4,step_attempt=$5,compensation_stack=$6,waiting_signal=$7,wake_at=$8,outcome=$9,failure=$14,resume_signal_id=$15,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp()"
+
 export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore, WorkflowSignalRetentionPort, WorkflowInstanceRetentionPort, WorkflowAdminPort {
   readonly supportsChildWorkflows = true as const
   private readonly schema: string
@@ -65,6 +68,12 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
    */
   async commitWithChildren(fence: WorkflowFence, next: WorkflowInstance, children: readonly WorkflowChildStartPlan[]): Promise<boolean> {
     const claim=coveringFence(fence.fence,"workflow",fence.instanceId);if(!claim)return false;
+    // A step that starts no child, waits for no signal and does not end the instance needs no lock, no read and no transaction:
+    // the one UPDATE carries the whole fence (owner, token, revision, a live lease) and the row lock is taken by the UPDATE itself.
+    if (children.length === 0 && !isWorkflowSignalWait(next) && next.status !== "succeeded" && workflowSignalClosedReason(next.status) === null && !CASCADING_STATUSES.has(next.status)) {
+      const result = await this.pool.query(`UPDATE ${this.schema}.workflows SET ${COMMIT_SET} WHERE id=$10 AND lease_owner=$11 AND claim_token=$12 AND revision=$13 AND lease_expires_at>clock_timestamp()`, [next.workflowVersion, next.status, next.currentStep, JSON.stringify(next.variables), next.stepAttempt, JSON.stringify(next.compensationStack), next.waitingSignal, next.wakeAt, next.outcome, fence.instanceId, claim.owner, claim.token, fence.revision, encodeWorkflowFailure(next.failure), next.resumeSignalId ?? null])
+      return result.rowCount === 1
+    }
     const client = await this.pool.connect()
     try {
       await client.query("BEGIN")
@@ -83,7 +92,7 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
         buffered = consumed.rows[0] ? String(consumed.rows[0].id) : null
       }
       // A consumed receipt stores the resumed shape (resumeWorkflowFromBufferedSignal): pending, attempt 0, no timer, resume receipt set.
-      await client.query(`UPDATE ${this.schema}.workflows SET workflow_version=$1,status=$2,current_step=$3,variables=$4,step_attempt=$5,compensation_stack=$6,waiting_signal=$7,wake_at=$8,outcome=$9,failure=$14,resume_signal_id=$15,revision=revision+1,lease_owner=NULL,claim_token=NULL,lease_expires_at=NULL,updated_at=clock_timestamp() WHERE id=$10 AND lease_owner=$11 AND claim_token=$12 AND revision=$13`, [next.workflowVersion, buffered ? "pending" : next.status, next.currentStep, JSON.stringify(next.variables), buffered ? 0 : next.stepAttempt, JSON.stringify(next.compensationStack), next.waitingSignal, buffered ? null : next.wakeAt, next.outcome, fence.instanceId, claim.owner, claim.token, fence.revision, encodeWorkflowFailure(next.failure), buffered ?? next.resumeSignalId ?? null])
+      await client.query(`UPDATE ${this.schema}.workflows SET ${COMMIT_SET} WHERE id=$10 AND lease_owner=$11 AND claim_token=$12 AND revision=$13`, [next.workflowVersion, buffered ? "pending" : next.status, next.currentStep, JSON.stringify(next.variables), buffered ? 0 : next.stepAttempt, JSON.stringify(next.compensationStack), next.waitingSignal, buffered ? null : next.wakeAt, next.outcome, fence.instanceId, claim.owner, claim.token, fence.revision, encodeWorkflowFailure(next.failure), buffered ?? next.resumeSignalId ?? null])
       // An instance that ends takes its pending receipts with it, in this transaction: the instance row is locked, so a delivery either committed
       // before (and is closed here) or runs after this commit and finds the instance terminal (and stores nothing).
       const closedReason = workflowSignalClosedReason(next.status)
@@ -151,14 +160,17 @@ export class DrizzlePgWorkflowStore implements WorkflowStore, WorkflowChildStore
       // check to every instance; concurrent global deliveries of one id serialize on a transaction-scoped advisory lock, so the
       // loser sees the winner's committed row.
       if (global) await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`${this.schema}.workflow_signals:${signal.id}`])
-      if ((await client.query(`SELECT 1 FROM ${this.schema}.workflow_signals WHERE id=$1${global ? "" : " AND instance_id=$2"} LIMIT 1`, global ? [signal.id] : [signal.id, signal.instanceId])).rowCount === 1) { await client.query("ROLLBACK"); return { delivered: false, duplicate: true } }
-      if (TERMINAL_STATUSES.has(String(row.status))) { await client.query("ROLLBACK"); return { delivered: false, duplicate: false } }
+      // The per-instance duplicate is what the insert below detects (its conflict key), so it is read first only where the insert is not
+      // reached or does not see it: a global check across instances, and a terminal instance (a duplicate there still answers as one).
+      const terminal = TERMINAL_STATUSES.has(String(row.status))
+      if ((global || terminal) && (await client.query(`SELECT 1 FROM ${this.schema}.workflow_signals WHERE id=$1${global ? "" : " AND instance_id=$2"} LIMIT 1`, global ? [signal.id] : [signal.id, signal.instanceId])).rowCount === 1) { await client.query("ROLLBACK"); return { delivered: false, duplicate: true } }
+      if (terminal) { await client.query("ROLLBACK"); return { delivered: false, duplicate: false } }
       const inserted = await client.query(`INSERT INTO ${this.schema}.workflow_signals (id,instance_id,name,payload) VALUES ($1,$2,$3,$4) ON CONFLICT (instance_id,id) DO NOTHING RETURNING id`, [signal.id, signal.instanceId, signal.name, JSON.stringify(signal.payload)])
       // Same (instance, id) inserted concurrently by a delivery that did not hold our row lock: the loser is a duplicate.
       if (inserted.rowCount !== 1) { await client.query("ROLLBACK"); return { delivered: false, duplicate: true } }
       if (row.status === "waiting" && row.wake_at == null && row.waiting_signal === signal.name) {
-        const consumed = await client.query(`UPDATE ${this.schema}.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE seq=(SELECT seq FROM ${this.schema}.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL AND closed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id`, [signal.instanceId, signal.name, Number(row.revision) + 1])
-        await client.query(`UPDATE ${this.schema}.workflows SET status='pending',wake_at=NULL,step_attempt=0,resume_signal_id=$2,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1`, [signal.instanceId, consumed.rows[0]!.id])
+        // Consume the oldest pending receipt of the name and wake the instance in one statement (the receipt just inserted guarantees one exists).
+        await client.query(`WITH consumed AS (UPDATE ${this.schema}.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE seq=(SELECT seq FROM ${this.schema}.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL AND closed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id) UPDATE ${this.schema}.workflows SET status='pending',wake_at=NULL,step_attempt=0,resume_signal_id=(SELECT id FROM consumed),revision=revision+1,updated_at=clock_timestamp() WHERE id=$1`, [signal.instanceId, signal.name, Number(row.revision) + 1])
       }
       await client.query("COMMIT")
       return { delivered: true, duplicate: false }

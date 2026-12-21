@@ -58,10 +58,14 @@ function createStore(rows: Record<string, unknown>[], resolveTenantTimezones?: D
     }),
     update: () => ({ set: (values: Record<string, unknown>) => {
       updates.push(values)
-      return { where: async () => {
+      return { where: () => {
         const rowCount = affectedRows.length > 0 ? affectedRows.shift()! : 1
-        if (rowCount > 0) for (const row of rows) Object.assign(row, claimValuesFor(values, row.id, "pg"))
-        return { rowCount }
+        const apply = () => { if (rowCount > 0) for (const row of rows) Object.assign(row, claimValuesFor(values, row.id, "pg")) }
+        return {
+          // A claim asks for the rows it took back (RETURNING); a quarantine awaits the statement for its row count.
+          returning: async () => { apply(); return rowCount > 0 ? rows.map((row) => ({ ...row, "~leaseHeld": true })) : [] },
+          then: (resolve: (value: unknown) => void) => { apply(); resolve({ rowCount }) },
+        }
       } }
     } }),
   } as unknown as DrizzleSessionLike
@@ -186,7 +190,7 @@ describe("PostgreSQL schedule store timezone resolution", () => {
         conditions.push(condition)
         return { orderBy: () => ({ limit: () => ({ offset: async () => eligible }) }), limit: async () => reread }
       } }) }),
-      update: () => ({ set: () => ({ where: async () => ({ rowCount: 1 }) }) }),
+      update: () => ({ set: () => ({ where: () => ({ returning: async () => reread.map((row) => ({ ...row, "~leaseHeld": true })), then: (resolve: (value: unknown) => void) => resolve({ rowCount: 1 }) }) }) }),
     } as unknown as DrizzleSessionLike
     return { store: createDrizzleScheduleStore(db, config, "UTC"), conditions }
   }

@@ -99,6 +99,7 @@ export function createCreateHandler<
          adapterDeps: options.adapterDeps,
          ...(options.entityScope !== undefined ? { entityScope: options.entityScope } : {}),
          id: input.id,
+         written: record,
          ...(committedVersion !== undefined ? { committedVersion: committedVersion as EntityVersion } : {}),
        })
        return { record, committedRead, hookPersistence: operation.persistence }

@@ -301,7 +301,22 @@ describe("update execute: lookup and scope", () => {
 
     const bare = await ready(platform, {}, "platform")
     await bare.capture.definition.execute({ operation: mutationOperation(asAnonymous(bare.context), bare.persistence), input: input({ expectedVersion: undefined }) } as never)
-    expect(bare.repo.findOneWhere?.mock.calls[0]).toEqual([base])
+    // An unversioned entity without an ABAC enforcer needs no lookup: the UPDATE answers "not found" itself.
+    expect(bare.repo.findOneWhere).not.toHaveBeenCalled()
+    expect(bare.repo.updateOneWhereReturning?.mock.calls[0]?.[0]).toEqual(base)
+  })
+
+  it("skips the lookup when neither a version nor an ABAC enforcer needs the row, and the UPDATE answers not found itself", async () => {
+    const h = await ready({ entity: plainEntity() }, { updateOneWhereReturning: vi.fn(async () => null) })
+    await expect(run(h, { expectedVersion: undefined })).rejects.toEqual(new NotFoundError("widget not found"))
+    expect(h.repo.findOneWhere).not.toHaveBeenCalled()
+    expect(h.repo.updateOneWhereReturning?.mock.calls[0]?.[0]).toEqual(Predicate.and(Predicate.and(base, tenant), ALLOW_ALL_SCOPE))
+    const enforced = await ready({ entity: plainEntity() })
+    await run(enforced, { expectedVersion: undefined }, { enforceAbac: { enforce: vi.fn() } })
+    expect(enforced.repo.findOneWhere).toHaveBeenCalledTimes(1)
+    const noUpdate = await ready({ entity: plainEntity() }, { updateOneWhereReturning: undefined })
+    await expect(run(noUpdate, { expectedVersion: undefined })).rejects.toThrow()
+    expect(noUpdate.repo.findOneWhere).toHaveBeenCalledTimes(1)
   })
 
   it("keys the lookup by the declared primary key, defaulting to id", async () => {
@@ -390,11 +405,13 @@ describe("update execute: write outcome", () => {
   })
 
   it("reads the committed row only at the version the update returned, under the structural scope", async () => {
-    const stale = await ready({}, { findMany: vi.fn(async () => rowsOf(row({ version: 9 }))) })
+    // The written row is not admitted by the structural scope, so the row is read back (the proof never answers "no" itself).
+    const elsewhere = Predicate.eq("name", "elsewhere")
+    const stale = await ready({ entityScope: { kind: "platform", scopeFilter: elsewhere } }, { findMany: vi.fn(async () => rowsOf(row({ version: 9 }))) }, "platform")
     expect((await run(stale) as { committedRead: { kind: string } }).committedRead.kind).toBe("revision-unavailable")
 
     const S = Predicate.eq("name", "visible")
-    const scoped = await ready({ ...platform, entityScope: { kind: "platform", scopeFilter: S } }, { findOneWhere: vi.fn(async () => row({ name: "visible" })), updateOneWhereReturning: vi.fn(async () => row({ name: "visible", version: 4 })), findMany: vi.fn(async () => rowsOf(row({ name: "visible", version: 4 }))) }, "platform")
+    const scoped = await ready({ ...platform, entityScope: { kind: "platform", scopeFilter: S } }, { findOneWhere: vi.fn(async () => row({ name: "visible" })), updateOneWhereReturning: vi.fn(async () => row({ name: "hidden", version: 4 })), findMany: vi.fn(async () => rowsOf(row({ name: "visible", version: 4 }))) }, "platform")
     await run(scoped, { expectedVersion: 3 })
     const filter = scoped.repo.findMany.mock.calls[0]?.[0].filter as PredicateNode
     expect(filter).toEqual(expect.objectContaining({ kind: "and" }))
@@ -532,7 +549,16 @@ describe("update after", () => {
     const executed = await run(h)
     const outcome = await h.capture.definition.after?.({ operation: h.operation, input: input(), result: executed } as never)
     expect(outcome).toEqual({ record: expect.objectContaining({ id: "w1", name: "after", version: 4 }) })
+    // The scopes admit the row the UPDATE returned, so no second read runs.
+    expect(h.repo.findMany).not.toHaveBeenCalled()
+  })
+
+  it("reads the row back when the written row is not provably admitted by the scopes", async () => {
+    const elsewhere = Predicate.eq("name", "elsewhere")
+    const h = await ready({ ...platform, entityScope: { kind: "platform", scopeFilter: elsewhere } }, { findMany: vi.fn(async () => rowsOf(row({ version: 4, name: "after" }))) }, "platform")
+    const executed = await run(h)
     expect(h.repo.findMany).toHaveBeenCalledTimes(1)
+    expect(await h.capture.definition.after?.({ operation: h.operation, input: input(), result: executed } as never)).toEqual({ record: expect.objectContaining({ id: "w1", version: 4 }) })
   })
 
   it("rereads on the batch path, at the predicted version", async () => {
@@ -549,7 +575,7 @@ describe("update after", () => {
 
   it("answers the acknowledgement when the committed row is not readable, and refuses a result without a record", async () => {
     const gone = await ready({}, { findMany: vi.fn(async () => rowsOf()) })
-    const executed = await run(gone)
+    const executed = { record: row({ version: 4, name: "after" }) }
     expect(await gone.capture.definition.after?.({ operation: gone.operation, input: input(), result: executed } as never)).toEqual({ success: true, reason: "UPDATED_OUTSIDE_READ_SCOPE" })
     await expect(gone.capture.definition.after?.({ operation: gone.operation, input: input(), result: { success: true } } as never)).rejects.toEqual(new ConfigurationError("Mutation result record is unavailable, so the response cannot be built. Fix: make the persistence adapter return the written record."))
   })

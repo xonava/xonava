@@ -157,17 +157,26 @@ describe("workflow store signal lookups", () => {
 describe("workflow store commit", () => {
   const sequence = (calls: PoolCall[]) => calls.map((call) => norm(call.sql).split(" ")[0])
 
-  it("commits a non-signal transition: lock, update, commit, release", async () => {
-    const { store, calls, events } = build((call) => (call.sql.includes("FOR UPDATE") ? { rows: [{ depth: 0 }], rowCount: 1 } : { rows: [], rowCount: 1 }))
+  it("commits a plain step with one fenced UPDATE: no connection, no transaction, no lock read", async () => {
+    const { store, calls, events } = build(one)
     const next = instance({ status: "waiting", waitingSignal: null, wakeAt: new Date("2026-02-02T00:00:00.000Z"), outcome: null, resumeSignalId: "old" })
     expect(await store.commit(fence, next)).toBe(true)
     expect(statements(calls)).toEqual([
-      ["BEGIN", []],
-      [LOCK, ["wf1", "w1", "tok", 3]],
-      [COMMIT_UPDATE, [1, "waiting", "charge", '{"n":2}', 1, '["undo"]', null, next.wakeAt, null, "wf1", "w1", "tok", 3, null, "old"]],
-      ["COMMIT", []],
+      [`${COMMIT_UPDATE} AND lease_expires_at>clock_timestamp()`, [1, "waiting", "charge", '{"n":2}', 1, '["undo"]', null, next.wakeAt, null, "wf1", "w1", "tok", 3, null, "old"]],
     ])
-    expect(events.at(-1)).toBe("release")
+    expect(events).not.toContain("release")
+    expect(await build(none).store.commit(fence, next)).toBe(false)
+    expect(await build(() => ({ rows: [], rowCount: 2 })).store.commit(fence, next)).toBe(false)
+    const failure = new Error("update failed")
+    await expect(build(() => { throw failure }).store.commit(fence, next)).rejects.toBe(failure)
+  })
+
+  it("keeps the locking transaction for a step that signals, starts children or ends the instance", async () => {
+    for (const next of [instance({ status: "waiting", waitingSignal: "go", wakeAt: null }), instance({ status: "succeeded" }), instance({ status: "failed" }), instance({ status: "cancelled" }), instance({ status: "compensating" })]) {
+      const { store, calls } = build((call) => (call.sql.includes("parent_id = ANY") ? { rows: [], rowCount: 0 } : call.sql.includes("FOR UPDATE") ? { rows: [{ depth: 0 }], rowCount: 1 } : { rows: [{ n: 0 }], rowCount: 1 }))
+      await store.commit(fence, next)
+      expect(sequence(calls)[0], next.status).toBe("BEGIN")
+    }
   })
 
   it("writes the encoded failure and outcome", async () => {
@@ -181,11 +190,11 @@ describe("workflow store commit", () => {
 
   it("rolls back and reports false when the fence no longer holds", async () => {
     const { store, calls, events } = build(none)
-    expect(await store.commit(fence, instance())).toBe(false)
+    expect(await store.commit(fence, instance({ status: "succeeded" }))).toBe(false)
     expect(sequence(calls)).toEqual(["BEGIN", "SELECT", "ROLLBACK"])
     expect(events.at(-1)).toBe("release")
     const two = build(() => ({ rows: [{}], rowCount: 2 }))
-    expect(await two.store.commit(fence, instance())).toBe(false)
+    expect(await two.store.commit(fence, instance({ status: "succeeded" }))).toBe(false)
     expect(sequence(two.calls)).toEqual(["BEGIN", "SELECT", "ROLLBACK"])
   })
 
@@ -234,7 +243,7 @@ describe("workflow store commit", () => {
       if (call.sql === "ROLLBACK") throw new Error("rollback failed")
       return { rows: [], rowCount: 1 }
     })
-    await expect(failing.store.commit(fence, instance())).rejects.toBe(failure)
+    await expect(failing.store.commit(fence, instance({ status: "waiting", waitingSignal: "go", wakeAt: null }))).rejects.toBe(failure)
     expect(sequence(failing.calls)).toEqual(["BEGIN", "SELECT", "UPDATE", "ROLLBACK"])
     expect(failing.events.at(-1)).toBe("release")
   })
@@ -244,10 +253,11 @@ describe("workflow store commit", () => {
     const client = { query: async (text: string) => { queries.push(norm(text).split(" ")[0]!); return { rows: [{}], rowCount: 1 } } }
     const pool = { connect: async () => client, query: async () => ({ rows: [], rowCount: 0 }) }
     const store = new DrizzlePgWorkflowStore(pool as never)
-    expect(await store.commit(fence, instance())).toBe(true)
+    const waiting = instance({ status: "waiting", waitingSignal: "go", wakeAt: null })
+    expect(await store.commit(fence, waiting)).toBe(true)
     const failing = { query: async (text: string) => { if (text.startsWith("UPDATE")) throw new Error("x"); return { rows: [{}], rowCount: 1 } } }
-    await expect(new DrizzlePgWorkflowStore({ connect: async () => failing, query: async () => ({ rows: [], rowCount: 0 }) } as never).commit(fence, instance())).rejects.toThrow("x")
-    expect(queries).toEqual(["BEGIN", "SELECT", "UPDATE", "COMMIT"])
+    await expect(new DrizzlePgWorkflowStore({ connect: async () => failing, query: async () => ({ rows: [], rowCount: 0 }) } as never).commit(fence, waiting)).rejects.toThrow("x")
+    expect(queries).toEqual(["BEGIN", "SELECT", "UPDATE", "UPDATE", "COMMIT"])
   })
 })
 
@@ -258,7 +268,7 @@ describe("workflow store signal delivery", () => {
   const DUPLICATE_GLOBAL = "SELECT 1 FROM public.workflow_signals WHERE id=$1 LIMIT 1"
   const LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
   const INSERT = "INSERT INTO public.workflow_signals (id,instance_id,name,payload) VALUES ($1,$2,$3,$4) ON CONFLICT (instance_id,id) DO NOTHING RETURNING id"
-  const WAKE = "UPDATE public.workflows SET status='pending',wake_at=NULL,step_attempt=0,resume_signal_id=$2,revision=revision+1,updated_at=clock_timestamp() WHERE id=$1"
+  const WAKE = "WITH consumed AS (UPDATE public.workflow_signals SET consumed_at=clock_timestamp(),consumed_revision=$3 WHERE seq=(SELECT seq FROM public.workflow_signals WHERE instance_id=$1 AND name=$2 AND consumed_at IS NULL AND closed_at IS NULL ORDER BY seq LIMIT 1) RETURNING id) UPDATE public.workflows SET status='pending',wake_at=NULL,step_attempt=0,resume_signal_id=(SELECT id FROM consumed),revision=revision+1,updated_at=clock_timestamp() WHERE id=$1"
 
   interface Script { instance?: Record<string, unknown> | null; duplicate?: boolean; inserted?: boolean }
   const respond = (script: Script): PoolResponder => (call) => {
@@ -270,13 +280,12 @@ describe("workflow store signal delivery", () => {
     return { rows: [], rowCount: 1 }
   }
 
-  it("delivers to a non-waiting instance: lock, duplicate check, insert, commit", async () => {
+  it("delivers to a non-waiting instance: lock, insert (its conflict key is the duplicate check), commit", async () => {
     const { store, calls, events } = build(respond({}))
     expect(await store.deliverSignal(signal)).toEqual({ delivered: true, duplicate: false })
     expect(statements(calls)).toEqual([
       ["BEGIN", []],
       [INSTANCE, ["wf1"]],
-      [DUPLICATE, ["sig1", "wf1"]],
       [INSERT, ["sig1", "wf1", "go", '{"a":1}']],
       ["COMMIT", []],
     ])
@@ -286,7 +295,7 @@ describe("workflow store signal delivery", () => {
   it("wakes an instance that is waiting for exactly this signal with no timer", async () => {
     const { store, calls } = build(respond({ instance: { status: "waiting", wake_at: null, waiting_signal: "go", revision: "5" } }))
     expect(await store.deliverSignal(signal)).toEqual({ delivered: true, duplicate: false })
-    expect(statements(calls).slice(4)).toEqual([[CONSUME, ["wf1", "go", 6]], [WAKE, ["wf1", "sig1"]], ["COMMIT", []]])
+    expect(statements(calls).slice(3)).toEqual([[WAKE, ["wf1", "go", 6]], ["COMMIT", []]])
   })
 
   it.each([

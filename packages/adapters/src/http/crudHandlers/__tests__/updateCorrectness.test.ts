@@ -137,7 +137,8 @@ describe("CRUD update correctness", () => {
     const body = await response.json() as Record<string, unknown>
     expect(response.status).toBe(200)
     expect(body).toMatchObject({ name: "after", version: 2, enrichment: "kept" })
-    expect(filters).toHaveLength(1)
+    // The tenant scope admits the row the UPDATE returned, so the response is built without a second read.
+    expect(filters).toHaveLength(0)
   })
 
   it("does not build the mutation response from a newer concurrent row", async () => {
@@ -154,7 +155,8 @@ describe("CRUD update correctness", () => {
       updateOneWhereReturning: vi.fn(async (_filter: unknown, patch: Partial<TestRow>) => {
         row = { ...row, ...patch, version: 2 }
         mutationCommitted = true
-        return { ...row }
+        // Not the requested id as far as the proof can tell, so the row is read back and the newer revision is refused.
+        return { ...row, id: "unproven" }
       }),
     }
     const { shared } = makeOptions(repository)
