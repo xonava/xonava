@@ -100,6 +100,11 @@ describe("driver rows and per-adapter statements", () => {
     expect(driverRows(undefined)).toEqual([])
     expect(driverRows(null)).toEqual([])
   })
+  it("refuses a dialect it does not know", () => {
+    expect(() => fullTextSearchIndexSql("oracle" as never, entity, { fields: ["title"] })).toThrow('does not support the "oracle" dialect')
+    expect(() => prefixSearchIndexSql("" as never, entity, { fields: ["title"] })).toThrow("dialect")
+    expect(() => createFullTextSearchPort("" as never, entity, async () => [], { portKey: "p", fields: ["title"] })).toThrow("dialect")
+  })
   it("each adapter emits its own dialect", () => {
     expect(pgFullTextIndexSql(entity, { fields: ["title"] })[0]).toContain("USING GIN")
     expect(mySqlFullTextIndexSql(entity, { fields: ["title"] })[0]).toContain("CREATE FULLTEXT INDEX")

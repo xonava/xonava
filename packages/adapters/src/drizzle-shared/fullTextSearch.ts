@@ -35,6 +35,10 @@ const MAX_IDENTIFIER = 63
 const DEFAULT_MAX_RESULTS = 100
 const DEFAULT_MAX_QUERY_BYTES = 4096
 
+function assertDialect(dialect: string): void {
+  if (dialect !== "postgres" && dialect !== "mysql" && dialect !== "sqlite") throw new ConfigurationError(`Full-text search does not support the "${dialect}" dialect. Fix: use postgres, mysql or sqlite.`)
+}
+
 const quoteFor = (dialect: FullTextDialect) => (name: string): string => dialect === "mysql" ? `\`${name.replaceAll("`", "``")}\`` : `"${name.replaceAll("\"", "\"\"")}"`
 
 interface Resolved {
@@ -95,6 +99,7 @@ function indexName(table: string, suffix: string): string {
  * through your own migration tool; the framework never changes your tables.
  */
 export function fullTextSearchIndexSql(dialect: FullTextDialect, entity: FullTextSearchEntity, options: FullTextIndexOptions): string[] {
+  assertDialect(dialect)
   const r = resolve(entity, options)
   const quote = quoteFor(dialect)
   const target = qualify(dialect, r)
@@ -114,6 +119,7 @@ export function fullTextSearchIndexSql(dialect: FullTextDialect, entity: FullTex
 
 /** The statements that create the btree index a prefix search (`term%`) needs. D1 needs only an ordinary index on the column (its prefix match is a range). */
 export function prefixSearchIndexSql(dialect: FullTextDialect, entity: FullTextSearchEntity, options: Pick<FullTextIndexOptions, "fields" | "schema">): string[] {
+  assertDialect(dialect)
   const r = resolve(entity, { ...options, idField: options.fields[0]! })
   const quote = quoteFor(dialect)
   const target = qualify(dialect, r)
@@ -141,6 +147,7 @@ export function fts5MatchExpression(text: string): string {
 }
 
 export function createFullTextSearchPort(dialect: FullTextDialect, entity: FullTextSearchEntity, run: FullTextRun, options: FullTextPortOptions): SearchPort {
+  assertDialect(dialect)
   const r = resolve(entity, options)
   const quote = quoteFor(dialect)
   const target = qualify(dialect, r)
