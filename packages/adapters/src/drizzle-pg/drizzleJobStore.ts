@@ -1,4 +1,5 @@
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
+import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
 import { and, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lte, lt, ne, or, sql, asc, type AnyColumn, type SQL } from "drizzle-orm"
 import { ConfigurationError, ConflictError, FENCED_OUT, createFencingToken, fencingResource } from "@xonava/core/domain"
 import { coveringFence } from "../drizzle-shared/fencing"
@@ -38,6 +39,8 @@ export interface DrizzleJobStoreConfig {
   jobsTable: AnyPgTable
   executionsTable: AnyPgTable
   executionHistory?: "best_effort" | "required"
+  /** Final-attempt jobs whose lease expired that one claim moves to dead_letter (default 100, 1 to 1000). A larger sweep clears a backlog faster and holds the claim longer. */
+  deadLetterSweepLimit?: number
   columnMap: {
     jobs: DrizzleColumnMap
     executions: DrizzleColumnMap
@@ -69,7 +72,7 @@ function pgText(value: string): string {
 }
 
 /** Most exhausted expired leases dead-lettered by one claimDue call; the rest wait for the next call. */
-const DEAD_LETTER_SWEEP_LIMIT = 100
+const DEFAULT_DEAD_LETTER_SWEEP_LIMIT = 100
 
 /** Stable, sanitized reason recorded when a final attempt's lease expires. */
 export const LEASE_EXPIRED_ON_FINAL_ATTEMPT = "Lease expired on final attempt"
@@ -146,6 +149,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
   ] as const
 
   private readonly jobs: DrizzleColumnMap
+  private readonly deadLetterSweepLimit: number
   private readonly executions: DrizzleColumnMap
 
   constructor(private readonly db: DrizzleSessionLike, config: DrizzleJobStoreConfig) {
@@ -154,6 +158,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     this.jobsTable = config.jobsTable
     this.executionsTable = config.executionsTable
     this.executionHistory = config.executionHistory ?? "best_effort"
+    this.deadLetterSweepLimit = resolveIntegerSetting({ name: "deadLetterSweepLimit", value: config.deadLetterSweepLimit, defaultValue: DEFAULT_DEAD_LETTER_SWEEP_LIMIT, min: 1, max: 1000 })
     if (this.executionHistory === "required" && typeof this.db.atomicJobTransition !== "function") {
       throw new ConfigurationError("executionHistory 'required' requires a session that provides atomicJobTransition")
     }
@@ -407,7 +412,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
   private async deadLetterExhaustedLeases(scope: SQL | undefined): Promise<void> {
     const j = this.jobs
     const expired = and(eq(j.status!, "running"), lt(j.leaseExpiresAt!, sql`now()`), sql`${j.attempts!} >= ${j.maxAttempts!}`, ...(scope ? [scope] : []))
-    const rows = await this.db.select().from(this.jobsTable).where(expired).limit(DEAD_LETTER_SWEEP_LIMIT) as Record<string, unknown>[]
+    const rows = await this.db.select().from(this.jobsTable).where(expired).limit(this.deadLetterSweepLimit) as Record<string, unknown>[]
     for (const row of rows) {
       const token = uuidv7()
       const attempt = row.attempts as number

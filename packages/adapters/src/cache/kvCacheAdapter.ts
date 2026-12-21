@@ -1,4 +1,5 @@
 import { CacheAdapterError, type CacheAdapter } from "@xonava/core/cache"
+import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
 import { ValidationError } from "@xonava/core/domain"
 import { assertCacheTtl, decodeCacheValue, encodeCacheValue } from "./cacheValueCodec"
 
@@ -26,8 +27,13 @@ const GENERATION_NS_PREFIX = "__cachegen__:"
 const REVISION_PREFIX = "__revision__:"
 /** Cloudflare KV rejects an expirationTtl below 60 seconds. */
 export const KV_MIN_EXPIRATION_TTL_SECONDS = 60
-/** Upper bound on members kept per KV tag list; the oldest members are dropped first. */
+/** Default upper bound on members kept per KV tag list; the oldest members are dropped first. */
 export const KV_MAX_TAG_MEMBERS = 1_000
+
+export interface KvCacheAdapterOptions {
+  /** Members kept per tag list (default {@link KV_MAX_TAG_MEMBERS}, 1 to 100 000). A longer list invalidates more entries by tag and makes each fill write a larger list. */
+  maxTagMembers?: number
+}
 const ENVELOPE_MARKER = "$cacheEnvelope"
 
 /**
@@ -84,8 +90,11 @@ export class KvCacheAdapter implements CacheAdapter {
   readonly capabilities = { tagGenerationConsistency: "eventual" as const, coherenceScope: "shared" as const }
   private kv: KVNamespace
 
-  constructor(kv: KVNamespace) {
+  private readonly maxTagMembers: number
+
+  constructor(kv: KVNamespace, options: KvCacheAdapterOptions = {}) {
     this.kv = kv
+    this.maxTagMembers = resolveIntegerSetting({ name: "KvCacheAdapter maxTagMembers", value: options.maxTagMembers, defaultValue: KV_MAX_TAG_MEMBERS, min: 1, max: 100_000 })
   }
 
   private failure(operation: string, error: unknown): CacheAdapterError {
@@ -193,7 +202,7 @@ export class KvCacheAdapter implements CacheAdapter {
       if (members.some((member) => member.key === canonicalKey && member.revision === current)) return
       const next = members.filter((member) => member.key !== canonicalKey)
       next.push({ key: canonicalKey, revision: current })
-      await this.kv.put(tagKey, JSON.stringify(next.slice(-KV_MAX_TAG_MEMBERS)))
+      await this.kv.put(tagKey, JSON.stringify(next.slice(-this.maxTagMembers)))
     } catch (error) {
       throw this.failure("addToTag", error)
     }

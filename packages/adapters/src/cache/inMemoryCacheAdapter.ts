@@ -1,4 +1,5 @@
 import type { CacheAdapter } from "@xonava/core/cache"
+import { resolveIntegerSetting } from "../drizzle-shared/integerSetting"
 import { ConfigurationError } from "@xonava/core/domain"
 import { assertCacheTtl, decodeCacheValue, encodeCacheValue } from "./cacheValueCodec"
 
@@ -6,7 +7,7 @@ const TAG_PREFIX = "__tag__"
 
 export const DEFAULT_IN_MEMORY_CACHE_MAX_ENTRIES = 10_000
 /** Maximum entries inspected for expiry by the opportunistic sweep per operation. */
-const SWEEP_BATCH = 32
+const DEFAULT_SWEEP_BATCH = 32
 
 export interface InMemoryCacheAdapterOptions {
   /**
@@ -29,6 +30,8 @@ export interface InMemoryCacheAdapterOptions {
   maxBytes?: number
   /** A value whose encoded size exceeds this is not stored (and any older value under its key is dropped). Unset means no bound. */
   maxEntryBytes?: number
+  /** Expired entries removed by one call's amortized sweep (default 32, 1 to 10 000). Larger clears expired entries sooner and costs more on that call. */
+  sweepBatch?: number
 }
 
 type Namespace = "page" | "rateLimit" | "nonce"
@@ -70,6 +73,8 @@ export class InMemoryCacheAdapter implements CacheAdapter {
   private generations = new Map<string, string>()
   private sweepCursor: Iterator<string> | undefined
 
+  private readonly sweepBatch: number
+
   constructor(options: InMemoryCacheAdapterOptions = {}) {
     const maxEntries = options.maxEntries ?? DEFAULT_IN_MEMORY_CACHE_MAX_ENTRIES
     if (!Number.isSafeInteger(maxEntries) || maxEntries <= 0) {
@@ -80,6 +85,7 @@ export class InMemoryCacheAdapter implements CacheAdapter {
     assertPositiveOption(options.maxBytes, "maxBytes")
     assertPositiveOption(options.maxEntryBytes, "maxEntryBytes")
     this.limits = { page: maxEntries, rateLimit: options.maxRateLimitEntries ?? DEFAULT_IN_MEMORY_CACHE_MAX_ENTRIES, nonce: options.maxNonceEntries ?? DEFAULT_IN_MEMORY_CACHE_MAX_ENTRIES }
+    this.sweepBatch = resolveIntegerSetting({ name: "InMemoryCacheAdapter sweepBatch", value: options.sweepBatch, defaultValue: DEFAULT_SWEEP_BATCH, min: 1, max: 10_000 })
     this.maxBytes = options.maxBytes
     this.maxEntryBytes = options.maxEntryBytes
   }
@@ -113,7 +119,7 @@ export class InMemoryCacheAdapter implements CacheAdapter {
   }
 
   /** Bounded opportunistic expiry sweep; resumes where the previous one stopped. */
-  private sweep(limit = SWEEP_BATCH): void {
+  private sweep(limit = this.sweepBatch): void {
     if (this.size() === 0) {
       this.sweepCursor = undefined
       return

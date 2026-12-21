@@ -112,11 +112,12 @@ describe("delete handler wiring", () => {
 describe("delete audit definition", () => {
   it("describes the deleted resource with the configured audit options", () => {
     const fieldClassification = { name: "pii" } as never
-    const capture = build(baseOptions({ audit: { enabled: true, resource: "Widget", fieldClassification, required: false, auditGuarantee: "atomic", requiredStateSemantics: "committed-state" } }))
+    const capture = build(baseOptions({ audit: { enabled: true, resource: "Widget", fieldClassification, valueLimits: { maxNodes: 9 }, required: false, auditGuarantee: "atomic", requiredStateSemantics: "committed-state" } }))
     const audit = capture.definition.audit
     expect(audit?.action).toBe("Widget.deleted")
     expect(audit?.resourceType).toBe("Widget")
     expect(audit?.fieldClassification).toBe(fieldClassification)
+    expect(audit?.valueLimits).toEqual({ maxNodes: 9 })
     expect(audit?.required).toBe(false)
     expect(audit?.auditGuarantee).toBe("atomic")
     expect(audit?.requiredStateSemantics).toBe("committed-state")
@@ -128,7 +129,7 @@ describe("delete audit definition", () => {
     const audit = build(baseOptions({ audit: { enabled: true } })).definition.audit
     expect(audit?.action).toBe("widget.deleted")
     expect(audit?.resourceType).toBe("widget")
-    for (const key of ["fieldClassification", "required", "auditGuarantee", "requiredStateSemantics", "extractOldValue"]) expect(key in (audit ?? {})).toBe(false)
+    for (const key of ["fieldClassification", "valueLimits", "required", "auditGuarantee", "requiredStateSemantics", "extractOldValue"]) expect(key in (audit ?? {})).toBe(false)
   })
 
   it("includes the old value only on request, projecting the existing record", () => {
