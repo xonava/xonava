@@ -800,6 +800,6 @@ describe("read access and rate limits", () => {
 
   it("keeps the tenant-wide scope tag only under invalidation \"entity+scope\"", async () => {
     const { buildReadTags } = createShared(optionsOf({ cache: { enabled: true, tag: "people", keyPrefix: "p", invalidation: "entity+scope" } }), routes, { enabled: false, key: undefined })
-    expect(buildReadTags(tenantCtx("t1"), "r1")).toEqual([encodeTenantCacheTag("t1", "people"), encodeTenantCacheTag("t1", "scope")])
+    expect(buildReadTags(tenantCtx("t1"), "r1")).toEqual([encodeTenantCacheTag("t1", "people"), encodeTenantCacheTag("t1", "scope"), encodeTenantCacheTag("t1", "people#row:r1")])
   })
 })

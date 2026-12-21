@@ -22,6 +22,8 @@ A provider that stores values, tag lists, revisions, or generation counters in o
 
 A tagged lookup MAY read the key nonce and the tag generations concurrently and MAY read all generations with one `getTagGenerations` call, which MUST answer one generation per requested tag in order; any other answer MUST fail closed. A correctness-critical service MUST NOT depend on tag membership and SHOULD NOT write it. Invalidating several tags MUST attempt every tag and then report the first failure. After a tagged hit's payload read the service re-reads the generations unless `recheckOnHit` is `false`.
 
+A CRUD cache MUST use per-entity and per-row invalidation instead of the tenant-wide `scope` tag only when it can prove that a cached read depends solely on the entity's own rows (no included entity, no read hook, no external search, and every ABAC condition well formed over the entity's own columns); it MUST keep the tenant-wide tag in every other case and when it cannot tell. An explicit entity setting overrides the rule. A read that keeps the tenant-wide tag MUST also carry the per-entity list or row tag, so a write that proved the narrow mode still retires it.
+
 In-flight coalescing MAY combine misses in one service instance. It MUST be bounded and MUST NOT imply cross-process single-flight behavior or provide correctness.
 
 ## Errors

@@ -577,7 +577,7 @@ export function createListHandler<
                 serializeCacheKeyPart({ type: "list", query: validatedTransformedQuery, total: cursorStrategy ? null : { mode: totalMode, cap: totals.cap }, ...(abacReadSet ? { readSet: abacReadSet } : {}) })
               ),
               resolveList,
-              shared.buildReadTags(requestContext)
+              shared.buildReadTags(requestContext, undefined, abacBundle)
             )
           : await resolveList()
       if (

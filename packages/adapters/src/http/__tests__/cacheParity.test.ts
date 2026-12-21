@@ -97,3 +97,43 @@ describe("cache parity: cached and uncached responses are identical", () => {
     await w.compare("after a write that names an untaggable row")
   }, 60_000)
 })
+
+describe("cache invalidation without an explicit setting", () => {
+  const setup = () => {
+    const tables: Record<string, Row[]> = { pd_doc: clone(seedDocs as unknown as Row[]), pd_person: clone(seedPeople as unknown as Row[]) }
+    const store = projectingMemory(tables)
+    const cache = new InMemoryCacheAdapter()
+    const asked: string[] = []
+    const original = cache.getTagGeneration.bind(cache)
+    cache.getTagGeneration = async (tag: string) => { asked.push(tag); return original(tag) }
+    const role = scenarios.find((candidate) => candidate.name === "no field policy")!
+    const app = pushdownApp({ provider: () => store.persistence, scenario: role, cache })
+    return { tables, cache, asked, app, role, store }
+  }
+  const read = (app: ReturnType<typeof pushdownApp>, path: string) => path.startsWith("/docs/") ? app.docHandlers.detail(app.get(path), { id: path.split("/")[2]!.split("?")[0]! } as never) : app.docHandlers.list(app.get(path))
+
+  it("an entity that includes another keeps the tenant-wide scope tag on its reads", async () => {
+    const { app, asked } = setup()
+    await read(app, "/docs?pageSize=5")
+    await read(app, "/docs/d01")
+    expect(asked.some((tag) => tag.endsWith(":scope"))).toBe(true)
+  })
+
+  it("writing the included entity shows in the parent's cached list and detail", async () => {
+    const { app, tables, role, store } = setup()
+    const paths = ["/docs?pageSize=5&include=author", "/docs/d01?include=author", "/docs/d02?include=author", "/docs?pageSize=5&include=author&fields=id,authorId,title"]
+    const fresh = (path: string) => read(pushdownApp({ provider: () => store.persistence, scenario: role, cache: new InMemoryCacheAdapter() }), path)
+    for (const path of paths) expect(await answer(await read(app, path)), path).toEqual(await answer(await fresh(path)))
+    const person = tables.pd_person!.find((row) => row.id === "p1")!
+    person.name = "Renamed author"
+    // The included entity's write retires nothing of the parent's, and the parent's cached page carries no included data: the answer still equals an uncached read.
+    for (const path of paths) {
+      const actual = await answer(await read(app, path))
+      expect(actual, path).toEqual(await answer(await fresh(path)))
+    }
+    const withP1 = tables.pd_doc!.find((row) => row.authorId === "p1" && row.tenantId === "t1")!.id as string
+    expect((await answer(await read(app, `/docs/${withP1}?include=author`))).body).toContain('"author"')
+    expect((await answer(await read(app, "/docs?pageSize=5&include=author"))).body).toContain('"author"')
+  })
+})
+

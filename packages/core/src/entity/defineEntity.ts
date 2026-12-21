@@ -89,7 +89,7 @@ export interface EntityCacheConfig {
   tag: string
   keyPrefix: string
   /**
-   * Which tags a CRUD write retires. `"entity"` (default): the entity's list tag and the written row's own tag, so a write
+   * Which tags a CRUD write retires. Unset: `"entity"` when a cached read provably depends on the entity's own rows (no include, no read hook, no external search, ABAC conditions over its own columns), else `"entity+scope"`. `"entity"`: the entity's list tag and the written row's own tag, so a write
    * to one row leaves every other row's cached detail alone. `"entity+scope"`: also the tenant-wide `scope` tag, which every
    * cached read of every entity in the tenant depends on. Choose it only when a read's visibility depends on data of other
    * entities that this entity's writes cannot see.

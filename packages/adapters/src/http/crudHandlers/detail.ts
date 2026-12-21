@@ -194,7 +194,7 @@ export function createDetailHandler<
                 serializeCacheKeyPart({ type: "detail", id })
               ),
               resolveDetail,
-              shared.buildReadTags(requestContext, id)
+              shared.buildReadTags(requestContext, id, abacBundle)
             )
           : await resolveDetail()
       if (
