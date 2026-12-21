@@ -257,3 +257,54 @@ describe("a reader that breaks its contract is never trusted", () => {
     await expect(prepare(duplicated.reader)).rejects.toThrow(/more than one row/)
   })
 })
+
+describe("include concurrency (includeLimits.concurrency)", () => {
+  const slowReader = (inner: AuthorizedIncludeReader, track: { inFlight: number; peak: number }): AuthorizedIncludeReader => ({
+    authorize: (target) => inner.authorize(target),
+    readPage: async (request) => {
+      track.inFlight += 1
+      track.peak = Math.max(track.peak, track.inFlight)
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      try { return await inner.readPage(request) } finally { track.inFlight -= 1 }
+    },
+  })
+  const attachWith = async (concurrency: number, paths: string[], reader: AuthorizedIncludeReader) => {
+    const graph = includeGraph({ limits: { concurrency } })
+    return run(paths, users, reader, graph)
+  }
+
+  it("reads sibling relations one at a time by default and together when it is raised, with identical rows and the same lookups", async () => {
+    const sequential = { inFlight: 0, peak: 0 }
+    const parallel = { inFlight: 0, peak: 0 }
+    const a = memoryReader(data)
+    const b = memoryReader(data)
+    const one = await attachWith(1, ["org", "posts"], slowReader(a.reader, sequential))
+    const four = await attachWith(4, ["org", "posts"], slowReader(b.reader, parallel))
+    expect(sequential.peak).toBe(1)
+    expect(parallel.peak).toBe(2)
+    expect(JSON.stringify(four)).toBe(JSON.stringify(one))
+    expect(Object.keys(four[0]!)).toEqual(Object.keys(one[0]!))
+    expect(b.requests.map((request) => request.node.name).sort()).toEqual(a.requests.map((request) => request.node.name).sort())
+  })
+
+  it("never has more siblings in flight than the limit, and still returns the sequential result for nested includes", async () => {
+    const track = { inFlight: 0, peak: 0 }
+    const m = memoryReader(data)
+    const nested = await attachWith(2, ["org", "posts", "posts.author"], slowReader(m.reader, track))
+    expect(track.peak).toBeLessThanOrEqual(2)
+    expect(JSON.stringify(nested)).toBe(JSON.stringify(await attachWith(1, ["org", "posts", "posts.author"], memoryReader(data).reader)))
+  })
+
+  it("keeps the query budget exact and fails with the error of the first relation in plan order", async () => {
+    const graph = includeGraph({ limits: { concurrency: 4, maxQueries: 1 } })
+    const m = memoryReader(data)
+    await expect(run(["org", "posts"], users, slowReader(m.reader, { inFlight: 0, peak: 0 }), graph)).rejects.toThrow(new ValidationError("include exceeds the maximum number of lookups"))
+    expect(m.requests.length).toBeLessThanOrEqual(1)
+    const broken: AuthorizedIncludeReader = { authorize: () => undefined, readPage: async (request) => { throw new Error(`broken ${request.node.name}`) } }
+    await expect(attachWith(4, ["org", "posts"], broken)).rejects.toThrow("broken org")
+  })
+
+  it("refuses a concurrency that is not a positive whole number or is above the ceiling", () => {
+    for (const bad of [0, -1, 1.5, 9]) expect(() => includeGraph({ limits: { concurrency: bad } })).toThrow(ConfigurationError)
+  })
+})

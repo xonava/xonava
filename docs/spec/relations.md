@@ -41,6 +41,7 @@ One budget covers the whole include tree of a request. `includeLimits` overrides
 | `maxQueries` | 8 | 32 | Lookups against persistence |
 | `maxFanout` | 50 | 1000 | Included rows under one parent |
 | `maxRows` | 500 | 10000 | Included rows in total |
+| `concurrency` | 1 | 8 | Sibling relations of one level read at the same time. 1 reads them one after another. It helps over a pool with spare connections; inside one transaction the statements still run in turn. The result and the other limits are the same for any value. When one relation fails, the ones already started finish and the error of the first relation in plan order is the one reported |
 
 Exceeding any limit is a `ValidationError` (400) and no partial body is sent. The budget is counted while the lookups run, so the limit holds before the data is held in memory beyond one page.
 
