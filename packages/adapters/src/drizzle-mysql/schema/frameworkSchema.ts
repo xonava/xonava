@@ -99,7 +99,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     ...scopeColumns(),
     state: json("state"),
     scopeHash: binary("scope_hash", { length: 32 }).generatedAlwaysAs(SCOPE_HASH, { mode: "stored" }).notNull(),
-  }, (t) => [primaryKey({ columns: [t.scopeHash, t.entityType, t.entityId, t.revision] })])
+  }, (t) => [primaryKey({ columns: [t.scopeHash, t.entityType, t.entityId, t.revision] }), index(`${names.temporalSnapshots}_occurred_idx`).on(t.occurredAt)])
 
   const sequences = table(names.sequences, {
     scopeId: id("scope_id", 1024).notNull(),
@@ -110,6 +110,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
   }, (t) => [
     primaryKey({ columns: [t.scopeHash, t.name, t.period] }),
     check(`${names.sequences}_chk_1`, sql.raw("value > 0")),
+    index(`${names.sequences}_name_period_idx`).on(t.name, t.period),
   ])
 
   const audit = table(names.audit, {

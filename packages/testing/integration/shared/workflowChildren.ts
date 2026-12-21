@@ -46,7 +46,7 @@ const limits = { maxDepth: 4, maxChildrenPerParent: 8, maxTreeSize: 64 }
 const sorted = (rows: readonly ChildRow[]): ChildRow[] => [...rows].sort((left, right) => (left.id < right.id ? -1 : 1))
 const DAY = 24 * 60 * 60 * 1000
 
-async function startWithAuthority(store: WorkflowStore, id: string, workflowType = "kid"): Promise<void> {
+export async function startWithAuthority(store: WorkflowStore, id: string, workflowType = "kid"): Promise<void> {
   await store.start({ id, workflowType, workflowVersion: 1, executionScope: scope, initialStep: "run", variables: {}, authority: authorityFor(scope, { definitionVersion: 1 }) })
 }
 
@@ -64,14 +64,14 @@ function plans(instance: WorkflowInstance, keys: readonly string[], overrides: {
 const waitForChild = (instance: WorkflowInstance, key: string): WorkflowInstance => applyWorkflowStep(instance, { kind: "wait", signal: workflowChildSignalName(key) }, new Date())
 
 /** Starts a parent, claims it and commits a wait for `key` with children `keys` (the first one is waited for). */
-async function spawn(store: WorkflowStore & WorkflowChildStore, id: string, keys: readonly string[], overrides: { limits?: typeof limits } = {}) {
+export async function spawn(store: WorkflowStore & WorkflowChildStore, id: string, keys: readonly string[], overrides: { limits?: typeof limits } = {}) {
   const { claim: claimed, fence } = await running(store, id)
   expect(await store.commitWithChildren(fence, waitForChild(claimed.instance, keys[0]!), plans(claimed.instance, keys, overrides))).toBe(true)
   return claimed
 }
 
 /** Claims `id` (and, harmlessly, other due ones) and runs it to completion in a fenced commit. */
-async function finish(store: WorkflowStore, id: string, kind: "complete" | "fail" = "complete") {
+export async function finish(store: WorkflowStore, id: string, kind: "complete" | "fail" = "complete") {
   const { claim: claimed, fence } = await claim(store, id, "children-child")
   expect(await store.commit(fence, applyWorkflowStep(claimed.instance, kind === "complete" ? { kind: "complete" } : { kind: "fail", error: "child broke" }, new Date()))).toBe(true)
 }

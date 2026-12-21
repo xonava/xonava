@@ -13,5 +13,7 @@ ALTER TABLE outbox ADD KEY outbox_created_idx (created_at, id);
 ALTER TABLE jobs ADD KEY jobs_completed_idx (status, completed_at), ADD KEY jobs_list_idx (scope, tenant_id, id), ADD KEY jobs_list_status_idx (scope, tenant_id, status, id);
 ALTER TABLE workflows ADD KEY workflows_due_idx (status, wake_at, lease_expires_at, updated_at), ADD KEY workflows_status_id_idx (status, id), ADD KEY workflows_type_id_idx (workflow_type, id), ADD KEY workflows_status_updated_idx (status, updated_at);
 ALTER TABLE atomic_records ADD COLUMN record_state VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(record, '$.state'))) VIRTUAL, ADD COLUMN record_published_at VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(record, '$.publishedAt'))) VIRTUAL, ADD COLUMN record_processed_at VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(record, '$.processedAt'))) VIRTUAL, ADD KEY atomic_records_published_idx (record_state, record_published_at), ADD KEY atomic_records_processed_idx (record_state, record_processed_at);
+ALTER TABLE temporal_snapshots ADD KEY temporal_snapshots_occurred_idx (occurred_at);
+ALTER TABLE sequences ADD KEY sequences_name_period_idx (name, period);
 -- Apply after 0014: the last statement records the migration in the schema version table.
 INSERT IGNORE INTO xonava_schema_version (migration_id) VALUES ('0015_indexes_and_retention');

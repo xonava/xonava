@@ -20,5 +20,8 @@ CREATE INDEX IF NOT EXISTS jobs_list_status_idx ON framework_test.jobs (scope, t
 CREATE INDEX IF NOT EXISTS workflows_status_id_idx ON framework_test.workflows (status, id);
 CREATE INDEX IF NOT EXISTS workflows_type_id_idx ON framework_test.workflows (workflow_type, id);
 CREATE INDEX IF NOT EXISTS workflows_status_updated_idx ON framework_test.workflows (status, updated_at);
+-- History and counter retention: the temporal prune finds each resource's newest snapshot older than the cutoff; the sequence prune reads one sequence's closed periods.
+CREATE INDEX IF NOT EXISTS temporal_snapshots_occurred_idx ON framework_test.temporal_snapshots (occurred_at);
+CREATE INDEX IF NOT EXISTS sequences_name_period_idx ON framework_test.sequences (name, period);
 -- Apply after 0012: the last statement records the migration in the schema version table.
 INSERT INTO framework_test.xonava_schema_version (migration_id) VALUES ('0013_indexes_and_retention') ON CONFLICT (migration_id) DO NOTHING;

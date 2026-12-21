@@ -17,5 +17,7 @@ CREATE INDEX IF NOT EXISTS jobs_completed_idx ON jobs (status, completed_at);
 CREATE INDEX IF NOT EXISTS jobs_list_idx ON jobs (scope, tenant_id, id);
 CREATE INDEX IF NOT EXISTS jobs_list_status_idx ON jobs (scope, tenant_id, status, id);
 CREATE INDEX IF NOT EXISTS outbox_events_created_idx ON outbox_events (created_at, id);
+CREATE INDEX IF NOT EXISTS framework_temporal_snapshots_occurred_idx ON framework_temporal_snapshots (occurred_at_ms);
+CREATE INDEX IF NOT EXISTS framework_sequences_name_period_idx ON framework_sequences (name, period);
 -- Apply after 0013: the last statement records the migration in the schema version table.
 INSERT OR IGNORE INTO xonava_schema_version (migration_id, applied_at_ms) VALUES ('0014_indexes_and_retention', CAST(unixepoch('subsec')*1000 AS INTEGER));

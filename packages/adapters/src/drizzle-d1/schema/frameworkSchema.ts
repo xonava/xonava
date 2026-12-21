@@ -347,6 +347,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
   }, (t) => [
     primaryKey({ columns: [t.scopeId, t.entityType, t.entityId, t.revision] }),
     check(`${names.temporalSnapshots}_revision_check`, sql.raw("revision >= 0")),
+    index(`${names.temporalSnapshots}_occurred_idx`).on(t.occurredAtMs),
   ])
 
   const sequences = sqliteTable(names.sequences, {
@@ -357,6 +358,7 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
   }, (t) => [
     primaryKey({ columns: [t.scopeId, t.name, t.period] }),
     check(`${names.sequences}_value_check`, sql.raw("value > 0")),
+    index(`${names.sequences}_name_period_idx`).on(t.name, t.period),
   ])
 
   const schemaVersion = sqliteTable(names.schemaVersion, {

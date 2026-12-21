@@ -9,9 +9,9 @@ import {uuidv7} from "uuidv7"
 import { TimeoutError } from "@xonava/core/domain"
 import type { StartWorkflowInput, WorkflowFence, WorkflowStore } from "@xonava/core/workflow"
 import type {WorkflowClaim,WorkflowInstance,WorkflowSignal,WorkflowSignalDelivery} from "@xonava/core/workflow"
-import {assertWorkflowDurableValue,isWorkflowSignalWait,resolveWorkflowSignalDedupe,validateWorkflowSignalPrune,workflowSignalClosedReason} from "@xonava/core/workflow"
-import type {WorkflowSignalPruneRequest,WorkflowSignalPruneResult,WorkflowSignalRetentionPort} from "@xonava/core/workflow"
-import {retryOnMySqlDeadlock} from "./mysqlUtils"
+import {assertWorkflowDurableValue,isWorkflowSignalWait,resolveWorkflowSignalDedupe,validateWorkflowInstancePrune,validateWorkflowSignalPrune,WORKFLOW_PRUNABLE_STATUSES,workflowSignalClosedReason} from "@xonava/core/workflow"
+import type {WorkflowInstancePruneRequest,WorkflowInstancePruneResult,WorkflowInstanceRetentionPort,WorkflowSignalPruneRequest,WorkflowSignalPruneResult,WorkflowSignalRetentionPort} from "@xonava/core/workflow"
+import {isMySqlDeadlock,retryOnMySqlDeadlock} from "./mysqlUtils"
 import {resolveMySqlTables,type MySqlTableOptions} from "./mysqlIdentifiers"
 import {decodeWorkflowFailure,encodeWorkflowFailure} from "../drizzle-shared/workflowFailureCodec"
 
@@ -41,7 +41,7 @@ const PRUNE_DEADLOCK_RETRIES=5
  * deadlocked (error 1213) or queued behind each other. Ordering by the index's own column order keeps the lock to this instance's pending receipts
  * without an index hint (a hint would break renamed tables, whose index names are not derived from the table name).
  */
-export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildStore,WorkflowSignalRetentionPort,WorkflowAdminPort{
+export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildStore,WorkflowSignalRetentionPort,WorkflowInstanceRetentionPort,WorkflowAdminPort{
   readonly supportsChildWorkflows=true as const
   private readonly t:Readonly<Record<keyof typeof MYSQL_WORKFLOW_STORE_TABLES,string>>
   constructor(private readonly pool:Pick<Pool,"query"|"getConnection">,options:DrizzleMySqlWorkflowStoreOptions={}){this.t=resolveMySqlTables(MYSQL_WORKFLOW_STORE_TABLES,options)}
@@ -157,6 +157,36 @@ export class DrizzleMySqlWorkflowStore implements WorkflowStore,WorkflowChildSto
     const closed=await run(statement("closed_at",()=>""),limit)
     const consumed=closed>=limit?0:await run(statement("consumed_at",unreferenced),limit-closed)
     return {deleted:closed+consumed}
+  }
+  /**
+   * Deletes finished instances last updated more than `olderThanMs` ago by the database clock, with their signal receipts, in one transaction: an instance is
+   * prunable when it is finished, has no child left (`has_children` skips the lookup for the instances that never started one), and its parent (if any) is finished or gone, so a tree goes from
+   * the leaves up. The rows are locked with SKIP LOCKED first, so nothing the prune deletes can change state meanwhile; overlapping prunes can deadlock, so the transaction is retried.
+   */
+  async pruneInstances(request:WorkflowInstancePruneRequest):Promise<WorkflowInstancePruneResult>{
+    const {olderThanMs,limit}=validateWorkflowInstancePrune(request)
+    const finished=WORKFLOW_PRUNABLE_STATUSES.map(status=>`'${status}'`).join(",")
+    for(let attempt=0;;attempt++){
+      const connection=await this.pool.getConnection()
+      try{
+        await connection.beginTransaction()
+        // LIMIT is a validated integer, inlined because server-side prepared LIMIT parameters reject some numeric types.
+        const [rows]=await connection.query<Row[]>(`SELECT w.id FROM ${this.t.workflows} w WHERE w.status IN (${finished}) AND w.updated_at<TIMESTAMPADD(MICROSECOND,-?*1000,UTC_TIMESTAMP(3)) AND (w.has_children=0 OR NOT EXISTS (SELECT 1 FROM ${this.t.workflows} c WHERE c.parent_id=w.id)) AND (w.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.t.workflows} p WHERE p.id=w.parent_id AND p.status NOT IN (${finished}))) ORDER BY w.updated_at,w.id LIMIT ${limit} FOR UPDATE SKIP LOCKED`,[olderThanMs])
+        const ids=rows.map(row=>String(row.id))
+        let deleted=0
+        if(ids.length>0){
+          await connection.query(`DELETE FROM ${this.t.workflowSignals} WHERE instance_id IN (?)`,[ids])
+          const [result]=await connection.query<ResultSetHeader>(`DELETE FROM ${this.t.workflows} WHERE id IN (?)`,[ids])
+          deleted=result.affectedRows
+        }
+        await connection.commit()
+        return {deleted}
+      }catch(error){
+        await connection.rollback()
+        if(isMySqlDeadlock(error)&&attempt<PRUNE_DEADLOCK_RETRIES)continue
+        throw error
+      }finally{connection.release()}
+    }
   }
   /** The latest receipt of this name by delivery order, pending or consumed (name-based lookup; see `getSignalById`). */
   async getSignal(instanceId:string,name:string):Promise<WorkflowSignal|null>{const [rows]=await this.pool.query<Row[]>(`SELECT id,instance_id,name,payload,delivered_at FROM ${this.t.workflowSignals} WHERE instance_id=? AND name=? ORDER BY seq DESC LIMIT 1`,[instanceId,name]);return decodeSignal(rows[0])}

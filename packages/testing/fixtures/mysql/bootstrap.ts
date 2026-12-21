@@ -191,17 +191,24 @@ export async function applyMySqlWorkflowChildrenMigration(pool:Pool):Promise<boo
 }
 
 /**
- * Applies 0015 (indexes for the periodic and admin queries) once: MySQL cannot guard ADD KEY, so it runs only while `job_executions_job_idx` is
- * missing. A statement whose table does not exist in this database is skipped (isolated test databases create only some tables).
+ * Applies 0015 (indexes for the periodic and admin queries). MySQL cannot guard ADD KEY or ADD COLUMN, so each ALTER runs only while its first added
+ * key (or column) is missing: the fixture resets some tables on every run and keeps others. A statement whose table does not exist in this database is skipped
+ * (isolated test databases create only some tables). Returns whether any statement ran.
  */
 export async function applyMySqlIndexesAndRetentionMigration(pool:Pool):Promise<boolean>{
-  const [existing]=await pool.query("SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='job_executions' AND INDEX_NAME='job_executions_job_idx'")
-  if((existing as unknown[]).length>0)return false
+  let applied=false
   for(const statement of await readMySqlMigrationStatements("0015_indexes_and_retention.sql")){
     const target=/^(?:ALTER TABLE|INSERT IGNORE INTO) (\w+)/.exec(statement)?.[1]
     if(target===undefined)continue
     const [found]=await pool.query("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",[target])
-    if((found as unknown[]).length>0)await pool.query(statement)
+    if((found as unknown[]).length===0)continue
+    const added=/ADD (KEY|COLUMN) (\w+)/.exec(statement)
+    if(added!==undefined&&added!==null){
+      const [existing]=await pool.query(added[1]==="KEY"?"SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND INDEX_NAME=?":"SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?",[target,added[2]])
+      if((existing as unknown[]).length>0)continue
+    }
+    await pool.query(statement)
+    applied=true
   }
-  return true
+  return applied
 }

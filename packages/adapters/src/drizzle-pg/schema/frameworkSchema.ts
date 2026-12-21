@@ -338,6 +338,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
   }, (t) => [
     primaryKey({ name: `${names.temporalSnapshots}_pkey`, columns: [t.scopeId, t.entityType, t.entityId, t.revision] }),
     check(`${names.temporalSnapshots}_revision_check`, sql.raw("revision >= 0")),
+    index(`${names.temporalSnapshots}_occurred_idx`).on(t.occurredAt),
   ])
 
   const sequences = table(names.sequences, {
@@ -348,6 +349,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
   }, (t) => [
     primaryKey({ name: `${names.sequences}_pkey`, columns: [t.scopeId, t.name, t.period] }),
     check(`${names.sequences}_value_check`, sql.raw("value > 0")),
+    index(`${names.sequences}_name_period_idx`).on(t.name, t.period),
   ])
 
   const schemaVersion = table(names.schemaVersion, {
