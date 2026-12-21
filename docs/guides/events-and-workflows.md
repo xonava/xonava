@@ -2,6 +2,8 @@
 
 Define stable event/job/workflow names and versions, register them before readiness, and persist durable payloads only through registered codecs. Append outbox events in the business transaction. Consumers use inbox identity and fenced claims. Jobs use bounded retry and fenced progress. Workflows use versioned definitions, durable timers/signals, idempotent signal receipts, and explicit compensation. Test duplicate delivery, claim races, lease expiry, crash/restart, and version migration; do not assume exactly-once external side effects.
 
+Dispatcher, retention and store limits (claim size, concurrency, idle backoff, sweep sizes, prune batches) are listed with their defaults in the [performance settings reference](../reference/performance-settings.md).
+
 ## Schedule a job from an operation
 
 A schedule runs a registered job on a cron cadence, under the authority of the operation that created it. Create it inside a mutation operation with `createScheduleFromOperation`; the operation is authorized by the normal pipeline first, and its request, authorization plan and clock issue the schedule's authority, exactly as `captureExecutionAuthority` does for a job enqueue or a workflow start. You choose the job, payload, cadence and policies; you do not choose the identity, the scope or the authority.
