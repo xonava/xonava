@@ -48,6 +48,7 @@ function validateAndFreezePlan(input:CompiledMultiSourceReadPlan):CompiledMultiS
   if(!Number.isSafeInteger(input.maxSourceRows)||input.maxSourceRows<1||!Number.isSafeInteger(input.maxOutputRows)||input.maxOutputRows<1) throw new ConfigurationError("Read model row budgets must be positive")
   if(input.maxSourceRows>MAX_READ_MODEL_SOURCE_ROWS) throw new ConfigurationError(`Read model refused: its source row budget exceeds the hard limit of ${MAX_READ_MODEL_SOURCE_ROWS}. Fix: lower the budget.`)
   if(input.maxOutputRows>MAX_READ_MODEL_OUTPUT_ROWS) throw new ConfigurationError(`Read model refused: its output row budget exceeds the hard limit of ${MAX_READ_MODEL_OUTPUT_ROWS}. Fix: lower the budget.`)
+  if(input.maxIndexedRows!==undefined&&(!Number.isSafeInteger(input.maxIndexedRows)||input.maxIndexedRows<1||input.maxIndexedRows>MAX_READ_MODEL_INDEXED_ROWS)) throw new ConfigurationError(`Read model refused: its indexed row budget must be a whole number from 1 to ${MAX_READ_MODEL_INDEXED_ROWS}. Fix: set maxIndexedRows inside that range, or remove it to use ${MAX_READ_MODEL_INDEXED_ROWS}.`)
   assertQueryBudget(input.budget)
   return cloneAndFreezeDefinition({...input,sources:input.sources.map(source=>({...source,
     readableFields:readonlySet(source.readableFields),filterableFields:readonlySet(source.filterableFields),

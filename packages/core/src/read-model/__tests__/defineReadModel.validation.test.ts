@@ -152,6 +152,8 @@ describe("defineReadModel validation", () => {
     rejects(one({ maxSourceRows: Number.NaN }), m)
     rejects(one({ maxOutputRows: 1.5 }), m)
     expect(defineReadModel(one({ maxSourceRows: 1, maxOutputRows: 1 })).maxSourceRows).toBe(1)
+    expect(defineReadModel(one({ maxIndexedRows: 250_000 })).maxIndexedRows).toBe(250_000)
+    for (const bad of [0, 1.5, 250_001]) rejects(one({ maxIndexedRows: bad }), "Read model refused: its indexed row budget must be a whole number from 1 to 250000. Fix: set maxIndexedRows inside that range, or remove it to use 250000.")
     rejects(one({ maxSourceRows: 100_001 }), 'Read model refused: its source row budget exceeds the hard limit of 100000. Fix: lower the budget.')
     rejects(one({ maxOutputRows: 100_001 }), 'Read model refused: its output row budget exceeds the hard limit of 100000. Fix: lower the budget.')
     const top = defineReadModel(one({ maxSourceRows: 100_000, maxOutputRows: 100_000 }))

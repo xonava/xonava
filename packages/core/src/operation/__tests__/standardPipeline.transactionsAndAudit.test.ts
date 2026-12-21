@@ -349,6 +349,26 @@ describe("audit record construction", () => {
     expect(writeEmpty.mock.calls[0]?.[0]).toMatchObject({ oldValue: {}, newValue: {} })
   })
 
+  it("audit valueLimits bound the recorded value for the default sanitizer, and the default keeps today's limits", async () => {
+    const recorded = async (valueLimits?: { maxNodes: number }) => {
+      const write = vi.fn(async (_record: unknown) => undefined)
+      await runOperation({
+        operation: environment({ auditSinkFactory: { create: () => ({ write }) } }),
+        definition: mutation({
+          audit: {
+            action: "records.limited", resourceType: "record", resolveResourceId: () => "r", auditGuarantee: "atomic",
+            extractNewValue: () => ({ items: [1, 2, 3, 4, 5, 6] }),
+            ...(valueLimits ? { valueLimits } : {}),
+          },
+        }),
+        input: {},
+      })
+      return (write.mock.calls[0]?.[0] as { newValue: unknown }).newValue
+    }
+    expect(await recorded()).toEqual({ items: [1, 2, 3, 4, 5, 6] })
+    expect(await recorded({ maxNodes: 4 })).toEqual({ items: [1, 2, "[truncated]"] })
+  })
+
   it("applies the configured audit sanitizer to extracted values", async () => {
     const write = vi.fn(async (_record: unknown) => undefined)
     await runOperation({

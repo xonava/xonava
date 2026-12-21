@@ -91,7 +91,7 @@ function validateOptions(args: WorkflowDispatchOptions): void {
   const timeout = args.stepTimeoutMs ?? DEFAULT_WORKFLOW_STEP_TIMEOUT_MS
   if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > MAX_WORKFLOW_STEP_TIMEOUT_MS) throw new WorkflowDefinitionError(`Workflow stepTimeoutMs must be between 1 and ${MAX_WORKFLOW_STEP_TIMEOUT_MS}`)
   const concurrency = args.concurrency ?? 1
-  if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > args.claimLimit) throw new WorkflowDefinitionError("Workflow concurrency must be between 1 and claimLimit")
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > args.claimLimit) throw new WorkflowDefinitionError("Workflow concurrency must be between 1 and claimLimit. Fix: set concurrency inside that range, or remove it to claim one at a time.")
   assertAuthorityGapCheckInterval(args.authorityGapCheckIntervalMs, "Workflow authorityGapCheckIntervalMs")
   const grace = args.cancellationGraceMs ?? DEFAULT_WORKFLOW_CANCELLATION_GRACE_MS
   if (!Number.isSafeInteger(grace) || grace < 0 || grace > MAX_WORKFLOW_CANCELLATION_GRACE_MS) throw new WorkflowDefinitionError(`Workflow cancellationGraceMs must be between 0 and ${MAX_WORKFLOW_CANCELLATION_GRACE_MS}`)

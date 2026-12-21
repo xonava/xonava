@@ -3,7 +3,7 @@ import type { AfterCommitHook, OperationHooks } from "./hooks"
 import type { RuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import type { TransactionOptions } from "../persistence/provider"
 import type { TransactionRetryConfig } from "./transactionRetry"
-import type { AuditFieldClassifications } from "../events/durability/audit"
+import type { AuditFieldClassifications, AuditValueLimits } from "../events/durability/audit"
 import type { OperationDataAccessDeclaration } from "./operationResources"
 import type { AuthorizedExecutionPlan } from "../security"
 
@@ -99,6 +99,8 @@ export interface OperationAuditConfig<TInput, TResult> {
   extractOldValue?: (args: { input: TInput }) => Record<string, unknown> | null
   extractNewValue?: (args: { input: TInput; result: TResult }) => Record<string, unknown> | null
   fieldClassification?: AuditFieldClassifications
+  /** How much of a before/after value one record keeps (default 10 000 nodes, depth 64); the rest is `"[truncated]"`. */
+  valueLimits?: AuditValueLimits
 }
 
 export interface BaseOperationDefinition<TInput, TResult, TBeforeOperation = PreparationOperationContext> extends OperationHooks<TInput, TResult, TBeforeOperation> {
