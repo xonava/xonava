@@ -184,6 +184,7 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column period text [PgText] not null",
     "column value bigint [PgBigInt53] not null",
     "primary key sequences_pkey (scope_id, name, period)",
+    "index sequences_name_period_idx (name, period)",
     "check sequences_value_check value > 0",
   ],
   "tagGenerations": [
@@ -231,6 +232,7 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column occurred_at timestamp with time zone [PgTimestamp] not null",
     "column state jsonb [PgJsonb]",
     "primary key temporal_snapshots_pkey (scope_id, entity_type, entity_id, revision)",
+    "index temporal_snapshots_occurred_idx (occurred_at)",
     "check temporal_snapshots_revision_check revision >= 0",
   ],
   "workflowSignals": [

@@ -189,6 +189,7 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "column value bigint unsigned [MySqlBigInt53] not null",
     "column scope_hash binary(32) [MySqlBinary] not null generated UNHEX(SHA2(scope_id,256)) stored",
     "primary key sequences_scope_hash_name_period_pk (scope_hash, name, period)",
+    "index sequences_name_period_idx (name, period)",
     "check sequences_chk_1 value > 0",
   ],
   "temporalHeads": [
@@ -233,6 +234,7 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "column state json [MySqlJson]",
     "column scope_hash binary(32) [MySqlBinary] not null generated UNHEX(SHA2(scope_id,256)) stored",
     "primary key temporal_snapshots_scope_hash_entity_type_entity_id_revision_pk (scope_hash, entity_type, entity_id, revision)",
+    "index temporal_snapshots_occurred_idx (occurred_at)",
   ],
   "workflowSignals": [
     "table workflow_signals",
