@@ -295,6 +295,35 @@ describe("include concurrency (includeLimits.concurrency)", () => {
     expect(JSON.stringify(nested)).toBe(JSON.stringify(await attachWith(1, ["org", "posts", "posts.author"], memoryReader(data).reader)))
   })
 
+  it("runs exactly `concurrency` siblings together when there are more siblings than the limit, with sequential rows", async () => {
+    const paths = ["org", "org2", "posts"]
+    const sequential = JSON.stringify(await attachWith(1, paths, memoryReader(data).reader))
+    for (const [limit, expectedPeak] of [[2, 2], [3, 3], [8, 3]] as const) {
+      const track = { inFlight: 0, peak: 0 }
+      const result = await attachWith(limit, paths, slowReader(memoryReader(data).reader, track))
+      expect(track.peak).toBe(expectedPeak)
+      expect(JSON.stringify(result)).toBe(sequential)
+    }
+  })
+
+  it("stops starting siblings after one fails and still waits for those already started", async () => {
+    const started: string[] = []
+    let live = 0
+    const reader: AuthorizedIncludeReader = {
+      authorize: () => undefined,
+      readPage: async (request) => {
+        started.push(request.node.name); live += 1
+        await new Promise((resolve) => setTimeout(resolve, 2))
+        live -= 1
+        if (request.node.name === "org") throw new Error("broken org")
+        return { rows: [], hasMore: false } as never
+      },
+    }
+    await expect(attachWith(2, ["org", "org2", "posts"], reader)).rejects.toThrow("broken org")
+    expect(live).toBe(0)
+    expect(started).toEqual(["org", "org2"])
+  })
+
   it("keeps the query budget exact and fails with the error of the first relation in plan order", async () => {
     const graph = includeGraph({ limits: { concurrency: 4, maxQueries: 1 } })
     const m = memoryReader(data)

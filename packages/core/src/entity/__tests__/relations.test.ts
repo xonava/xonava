@@ -92,7 +92,7 @@ describe("allowlist resolution", () => {
   it("resolves paths across entities, caches the result and reports the same object", () => {
     const { user } = includeGraph()
     const first = resolveIncludeAllowlist(user, "detail")
-    expect([...first.steps.keys()].sort()).toEqual(["org", "posts", "posts.author"])
+    expect([...first.steps.keys()].sort()).toEqual(["org", "org2", "posts", "posts.author"])
     expect(resolveIncludeAllowlist(user, "detail")).toBe(first)
     expect(first.steps.get("posts.author")?.target).toBe(user)
   })

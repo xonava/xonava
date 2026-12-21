@@ -106,3 +106,10 @@ describe("compileIncludeBudget messages", () => {
     expect(Object.isFrozen(compileIncludeBudget("thing", { maxDepth: 1 }))).toBe(true)
   })
 })
+
+describe("include budget constants", () => {
+  it("pins the defaults and ceilings", () => {
+    expect({ ...DEFAULT_INCLUDE_BUDGET }).toEqual({ maxDepth: 2, maxRelations: 5, maxQueries: 8, maxFanout: 50, maxRows: 500, concurrency: 1 })
+    expect({ ...MAX_INCLUDE_BUDGET }).toEqual({ maxDepth: 4, maxRelations: 16, maxQueries: 32, maxFanout: 1000, maxRows: 10_000, concurrency: 8 })
+  })
+})
