@@ -1,4 +1,4 @@
-import { Miniflare } from "miniflare"
+import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { assertD1FrameworkSchemaVersion } from "@xonava/adapters/drizzle-d1"
 import { applyShippedD1Migrations, d1MigrationStatements } from "./frameworkMigrations.js"
@@ -10,7 +10,7 @@ const all = async (db: D1, sql: string, ...values: unknown[]): Promise<Row[]> =>
 const NEW_TABLES = ["jobs", "job_executions", "schedules", "idempotency_receipts", "idempotency_assertions", "audit_records", "outbox_events", "tag_generations"]
 
 describe("D1 migration 0010_remaining_framework_tables", () => {
-  const mf = new Miniflare({ modules: true, script: "export default { fetch() { return new Response(null) } }", compatibilityDate: "2025-09-01", d1Databases: { UPGRADED: "remaining-upgraded", FRESH: "remaining-fresh" } })
+  const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: "export default { fetch() { return new Response(null) } }", compatibilityDate: "2025-09-01", d1Databases: { UPGRADED: "remaining-upgraded", FRESH: "remaining-fresh" } }))
   let upgraded: D1
   let fresh: D1
   const tables = async (db: D1) => (await all(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name")).map((row) => String(row.name))

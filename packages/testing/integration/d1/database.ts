@@ -1,4 +1,4 @@
-import { Miniflare } from "miniflare"
+import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -19,13 +19,13 @@ export interface D1Fixture {
 
 /** A local D1 database on Miniflare with nothing applied to it yet. */
 export async function openBareD1(persistPath?: string): Promise<D1Fixture> {
-  const mf = new Miniflare({
+  const mf = new Miniflare(convertV4MiniflareOptions({
     modules: true,
     script: ASYNC_D1_WORKER_SCRIPT,
     compatibilityDate: "2025-09-01",
     d1Databases: { DB: "framework-certification" },
-    ...(persistPath === undefined ? {} : { d1Persist: persistPath }),
-  })
+    ...(persistPath === undefined ? {} : { resourcePersistencePath: persistPath }),
+  }))
   const db = tolerateStaleConnections(asyncD1Binding(mf))
   return { db, ...(persistPath === undefined ? {} : { persistPath }), endpoint: () => mf.ready, close: () => mf.dispose() }
 }

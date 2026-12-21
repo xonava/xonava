@@ -3,7 +3,7 @@
  * real job store of the given database, optionally starts it, reports the claim token and then hangs until it is killed with
  * SIGKILL. Nothing is released, completed or flushed: what the database holds afterwards is exactly what a crashed worker leaves.
  */
-import { Miniflare } from "miniflare"
+import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { jobFence } from "../src/fence-fixtures"
 import { asyncD1Binding, ASYNC_D1_WORKER_SCRIPT } from "../integration/d1/asyncD1.js"
 import { createD1ReserveStartStore } from "../integration/d1/reserveStartFixture.js"
@@ -17,7 +17,7 @@ if (!dialect || !phase || !workerId || !leaseMs) throw new Error("worker require
 async function openStore(): Promise<JobStore> {
   if (dialect === "pg") return openPgReserveStartFixture("required").store
   if (dialect === "mysql") return openMySqlReserveStartFixture("required").store
-  const mf = new Miniflare({ modules: true, script: ASYNC_D1_WORKER_SCRIPT, compatibilityDate: "2025-09-01", d1Databases: { DB: "framework-certification" }, d1Persist: persistPath })
+  const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: ASYNC_D1_WORKER_SCRIPT, compatibilityDate: "2025-09-01", d1Databases: { DB: "framework-certification" }, resourcePersistencePath: persistPath }))
   return createD1ReserveStartStore(asyncD1Binding(mf), "required")
 }
 

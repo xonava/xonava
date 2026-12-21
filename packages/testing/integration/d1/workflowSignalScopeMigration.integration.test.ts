@@ -1,4 +1,4 @@
-import { Miniflare } from "miniflare"
+import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzleD1WorkflowStore } from "@xonava/adapters/drizzle-d1"
 import { ASYNC_D1_WORKER_SCRIPT, asyncD1Binding } from "./asyncD1.js"
@@ -13,7 +13,7 @@ describe("D1 migration 0008_workflow_signal_scope", () => {
   const all = async (sql: string) => ((await db.prepare(sql).all()).results as Record<string, unknown>[])
 
   beforeAll(async () => {
-    mf = new Miniflare({ modules: true, script: ASYNC_D1_WORKER_SCRIPT, compatibilityDate: "2025-09-01", d1Databases: { DB: "signal-scope" } })
+    mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: ASYNC_D1_WORKER_SCRIPT, compatibilityDate: "2025-09-01", d1Databases: { DB: "signal-scope" } }))
     db = tolerateStaleConnections(asyncD1Binding(mf))
     for (const name of D1_FIXTURE_MIGRATIONS.filter((file) => file < "0008")) await applyD1Migration(db, name)
     await db.exec(`INSERT INTO framework_workflows (id,workflow_type,workflow_version,execution_scope,status,current_step,variables,waiting_signal,created_at_ms,updated_at_ms) VALUES ('old-a','t',1,'{"kind":"tenant","tenantId":"t1"}','waiting','approve','{}','go',1,1)`)
