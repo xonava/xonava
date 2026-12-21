@@ -118,6 +118,21 @@ describe("workflow dispatcher stop signal", () => {
     expect(plain.claimDue.mock.calls[0]).toHaveLength(1)
     expect(plain.countWithoutAuthority.mock.calls[0]).toHaveLength(0)
   })
+
+  it("counts instances without authority at the first tick and then once per authorityGapCheckIntervalMs", async () => {
+    let at = new Date("2030-01-01T00:00:00.000Z")
+    const store = spyStore()
+    const clock = { now: () => at, sleep: async () => undefined, setTimeout: () => 0, clearTimeout: () => undefined }
+    const run = (extra: object) => dispatchWorkflows({ ...options(store), clock, authorityGapCheckIntervalMs: 60_000, ...extra } as never)
+    await run({}); await run({})
+    expect(store.countWithoutAuthority).toHaveBeenCalledTimes(1)
+    at = new Date(at.getTime() + 60_000)
+    await run({})
+    expect(store.countWithoutAuthority).toHaveBeenCalledTimes(2)
+    await run({ authorityGapCheckIntervalMs: 0 }); await run({ authorityGapCheckIntervalMs: 0 })
+    expect(store.countWithoutAuthority).toHaveBeenCalledTimes(4)
+    await expect(run({ authorityGapCheckIntervalMs: -1 })).rejects.toThrow(/authorityGapCheckIntervalMs/)
+  })
 })
 
 describe("delivery runners stop signal", () => {
