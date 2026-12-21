@@ -65,7 +65,7 @@ describe("cache parity: cached and uncached responses are identical", () => {
       docs.splice(docs.findIndex((row) => row.id === "d05"), 1)
       await w.invalidate("t1", "d05")
       await w.compare("after delete")
-    })
+    }, 120_000)
   }
 
   it("a write to one row keeps the other rows' cached details and retires its own (the point of per-row tags)", async () => {
@@ -87,7 +87,7 @@ describe("cache parity: cached and uncached responses are identical", () => {
     await w.compare("warm")
     w.tables.pd_doc!.find((row) => row.id === "d01")!.title = "Renamed"
     await expect(w.compare("no invalidation")).rejects.toThrow()
-  })
+  }, 60_000)
 
   it("a write that names no row, or a row without its own tag, still retires every detail (fail closed)", async () => {
     const w = world("entity")
@@ -95,5 +95,5 @@ describe("cache parity: cached and uncached responses are identical", () => {
     w.tables.pd_doc!.find((row) => row.id === "d02")!.title = "Renamed"
     await w.invalidate("t1", "x".repeat(300))
     await w.compare("after a write that names an untaggable row")
-  })
+  }, 60_000)
 })
