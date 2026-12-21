@@ -124,16 +124,18 @@ describe("cache invalidation without an explicit setting", () => {
     const paths = ["/docs?pageSize=5&include=author", "/docs/d01?include=author", "/docs/d02?include=author", "/docs?pageSize=5&include=author&fields=id,authorId,title"]
     const fresh = (path: string) => read(pushdownApp({ provider: () => store.persistence, scenario: role, cache: new InMemoryCacheAdapter() }), path)
     for (const path of paths) expect(await answer(await read(app, path)), path).toEqual(await answer(await fresh(path)))
+    expect((await answer(await read(app, "/docs/d01?include=author"))).body).toContain("Pat")
     const person = tables.pd_person!.find((row) => row.id === "p1")!
     person.name = "Renamed author"
-    // The included entity's write retires nothing of the parent's, and the parent's cached page carries no included data: the answer still equals an uncached read.
+    // The included author's name is visible to the caller. The write retires nothing of the parent's, and the parent's cached page
+    // carries no included data, so the cached routes must show the new name.
     for (const path of paths) {
       const actual = await answer(await read(app, path))
       expect(actual, path).toEqual(await answer(await fresh(path)))
     }
     const withP1 = tables.pd_doc!.find((row) => row.authorId === "p1" && row.tenantId === "t1")!.id as string
-    expect((await answer(await read(app, `/docs/${withP1}?include=author`))).body).toContain('"author"')
-    expect((await answer(await read(app, "/docs?pageSize=5&include=author"))).body).toContain('"author"')
+    expect((await answer(await read(app, `/docs/${withP1}?include=author`))).body).toContain("Renamed author")
+    expect((await answer(await read(app, "/docs?pageSize=5&include=author"))).body).toContain("Renamed author")
   })
 })
 

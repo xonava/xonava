@@ -105,7 +105,7 @@ const queryGrant = pol("grant", "allow", 5, Predicate.alwaysTrue(), undefined, D
 export async function bundleFor(scenario: Scenario | undefined, moduleKey = DOC_MODULE, grants = true) {
   const policies = moduleKey === DOC_MODULE
     ? [everyRow(), ...(grants ? [queryGrant] : []), ...(scenario?.policies ?? [])]
-    : [everyRow(moduleKey), pol("person-mask", "allow", 10, Predicate.alwaysTrue(), { secret: "mask" }, moduleKey)]
+    : [everyRow(moduleKey), pol("person-mask", "allow", 10, Predicate.alwaysTrue(), { id: "allow", tenantId: "allow", name: "allow", secret: "mask" }, moduleKey)]
   return bindAbacSecurityDigest({ mode: "tenant", moduleKey, policies, context: { scenario: scenario?.name ?? "none" }, defaultEffect: "deny", fieldCatalog: {}, cacheScopeKey: `pd-${scenario?.name ?? "none"}` })
 }
 
