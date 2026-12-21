@@ -132,7 +132,7 @@ export interface CrudOptions<
   entity: EntityDescriptor<TRow>
   entityScope?: EntityScopeDefinition
   policy: CapabilityCheckConfig
-  cache: { enabled?: boolean; tag: string; keyPrefix: string }
+  cache: { enabled?: boolean; tag: string; keyPrefix: string; invalidation?: "entity" | "entity+scope" }
   getCacheAdapter: () => Promise<CacheAdapter>
   getRateLimitStore?: () => Promise<import("@xonava/core/rate-limit").RateLimitStore>
   createPersistence: (context: RequestContext) => PersistenceProvider
@@ -221,9 +221,11 @@ export type CrudShared<
   writeRuntimeCapabilities: RuntimeCapabilities
   invalidateTags?: (
     validated: ScopedFrameworkValidatedContext,
-    context: RequestContext
+    context: RequestContext,
+    bundle: import("../../server").AbacBundle | null
   ) => string[] | Promise<string[]>
-  buildReadTags: (context: RequestContext) => string[]
+  /** The tags a cached read depends on; a detail read passes the row id. */
+  buildReadTags: (context: RequestContext, id?: string, bundle?: import("../../server").AbacBundle | null) => string[]
   resolveDefaultSort: () =>
     import("@xonava/core/query").SortSpec[] | undefined
   enforceReadRateLimit: (

@@ -5,7 +5,7 @@ import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { DrizzleMySqlJobStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl } from "./database.js"
-import { applyMySqlByteExactIdentifiersMigration, applyMySqlDurableExecutionAuthorityMigration, applyMySqlUtcTimestampDefaultsMigration, applyMySqlJobScopeKeyMigration } from "../../fixtures/mysql/bootstrap.js"
+import { applyMySqlByteExactIdentifiersMigration, applyMySqlDurableExecutionAuthorityMigration, applyMySqlUtcTimestampDefaultsMigration, applyMySqlJobScopeKeyMigration, applyMySqlJobClaimOrderMigration } from "../../fixtures/mysql/bootstrap.js"
 import type { ReserveStartFixture } from "../shared/reserveStartFixture.js"
 
 export const RESERVE_START_MYSQL_DATABASE = "framework_rs_jobs"
@@ -48,6 +48,7 @@ export function openMySqlReserveStartFixture(history: "best_effort" | "required"
         if (/^CREATE TABLE (?:IF NOT EXISTS )?(jobs|job_executions)\b/.exec(statement)) await pool.query(statement)
       }
       await applyMySqlJobScopeKeyMigration(pool)
+      await applyMySqlJobClaimOrderMigration(pool)
       await applyMySqlByteExactIdentifiersMigration(pool, ["jobs", "job_executions"])
       await applyMySqlDurableExecutionAuthorityMigration(pool)
       await applyMySqlUtcTimestampDefaultsMigration(pool)

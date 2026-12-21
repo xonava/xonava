@@ -567,7 +567,8 @@ export interface JobStore {
   findPending(args: FindPendingArgs): Promise<StoredJob[]>
   /**
    * Optional: how many claimable-in-principle jobs (pending or retrying) have no stored execution authority. The dispatcher
-   * warns with this count on every dispatch; operators can read it to see what is waiting.
+   * warns when it is positive, at its first tick and then every `authorityGapCheckIntervalMs`. A store may stop counting at a
+   * bound (the built-in stores stop at 1000): read any positive value as "some are waiting", not as the exact number.
    */
   countWithoutAuthority?(args: { requester: JobRequester } & IoArgs): Promise<number>
 }

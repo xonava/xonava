@@ -26,7 +26,7 @@ const jobRow = (overrides: Record<string, unknown> = {}) => ({
 const HISTORY_INSERT = "INSERT INTO `job_executions`(id,job_id,attempt,worker_id,status,error_message,started_at,finished_at) VALUES(?,?,?,?,?,?,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))"
 const transitionSql = (set: string, guard = "") => `UPDATE \`jobs\` SET ${set} WHERE id=? AND worker_id=? AND claim_token=? AND attempt=? AND status='running' AND started_at IS NOT NULL AND lease_expires_at>UTC_TIMESTAMP(3)${guard}`
 const ENQUEUE_INSERT = "INSERT INTO `jobs`(id,job_type,job_version,tenant_id,scope,scope_key,payload,status,priority,attempt,max_attempts,run_at,next_attempt_at,idempotency_key,idempotency_scope,fingerprint,correlation_id,metadata,partition_key) VALUES(?,?,?,?,?,?,?,'pending',?,0,?,?,?,?,?,?,?,?,?)"
-const CLAIM_SELECT = "SELECT j.* FROM `jobs` j WHERE scope=? AND tenant_id IS NULL AND ((status IN ('pending','retrying') AND attempt<max_attempts AND COALESCE(next_attempt_at,run_at)<=?) OR (status='running' AND attempt<max_attempts AND lease_expires_at<UTC_TIMESTAMP(3))) AND (partition_key IS NULL OR (NOT EXISTS(SELECT 1 FROM `jobs` sibling WHERE sibling.partition_key=j.partition_key AND sibling.scope=j.scope AND sibling.tenant_id<=>j.tenant_id AND sibling.scope_key<=>j.scope_key AND sibling.status='running' AND sibling.lease_expires_at>UTC_TIMESTAMP(3) AND sibling.id<>j.id) AND NOT EXISTS(SELECT 1 FROM `jobs` ahead WHERE ahead.partition_key=j.partition_key AND ahead.scope=j.scope AND ahead.tenant_id<=>j.tenant_id AND ahead.scope_key<=>j.scope_key AND ahead.id<>j.id AND ((ahead.status IN ('pending','retrying') AND ahead.attempt<ahead.max_attempts AND COALESCE(ahead.next_attempt_at,ahead.run_at)<=?) OR (ahead.status='running' AND ahead.attempt<ahead.max_attempts AND ahead.lease_expires_at<UTC_TIMESTAMP(3))) AND ((ahead.status='running')>(j.status='running') OR ((ahead.status='running')=(j.status='running') AND (ahead.priority,ahead.run_at,ahead.id)<(j.priority,j.run_at,j.id)))))) ORDER BY priority,run_at,id LIMIT ? FOR UPDATE SKIP LOCKED"
+const CLAIM_SELECT = "SELECT j.* FROM `jobs` j WHERE scope=? AND tenant_id IS NULL AND j.claimable=1 AND ((status IN ('pending','retrying') AND attempt<max_attempts AND COALESCE(next_attempt_at,run_at)<=?) OR (status='running' AND attempt<max_attempts AND lease_expires_at<UTC_TIMESTAMP(3))) AND (partition_key IS NULL OR (NOT EXISTS(SELECT 1 FROM `jobs` sibling WHERE sibling.partition_key=j.partition_key AND sibling.scope=j.scope AND sibling.tenant_id<=>j.tenant_id AND sibling.scope_key<=>j.scope_key AND sibling.status='running' AND sibling.lease_expires_at>UTC_TIMESTAMP(3) AND sibling.id<>j.id) AND NOT EXISTS(SELECT 1 FROM `jobs` ahead WHERE ahead.partition_key=j.partition_key AND ahead.scope=j.scope AND ahead.tenant_id<=>j.tenant_id AND ahead.scope_key<=>j.scope_key AND ahead.id<>j.id AND ((ahead.status IN ('pending','retrying') AND ahead.attempt<ahead.max_attempts AND COALESCE(ahead.next_attempt_at,ahead.run_at)<=?) OR (ahead.status='running' AND ahead.attempt<ahead.max_attempts AND ahead.lease_expires_at<UTC_TIMESTAMP(3))) AND ((ahead.status='running')>(j.status='running') OR ((ahead.status='running')=(j.status='running') AND (ahead.priority,ahead.run_at,ahead.id)<(j.priority,j.run_at,j.id)))))) ORDER BY priority,run_at,id LIMIT ? FOR UPDATE SKIP LOCKED"
 const CLAIM_UPDATE = "UPDATE `jobs` SET status='running',worker_id=?,claim_token=?,lease_expires_at=TIMESTAMPADD(MICROSECOND,?*1000,UTC_TIMESTAMP(3)),started_at=NULL,next_attempt_at=NULL WHERE id=? AND (status<>'running' OR lease_expires_at<UTC_TIMESTAMP(3))"
 const SWEEP_SELECT = "SELECT id,attempt,worker_id FROM `jobs` WHERE scope=? AND tenant_id IS NULL AND status='running' AND attempt>=max_attempts AND lease_expires_at<UTC_TIMESTAMP(3) LIMIT ? FOR UPDATE SKIP LOCKED"
 const DEAD_LETTER_HISTORY = "INSERT INTO `job_executions`(id,job_id,attempt,worker_id,status,error_message,started_at,finished_at) SELECT ?,id,attempt,COALESCE(worker_id,'lease-expiry'),'dead_letter',?,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3) FROM `jobs` WHERE id=? AND status='running' AND attempt>=max_attempts AND lease_expires_at<UTC_TIMESTAMP(3)"
@@ -155,7 +155,7 @@ describe("MySQL job store: authority-less rows are not claimed", () => {
       return scripted.calls.map((call) => call.sql).filter((sql) => sql.includes("FOR UPDATE SKIP LOCKED") && sql.startsWith("SELECT j.*"))[0]!
     }
     const strict = await run({ requireAuthority: true })
-    expect(strict).toContain("AND j.authority IS NOT NULL AND ((status IN")
+    expect(strict).toContain("AND j.authority IS NOT NULL AND j.claimable=1 AND ((status IN")
     expect(strict).toContain("AND ahead.id<>j.id AND ahead.authority IS NOT NULL AND ((ahead.status")
     expect(await run({})).toBe(CLAIM_SELECT)
   })
@@ -254,7 +254,7 @@ describe("MySQL job store: exact statements", () => {
       [SWEEP_SELECT, ["system", 100]],
       [CLAIM_SELECT, ["system", LATER, LATER, 5]],
       [CLAIM_UPDATE, ["w", expect.any(String), 1_500, "a"]],
-      ["SELECT * FROM `jobs` WHERE id=?", ["a"]],
+      ["SELECT * FROM `jobs` WHERE id IN (?)", [["a"]]],
     ])
     expect(scripted.events).toEqual(["begin", "commit", "release"])
   })

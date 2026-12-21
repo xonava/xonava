@@ -78,6 +78,9 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0013_indexes_and_retention.sql`       | Yes (0.9.0; the schema version check lists it); indexes only (`job_executions`, audit, idempotency, jobs, outbox, delivery records, workflows, temporal snapshots, sequences); `CREATE INDEX IF NOT EXISTS`, so it is safe to rerun; apply it before 0.9.0 starts (build large tables with `CONCURRENTLY` by hand if you cannot take the lock) |
 | MySQL      | `0015_indexes_and_retention.sql`       | Yes (0.9.0; the schema version check lists it); adds keys and three virtual generated columns on `atomic_records` (`record_state`, `record_published_at`, `record_processed_at`; the delivery prune reads them); the `ALTER`s cannot be guarded, so apply it once, after `0014` |
 | D1         | `0014_indexes_and_retention.sql`       | Yes (0.9.0; the schema version check lists it); indexes only, `IF NOT EXISTS`; apply it once, after `0013` |
+| PostgreSQL | `0014_dispatch_indexes.sql`            | Yes (0.9.0; the schema version check lists it); indexes only: `jobs_claim_idx` (the claim order over claimable jobs) and a partial `<table>_due_idx` on the inbox and outbox delivery records (what `listDue` reads); `CREATE INDEX IF NOT EXISTS`, safe to rerun; apply it after `0013` and before 0.9.0 starts (build large tables with `CONCURRENTLY` by hand if you cannot take the lock) |
+| MySQL      | `0016_dispatch_indexes.sql`            | Yes (0.9.0; the schema version check lists it); adds the virtual `jobs.claimable` column with `jobs_claim_idx`, and the virtual `atomic_records.record_next_attempt_at` column with `atomic_records_due_idx`; the `ALTER`s cannot be guarded, so apply it once, after `0015` |
+| D1         | `0015_dispatch_indexes.sql`            | Yes (0.9.0; the schema version check lists it); indexes only, `IF NOT EXISTS`; apply it once, after `0014` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -261,6 +264,14 @@ time zone tables loaded.
 ## Upgrade notes by version
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
+
+### Upgrading to 0.9.0: cache keys and invalidation
+
+- **Caches start cold.** Cache tags and generation-qualified keys change (a list tag and a per-row tag are new), so every cached page misses once after the upgrade. Old generation rows are never read again.
+- **A write retires less, where that is provably safe.** A create retires the entity's cached lists; an update or delete retires the lists and the written row's detail, and the tenant-wide `scope` tag is not advanced, but only for an entity whose cached reads provably depend on its own rows alone: no `include` allowlist, no `projectResult` or other function in `crud.list` / `crud.detail`, no full-text search strategy, and an ABAC bundle whose conditions are well formed and name only the entity's columns. Every other entity, and any case the framework cannot tell, keeps the old tenant-wide behaviour with no change on your side. Set `cache: { invalidation: "entity" }` or `"entity+scope"` to override the rule either way.
+- **Anything that advances the entity's own cache tag** (`cache.tag`, tenant-encoded) still retires every cached read of that entity.
+- **`InMemoryCacheAdapter` namespaces.** Rate-limit buckets and nonces no longer count against `maxEntries`; they have `maxRateLimitEntries` and `maxNonceEntries` (default 10 000 each). Size `maxEntries` for pages alone.
+- A custom `CacheAdapter` may add `getTagGenerations(tags)` to answer all generations in one call; without it the cache reads one tag per call.
 
 ### Upgrading to 0.8.0: workflow definition pinning
 

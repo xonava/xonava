@@ -232,7 +232,8 @@ describe("detail caching", () => {
     const key = buildKey("widgets", listCacheScope({ partition: `abac:${bundle.securityDigest}:scope-k`, scope: ctx.scope, scopeId: ctx.scopeId, cacheScopeKey: "scope-k" }), serializeCacheKeyPart({ type: "detail", id: "w1" }))
     expect(cache.reads.length).toBeGreaterThan(0)
     expect(cache.reads.every((read) => read.endsWith(`:${key}`))).toBe(true)
-    expect(cache.tagged.map(([tag]) => tag)).toEqual(expect.arrayContaining(["tag-a", "tag-b"]))
+    // A correctness-critical (ABAC) read writes no tag membership: the generation alone retires entries.
+    expect(cache.tagged).toEqual([])
   })
 
   it("does not cache when caching is disabled or cannot be scoped", async () => {

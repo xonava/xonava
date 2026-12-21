@@ -17,6 +17,8 @@ import { CacheAdapterError } from "@xonava/core/cache"
 export interface TagGenerationStore {
   getTagGeneration: (tag: string) => Promise<string>
   advanceTagGeneration: (tag: string) => Promise<string>
+  /** Optional batch read: one generation per requested tag, in order, from one statement. */
+  getTagGenerations?: (tags: readonly string[]) => Promise<string[]>
 }
 
 // The narrow driver-neutral boundary between D1 and PostgreSQL, mirroring the
@@ -32,7 +34,7 @@ interface LooseDrizzleDb {
     from(table: unknown): {
       where(where: unknown): {
         limit(n: number): Promise<unknown[]>
-      }
+      } & Promise<unknown[]>
     }
   }
   insert(table: unknown): {
@@ -50,6 +52,7 @@ interface LooseGenerationTable {
 }
 
 interface GenerationRow {
+  tag?: unknown
   generation?: unknown
 }
 
@@ -67,6 +70,21 @@ export class DbTagGenerationStore implements TagGenerationStore {
       .limit(1)
     const row = rows[0] as GenerationRow | undefined
     return row && typeof row.generation === "number" ? String(row.generation) : "0"
+  }
+
+  /** One `WHERE tag IN (...)` statement on the primary key. A tag with no row has generation "0". */
+  async getTagGenerations(tags: readonly string[]): Promise<string[]> {
+    const unique = [...new Set(tags)]
+    if (unique.length === 0) return []
+    const rows = await (this.db as unknown as LooseDrizzleDb)
+      .select()
+      .from(this.table)
+      .where(sql`tag IN (${sql.join(unique.map((tag) => sql`${tag}`), sql`, `)})`)
+    const byTag = new Map<string, string>()
+    for (const row of rows as GenerationRow[]) {
+      if (typeof row.tag === "string" && typeof row.generation === "number") byTag.set(row.tag, String(row.generation))
+    }
+    return tags.map((tag) => byTag.get(tag) ?? "0")
   }
 
   async advanceTagGeneration(tag: string): Promise<string> {

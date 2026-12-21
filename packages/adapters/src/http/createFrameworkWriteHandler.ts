@@ -17,7 +17,7 @@ import type { AtomicBatchItem, PersistenceProvider } from "@xonava/core/persiste
 import { createTenantScopedIdempotencyPort, createTenantScopedPersistenceProvider } from "@xonava/core/persistence"
 import type { RuntimeCapabilities } from "@xonava/core/bootstrap"
 import { CacheBackedRateLimitStore } from "../cache"
-import { CacheService } from "@xonava/core/cache"
+import { applicationCacheService } from "../cache/applicationCacheService"
 import { frameworkJson } from "./handleFrameworkCoreError"
 import { frameworkErrorResponse } from "./requestErrorReporter"
 import { parseJsonBodySafely, parseUniqueQueryParameters, resolveRequestMetadata } from "./requestBody"
@@ -194,7 +194,7 @@ export function createFrameworkWriteHandler<
    runtimeCapabilities?: RuntimeCapabilities
     auditSinkFactory?: (context: RequestContext, persistence?: PersistenceProvider) => AuditSink
   outboxSinkFactory?: (context: RequestContext, persistence?: PersistenceProvider) => OutboxSink
-  invalidateTags?: (validated: ScopedFrameworkValidatedContext, context: RequestContext) => string[] | Promise<string[]>
+  invalidateTags?: (validated: ScopedFrameworkValidatedContext, context: RequestContext, bundle: import("../server").AbacBundle | null) => string[] | Promise<string[]>
   createPersistence: (context: RequestContext) => PersistenceProvider
   definition: OperationDefinition<TInput, TResult>
   resolveInput: (args: {
@@ -425,7 +425,7 @@ export function createFrameworkWriteHandler<
         // durable idempotency marker, so physical cache invalidation is retried
         // (replay + finalizer) even if the original request never returns.
         const invalidationTags: string[] | undefined = args.invalidateTags
-          ? await args.invalidateTags(validated, requestContext)
+          ? await args.invalidateTags(validated, requestContext, abacBundle)
           : undefined
         const atomicCacheGeneration = invalidationTags !== undefined && operationPersistence.capabilities.atomicBatchCacheGeneration === true
         if (invalidationTags) {
@@ -443,7 +443,7 @@ export function createFrameworkWriteHandler<
         const invalidateAfterCommit = async (): Promise<void> => {
           if (!invalidationTags || atomicCacheGeneration) return
           if (!cacheAdapter) throw new ConfigurationError(`Cache invalidation for "${args.moduleKey}" requires an available cache adapter`)
-          await new CacheService({ adapter: cacheAdapter, correctnessCritical: true }).invalidateTags(invalidationTags)
+          await applicationCacheService(cacheAdapter, true).invalidateTags(invalidationTags)
         }
 
         let idempotency: { port: SerializedResponseIdempotencyPort; request: { scope: string; key: string; fingerprint: string; leaseDurationMs: number }; token: string } | undefined
@@ -513,7 +513,7 @@ export function createFrameworkWriteHandler<
               if (!cacheAdapter) {
                 throw new ConfigurationError(`Cache invalidation for "${args.moduleKey}" requires an available cache adapter`)
               }
-              await new CacheService({ adapter: cacheAdapter, correctnessCritical: true }).invalidateTags([...acquired.invalidations])
+              await applicationCacheService(cacheAdapter, true).invalidateTags([...acquired.invalidations])
             }
             if (resource && args.recoverCommittedResponse) {
               const recovered = await args.recoverCommittedResponse({ resource, context: requestContext })

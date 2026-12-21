@@ -391,3 +391,53 @@ export function defineDeliveryPruneScenarios(driver: DeliveryDriver): void {
     expect(await driver.inbox.get(ikey(0))).not.toBeNull()
   }, PROPERTY_TIMEOUT_MS)
 }
+
+/**
+ * Due discovery (`listDue`): the same records and the same order on every database. Only pending and retry_scheduled records whose
+ * `nextAttemptAt` has come are returned, oldest due first (a record with no `nextAttemptAt` first), at most `limit`; it claims nothing.
+ */
+export function defineDeliveryDueScenarios(driver: DeliveryDriver): void {
+  const outboxIds = (records: readonly OutboxDeliveryRecord[]) => records.map((record) => `${record.scopeId}/${record.envelope.messageId}`)
+  const outboxId = (cell: number) => `${OUTBOX_KEYS[cell]!.scopeId}/${OUTBOX_KEYS[cell]!.messageId}`
+  const inboxIds = (records: readonly InboxRecord[]) => records.map((record) => `${record.scopeId}/${record.consumerKey}/${record.messageId}`)
+  const inboxId = (cell: number) => `${INBOX_KEYS[cell]!.scopeId}/${INBOX_KEYS[cell]!.consumerKey}/${INBOX_KEYS[cell]!.messageId}`
+  it(`outbox listDue returns the due pending and retry_scheduled deliveries oldest first (${driver.label})`, async () => {
+    await driver.reset()
+    for (const cell of [0, 1, 2, 3]) await driver.outbox.append(outboxRecordFor(cell))
+    const claimed = await driver.outbox.claim(OUTBOX_KEYS[1]!, "w1", MINUTE)
+    const soon = await driver.outbox.claim(OUTBOX_KEYS[2]!, "w1", MINUTE)
+    await driver.outbox.recordFailure(OUTBOX_KEYS[2]!, outboxClaimFence(soon!)!, "BROKER_DOWN", 10 * MINUTE, 3)
+    const later = await driver.outbox.claim(OUTBOX_KEYS[3]!, "w1", MINUTE)
+    await driver.outbox.recordFailure(OUTBOX_KEYS[3]!, outboxClaimFence(later!)!, "BROKER_DOWN", 2 * HOUR, 3)
+    expect(claimed?.state).toBe("claimed")
+    const now = new Date()
+    // Now: only the untried delivery (cell 1 is claimed, cell 2 retries in ten minutes, cell 3 in two hours).
+    expect(outboxIds(await driver.outbox.listDue!({ limit: 10, now }))).toEqual([outboxId(0)])
+    // An hour on: the untried one first (no nextAttemptAt), then the ten-minute retry.
+    expect(outboxIds(await driver.outbox.listDue!({ limit: 10, now: new Date(now.getTime() + HOUR) }))).toEqual([outboxId(0), outboxId(2)])
+    // Three hours on: both retries, the earlier due time first.
+    expect(outboxIds(await driver.outbox.listDue!({ limit: 10, now: new Date(now.getTime() + 3 * HOUR) }))).toEqual([outboxId(0), outboxId(2), outboxId(3)])
+    expect(await driver.outbox.listDue!({ limit: 2, now: new Date(now.getTime() + 3 * HOUR) })).toHaveLength(2)
+    // Discovery claims nothing, and published records leave the due set.
+    expect((await driver.outbox.get(OUTBOX_KEYS[0]!))?.state).toBe("pending")
+    const claim = await driver.outbox.claim(OUTBOX_KEYS[0]!, "w1", MINUTE)
+    await driver.outbox.markPublished(OUTBOX_KEYS[0]!, outboxClaimFence(claim!)!)
+    expect(outboxIds(await driver.outbox.listDue!({ limit: 10, now: new Date(now.getTime() + 3 * HOUR) }))).toEqual([outboxId(2), outboxId(3)])
+    await expect(driver.outbox.listDue!({ limit: 0 })).rejects.toThrow()
+  }, PROPERTY_TIMEOUT_MS)
+
+  it(`inbox listDue returns the due pending and retry_scheduled records oldest first (${driver.label})`, async () => {
+    await driver.reset()
+    for (const cell of [0, 1, 2]) await driver.inbox.observe(inboxRecordFor(cell))
+    const claimed = await driver.inbox.claim(INBOX_KEYS[1]!, "w1", MINUTE)
+    const retrying = await driver.inbox.claim(INBOX_KEYS[2]!, "w1", MINUTE)
+    await driver.inbox.scheduleRetry(INBOX_KEYS[2]!, inboxClaimFence(retrying!)!, "HANDLER_FAILED", 10 * MINUTE, 3)
+    expect(claimed?.state).toBe("claimed")
+    const now = new Date()
+    expect(inboxIds(await driver.inbox.listDue!({ limit: 10, now }))).toEqual([inboxId(0)])
+    expect(inboxIds(await driver.inbox.listDue!({ limit: 10, now: new Date(now.getTime() + HOUR) }))).toEqual([inboxId(0), inboxId(2)])
+    expect(await driver.inbox.listDue!({ limit: 1, now: new Date(now.getTime() + HOUR) })).toHaveLength(1)
+    expect((await driver.inbox.get(INBOX_KEYS[0]!))?.state).toBe("pending")
+    await expect(driver.inbox.listDue!({ limit: 1001 })).rejects.toThrow()
+  }, PROPERTY_TIMEOUT_MS)
+}

@@ -62,6 +62,11 @@ export class SharedGenerationCacheAdapter implements CacheAdapter {
     return this.generations.getTagGeneration(tag)
   }
 
+  /** One batch call when the store has one, otherwise one lookup per tag. */
+  getTagGenerations(tags: readonly string[]): Promise<string[]> {
+    return this.generations.getTagGenerations ? this.generations.getTagGenerations(tags) : Promise.all(tags.map((tag) => this.generations.getTagGeneration(tag)))
+  }
+
   advanceTagGeneration(tag: string): Promise<string> {
     return this.generations.advanceTagGeneration(tag)
   }

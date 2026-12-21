@@ -325,6 +325,15 @@ None at present.
 - **Rule evaluation is still linear in the rules.** Windows are parsed once and a rule whose top-level equality cannot hold is skipped before its predicate is evaluated, but there is no inverted index; `trace: "none"` removes the per-rule trace from the result (the default stays `"full"`).
 - **Left as it was.** The plan-constrained repository still proves every stored row's durable round trip for the recheck (skipping it would change a refusal), and masking still computes the HMAC per masked value. The 10 000-node caps on plans and definitions are unchanged.
 
+### Cache (0.9)
+
+- **Single-flight is per process.** One `CacheService` per adapter and mode serves every CRUD read and invalidation, so concurrent misses of one key in one process run one resolver. Different processes still each resolve a miss; it is an optimization, never a correctness mechanism.
+- **Invalidation is per entity and per row only where it is provable.** Narrow invalidation applies only when the framework can prove that a cached read depends on nothing but the entity's own rows: no `include` allowlist, no `projectResult` or other function in `crud.list` / `crud.detail`, no full-text search strategy, and an ABAC bundle (if any) whose every policy condition is well formed and names only columns of the entity. Anything else, including a case it cannot tell, keeps the tenant-wide `scope` tag exactly as before. An explicit `cache.invalidation` always wins. Then a create retires the entity's cached lists and an update or delete retires the lists and that row's cached detail; reads of other entities and rows survive. An explicit `"entity"` is the author's assertion, not checked. A row id longer than 128 bytes, or not a string or number, has no tag of its own and retires every read of the entity.
+- **The second generation read after a hit stays on by default.** `CacheConfig.recheckOnHit: false` skips it; a hit is then as fresh as the request's start, which is what every caller who saw an invalidation complete can observe.
+- **Batched generation reads are optional on an adapter.** An adapter without `getTagGenerations` is read one tag per call. KV payload adapters and the in-memory adapter keep that path.
+- **The in-memory adapter's byte bound counts encoded UTF-16 units, not process memory.** `maxBytes` and `maxEntryBytes` bound cached pages only; rate-limit buckets and nonces are bounded by entry count in their own namespaces.
+- **KV still writes a revision beside each value.** Skipping it for keys that are never tag-deleted is not done.
+
 ### Projection pushdown on ABAC lists (0.9, opt-in)
 
 - `list: { abacProjection: "pushdown" }` narrows the read only for a request that names `fields`; a list without `fields` reads every column, as before.
@@ -359,8 +368,8 @@ None at present.
   [durable execution authority](spec/execution.md#durable-execution-authority-normative)). Rows that predate the `authority`
   column have `NULL`. The dispatchers never claim them: the job and workflow `claimDue` filter on a non-null authority, so your
   existing queue and in-flight workflows stay pending, untouched, rather than being dead-lettered or failed. There is no opt-in
-  (the 0.4 `legacyAuthority` option was removed in 0.5.0). The dispatcher logs a warning with the number of waiting rows on every
-  dispatch. To see them yourself:
+  (the 0.4 `legacyAuthority` option was removed in 0.5.0). The dispatcher logs a warning when it finds waiting rows: on a worker's first tick and then every `authorityGapCheckIntervalMs` (default 5 minutes, `0` for every tick). The
+  probe is bounded and stops at 1000 rows, so read the logged number as "at least" when it reaches 1000. To see them yourself:
   `SELECT count(*) FROM jobs WHERE authority IS NULL AND status IN ('pending','retrying')` (and the same on the workflows table
   for non-terminal statuses), or call `countWithoutAuthority()` on the stores. **Before upgrading to 0.5.0, drain them** by
   backfilling the column from a trusted source (the text `encodeDurableExecutionAuthority` produces, issued for the row's own

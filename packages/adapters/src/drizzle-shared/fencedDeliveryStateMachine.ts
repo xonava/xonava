@@ -1,8 +1,8 @@
 import { ConfigurationError, ConflictError, type DurableAuthorityProvenanceV1, type FencingToken } from "@xonava/core/domain"
 import type { OutboxAdminPort, OutboxDeliveryPage, ListOutboxDeliveriesArgs } from "@xonava/core/events"
-import { requeueOutboxDelivery, validateOutboxList } from "@xonava/core/events"
+import { requeueOutboxDelivery, validateListDueDeliveries, validateOutboxList } from "@xonava/core/events"
 import { pageFromRows } from "@xonava/core/domain"
-import type { DeliveryPruneResult, InboxKey, InboxPort, InboxReplayRequest, InboxPruneRequest, InboxRecord, InboxRetentionPort, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxPruneRequest, OutboxRetentionPort, OutboxStore } from "@xonava/core/events"
+import type { DeliveryPruneResult, ListDueDeliveriesArgs, InboxKey, InboxPort, InboxReplayRequest, InboxPruneRequest, InboxRecord, InboxRetentionPort, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxPruneRequest, OutboxRetentionPort, OutboxStore } from "@xonava/core/events"
 import {
   acknowledgeInboxRecord, appendOutboxDelivery, assertReplayAuthorization, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord, markOutboxDeliveryPublished,
   observeInboxRecord, recordOutboxDeliveryFailure, renewInboxClaim, replayInboxRecord, scheduleInboxRetry, validateInboxPrune, validateOutboxPrune,
@@ -32,10 +32,21 @@ export interface DeliveryListSpec {
   readonly limit: number
 }
 
+export interface DeliveryDueSpec {
+  /** The instant "due" is judged at, as the ISO string records store `nextAttemptAt` in. */
+  readonly nowIso: string
+  readonly limit: number
+}
+
 export interface AtomicRecordBackend<TKey, TRecord> {
   readonly transactional: boolean
   /** Lists stored records (never the placeholder of a row that was locked but not yet written) with their encoded keys. Optional: stores refuse to list without it. */
   list?(spec: DeliveryListSpec): Promise<readonly { readonly key: string; readonly record: TRecord }[]>
+  /**
+   * The `pending` and `retry_scheduled` records whose `nextAttemptAt` (absent counts as earliest) is at or before `spec.nowIso`,
+   * ordered by that time and then by key, at most `spec.limit`, read through the due index. Optional: stores refuse to list due without it.
+   */
+  listDue?(spec: DeliveryDueSpec): Promise<readonly { readonly key: string; readonly record: TRecord }[]>
   /**
    * Deletes up to `spec.limit` records in `spec.state` whose `spec.timeField` is older than `spec.ttlMs` by the backend's
    * clock, re-checking the condition as it deletes. Returns the number deleted. Optional: stores refuse to prune without it.
@@ -43,6 +54,11 @@ export interface AtomicRecordBackend<TKey, TRecord> {
   prune?(spec: DeliveryPruneSpec): Promise<number>
   transact<TResult>(key: TKey, transition: (current: TRecord | null, backendNow: Date, freshToken: () => string, transaction?: unknown) => { readonly record: TRecord; readonly result: TResult } | Promise<{ readonly record: TRecord; readonly result: TResult }>): Promise<TResult>
   read(key: TKey): Promise<TRecord | null>
+}
+
+async function listDueWith<TRecord>(backend: { listDue?(spec: DeliveryDueSpec): Promise<readonly { readonly key: string; readonly record: TRecord }[]> }, args: ListDueDeliveriesArgs) {
+  if (typeof backend.listDue !== "function") throw new ConfigurationError("This delivery record backend cannot list due records, because it implements no listDue operation. Fix: use a delivery record backend that implements listDue, or do not call listDue on this store.")
+  return backend.listDue(validateListDueDeliveries(args))
 }
 
 async function pruneWith(backend: { prune?(spec: DeliveryPruneSpec): Promise<number> }, spec: DeliveryPruneSpec): Promise<DeliveryPruneResult> {
@@ -66,6 +82,10 @@ export class FencedInboxStore implements InboxPort, InboxRetentionPort {
   async prune(request: InboxPruneRequest): Promise<DeliveryPruneResult> {
     const { ttlMs, limit } = validateInboxPrune(request)
     return pruneWith(this.backend, { state: "processed", timeField: "processedAt", ttlMs, limit })
+  }
+  /** The due `pending` and `retry_scheduled` records, oldest due first; see InboxPort.listDue. */
+  async listDue(args: ListDueDeliveriesArgs): Promise<readonly InboxRecord[]> {
+    return (await listDueWith(this.backend, args)).map((row) => row.record)
   }
   observe(record: InboxRecord): Promise<InboxRecord> {
     return this.backend.transact({ consumerKey: record.consumerKey, messageId: record.messageId, scopeId: record.scopeId }, (current, now) => { const next = observeInboxRecord(current, record, now); return { record: next, result: next } })
@@ -121,6 +141,10 @@ export class FencedOutboxStore implements OutboxStore, OutboxRetentionPort, Outb
     const rows = await this.backend.list({ ...(page.state === undefined ? {} : { state: page.state }), ...(page.scopeId === undefined ? {} : { scopeId: page.scopeId }), ...(page.cursor === undefined ? {} : { after: page.cursor }), limit: page.limit + 1 })
     const { items, nextCursor } = pageFromRows(rows, page.limit, (row) => row.key)
     return { records: items.map((row) => row.record), nextCursor }
+  }
+  /** The due `pending` and `retry_scheduled` deliveries, oldest due first; see OutboxStore.listDue. */
+  async listDue(args: ListDueDeliveriesArgs): Promise<readonly OutboxDeliveryRecord[]> {
+    return (await listDueWith(this.backend, args)).map((row) => row.record)
   }
   /** Moves a dead-lettered delivery back to pending in one atomic transition against the current record. */
   requeue(key: OutboxDeliveryKey): Promise<OutboxDeliveryRecord> {

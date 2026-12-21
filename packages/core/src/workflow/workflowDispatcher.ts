@@ -13,7 +13,8 @@ import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanFailed, endSpanOk, st
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
 import { DurableExecutionAuthorityError, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator } from "../security/durableExecutionAuthority"
 import { assertTimerDelayWithinLimit } from "../execution/types"
-import { WorkflowChildError, planWorkflowChildren, resolveWorkflowChildLimits, buildWorkflowChildResult, isWorkflowChildSignalName, settleWorkflowChildren, supportsWorkflowChildren, workflowChildId, workflowChildKeyOfSignalName, type WorkflowChildOptions, type WorkflowChildStartPlan } from "./childWorkflows"
+import { assertAuthorityGapCheckInterval, authorityGapCheckDue } from "../execution/authorityGapCheck"
+import { WorkflowChildError, planWorkflowChildren, resolveWorkflowChildLimits, buildWorkflowChildResult, isWorkflowChildSignalName, resolveWorkflowChildSettle, settleWorkflowChildren, supportsWorkflowChildren, workflowChildId, workflowChildKeyOfSignalName, type WorkflowChildOptions, type WorkflowChildStartPlan } from "./childWorkflows"
 import { canRetryAfter, computeBackoffDelayMs, DEFAULT_BACKOFF_POLICY, type BackoffPolicy } from "../resilience/backoff"
 
 export const DEFAULT_WORKFLOW_STEP_TIMEOUT_MS = 30_000
@@ -73,6 +74,8 @@ export interface WorkflowDispatchOptions {
    * `CHILD_WORKFLOWS_UNSUPPORTED`.
    */
   childWorkflows?: WorkflowChildOptions
+  /** See `DispatcherConfig.authorityGapCheckIntervalMs`: the same check, for instances waiting without a stored execution authority. */
+  authorityGapCheckIntervalMs?: number
 }
 
 
@@ -89,13 +92,14 @@ function validateOptions(args: WorkflowDispatchOptions): void {
   if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > MAX_WORKFLOW_STEP_TIMEOUT_MS) throw new WorkflowDefinitionError(`Workflow stepTimeoutMs must be between 1 and ${MAX_WORKFLOW_STEP_TIMEOUT_MS}`)
   const concurrency = args.concurrency ?? 1
   if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > args.claimLimit) throw new WorkflowDefinitionError("Workflow concurrency must be between 1 and claimLimit")
+  assertAuthorityGapCheckInterval(args.authorityGapCheckIntervalMs, "Workflow authorityGapCheckIntervalMs")
   const grace = args.cancellationGraceMs ?? DEFAULT_WORKFLOW_CANCELLATION_GRACE_MS
   if (!Number.isSafeInteger(grace) || grace < 0 || grace > MAX_WORKFLOW_CANCELLATION_GRACE_MS) throw new WorkflowDefinitionError(`Workflow cancellationGraceMs must be between 0 and ${MAX_WORKFLOW_CANCELLATION_GRACE_MS}`)
   assertTimerDelayWithinLimit("Workflow stepTimeoutMs", timeout)
   assertTimerDelayWithinLimit("Workflow cancellationGraceMs", grace)
   if (args.random !== undefined && typeof args.random !== "function") throw new WorkflowDefinitionError("Workflow random must be a function")
   if (args.signal !== undefined && !(args.signal instanceof AbortSignal)) throw new WorkflowDefinitionError("Workflow signal must be an AbortSignal")
-  if (args.childWorkflows !== undefined) resolveWorkflowChildLimits(args.childWorkflows)
+  if (args.childWorkflows !== undefined) { resolveWorkflowChildLimits(args.childWorkflows); resolveWorkflowChildSettle(args.childWorkflows) }
   // 0.8.0: the `pinning` option was removed; pinning is the only behaviour. Any value, `false` and `undefined` included, is refused.
   if ("pinning" in args) throw new WorkflowDefinitionError("The dispatchWorkflows pinning option was removed in 0.8.0. Definition pinning is always on: each instance runs on the version stored with it and is never upcast on claim. Fix: remove the option, register every version that still has running instances, or move instances forward with `xonava workflows migrate`.")
 }
@@ -496,7 +500,7 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
   const gated = guardStop(args.store, WORKFLOW_STORE_IO, args.signal, clock)
   // Ended children are settled first, so a parent a child just resumed is claimed in this same tick. A settle failure never blocks dispatch.
   if (args.childWorkflows !== undefined && supportsWorkflowChildren(args.store)) {
-    await settleWorkflowChildren(args.store, { now: validNow(now) }).catch((error: unknown) => {
+    await settleWorkflowChildren(args.store, { ...resolveWorkflowChildSettle(args.childWorkflows), now: validNow(now) }).catch((error: unknown) => {
       if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.child_settle_failed", severity: "warn", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", errorName: error instanceof Error ? error.name : "unknown" }) })
     })
   }
@@ -509,7 +513,7 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
     throw error
   }
   endSpanOk(claimSpan)
-  if (typeof gated.countWithoutAuthority === "function") {
+  if (typeof gated.countWithoutAuthority === "function" && authorityGapCheckDue(args.store, args.workerId, validNow(now), args.authorityGapCheckIntervalMs)) {
     // A failed count is reported, not read as "nothing is waiting".
     const waiting = await gated.countWithoutAuthority().catch((error: unknown) => {
       if (args.telemetry) emitTelemetry(args.telemetry, { name: "workflow.dispatch.authority_count_failed", severity: "warn", timestamp: validNow(now), attributes: explicitlySafeTelemetryAttributes({ component: "workflow", errorName: error instanceof Error ? error.name : "unknown" }) })

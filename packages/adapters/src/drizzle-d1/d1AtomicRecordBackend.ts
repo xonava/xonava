@@ -1,5 +1,5 @@
 import { uuidv7 } from "uuidv7"
-import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryListSpec, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
+import { assertDeliveryPruneSpec, deliveryPruneCutoff, type AtomicRecordBackend, type DeliveryDueSpec, type DeliveryListSpec, type DeliveryPruneSpec } from "../drizzle-shared/fencedDeliveryStateMachine"
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/
 export interface D1Result { readonly meta?: { readonly changes?: number } }
@@ -32,6 +32,14 @@ export class D1AtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     if (spec.after !== undefined) { where.push("record_key > ?"); values.push(spec.after) }
     values.push(spec.limit)
     const statement = this.config.database.prepare(`SELECT record_key, record FROM ${this.table} WHERE ${where.join(" AND ")} ORDER BY record_key LIMIT ?`).bind(...values)
+    if (typeof statement.all !== "function") throw new Error("This D1 statement cannot list rows")
+    const result = await statement.all<{ record_key: string; record: string }>()
+    return (result.results ?? []).map((row) => ({ key: row.record_key, record: JSON.parse(row.record) as TRecord }))
+  }
+
+  /** Due records, oldest first; the predicate and the order spell the partial `<table>_due_idx` (0015), so the read is an index range over the open records. */
+  async listDue(spec: DeliveryDueSpec): Promise<readonly { readonly key: string; readonly record: TRecord }[]> {
+    const statement = this.config.database.prepare(`SELECT record_key, record FROM ${this.table} WHERE json_extract(record, '$.state') IN ('pending', 'retry_scheduled') AND COALESCE(json_extract(record, '$.nextAttemptAt'), '') <= ? ORDER BY COALESCE(json_extract(record, '$.nextAttemptAt'), ''), record_key LIMIT ?`).bind(spec.nowIso, spec.limit)
     if (typeof statement.all !== "function") throw new Error("This D1 statement cannot list rows")
     const result = await statement.all<{ record_key: string; record: string }>()
     return (result.results ?? []).map((row) => ({ key: row.record_key, record: JSON.parse(row.record) as TRecord }))

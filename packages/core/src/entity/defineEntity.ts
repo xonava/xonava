@@ -90,6 +90,13 @@ export interface EntitySearchStrategy {
 export interface EntityCacheConfig {
   tag: string
   keyPrefix: string
+  /**
+   * Which tags a CRUD write retires. Unset: `"entity"` when a cached read provably depends on the entity's own rows (no include, no read hook, no external search, ABAC conditions over its own columns), else `"entity+scope"`. `"entity"`: the entity's list tag and the written row's own tag, so a write
+   * to one row leaves every other row's cached detail alone. `"entity+scope"`: also the tenant-wide `scope` tag, which every
+   * cached read of every entity in the tenant depends on. Choose it only when a read's visibility depends on data of other
+   * entities that this entity's writes cannot see.
+   */
+  invalidation?: "entity" | "entity+scope"
 }
 
 export interface EntityIdempotencyConfig {
@@ -435,6 +442,7 @@ export function defineEntity<
   assertKnownKeys(input.entity.name, "audit", input.audit, AUDIT_KEYS)
   assertKnownKeys(input.entity.name, "routes", input.routes, ROUTE_KEYS)
   assertKnownKeys(input.entity.name, "validation", input.validation, VALIDATION_KEYS)
+  if (input.cache && input.cache.invalidation !== undefined && input.cache.invalidation !== "entity" && input.cache.invalidation !== "entity+scope") throw new ConfigurationError(`Entity "${input.entity.name}" cache.invalidation must be "entity" or "entity+scope". Fix: use one of them, or omit it for "entity".`)
   // A global entity tag in the tenant tag namespace could be advanced by that tenant's atomic batches.
   if (input.cache && typeof input.cache.tag === "string" && input.cache.tag.startsWith(TENANT_CACHE_TAG_PREFIX)) throw new ConfigurationError(`Entity "${input.entity.name}" cache tag must not start with the reserved "${TENANT_CACHE_TAG_PREFIX}" prefix.`)
   if (input.cache && Object.hasOwn(input.cache, "enabled")) throw new ConfigurationError(`Entity "${input.entity.name}" cache must use false or a configuration object without enabled.`)
@@ -481,6 +489,7 @@ export function defineEntity<
     cache: input.cache === false || input.cache === undefined ? false : {
       tag: input.cache?.tag ?? defaultCacheNamespace(input.moduleKey, input.entity),
       keyPrefix: input.cache?.keyPrefix ?? defaultCacheNamespace(input.moduleKey, input.entity),
+      ...(input.cache?.invalidation !== undefined ? { invalidation: input.cache.invalidation } : {}),
     },
     idempotency: input.idempotency === false ? false : cloneAndFreezeDefinition(input.idempotency ?? {}),
     rateLimit: input.rateLimit ? cloneAndFreezeDefinition(input.rateLimit) : {},
