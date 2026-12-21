@@ -203,8 +203,10 @@ describe("PostgreSQL DrizzleJobStore against a real database", () => {
       update: (table) => {
         const builder = session.update(table)
         return { set: (data) => { const set = builder.set(data); return { where: (where) => {
-          const run = (async () => { if (!paused) { paused = true; await pool.query(`UPDATE ${SCHEMA}.schedules SET paused = true`) } return set.where(where) })()
-          return Object.assign(run, { returning: () => { throw new Error("unused") } }) as never
+          // The racing write lands right before the claiming UPDATE runs, whether it is awaited or asks for its RETURNING rows.
+          const race = async () => { if (!paused) { paused = true; await pool.query(`UPDATE ${SCHEMA}.schedules SET paused = true`) } }
+          const run = (async () => { await race(); return set.where(where) })()
+          return Object.assign(run, { returning: (...args: unknown[]) => (async () => { await race(); return (set.where(where) as unknown as { returning: (...a: unknown[]) => Promise<unknown> }).returning(...args) })() }) as never
         } } } }
       },
     }
