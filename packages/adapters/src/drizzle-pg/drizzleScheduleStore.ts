@@ -1,6 +1,6 @@
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
 import { perRowClaimToken } from "../drizzle-shared/claimTokens"
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, lt, or, sql, type AnyColumn } from "drizzle-orm"
+import { and, asc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lte, lt, or, sql, type AnyColumn } from "drizzle-orm"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import { ConfigurationError, createFencingToken, fencingResource } from "@xonava/core/domain"
 import { coveringFence } from "../drizzle-shared/fencing"
@@ -99,18 +99,16 @@ export class DrizzleScheduleStore implements ScheduleStore, ScheduleQuarantineAd
     // One conditional UPDATE claims every candidate still eligible (a competing worker's rows match nothing): each row gets
     // its own token, and the re-read below keeps exactly the rows won here, however many workers raced for them.
     const tokens = new Map(candidateIds.map((id) => [id, uuidv7()]))
-    const updated = await this.db.update(this.config.schedulesTable).set({ lastStatus: "running", leaseOwner: args.workerId, claimToken: perRowClaimToken(schedules.id!, tokens), leaseExpiresAt }).where(and(
+    // The rows this statement claimed come back from it (RETURNING), with whether the new lease is still in the future: the same
+    // answer the separate re-read gave (a zero-length lease claims a row and wins nothing), without the second round trip.
+    const returned = await this.db.update(this.config.schedulesTable).set({ lastStatus: "running", leaseOwner: args.workerId, claimToken: perRowClaimToken(schedules.id!, tokens), leaseExpiresAt }).where(and(
       // Lifecycle is re-checked here: a schedule paused or moved out of its
       // effective window after the SELECT must not be claimed.
       // Rows are locked in id order and skipped when another worker holds them, so two workers claiming the same candidates never deadlock.
       sql`${schedules.id!} = ANY(ARRAY(SELECT ${schedules.id!} FROM ${this.config.schedulesTable} WHERE ${inArray(schedules.id!, candidateIds)} ORDER BY ${schedules.id!} FOR UPDATE SKIP LOCKED))`,
       eq(schedules.enabled!, true), lte(schedules.nextRunAt!, now), ...lifecycleConditions,
-    ))
-    if (getAffectedRows(updated) === 0) return []
-    const claimedRows = await this.db.select().from(this.config.schedulesTable).where(and(
-      or(...candidateIds.map((id) => and(eq(schedules.id!, id), eq(schedules.claimToken!, tokens.get(id)!)))),
-      eq(schedules.leaseOwner!, args.workerId), eq(schedules.lastStatus!, "running"), gt(schedules.leaseExpiresAt!, sql`now()`),
-    )).limit(candidateIds.length)
+    )).returning({ ...getTableColumns(this.config.schedulesTable), "~leaseHeld": sql<boolean>`${schedules.leaseExpiresAt!} > now()` }) as unknown as Record<string, unknown>[]
+    const claimedRows = returned.filter((row) => row["~leaseHeld"] === true).map(({ "~leaseHeld": _held, ...row }) => row)
     const won = new Set((claimedRows as Record<string, unknown>[]).map((row) => row.id as string))
     const claimedIds = candidateIds.filter((id) => won.has(id)).map((id) => ({ id }))
     // The re-read has no defined order; hand the claims back oldest-due first, the order they were won in.

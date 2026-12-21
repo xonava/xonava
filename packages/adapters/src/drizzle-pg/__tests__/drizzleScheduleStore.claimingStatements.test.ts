@@ -41,8 +41,9 @@ function build(handler: ScriptedHandler, options: BuildOptions = {}) {
 const claimResponder = (rows: Record<string, unknown>[], claimed: number[] = rows.map(() => 1)): ScriptedHandler => {
   let update = 0
   return (op) => {
+    if (op.kind === "update" && op.returning) return (claimed[update++] ?? 0) > 0 ? rows.map((row) => ({ ...row, lastStatus: "running", "~leaseHeld": true })) : []
     if (op.kind === "update") return affected(claimed[update++] ?? 0)
-    return op.fields !== undefined ? rows : rows.map((row) => ({ ...row, lastStatus: "running" }))
+    return rows
   }
 }
 const claimArgs = { workerId: "w1", limit: 5, leaseDurationMs: 60_000, now: NOW }
@@ -77,11 +78,11 @@ describe("schedule store claiming statements", () => {
     expect(Object.keys(ops[0]!.fields as object)).toEqual(["id", "scope", "jobType", "jobVersion", "tenantId", "payload", "cronExpression", "timezone", "overlapPolicy", "misfirePolicy", "nextRunAt", "lastRunAt", "lastStatus"])
   })
 
-  it("claims every candidate in one UPDATE under the same lifecycle conditions and a database-clock lease, then re-reads the winners under their own tokens", async () => {
+  it("claims every candidate in one UPDATE under the same lifecycle conditions and a database-clock lease, and takes the winners from that statement's RETURNING, without a second read", async () => {
     const { store, ops } = build(claimResponder([scheduleRow({ id: "a" }), scheduleRow({ id: "b" })], [2]))
     const claims = await store.claimDueSchedules(claimArgs)
-    expect(ops.map((op) => op.kind)).toEqual(["select", "update", "select"])
-    const [, claim, reread] = ops
+    expect(ops.map((op) => op.kind)).toEqual(["select", "update"])
+    const [, claim] = ops
     const lifecycle = `"schedules"."paused" = $5 and ("schedules"."effective_from" is null or "schedules"."effective_from" <= $6) and ("schedules"."effective_until" is null or "schedules"."effective_until" > $7) and ("schedules"."remaining_occurrences" is null or "schedules"."remaining_occurrences" > $8) and ${CLAIMABLE_TAIL.replace("$N1", "$9")}`
     // Rows are locked in id order and skipped when held, so two workers claiming the same candidates never deadlock.
     expect(whereOf(claim)).toEqual({
@@ -94,11 +95,10 @@ describe("schedule store claiming statements", () => {
     const tokens = claimTokensOf(claim!.set as Record<string, unknown>, "pg")
     expect([...tokens.keys()]).toEqual(["a", "b"])
     expect(tokens.get("a")).not.toBe(tokens.get("b"))
-    expect(whereOf(reread)).toEqual({
-      sql: `((("schedules"."id" = $1 and "schedules"."claim_token" = $2) or ("schedules"."id" = $3 and "schedules"."claim_token" = $4)) and "schedules"."lease_owner" = $5 and "schedules"."last_status" = $6 and "schedules"."lease_expires_at" > now())`,
-      params: ["a", tokens.get("a"), "b", tokens.get("b"), "w1", "running"],
-    })
-    expect(reread).toMatchObject({ kind: "select", limit: 2 })
+    // The statement hands back the claimed rows and whether each new lease is still in the future (a zero-length lease wins nothing).
+    expect(claim).toMatchObject({ returning: true })
+    expect(Object.keys(claim!.returningFields as object)).toContain("~leaseHeld")
+    expect(renderSql("pg", (claim!.returningFields as Record<string, unknown>)["~leaseHeld"])).toEqual({ sql: '"schedules"."lease_expires_at" > now()', params: [] })
     expect(claims.map((claim) => claim.scheduleId)).toEqual(["a", "b"])
   })
 
@@ -123,11 +123,11 @@ describe("schedule store claiming statements", () => {
     expect(ops.map((op) => op.kind)).toEqual(["select", "update"])
   })
 
-  it("counts a claim only when the conditional update affected a row, and returns winners in claim order", async () => {
+  it("counts a claim only when the new lease is still in the future, and returns winners in claim order", async () => {
     const rows = [scheduleRow({ id: "a" }), scheduleRow({ id: "b" }), scheduleRow({ id: "c" })]
     const handler: ScriptedHandler = (op) => {
-      if (op.kind === "update") return affected(op.where!.params[0] === "b" ? 0 : 1)
-      return op.fields !== undefined ? rows : [{ ...rows[2], lastStatus: "running" }, { ...rows[0], lastStatus: "running" }]
+      if (op.kind === "update") return [{ ...rows[2], lastStatus: "running", "~leaseHeld": true }, { ...rows[0], lastStatus: "running", "~leaseHeld": true }, { ...rows[1], lastStatus: "running", "~leaseHeld": false }]
+      return rows
     }
     const { store } = build(handler)
     expect((await store.claimDueSchedules(claimArgs)).map((claim) => claim.scheduleId)).toEqual(["a", "c"])

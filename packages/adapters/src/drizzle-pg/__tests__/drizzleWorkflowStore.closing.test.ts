@@ -33,7 +33,7 @@ describe("PostgreSQL workflow store: closing pending receipts", () => {
       // A status that ends the instance's work also cancels its live descendants: one locking select of its children, last before the commit.
       const cascades = ["failed", "compensation_failed", "cancelled", "compensating"].includes(status)
       expect(calls.some((call) => norm(call.sql) === CHILDREN && JSON.stringify(call.params) === '[["wf1"]]'), status).toBe(cascades)
-      if (reason === null) { expect(closes(calls), status).toEqual([]); expect(sql.at(-1), status).toBe("COMMIT") } else {
+      if (reason === null && !cascades) { expect(closes(calls), status).toEqual([]); expect(sql, status).toEqual(["UPDATE public.workf"]) } else if (reason === null) { expect(closes(calls), status).toEqual([]); expect(sql.at(-1), status).toBe("COMMIT") } else {
         expect(closes(calls), status).toHaveLength(1)
         expect(norm(closes(calls)[0]!.sql), status).toBe(CLOSE)
         expect(closes(calls)[0]!.params, status).toEqual([["wf1"], reason])
