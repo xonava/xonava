@@ -1,15 +1,15 @@
-import { Miniflare } from "miniflare"
+import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { runScenario } from "./operationBoundaryScenario.mjs"
 
 const [persistPath, prefix, mode, failpoint = "", key = "boundary-key"] = process.argv.slice(2)
 if (!persistPath || !prefix || !mode) throw new Error("worker requires D1 persistence path, table prefix and mode")
-const mf = new Miniflare({
+const mf = new Miniflare(convertV4MiniflareOptions({
   modules: true,
   script: "export default { fetch() { return new Response('framework-d1-boundary-worker') } }",
   compatibilityDate: "2025-09-01",
   d1Databases: { DB: "framework-certification" },
-  d1Persist: persistPath,
-})
+  resourcePersistencePath: persistPath,
+}))
 const d1 = await mf.getD1Database("DB")
 const db = {
   query: async (sql, params) => (await d1.prepare(sql).bind(...params).all()).results,

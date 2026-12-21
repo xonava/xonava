@@ -1,5 +1,4 @@
-import type { Readable } from "node:stream"
-import { Miniflare } from "miniflare"
+import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { expectAbacDecision } from "@xonava/testing/abac"
 import { tasksBundle } from "../src/authorization.js"
@@ -7,15 +6,15 @@ import { migrate } from "../src/migrate.js"
 
 // The Worker is the bundle that `wrangler deploy` ships (dist/worker.js, built by `npm run build:example`), running on
 // Miniflare with a fresh local D1 database. Members are the demo tokens of src/worker.ts; carol belongs to another tenant.
-// The Worker reports with console.error (src/worker.ts); workerd writes that to stderr, which the suite collects.
+// The Worker reports with console.error (src/worker.ts); Miniflare hands that to handleStructuredLogs as an error-level log, which the suite collects.
 const stderr: string[] = []
-const mf = new Miniflare({
-  handleRuntimeStdio: (_stdout: unknown, err: Readable) => { err.on("data", (chunk: Buffer) => stderr.push(String(chunk))) },
+const mf = new Miniflare(convertV4MiniflareOptions({
+  handleStructuredLogs: (log) => { if (log.level === "error") stderr.push(`${log.message}\n`) },
   modules: true,
   scriptPath: "dist/worker.js",
   compatibilityDate: "2025-09-01",
   d1Databases: { DB: "example-tasks-test" },
-})
+}))
 
 // --8<-- http-helpers
 let keys = 0
