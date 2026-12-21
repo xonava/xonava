@@ -35,7 +35,7 @@ export class PgAtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     const encoded = keys.map((key) => this.config.encodeKey(key))
     const client = await this.config.pool.connect()
     try {
-      const result = await client.query<{ record_key: string; record: TRecord }>(`SELECT record_key, record FROM ${this.table} WHERE record_key = ANY($1::text[])`, [encoded])
+      const result = await client.query<{ record_key: string; record: TRecord }>(`SELECT record_key, record FROM ${this.table} WHERE record_key IN (${encoded.map((_, index) => `$${index + 1}`).join(", ")})`, encoded)
       const byKey = new Map(result.rows.map((row) => [row.record_key, row.record]))
       return encoded.map((key) => byKey.get(key) ?? null)
     } finally { client.release() }
