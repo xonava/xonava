@@ -5,11 +5,11 @@ import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
 import { DrizzleMySqlJobProgressStore, DrizzleMySqlJobStore } from "@xonava/adapters/drizzle-mysql"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration, applyMySqlJobClaimOrderMigration } from "../../fixtures/mysql/bootstrap.js"
 import { defineJobRetentionScenarios } from "../shared/jobRetention.js"
 
-const DATABASE = "framework_df_job_retention"
+const DATABASE = uniqueMySqlDatabase("job_retention")
 
 function databaseUrl(): string {
   const url = new URL(mysqlCertificationUrl())

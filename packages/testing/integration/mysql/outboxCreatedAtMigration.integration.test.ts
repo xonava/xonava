@@ -2,11 +2,11 @@ import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { applyMySqlQuarantineAndRetentionMigration, readMySqlMigrationStatements } from "../../fixtures/mysql/bootstrap.js"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { mysqlPoolFor } from "./frameworkMigrations.js"
 
 // Own database: other suites share this server.
-const DATABASE = "framework_mig_outbox_created_at"
+const DATABASE = uniqueMySqlDatabase("mig_outbox_created_at")
 
 describe("MySQL migration 0012: outbox created_at", () => {
   let pool: Pool

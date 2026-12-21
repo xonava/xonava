@@ -4,13 +4,13 @@ import { afterAll, beforeAll, describe } from "vitest"
 import type {  } from "@xonava/core/events"
 import type { StoredLeaseView } from "../shared/leaseStoreDifferentialModel.js"
 import { createMySqlLeaseStore } from "@xonava/adapters/drizzle-mysql"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { defineLeaseConcurrency } from "../shared/leaseStoreDifferentialConcurrency.js"
 import { defineLeaseDifferential, defineLeaseRegressions, printCoverage, shiftTimestamps, type LeaseDriver } from "../shared/leaseStoreDifferential.js"
 import { keyOf } from "../shared/leaseStoreDifferentialModel.js"
 import { defineLeaseFencing } from "../shared/fencingContracts.js"
 
-const DATABASE = "framework_df_lease"
+const DATABASE = uniqueMySqlDatabase("lease")
 
 function databaseUrl(): string {
   const url = new URL(mysqlCertificationUrl())

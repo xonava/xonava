@@ -4,10 +4,10 @@ import { int, mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import { afterAll, beforeAll, describe } from "vitest"
 import { createDrizzleMySqlRepository } from "@xonava/adapters/drizzle-mysql"
 import type { VersionedEntityDescriptor } from "@xonava/core/persistence"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { defineDeleteOccSemantics, type OccItem, type OccRepository } from "../shared/deleteOccSemantics.js"
 
-const DATABASE = "framework_df_delete_occ"
+const DATABASE = uniqueMySqlDatabase("delete_occ")
 const items = mysqlTable("items", { id: varchar("id", { length: 100 }).primaryKey(), name: varchar("name", { length: 100 }).notNull(), version: int("version").notNull() })
 const entity: VersionedEntityDescriptor<OccItem> = { name: "items", primaryKey: "id", versionField: "version", fields: { id: { type: "string" }, name: { type: "string" }, version: { type: "number" } } }
 

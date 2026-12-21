@@ -3,7 +3,7 @@ import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzleMySqlWorkflowStore } from "@xonava/adapters/drizzle-mysql"
 import { applyMySqlSignalBufferingMigration, readMySqlMigrationStatements } from "../../fixtures/mysql/bootstrap.js"
-import { mysqlCertificationUrl, openMySqlFixture } from "./database.js"
+import { mysqlCertificationUrl, openMySqlFixture, uniqueMySqlDatabase } from "./database.js"
 import { registerWorkflowSignalBufferingTests, type DbReceipt, type SignalBufferingHarness } from "../shared/workflowSignalBuffering.js"
 
 const toReceipts = (rows: RowDataPacket[]): DbReceipt[] => rows.map((row) => ({ id: String(row.id), instanceId: String(row.instance_id), name: String(row.name), seq: Number(row.seq), consumed: row.consumed_at != null, consumedRevision: row.consumed_revision == null ? null : Number(row.consumed_revision) }))
@@ -25,7 +25,7 @@ describe("MySQL buffered workflow signals", () => {
   registerWorkflowSignalBufferingTests(() => harness, `sbmy${Date.now()}`)
 
   it("migration 0002 marks receipts stored before it as consumed, in delivery order, and leaves later receipts pending", async () => {
-    const database = `framework_df_signals_${process.pid}`
+    const database = uniqueMySqlDatabase("signals")
     const admin = mysql.createPool({ uri: mysqlCertificationUrl(), connectionLimit: 2 })
     let scratch: Pool | undefined
     try {
