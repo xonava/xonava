@@ -18,7 +18,7 @@ export interface TierDecision<TPolicy> {
  * closed), and an UNKNOWN allow never grants.
  */
 export function resolveTieredDecision<TPolicy>(args: {
-  policies: TPolicy[]
+  policies: readonly TPolicy[]
   getPriority(policy: TPolicy): number
   getEffect(policy: TPolicy): "allow" | "deny"
   matches(policy: TPolicy): boolean | null
@@ -33,10 +33,18 @@ export function resolveTieredDecision<TPolicy>(args: {
     }
   }
 
-  const priorities = Array.from(new Set(args.policies.map((p) => args.getPriority(p)))).sort((a, b) => b - a)
+  // One pass groups the policies by tier (in their given order), so a decision costs the policy count, not tiers x policies.
+  const tiers = new Map<number, TPolicy[]>()
+  for (const policy of args.policies) {
+    const priority = args.getPriority(policy)
+    const tier = tiers.get(priority)
+    if (tier) tier.push(policy)
+    else tiers.set(priority, [policy])
+  }
+  const priorities = Array.from(tiers.keys()).sort((a, b) => b - a)
 
   for (const priority of priorities) {
-    const tier = args.policies.filter((p) => args.getPriority(p) === priority)
+    const tier = tiers.get(priority)!
     const truths = new Map(tier.map((p) => [p, args.matches(p)] as const))
     const matched = tier.filter((p) => truths.get(p) !== false)
 

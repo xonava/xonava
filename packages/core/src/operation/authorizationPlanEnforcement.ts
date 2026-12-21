@@ -203,11 +203,17 @@ export function createPlanConstrainedPersistenceProvider(
   plan: AuthorizedExecutionPlan,
 ): PersistenceProvider {
   const requiredPredicate = requiredResourcePredicate(plan)
+  // The constrained repository depends only on the entity (the plan and provider are fixed here), so it is built once per entity.
+  const repositories = new WeakMap<object, unknown>()
   const constrained: PersistenceProvider = {
     dialect: provider.dialect,
     capabilities: provider.capabilities,
     ...(isTenantScopedPersistenceProvider(provider) ? { tenantId: provider.tenantId, scope: provider.scope } : {}),
-    repository: <T, TId>(entity: EntityDescriptor<T>) => constrainRepository(provider.repository<T, TId>(entity as never), plan, requiredPredicate, entity) as ReturnType<PersistenceProvider["repository"]>,
+    repository: <T, TId>(entity: EntityDescriptor<T>) => {
+      let repository = repositories.get(entity)
+      if (repository === undefined) repositories.set(entity, repository = constrainRepository(provider.repository<T, TId>(entity as never), plan, requiredPredicate, entity))
+      return repository as ReturnType<PersistenceProvider["repository"]>
+    },
     ...(supportsInteractiveTransactions(provider) ? {
       runInTransaction: <TResult>(work: (scoped: PersistenceProvider) => Promise<TResult>, options?: TransactionOptions) =>
         provider.runInTransaction(scoped => work(createPlanConstrainedPersistenceProvider(scoped, plan)), options),

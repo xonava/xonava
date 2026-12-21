@@ -4,6 +4,7 @@ import type { ExecutionScope } from "../domain/executionScope"
 import type { PredicateNode } from "../domain/predicate"
 import { isTrustedPredicate, markTrustedPredicate } from "../domain/trustedPredicate"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
+import { readonlySet } from "../kernel/readonlyCollections"
 
 // Plans carry execution authority. A structural TypeScript cast must not be
 // sufficient to make an arbitrary object look like one at an execution
@@ -67,17 +68,8 @@ export function createUnrestrictedMutationPlan(args: {
 }
 
 function immutableSet<T>(values: ReadonlySet<T>): ReadonlySet<T> {
-  const snapshot = Object.freeze(Array.from(values))
-  const result: ReadonlySet<T> = {
-    get size() { return snapshot.length },
-    has: (value) => snapshot.includes(value),
-    forEach: (callbackfn) => { snapshot.forEach((value) => callbackfn(value, value, result)) },
-    keys: () => snapshot[Symbol.iterator](),
-    values: () => snapshot[Symbol.iterator](),
-    entries: () => (function* (): Generator<[T, T], undefined, unknown> { for (const value of snapshot) yield [value, value] as [T, T]; return undefined })(),
-    [Symbol.iterator]: () => (function* (): Generator<T, undefined, unknown> { yield* snapshot; return undefined })(),
-  }
-  return Object.freeze(result)
+  // A frozen view over a private Set: membership is O(1), and nothing outside can reach the backing collection.
+  return readonlySet(values)
 }
 
 function deepFreeze<T>(value: T): T {
