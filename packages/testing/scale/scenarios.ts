@@ -79,7 +79,7 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
       const first = await (await get(handlers, "limit=25")).json() as { pageInfo: { endCursor?: string } }
       await get(handlers, `limit=25&cursor=${encodeURIComponent(first.pageInfo.endCursor ?? "")}`)
     } },
-    { name: "prefix search on the list", touches: itemsTable, rowsReadBudget: 600, run: () => get(items({ total: "bounded", totalCap: 100 }), `${search("nm00042")}&pageSize=25`) },
+    { name: "prefix search on the list", touches: itemsTable, rowsReadBudget: 600, run: () => get(items({ total: "bounded", totalCap: 100 }), `${search("nm0004200")}&pageSize=25`) },
     { name: "full-text search", touches: /scale_docs/i, rowsReadBudget: 2000, run: () => stores.fullText.search({ scope: { kind: "tenant", tenantId: "t1" }, text: "word0042", fields: ["title", "body"], limit: 20, consistency: "strong" }) },
     { name: "job claim", touches: /\bjobs\b/i, rowsReadBudget: 600, run: () => stores.jobs.claimDue({ limit: 10, workerId: "scale-worker", leaseDurationMs: 60_000, requester: { scope: "system" }, now: now() }) },
     { name: "job admin list by status", touches: /\bjobs\b/i, rowsReadBudget: 600, run: () => stores.jobs.list({ requester: tenant, status: "failed", limit: 50 }) },

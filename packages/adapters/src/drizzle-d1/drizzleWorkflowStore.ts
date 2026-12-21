@@ -179,10 +179,15 @@ export class DrizzleD1WorkflowStore implements WorkflowStore, WorkflowChildStore
   async pruneInstances(request:WorkflowInstancePruneRequest):Promise<WorkflowInstancePruneResult>{
     const {olderThanMs,limit}=validateWorkflowInstancePrune(request)
     const finished=WORKFLOW_PRUNABLE_STATUSES.map(status=>`'${status}'`).join(",")
-    const picked=`SELECT w.id FROM framework_workflows w WHERE w.status IN (${finished}) AND w.updated_at_ms<${NOW}-? AND NOT EXISTS (SELECT 1 FROM framework_workflows c WHERE c.parent_id=w.id) AND (w.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM framework_workflows p WHERE p.id=w.parent_id AND p.status NOT IN (${finished}))) ORDER BY w.updated_at_ms,w.id LIMIT ?`
+    // One ordered, limited read per finished status, each walking `(status, updated_at_ms)` in order and stopping after `limit` rows, then the oldest `limit`
+    // of them: a batch reads about `limit` rows however large the prunable backlog is (one sort across the statuses would read all of it, and D1 bills by rows read).
+    // A root has no parent, so its parent check finds no row and passes.
+    const branch=(status:string)=>`SELECT id,updated_at_ms FROM (SELECT w.id,w.updated_at_ms FROM framework_workflows w WHERE w.status='${status}' AND w.updated_at_ms<${NOW}-? AND NOT EXISTS (SELECT 1 FROM framework_workflows c WHERE c.parent_id=w.id) AND NOT EXISTS (SELECT 1 FROM framework_workflows p WHERE p.id=w.parent_id AND p.status NOT IN (${finished})) ORDER BY w.updated_at_ms,w.id LIMIT ?)`
+    const picked=`SELECT id FROM (${WORKFLOW_PRUNABLE_STATUSES.map(branch).join(" UNION ALL ")}) ORDER BY updated_at_ms,id LIMIT ?`
+    const bound=[...WORKFLOW_PRUNABLE_STATUSES.flatMap(()=>[olderThanMs,limit]),limit]
     const results=await this.db.batch([
-      this.db.prepare(`DELETE FROM framework_workflow_signals WHERE instance_id IN (${picked})`).bind(olderThanMs,limit),
-      this.db.prepare(`DELETE FROM framework_workflows WHERE id IN (${picked})`).bind(olderThanMs,limit),
+      this.db.prepare(`DELETE FROM framework_workflow_signals WHERE instance_id IN (${picked})`).bind(...bound),
+      this.db.prepare(`DELETE FROM framework_workflows WHERE id IN (${picked})`).bind(...bound),
     ])
     return {deleted:results[1]?.meta?.changes??0}
   }

@@ -75,7 +75,7 @@ beforeAll(async () => {
   await seedScaleTables(dialect, { jobs: `${SCHEMA}.jobs`, schedules: `${SCHEMA}.schedules`, workflows: `${SCHEMA}.workflows`, workflowUpdatedAt: "updated_at", audit: `${SCHEMA}.audit_records`, outboxEvents: `${SCHEMA}.outbox_events`, items: `${SCHEMA}.scale_items`, docs: `${SCHEMA}.scale_docs`, outboxRecords: `${SCHEMA}.outbox_delivery_records`, inboxRecords: `${SCHEMA}.inbox_records` }, sizes)
   await planner.query(`ANALYZE`)
 })
-afterAll(async () => { await planner.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end(); await planner.end() })
+afterAll(async () => { if (!process.env.SCALE_KEEP) await planner.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end(); await planner.end() })
 
 const scenarios = buildScenarios({
   provider: providerOf,
@@ -87,7 +87,5 @@ const scenarios = buildScenarios({
   auditRetention: createDrizzlePgAuditRetention(drizzle(pool) as never, schema.auditRecords),
   outboxTableRetention: createDrizzlePgOutboxTableRetention(drizzle(pool) as never, schema.outboxEvents, { delivery: outbox as never }),
   fullText: createPgFullTextSearchPort(drizzle(pool) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
-}, {
-  "workflow instance prune": "the prune compares updated_at with clock_timestamp(), a volatile function, which an index condition cannot use: the status index is walked and every finished row is filtered (found by this suite, not yet fixed)",
 })
 defineScaleSuite({ label: "pg", recorded: () => statements, clear: () => { statements.length = 0 }, explain }, scenarios, sizes.jobs)

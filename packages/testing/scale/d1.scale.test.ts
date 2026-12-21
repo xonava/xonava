@@ -89,7 +89,4 @@ beforeAll(async () => {
 })
 afterAll(async () => { await fixture?.close() })
 
-defineScaleSuite({ label: "d1", recorded: () => statements, clear: () => { statements.length = 0; reads.rows = 0 }, explain, rowsRead: () => reads.rows }, buildScenarios(stores, {
-  "prefix search on the list": "SQLite cannot estimate a LIKE range over bound parameters, so for ORDER BY seq it walks the seq index and filters by name: the rows read follow the position of the matches, not the page (found by this suite, not yet fixed)",
-  "workflow instance prune": "the picking subquery sorts the whole prunable backlog by updated_at_ms across the finished statuses before LIMIT, twice per batch, so rows read grow with the backlog, not the batch (found by this suite, not yet fixed)",
-}), sizes.jobs)
+defineScaleSuite({ label: "d1", recorded: () => statements, clear: () => { statements.length = 0; reads.rows = 0 }, explain, rowsRead: () => reads.rows }, buildScenarios(stores), sizes.jobs)
