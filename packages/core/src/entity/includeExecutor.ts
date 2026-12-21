@@ -1,12 +1,12 @@
 import { ConfigurationError, ValidationError } from "../domain/errors"
 import type { IoContext } from "../operation/deadline"
 import type { IncludeNode, IncludePlan } from "./includePlan"
-import { INCLUDE_KEYS_PER_QUERY, type RelationTargetDefinition } from "./relations"
+import { type RelationTargetDefinition } from "./relations"
 
 /** One page of a batched lookup the reader is asked to run against an included entity. */
 export interface IncludeReadRequest {
   readonly node: IncludeNode
-  /** Distinct, non-null key values to match against `node.targetKey`. At most `INCLUDE_KEYS_PER_QUERY`. */
+  /** Distinct, non-null key values to match against `node.targetKey`. At most the entity's `keysPerQuery` include limit (100 by default). */
   readonly keys: readonly unknown[]
   /** 1-based page of the keyed result, ordered by the target's primary key. */
   readonly page: number
@@ -44,7 +44,7 @@ export interface AuthorizedIncludeReader {
   readPage(request: IncludeReadRequest): Promise<IncludeReadPage>
 }
 
-export const INCLUDE_PAGE_SIZE = 100
+export { INCLUDE_PAGE_SIZE } from "./relations"
 
 type Row = Readonly<Record<string, unknown>>
 
@@ -146,13 +146,13 @@ async function attachNode(parents: Row[], node: IncludeNode, plan: IncludePlan, 
   })
   const entries: IncludeReadEntry[] = []
   const keys = [...distinct.values()]
-  for (let offset = 0; offset < keys.length; offset += INCLUDE_KEYS_PER_QUERY) {
-    const chunk = keys.slice(offset, offset + INCLUDE_KEYS_PER_QUERY)
+  for (let offset = 0; offset < keys.length; offset += budget.keysPerQuery) {
+    const chunk = keys.slice(offset, offset + budget.keysPerQuery)
     const wanted = new Set(chunk.map((key) => keyIdentity(key)!))
     for (let page = 1; ; page += 1) {
       if (state.queries >= budget.maxQueries) throw new ValidationError("include exceeds the maximum number of lookups")
       state.queries += 1
-      const result = await reader.readPage({ node, keys: chunk, page, pageSize: INCLUDE_PAGE_SIZE, ...(io ? { io } : {}) })
+      const result = await reader.readPage({ node, keys: chunk, page, pageSize: budget.pageSize, ...(io ? { io } : {}) })
       if (!result || !Array.isArray(result.entries) || !Number.isSafeInteger(result.pageSize) || result.pageSize < 1 || result.entries.length > result.pageSize) {
         throw new ConfigurationError("An include reader returned a malformed page, so related rows cannot be attached. Fix: make the reader return { rows } with an array of records.")
       }

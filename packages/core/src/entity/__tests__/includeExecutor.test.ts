@@ -74,6 +74,18 @@ describe("prepareIncludes and attach", () => {
     expect(requests.map((request) => request.keys.length)).toEqual([INCLUDE_KEYS_PER_QUERY, 1])
   })
 
+  it("chunks and pages at the entity's keysPerQuery and pageSize limits", async () => {
+    const parents = Array.from({ length: 5 }, (_, index) => ({ id: `u${index}`, orgId: `o${index}` }))
+    const small = memoryReader(data)
+    await run(["org"], parents, small.reader, includeGraph({ limits: { keysPerQuery: 2, maxQueries: 8 } }))
+    expect(small.requests.map((request) => request.keys.length)).toEqual([2, 2, 1])
+    const posts = Array.from({ length: 3 }, (_, index) => ({ id: `p${index}`, tenantId: "t1", authorId: "u1", title: "t" }))
+    const paged = memoryReader({ ...data, post: posts })
+    const [row] = await run(["posts"], [users[0]!], paged.reader, includeGraph({ limits: { pageSize: 2, maxFanout: 10 } }))
+    expect(paged.requests.map((request) => [request.page, request.pageSize])).toEqual([[1, 2], [2, 2]])
+    expect((row!.posts as Row[]).map((post) => post.id)).toEqual(["p0", "p1", "p2"])
+  })
+
   it("pages a lookup until a short page, and counts every page against the lookup budget", async () => {
     const manyPosts = Array.from({ length: 5 }, (_, index) => ({ id: `p${index}`, tenantId: "t1", authorId: "u1", title: "t" }))
     const { reader, requests } = memoryReader({ ...data, post: manyPosts }, { pageSize: 2 })

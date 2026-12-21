@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { Predicate } from "@xonava/core/domain"
-import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persistence"
+import type { PersistenceProvider } from "@xonava/core/persistence"
 import { listTotalsDescriptor } from "./listTotals.js"
 
 export type UpdatePinnedDriver = {
@@ -19,7 +19,7 @@ const reads = (statements: readonly string[]) => statements.filter((sql) => /^\s
  */
 export function defineUpdatePinnedSuite(label: string, driver: UpdatePinnedDriver): void {
   describe(`${label} single-row update statements`, () => {
-    const repo = () => driver.provider().repository(listTotalsDescriptor as EntityDescriptor<Record<string, unknown>>) as unknown as {
+    const repo = () => (driver.provider() as unknown as { repository(descriptor: unknown): unknown }).repository(listTotalsDescriptor) as {
       insert(row: Record<string, unknown>): Promise<Record<string, unknown>>
       updateOneWhereReturning(filter: unknown, patch: Record<string, unknown>): Promise<Record<string, unknown> | null>
     }
