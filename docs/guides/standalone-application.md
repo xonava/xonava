@@ -103,13 +103,17 @@ export const policyProvider: AbacPolicyProvider = {
   },
 }
 
+// One cache for the application: the policy provider is asked on every call, so a changed policy takes effect at once, and
+// the bundle is built once per distinct policy set, context and catalog.
+const bundles = createAbacBundleCache()
+
 export const adapterDeps: FrameworkAdapterDeps = {
   assertValidCsrf: () => undefined,
   // CRUD writes require an Idempotency-Key and a transaction-integrated idempotency port. Use your database's store in production.
   createIdempotencyPort: inMemoryIdempotencyPort,
   async resolveAbacBundle({ moduleKey, context }) {
     if (context.scope.kind !== "platform") return null
-    return createAbacBundle({
+    return bundles.create({
       provider: policyProvider,
       mode: "platform",
       moduleKey,

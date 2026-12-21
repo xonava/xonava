@@ -308,6 +308,16 @@ None at present.
   declared with explicit row type arguments alone needs the override type argument on the read (see
   [typed relations](spec/relations.md#typed-relations)).
 
+### Authorization and the operation pipeline (0.9)
+
+- **One bundle per module per request.** The CRUD handlers share the first `resolveAbacBundle` answer for a request context and module, so a host that returned different bundles within one request now sees one call, and the write transaction no longer asks the host (a second pool connection) when the pre-transaction check already did. The response read back after a commit asks again, because the write may have changed policies. A failed resolution is not remembered. The sharing is by the identity of the request context; a host that wants a bundle fresh for every use must resolve it outside `resolveAbacBundle`.
+- **`createAbacBundleCache` keeps the policy fetch exact.** It asks the provider on every call and keys on the content it returned, so a changed policy is seen at once; it does not skip the fetch. The key is a SHA-256 over the canonical JSON of the policies, context, catalog, mode and time, so its cost grows with their size (once per call, instead of the normalisation, compilation, three clones and the digest). Input that is not canonical JSON is built uncached. The cache is per process and bounded (`maxEntries`, default 64).
+- **Per-bundle derived data is cached on the verified bundle only.** The action scope, its simplified form, the policies of an action and the ordered field-read policies are computed once per verified (deep-frozen) bundle. A bundle that is not verified, and a policy list that is not a verified bundle's, is never cached.
+- **Frozen predicates take the fast paths.** `in` lists become sets and the depth check is measured once only for frozen predicate nodes and frozen lists (a verified bundle's are). A predicate or list that is not frozen is evaluated as before.
+- **Definitions are validated once.** `createOperation` and `defineReadModel` register what they validated; handing the frozen result back is not validated again, while a copy or a spread is. An object a definition holds that the framework does not own (a class instance, for example) is shared, not frozen, and its later changes are not re-checked on a run.
+- **Rule evaluation is still linear in the rules.** Windows are parsed once and a rule whose top-level equality cannot hold is skipped before its predicate is evaluated, but there is no inverted index; `trace: "none"` removes the per-rule trace from the result (the default stays `"full"`).
+- **Left as it was.** The plan-constrained repository still proves every stored row's durable round trip for the recheck (skipping it would change a refusal), and masking still computes the HMAC per masked value. The 10 000-node caps on plans and definitions are unchanged.
+
 ### Projection pushdown on ABAC lists (0.9, opt-in)
 
 - `list: { abacProjection: "pushdown" }` narrows the read only for a request that names `fields`; a list without `fields` reads every column, as before.
