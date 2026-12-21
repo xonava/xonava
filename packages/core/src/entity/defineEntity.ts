@@ -75,6 +75,8 @@ export interface EntityQueryLimits {
   maxProjectionFields?: number
   maxSearchBytes?: number
   maxSearchableColumns?: number
+  /** The shortest search text a list accepts, in characters (default 2). */
+  minSearchChars?: number
   maxOffset?: number
   maxCount?: number
 }
