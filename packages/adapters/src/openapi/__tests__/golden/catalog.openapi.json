@@ -679,7 +679,7 @@
                     ]
                   },
                   "search": {
-                    "description": "Substring search over: title.",
+                    "description": "Prefix search over: title.",
                     "type": "string"
                   }
                 },

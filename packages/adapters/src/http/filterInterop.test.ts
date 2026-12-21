@@ -92,11 +92,11 @@ describe("filterInterop validation", () => {
     })
   })
 
-  it("keeps the contains search strategy as the default", () => {
-    const predicate = searchToPredicate("acme", ["name"], { kind: "contains" })
-    expect(predicate).toEqual({ kind: "condition", field: "name", op: "contains", value: "acme" })
-    expect(searchToPredicate("acme", ["name"]))
+  it("searches by prefix by default and by substring only on the explicit contains strategy", () => {
+    expect(searchToPredicate("acme", ["name"], { kind: "contains" }))
       .toEqual({ kind: "condition", field: "name", op: "contains", value: "acme" })
+    expect(searchToPredicate("acme", ["name"]))
+      .toEqual({ kind: "condition", field: "name", op: "startsWith", value: "acme" })
   })
 
   it("rejects the fullText search strategy instead of downgrading to %term%", () => {

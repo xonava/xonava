@@ -124,7 +124,7 @@ describe("query parameters", () => {
     expect(filters.maxLength).toBe(65536)
     expect(filters.contentSchema.properties).toEqual({
       logic: { enum: ["AND", "OR"] },
-      search: { type: "string", description: "Substring search over: name." },
+      search: { type: "string", description: "Prefix search over: name." },
       conditions: { type: "array", items: { type: "object", properties: {
         field: { type: "string", enum: ["quantity", "status"] },
         operator: { type: "string", enum: ["between", "contains", "endsWith", "eq", "gt", "gte", "in", "isEmpty", "isFalse", "isNotEmpty", "isNotNull", "isNull", "isTrue", "lt", "lte", "neq", "startsWith"] },
@@ -143,10 +143,11 @@ describe("query parameters", () => {
     expect(filters.contentSchema.properties).not.toHaveProperty("search")
   })
 
-  it("leaves search out under a full-text strategy, which the handler refuses", () => {
+  it("documents search under a full-text strategy, which the list serves through its SearchPort", () => {
     const fullText = gen({ input: { searchStrategy: { kind: "fullText", portKey: "search" } } })
     const filters = parameter(fullText, "/orders", "get", "filters").schema as { contentSchema: { properties: Record<string, unknown> } }
-    expect(filters.contentSchema.properties).not.toHaveProperty("search")
+    expect(filters.contentSchema.properties).toHaveProperty("search")
+    expect(filters.contentSchema.properties.search).toMatchObject({ description: expect.stringContaining("Full-text search") })
     const prefix = gen({ input: { searchStrategy: { kind: "prefix" } } })
     expect((parameter(prefix, "/orders", "get", "filters").schema as { contentSchema: { properties: Record<string, unknown> } }).contentSchema.properties).toHaveProperty("search")
   })

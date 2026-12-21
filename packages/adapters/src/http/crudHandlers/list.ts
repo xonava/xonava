@@ -18,13 +18,13 @@ import {
   resolveFieldReadOverrides,
   type PredicateNode,
 } from "@xonava/core/domain"
-import { DEFAULT_MAX_QUERY_JSON_BYTES, filtersToPredicate, parseSortString } from "../filterInterop"
+import { DEFAULT_MAX_QUERY_JSON_BYTES, filtersToPredicate, parseSortString, searchTextOf, type FullTextMatches } from "../filterInterop"
 import { fingerprintJson } from "../idempotency"
 import { parseUniqueQueryParameters, resolveRequestMetadata } from "../requestBody"
 import { frameworkJson } from "../handleFrameworkCoreError"
 import { frameworkErrorResponse } from "../requestErrorReporter"
 import { assertDurablePredicate, assertReadSourceSelection, reportReadSourceSelection } from "@xonava/core/persistence"
-import type { ReadSourceReport } from "@xonava/core/query"
+import { validateSearchRequest, validateSearchResult, type ReadSourceReport } from "@xonava/core/query"
 import { applyReadSourceHeaders, READ_CONSISTENCY_PARAMETER, READ_MAX_LAG_PARAMETER, resolveRequestedReadConsistency } from "./readConsistency"
 import { assertPublicReadRoute, isPublicRouteBinding, pickPublicFields, readConsistencyRouteFor, resolvePublicReadAccess } from "./publicRead"
 import { resolveListAbacProjection } from "./listAbacProjection"
@@ -133,6 +133,17 @@ export function createListHandler<
   // limits, which are enforced separately below; the strict plan budget is
   // compiled once from the budget keys only.
   const queryBudget = compileQueryBudget(queryLimits)
+  // A full-text list asks its SearchPort for the matching keys and reads only those rows, under the same structural, ABAC and
+  // caller predicates as any list. The keys travel as one `in` list, so the port may never return more than the plan allows.
+  const searchPort = options.searchStrategy?.kind === "fullText" ? options.searchPort : undefined
+  if (options.searchStrategy?.kind === "fullText") {
+    if (searchPort === undefined || searchPort.capability.portKey !== options.searchStrategy.portKey) {
+      throw new ConfigurationError(`The list of ${options.moduleKey} uses fullText search but no SearchPort "${options.searchStrategy.portKey}" is bound. Fix: pass it in CRUD() runtime searchPorts.`)
+    }
+    if (searchPort.capability.maxResults > queryBudget.maxInValues) {
+      throw new ConfigurationError(`SearchPort "${searchPort.capability.portKey}" may return ${searchPort.capability.maxResults} keys but one list plan allows ${queryBudget.maxInValues} values in a list. Fix: lower the port's maxResults, or raise queryLimits.maxInValues of the entity.`)
+    }
+  }
   const totals = resolveListTotals(options.pagination?.strategy === "offset" ? options.pagination : undefined, queryLimits?.maxOffset)
   const consistencyRoute = readConsistencyRouteFor(options.readConsistency, "list", publicRoute)
   return async (request: Request): Promise<Response> => {
@@ -279,6 +290,17 @@ export function createListHandler<
           ]
           let search: PredicateNode | undefined
           if (input.query.filters) {
+            let fullText: FullTextMatches | undefined
+            if (searchPort !== undefined) {
+              const text = searchTextOf(input.query.filters, effectiveSearchableColumns, queryLimits, options.searchStrategy)
+              // Only the columns this caller may search reach the provider; a denied column is never matched.
+              const searchRequest = { scope: requestContext.scope, text: text ?? "", fields: effectiveSearchableColumns, limit: searchPort.capability.maxResults, consistency: "strong" as const, signal: request.signal }
+              if (text !== undefined) {
+                validateSearchRequest(searchPort.capability, searchRequest)
+                const result = validateSearchResult(searchPort.capability, searchRequest, await searchPort.search(searchRequest))
+                fullText = { idField: entity.primaryKey ?? "id", ids: result.hits.map((hit) => hit.id) }
+              }
+            }
             search = filtersToPredicate(
               input.query.filters,
               effectiveSearchableColumns,
@@ -286,6 +308,7 @@ export function createListHandler<
               options.filterFieldMeta,
               queryLimits,
               options.searchStrategy,
+              fullText,
             )
             // A comparison the codec of a field does not preserve is the caller's to correct here: its entity declaration is fine.
             try { assertDurablePredicate(entity, search) } catch (error) { throw error instanceof ConfigurationError ? new ValidationError(error.message) : error }

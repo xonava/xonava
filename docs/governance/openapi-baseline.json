@@ -1579,7 +1579,7 @@
                     ]
                   },
                   "search": {
-                    "description": "Substring search over: name.",
+                    "description": "Prefix search over: name.",
                     "type": "string"
                   }
                 },
@@ -1959,7 +1959,7 @@
                     ]
                   },
                   "search": {
-                    "description": "Substring search over: name.",
+                    "description": "Prefix search over: name.",
                     "type": "string"
                   }
                 },

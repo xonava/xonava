@@ -126,15 +126,16 @@ describe("predicateFromFilterGroup", () => {
 
 describe("searchToPredicate", () => {
   it("builds contains or prefix predicates across columns", () => {
-    expect(searchToPredicate("ab", ["name"])).toEqual(Predicate.contains("name", "ab"))
-    expect(searchToPredicate("ab", ["name", "email"])).toEqual(Predicate.or(Predicate.contains("name", "ab"), Predicate.contains("email", "ab")))
+    expect(searchToPredicate("ab", ["name"])).toEqual(Predicate.startsWith("name", "ab"))
+    expect(searchToPredicate("ab", ["name", "email"])).toEqual(Predicate.or(Predicate.startsWith("name", "ab"), Predicate.startsWith("email", "ab")))
+    expect(searchToPredicate("ab", ["name", "email"], { kind: "contains" } as never)).toEqual(Predicate.or(Predicate.contains("name", "ab"), Predicate.contains("email", "ab")))
     expect(searchToPredicate("ab", ["name", "email"], { kind: "prefix" } as never)).toEqual(Predicate.or(Predicate.startsWith("name", "ab"), Predicate.startsWith("email", "ab")))
     expect(searchToPredicate("ab", ["name"], { kind: "contains" } as never)).toEqual(Predicate.contains("name", "ab"))
     expect(searchToPredicate("ab", ["", ""])).toBeUndefined()
     expect(searchToPredicate("ab", [])).toBeUndefined()
   })
 
-  it("refuses full-text strategies instead of degrading them", () => {
+  it("refuses a full-text strategy that was not given its provider's answer instead of degrading it", () => {
     expect(() => searchToPredicate("ab", ["name"], { kind: "fullText" } as never)).toThrow(ConfigurationError)
     expect(() => searchToPredicate("ab", ["name"], { kind: "fullText", indexName: "ft_idx" } as never)).toThrow('index "ft_idx"')
   })
@@ -147,7 +148,7 @@ describe("filtersToPredicate", () => {
     const both = filtersToPredicate(JSON.stringify({ search: "ab", conditions: [{ field: "status", operator: "eq", value: "open" }] }), ["name", "email"])
     expect(both).toMatchObject({ kind: "and", filters: [{ kind: "or" }, { field: "status" }] })
     const searchOnly = filtersToPredicate(JSON.stringify({ search: "ab" }), ["name"])
-    expect(searchOnly).toEqual(Predicate.contains("name", "ab"))
+    expect(searchOnly).toEqual(Predicate.startsWith("name", "ab"))
     expect(filtersToPredicate(JSON.stringify({ search: "ab" }), [])).toBeUndefined()
     expect(filtersToPredicate(JSON.stringify({ search: "" }), ["name"])).toBeUndefined()
     expect(filtersToPredicate(JSON.stringify({ conditions: [{ field: "status", value: "x" }] }), [])).toMatchObject({ field: "status" })

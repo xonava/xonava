@@ -2,7 +2,7 @@ import { Predicate, type PredicateNode, type PredicateOp, type PredicatePrimitiv
 import type { FilterFieldMeta, FilterFieldType } from "@xonava/core/domain"
 import { ConfigurationError, ValidationError } from "@xonava/core/domain"
 import type { EntitySearchStrategy } from "@xonava/core/entity"
-import { DEFAULT_QUERY_BUDGET, type SortSpec } from "@xonava/core/query"
+import { DEFAULT_MAX_SEARCHABLE_COLUMNS, DEFAULT_MIN_SEARCH_CHARS, DEFAULT_QUERY_BUDGET, type SortSpec } from "@xonava/core/query"
 
 export type { FilterFieldMeta, FilterFieldType }
 
@@ -270,20 +270,30 @@ function parseFilterGroup(
   return group.logic === "OR" ? Predicate.or(...predicates) : Predicate.and(...predicates)
 }
 
+/** The rows a full-text provider matched, as the entity's key values. `idField` is the entity's primary key. */
+export interface FullTextMatches {
+  idField: string
+  ids: readonly string[]
+}
+
 export function searchToPredicate(
   searchTerm: string,
   searchableColumns: string[],
   strategy?: EntitySearchStrategy,
+  fullText?: FullTextMatches,
 ): PredicateNode | undefined {
-  // Full-text search cannot be represented as a persistence-neutral predicate
-  // (PredicateOp has no full-text operator) and must never silently degrade to
-  // a contains/%term% probe. Refuse to run rather than weaken the search.
+  // Full-text search has no persistence-neutral operator: the bound SearchPort names the matching keys and they are
+  // conjoined as a key list. It must never degrade to a contains/prefix probe, so without the provider's answer it refuses.
   if (strategy?.kind === "fullText") {
-    throw new ConfigurationError(
-      `Search strategy "fullText"${strategy.indexName ? ` (index "${strategy.indexName}")` : ""} is not supported by this handler. Fix: configure a "contains" or "prefix" search strategy`
-    )
+    if (fullText === undefined) {
+      throw new ConfigurationError(
+        `Search strategy "fullText"${strategy.indexName ? ` (index "${strategy.indexName}")` : ""} needs its SearchPort to answer before the list can filter. Fix: bind the port (searchPorts) in CRUD(), do not call the predicate builder directly`
+      )
+    }
+    return fullText.ids.length === 0 ? Predicate.alwaysFalse() : Predicate.in(fullText.idField, [...fullText.ids])
   }
-  const build = strategy?.kind === "prefix" ? Predicate.startsWith : Predicate.contains
+  // The default is a prefix (`term%`), which an index can serve. Substring (`%term%`) reads the whole table and is an explicit opt-in.
+  const build = strategy?.kind === "contains" ? Predicate.contains : Predicate.startsWith
   const predicates = searchableColumns
     .filter((col) => col)
     .map((col) => build(col, searchTerm))
@@ -296,19 +306,12 @@ export function searchToPredicate(
 export interface SearchLimits {
   maxSearchBytes?: number
   maxSearchableColumns?: number
+  minSearchChars?: number
   maxFilterJsonBytes?: number
   maxFilterValueBytes?: number
 }
 
-export function filtersToPredicate(
-  filters: string,
-  searchableColumns: string[],
-  filterableColumns?: string[],
-  fieldMetaMap?: Record<string, FilterFieldMeta>,
-  limits: SearchLimits = {},
-  strategy?: EntitySearchStrategy,
-): PredicateNode | undefined {
-  if (!filters) return undefined
+function parseFiltersObject(filters: string, limits: SearchLimits): Record<string, unknown> {
   const maxFilterJsonBytes = limits.maxFilterJsonBytes ?? DEFAULT_MAX_QUERY_JSON_BYTES
   assertByteBound(filters, maxFilterJsonBytes, `Filters JSON exceeds the maximum of ${maxFilterJsonBytes} UTF-8 bytes`)
   let parsed: unknown
@@ -320,17 +323,55 @@ export function filtersToPredicate(
   if (!isRecord(parsed) || Array.isArray(parsed)) {
     throw new ValidationError("Filters must be a JSON object")
   }
+  return parsed
+}
+
+/** The caller's search text after the byte, length and fan-out limits, or `undefined` when the request searches nothing. */
+function checkedSearchText(parsed: Record<string, unknown>, searchableColumns: string[], limits: SearchLimits, strategy?: EntitySearchStrategy): string | undefined {
+  if (!(typeof parsed.search === "string" && parsed.search.length > 0 && searchableColumns.length > 0)) return undefined
+  if (limits.maxSearchBytes !== undefined && new TextEncoder().encode(parsed.search).byteLength > limits.maxSearchBytes) {
+    throw new ValidationError(`Search text exceeds the maximum of ${limits.maxSearchBytes} UTF-8 bytes`)
+  }
+  const minChars = limits.minSearchChars ?? DEFAULT_MIN_SEARCH_CHARS
+  if ([...parsed.search].length < minChars) {
+    throw new ValidationError(`Search text must be at least ${minChars} characters`)
+  }
+  // A full-text search reads one index whatever the number of columns it covers.
+  const maxColumns = limits.maxSearchableColumns ?? DEFAULT_MAX_SEARCHABLE_COLUMNS
+  if (strategy?.kind !== "fullText" && searchableColumns.length > maxColumns) {
+    throw new ValidationError(`Search fanout exceeds the maximum of ${maxColumns} columns`)
+  }
+  return parsed.search
+}
+
+/** The search text a list request carries, validated, so a full-text provider can be asked before the predicate is built. */
+export function searchTextOf(
+  filters: string,
+  searchableColumns: string[],
+  limits: SearchLimits = {},
+  strategy?: EntitySearchStrategy,
+): string | undefined {
+  if (!filters) return undefined
+  return checkedSearchText(parseFiltersObject(filters, limits), searchableColumns, limits, strategy)
+}
+
+export function filtersToPredicate(
+  filters: string,
+  searchableColumns: string[],
+  filterableColumns?: string[],
+  fieldMetaMap?: Record<string, FilterFieldMeta>,
+  limits: SearchLimits = {},
+  strategy?: EntitySearchStrategy,
+  fullText?: FullTextMatches,
+): PredicateNode | undefined {
+  if (!filters) return undefined
+  const parsed = parseFiltersObject(filters, limits)
 
   const predicates: PredicateNode[] = []
 
-  if (typeof parsed.search === "string" && parsed.search.length > 0 && searchableColumns.length > 0) {
-    if (limits.maxSearchBytes !== undefined && new TextEncoder().encode(parsed.search).byteLength > limits.maxSearchBytes) {
-      throw new ValidationError(`Search text exceeds the maximum of ${limits.maxSearchBytes} UTF-8 bytes`)
-    }
-    if (limits.maxSearchableColumns !== undefined && searchableColumns.length > limits.maxSearchableColumns) {
-      throw new ValidationError(`Search fanout exceeds the maximum of ${limits.maxSearchableColumns} columns`)
-    }
-    const searchPred = searchToPredicate(parsed.search, searchableColumns, strategy)
+  const searchText = checkedSearchText(parsed, searchableColumns, limits, strategy)
+  if (searchText !== undefined) {
+    const searchPred = searchToPredicate(searchText, searchableColumns, strategy, fullText)
     if (searchPred) predicates.push(searchPred)
   }
 

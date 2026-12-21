@@ -147,6 +147,8 @@ export interface CrudOptions<
   searchableColumns?: string[]
   queryLimits?: EntityQueryLimitsWithBytes
   searchStrategy?: import("@xonava/core/entity").EntitySearchStrategy
+  /** The provider a `fullText` searchStrategy reads its matching keys from. */
+  searchPort?: import("@xonava/core/query").SearchPort
   filterableColumns?: string[]
   sortableColumns?: string[]
   filterFieldMeta?: Record<string, FilterFieldMeta>
