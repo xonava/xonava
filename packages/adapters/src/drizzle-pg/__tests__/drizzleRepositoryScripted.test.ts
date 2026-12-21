@@ -228,6 +228,17 @@ describe("PostgreSQL repository writes", () => {
     await expect(failing.repo.delete!("w1", { optimisticConcurrency: { expectedVersion: 1 } })).rejects.toThrow()
   })
 
+  it("deleteWhere maxRows deletes through a key sub-select; an invalid cap is refused before any statement", async () => {
+    const capped = build((op) => (op.kind === "delete" ? [row(), row({ id: "w2" })] : []))
+    expect(await capped.repo.deleteWhere!(Predicate.eq("name", "alpha"), { optimisticConcurrency: { expectedVersion: 1 }, maxRows: 2 })).toEqual({ deletedCount: 2 })
+    expect(capped.ops[0]!.where!.sql).toContain('"widgets"."id" in')
+    const uncapped = build((op) => (op.kind === "delete" ? [row()] : []))
+    await uncapped.repo.deleteWhere!(Predicate.eq("name", "alpha"), { optimisticConcurrency: { expectedVersion: 1 } })
+    expect(uncapped.ops[0]!.where!.sql).not.toContain('"widgets"."id" in')
+    for (const bad of [0, -3, 2.5]) await expect(capped.repo.deleteWhere!(Predicate.eq("name", "alpha"), { optimisticConcurrency: { expectedVersion: 1 }, maxRows: bad })).rejects.toBeInstanceOf(ValidationError)
+    expect(capped.ops).toHaveLength(1)
+  })
+
   it("deleteWhere returns counts and guards all-row, empty and version-mismatch cases", async () => {
     const two = build((op) => (op.kind === "delete" ? [row(), row({ id: "w2" })] : []))
     expect(await two.repo.deleteWhere!(Predicate.eq("name", "alpha"), { optimisticConcurrency: { expectedVersion: 1 } })).toEqual({ deletedCount: 2 })
