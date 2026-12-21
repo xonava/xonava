@@ -62,6 +62,13 @@ export async function runStoreOps(driver: TagGenerationStoreDifferentialDriver, 
   }
   await expectTable(driver, model, "final table")
   for (const { tag, generation } of model.dump()) expect(await driver.store.getTagGeneration(tag), `final get of ${describeTag(tag)}`).toBe(String(generation))
+  // The batch read answers exactly what the single reads do, for advanced and never-advanced tags, in request order.
+  if (driver.store.getTagGenerations) {
+    const tags = [...model.dump().map((row) => row.tag), "never-advanced"].reverse()
+    const expected = await Promise.all(tags.map((tag) => driver.store.getTagGeneration(tag)))
+    expect(await driver.store.getTagGenerations(tags), "batch read").toEqual(expected)
+    expect(await driver.store.getTagGenerations([]), "empty batch read").toEqual([])
+  }
 }
 
 /** Registers the sequential store-vs-reference differential (advance, read, bursts, byte-exact tags). */

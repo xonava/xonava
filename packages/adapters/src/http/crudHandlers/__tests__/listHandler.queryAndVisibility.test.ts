@@ -825,7 +825,8 @@ describe("list caching", () => {
     expect(cache.reads.length).toBeGreaterThan(0)
     expect(cache.reads.some((read) => read.endsWith(`:${expected}`))).toBe(true)
     expect(buildReadTags).toHaveBeenCalled()
-    expect(cache.tagged.map(([tag]) => tag)).toContain("tag-a")
+    // A correctness-critical (ABAC) read writes no tag membership: the generation alone retires entries.
+    expect(cache.tagged).toEqual([])
   })
 
   it("does not cache when caching is off, unscoped or hook-dependent", async () => {
