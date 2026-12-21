@@ -57,7 +57,7 @@ describe("CacheService round trips", () => {
     const b = backend()
     const get = b.adapter.get.bind(b.adapter)
     const gen = b.adapter.getTagGeneration!.bind(b.adapter)
-    b.adapter.get = async (key) => { order.push("nonce-start"); const value = await get(key); order.push("nonce-end"); return value }
+    b.adapter.get = (async (key: string) => { order.push("nonce-start"); const value = await get(key); order.push("nonce-end"); return value }) as CacheAdapter["get"]
     b.adapter.getTagGeneration = async (tag) => { order.push("gen-start"); const value = await gen(tag); order.push("gen-end"); return value }
     await new CacheService({ adapter: b.adapter, correctnessCritical: true }).getOrSet("k", async () => undefined, ["a"])
     expect(order.slice(0, 2).sort()).toEqual(["gen-start", "nonce-start"])
