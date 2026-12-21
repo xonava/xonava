@@ -296,10 +296,10 @@ export function createD1FrameworkSchema(options: D1FrameworkSchemaOptions = {}) 
     recordKey: text("record_key").primaryKey(),
     record: text("record").notNull(),
     revision: number("revision").notNull().default(0),
-  }, () => [
+  }, (t) => [
     index(`${name}_${timeField === "processedAt" ? "processed" : "published"}_idx`).on(sql`json_extract(record, '$.state')`, sql.raw(`json_extract(record, '$.${timeField}')`)),
     // Due discovery: oldest-due first among the not-yet-terminal states.
-    index(`${name}_due_idx`).on(sql`COALESCE(json_extract(record, '$.nextAttemptAt'), '')`, sql.raw("record_key")).where(sql.raw("json_extract(record, '$.state') IN ('pending', 'retry_scheduled')")),
+    index(`${name}_due_idx`).on(sql`COALESCE(json_extract(record, '$.nextAttemptAt'), '')`, t.recordKey).where(sql.raw("json_extract(record, '$.state') IN ('pending', 'retry_scheduled')")),
   ])
   const inboxRecords = recordTable(names.inboxRecords, "processedAt")
   const outboxDeliveryRecords = recordTable(names.outboxDeliveryRecords, "publishedAt")

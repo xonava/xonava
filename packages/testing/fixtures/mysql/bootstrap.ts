@@ -200,11 +200,14 @@ export async function applyMySqlIndexesAndRetentionMigration(pool:Pool):Promise<
 /** Applies 0016 (the job claim-order index and delivery discovery index), guarded the same way as 0015. */
 export async function applyMySqlDispatchIndexesMigration(pool:Pool):Promise<boolean>{return applyGuardedMySqlMigration(pool,"0016_dispatch_indexes.sql")}
 
-async function applyGuardedMySqlMigration(pool:Pool,name:(typeof MYSQL_FIXTURE_MIGRATIONS)[number]):Promise<boolean>{
+/** Applies only the `jobs` statement of 0016 (the claim-order column and key), for isolated databases that hold the jobs table alone. */
+export async function applyMySqlJobClaimOrderMigration(pool:Pool):Promise<boolean>{return applyGuardedMySqlMigration(pool,"0016_dispatch_indexes.sql","jobs")}
+
+async function applyGuardedMySqlMigration(pool:Pool,name:(typeof MYSQL_FIXTURE_MIGRATIONS)[number],onlyTable?:string):Promise<boolean>{
   let applied=false
   for(const statement of await readMySqlMigrationStatements(name)){
     const target=/^(?:ALTER TABLE|INSERT IGNORE INTO) (\w+)/.exec(statement)?.[1]
-    if(target===undefined)continue
+    if(target===undefined||(onlyTable!==undefined&&target!==onlyTable))continue
     const [found]=await pool.query("SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?",[target])
     if((found as unknown[]).length===0)continue
     const added=/ADD (KEY|COLUMN) (\w+)/.exec(statement)

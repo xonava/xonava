@@ -5,7 +5,7 @@ import { DrizzleMySqlJobStore, DrizzleMySqlScheduleStore, DrizzleMySqlWorkflowSt
 import { createJobRegistry, dispatchDueJobs, type JobExecutionContext } from "@xonava/core/execution"
 import { mysqlCertificationUrl } from "./database.js"
 import {
-  applyMySqlByteExactIdentifiersMigration, applyMySqlDurableExecutionAuthorityMigration, applyMySqlJobPartitionHeadIndexMigration, applyMySqlJobScopeKeyMigration,
+  applyMySqlByteExactIdentifiersMigration, applyMySqlDurableExecutionAuthorityMigration, applyMySqlJobPartitionHeadIndexMigration, applyMySqlJobScopeKeyMigration, applyMySqlJobClaimOrderMigration,
   applyMySqlScheduleFailureCountMigration, applyMySqlScheduleNextRunNullableMigration, applyMySqlSchemaVersionMigration, applyMySqlSignalBufferingMigration,
   applyMySqlQuarantineAndRetentionMigration, applyMySqlWorkflowChildrenMigration, applyMySqlWorkflowSignalScopeMigration, readMySqlMigrationStatements,
 } from "../../fixtures/mysql/bootstrap.js"
@@ -45,6 +45,7 @@ describe("MySQL durable execution authority (migration 0010)", () => {
     await applyMySqlScheduleNextRunNullableMigration(pool)
     await applyMySqlJobPartitionHeadIndexMigration(pool)
     await applyMySqlJobScopeKeyMigration(pool)
+    await applyMySqlJobClaimOrderMigration(pool)
     await applyMySqlByteExactIdentifiersMigration(pool)
     await applyMySqlSchemaVersionMigration(pool)
     await applyMySqlScheduleFailureCountMigration(pool)

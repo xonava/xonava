@@ -47,7 +47,7 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column record jsonb [PgJsonb] not null",
     "column revision bigint [PgBigInt53] not null default 0",
     "index inbox_records_processed_idx ((record->>'state'), (record->>'processedAt'))",
-    "index inbox_records_due_idx ((COALESCE(record->>'nextAttemptAt', '')), record_key) where record->>'state' IN ('pending', 'retry_scheduled')",
+    "index inbox_records_due_idx ((COALESCE(record->>'nextAttemptAt', '')), record_key) where record->>'state' = ANY (ARRAY['pending', 'retry_scheduled'])",
   ],
   "jobExecutions": [
     "table job_executions",
@@ -106,7 +106,7 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "index jobs_list_idx (scope, tenant_id, id)",
     "index jobs_list_status_idx (scope, tenant_id, status, id)",
     "index jobs_partition_head_idx (partition_key, scope, tenant_id, status) where partition_key IS NOT NULL",
-    "index jobs_claim_idx (priority, run_at, id) where status IN ('pending', 'retrying', 'running')",
+    "index jobs_claim_idx (priority, run_at, id) where status = ANY (ARRAY['pending', 'retrying', 'running'])",
     "unique jobs_idempotency_uq (idempotency_scope, idempotency_key)",
   ],
   "leaseRecords": [
@@ -121,7 +121,7 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column record jsonb [PgJsonb] not null",
     "column revision bigint [PgBigInt53] not null default 0",
     "index outbox_delivery_records_published_idx ((record->>'state'), (record->>'publishedAt'))",
-    "index outbox_delivery_records_due_idx ((COALESCE(record->>'nextAttemptAt', '')), record_key) where record->>'state' IN ('pending', 'retry_scheduled')",
+    "index outbox_delivery_records_due_idx ((COALESCE(record->>'nextAttemptAt', '')), record_key) where record->>'state' = ANY (ARRAY['pending', 'retry_scheduled'])",
   ],
   "outboxEvents": [
     "table outbox_events",

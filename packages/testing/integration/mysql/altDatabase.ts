@@ -57,6 +57,8 @@ export async function openAltDatabase():Promise<{pool:Pool;database:string;drop:
   }
   // 0014 adds the child workflow linkage columns and keys to the workflows copy (its version row has no table here).
   for(const statement of await readMySqlMigrationStatements("0014_workflow_children.sql"))if(statement.startsWith("ALTER TABLE"))await pool.query(statement.replace("ALTER TABLE workflows",`ALTER TABLE \`${database}\`.\`${altName("workflows")}\``))
+  // 0016 adds the claimable column and its claim-order key to the jobs copy (its atomic_records statement targets a table that is not an alternate one).
+  for(const statement of await readMySqlMigrationStatements("0016_dispatch_indexes.sql"))if(statement.startsWith("ALTER TABLE jobs "))await pool.query(statement.replace("ALTER TABLE jobs",`ALTER TABLE \`${database}\`.\`${altName("jobs")}\``))
   const [failure]=await pool.query("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND COLUMN_NAME='failure'",[database,altName("workflows")])
   if((failure as unknown[]).length===0)await pool.query(`ALTER TABLE \`${database}\`.\`${altName("workflows")}\` ADD failure JSON NULL`)
   return {pool,database,drop:async()=>{try{await pool.query(`DROP DATABASE IF EXISTS \`${database}\``)}finally{await pool.end()}}}

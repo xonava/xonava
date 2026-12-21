@@ -162,7 +162,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     index(`${names.jobs}_list_idx`).on(t.scope, t.tenantId, t.id),
     index(`${names.jobs}_list_status_idx`).on(t.scope, t.tenantId, t.status, t.id),
     index(`${names.jobs}_partition_head_idx`).on(t.partitionKey, t.scope, t.tenantId, t.status).where(sql.raw("partition_key IS NOT NULL")),
-    index(`${names.jobs}_claim_idx`).on(t.priority, t.runAt, t.id).where(sql.raw("status IN ('pending', 'retrying', 'running')")),
+    index(`${names.jobs}_claim_idx`).on(t.priority, t.runAt, t.id).where(sql.raw("status = ANY (ARRAY['pending', 'retrying', 'running'])")),
   ])
 
   const jobExecutions = table(names.jobExecutions, {
@@ -286,10 +286,10 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     recordKey: text("record_key").primaryKey(),
     record: jsonb("record").notNull(),
     revision: bigintNumber("revision").notNull().default(0),
-  }, () => [
+  }, (t) => [
     index(`${name}_${timeField === "processedAt" ? "processed" : "published"}_idx`).on(sql`(record->>'state')`, sql.raw(`(record->>'${timeField}')`)),
     // Due discovery: oldest-due first among the not-yet-terminal states.
-    index(`${name}_due_idx`).on(sql`(COALESCE(record->>'nextAttemptAt', ''))`, sql.raw("record_key")).where(sql.raw("record->>'state' IN ('pending', 'retry_scheduled')")),
+    index(`${name}_due_idx`).on(sql`(COALESCE(record->>'nextAttemptAt', ''))`, t.recordKey).where(sql.raw("record->>'state' = ANY (ARRAY['pending', 'retry_scheduled'])")),
   ])
   const inboxRecords = recordTable(names.inboxRecords, "processedAt")
   const outboxDeliveryRecords = recordTable(names.outboxDeliveryRecords, "publishedAt")

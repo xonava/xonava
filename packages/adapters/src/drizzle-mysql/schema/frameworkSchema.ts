@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm"
-import { bigint, binary, boolean, check, customType, datetime, double, index, int, json, mediumtext, mysqlSchema, mysqlTable, primaryKey, text, unique, varchar } from "drizzle-orm/mysql-core"
+import { bigint, binary, boolean, check, customType, datetime, double, index, int, json, mediumtext, mysqlSchema, mysqlTable, primaryKey, text, tinyint, unique, varchar } from "drizzle-orm/mysql-core"
 import { FRAMEWORK_SCHEMA_VERSION_TABLE } from "../../drizzle-shared/frameworkSchema"
 import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifiers"
 
@@ -184,7 +184,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     recordState: recordField("record_state", "state"),
     recordPublishedAt: recordField("record_published_at", "publishedAt"),
     recordProcessedAt: recordField("record_processed_at", "processedAt"),
-    recordNextAttemptAt: varchar("record_next_attempt_at", { length: 64 }).generatedAlwaysAs(sql.raw("COALESCE(JSON_UNQUOTE(JSON_EXTRACT(record, '$.nextAttemptAt')), '')"), { mode: "virtual" }),
+    recordNextAttemptAt: id("record_next_attempt_at", 64).generatedAlwaysAs(sql.raw("COALESCE(JSON_UNQUOTE(JSON_EXTRACT(record, '$.nextAttemptAt')), '')"), { mode: "virtual" }),
   }, (t) => [
     index(`${names.atomicRecords}_due_idx`).on(t.recordState, t.recordNextAttemptAt, t.recordKey),
     index(`${names.atomicRecords}_published_idx`).on(t.recordState, t.recordPublishedAt),
@@ -286,7 +286,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     completedAt: ms("completed_at"),
     activePartition: id("active_partition", 255).generatedAlwaysAs(sql.raw("CASE WHEN status='running' THEN partition_key ELSE NULL END"), { mode: "stored" }),
     activePartitionTenant: id("active_partition_tenant", 100).generatedAlwaysAs(sql.raw("CASE WHEN status='running' AND partition_key IS NOT NULL THEN COALESCE(tenant_id,scope_key,'') ELSE NULL END"), { mode: "stored" }),
-    claimable: int("claimable").generatedAlwaysAs(sql.raw("status IN ('pending', 'retrying', 'running')"), { mode: "virtual" }),
+    claimable: tinyint("claimable").generatedAlwaysAs(sql.raw("status IN ('pending', 'retrying', 'running')"), { mode: "virtual" }),
   }, (t) => [
     index(`${names.jobs}_claim_idx`).on(t.claimable, t.priority, t.runAt, t.id),
     unique(`${names.jobs}_idempotency_uq`).on(t.idempotencyScope, t.idempotencyKey),
