@@ -15,6 +15,7 @@ export type { ResolveReadPersistence, ResolvedReadPersistence } from "./crudHand
 import { buildCrudIncludeConfig } from "./crudHandlers/includes"
 import { isPublicRouteBinding } from "./crudHandlers/publicRead"
 import { withDurableAbacGuard } from "./durableAbac"
+import { withRequestScopedAbacBundle } from "./requestScopedAbac"
 import type { CrudScopeConfig } from "./createFrameworkWriteHandler"
 
 type SelectableRow = Record<string, unknown>
@@ -161,7 +162,7 @@ function crudOptionsFor(
   protectedFields: readonly string[] | undefined,
 ): CrudOptions<any, any, any, any, any> {
   return {
-    adapterDeps: withDurableAbacGuard(compiled.entity, runtime.adapterDeps),
+    adapterDeps: withDurableAbacGuard(compiled.entity, withRequestScopedAbacBundle(runtime.adapterDeps)),
     requestNormalization: runtime.requestNormalization,
     scope: runtime.scope,
      moduleKey: compiled.moduleKey,
