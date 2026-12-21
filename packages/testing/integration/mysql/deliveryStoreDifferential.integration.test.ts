@@ -6,12 +6,12 @@ import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
 import { createMySqlInboxStore, createMySqlOutboxStore } from "@xonava/adapters/drizzle-mysql"
 import { readMySqlMigrationStatements } from "../../fixtures/mysql/bootstrap.js"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { defineDeliveryConcurrency } from "../shared/deliveryStoreDifferentialConcurrency.js"
 import { defineDeliveryDifferential, defineDeliveryDueScenarios, defineDeliveryPruneScenarios, defineDeliveryRegressions, printCoverage, shiftTimestamps, type DeliveryDriver } from "../shared/deliveryStoreDifferential.js"
 import { defineDeliveryFencing } from "../shared/fencingContracts.js"
 
-const DATABASE = "framework_df_delivery"
+const DATABASE = uniqueMySqlDatabase("delivery")
 
 function databaseUrl(): string {
   const url = new URL(mysqlCertificationUrl())

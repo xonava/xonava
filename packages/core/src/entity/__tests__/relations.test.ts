@@ -69,6 +69,11 @@ describe("include budgets", () => {
     expect(compileIncludeBudget("thing", { maxDepth: 3 })).toEqual({ ...DEFAULT_INCLUDE_BUDGET, maxDepth: 3 })
     expect(Object.isFrozen(compileIncludeBudget("thing", { maxDepth: 3 }))).toBe(true)
     expect(compileIncludeBudget("thing", { maxDepth: undefined } as never)).toEqual(DEFAULT_INCLUDE_BUDGET)
+    expect(compileIncludeBudget("thing", { keysPerQuery: 10, pageSize: 25 })).toEqual({ ...DEFAULT_INCLUDE_BUDGET, keysPerQuery: 10, pageSize: 25 })
+    for (const key of ["keysPerQuery", "pageSize"]) {
+      expect(() => compileIncludeBudget("thing", { [key]: 101 })).toThrow(/exceeds the maximum of 100.*Fix:/)
+      expect(() => compileIncludeBudget("thing", { [key]: 0 })).toThrow(/positive integer.*Fix:/)
+    }
   })
 
   it.each([

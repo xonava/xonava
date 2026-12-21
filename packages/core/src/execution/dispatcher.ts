@@ -813,7 +813,7 @@ function validateDispatcherConfig(config: DispatcherConfig): void {
     }
     if (config.timeoutPolicy.timeoutMs !== undefined) assertTimerDelayWithinLimit("timeoutMs", config.timeoutPolicy.timeoutMs)
   }
-  if (config.concurrency !== undefined && (!Number.isSafeInteger(config.concurrency) || config.concurrency < 1 || config.concurrency > config.claimLimit)) throw new ConfigurationError("concurrency must be an integer from 1 to claimLimit")
+  if (config.concurrency !== undefined && (!Number.isSafeInteger(config.concurrency) || config.concurrency < 1 || config.concurrency > config.claimLimit)) throw new ConfigurationError("concurrency must be an integer from 1 to claimLimit. Fix: set concurrency inside that range, or remove it to run one job at a time.")
   assertAuthorityGapCheckInterval(config.authorityGapCheckIntervalMs, "authorityGapCheckIntervalMs")
   if (config.unknownDefinitionMaxDeferralMs !== undefined && (!Number.isFinite(config.unknownDefinitionMaxDeferralMs) || config.unknownDefinitionMaxDeferralMs < 0)) {
     throw new ConfigurationError("unknownDefinitionMaxDeferralMs must be finite and non-negative")

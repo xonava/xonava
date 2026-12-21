@@ -28,12 +28,13 @@ const jobRow = (overrides: Record<string, unknown> = {}) => ({
   lastError: null, resultPayload: null, metadata: null, partitionKey: null, createdAt: RUN_AT, startedAt: null, completedAt: null, ...overrides,
 })
 
-interface BuildOptions { history?: "best_effort" | "required"; atomic?: (request: Record<string, unknown>) => unknown }
+interface BuildOptions { sweep?: number; history?: "best_effort" | "required"; atomic?: (request: Record<string, unknown>) => unknown }
 function build(handler: ScriptedHandler, options: BuildOptions = {}) {
   const scripted = createScriptedDb("pg", handler, options.atomic ? { atomicJobTransition: options.atomic } : {})
   const store = createDrizzleJobStore(scripted.db as never, {
     jobsTable: jobs, executionsTable: executions,
     ...(options.history ? { executionHistory: options.history } : {}),
+    ...(options.sweep !== undefined ? { deadLetterSweepLimit: options.sweep } : {}),
     columnMap: { jobs: jobColumns as never, executions: execColumns as never },
   })
   return { store, ops: scripted.ops }
@@ -116,8 +117,15 @@ describe("PostgreSQL job store: start", () => {
 
 describe("PostgreSQL job store: dead-lettering an exhausted expired lease in claimDue", () => {
   const expiredRow = (overrides: Record<string, unknown> = {}) => jobRow({ id: "stuck", status: "running", attempts: 3, maxAttempts: 3, leaseOwner: "w-old", claimToken: "tok", leaseExpiresAt: RUN_AT, startedAt: RUN_AT, ...overrides })
-  const sweepHandler = (rows: unknown[], rest: ScriptedHandler = () => affected(1)): ScriptedHandler => (op) => (op.kind === "select" ? (op.limit === 100 ? rows : []) : op.returning ? [] : rest(op))
+  const sweepHandler = (rows: unknown[], rest: ScriptedHandler = () => affected(1)): ScriptedHandler => (op) => (op.kind === "select" ? (op.limit === 100 || op.limit === 7 ? rows : []) : op.returning ? [] : rest(op))
   const claim = (store: ReturnType<typeof build>["store"]) => store.claimDue({ workerId: "w", leaseDurationMs: 1_000, limit: 1, requester: system, now: RUN_AT })
+
+  it("deadLetterSweepLimit sets the sweep size, and a value outside 1 to 1000 is refused at startup with a Fix", async () => {
+    const f = build(sweepHandler([]), { sweep: 7 })
+    await claim(f.store)
+    expect(f.ops[0]).toMatchObject({ kind: "select", limit: 7 })
+    for (const bad of [0, 1001, 1.5, Number.NaN]) expect(() => build(() => [], { sweep: bad })).toThrow(/deadLetterSweepLimit must be a whole number from 1 to 1000 \(default 100\).*Fix:/)
+  })
 
   it("reads at most 100 expired final attempts in the requester's scope before claiming", async () => {
     const f = build(sweepHandler([]))

@@ -2,7 +2,7 @@ import { runAfterHooks, runBeforeHooks } from "./hooks"
 import { assertRequestBoundToOperation, createOperationRunContext, createPostCommitOperationContext, createReadExecutionContext, createMutationOperationContext, createRepresentationContext, createAuthorizationOperationContext, createPreparationOperationContext, type AuthorizationOperationContext, type PostCommitContext } from "./operationContext"
 import type { InternalOperationRunContext } from "./operationRunContext"
 import { runAfterCommitHooks } from "./hooks"
-import { classifyAuditValue, defaultAuditSanitizer, type AuditRecord } from "../events/durability/audit"
+import { resolveAuditValueLimits, sanitizeAuditValue, type AuditRecord } from "../events/durability/audit"
 import type { InteractiveTransactionProvider } from "../persistence/provider"
 import { supportsInteractiveTransactions } from "../persistence/provider"
 import { declaresSavepoints } from "../persistence/savepoint"
@@ -264,7 +264,8 @@ function buildAudit<TInput, TResult>(args: { operation: InternalOperationRunCont
   const config = args.definition.audit
   const actor = args.operation.request?.identity.actor
   if (!config || !actor) return null
-  const sanitize = (value: unknown) => (args.operation.auditSanitizer ?? defaultAuditSanitizer)(classifyAuditValue(value, config.fieldClassification))
+  const limits = resolveAuditValueLimits(config.valueLimits, `Operation ${args.definition.key}`)
+  const sanitize = (value: unknown) => sanitizeAuditValue(value, { sanitizer: args.operation.auditSanitizer, classifications: config.fieldClassification, limits })
   const record: AuditRecord = {
     id: args.operation.services.idGenerator(), occurredAt: args.operation.services.clock.now(), actor,
     action: config.action, resourceType: config.resourceType, resourceId: config.resolveResourceId({ input: args.input, result: args.result }),

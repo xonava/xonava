@@ -9,5 +9,5 @@
       "@xonava/adapters/*": ["../adapters/src/*"]
     }
   },
-  "include": ["src", "tests", "fixtures", "integration", "bench", "benchdb", "crash", "soak", "conformance/guarantees", "v1", "vitest.integration.config.ts", "vitest.conformance.config.ts", "vitest.soak.config.ts"]
+  "include": ["src", "tests", "fixtures", "integration", "scale", "bench", "benchdb", "crash", "soak", "conformance/guarantees", "v1", "vitest.integration.config.ts", "vitest.scale.config.ts", "vitest.conformance.config.ts", "vitest.soak.config.ts"]
 }

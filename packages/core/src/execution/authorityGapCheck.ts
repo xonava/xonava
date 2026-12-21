@@ -5,7 +5,7 @@ export const DEFAULT_AUTHORITY_GAP_CHECK_INTERVAL_MS = 5 * 60 * 1000
 
 /** `0` checks on every tick (the pre-0.9 behaviour); a larger value spaces the checks. */
 export function assertAuthorityGapCheckInterval(value: number | undefined, label: string): void {
-  if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) throw new ConfigurationError(`${label} must be a non-negative integer number of milliseconds (0 checks on every tick)`)
+  if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) throw new ConfigurationError(`${label} must be a non-negative integer number of milliseconds (0 checks on every tick). Fix: set it to 0 or a positive whole number of milliseconds.`)
 }
 
 const lastCheckedAt = new WeakMap<object, Map<string, number>>()

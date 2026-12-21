@@ -106,6 +106,13 @@ describe("executeReadModel join budgets", () => {
     expect(ok.rows).toEqual([])
     await expect(run(50_001)).rejects.toThrow("Read-model indexed row budget exceeded (250000)")
   }, 60_000)
+  it("plan.maxIndexedRows lowers the indexed row budget, and the default stays 250000", async () => {
+    const p = (maxIndexedRows?: number) => plan({ sources: [src("a"), src("b")], joins: [join({ rightSourceKey: "b" })], maxSourceRows: 100, maxOutputRows: 100, ...(maxIndexedRows === undefined ? {} : { maxIndexedRows }) })
+    const run = (maxIndexedRows?: number) => executeReadModel(p(maxIndexedRows), [ex("a", rows({ id: "l", k: 1 })), ex("b", many(10, "b"))])
+    await run()
+    await run(10)
+    await expect(run(9)).rejects.toThrow("Read-model indexed row budget exceeded (9)")
+  })
   it("rejects expansion beyond maxExpansion or beyond one match unless one-to-many", async () => {
     const two = [ex("a", rows({ id: "l", k: 1 })), ex("b", rows({ id: "r1", k: 1 }, { id: "r2", k: 1 }))]
     const m = "Read-model join expansion budget exceeded"

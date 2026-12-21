@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { MAX_AUDIT_VALUE_DEPTH, buildAuditRecord, classifyAuditValue, defaultAuditSanitizer } from "../audit"
+import { MAX_AUDIT_VALUE_DEPTH, MAX_AUDIT_VALUE_NODES_CEILING, MAX_AUDIT_VALUE_DEPTH_CEILING, buildAuditRecord, classifyAuditValue, defaultAuditSanitizer, resolveAuditValueLimits, sanitizeAuditValue } from "../audit"
 
 describe("audit port coverage paths", () => {
   it("sanitizes sensitive keys, scalar values, arrays, and nested objects", () => {
@@ -56,5 +56,40 @@ describe("audit port coverage paths", () => {
     Object.defineProperty(accessor, "secret", { enumerable: true, get() { reads += 1; return "value" } })
     expect(defaultAuditSanitizer(accessor)).toEqual({ secret: "[redacted]" })
     expect(reads).toBe(0)
+  })
+})
+
+describe("audit valueLimits", () => {
+  const wide = { items: Array.from({ length: 20 }, (_, index) => index) }
+  it("defaults to today's limits, frozen", () => {
+    expect(resolveAuditValueLimits(undefined, "Op")).toEqual({ maxNodes: 10_000, maxDepth: 64 })
+    expect(resolveAuditValueLimits({}, "Op")).toEqual({ maxNodes: 10_000, maxDepth: 64 })
+    expect(Object.isFrozen(resolveAuditValueLimits({ maxNodes: 5 }, "Op"))).toBe(true)
+  })
+  it("refuses a bad value at definition time with a Fix", () => {
+    for (const bad of [{ maxNodes: 0 }, { maxNodes: MAX_AUDIT_VALUE_NODES_CEILING + 1 }, { maxDepth: 1.5 }, { maxDepth: MAX_AUDIT_VALUE_DEPTH_CEILING + 1 }, { maxDepth: Number.NaN }]) {
+      expect(() => resolveAuditValueLimits(bad, "Operation x")).toThrow(/Operation x audit value limit max(Nodes|Depth) must be a whole number from 1 to \d+\. Fix: set valueLimits\./)
+    }
+    expect(() => resolveAuditValueLimits({ maxNode: 5 } as never, "Op")).toThrow(/unknown audit value limit "maxNode".*Fix:/)
+    expect(() => resolveAuditValueLimits([] as never, "Op")).toThrow(/not an object.*Fix:/)
+    expect(() => resolveAuditValueLimits(null as never, "Op")).toThrow(/not an object.*Fix:/)
+    expect(resolveAuditValueLimits({ maxNodes: MAX_AUDIT_VALUE_NODES_CEILING, maxDepth: MAX_AUDIT_VALUE_DEPTH_CEILING }, "Op")).toEqual({ maxNodes: 100_000, maxDepth: 256 })
+  })
+  it("truncates at the configured node count and depth, in both the classify and sanitize passes", () => {
+    const limits = resolveAuditValueLimits({ maxNodes: 5 }, "Op")
+    expect(defaultAuditSanitizer(wide, limits)).toEqual({ items: [0, 1, 2, "[truncated]"] })
+    expect(defaultAuditSanitizer(wide)).toEqual(wide)
+    const deep = { a: { b: { c: 1 } } }
+    expect(defaultAuditSanitizer(deep, resolveAuditValueLimits({ maxDepth: 1 }, "Op"))).toEqual({ a: { b: "[truncated]" } })
+    expect(classifyAuditValue(deep, { a: "include" }, resolveAuditValueLimits({ maxDepth: 1 }, "Op"))).toEqual({ a: { b: "[truncated]" } })
+  })
+  it("sanitizeAuditValue applies the limits to the default sanitizer and leaves an app sanitizer in charge", () => {
+    const limits = resolveAuditValueLimits({ maxNodes: 2 }, "Op")
+    const viaDefault = sanitizeAuditValue(wide, { limits })
+    expect(viaDefault).toEqual({ items: ["[truncated]"] })
+    expect(sanitizeAuditValue(wide, { sanitizer: defaultAuditSanitizer, limits })).toEqual(viaDefault)
+    const own = (value: unknown) => ({ seen: value })
+    expect(sanitizeAuditValue(wide, { sanitizer: own, limits })).toEqual({ seen: wide })
+    expect(sanitizeAuditValue({ secret: "x", keep: 1 }, { sanitizer: own, classifications: { secret: "omit" } })).toEqual({ seen: { keep: 1 } })
   })
 })

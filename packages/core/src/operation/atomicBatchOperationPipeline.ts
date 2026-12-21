@@ -3,7 +3,7 @@ import { runAfterCommitHooks } from "./hooks"
 import { assertRequestBoundToOperation, captureOperationExecutionAuthority, createAuthorizationOperationContext, createPreparationOperationContext, createPostCommitOperationContext, createRepresentationContext, type PostCommitContext } from "./operationContext"
 import type { InternalOperationRunContext } from "./operationRunContext"
 import type { AtomicBatchOperationDefinition, AtomicBatchPreparationContext } from "./operationDefinition"
-import { classifyAuditValue, defaultAuditSanitizer } from "../events/durability/audit"
+import { resolveAuditValueLimits, sanitizeAuditValue } from "../events/durability/audit"
 import { requireRuntimeCapability } from "../bootstrap/runtimeCapabilities"
 import type { AtomicBatchItem, AtomicBatchItemResult, AtomicBatchPlan, AtomicBatchProvider, TenantScopedAtomicBatchPlan, TenantScopedAtomicBatchProvider } from "../persistence/provider"
 import { isTenantScopedPersistenceProvider, supportsAtomicBatch, supportsTenantScopedAtomicBatch } from "../persistence/provider"
@@ -122,7 +122,8 @@ export async function runAtomicBatchOperation<TInput, TResult, TCommand>(args: {
       const audit = args.definition.audit
       const actor = operation.request?.identity.actor
       if (actor) {
-        const sanitize = (value: unknown) => (operation.auditSanitizer ?? defaultAuditSanitizer)(classifyAuditValue(value, audit.fieldClassification))
+        const limits = resolveAuditValueLimits(audit.valueLimits, `Operation ${args.definition.key}`)
+        const sanitize = (value: unknown) => sanitizeAuditValue(value, { sanitizer: operation.auditSanitizer, classifications: audit.fieldClassification, limits })
         const record = {
           id: operation.services.idGenerator(),
           occurredAt: operation.services.clock.now(),

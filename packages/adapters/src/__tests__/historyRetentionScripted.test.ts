@@ -28,6 +28,15 @@ describe("PostgreSQL history retention", () => {
     expect(sql).toContain("p.status NOT IN ('succeeded','failed','cancelled','compensation_failed')")
     expect(sql).toContain("NOT EXISTS (SELECT 1 FROM s1.workflows c WHERE c.parent_id = q.id)")
     expect(sql).toContain("ORDER BY q.updated_at, q.id LIMIT $2")
+    // The cutoff is compared with now(): a stable function an index condition can use (clock_timestamp() is volatile and cannot).
+    expect(sql).toContain("q.updated_at < now() - ($1 * interval '1 millisecond')")
+    expect(sql).not.toContain("clock_timestamp")
+    // One ordered, limited read per finished status, so a batch reads about its size; the picked ids are locked by primary key.
+    expect(sql.match(/ UNION ALL /g)).toHaveLength(3)
+    expect(sql.match(/ORDER BY q\.updated_at, q\.id LIMIT \$2/g)).toHaveLength(4)
+    expect(sql).toContain("WITH picked AS MATERIALIZED (SELECT l.id FROM s1.workflows l WHERE l.id IN (SELECT u.id FROM (")
+    expect(sql).toContain("DELETE FROM s1.workflows w USING picked WHERE w.id = picked.id")
+    expect(sql).not.toContain("parent_id IS NULL OR")
     expect(sql).toContain("SELECT count(*)::int AS deleted FROM gone")
   })
   it("reports zero deleted when the statement returns no row", async () => {

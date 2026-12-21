@@ -1,0 +1,91 @@
+import mysql from "mysql2/promise"
+import { afterAll, beforeAll } from "vitest"
+import { drizzle } from "drizzle-orm/mysql2"
+import { int, mysqlTable, varchar } from "drizzle-orm/mysql-core"
+import {
+  DrizzleMySqlJobStore, DrizzleMySqlScheduleStore, DrizzleMySqlWorkflowStore, createDrizzleMySqlAuditRetention, createDrizzleMySqlOutboxTableRetention, createDrizzleMySqlPersistenceProvider,
+  createMySqlFullTextSearchPort, createMySqlInboxStore, createMySqlOutboxStore, mySqlFullTextIndexSql, mySqlPrefixSearchIndexSql, mysqlCursorSortIndexSql,
+} from "@xonava/adapters/drizzle-mysql"
+import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
+import { applyShippedMySqlMigrations } from "../integration/mysql/frameworkMigrations.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "../integration/mysql/database.js"
+import { recordMySqlPool } from "./recorders.js"
+import { seedScaleTables } from "./seedAll.js"
+import { buildScenarios, scaleItemDescriptor, scaleSizes } from "./scenarios.js"
+import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
+import type { SeedDialect } from "./seed.js"
+
+const DATABASE = uniqueMySqlDatabase("scale")
+const sizes = scaleSizes()
+const databaseUrl = () => { const url = new URL(mysqlCertificationUrl()); url.pathname = `/${DATABASE}`; return url.toString() }
+const admin = mysql.createPool({ uri: mysqlCertificationUrl(), connectionLimit: 2 })
+const pool = mysql.createPool({ uri: databaseUrl(), connectionLimit: 8, timezone: "Z" })
+const planner = mysql.createPool({ uri: databaseUrl(), connectionLimit: 2, timezone: "Z" })
+const statements: ScaleStatement[] = []
+recordMySqlPool(pool, statements)
+
+const items = mysqlTable("scale_items", { id: varchar("id", { length: 100 }).primaryKey(), grp: varchar("grp", { length: 100 }).notNull(), seq: int("seq").notNull(), name: varchar("name", { length: 255 }).notNull() })
+const docs = mysqlTable("scale_docs", { id: varchar("id", { length: 100 }).primaryKey(), tenantId: varchar("tenant_id", { length: 100 }).notNull(), title: varchar("title", { length: 200 }).notNull(), body: varchar("body", { length: 400 }).notNull() })
+const docsEntity = { definition: { name: "doc" }, table: docs, columnMap: { id: docs.id, tenantId: docs.tenantId, title: docs.title, body: docs.body } }
+const itemsEntity = { definition: { name: "scaleItem", pagination: { strategy: "cursor", uniqueFields: ["id"] } }, table: items, columnMap: { id: items.id, grp: items.grp, seq: items.seq, name: items.name } }
+const schema = createMySqlFrameworkSchema()
+const fillers: Record<string, string> = { varchar: "'x'", text: "'x'", mediumtext: "'x'", longtext: "'x'", int: "0", bigint: "0", smallint: "0", tinyint: "0", double: "0", datetime: "UTC_TIMESTAMP(3)", json: "CAST('{}' AS JSON)" }
+const big = new Set(["jobs", "schedules", "workflows", "audit", "outbox", "atomic_records", "scale_items", "scale_docs"])
+
+const dialect: SeedDialect = {
+  run: async (sql) => {
+    const connection = await planner.getConnection()
+    try { await connection.query("SET SESSION cte_max_recursion_depth = 100000000"); await connection.query(sql) } finally { connection.release() }
+  },
+  requiredColumns: async (table) => ((await planner.query(
+    "SELECT COLUMN_NAME AS name, DATA_TYPE AS type FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND IS_NULLABLE = 'NO' AND COLUMN_DEFAULT IS NULL AND EXTRA NOT LIKE '%GENERATED%' AND EXTRA NOT LIKE '%auto_increment%'",
+    [table],
+  ))[0] as { name: string; type: string }[]),
+  filler: (type) => fillers[type] ?? "'x'",
+  series: (n) => `FROM (WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < ${n}) SELECT i FROM s) AS g`,
+  ts: (secs) => `(UTC_TIMESTAMP(3) + INTERVAL (${secs}) SECOND)`,
+  iso: (secs) => { const at = `(UTC_TIMESTAMP(3) + INTERVAL (${secs}) SECOND)`; return `CONCAT(DATE_FORMAT(${at}, '%Y-%m-%dT%H:%i:%s'), '.', LPAD(FLOOR(MICROSECOND(${at}) / 1000), 3, '0'), 'Z')` },
+  cat: (...parts) => `CONCAT(${parts.join(", ")})`,
+  pad: (expr, width) => `LPAD(${expr}, ${width}, '0')`,
+  json: (expr) => `CAST(${expr} AS JSON)`,
+}
+
+async function explain(statement: ScaleStatement, allowIndexWalk: boolean): Promise<PlanVerdict> {
+  const rows = (await planner.query(`EXPLAIN ${statement.sql}`, [...statement.params]))[0] as { table: string | null; type: string | null; key: string | null; rows: number | null }[]
+  const bounded = /\blimit\b/i.test(statement.sql)
+  const fullScans = rows
+    .filter((row) => row.table !== null && big.has(row.table) && (row.type === "ALL" || (row.type === "index" && !bounded && !allowIndexWalk)))
+    .map((row) => `${row.type} scan of ${row.table}`)
+  return { fullScans, plan: rows.map((row) => `${row.table} type=${row.type} key=${row.key} rows=${row.rows}`).join("\n") }
+}
+
+const jobStore = new DrizzleMySqlJobStore(pool, { executionHistory: "required" })
+const outbox = createMySqlOutboxStore(pool)
+
+beforeAll(async () => {
+  await admin.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``)
+  await admin.query(`CREATE DATABASE \`${DATABASE}\` CHARACTER SET utf8mb4`)
+  await applyShippedMySqlMigrations(planner)
+  await planner.query("CREATE TABLE scale_items (id VARCHAR(100) PRIMARY KEY, grp VARCHAR(100) NOT NULL, seq INT NOT NULL, name VARCHAR(255) NOT NULL) ENGINE=InnoDB")
+  await planner.query("CREATE TABLE scale_docs (id VARCHAR(100) PRIMARY KEY, tenant_id VARCHAR(100) NOT NULL, title VARCHAR(200) NOT NULL, body VARCHAR(400) NOT NULL) ENGINE=InnoDB")
+  await planner.query("CREATE INDEX scale_items_grp_seq_idx ON scale_items (grp, seq, id)")
+  await planner.query("CREATE INDEX scale_items_seq_idx ON scale_items (seq, id)")
+  await planner.query("CREATE UNIQUE INDEX scale_items_name_uq ON scale_items (name)")
+  for (const statement of [...mysqlCursorSortIndexSql(itemsEntity as never), ...mySqlPrefixSearchIndexSql(itemsEntity as never, { fields: ["name"] }), ...mySqlFullTextIndexSql(docsEntity as never, { fields: ["title", "body"] })]) await planner.query(statement)
+  await seedScaleTables(dialect, { jobs: "jobs", schedules: "schedules", workflows: "workflows", workflowUpdatedAt: "updated_at", audit: "audit", outboxEvents: "outbox", items: "scale_items", docs: "scale_docs", outboxRecords: "atomic_records", inboxRecords: null }, sizes)
+  for (const table of big) await planner.query(`ANALYZE TABLE ${table}`)
+})
+afterAll(async () => { await pool.end(); await planner.end(); if (!process.env.SCALE_KEEP) await admin.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``); await admin.end() })
+
+const scenarios = buildScenarios({
+  provider: () => createDrizzleMySqlPersistenceProvider({ db: drizzle(pool) as never, registry: { get: (name: string) => name === scaleItemDescriptor.name ? itemsEntity : undefined } as never }),
+  jobs: jobStore as never,
+  schedules: new DrizzleMySqlScheduleStore(pool) as never,
+  workflows: new DrizzleMySqlWorkflowStore(pool) as never,
+  outbox: outbox as never,
+  inbox: createMySqlInboxStore(pool) as never,
+  auditRetention: createDrizzleMySqlAuditRetention(drizzle(pool) as never, schema.audit),
+  outboxTableRetention: createDrizzleMySqlOutboxTableRetention(drizzle(pool) as never, schema.outbox, { delivery: outbox as never }),
+  fullText: createMySqlFullTextSearchPort(drizzle(pool) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
+})
+defineScaleSuite({ label: "mysql", recorded: () => statements, clear: () => { statements.length = 0 }, explain }, scenarios, sizes.jobs)

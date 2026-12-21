@@ -1,12 +1,12 @@
 import { ConfigurationError, ValidationError } from "../domain/errors"
 import type { IoContext } from "../operation/deadline"
 import type { IncludeNode, IncludePlan } from "./includePlan"
-import { type RelationTargetDefinition } from "./relations"
+import type { RelationTargetDefinition } from "./relations"
 
 /** One page of a batched lookup the reader is asked to run against an included entity. */
 export interface IncludeReadRequest {
   readonly node: IncludeNode
-  /** Distinct, non-null key values to match against `node.targetKey`. At most the entity's `keysPerQuery` include limit (100 by default). */
+  /** Distinct, non-null key values to match against `node.targetKey`. At most the entity's `includeLimits.keysPerQuery` (default `INCLUDE_KEYS_PER_QUERY`). */
   readonly keys: readonly unknown[]
   /** 1-based page of the keyed result, ordered by the target's primary key. */
   readonly page: number
@@ -44,7 +44,7 @@ export interface AuthorizedIncludeReader {
   readPage(request: IncludeReadRequest): Promise<IncludeReadPage>
 }
 
-export { INCLUDE_PAGE_SIZE } from "./relations"
+export const INCLUDE_PAGE_SIZE = 100
 
 type Row = Readonly<Record<string, unknown>>
 

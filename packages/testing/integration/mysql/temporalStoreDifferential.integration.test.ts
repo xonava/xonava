@@ -2,13 +2,13 @@ import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
 import { DrizzleMySqlTemporalHistoryStore, mysqlTemporalSchemaSql } from "@xonava/adapters/drizzle-mysql"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import {
   defineConcurrentAppends, defineConcurrentLifecycle, defineSnapshotEquivalence, defineTemporalDifferential, type TemporalStoreDifferentialDriver,
 } from "../shared/temporalStoreDifferential.js"
 import type { Kind, State } from "../shared/temporalStoreDifferentialModel.js"
 
-const DATABASE = "framework_df_temporal"
+const DATABASE = uniqueMySqlDatabase("temporal")
 
 function databaseUrl(): string {
   const url = new URL(mysqlCertificationUrl())

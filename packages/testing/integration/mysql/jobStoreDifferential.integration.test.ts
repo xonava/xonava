@@ -5,7 +5,7 @@ import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
 import { afterAll, beforeAll, describe } from "vitest"
 import { DrizzleMySqlJobStore } from "@xonava/adapters/drizzle-mysql"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { applyMySqlByteExactIdentifiersMigration } from "../../fixtures/mysql/bootstrap.js"
 import { applyMySqlJobScopeKeyMigration, applyMySqlJobClaimOrderMigration } from "../../fixtures/mysql/bootstrap.js"
 import { defineConcurrentLinearizability, defineConcurrentStorm, defineDispatcherAgainstStore } from "../shared/jobStoreDifferentialConcurrency.js"
@@ -19,7 +19,7 @@ async function retryDeadlock<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-const DATABASE = "framework_df_jobs"
+const DATABASE = uniqueMySqlDatabase("jobs")
 const ms = (value: unknown): number | null => (value === null || value === undefined ? null : new Date(value as string).getTime())
 
 function databaseUrl(): string {

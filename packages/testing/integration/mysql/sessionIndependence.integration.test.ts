@@ -8,7 +8,7 @@ import { Predicate, encodeExecutionScopeId, type PredicateNode } from "@xonava/c
 import { DrizzleMySqlJobStore, DrizzleMySqlScheduleStore, compileDrizzlePredicate, createDrizzleMySqlIdempotencyStore, createMySqlLeaseStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlIdempotency } from "../../fixtures/mysql/schema.js"
 import { bootstrapMySqlFixture } from "../../fixtures/mysql/bootstrap.js"
-import { mysqlCertificationUrl } from "./database.js"
+import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 
 /**
  * The framework's MySQL SQL does not depend on the session `time_zone`: every pooled connection below runs in a non-UTC zone (set
@@ -17,7 +17,7 @@ import { mysqlCertificationUrl } from "./database.js"
  * as in UTC. With CURRENT_TIMESTAMP(3) the lease, job, schedule and idempotency scenarios failed by the zone offset. The driver is
  * `timezone: "Z"`, which is what a deployment binding JavaScript instants as UTC uses.
  */
-const DATABASE = "framework_session_independence"
+const DATABASE = uniqueMySqlDatabase("session_independence")
 const SECOND = 1000
 const HOUR = 3600 * SECOND
 const DAY = 24 * HOUR

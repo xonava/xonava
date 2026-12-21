@@ -341,6 +341,13 @@ None at present.
 - **`includeLimits.keysPerQuery` and `includeLimits.pageSize`** (default and ceiling 100, the repository's limits) set the keys per `in` lookup and the related rows per page; lower values send more, smaller statements, each counted in `maxQueries`.
 - **Not done in 0.9.** (1) Request bodies are still parsed before authentication, because the CSRF and body-check order is specified and tested (TM8) and moving it changes which error a refused caller sees; it needs a decision on that order. (2) MySQL create, update and claims keep their read-backs and per-row statements (no `RETURNING`), and the D1 and MySQL schedule claims keep their statement counts. (3) Canonical JSON still takes its passes.
 
+### Settings (0.9)
+
+- **One reference table.** Every performance setting, its default, where it is set and what it bounds is in [performance settings](reference/performance-settings.md). A setting that is not set changes nothing, and a bad value fails when the entity, operation, store or adapter is built, with a `Fix:` message.
+- **New settings:** `includeLimits.keysPerQuery` and `pageSize` (lower only: the ceiling is the repository's own limit), `audit.valueLimits` (`maxNodes`, `maxDepth`) on an entity or operation, read-model `maxIndexedRows` (lower only), `deadLetterSweepLimit` on the three job stores, `deliveryCheckConcurrency` on outbox table retention, `sweepBatch` on `InMemoryCacheAdapter` and `InMemoryRateLimitStore`, and `maxTagMembers` on `KvCacheAdapter`.
+- **Fixed on purpose.** Canonical JSON limits (part of the format version), cache key, tag and part limits (backing stores cap keys themselves), the authorization snapshot and definition node caps (a fail-closed guard), and the predicate evaluation depth. The table lists each with its reason.
+- **Audit truncation is silent.** A value past `audit.valueLimits` becomes `"[truncated]"`, as it always did past the old fixed limits; raising the limits makes the record larger, so size the audit table for it.
+
 ### Cache (0.9)
 
 - **Single-flight is per process.** One `CacheService` per adapter and mode serves every CRUD read and invalidation, so concurrent misses of one key in one process run one resolver. Different processes still each resolve a miss; it is an optimization, never a correctness mechanism.

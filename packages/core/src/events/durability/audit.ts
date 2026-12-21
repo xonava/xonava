@@ -11,6 +11,38 @@ export type AuditFieldClassifications = Record<string, AuditFieldClassification>
 const SENSITIVE_AUDIT_KEYS = /(?:address|api.?key|auth|birth|card|clinical|diagnos|email|name|note|password|patient|phone|secret|ssn|symptom|token|medical|\bmrn\b)/i
 export const MAX_AUDIT_VALUE_DEPTH = 64
 export const MAX_AUDIT_VALUE_NODES = 10_000
+/** Safety ceilings for `valueLimits`: past these the transform's own cost is no longer bounded in practice. */
+export const MAX_AUDIT_VALUE_NODES_CEILING = 100_000
+export const MAX_AUDIT_VALUE_DEPTH_CEILING = 256
+
+/** How much of a before/after value one audit record keeps; the rest becomes `"[truncated]"`. Both default to today's limits. */
+export interface AuditValueLimits {
+  maxNodes?: number
+  maxDepth?: number
+}
+
+export interface ResolvedAuditValueLimits {
+  readonly maxNodes: number
+  readonly maxDepth: number
+}
+
+const DEFAULT_AUDIT_VALUE_LIMITS: ResolvedAuditValueLimits = Object.freeze({ maxNodes: MAX_AUDIT_VALUE_NODES, maxDepth: MAX_AUDIT_VALUE_DEPTH })
+
+/** Validates `valueLimits` once (at definition time) and returns frozen limits with the defaults filled in. */
+export function resolveAuditValueLimits(limits: AuditValueLimits | undefined, owner: string): ResolvedAuditValueLimits {
+  if (limits === undefined) return DEFAULT_AUDIT_VALUE_LIMITS
+  if (limits === null || typeof limits !== "object" || Array.isArray(limits)) throw new ConfigurationError(`${owner} has an audit valueLimits value that is not an object. Fix: declare valueLimits as { maxNodes, maxDepth }.`)
+  const checks = [["maxNodes", MAX_AUDIT_VALUE_NODES_CEILING], ["maxDepth", MAX_AUDIT_VALUE_DEPTH_CEILING]] as const
+  for (const key of Object.keys(limits)) if (!checks.some(([name]) => name === key)) throw new ConfigurationError(`${owner} declares unknown audit value limit "${key}". Fix: use maxNodes and maxDepth only.`)
+  const resolved = { ...DEFAULT_AUDIT_VALUE_LIMITS } as { maxNodes: number; maxDepth: number }
+  for (const [key, ceiling] of checks) {
+    const value = limits[key]
+    if (value === undefined) continue
+    if (!Number.isSafeInteger(value) || value < 1 || value > ceiling) throw new ConfigurationError(`${owner} audit value limit ${key} must be a whole number from 1 to ${ceiling}. Fix: set valueLimits.${key} inside that range.`)
+    resolved[key] = value
+  }
+  return Object.freeze(resolved)
+}
 
 type AuditTransformMode = "sanitize" | "classify"
 
@@ -18,12 +50,14 @@ function boundedAuditTransform(
   value: unknown,
   mode: AuditTransformMode,
   classifications?: AuditFieldClassifications,
+  limits: ResolvedAuditValueLimits = DEFAULT_AUDIT_VALUE_LIMITS,
 ): unknown {
+  const { maxNodes, maxDepth } = limits
   let nodes = 0
   const ancestors = new WeakSet<object>()
 
   const transform = (current: unknown, depth: number): unknown => {
-    if (depth > MAX_AUDIT_VALUE_DEPTH || ++nodes > MAX_AUDIT_VALUE_NODES) return "[truncated]"
+    if (depth > maxDepth || ++nodes > maxNodes) return "[truncated]"
     if (typeof current === "string") return mode === "sanitize" ? redactSensitiveText(current) : current
     if (current === null || typeof current !== "object") return current
     if (ancestors.has(current)) return "[circular]"
@@ -33,7 +67,7 @@ function boundedAuditTransform(
       if (Array.isArray(current)) {
         const result: unknown[] = []
         for (let index = 0; index < current.length; index += 1) {
-          if (nodes >= MAX_AUDIT_VALUE_NODES) {
+          if (nodes >= maxNodes) {
             result.push("[truncated]")
             break
           }
@@ -46,7 +80,7 @@ function boundedAuditTransform(
       const result: Record<string, unknown> = Object.create(null)
       for (const key in current) {
         if (!Object.hasOwn(current, key)) continue
-        if (nodes >= MAX_AUDIT_VALUE_NODES) {
+        if (nodes >= maxNodes) {
           result.__truncated__ = "[truncated]"
           break
         }
@@ -73,14 +107,23 @@ function boundedAuditTransform(
 }
 
 /** Conservative fallback used when an operation has not supplied an app policy. */
-export function defaultAuditSanitizer(value: unknown): unknown {
-  return boundedAuditTransform(value, "sanitize")
+export function defaultAuditSanitizer(value: unknown, limits?: ResolvedAuditValueLimits): unknown {
+  return boundedAuditTransform(value, "sanitize", undefined, limits)
 }
 
 /** Applies explicit schema policy before heuristic redaction. Omission is structural and wins. */
-export function classifyAuditValue(value: unknown, classifications?: AuditFieldClassifications): unknown {
+export function classifyAuditValue(value: unknown, classifications?: AuditFieldClassifications, limits?: ResolvedAuditValueLimits): unknown {
   if (!classifications || !value || typeof value !== "object") return value
-  return boundedAuditTransform(value, "classify", classifications)
+  return boundedAuditTransform(value, "classify", classifications, limits)
+}
+
+/**
+ * The one path both operation pipelines use: schema classification, then the operation's sanitizer. The framework's default
+ * sanitizer honours `valueLimits`; an app-supplied sanitizer receives the classified value and owns its own bounds.
+ */
+export function sanitizeAuditValue(value: unknown, args: { sanitizer?: AuditSanitizer | undefined; classifications?: AuditFieldClassifications | undefined; limits?: ResolvedAuditValueLimits | undefined }): unknown {
+  const classified = classifyAuditValue(value, args.classifications, args.limits)
+  return args.sanitizer === undefined || args.sanitizer === defaultAuditSanitizer ? defaultAuditSanitizer(classified, args.limits) : args.sanitizer(classified)
 }
 
 export interface AuditRecord {
