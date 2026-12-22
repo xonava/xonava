@@ -52,6 +52,8 @@ describe("admission", () => {
     expect(overload.stats()).toMatchObject({ inFlight: 0, essentialInFlight: 0 })
     const essentialOnly = await occupy(overload, 3, "/pay")
     expect(overload.stats()).toMatchObject({ inFlight: 3, essentialInFlight: 3 })
+    // Every slot is taken by essential work: a normal request is refused, not an error.
+    expect((await overload.handle(request(), ok)).status).toBe(503)
     await essentialOnly()
   })
 
@@ -90,6 +92,7 @@ describe("admission", () => {
   it.each([
     ["more callers than allowed", () => 3, 503],
     ["as many as allowed", () => 2, 200],
+    ["nobody waiting", () => 0, 200],
     ["a probe that throws", () => { throw new Error("pool closed") }, 503],
     ["a probe that answers nonsense", () => Number.NaN, 503],
     ["a negative answer", () => -1, 503],
@@ -102,6 +105,15 @@ describe("admission", () => {
   it("admits an essential request while the database is waited on", async () => {
     const overload = createOverloadProtection({ maxInFlight: 5, databaseWaiting: () => 9, maxDatabaseWaiting: 0, isEssential: () => true })
     expect((await overload.handle(request(), ok)).status).toBe(200)
+  })
+
+  it("labels the refusal of an essential request", async () => {
+    const emit = vi.fn()
+    const overload = createOverloadProtection({ maxInFlight: 1, isEssential: () => true, telemetry: { emit } })
+    const release = await occupy(overload, 1)
+    await overload.handle(request(), ok)
+    expect(emit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ attributes: { reason: "in_flight", priority: "essential", inFlight: 1 } }))
+    await release()
   })
 
   it("reports each refusal with bounded attributes", async () => {
@@ -256,5 +268,6 @@ describe("wiring and settings", () => {
     ["a negative waiting limit", { maxInFlight: 1, databaseWaiting: () => 0, maxDatabaseWaiting: -1 }],
   ])("refuses %s", (_name, options) => {
     expect(() => createOverloadProtection(options)).toThrow(ConfigurationError)
+    expect(() => createOverloadProtection(options)).toThrow(/^Overload protection \w+.*Fix: /)
   })
 })
