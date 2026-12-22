@@ -3,7 +3,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import mysql from "mysql2/promise"
 import type { Pool, RowDataPacket } from "mysql2/promise"
-import { afterAll, beforeAll, describe } from "vitest"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { DrizzleMySqlJobStore } from "@xonava/adapters/drizzle-mysql"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { applyMySqlByteExactIdentifiersMigration } from "../../fixtures/mysql/bootstrap.js"
@@ -21,6 +21,7 @@ async function retryDeadlock<T>(run: () => Promise<T>): Promise<T> {
 }
 
 const DATABASE = uniqueMySqlDatabase("jobs")
+const SYSTEM = { scope: "system", actorId: "it" } as const
 const ms = (value: unknown): number | null => (value === null || value === undefined ? null : new Date(value as string).getTime())
 
 function databaseUrl(): string {
@@ -76,6 +77,38 @@ describe("MySQL job store differential", () => {
     const admin = mysql.createPool({ uri: mysqlCertificationUrl(), connectionLimit: 2 })
     await admin.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``)
     await admin.end()
+  })
+
+  it("two claims that overlap after the dead-letter sweep do not deadlock (mysql)", async () => {
+    await driverFor("best_effort").reset()
+    const plain = new DrizzleMySqlJobStore(pool)
+    for (let index = 0; index < 4; index++) await plain.enqueue({ requester: SYSTEM, job: { jobType: "sweep", jobVersion: 1, payload: {}, executionScope: { kind: "system", systemKey: "framework" } } })
+    // Both claims are held after their sweep until both have run it, which is when a locking sweep made them hold the same index gap.
+    let arrived = 0, rollbacks = 0
+    let open!: () => void
+    const both = new Promise<void>((resolve) => { open = resolve })
+    const store = new DrizzleMySqlJobStore({
+      query: pool.query.bind(pool),
+      getConnection: async () => {
+        const connection = await pool.getConnection()
+        let held = false
+        return new Proxy(connection, {
+          get: (target, key) => {
+            if (key === "rollback") return async () => { rollbacks++; await target.rollback() }
+            if (key === "query") return async (sql: string, params: unknown[]) => {
+              const result = await target.query(sql, params)
+              if (!held && sql.includes("attempt>=max_attempts")) { held = true; if (++arrived === 2) open(); await both }
+              return result
+            }
+            const value = Reflect.get(target, key) as unknown
+            return typeof value === "function" ? value.bind(target) : value
+          },
+        })
+      },
+    })
+    const claims = await Promise.all(["w1", "w2"].map((workerId) => store.claimDue({ limit: 2, workerId, leaseDurationMs: 60_000, requester: SYSTEM })))
+    expect(rollbacks).toBe(0)
+    expect(new Set(claims.flat().map((job) => job.id)).size).toBe(4)
   })
 
   defineJobFencing("mysql", driverFor("best_effort"))

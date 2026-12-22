@@ -202,7 +202,10 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
    * are returned and written after the claim commits.
    */
   private async deadLetterExhaustedLeases(connection:PoolConnection,auth:{sql:string;params:unknown[]}):Promise<HistoryRow[]>{
-    const [rows]=await connection.query<Row[]>(`SELECT id,attempt,worker_id FROM ${this.t.jobs} WHERE ${auth.sql} AND status='running' AND attempt>=max_attempts AND lease_expires_at<UTC_TIMESTAMP(3) LIMIT ? FOR UPDATE SKIP LOCKED`,[...auth.params,this.deadLetterSweepLimit])
+    const exhausted=`${auth.sql} AND status='running' AND attempt>=max_attempts AND lease_expires_at<UTC_TIMESTAMP(3)`
+    const [found]=await connection.query<Row[]>(`SELECT id,attempt,worker_id FROM ${this.t.jobs} WHERE ${exhausted} LIMIT ?`,[...auth.params,this.deadLetterSweepLimit])
+    if(found.length===0)return []
+    const [rows]=await connection.query<Row[]>(`SELECT id,attempt,worker_id FROM ${this.t.jobs} WHERE id IN (?) AND ${exhausted} FOR UPDATE SKIP LOCKED`,[found.map(row=>String(row.id)),...auth.params])
     const deferred:HistoryRow[]=[]
     for(const row of rows){
       const history:HistoryRow={id:uuidv7(),jobId:String(row.id),attempt:Number(row.attempt),workerId:row.worker_id==null?"lease-expiry":String(row.worker_id),status:"dead_letter",error:MYSQL_JOB_LEASE_EXHAUSTED_REASON}
