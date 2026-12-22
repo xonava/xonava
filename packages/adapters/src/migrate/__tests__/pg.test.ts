@@ -52,7 +52,7 @@ describe("PostgreSQL schema migrator over a scripted connection", () => {
     expect(texts[0]).toContain("pg_try_advisory_lock")
     expect(s.queries[0]!.values).toEqual([pgSchemaLockKey("app")])
     expect(pgSchemaLockKey("app")).not.toBe(pgSchemaLockKey("other"))
-    const file = texts.find((text) => text.includes("'0016_tenant_fhain'"))!
+    const file = texts.find((text) => text.includes("'0016_tenant_fairness'"))!
     expect(file).toContain("app.jobs")
     expect(file).not.toContain("framework_test")
     expect(texts.at(-1)).toContain("pg_advisory_unlock")
