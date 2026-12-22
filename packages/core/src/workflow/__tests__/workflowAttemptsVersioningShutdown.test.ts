@@ -233,7 +233,7 @@ describe("release at the shutdown deadline", () => {
       })
       release.abort(new Error("deadline"))
     }))
-    const world = harness({ step: { execute, retry: single } }, { signal: stop.signal, releaseSignal: release.signal, releaseGraceMs: ending === "completes" ? 10 : 0 })
+    const world = harness({ step: { execute, retry: single } }, { signal: stop.signal, releaseSignal: release.signal, releaseGraceMs: ending === "ignores" ? 0 : 10 })
     world.store.add({ id: "wf", currentStep: "step" })
     return { ...world, stop, release, execute, seen: () => seen }
   }
@@ -249,6 +249,20 @@ describe("release at the shutdown deadline", () => {
     const world = interrupted("completes")
     await expect(world.dispatch()).resolves.toMatchObject({ advanced: 1, deferred: 0 })
     expect(world.store.rows.get("wf")).toMatchObject({ status: "succeeded" })
+  })
+
+  it.each([true, false])("a compensation cut off at the deadline is recorded only if it succeeds (%s)", async (succeeds) => {
+    const release = new AbortController()
+    const compensate = vi.fn((context: WorkflowStepContext) => new Promise<void>((resolve, reject) => {
+      context.executionSignal.addEventListener("abort", () => (succeeds ? resolve() : reject(new Error("aborted"))))
+      release.abort()
+    }))
+    const world = harness({ step: { execute: async () => ({ kind: "complete" }), compensate } }, { releaseSignal: release.signal, releaseGraceMs: 10 })
+    world.store.add({ id: "wf", currentStep: "step", status: "compensating", compensationStack: ["step"] })
+    await world.dispatch()
+    expect(compensate).toHaveBeenCalledOnce()
+    const row = world.store.rows.get("wf")!
+    expect(row).toMatchObject({ stepAttempt: 0, claimToken: null, compensationStack: succeeds ? [] : ["step"] })
   })
 
   it("lets a running step finish after stop and hands back the ones not started", async () => {

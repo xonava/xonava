@@ -54,6 +54,19 @@ describe("registerHttpServer", () => {
     expect(world.server.listening).toBe(false)
   })
 
+  it("names its participant, and leaves idle connections alone until shutdown", async () => {
+    const shutdown = createShutdownCoordinator()
+    const register = vi.spyOn(shutdown, "register")
+    const world = await listen(shutdown)
+    const idle = vi.spyOn(world.server, "closeIdleConnections")
+    await world.get("/fast")
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(register).toHaveBeenCalledWith("http", expect.anything())
+    expect(idle).not.toHaveBeenCalled()
+    await shutdown.run()
+    expect(idle).toHaveBeenCalled()
+  })
+
   it("asks to close during the readiness delay, while still listening", async () => {
     const shutdown = createShutdownCoordinator({ readinessDelayMs: 100 })
     const world = await listen(shutdown)
