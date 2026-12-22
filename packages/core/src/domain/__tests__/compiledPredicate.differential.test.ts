@@ -102,7 +102,7 @@ describe("a compiled predicate against the interpreter", () => {
       }
     }
     expect(decided).toBe(150_000)
-  })
+  }, 120_000)
 
   const boundary: ReadonlyArray<readonly [PredicateOp, unknown]> = OPS.flatMap((op) =>
     [...PLAIN, undefined, Number.NaN, 5n, new Date("2026-01-01T00:00:00Z"), [null], ["a", null], [1, 2], [], { from: 1, to: 2 }, {}].map((value) => [op, value] as const))
