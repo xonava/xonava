@@ -1,4 +1,5 @@
 import type { IoContext } from "../operation/deadline"
+import type { PruneCount, PruneCountRequest } from "../operation/pruneCount"
 import { ConfigurationError } from "../domain/errors"
 import { sequencePeriod, validateSequenceDefinition } from "./sequence"
 import type { SequenceDefinition } from "./types"
@@ -24,6 +25,11 @@ export interface SequencePruneResult { readonly deleted: number }
 /** A sequence store that can delete closed-period counter rows. Calls are safe to repeat and to overlap with allocation. */
 export interface SequenceRetentionPort {
   prune(request: SequencePruneRequest, io?: IoContext): Promise<SequencePruneResult>
+  /**
+   * Dry run: how many rows `prune` would select now, at most `request.cap`, by the same selection (the same conditions, window and clock)
+   * and without locking or changing anything. Optional: a port without it cannot answer a dry run, which then refuses.
+   */
+  countPrunable?(request: SequencePruneRequest & PruneCountRequest, io?: IoContext): Promise<PruneCount>
 }
 
 const PERIOD = /^\d{4}(-\d{2}(-\d{2})?)?$/

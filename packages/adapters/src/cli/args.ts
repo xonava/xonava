@@ -9,7 +9,7 @@ export class UsageError extends Error {
 
 type FlagName =
   | "status" | "type" | "scope" | "scope-id" | "limit" | "cursor" | "include-payload" | "include-variables"
-  | "yes" | "force" | "reason" | "older-than" | "ttl" | "max-batches" | "to-version" | "version" | "dry-run"
+  | "yes" | "force" | "reason" | "older-than" | "ttl" | "max-batches" | "to-version" | "version" | "dry-run" | "keep-periods" | "min-rows"
 
 interface CommandSpec {
   readonly action: AdminActionName
@@ -19,7 +19,7 @@ interface CommandSpec {
   readonly summary: string
 }
 
-const PRUNE_FLAGS = ["limit", "max-batches", "yes"] as const
+const PRUNE_FLAGS = ["limit", "max-batches", "yes", "dry-run"] as const
 const COMMANDS: Readonly<Record<string, Readonly<Record<string, CommandSpec>>>> = {
   jobs: {
     list: { action: "jobs.list", positionals: [], flags: ["status", "type", "scope", "limit", "cursor", "include-payload"], summary: "List jobs, newest first" },
@@ -35,6 +35,7 @@ const COMMANDS: Readonly<Record<string, Readonly<Record<string, CommandSpec>>>> 
     retry: { action: "workflows.retry", positionals: ["instance-id"], flags: ["yes"], summary: "Retry the compensation of a compensation_failed instance" },
     cancel: { action: "workflows.cancel", positionals: ["instance-id"], flags: ["yes"], summary: "Cancel a workflow instance" },
     migrate: { action: "workflows.migrate", positionals: ["instance-id"], flags: ["to-version", "yes"], summary: "Move an instance to a newer definition version through its upcasters" },
+    "prune-instances": { action: "workflows.prune-instances", positionals: [], flags: ["older-than", ...PRUNE_FLAGS], summary: "Delete finished workflow instances older than a window, children first" },
     "prune-signals": { action: "workflows.prune-signals", positionals: [], flags: ["older-than", ...PRUNE_FLAGS], summary: "Delete settled signal receipts" },
   },
   outbox: {
@@ -43,6 +44,12 @@ const COMMANDS: Readonly<Record<string, Readonly<Record<string, CommandSpec>>>> 
     retry: { action: "outbox.retry", positionals: ["message-id"], flags: ["scope-id", "yes"], summary: "Requeue a dead-lettered delivery" },
     prune: { action: "outbox.prune", positionals: [], flags: ["ttl", ...PRUNE_FLAGS], summary: "Delete published delivery records older than a window" },
     "prune-table": { action: "outbox.prune-table", positionals: [], flags: ["older-than", ...PRUNE_FLAGS], summary: "Delete delivered rows of the outbox table" },
+  },
+  temporal: {
+    prune: { action: "temporal.prune", positionals: [], flags: ["older-than", ...PRUNE_FLAGS], summary: "Delete temporal history that a snapshot older than the window makes unreachable" },
+  },
+  sequence: {
+    prune: { action: "sequence.prune", positionals: ["name"], flags: ["keep-periods", ...PRUNE_FLAGS], summary: "Delete the closed periods of a resetting sequence, keeping the last periods" },
   },
   migrate: {
     status: { action: "schema.status", positionals: [], flags: [], summary: "List the framework's schema migrations and which are applied" },
@@ -64,13 +71,15 @@ export type ParsedCommand =
     readonly presentation?: "dry-run"
   }
   | { readonly kind: "doctor"; readonly globals: CliGlobals }
+  | { readonly kind: "explain"; readonly globals: CliGlobals; readonly minRows: number | undefined }
+  | { readonly kind: "openapi-diff"; readonly globals: CliGlobals; readonly base: string; readonly next: string }
   | { readonly kind: "audit"; readonly globals: CliGlobals; readonly command: AuditCommand }
 
 const OPTIONS = {
   config: { type: "string" }, json: { type: "boolean" }, timeout: { type: "string" }, help: { type: "boolean", short: "h" },
   status: { type: "string" }, type: { type: "string" }, scope: { type: "string" }, "scope-id": { type: "string" },
   limit: { type: "string" }, cursor: { type: "string" }, "include-payload": { type: "boolean" }, "include-variables": { type: "boolean" },
-  yes: { type: "boolean" }, force: { type: "boolean" }, reason: { type: "string" }, "older-than": { type: "string" }, ttl: { type: "string" }, "max-batches": { type: "string" }, "to-version": { type: "string" }, version: { type: "string" },
+  yes: { type: "boolean" }, force: { type: "boolean" }, reason: { type: "string" }, "older-than": { type: "string" }, ttl: { type: "string" }, "max-batches": { type: "string" }, "keep-periods": { type: "string" }, "min-rows": { type: "string" }, "to-version": { type: "string" }, version: { type: "string" },
   "dry-run": { type: "boolean" }, anchors: { type: "string" }, out: { type: "string" },
 } as const
 const GLOBAL_FLAGS: readonly string[] = ["config", "json", "timeout", "help"]
@@ -117,7 +126,7 @@ export function usage(): string {
     "  --json               One JSON document on stdout instead of text",
     "  --timeout <duration> Deadline of the action, such as 30s or 5m (default: the config's defaultTimeoutMs, else 60s)",
     "  --yes                Confirms an action that changes or deletes data (required for every command marked [confirm])",
-    "  --dry-run            migrate apply only: report what would be applied and change nothing (no --yes needed)",
+    "  --dry-run            migrate apply and every prune: report what would run (a prune: how many rows it would delete, 10,000 or more at most) and change nothing (no --yes needed)",
     "",
     "Commands:",
   ]
@@ -129,7 +138,9 @@ export function usage(): string {
   }
   for (const [name, spec] of Object.entries(AUDIT_COMMANDS)) lines.push(`  ${`audit ${name}`.padEnd(28)} ${spec.summary}`)
   lines.push(`  ${"doctor".padEnd(28)} Check the project's wiring: database, framework schema, provider capabilities, adapters (read-only)`)
-  lines.push("", "Exit codes: 0 ok, 1 failure, 2 usage or validation, 3 denied, 4 not found, 5 not applied or conflict, 6 configuration, 7 timeout, 8 committed but failed, 130 interrupted")
+  lines.push(`  ${"explain".padEnd(28)} Plan the project's declared queries and flag full scans with the index that would fix them (read-only; --min-rows <n>)`)
+  lines.push(`  ${"openapi diff <base> <next>".padEnd(28)} Compare two OpenAPI JSON documents; exit 9 when the next one breaks a client (needs no --config)`)
+  lines.push("", "Exit codes: 0 ok, 1 failure, 2 usage or validation, 3 denied, 4 not found, 5 not applied or conflict, 6 configuration, 7 timeout, 8 committed but failed, 9 findings (full scans, breaking changes), 130 interrupted")
   return lines.join("\n")
 }
 
@@ -146,6 +157,16 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
     for (const flag of Object.keys(values)) if (!GLOBAL_FLAGS.includes(flag)) throw new UsageError(`--${flag} does not apply to doctor, which only reads the configuration. Fix: remove --${flag} from the doctor command.`)
     return { kind: "doctor", globals: globalsOf(values, env) }
   }
+  if (group === "explain") {
+    if (positionals.length !== 1) throw new UsageError("explain takes no arguments, because it plans every query the project declares. Fix: run xonava explain with only flags.")
+    for (const flag of Object.keys(values)) if (!GLOBAL_FLAGS.includes(flag) && flag !== "min-rows") throw new UsageError(`--${flag} does not apply to explain, which only reads. Fix: remove --${flag} from the explain command.`)
+    return { kind: "explain", globals: globalsOf(values, env), minRows: values["min-rows"] === undefined ? undefined : parseCount(values["min-rows"], "min-rows") }
+  }
+  if (group === "openapi") {
+    if (name !== "diff" || rest.length !== 2) throw new UsageError("openapi takes the command diff and two documents. Fix: run xonava openapi diff <base> <next>.")
+    for (const flag of Object.keys(values)) if (flag !== "json" && flag !== "help") throw new UsageError(`--${flag} does not apply to openapi diff. Fix: remove --${flag}; only --json is accepted.`)
+    return { kind: "openapi-diff", globals: globalsOf(values, env), base: rest[0]!, next: rest[1]! }
+  }
   const spec = group === undefined || name === undefined ? undefined : Object.hasOwn(COMMANDS, group) ? COMMANDS[group]![name] : undefined
   if (spec === undefined || !Object.hasOwn(COMMANDS[group!]!, name!)) throw new UsageError(`Unknown command "${positionals.slice(0, 2).join(" ")}" is not a xonava command, so nothing was run. Fix: run xonava --help to list the commands.`)
   if (rest.length !== spec.positionals.length) throw new UsageError(`${group} ${name} was given the wrong number of arguments. Fix: pass ${spec.positionals.length === 0 ? "no arguments" : spec.positionals.map((p) => `<${p}>`).join(" ")}.`)
@@ -160,6 +181,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
     case "jobs.get": case "jobs.retry": case "jobs.cancel": set("jobId", first); break
     case "workflows.get": case "workflows.retry": case "workflows.cancel": case "workflows.migrate": set("instanceId", first); break
     case "outbox.get": case "outbox.retry": set("messageId", first); break
+    case "sequence.prune": set("name", first); break
     default: break
   }
   set("status", spec.action.startsWith("outbox.") ? undefined : text("status")); set("jobType", spec.action.startsWith("jobs.") ? text("type") : undefined)
@@ -174,11 +196,14 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
   if (text("to-version") !== undefined) set("toVersion", parseCount(text("to-version")!, "to-version"))
   if (text("older-than") !== undefined) set("olderThanMs", parseDuration(text("older-than")!, "older-than"))
   if (text("ttl") !== undefined) set("publishedTtlMs", parseDuration(text("ttl")!, "ttl"))
+  if (text("keep-periods") !== undefined) set("keepPeriods", parseCount(text("keep-periods")!, "keep-periods"))
   set("reason", text("reason"))
   for (const [flag, key] of [["include-payload", "includePayload"], ["include-variables", "includeVariables"], ["force", "force"]] as const) if (values[flag] === true) action[key] = true
   const globals = globalsOf(values, env)
   // A dry run is a read of the status: it asks the core for nothing that changes data, so it needs no confirmation and cannot apply.
-  if (values["dry-run"] === true) return { kind: "run", globals, action: Object.freeze({ action: "schema.status" }), presentation: "dry-run" }
+  if (values["dry-run"] === true && spec.action === "schema.apply") return { kind: "run", globals, action: Object.freeze({ action: "schema.status" }), presentation: "dry-run" }
+  // A prune dry run is the same action asked to change nothing: the core validates it as the real run and reports its bounds.
+  if (values["dry-run"] === true) { if (values.yes === true) throw new UsageError(`${group} ${name} was given both --dry-run and --yes. A dry run changes nothing, so it takes no confirmation. Fix: pass one of them.`); action.dryRun = true; return { kind: "run", globals, action: Object.freeze(action) } }
   // Only an explicit --yes confirms; the core refuses a destructive action without it, whatever this layer passes.
   if (spec.flags.includes("yes")) action.confirm = values.yes === true
   return { kind: "run", globals, action: Object.freeze(action) }

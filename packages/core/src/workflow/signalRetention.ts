@@ -1,4 +1,5 @@
 import type { IoContext } from "../operation/deadline"
+import type { PruneCount, PruneCountRequest } from "../operation/pruneCount"
 import { ConfigurationError } from "../domain/errors"
 import type { WorkflowStatus } from "./types"
 
@@ -47,6 +48,11 @@ export interface WorkflowSignalPruneResult {
 /** A workflow store that can delete settled signal receipts. Calls are safe to repeat and to overlap with delivery and dispatch. */
 export interface WorkflowSignalRetentionPort {
   prune(request: WorkflowSignalPruneRequest, io?: IoContext): Promise<WorkflowSignalPruneResult>
+  /**
+   * Dry run: how many rows `prune` would select now, at most `request.cap`, by the same selection (the same conditions, window and clock)
+   * and without locking or changing anything. Optional: a port without it cannot answer a dry run, which then refuses.
+   */
+  countPrunable?(request: WorkflowSignalPruneRequest & PruneCountRequest, io?: IoContext): Promise<PruneCount>
 }
 
 export function validateWorkflowSignalPrune(request: WorkflowSignalPruneRequest): { readonly olderThanMs: number; readonly limit: number } {

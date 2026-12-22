@@ -87,7 +87,7 @@ export const AUDIT_RETENTION_IO: IoSpec<AuditRetentionPort> = Object.freeze({ pr
 export const OUTBOX_STORE_IO: IoSpec<OutboxStore> = Object.freeze({ append: 1, get: 1, getMany: 1, claim: 4, markPublished: 2, recordFailure: 5, listDue: 1 })
 /** `publish(envelope, signal?, io?)`: the delivery runner's work signal is its own parameter. */
 export const EVENT_PUBLISHER_IO: IoSpec<EventPublisher> = Object.freeze({ publish: 2 })
-export const OUTBOX_RETENTION_IO: IoSpec<OutboxRetentionPort & InboxRetentionPort & OutboxTableRetentionPort> = Object.freeze({ prune: 1 })
+export const OUTBOX_RETENTION_IO: IoSpec<OutboxRetentionPort & InboxRetentionPort & OutboxTableRetentionPort> = Object.freeze({ prune: 1, countPrunable: 1 })
 
 export const INBOX_IO: IoSpec<InboxPort> = Object.freeze({ observe: 1, get: 1, claim: 4, renew: 3, acknowledge: 3, scheduleRetry: 5, deadLetter: 3, replay: 2, listDue: 1 })
 
@@ -104,10 +104,10 @@ export const JOB_ADMIN_IO: IoSpec<JobAdminPort> = Object.freeze({ list: ARGS, re
 export const WORKFLOW_ADMIN_IO: IoSpec<WorkflowAdminPort> = Object.freeze({ list: 1, reopenCompensation: 2, migrateVersion: 2 })
 export const OUTBOX_ADMIN_IO: IoSpec<OutboxAdminPort> = Object.freeze({ list: 1, requeue: 1 })
 /** The atomic-batch planners of an operator tool's ports (`atomicBatchAdminPorts`): every call takes one arguments object. */
-export const JOB_ADMIN_BATCH_IO: IoSpec<AdminJobBatchPlans> = Object.freeze({ requeue: ARGS, cancel: ARGS, prune: ARGS })
+export const JOB_ADMIN_BATCH_IO: IoSpec<AdminJobBatchPlans> = Object.freeze({ requeue: ARGS, cancel: ARGS, prune: ARGS, countPrunable: ARGS })
 export const WORKFLOW_ADMIN_BATCH_IO: IoSpec<AdminWorkflowBatchPlans> = Object.freeze({ reopenCompensation: ARGS, migrateVersion: ARGS })
-export const OUTBOX_ADMIN_BATCH_IO: IoSpec<AdminOutboxBatchPlans> = Object.freeze({ requeue: ARGS, prune: ARGS })
-export const JOB_RETENTION_IO: IoSpec<JobRetentionPort & JobProgressRetentionPort> = Object.freeze({ prune: 1 })
+export const OUTBOX_ADMIN_BATCH_IO: IoSpec<AdminOutboxBatchPlans> = Object.freeze({ requeue: ARGS, prune: ARGS, countPrunable: ARGS })
+export const JOB_RETENTION_IO: IoSpec<JobRetentionPort & JobProgressRetentionPort> = Object.freeze({ prune: 1, countPrunable: 1 })
 export const JOB_PROGRESS_IO: IoSpec<JobProgressPort> = Object.freeze({ read: 1, write: 3 })
 
 export const SCHEDULE_STORE_IO: IoSpec<ScheduleStore & ScheduleQuarantineAdmin> = Object.freeze({
@@ -122,13 +122,13 @@ export const WORKFLOW_STORE_IO: IoSpec<WorkflowStore> = Object.freeze({
 })
 /** The child workflow store surface (docs/spec/workflow.md, "Child workflows"): the commit that starts children carries `io` at index 3. */
 export const WORKFLOW_CHILD_STORE_IO: IoSpec<WorkflowChildStore> = Object.freeze({ commitWithChildren: 3, listUnsettledChildren: 1, markChildSettled: 1, listChildren: 2 })
-export const WORKFLOW_SIGNAL_RETENTION_IO: IoSpec<WorkflowSignalRetentionPort> = Object.freeze({ prune: 1 })
-export const WORKFLOW_INSTANCE_RETENTION_IO: IoSpec<WorkflowInstanceRetentionPort> = Object.freeze({ pruneInstances: 1 })
+export const WORKFLOW_SIGNAL_RETENTION_IO: IoSpec<WorkflowSignalRetentionPort> = Object.freeze({ prune: 1, countPrunable: 1 })
+export const WORKFLOW_INSTANCE_RETENTION_IO: IoSpec<WorkflowInstanceRetentionPort> = Object.freeze({ pruneInstances: 1, countPrunableInstances: 1 })
 
 export const SEQUENCE_STORE_IO: IoSpec<SequenceStore> = Object.freeze({ next: 3 })
 export const TEMPORAL_HISTORY_IO: IoSpec<TemporalHistoryStore> = Object.freeze({ append: 1, saveSnapshot: 1, latestSnapshot: 2, revisions: 2 })
-export const TEMPORAL_RETENTION_IO: IoSpec<TemporalRetentionPort> = Object.freeze({ prune: 1 })
-export const SEQUENCE_RETENTION_IO: IoSpec<SequenceRetentionPort> = Object.freeze({ prune: 1 })
+export const TEMPORAL_RETENTION_IO: IoSpec<TemporalRetentionPort> = Object.freeze({ prune: 1, countPrunable: 1 })
+export const SEQUENCE_RETENTION_IO: IoSpec<SequenceRetentionPort> = Object.freeze({ prune: 1, countPrunable: 1 })
 
 /** The replication-lag port a replica reports through: `readLag(io?)`. */
 export const SOURCE_LAG_IO: IoSpec<SourceLagPort> = Object.freeze({ readLag: 0 })

@@ -1,4 +1,5 @@
 import type { IoContext } from "../operation/deadline"
+import type { PruneCount, PruneCountRequest } from "../operation/pruneCount"
 import { ConfigurationError } from "../domain/errors"
 
 export const MIN_TEMPORAL_RETENTION_MS = 24 * 60 * 60 * 1000
@@ -26,6 +27,11 @@ export interface TemporalPruneResult {
 /** A temporal history store that can delete history below a snapshot floor. Calls are safe to repeat and to overlap with appends and reads. */
 export interface TemporalRetentionPort {
   prune(request: TemporalPruneRequest, io?: IoContext): Promise<TemporalPruneResult>
+  /**
+   * Dry run: how many rows `prune` would select now, at most `request.cap`, by the same selection (the same conditions, window and clock)
+   * and without locking or changing anything. Optional: a port without it cannot answer a dry run, which then refuses.
+   */
+  countPrunable?(request: TemporalPruneRequest & PruneCountRequest, io?: IoContext): Promise<PruneCount>
 }
 
 export function validateTemporalPrune(request: TemporalPruneRequest): { readonly olderThanMs: number; readonly limit: number } {
