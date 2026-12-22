@@ -23,6 +23,7 @@
       "./query",
       "./rate-limit",
       "./read-model",
+      "./encryption",
       "./resilience",
       "./rules",
       "./sequence",
