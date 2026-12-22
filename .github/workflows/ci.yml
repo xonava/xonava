@@ -74,4 +74,9 @@ jobs:
       - run: npm run test:examples:mysql
         env:
           DATABASE_URL: mysql://root:framework@127.0.0.1:3306/examples_test_db
+      - run: npm run test:starter -- d1
+      - run: npm run test:starter -- pg
+      - run: npm run test:starter -- mysql
+        env:
+          DATABASE_URL: mysql://root:framework@127.0.0.1:3306/examples_test_db
       - run: npm run test:examples:installed
