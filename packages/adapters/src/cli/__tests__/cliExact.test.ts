@@ -49,6 +49,11 @@ describe("usage text", () => {
         outbox prune-table           Delete delivered rows of the outbox table [confirm]
         migrate status               List the framework's schema migrations and which are applied
         migrate apply                Apply the missing framework schema migrations, in order [confirm unless --dry-run]
+        audit activate               Turn audit protection on once: seal the records already in the table and write the signed activation record (run when every writer has the sealer)
+        audit link                   Link sealed audit records into their chains (read-write; safe to run from several processes)
+        audit verify                 Verify the audit chains; --anchors <file> also detects deleted newest records (read-only)
+        audit checkpoint             Append a signed checkpoint of every chain to the --anchors <file>
+        audit export                 Write a signed export of the audit chains to --out <file> (stdout when omitted)
         doctor                       Check the project's wiring: database, framework schema, provider capabilities, adapters (read-only)
 
       Exit codes: 0 ok, 1 failure, 2 usage or validation, 3 denied, 4 not found, 5 not applied or conflict, 6 configuration, 7 timeout, 8 committed but failed, 130 interrupted"

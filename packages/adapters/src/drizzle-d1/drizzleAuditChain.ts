@@ -1,0 +1,24 @@
+import { sql, type AnyColumn } from "drizzle-orm"
+import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
+import type { AuditKeyring } from "@xonava/core/events"
+import { createDrizzleAuditChain, isChainConflict, type DrizzleAuditChain } from "../drizzle-shared/auditChain"
+import type { DrizzleAuditChainDialect } from "../drizzle-shared/auditChainStore"
+import { d1ColumnCutoff, getAffectedRows } from "./d1Utils"
+
+/** D1: one batch for each atomic step (D1 has no interactive transaction), the epoch cutoff of `createdAt`, `INSERT OR IGNORE` for markers. */
+export function d1AuditChainDialect(db: { batch: (queries: never) => Promise<unknown[]> }): DrizzleAuditChainDialect {
+  return {
+    db,
+    async atomic(build) { return db.batch(build(db) as never) },
+    affectedRows: getAffectedRows,
+    isUniqueViolation: (error) => isChainConflict(error, "d1"),
+    expired: (column: AnyColumn, olderThanMs) => sql`${column} < ${d1ColumnCutoff(column, olderThanMs, "D1 audit chain requires a text, integer or timestamp createdAt column")}`,
+    insertMarker: (tx, table, values) => (tx as { insert: (t: unknown) => { values: (v: unknown) => { onConflictDoNothing: () => unknown } } }).insert(table).values(values).onConflictDoNothing(),
+  }
+}
+
+/** The tamper-evident audit chain of a D1 audit table (docs/spec/audit-chain.md). `db` must be a Drizzle D1 database. */
+export function createDrizzleD1AuditChain(args: { readonly db: unknown; readonly table: AnySQLiteTable; readonly markers: AnySQLiteTable; readonly keyring: AuditKeyring }): DrizzleAuditChain {
+  return createDrizzleAuditChain({ dialect: d1AuditChainDialect(args.db as never), table: args.table, markers: args.markers, keyring: args.keyring })
+}
+export type { DrizzleAuditChain }

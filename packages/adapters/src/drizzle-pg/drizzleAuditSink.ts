@@ -1,13 +1,15 @@
-import type { AuditRecord, AuditSink, AuditSinkFactory } from "@xonava/core/events"
+import type { AuditRecord, AuditSealer, AuditSink, AuditSinkFactory } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import { pgSessions } from "./pgSessions"
+import { sealedAuditColumns } from "../drizzle-shared/auditSeal"
 
 export class DrizzleAuditSink implements AuditSink {
   constructor(
     private readonly db: DrizzleSessionLike,
     private readonly table: AnyPgTable,
+    private readonly sealer?: AuditSealer,
   ) {}
 
   async write(record: AuditRecord): Promise<void> {
@@ -25,17 +27,19 @@ export class DrizzleAuditSink implements AuditSink {
       oldValue: record.oldValue ? JSON.stringify(record.oldValue) : null,
       newValue: record.newValue ? JSON.stringify(record.newValue) : null,
       metadata: record.metadata ? JSON.stringify(record.metadata) : null,
+      ...(await sealedAuditColumns(this.sealer, record)),
     })
   }
 }
 
 export function createDrizzleAuditSinkFactory(
   table: AnyPgTable,
+  sealer?: AuditSealer,
 ): AuditSinkFactory {
   return {
     create(persistence: PersistenceProvider) {
       const session = pgSessions.resolve(persistence)
-      return new DrizzleAuditSink(session, table)
+      return new DrizzleAuditSink(session, table, sealer)
     },
   }
 }

@@ -2,6 +2,16 @@
 
 exports[`PostgreSQL framework schema > declares every framework table as the reference migrations create it 1`] = `
 {
+  "auditChainMarkers": [
+    "table audit_chain_markers",
+    "column scope text [PgText] not null",
+    "column through_seq bigint [PgBigInt53] not null",
+    "column through_mac text [PgText] not null",
+    "column at_ms bigint [PgBigInt53] not null",
+    "column kid text [PgText] not null",
+    "column mac text [PgText] not null",
+    "primary key audit_chain_markers_pkey (scope, through_seq)",
+  ],
   "auditRecords": [
     "table audit_records",
     "column id text [PgText] not null primary key",
@@ -15,7 +25,18 @@ exports[`PostgreSQL framework schema > declares every framework table as the ref
     "column old_value text [PgText]",
     "column new_value text [PgText]",
     "column metadata text [PgText]",
+    "column seal text [PgText]",
+    "column seal_kid text [PgText]",
+    "column field_digests text [PgText]",
+    "column erased text [PgText]",
+    "column chain_scope text [PgText]",
+    "column chain_seq bigint [PgBigInt53]",
+    "column chain_prev text [PgText]",
+    "column chain_mac text [PgText]",
+    "column chain_kid text [PgText]",
     "index audit_records_created_idx (created_at)",
+    "unique index audit_records_chain_uq (chain_scope, chain_seq)",
+    "index audit_records_pending_idx (created_at, id) where seal IS NOT NULL AND chain_seq IS NULL",
   ],
   "idempotencyReceipts": [
     "table idempotency_receipts",
