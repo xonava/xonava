@@ -6,7 +6,7 @@ import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/c
 import type { DeliveryPruneResult, ListDueDeliveriesArgs, InboxKey, InboxPort, InboxReplayRequest, InboxPruneRequest, InboxRecord, InboxRetentionPort, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxPruneRequest, OutboxRetentionPort, OutboxStore } from "@xonava/core/events"
 import {
   acknowledgeInboxRecord, appendOutboxDelivery, assertReplayAuthorization, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord, markOutboxDeliveryPublished,
-  observeInboxRecord, recordOutboxDeliveryFailure, renewInboxClaim, replayInboxRecord, scheduleInboxRetry, validateInboxPrune, validateOutboxPrune,
+  observeInboxRecord, recordOutboxDeliveryFailure, releaseInboxClaim, releaseOutboxClaim, renewInboxClaim, replayInboxRecord, scheduleInboxRetry, validateInboxPrune, validateOutboxPrune,
 } from "@xonava/core/events"
 
 /** Which terminal records a prune deletes: one state and the ISO timestamp field it is judged by. */
@@ -119,6 +119,10 @@ export class FencedInboxStore implements InboxPort, InboxRetentionPort {
   scheduleRetry(key: InboxKey, fence: FencingToken, failureCode: string, delayMs: number, maxAttempts: number): Promise<InboxRecord> {
     return this.backend.transact<InboxRecord>(key, (current, now) => { const next = scheduleInboxRetry(existing(current), { fence, code: failureCode, delayMs, maxAttempts, now }); return { record: next, result: next } })
   }
+  /** Hands the claim back at shutdown without spending the attempt; see releaseInboxClaim. */
+  release(key: InboxKey, fence: FencingToken): Promise<InboxRecord> {
+    return this.backend.transact(key, (current, now) => { const next = releaseInboxClaim(existing(current), fence, now); return { record: next, result: next } })
+  }
   deadLetter(key: InboxKey, fence: FencingToken, failureCode: string): Promise<InboxRecord> {
     return this.backend.transact(key, (current, now) => { const next = deadLetterInboxRecord(existing(current), { fence, code: failureCode, now }); return { record: next, result: next } })
   }
@@ -179,6 +183,10 @@ export class FencedOutboxStore implements OutboxStore, OutboxRetentionPort, Outb
   }
   markPublished(key: OutboxDeliveryKey, fence: FencingToken): Promise<OutboxDeliveryRecord> {
     return this.backend.transact(key, (current, now) => { const next = markOutboxDeliveryPublished(existing(current), fence, now); return { record: next, result: next } })
+  }
+  /** Hands the claim back at shutdown without spending the attempt; see releaseOutboxClaim. */
+  release(key: OutboxDeliveryKey, fence: FencingToken): Promise<OutboxDeliveryRecord> {
+    return this.backend.transact(key, (current, now) => { const next = releaseOutboxClaim(existing(current), fence, now); return { record: next, result: next } })
   }
   recordFailure(key: OutboxDeliveryKey, fence: FencingToken, code: string, delayMs: number, maxAttempts: number): Promise<OutboxDeliveryRecord> {
     return this.backend.transact(key, (current, now) => { const next = recordOutboxDeliveryFailure(existing(current), { fence, code, delayMs, maxAttempts, now }); return { record: next, result: next } })

@@ -57,6 +57,7 @@
       "./migrate",
       "./mysql-certificate",
       "./next",
+      "./node",
       "./openapi",
       "./openfeature",
       "./opentelemetry",

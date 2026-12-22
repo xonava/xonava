@@ -40,6 +40,11 @@ export interface OutboxStore {
   /** Throws `FencedOutError` unless `fence` is the live, unexpired claim of exactly this delivery (`outboxClaimFence`). */
   markPublished(key: OutboxDeliveryKey, fence: FencingToken, io?: IoContext): Promise<OutboxDeliveryRecord>
   recordFailure(key: OutboxDeliveryKey, fence: FencingToken, code: string, delayMs: number, maxAttempts: number, io?: IoContext): Promise<OutboxDeliveryRecord>
+  /**
+   * Optional. Runs releaseOutboxClaim atomically: the claim is handed back with its attempt, at shutdown. Throws
+   * `FencedOutError` like `markPublished`. Without it a relay's claim lapses with its lease and the attempt stays counted.
+   */
+  release?(key: OutboxDeliveryKey, fence: FencingToken, io?: IoContext): Promise<OutboxDeliveryRecord>
 }
 /**
  * `signal` is the delivery runner's own work signal (its publish timeout and shutdown); `io` is the caller's signal and

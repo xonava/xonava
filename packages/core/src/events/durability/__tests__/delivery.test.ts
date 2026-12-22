@@ -4,7 +4,7 @@ import { inboxFence, outboxFence } from "./fenceHelpers"
 import {
   acknowledgeInboxRecord, appendOutboxDelivery, assertOutboxClaimAlive, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord,
   isDeliveryClaimable, markOutboxDeliveryPublished, normalizeDeliveryFailureCode, observeInboxRecord, recordOutboxDeliveryFailure,
-  renewInboxClaim, replayInboxRecord, scheduleInboxRetry,
+  releaseInboxClaim, releaseOutboxClaim, renewInboxClaim, replayInboxRecord, scheduleInboxRetry,
 } from "../delivery"
 import { consumeInboxMessage, createInboxRecord, deliverOutboxMessage } from "../deliveryRunner"
 import type { InboxKey, InboxPort, InboxRecord } from "../inbox"
@@ -109,6 +109,7 @@ class MemoryOutbox implements OutboxStore {
   async get(key: OutboxDeliveryKey) { return this.rows.get(key.messageId) ?? null }
   async claim(key: OutboxDeliveryKey, owner: string, leaseMs: number, maxAttempts?: number) { const next = claimOutboxDelivery(this.rows.get(key.messageId)!, { owner, token: `t${++this.#token}`, leaseMs, now: this.clock.date(), ...(maxAttempts !== undefined ? { maxAttempts } : {}) }); if (next) this.rows.set(key.messageId, next); return next }
   async markPublished(key: OutboxDeliveryKey, fence: FencingToken) { const next = markOutboxDeliveryPublished(this.rows.get(key.messageId)!, fence, this.clock.date()); this.rows.set(key.messageId, next); return next }
+  async release(key: OutboxDeliveryKey, fence: FencingToken) { const next = releaseOutboxClaim(this.rows.get(key.messageId)!, fence, this.clock.date()); this.rows.set(key.messageId, next); return next }
   async recordFailure(key: OutboxDeliveryKey, fence: FencingToken, code: string, delayMs: number, maxAttempts: number) { const next = recordOutboxDeliveryFailure(this.rows.get(key.messageId)!, { fence: fence, code, delayMs, maxAttempts, now: this.clock.date() }); this.rows.set(key.messageId, next); return next }
 }
 
@@ -168,6 +169,7 @@ class MemoryInbox implements InboxPort {
   async acknowledge<T>(key: InboxKey, fence: FencingToken, mutation: (transaction?: unknown) => Promise<T>) { const next = acknowledgeInboxRecord(this.rows.get(this.#id(key))!, fence, this.clock.date()); const result = await mutation("tx"); this.committed.push(result); return { record: this.#set(key, next), result } }
   async scheduleRetry(key: InboxKey, fence: FencingToken, code: string, delayMs: number, maxAttempts: number) { return this.#set(key, scheduleInboxRetry(this.rows.get(this.#id(key))!, { fence: fence, code, delayMs, maxAttempts, now: this.clock.date() })) }
   async deadLetter(key: InboxKey, fence: FencingToken, code: string) { return this.#set(key, deadLetterInboxRecord(this.rows.get(this.#id(key))!, { fence: fence, code, now: this.clock.date() })) }
+  async release(key: InboxKey, fence: FencingToken) { return this.#set(key, releaseInboxClaim(this.rows.get(this.#id(key))!, fence, this.clock.date())) }
   async replay(): Promise<InboxRecord> { throw new Error("unused") }
 }
 
@@ -211,5 +213,82 @@ describe("outbox provenance round trip", () => {
     const { provenance: _removed, ...withoutProvenance } = record
     expect(() => createEnvelopeFromOutboxRecord(withoutProvenance as unknown as OutboxRecord)).toThrow(/provenance/)
     expect(() => createEnvelopeFromOutboxRecord({ ...record, producer: undefined as never })).toThrow(/producer/)
+  })
+})
+
+describe("delivery release at shutdown", () => {
+  const key = { messageId: "m1", scopeId }
+  const signals = () => ({ stop: new AbortController(), release: new AbortController() })
+  const hang = () => new Promise<never>(() => undefined)
+
+  it("returns the attempt, fenced, to pending first and to a due retry afterwards", () => {
+    const first = claimOutboxDelivery(outbox(), { owner: "relay", token: "tok-1", leaseMs: 1000, now: t0 })!
+    const released = releaseOutboxClaim(first, outboxFence(first, "tok-1"), at(10))
+    expect(released).toMatchObject({ state: "pending", attempt: 0, claim: null })
+    expect(released).not.toHaveProperty("nextAttemptAt")
+    const second = claimOutboxDelivery({ ...released, state: "retry_scheduled", attempt: 2, nextAttemptAt: at(0).toISOString() }, { owner: "relay", token: "tok-2", leaseMs: 1000, now: at(20) })!
+    expect(releaseOutboxClaim(second, outboxFence(second, "tok-2"), at(30))).toMatchObject({ state: "retry_scheduled", attempt: 2, nextAttemptAt: at(30).toISOString(), claim: null })
+    expect(() => releaseOutboxClaim(second, outboxFence(second, "forged"), at(30))).toThrow(StaleClaimError)
+    expect(() => releaseOutboxClaim(second, outboxFence(second, "tok-2"), at(2_000))).toThrow(StaleClaimError)
+  })
+
+  it("lets a publish finish after stop", async () => {
+    const clock = new Clock(); const store = new MemoryOutbox(clock); await store.append(outbox())
+    const { stop, release } = signals()
+    const publisher: EventPublisher = { publish: async (_envelope, signal) => { stop.abort(); expect(signal!.aborted).toBe(false) } }
+    await expect(deliverOutboxMessage({ store, publisher, key, owner: "r", leaseMs: 1000, signal: stop.signal, releaseSignal: release.signal })).resolves.toMatchObject({ outcome: "published" })
+  })
+
+  it("releases a publish still running at the deadline, and records one that completes inside the grace", async () => {
+    for (const completes of [false, true]) {
+      const clock = new Clock(); const store = new MemoryOutbox(clock); await store.append(outbox())
+      const { release } = signals()
+      const publisher: EventPublisher = { publish: () => { queueMicrotask(() => release.abort()); return completes ? new Promise<void>((resolve) => release.signal.addEventListener("abort", () => setImmediate(resolve))) : hang() } }
+      const result = await deliverOutboxMessage({ store, publisher, key, owner: "r", leaseMs: 1000, releaseSignal: release.signal, releaseGraceMs: 20 })
+      expect(result.outcome).toBe(completes ? "published" : "cancelled")
+      expect(store.rows.get("m1")).toMatchObject(completes ? { state: "published", attempt: 1 } : { state: "pending", attempt: 0, claim: null })
+    }
+  })
+
+  it("hands back a claim taken as the stop arrived, and claims nothing afterwards", async () => {
+    const clock = new Clock(); const store = new MemoryOutbox(clock); await store.append(outbox())
+    const { stop, release } = signals()
+    const claim = store.claim.bind(store)
+    store.claim = async (...args) => { const record = await claim(...args); stop.abort(); return record }
+    const publish = vi.fn(async () => {})
+    const args = { store, publisher: { publish }, key, owner: "r", leaseMs: 1000, signal: stop.signal, releaseSignal: release.signal }
+    await expect(deliverOutboxMessage(args)).resolves.toMatchObject({ outcome: "cancelled", record: { state: "pending", attempt: 0 } })
+    await expect(deliverOutboxMessage(args)).resolves.toMatchObject({ outcome: "cancelled", record: null })
+    expect(publish).not.toHaveBeenCalled()
+  })
+
+  it("leaves the claim when the store cannot release, and reports a lost one", async () => {
+    for (const release of [undefined, async () => { throw new StaleClaimError() }]) {
+      const clock = new Clock(); const store = new MemoryOutbox(clock); await store.append(outbox())
+      Object.assign(store, { release })
+      const controller = new AbortController()
+      const result = await deliverOutboxMessage({ store, publisher: { publish: () => { queueMicrotask(() => controller.abort()); return hang() } }, key, owner: "r", leaseMs: 1000, releaseSignal: controller.signal, releaseGraceMs: 0 })
+      expect(result.outcome).toBe(release ? "lease_lost" : "cancelled")
+      expect(store.rows.get("m1")!.state).toBe("claimed")
+    }
+  })
+
+  it("does the same for a consumer", async () => {
+    for (const completes of [false, true]) {
+      const clock = new Clock(); const inbox = new MemoryInbox(clock)
+      const { stop, release } = signals()
+      const handle = () => { stop.abort(); queueMicrotask(() => release.abort()); return completes ? new Promise<string>((resolve) => release.signal.addEventListener("abort", () => setImmediate(() => resolve("done")))) : hang() }
+      const result = await consumeInboxMessage({ inbox, envelope, consumer, owner: "w", leaseMs: 1000, handle, now: () => clock.date(), signal: stop.signal, releaseSignal: release.signal, releaseGraceMs: 20 })
+      expect(result).toMatchObject(completes ? { outcome: "processed", result: "done" } : { outcome: "cancelled", record: { state: "pending", attempt: 0, claim: null, history: [] } })
+    }
+    const clock = new Clock(); const inbox = new MemoryInbox(clock)
+    const { stop, release } = signals()
+    const claim = inbox.claim.bind(inbox)
+    inbox.claim = async (...args) => { const record = await claim(...args); stop.abort(); return record }
+    const handle = vi.fn()
+    const args = { inbox, envelope, consumer, owner: "w", leaseMs: 1000, handle, now: () => clock.date(), signal: stop.signal, releaseSignal: release.signal }
+    await expect(consumeInboxMessage(args)).resolves.toMatchObject({ outcome: "cancelled", record: { state: "pending", attempt: 0 } })
+    await expect(consumeInboxMessage(args)).resolves.toMatchObject({ outcome: "cancelled", record: null })
+    expect(handle).not.toHaveBeenCalled()
   })
 })

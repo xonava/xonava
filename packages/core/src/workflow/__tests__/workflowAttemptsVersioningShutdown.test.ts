@@ -216,3 +216,61 @@ describe("workflow dispatcher shutdown", () => {
     expect(clock.timers.size).toBe(0)
   })
 })
+
+describe("release at the shutdown deadline", () => {
+  type Ending = "throws" | "retries" | "fails" | "ignores" | "completes"
+  function interrupted(ending: Ending) {
+    const stop = new AbortController()
+    const release = new AbortController()
+    let seen: AbortSignal | undefined
+    const execute = vi.fn((context: WorkflowStepContext) => new Promise<WorkflowStepResult>((resolve, reject) => {
+      seen = context.executionSignal
+      context.executionSignal.addEventListener("abort", () => {
+        if (ending === "throws") reject(new Error("aborted"))
+        else if (ending === "retries") resolve({ kind: "retry", error: "aborted" })
+        else if (ending === "fails") resolve({ kind: "fail", error: "aborted" })
+        else if (ending === "completes") resolve({ kind: "complete" })
+      })
+      release.abort(new Error("deadline"))
+    }))
+    const world = harness({ step: { execute, retry: single } }, { signal: stop.signal, releaseSignal: release.signal, releaseGraceMs: ending === "completes" ? 10 : 0 })
+    world.store.add({ id: "wf", currentStep: "step" })
+    return { ...world, stop, release, execute, seen: () => seen }
+  }
+
+  it.each(["throws", "retries", "fails", "ignores"] as const)("releases the claim with its attempt when the step %s", async (ending) => {
+    const world = interrupted(ending)
+    await expect(world.dispatch()).resolves.toMatchObject({ claimed: 1, deferred: 1, failed: 0, retried: 0 })
+    expect(world.seen()!.aborted).toBe(true)
+    expect(world.store.rows.get("wf")).toMatchObject({ status: "pending", stepAttempt: 0, claimToken: null, leaseExpiresAt: null })
+  })
+
+  it("commits a step that completes inside the grace", async () => {
+    const world = interrupted("completes")
+    await expect(world.dispatch()).resolves.toMatchObject({ advanced: 1, deferred: 0 })
+    expect(world.store.rows.get("wf")).toMatchObject({ status: "succeeded" })
+  })
+
+  it("lets a running step finish after stop and hands back the ones not started", async () => {
+    const stop = new AbortController()
+    const execute = vi.fn(async (context: WorkflowStepContext): Promise<WorkflowStepResult> => {
+      stop.abort()
+      await Promise.resolve()
+      expect(context.executionSignal.aborted).toBe(false)
+      return { kind: "complete" }
+    })
+    const world = harness({ step: { execute } }, { signal: stop.signal, releaseSignal: new AbortController().signal })
+    world.store.add({ id: "a", currentStep: "step" })
+    world.store.add({ id: "b", currentStep: "step" })
+    await expect(world.dispatch()).resolves.toMatchObject({ claimed: 2, advanced: 1, deferred: 1 })
+    expect(execute).toHaveBeenCalledOnce()
+    expect(world.store.rows.get("b")).toMatchObject({ status: "pending", stepAttempt: 0, claimToken: null })
+  })
+
+  it("claims nothing after the deadline, and refuses a bad grace", async () => {
+    const world = interrupted("completes")
+    world.release.abort()
+    await expect(world.dispatch()).resolves.toMatchObject({ claimed: 0 })
+    await expect(world.dispatch({ releaseGraceMs: -1 })).rejects.toThrow(/releaseGraceMs/)
+  })
+})
