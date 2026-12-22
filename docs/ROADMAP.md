@@ -245,8 +245,10 @@ Status: planned, not started. Each release is one pull request into `dev`. Tasks
 [plan](plans/0.10-0.11-two-releases.md).
 
 - **0.10, performance, tooling and data security:** measured performance, compiled predicates, CLI tooling, PostgreSQL
-  row-level security from ABAC policies, secrets providers, field-level encryption, tamper-evident audit.
-- **0.11, governance and integration:** approvals, data governance, webhooks, machine identity, bulk import and export.
+  row-level security from ABAC policies, secrets providers, field-level encryption, tamper-evident audit,
+  tenant fairness, overload protection, graceful shutdown and a scaling guide.
+- **0.11, governance and integration:** approvals, data governance, webhooks, machine identity, bulk import and export,
+  an optional worker-thread job adapter.
 
 Where the list below names an item for 0.10 that the plan does not include (live queries, libSQL), the plan wins.
 
