@@ -1,3 +1,4 @@
+import { validateReleaseOptions, reportUnsettled, DEFAULT_RELEASE_GRACE_MS } from "./release"
 import { guardIo } from "../operation/ioGuard"
 import { JOB_STORE_IO, SCHEDULE_STORE_IO } from "../operation/ioPorts"
 import type { TimerClock } from "../kernel/clock"
@@ -12,6 +13,10 @@ import { createTelemetryLogger, type TelemetryPort } from "../telemetry/telemetr
 import { deriveDurableExecutionAuthority, resolveRunAuthority, type DurableExecutionAuthorityV1 } from "../security/durableExecutionAuthority"
 
 export interface MaterializeResult {
+  /** Claims released at shutdown. Present only when `releaseSignal` is configured. */
+  released?: number
+  /** Claims left to lapse because their processing was still running after the deadline and grace. Present only with `releaseSignal`. */
+  unsettled?: number
   schedulesProcessed: number
   jobsEnqueued: number
   errors: string[]
@@ -132,14 +137,30 @@ export async function materializeDueSchedules(args: {
    * duplicated. A schedule that fails because of the stop is not charged a failure.
    */
   signal?: AbortSignal
+  /**
+   * The shutdown deadline (docs/spec/execution.md, "Shutdown"). With it, `signal` only stops new work: claimed schedules not
+   * yet processed are released at once, and the one being processed goes on until this signal aborts. Its claim is released
+   * once its processing has stopped, if that happens within `releaseGraceMs`; otherwise it lapses with its lease. A release
+   * charges no failure, and the idempotency key keeps the occurrence from being enqueued twice.
+   */
+  releaseSignal?: AbortSignal
+  /** See `releaseSignal`. Default DEFAULT_RELEASE_GRACE_MS. */
+  releaseGraceMs?: number
+  /** Also release the claim of work still running after the grace (default false): see `DispatcherConfig.releaseUnsettled`. */
+  releaseUnsettled?: boolean
 }): Promise<MaterializeResult> {
   if (typeof args.workerId !== "string" || args.workerId.trim().length === 0) throw new ConfigurationError("Schedule workerId must be a non-empty string.")
   const limit = args.limit ?? 20
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_SCHEDULE_CLAIM_LIMIT) throw new ConfigurationError(`Schedule claim limit must be an integer between 1 and ${MAX_SCHEDULE_CLAIM_LIMIT}.`)
   const result: MaterializeResult = { schedulesProcessed: 0, jobsEnqueued: 0, errors: [] }
-  if (args.signal?.aborted) return result
-  if (args.signal !== undefined) {
-    const guard = { clock: args.renewalClock ?? systemScheduleRenewalClock, io: { signal: args.signal } }
+  validateReleaseOptions(args)
+  if (args.releaseSignal !== undefined) Object.assign(result, { released: 0, unsettled: 0 })
+  if (args.signal?.aborted || args.releaseSignal?.aborted) return result
+  // Releases go to the store itself: they are made after the signals that guard every other call have fired.
+  const releasingStore = args.scheduleStore
+  const cutOff = args.releaseSignal ?? args.signal
+  if (cutOff !== undefined) {
+    const guard = { clock: args.renewalClock ?? systemScheduleRenewalClock, io: { signal: cutOff } }
     args = { ...args, scheduleStore: guardIo(args.scheduleStore, SCHEDULE_STORE_IO, guard), jobStore: guardIo(args.jobStore, JOB_STORE_IO, guard) }
   }
   const now = args.now ?? new Date()
@@ -164,7 +185,37 @@ export async function materializeDueSchedules(args: {
   log.info("Schedules claimed", { workerId: args.workerId, claimed: claims.length, leaseDurationMs })
 
   for (const claim of claims) {
+    const release = async (): Promise<void> => {
+      try {
+        if (await releasingStore.releaseSchedule({ scheduleId: claim.scheduleId, fence: claim.fence })) result.released = (result.released ?? 0) + 1
+      } catch (error) {
+        log.warn("Schedule release at shutdown failed", { scheduleId: claim.scheduleId, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    if (args.releaseSignal !== undefined && (args.releaseSignal.aborted || args.signal?.aborted === true)) {
+      await release()
+      continue
+    }
+    // At the deadline the claim in flight is given the grace to stop (its guarded store calls now fail), and released only
+    // once it has: a claim whose processing is still running lapses with its lease, unless `releaseUnsettled` asks otherwise.
+    let releasing: Promise<void> | undefined
+    let interrupted = false
+    let abandoned = false
+    let grace: ReturnType<typeof setTimeout> | undefined
     let renewal: LeaseRenewal | undefined
+    const onRelease = (): void => {
+      if (args.releaseUnsettled === true) {
+        releasing = release()
+        return
+      }
+      grace = setTimeout(() => {
+        abandoned = true
+        result.unsettled = (result.unsettled ?? 0) + 1
+        reportUnsettled(args.releaseSignal, { kind: "schedule", id: claim.scheduleId, type: claim.jobType })
+        void renewal?.stop()
+      }, args.releaseGraceMs ?? DEFAULT_RELEASE_GRACE_MS)
+    }
+    args.releaseSignal?.addEventListener("abort", onRelease, { once: true })
     // Without a valid counter the backoff cannot be sized: the claim is reported as failed and its lease left to lapse.
     const failureCountValid = isScheduleFailureCount(claim.consecutiveFailures)
     try {
@@ -393,6 +444,11 @@ export async function materializeDueSchedules(args: {
 
       result.schedulesProcessed++
     } catch (error) {
+      // Interrupted by the shutdown deadline: not a failure of this schedule.
+      if (args.releaseSignal?.aborted === true) {
+        interrupted = true
+        continue
+      }
       const msg = error instanceof Error ? error.message : String(error)
       const isLeaseLost = error instanceof ScheduleLeaseLostError
       log.error(`Failed to process schedule`, {
@@ -435,7 +491,11 @@ export async function materializeDueSchedules(args: {
 
       result.errors.push(msg)
     } finally {
+      args.releaseSignal?.removeEventListener("abort", onRelease)
+      clearTimeout(grace)
+      await releasing
       await renewal?.stop()
+      if (interrupted && !abandoned && releasing === undefined) await release()
     }
   }
 

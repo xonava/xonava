@@ -186,6 +186,21 @@ export function recordOutboxDeliveryFailure(record: OutboxDeliveryRecord, args: 
 }
 
 /**
+ * Hands a live claim back without spending the attempt it counted, for a process that is shutting down. A first attempt
+ * returns to `pending`, a later one to `retry_scheduled` and due now. Fenced like every other transition.
+ */
+export function releaseOutboxClaim(record: OutboxDeliveryRecord, fence: FencingToken, now: Date): OutboxDeliveryRecord {
+  assertOutboxClaimAlive(record, fence, now)
+  return released(record, now)
+}
+
+function released<T extends { readonly attempt: number; readonly nextAttemptAt?: string; readonly claim: unknown; readonly state: string }>(record: T, now: Date): T {
+  const attempt = Math.max(0, record.attempt - 1)
+  const next = { ...withoutRetryTime(record), attempt, claim: null }
+  return (attempt === 0 ? { ...next, state: "pending" } : { ...next, state: "retry_scheduled", nextAttemptAt: iso(now) }) as unknown as T
+}
+
+/**
  * Operator retry of a dead-lettered delivery: it becomes `pending` again with a fresh attempt budget (attempt 0), no claim and no
  * retry time. The last failure stays, so the history of why it was dead-lettered survives until the next attempt settles it. Only a
  * dead-lettered record is eligible; a published, pending, claimed or retry-scheduled one is refused (a live claim's owner holds
@@ -244,6 +259,12 @@ export function scheduleInboxRetry(record: InboxRecord, args: { fence: FencingTo
   if (record.attempt >= attemptLimit(args.maxAttempts)) return deadLettered(record, args.code, args.now)
   const failure: InboxFailure = { code: normalizeDeliveryFailureCode(args.code), retryable: true, occurredAt: iso(args.now) }
   return { ...record, state: "retry_scheduled", claim: null, nextAttemptAt: iso(new Date(validTime(args.now) + retryDelay(args.delayMs))), lastFailure: failure, lastObservedAt: iso(args.now) }
+}
+
+/** The inbox form of `releaseOutboxClaim`: no attempt spent, no history entry, since nothing reached a terminal state. */
+export function releaseInboxClaim(record: InboxRecord, fence: FencingToken, now: Date): InboxRecord {
+  assertInboxClaimAlive(record, fence, now)
+  return { ...released(record, now), lastObservedAt: iso(now) }
 }
 
 export function deadLetterInboxRecord(record: InboxRecord, args: { fence: FencingToken; code: string; now: Date }): InboxRecord {

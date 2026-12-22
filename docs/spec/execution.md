@@ -135,3 +135,39 @@ By default a claim takes the due jobs of the requester's scope in `(priority, ru
 `dispatchDueJobs` and `dispatchWorkflows` are single ticks; `runDispatchLoop({ tick, pollIntervalMs, signal, ... })` (`@xonava/core/execution`) is the polling loop around either. The loop MUST wait `pollIntervalMs` after a tick whose result has `claimed > 0`, and after a tick that claimed nothing (or failed) MUST multiply the wait by `idleBackoffMultiplier` (default 2) up to `maxIdleIntervalMs` (default `pollIntervalMs`: no backoff), returning to `pollIntervalMs` when a tick claims work. A failed tick is reported to `onError` and counted as idle. `jitter` (0 to 1) spreads each wait by up to that fraction either way. Aborting `signal` ends the wait at once and no tick starts after it; a running tick is awaited.
 
 `DispatcherConfig.concurrency` (default 1, at most `claimLimit`) runs that many claimed jobs of one tick at once; every job keeps its own lease re-fence, heartbeat and outcome. With the default the jobs of a tick run one after another, as before.
+
+## Shutdown (normative, opt-in)
+
+`createShutdownCoordinator` (`@xonava/core/execution`) ends one process. It installs no signal handler and never exits; `installShutdownSignals` (`@xonava/adapters/node`) does both for a Node process that calls it. The procedure an application follows is in [graceful shutdown](../guides/graceful-shutdown.md).
+
+**Stages**, in this order, each with its own time limit. A participant or step that fails or does not finish is named in the report and MUST NOT stop the stages after it.
+
+1. `readiness` (`readinessDelayMs`, default 0): the coordinator's readiness component is unhealthy from the start of the shutdown; liveness is unchanged. Requests are still accepted and work still claimed for the delay.
+2. `drain` (`drainTimeoutMs`, default 20 s): `signal` aborts and every participant's `stop` is called. The stage ends when all have resolved.
+3. `release` (`releaseTimeoutMs`, default 5 s): `releaseSignal` aborts, and the participants still unfinished have `force` called. Skipped when nothing was left.
+4. `flush` (`flushTimeoutMs`, default 5 s): the flush steps, together.
+5. `close` (`closeTimeoutMs`, default 5 s): the close steps, one after another, sharing the limit, so a step that hangs does not keep a later one from running.
+
+`run()` MUST return the same report to every caller and MUST NOT reject. `force()` ends the readiness delay and the drain at once. `report.clean` is true only when nothing was interrupted, failed or left running; `report.ok` also accepts a drain that ran out of time when the release after it completed. A registration after the shutdown started is refused.
+
+**Release.** `dispatchDueJobs`, `dispatchWorkflows`, `materializeDueSchedules`, `deliverOutboxMessage` and `consumeInboxMessage` take an optional `releaseSignal`. Without it they behave as described above this section. With it:
+
+- `signal` only stops new work. No claim is made once either signal has aborted, and a claim that has not started (including one that was in flight when the stop arrived) is released at once.
+- Work that is running goes on until `releaseSignal` aborts. It then has its own signal aborted, and gets `releaseGraceMs` (default 1 s) to stop. Work that stopped has its claim released, so another process takes it without waiting for the lease.
+- Work still running after the grace MUST keep its claim: releasing it would start it elsewhere beside itself, overlap its effects and break the one-at-a-time order of its partition key. The claim is no longer renewed and lapses with its lease as after a crash, so the attempt is spent. Such work is counted as `unsettled` in the result of its dispatcher (a delivery's `outcome` is `unsettled`) and named in `ShutdownReport.unsettled`, and `report.ok` is then false.
+- `releaseUnsettled: true` releases that claim too, without spending the attempt, and accepts the overlap. It is for handlers that are idempotent and safe to run twice at once, and only without a partition key that relies on order.
+- Work that succeeds inside the grace is recorded as usual. A result saying that it failed or must be retried is the interruption: it is not recorded.
+- A release MUST be fenced like every other transition and MUST NOT spend an attempt, so no number of deployments dead-letters work that would succeed. After it, the old claim MUST be refused: `assertLease` and fenced effects fail, and a late finish records nothing.
+
+| Work | Release | Needs |
+| --- | --- | --- |
+| Job | `JobStore.release`: the attempt `start` counted is returned | the store's `release` (PostgreSQL, MySQL, D1); without it the lease lapses |
+| Workflow step | `releaseWorkflowClaim` committed through the fence | nothing more |
+| Schedule | `ScheduleStore.releaseSchedule`; no failure is counted, and the occurrence's idempotency key keeps its job single. The claim in flight is released once its processing stopped | nothing more |
+| Outbox and inbox delivery | `release` (`releaseOutboxClaim`, `releaseInboxClaim`): the attempt is returned, to `pending` or a due `retry_scheduled` | the store's `release` (the shipped stores); without it the claim lapses and the attempt stays counted |
+
+A release does not undo effects. Delivery stays at-least-once: released work runs again from the start, and a handler that ignores its signal keeps running in the old process until that process exits. An external effect belongs in `fencedEffects` or behind an idempotency key.
+
+A process that is killed (`SIGKILL`, out of memory, a lost host) releases nothing: its claims are taken again when their leases expire, and the attempt is spent.
+
+**Cloudflare Workers** has no process to drain and receives no signals: the platform stops sending requests to an isolate and ends it on its own terms. Do not use the coordinator or `@xonava/adapters/node` there. Work a Worker claims in a Cron or Queue invocation and does not finish is recovered by lease expiry, as after a crash; keep `leaseDurationMs` and the claim limits small enough for one invocation. An invocation that wants to hand claims back before its own time limit can pass a `releaseSignal` that it aborts itself.

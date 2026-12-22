@@ -153,7 +153,7 @@ function finalView(row: WorkflowInstance): FinalView {
 
 const settled = (row: WorkflowInstance): boolean => ["succeeded", "failed", "cancelled", "compensation_failed"].includes(row.status) || (row.status === "waiting" && row.wakeAt === null && row.leaseOwner === null)
 const ZERO: WorkflowDispatchResult = { claimed: 0, advanced: 0, compensated: 0, retried: 0, deferred: 0, stalled: 0, leaseLost: 0, failed: 0 }
-function add(total: WorkflowDispatchResult, part: WorkflowDispatchResult): void { for (const key of Object.keys(total) as Array<keyof WorkflowDispatchResult>) total[key] += part[key] }
+function add(total: WorkflowDispatchResult, part: WorkflowDispatchResult): void { for (const key of Object.keys(total) as Array<keyof WorkflowDispatchResult>) total[key] = (total[key] ?? 0) + (part[key] ?? 0) }
 
 let chainCounter = 0
 

@@ -427,6 +427,16 @@ None at present.
   record's scope, provenance equal to `requestedBy`) is validated and stored on the replayed record. The inbox consumer is
   your handler, so the framework does not derive its run context from it; read it from the record.
 
+- **Shutdown release is at-least-once (0.10, opt-in).** [A released claim](spec/execution.md#shutdown-normative-opt-in)
+  runs again from the start. A handler that ignores its signal keeps its claim until the lease lapses, which spends an
+  attempt, and is run beside itself only with `releaseUnsettled`, or if the old process outlives the lease. It can then
+  repeat an external effect that is not behind `fencedEffects` or an idempotency key; a non-idempotent workflow step
+  interrupted this way is run again, as after a crash. A claim the database is slow to release within
+  `releaseTimeoutMs`, or an inbox claim whose transaction a hanging handler holds open, waits for its lease. The
+  idempotency finalizer's own claims lapse with their leases. Child-process tests cover jobs and HTTP on PostgreSQL and
+  MySQL; workflow, schedule and delivery release are tested in process (delivery stores also against the three
+  databases). Cloudflare Workers has no shutdown signal.
+
 ## Workflows
 
 - **Buffered signals** are kept pending and consumed, at most once and oldest first, by the next `wait`

@@ -175,3 +175,25 @@ describe("createIdempotencyFinalizerService", () => {
     expect(drain).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("finalizer service stop", () => {
+  it("resolves when the drain under way has finished, so shutdown can wait for it", async () => {
+    vi.useFakeTimers()
+    try {
+      let release: () => void = () => undefined
+      const service = createIdempotencyFinalizerService({ drain: () => new Promise((resolve) => { release = () => resolve({ drained: 0, acked: 0 }) }), intervalMs: 10 })
+      await expect(service.stop()).resolves.toBeUndefined()
+      service.start()
+      await vi.advanceTimersByTimeAsync(10)
+      const stopped = vi.fn()
+      const stopping = service.stop().then(stopped)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(stopped).not.toHaveBeenCalled()
+      release()
+      await stopping
+      expect(stopped).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

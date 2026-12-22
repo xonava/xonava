@@ -84,12 +84,12 @@ export const OUTBOX_SINK_IO: IoSpec<OutboxSink> = Object.freeze({ append: 1, app
 export const AUDIT_SINK_IO: IoSpec<AuditSink> = Object.freeze({ write: 1 })
 export const AUDIT_RETENTION_IO: IoSpec<AuditRetentionPort> = Object.freeze({ prune: 1 })
 
-export const OUTBOX_STORE_IO: IoSpec<OutboxStore> = Object.freeze({ append: 1, get: 1, getMany: 1, claim: 4, markPublished: 2, recordFailure: 5, listDue: 1 })
+export const OUTBOX_STORE_IO: IoSpec<OutboxStore> = Object.freeze({ append: 1, get: 1, getMany: 1, claim: 4, markPublished: 2, recordFailure: 5, release: 2, listDue: 1 })
 /** `publish(envelope, signal?, io?)`: the delivery runner's work signal is its own parameter. */
 export const EVENT_PUBLISHER_IO: IoSpec<EventPublisher> = Object.freeze({ publish: 2 })
 export const OUTBOX_RETENTION_IO: IoSpec<OutboxRetentionPort & InboxRetentionPort & OutboxTableRetentionPort> = Object.freeze({ prune: 1, countPrunable: 1 })
 
-export const INBOX_IO: IoSpec<InboxPort> = Object.freeze({ observe: 1, get: 1, claim: 4, renew: 3, acknowledge: 3, scheduleRetry: 5, deadLetter: 3, replay: 2, listDue: 1 })
+export const INBOX_IO: IoSpec<InboxPort> = Object.freeze({ observe: 1, get: 1, claim: 4, renew: 3, acknowledge: 3, scheduleRetry: 5, deadLetter: 3, release: 2, replay: 2, listDue: 1 })
 
 export const LEASE_IO: IoSpec<LeasePort> = Object.freeze({ acquire: 3, renew: 3, release: 2, assertCurrent: 2 })
 

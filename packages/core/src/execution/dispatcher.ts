@@ -18,6 +18,7 @@ import type {
 import { InvalidJobPayloadError, MalformedJobPayloadError } from "./types"
 import { assertJobScopeMatches, assertTimerDelayWithinLimit } from "./types"
 import { abortableSleep } from "./abortableSleep"
+import { DEFAULT_RELEASE_GRACE_MS, validateReleaseOptions, settledWithin, reportUnsettled } from "./release"
 import { DEFAULT_AUTHORITY_GAP_CHECK_INTERVAL_MS, assertAuthorityGapCheckInterval, authorityGapCheckDue } from "./authorityGapCheck"
 import { createExecutionContext } from "./executionContext"
 import { validateJobClaimFairness, type JobClaimFairness } from "./fairClaim"
@@ -62,6 +63,10 @@ export interface DispatchResult {
   deadLettered: number
   leaseLost: number
   stalled: number
+  /** Claims handed back at shutdown, without consuming an attempt. Present only when `releaseSignal` is configured. */
+  released?: number
+  /** Jobs whose handler was still running after the shutdown deadline and grace: claim kept until its lease lapses. Present only when `releaseSignal` is configured. */
+  unsettled?: number
   errors: DispatchError[]
 }
 
@@ -102,6 +107,21 @@ export interface DispatcherConfig {
    * whose handler is already running still records its outcome, so completed work is never lost to a shutdown.
    */
   signal?: AbortSignal
+  /**
+   * The shutdown deadline (docs/spec/execution.md, "Shutdown"). With it, `signal` only stops new work: a claimed job that has
+   * not started is released at once, and a running one goes on until this signal aborts. It then has its `signal` aborted, gets
+   * `releaseGraceMs` to stop, and its claim is released without consuming an attempt. A handler that still returns success
+   * inside the grace is recorded as succeeded. The store needs `release`; without it the lease lapses as before.
+   */
+  releaseSignal?: AbortSignal
+  /** See `releaseSignal`. Default DEFAULT_RELEASE_GRACE_MS. */
+  releaseGraceMs?: number
+  /**
+   * Also release the claim of a handler still running after the grace (default false: it keeps its claim until the lease
+   * lapses). Another process then starts the job while the old handler runs: only for handlers that are idempotent and
+   * safe to overlap, and it breaks the one-at-a-time order of a partition key.
+   */
+  releaseUnsettled?: boolean
   /**
    * Claimed jobs run at once within one tick (1 to `claimLimit`, default 1: one after another). A claimed job's lease is
    * re-fenced just before it starts, so keep `claimLimit` no larger than `concurrency` times what the lease can wait.
@@ -155,7 +175,7 @@ export function decodeJobPayload<TPayload = Record<string, unknown>>(payload: st
   }
 }
 
-type OutcomeKind = "succeeded" | "retried" | "failed" | "dead_letter" | "lease_lost" | "stalled"
+type OutcomeKind = "succeeded" | "retried" | "failed" | "dead_letter" | "lease_lost" | "stalled" | "released" | "unsettled"
 type JobOutcome = { kind: OutcomeKind; error?: string; contractViolation?: true; /** The attempt `start` counted, on a success. */ attempt?: number }
 type FailureKind = JobFailureKind
 
@@ -254,7 +274,8 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   const log = createTelemetryLogger(config.telemetry, "execution.dispatch", () => clock.now())
   // Jobs that have no stored authority are never claimed: they wait, untouched, instead of being dead-lettered, and are
   // counted and reported below. (A job that reaches the worker without authority anyway still fails closed with AUTHORITY_MISSING.)
-  if (config.signal?.aborted) return result
+  if (config.releaseSignal !== undefined) Object.assign(result, { released: 0, unsettled: 0 })
+  if (config.signal?.aborted || config.releaseSignal?.aborted) return result
   const gated = stopGatedStore(config, clock)
   const claimSpan = startSpan(config.tracing, SPAN_NAMES.jobClaim, { kind: "internal" })
   let jobs: Awaited<ReturnType<JobStore["claimDue"]>>
@@ -297,13 +318,15 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
         log.error("Job execution setup failed", { jobId: job.id, jobType: job.jobType, error: errorMessage(error) })
         return releaseAfterSetupFailure({ ...config, job, log, clock }, `Job execution failed before the handler ran: ${errorMessage(error)}`)
       })
-      if (outcome.kind === "succeeded") endSpanOk(runSpan)
+      if (outcome.kind === "succeeded" || outcome.kind === "released") endSpanOk(runSpan)
       else endSpanFailed(runSpan, { code: `JOB_${outcome.kind.toUpperCase()}`, className: "JobOutcome" })
       if (outcome.kind === "succeeded") result.succeeded++
       else if (outcome.kind === "failed") result.failed++
       else if (outcome.kind === "retried") result.retried++
       else if (outcome.kind === "dead_letter") result.deadLettered++
       else if (outcome.kind === "stalled") result.stalled++
+      else if (outcome.kind === "released") result.released = (result.released ?? 0) + 1
+      else if (outcome.kind === "unsettled") result.unsettled = (result.unsettled ?? 0) + 1
       else result.leaseLost++
       if (outcome.error) {
         const action = outcome.contractViolation === true ? "store_contract_violation" : outcome.kind === "dead_letter" ? "dead_letter" : outcome.kind === "lease_lost" ? "lease_lost" : outcome.kind === "stalled" ? "stalled" : outcome.kind === "retried" ? "retry" : "failed"
@@ -336,13 +359,40 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
     deadLettered: result.deadLettered,
     leaseLost: result.leaseLost,
     stalled: result.stalled,
+    ...(result.released === undefined ? {} : { released: result.released, unsettled: result.unsettled }),
   })
   return result
 }
 
-/** The store as the stop signal sees it: every call made through it fails before its I/O once the dispatcher is told to stop. */
-function stopGatedStore(config: { readonly store: JobStore; readonly signal?: AbortSignal }, clock: DispatcherClock): JobStore {
-  return guardStop(config.store, JOB_STORE_IO, config.signal, clock)
+/**
+ * The store as the stop signal sees it: every call made through it fails before its I/O once the dispatcher is told to stop.
+ * With a `releaseSignal` it is that signal that cuts calls off, so a claim in flight when the stop arrives is still returned
+ * and can be released instead of holding its lease until it lapses.
+ */
+function stopGatedStore(config: { readonly store: JobStore; readonly signal?: AbortSignal; readonly releaseSignal?: AbortSignal }, clock: DispatcherClock): JobStore {
+  return guardStop(config.store, JOB_STORE_IO, config.releaseSignal ?? config.signal, clock)
+}
+
+/** Whether a claim that has not started must be handed back: only a dispatcher with a `releaseSignal` hands claims back. */
+function handingBack(config: { readonly signal?: AbortSignal; readonly releaseSignal?: AbortSignal }): boolean {
+  return config.releaseSignal !== undefined && (config.releaseSignal.aborted || config.signal?.aborted === true)
+}
+
+/** Releases a claim because the process is shutting down. The store returns the attempt `start` counted, if it did. */
+async function releaseForShutdown(args: DispatcherConfig & { job: StoredJob; log: DispatcherLogger; clock: DispatcherClock }, fence: FencingToken): Promise<JobOutcome> {
+  const { job, store, log, clock } = args
+  if (typeof store.release !== "function") return { kind: "lease_lost", error: "The job store has no release operation, so the claim lapses with its lease" }
+  try {
+    const released = await store.release({ jobId: job.id, fence, nextAttemptAt: clock.now(), reason: "Released at shutdown" })
+    if (released.applied) {
+      log.info("Job released at shutdown", { jobId: job.id, jobType: job.jobType })
+      return { kind: "released" }
+    }
+    return { kind: "lease_lost", error: "Job lease was lost" }
+  } catch (error) {
+    log.warn("Job release at shutdown failed", { jobId: job.id, error: errorMessage(error) })
+    return { kind: "lease_lost", error: errorMessage(error) }
+  }
 }
 
 /**
@@ -383,6 +433,9 @@ async function releaseAfterSetupFailure(args: DispatcherConfig & { job: StoredJo
   return { kind: "lease_lost", error }
 }
 
+/** Wins the execution race when the shutdown deadline arrives. */
+const RELEASE = Symbol("release")
+
 async function executeJob(args: DispatcherConfig & { job: StoredJob; log: DispatcherLogger; clock: DispatcherClock }): Promise<JobOutcome> {
   const { store, registry, workerId, leaseDurationMs, log, clock } = args
   // Calls before the handler runs honour the stop signal; the handler's own outcome transitions use `store` and always land.
@@ -401,6 +454,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
     return { kind: "lease_lost", error: "Claimed job has no claim token" }
   }
   const fence = job.fence
+  if (handingBack(args)) return releaseForShutdown(args, fence)
 
   // P1-08 fencing: a batch claim can wait behind an earlier job. Re-fence it
   // immediately before execution instead of trusting the lease it received in
@@ -416,6 +470,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
       return { kind: "lease_lost", error: "Job lease was lost" }
     }
   } catch (error) {
+    if (handingBack(args)) return releaseForShutdown(args, fence)
     log.warn?.("Job lease re-fence threw", { jobId: job.id, workerId, error: errorMessage(error) })
     return { kind: "lease_lost", error: errorMessage(error) }
   }
@@ -423,11 +478,13 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
   // Reserve versus start: a reserved job holds a lease but has spent no attempt. The attempt counts here, fenced on
   // the reservation's token, so a reservation that lapses while queued (or whose worker dies first) costs nothing.
   // The clock is read outside the try: a clock that fails is a setup failure of this job (it is handed back), not a lost lease.
+  if (handingBack(args)) return releaseForShutdown(args, fence)
   const startNow = clock.now()
   let started: Awaited<ReturnType<JobStore["start"]>>
   try {
     started = await gated.start({ jobId: job.id, fence, now: startNow })
   } catch (error) {
+    if (handingBack(args)) return releaseForShutdown(args, fence)
     log.warn?.("Job start threw", { jobId: job.id, workerId, error: errorMessage(error) })
     return { kind: "lease_lost", error: errorMessage(error) }
   }
@@ -530,6 +587,9 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
     return status.applied ? { kind: "dead_letter", error: message } : { kind: "lease_lost", error: status.error ?? message }
   }
 
+  // Past the shutdown deadline the handler is not started at all.
+  if (args.releaseSignal?.aborted) return releaseForShutdown({ ...args, job }, fence)
+
   const timeoutMs = args.timeoutPolicy?.timeoutMs ?? def.timeoutMs ?? leaseDurationMs
   const cancellationGraceMs = args.timeoutPolicy?.cancellationGraceMs ?? leaseDurationMs
   const controller = new AbortController()
@@ -628,7 +688,17 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
   let timedOut = false
   let executionPromise: Promise<JobResult> | undefined
   let timeoutId: unknown
+  let onRelease: (() => void) | undefined
   try {
+    const releasePromise = new Promise<typeof RELEASE>((resolve) => {
+      if (args.releaseSignal === undefined) return
+      onRelease = () => {
+        // Resolved before the abort, so a handler that rejects from its abort listener cannot win the race as a failure.
+        resolve(RELEASE)
+        controller.abort(args.releaseSignal?.reason ?? new Error("Shutting down"))
+      }
+      args.releaseSignal.addEventListener("abort", onRelease, { once: true })
+    })
     const timeoutPromise = new Promise<never>((_, reject) => {
       const callback = () => {
         timedOut = true
@@ -642,7 +712,27 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
     timeoutPromise.catch(() => undefined)
     heartbeatPromise = heartbeat()
     executionPromise = def.execute(execution)
-    const executionResult = await Promise.race([executionPromise, timeoutPromise, leaseLostPromise])
+    let executionResult: JobResult
+    const first = await Promise.race([executionPromise, timeoutPromise, leaseLostPromise, releasePromise])
+    if (first === RELEASE) {
+      const settled = await settledWithin(executionPromise, args.releaseGraceMs ?? DEFAULT_RELEASE_GRACE_MS)
+      if (renewalInFlight) await renewalInFlight.catch(() => undefined)
+      if (leaseLost) return { kind: "lease_lost", error: "Job lease was lost" }
+      if (settled === undefined && args.releaseUnsettled !== true) {
+        // Still running: releasing now would start the job elsewhere beside it. The claim is closed to late handler code
+        // and no longer renewed, so it lapses with its lease as after a crash.
+        await stopHeartbeat()
+        reportUnsettled(args.releaseSignal, { kind: "job", id: job.id, type: job.jobType })
+        log.warn("Job handler ignored the shutdown deadline; its claim is left to lapse", { jobId: job.id, jobType: job.jobType })
+        return { kind: "unsettled" }
+      }
+      if (settled?.ok !== true || settled.value.success !== true) {
+        // Interrupted, not failed: no attempt is spent. The claim is closed first, so late handler code cannot renew it.
+        await stopHeartbeat()
+        return await releaseForShutdown({ ...args, job }, fence)
+      }
+      executionResult = settled.value
+    } else executionResult = first
     // Completion must not overtake a renewal that already started. Otherwise a
     // fast execution settlement can be committed while that renewal is about
     // to prove the claim stale.
@@ -699,6 +789,7 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
     const message = timedOut ? `Job ${job.id} timed out after ${timeoutMs}ms` : errorMessage(error)
     return await handleJobError({ job, store, def, retryPolicy, fence, execution, error: message, failureKind: timedOut ? "retryable" : classifyFailure(error), now: () => clock.now(), log, onTransitionSettled: stopHeartbeat })
   } finally {
+    if (onRelease) args.releaseSignal?.removeEventListener("abort", onRelease)
     await stopHeartbeat()
     if (timeoutId !== undefined) {
       if (clock.clearTimeout) clock.clearTimeout(timeoutId)
@@ -799,6 +890,7 @@ async function deferUnrunnableJob(args: DispatcherConfig & { job: StoredJob; log
 }
 
 function validateDispatcherConfig(config: DispatcherConfig): void {
+  validateReleaseOptions(config)
   // Attempts are counted at start, never at claim: a store that cannot start a reservation is refused, not worked around.
   const store = config.store as Partial<JobStore> | undefined
   if (typeof store?.start !== "function" || store.capabilities === undefined || store.capabilities === null || store.capabilities.reserveStart !== true) {
