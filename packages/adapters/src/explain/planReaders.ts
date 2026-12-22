@@ -77,10 +77,12 @@ export function readMySqlPlan(rows: readonly MySqlExplainRow[]): ReadPlan {
 export function readSqlitePlan(details: readonly string[]): ReadPlan {
   const accesses: PlanAccess[] = []
   for (const detail of details) {
-    const access = /^(SCAN|SEARCH) (?:TABLE )?(\S+)(.*)$/.exec(detail)
+    // The name ends at whitespace, so it can be split from the rest in one way only: the match stays linear in the length of the line.
+    const access = /^(SCAN|SEARCH) (?:TABLE )?(\S+)(?:\s(.*))?$/.exec(detail)
     if (access === null) continue
-    const using = /USING (?:COVERING )?(?:INTEGER PRIMARY KEY|(?:AUTOMATIC )?(?:COVERING )?INDEX ([^\s(]\S*))/.exec(access[3]!)
-    const kind: PlanAccessKind = access[1] === "SEARCH" ? "index-lookup" : access[3]!.includes("USING") ? "index-walk" : "full-scan"
+    const rest = access[3] ?? ""
+    const using = /USING (?:COVERING )?(?:INTEGER PRIMARY KEY|(?:AUTOMATIC )?(?:COVERING )?INDEX ([^\s(]\S*))/.exec(rest)
+    const kind: PlanAccessKind = access[1] === "SEARCH" ? "index-lookup" : rest.includes("USING") ? "index-walk" : "full-scan"
     accesses.push({ table: access[2]!, kind, index: using?.[1] ?? null, label: detail })
   }
   return { accesses, text: details.join("\n") }
