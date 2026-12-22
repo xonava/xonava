@@ -1,7 +1,11 @@
+import { existsSync } from "node:fs"
 import { serve } from "@hono/node-server"
 import mysql from "mysql2/promise"
 import { createApp } from "./app.js"
 import type { VerifiedLogin } from "./session.js"
+
+// Reads .env when there is one (copy .env.example to .env); a variable already set in the shell wins.
+if (existsSync(".env")) process.loadEnvFile(".env")
 
 // Demo authentication only: three members of two tenants, picked by bearer token. Replace it with your own session check
 // (a cookie, a JWT, your identity provider). Whatever it returns is trusted, so it must verify the caller.

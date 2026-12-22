@@ -10,7 +10,7 @@ export const SCAFFOLD_USAGE = [
   "Usage: xonava init <dir> [--database pg|mysql|d1] [--dry-run] [--json]",
   "       xonava generate entity <name> --field name:type ... [--dir <project>] [--dry-run] [--json]",
   "",
-  "init writes a small working project: one entity with a default-deny-free ownership policy, one migration, one test and a README.",
+  "init writes a small working project: one entity with an ownership policy (members act only on rows they own), one migration, one test and a README.",
   "The database is pg (PostgreSQL, the default), mysql (MySQL 8) or d1 (Cloudflare D1, run on Miniflare). The HTTP framework is Hono.",
   "generate entity writes the entity, its table and migration, and a test of its default deny policy into an existing project, and prints what to wire by hand.",
   "Field types: string, integer, boolean. Nothing is installed or fetched, and no existing file is ever overwritten.",

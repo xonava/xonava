@@ -1,11 +1,12 @@
 // Proves a project made by `xonava init` works as an installed application's does, for one database:
 //   init into a temporary directory, link its node_modules the way an example's resolves (the repository's hoisted packages,
 //   including the @xonava workspace links to the built packages, and the example's own), generate an entity, then run the project's
-//   own typecheck, build and test scripts. Nothing is installed or fetched. The database's test needs its URL in the environment:
+//   own typecheck, build, migrate and test scripts. The application reads its database from .env, the tests from .env.test.
+//   Nothing is installed or fetched. The database's test needs its URL in the environment:
 //   pg needs DATABASE_URL (a PostgreSQL server), mysql needs DATABASE_URL (a MySQL 8 server), d1 needs nothing.
 // Usage: node scripts/starter/proveStarter.mjs <pg|mysql|d1>
 import { spawn } from "node:child_process"
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { repoRoot } from "./starterTemplates.mjs"
@@ -43,10 +44,15 @@ async function linkNodeModules(project) {
   }
 }
 
-/** Runs a script from the project's package.json the way npm does: through sh, with the repository's binaries first on PATH. */
+/**
+ * Runs a script from the project's package.json the way npm does: through sh, with the repository's binaries first on PATH.
+ * DATABASE_URL is removed from its environment, so the script can only see a database through the project's own files.
+ */
 function runScript(project, name, command) {
+  const env = { ...process.env, PATH: `${join(nodeModules, ".bin")}:${process.env.PATH}` }
+  delete env.DATABASE_URL
   return new Promise((done) => {
-    const child = spawn("sh", ["-c", command], { cwd: project, stdio: "inherit", env: { ...process.env, PATH: `${join(nodeModules, ".bin")}:${process.env.PATH}` } })
+    const child = spawn("sh", ["-c", command], { cwd: project, stdio: "inherit", env })
     child.on("exit", (code) => {
       if (code !== 0) console.error(`script "${name}" failed with exit code ${code}`)
       done(code ?? 1)
@@ -67,8 +73,19 @@ try {
   const generated = await runCli(["generate", "entity", "invoices", "--field", "title:string", "--field", "paid:boolean", "--field", "amountCents:integer", "--dir", project], io)
   if (generated !== 0) throw new Error(`generate entity failed:\n${logs.join("")}`)
   const manifest = JSON.parse(await readFile(join(project, "package.json"), "utf8"))
-  for (const name of ["typecheck", "build", "test"]) {
+  const url = process.env.DATABASE_URL ?? ""
+  // The application reads .env, the tests read .env.test. Each step gets only the file it must read: migrate gets the real database
+  // in .env; the tests get a real database in .env.test and an unreachable one in .env, so a test that read .env would fail.
+  const unreachable = url.replace(/\/\/[^/]*\//, "//nobody:nothing@127.0.0.1:1/")
+  const steps = [["typecheck", undefined], ["build", undefined]]
+  if (database !== "d1") steps.push(["migrate", () => writeFile(join(project, ".env"), `DATABASE_URL=${url}\n`)])
+  steps.push(["test", () => (database === "d1" ? undefined : Promise.all([
+    writeFile(join(project, ".env.test"), `DATABASE_URL=${url}\n`),
+    writeFile(join(project, ".env"), `DATABASE_URL=${unreachable}\n`),
+  ]))])
+  for (const [name, prepare] of steps) {
     if (manifest.scripts[name] === undefined) continue
+    if (prepare !== undefined) await prepare()
     console.log(`== ${database}: npm run ${name} (${manifest.scripts[name]})`)
     if ((await runScript(project, name, manifest.scripts[name])) !== 0) { failed = true; break }
   }

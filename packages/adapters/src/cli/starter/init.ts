@@ -7,14 +7,14 @@ export const PROJECT_MARKER = "xonava.project.json"
 
 const DESCRIPTIONS: Readonly<Record<StarterDatabase, { stack: string; run: string[]; test: string[] }>> = {
   pg: {
-    stack: "Hono on Node and PostgreSQL",
-    run: ["npm install", "export DATABASE_URL=postgres://user:password@localhost:5432/app", "npm run migrate", "npm start"],
-    test: ["export DATABASE_URL=postgres://user:password@localhost:5432/app_test", "npm test"],
+    stack: "Hono and PostgreSQL on Node",
+    run: ["npm install", "npm run migrate", "npm start"],
+    test: ["npm test"],
   },
   mysql: {
-    stack: "Hono on Node and MySQL 8",
-    run: ["npm install", "export DATABASE_URL=mysql://user:password@127.0.0.1:3306/app", "npm run migrate", "npm start"],
-    test: ["export DATABASE_URL=mysql://user:password@127.0.0.1:3306/app_test", "npm test"],
+    stack: "Hono and MySQL 8 on Node",
+    run: ["npm install", "npm run migrate", "npm start"],
+    test: ["npm test"],
   },
   d1: {
     stack: "Hono on a Cloudflare Worker and D1",
@@ -23,13 +23,30 @@ const DESCRIPTIONS: Readonly<Record<StarterDatabase, { stack: string; run: strin
   },
 }
 
+/** The settings file, with placeholders only. npm run migrate, npm start and npm run dev read .env; npm test reads .env.test only. */
 const ENV_EXAMPLE: Readonly<Record<StarterDatabase, string>> = {
-  pg: "# Copy to .env (or set these in your shell or secret manager). Placeholders only: never commit real values.\nDATABASE_URL=postgres://user:password@localhost:5432/app\nPORT=3000\n",
-  mysql: "# Copy to .env (or set these in your shell or secret manager). Placeholders only: never commit real values.\nDATABASE_URL=mysql://user:password@127.0.0.1:3306/app\nPORT=3000\n",
-  d1: "# The Worker keeps its D1 database in .state/ when run with npm run dev. Nothing here is a secret.\nPORT=8787\n",
+  pg: [
+    "# Copy this file to .env (the application) and to .env.test (npm test), then edit them. Placeholders only: never commit them.",
+    "# A variable already set in the shell wins over the file.",
+    "DATABASE_URL=postgres://user:password@localhost:5432/app",
+    "PORT=3000",
+    "",
+  ].join("\n"),
+  mysql: [
+    "# Copy this file to .env (the application) and to .env.test (npm test), then edit them. Placeholders only: never commit them.",
+    "# A variable already set in the shell wins over the file.",
+    "DATABASE_URL=mysql://user:password@127.0.0.1:3306/app",
+    "PORT=3000",
+    "",
+  ].join("\n"),
+  d1: [
+    "# Copy this file to .env to change the port. The Worker keeps its D1 database in .state/ when run with npm run dev.",
+    "PORT=8787",
+    "",
+  ].join("\n"),
 }
 
-const GITIGNORE = "node_modules/\ndist/\n.state/\n.wrangler/\n.env\n"
+const GITIGNORE = "node_modules/\ndist/\n.state/\n.wrangler/\n.env\n.env.test\n"
 
 /** The package manifest: the example's, with the project's name and each @xonava package at the installed version. */
 export function projectPackageJson(database: StarterDatabase, name: string, xonavaVersion: string): string {
@@ -69,6 +86,12 @@ export function projectReadme(database: StarterDatabase, name: string): string {
     "",
     "## Run it",
     "",
+    ...(database === "d1" ? [] : [
+      "1. Copy `.env.example` to `.env` and edit `DATABASE_URL`. On Windows: `copy .env.example .env`. On macOS or Linux: `cp .env.example .env`.",
+      "",
+    ]),
+    `${database === "d1" ? "1" : "2"}. Run the commands:`,
+    "",
     "```sh",
     ...info.run,
     "```",
@@ -77,6 +100,13 @@ export function projectReadme(database: StarterDatabase, name: string): string {
     "",
     "## Test it",
     "",
+    ...(database === "d1" ? [] : [
+      "`npm test` runs against a database of its own, read from `.env.test`, and never from `.env`: it drops and recreates the test schema or database, so point it at a throwaway server.",
+      "",
+      "1. Copy `.env.example` to `.env.test` and set `DATABASE_URL` to a throwaway database. On Windows: `copy .env.example .env.test`. On macOS or Linux: `cp .env.example .env.test`.",
+      "2. Run the tests:",
+      "",
+    ]),
     "```sh",
     ...info.test,
     "```",

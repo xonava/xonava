@@ -23,7 +23,8 @@ export function projectManifest(pkg) {
     if (/^lint(:example)?$/.test(name)) continue
     scripts[name.replace(/:example$/, "")] = command.replaceAll(":example", "")
   }
-  const manifest = { type: pkg.type, license: pkg.license, engines: pkg.engines, scripts }
+  // The license is the repository's; a project made by init chooses its own, so it is not copied.
+  const manifest = { type: pkg.type, engines: pkg.engines, scripts }
   if (pkg.dependencies !== undefined) manifest.dependencies = pkg.dependencies
   if (pkg.devDependencies !== undefined) manifest.devDependencies = pkg.devDependencies
   return manifest
@@ -70,7 +71,7 @@ export function renderStarterTemplates(root) {
     "  readonly example: string",
     "  /** Project path (relative, forward slashes) to its contents. */",
     "  readonly files: Readonly<Record<string, string>>",
-    "  /** The example's package.json, minus its name, description and private flag; `@xonava/*` versions are filled in by the CLI. */",
+    "  /** The example's package.json, minus its name, description, license and private flag; `@xonava/*` versions are filled in by the CLI. */",
     "  readonly manifest: Readonly<Record<string, unknown>>",
     "}",
     "",

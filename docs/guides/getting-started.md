@@ -18,7 +18,7 @@ Every code block comes from a runnable application in this repository, [`example
 npx xonava init shop --database pg
 cd shop
 npm install
-export DATABASE_URL=postgres://user:password@localhost:5432/app
+cp .env.example .env   # Windows: copy .env.example .env; then set DATABASE_URL in .env
 npm run migrate
 npm start
 ```
@@ -590,10 +590,14 @@ The migrator is the same one the operations command line runs. Once you add it t
 
 <!-- example: hono-postgres/src/server.ts -->
 ```ts
+import { existsSync } from "node:fs"
 import { serve } from "@hono/node-server"
 import pg from "pg"
 import { createApp } from "./app.js"
 import type { VerifiedLogin } from "./session.js"
+
+// Reads .env when there is one (copy .env.example to .env); a variable already set in the shell wins.
+if (existsSync(".env")) process.loadEnvFile(".env")
 
 // Demo authentication only: three members of two tenants, picked by bearer token. Replace it with your own session check
 // (a cookie, a JWT, your identity provider). Whatever it returns is trusted, so it must verify the caller.

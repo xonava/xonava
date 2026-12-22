@@ -5,11 +5,15 @@ import { createApp } from "../src/app.js"
 import { tasksBundle } from "../src/authorization.js"
 import { migrate } from "../src/migrate.js"
 import type { VerifiedLogin } from "../src/session.js"
+import { existsSync } from "node:fs"
+
+// Tests read .env.test, never .env: the application's database must not be the test database. A variable set in the shell wins.
+if (existsSync(".env.test") && process.env.DATABASE_URL === undefined) process.loadEnvFile(".env.test")
 
 // The suite owns this database: it drops and recreates it. Point DATABASE_URL at a server you may reset; the database name in the URL is replaced.
 const DATABASE = "example_hono_mysql"
 const connectionString = process.env.DATABASE_URL
-if (!connectionString) throw new Error("DATABASE_URL is required: the tests run against a real MySQL database and do not skip")
+if (!connectionString) throw new Error("DATABASE_URL is required: set it in the shell or in .env.test (copy .env.example and point DATABASE_URL at a throwaway MySQL server). The tests run against a real database and do not skip.")
 const adminUrl = new URL(connectionString)
 adminUrl.pathname = "/"
 const appUrl = new URL(connectionString)

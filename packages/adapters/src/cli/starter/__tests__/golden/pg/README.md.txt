@@ -1,6 +1,6 @@
 # shop
 
-A multi-tenant task list on Hono on Node and PostgreSQL, made by `xonava init`. Members create tasks and see, change, complete and delete only their own. The code is copied from the `hono-postgres` example of the xonava repository, with its documentation comments removed.
+A multi-tenant task list on Hono and PostgreSQL on Node, made by `xonava init`. Members create tasks and see, change, complete and delete only their own. The code is copied from the `hono-postgres` example of the xonava repository, with its documentation comments removed.
 
 | File | Purpose |
 | --- | --- |
@@ -15,9 +15,12 @@ A multi-tenant task list on Hono on Node and PostgreSQL, made by `xonava init`. 
 
 ## Run it
 
+1. Copy `.env.example` to `.env` and edit `DATABASE_URL`. On Windows: `copy .env.example .env`. On macOS or Linux: `cp .env.example .env`.
+
+2. Run the commands:
+
 ```sh
 npm install
-export DATABASE_URL=postgres://user:password@localhost:5432/app
 npm run migrate
 npm start
 ```
@@ -26,8 +29,12 @@ npm start
 
 ## Test it
 
+`npm test` runs against a database of its own, read from `.env.test`, and never from `.env`: it drops and recreates the test schema or database, so point it at a throwaway server.
+
+1. Copy `.env.example` to `.env.test` and set `DATABASE_URL` to a throwaway database. On Windows: `copy .env.example .env.test`. On macOS or Linux: `cp .env.example .env.test`.
+2. Run the tests:
+
 ```sh
-export DATABASE_URL=postgres://user:password@localhost:5432/app_test
 npm test
 ```
 

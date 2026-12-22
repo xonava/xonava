@@ -15,6 +15,8 @@ A multi-tenant task list on Hono on a Cloudflare Worker and D1, made by `xonava 
 
 ## Run it
 
+1. Run the commands:
+
 ```sh
 npm install
 npm run dev
