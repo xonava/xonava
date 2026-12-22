@@ -20,6 +20,7 @@ import { assertJobScopeMatches, assertTimerDelayWithinLimit } from "./types"
 import { abortableSleep } from "./abortableSleep"
 import { DEFAULT_AUTHORITY_GAP_CHECK_INTERVAL_MS, assertAuthorityGapCheckInterval, authorityGapCheckDue } from "./authorityGapCheck"
 import { createExecutionContext } from "./executionContext"
+import { validateJobClaimFairness, type JobClaimFairness } from "./fairClaim"
 import { ConfigurationError, type FencingToken } from "../domain"
 import { DurableExecutionAuthorityError, requiresExecutionAuthorityRevalidation, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator, type ExecutionAuthorityWork } from "../security/durableExecutionAuthority"
 import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanFailed, endSpanOk, startSpan, type TracingPort } from "../telemetry/tracing"
@@ -106,6 +107,12 @@ export interface DispatcherConfig {
    * re-fenced just before it starts, so keep `claimLimit` no larger than `concurrency` times what the lease can wait.
    */
   concurrency?: number
+  /**
+   * Tenant fairness (opt-in, default off: claims are taken in `(priority, run_at, id)` order). Each tick shares its `claimLimit` slots across the
+   * tenants that have due work, and `maxRunningPerTenant` limits one tenant's running jobs. A `system` requester must set
+   * `reach: "all-tenants"`, which takes the jobs of every tenant. See `docs/spec/execution.md`, "Tenant fairness". The store must implement fair claims, or the tick fails with a ConfigurationError.
+   */
+  fairness?: JobClaimFairness
   /**
    * How often the dispatcher checks for jobs waiting without a stored execution authority: on a worker's first tick, then
    * at most once per interval (default `DEFAULT_AUTHORITY_GAP_CHECK_INTERVAL_MS`, 5 minutes). `0` checks on every tick. The
@@ -259,6 +266,7 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
       leaseDurationMs: config.leaseDurationMs,
       requester: config.requester,
       now: clock.now(),
+      ...(config.fairness === undefined ? {} : { fairness: config.fairness }),
     })
   } catch (error) {
     endSpanError(claimSpan, error)
@@ -268,7 +276,7 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   result.claimed = jobs.length
   if (typeof gated.countWithoutAuthority === "function" && authorityGapCheckDue(config.store, config.workerId, clock.now(), config.authorityGapCheckIntervalMs)) {
     // A failed count is reported, not read as "nothing is waiting".
-    const waiting = await gated.countWithoutAuthority({ requester: config.requester }).catch((error: unknown) => {
+    const waiting = await gated.countWithoutAuthority({ requester: config.requester, ...(config.fairness?.reach === undefined ? {} : { reach: config.fairness.reach }) }).catch((error: unknown) => {
       log.warn("Could not count jobs waiting without execution authority", { workerId: config.workerId, error: errorMessage(error) })
       return 0
     })
@@ -815,6 +823,10 @@ function validateDispatcherConfig(config: DispatcherConfig): void {
   }
   if (config.concurrency !== undefined && (!Number.isSafeInteger(config.concurrency) || config.concurrency < 1 || config.concurrency > config.claimLimit)) throw new ConfigurationError("concurrency must be an integer from 1 to claimLimit. Fix: set concurrency inside that range, or remove it to run one job at a time.")
   assertAuthorityGapCheckInterval(config.authorityGapCheckIntervalMs, "authorityGapCheckIntervalMs")
+  if (config.fairness !== undefined) {
+    validateJobClaimFairness(config.fairness, config.requester)
+    if (store?.capabilities?.tenantFairness !== true) throw new ConfigurationError("The job store does not declare capabilities.tenantFairness, so it would claim in plain priority order. Fix: use a store that implements fair claims, or remove fairness from the dispatcher config.")
+  }
   if (config.unknownDefinitionMaxDeferralMs !== undefined && (!Number.isFinite(config.unknownDefinitionMaxDeferralMs) || config.unknownDefinitionMaxDeferralMs < 0)) {
     throw new ConfigurationError("unknownDefinitionMaxDeferralMs must be finite and non-negative")
   }

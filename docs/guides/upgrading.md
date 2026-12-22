@@ -16,6 +16,7 @@ sections first, then the notes for every version between your current release an
   - [Rolling deployment order](#rolling-deployment-order)
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
+  - [Upgrading to 0.10.0: tenant fairness](#upgrading-to-0100-tenant-fairness)
   - [Upgrading to 0.10.0: ABAC list projection](#upgrading-to-0100-abac-list-projection)
   - [Upgrading to 0.10.0: refusals before the body](#upgrading-to-0100-refusals-before-the-body)
   - [Upgrading to 0.9.0: from 0.8.x](#upgrading-to-090-from-08x)
@@ -86,6 +87,9 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0014_dispatch_indexes.sql`            | Yes (0.9.0; the schema version check lists it); indexes only: `jobs_claim_idx` (the claim order over claimable jobs) and a partial `<table>_due_idx` on the inbox and outbox delivery records (what `listDue` reads); `CREATE INDEX IF NOT EXISTS`, safe to rerun; apply it after `0013` and before 0.9.0 starts (build large tables with `CONCURRENTLY` by hand if you cannot take the lock) |
 | MySQL      | `0016_dispatch_indexes.sql`            | Yes (0.9.0; the schema version check lists it); adds the virtual `jobs.claimable` column with `jobs_claim_idx`, and the virtual `atomic_records.record_next_attempt_at` column with `atomic_records_due_idx`; the `ALTER`s cannot be guarded, so apply it once, after `0015` |
 | D1         | `0015_dispatch_indexes.sql`            | Yes (0.9.0; the schema version check lists it); indexes only, `IF NOT EXISTS`; apply it once, after `0014` |
+| PostgreSQL | `0016_tenant_fairness.sql`             | Yes (0.10; the schema version check lists it); index only: `jobs_tenant_claim_idx`, read by [fair claims](../spec/execution.md#tenant-fairness-normative-opt-in) |
+| MySQL      | `0018_tenant_fairness.sql`             | Yes (0.10; the schema version check lists it); index only: `jobs_tenant_claim_idx`, read by [fair claims](../spec/execution.md#tenant-fairness-normative-opt-in) |
+| D1         | `0017_tenant_fairness.sql`             | Yes (0.10; the schema version check lists it); index only: `jobs_tenant_claim_idx`, read by [fair claims](../spec/execution.md#tenant-fairness-normative-opt-in); apply it once, after `0016` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -269,6 +273,12 @@ time zone tables loaded.
 ## Upgrade notes by version
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
+
+### Upgrading to 0.10.0: tenant fairness
+
+Nothing changes by default: `fairness` is unset, claims keep their `(priority, run_at, id)` order, and a claim takes only the jobs of its requester's scope. Apply the fairness migration with the others (PostgreSQL 0016, MySQL 0018, D1 0017).
+
+To turn it on for the framework's own dispatcher, set `fairness: { reach: "all-tenants" }` with `requester: { scope: "system" }`. `reach` is required there, because a fair claim takes **every tenant's** jobs, which a plain `system` claim never does. A tenant or platform requester must not set it. See [tenant fairness](../spec/execution.md#tenant-fairness-normative-opt-in).
 
 ### Upgrading to 0.10.0: ABAC list projection
 

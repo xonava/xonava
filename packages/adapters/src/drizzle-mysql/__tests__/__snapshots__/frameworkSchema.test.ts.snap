@@ -135,6 +135,7 @@ exports[`MySQL framework schema > declares every framework table as the referenc
     "column active_partition_tenant varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin [MySqlCustomColumn] generated CASE WHEN status='running' AND partition_key IS NOT NULL THEN COALESCE(tenant_id,scope_key,'') ELSE NULL END stored",
     "column claimable tinyint [MySqlTinyInt] generated status IN ('pending', 'retrying', 'running') virtual",
     "index jobs_claim_idx (claimable, priority, run_at, id)",
+    "index jobs_tenant_claim_idx (claimable, tenant_id, priority, run_at, id)",
     "index jobs_due_idx (status, next_attempt_at, priority)",
     "index jobs_correlation_idx (correlation_id, run_at)",
     "index jobs_completed_idx (status, completed_at)",

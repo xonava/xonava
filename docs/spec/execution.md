@@ -99,6 +99,37 @@ Unknown definitions/payload versions are validation/configuration failures; stal
 
 Traceability: `packages/core/src/execution` (`scheduleCreate.ts`); PG/D1/MySQL job and schedule suites, including the schedule-create conformance scenarios (`scheduleCreateScenarios.ts`, `executionAuthorityScenarios.ts`).
 
+## Tenant fairness (normative, opt-in)
+
+By default a claim takes the due jobs of the requester's scope in `(priority, run_at, id)` order, so a tenant with a large backlog is served first for as long as its jobs sort first. `DispatcherConfig.fairness` (`ClaimDueJobsArgs.fairness`) replaces that order between tenants. Without it the claim and its SQL are unchanged.
+
+**Reach (threat TM20).** A plain claim takes only the jobs of the requester's own scope. A fair claim by a `system` requester MUST state `fairness.reach: "all-tenants"`, and then takes the jobs of scope `system` and of scope `tenant`, of every tenant; without it the claim is refused (`ConfigurationError`), so no tuning setting widens a claim by itself. A `tenant` or `platform` requester MUST NOT set `reach` and keeps its own scope. The dispatcher and each store validate this. `reach` comes only from `DispatcherConfig` and `ClaimDueJobsArgs`: no request input carries it, and no request path claims jobs. (The admin job actions do build a `system` requester when an operator the application authorizes names the system scope; they read and transition jobs and never claim.) The handler still runs under the job's stored authority (see Durable execution authority), and leases, fencing, retries, dead-lettering and authority checks are those of the plain claim. The dispatcher's probe for jobs waiting without authority covers the same reach.
+
+**Groups and ring.** The groups are the tenants, and one more group for the jobs that have no tenant (system or platform jobs). They form a ring: the no-tenant group first, then tenants ascending by id as the database compares them. A dispatcher remembers, in the memory of its store instance, the last group of its previous claim; a claim offers a share to the next `min(claimLimit, groups with work)` groups after it, wrapping around.
+
+**Bound.** While the set of groups with work does not grow, `N` such groups are all offered a share within `ceil(N / claimLimit)` consecutive claims of one dispatcher, whatever any backlog. A group that becomes due joins at its place in the ring and is offered a share within one turn of the ring. A restart starts the ring again at the beginning, so the bound counts from there. With several dispatchers each walks its own ring; a group they offer at the same time is served by one of them (locked rows are skipped), so the bound holds for the work of the group rather than for one dispatcher's claim. Dispatchers that are restarted before they complete one turn of the ring can keep missing the groups at its end.
+
+**Shares.** The slots are divided evenly among the groups offered, the remainder to the first ones. Slots a group cannot fill (fewer due jobs, or its limit) go to the groups that filled theirs, in at most 4 rounds, so a claim may return fewer jobs than `claimLimit` although more are due. The returned jobs are interleaved: the first of each group, then the second of each.
+
+**Priority and order.** Within a group the order, the partition head and the running sibling rules are exactly the plain claim's. A fair claim also takes no job before its `run_at`. This differs from the plain claim only for a job released or retried with a time earlier than its `run_at` (possible when dispatcher clocks differ): it waits for `run_at`, and holds the head of its partition meanwhile. Between groups, `priority` and `run_at` are not compared: a tenant's low-priority job can be claimed before another tenant's urgent one. That is what makes the bound hold. Do not set `fairness` if priority must be strict across tenants.
+
+**Running limit.** `fairness.maxRunningPerTenant` is the most live running jobs (status `running` with an unexpired lease, reservations included) one tenant holds. No claim takes a job past it, with any number of dispatchers claiming at once; an expired lease no longer counts. The no-tenant group has no limit. All dispatchers of a queue must set the same limit, and a plain (not fair) claim ignores it.
+
+- PostgreSQL: the claim runs in one transaction that takes a try-lock (`pg_try_advisory_xact_lock`) per tenant and counts under it; a tenant another dispatcher holds is skipped. The session needs `transaction` and `execute` (`createPgSession` provides them).
+- MySQL: a named try-lock (`GET_LOCK`, zero wait) per tenant, taken before the claim transaction begins and released after it commits.
+- D1: the limit is part of the claiming `UPDATE`, and a statement is atomic. A fair claim needs a session with `updateReturning`.
+
+**Cost.** A fair claim MUST NOT read jobs that are scheduled for later. It reads `jobs_tenant_claim_idx` `(tenant_id, priority, run_at, id)` (PostgreSQL migration 0016, MySQL 0018, D1 0017) by walking its distinct `(tenant, priority)` pairs and, inside a pair, only the range up to `run_at <= now`. Cost therefore grows with the slots claimed, the tenants walked to fill them and the priorities those tenants use, not with the number of jobs. A claim that fills its slots stops early. One that cannot, such as an idle poll, walks every tenant that has open jobs: in the scale suite, one idle poll over 3,000 such tenants takes tens of milliseconds, and D1 reads about six rows per tenant. A job in retry backoff, or running under a live lease, has a `run_at` in the past and is read and passed over, as the plain claim does.
+
+- PostgreSQL and D1 walk with one recursive query per step.
+- MySQL does not seek a range on a value of the outer row, so it walks with constant-bound statements of at most 256 index entries each.
+
+**Index choice.** The one index serves both the walk and the claim of a tenant's jobs in order. A second index `(tenant_id, run_at)` would let the walk test a tenant with one seek instead of one per priority it uses, at the price of one more index write on every enqueue and state change of every job, fair or not. Jobs use few priorities, so there is no second index.
+
+**Support.** A store declares `capabilities.tenantFairness`; the dispatcher refuses `fairness` for a store that does not (`ConfigurationError`), so it is never silently served in plain order.
+
+**Workflows.** Workflow claims have no fairness setting. A workflow row has no tenant column (its tenant is inside the `execution_scope` JSON), so there is nothing to index or seek by; the job mechanism needs a schema change and a backfill first.
+
 ## Dispatch loops (normative)
 
 `dispatchDueJobs` and `dispatchWorkflows` are single ticks; `runDispatchLoop({ tick, pollIntervalMs, signal, ... })` (`@xonava/core/execution`) is the polling loop around either. The loop MUST wait `pollIntervalMs` after a tick whose result has `claimed > 0`, and after a tick that claimed nothing (or failed) MUST multiply the wait by `idleBackoffMultiplier` (default 2) up to `maxIdleIntervalMs` (default `pollIntervalMs`: no backoff), returning to `pollIntervalMs` when a tick claims work. A failed tick is reported to `onError` and counted as idle. `jitter` (0 to 1) spreads each wait by up to that fraction either way. Aborting `signal` ends the wait at once and no tick starts after it; a running tick is awaited.

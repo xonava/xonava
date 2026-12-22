@@ -16,7 +16,7 @@ import { fullScansOf, isBounded, readPgPlan } from "@xonava/adapters/cli"
 import { applyShippedPgMigrations } from "../integration/pg/frameworkMigrations.js"
 import { pgCertificationUrl } from "../integration/pg/database.js"
 import { recordPgPool } from "./recorders.js"
-import { seedScaleTables } from "./seedAll.js"
+import { seedFairnessRows, seedScheduledRows, seedScaleTables } from "./seedAll.js"
 import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes } from "./scenarios.js"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
 import type { SeedDialect } from "./seed.js"
@@ -68,6 +68,9 @@ const jobStore = createDrizzleJobStore(session, jobConfig)
 const chainKeyring = auditKeyring({ k1: "audit-key-one-0000000000000000000000" }, "k1")
 const chainHandle = createDrizzlePgAuditChain({ db: drizzle(pool), table: schema.auditRecords, markers: schema.auditChainMarkers, keyring: chainKeyring })
 
+let fairnessSeeded: Promise<void> | undefined
+let scheduledSeeded: Promise<void> | undefined
+
 beforeAll(async () => {
   await planner.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; CREATE SCHEMA ${SCHEMA}`)
   await applyShippedPgMigrations(pool, SCHEMA)
@@ -94,6 +97,8 @@ const scenarios = buildScenarios({
     prune: (request) => createDrizzlePgAuditRetention(drizzle(pool) as never, schema.auditRecords, { keyring: chainKeyring, markers: schema.auditChainMarkers }).prune(request as never),
   },
   outboxTableRetention: createDrizzlePgOutboxTableRetention(drizzle(pool) as never, schema.outboxEvents, { delivery: outbox as never }),
+  seedFairness: () => (fairnessSeeded ??= (async () => { await seedFairnessRows(dialect, `${SCHEMA}.jobs`); await planner.query(`ANALYZE`) })()),
+  seedScheduled: () => (scheduledSeeded ??= (async () => { await seedScheduledRows(dialect, `${SCHEMA}.jobs`); await planner.query(`ANALYZE`) })()),
   fullText: createPgFullTextSearchPort(drizzle(pool) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
 })
 defineScaleSuite({ label: "pg", recorded: () => statements, clear: () => { statements.length = 0 }, explain }, scenarios, sizes.jobs)

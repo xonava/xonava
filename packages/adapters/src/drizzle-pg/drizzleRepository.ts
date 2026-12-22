@@ -24,6 +24,10 @@ export interface DrizzleUpdateResult {
 }
 
 export interface DrizzleSessionLike {
+  /** Runs `run` in one database transaction over a session bound to it. Needed by what must hold a lock across statements (a fair claim with a tenant limit). */
+  transaction?: <T>(run: (session: DrizzleSessionLike) => Promise<T>) => Promise<T>
+  /** Runs one raw statement and returns its rows. */
+  execute?: (query: SQL<unknown>) => Promise<Record<string, unknown>[]>
   atomicJobTransition?: (args: {
     updateTable: AnyPgTable
     updateSet: unknown
