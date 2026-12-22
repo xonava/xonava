@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import type { FencingToken } from "../../domain/fencing"
 import { dispatchDueJobs, type DispatcherConfig } from "../dispatcher"
 import { createJobRegistry } from "../jobRegistry"
+import { collectUnsettled } from "../release"
 import { materializeDueSchedules } from "../scheduleDispatcher"
 import type { FencedScheduleClaim, ScheduleStore } from "../scheduleStore"
 import type { ClaimDueJobsArgs, JobDefinition, JobResult, JobStore, StoredJob } from "../types"
@@ -81,7 +82,7 @@ const interruptible = (started: () => void, settle: "reject" | "fail" | "succeed
   })
 
 describe("job dispatcher release at shutdown", () => {
-  it.each(["reject", "fail", "ignore"] as const)("releases a running job at the deadline without spending an attempt (handler: %s)", async (settle) => {
+  it.each(["reject", "fail"] as const)("releases a job that stopped at the deadline without spending an attempt (handler: %s)", async (settle) => {
     let signal: AbortSignal | undefined
     const world = setup((context) => interruptible(() => { signal = context.signal; world.release.abort(new Error("deadline")) }, settle)(context))
     const result = await world.run()
@@ -90,6 +91,26 @@ describe("job dispatcher release at shutdown", () => {
     expect(world.jobs.get("job-1")).toMatchObject({ status: "retrying", currentAttempt: 0, claimToken: null, leaseExpiresAt: null })
     expect(world.store.markRetrying).not.toHaveBeenCalled()
     expect(world.store.markFailed).not.toHaveBeenCalled()
+  })
+
+  it("keeps the claim of a handler that is still running, so no other process starts the job beside it", async () => {
+    const world = setup((context) => interruptible(() => world.release.abort(), "ignore")(context))
+    const unsettled = collectUnsettled(world.release.signal)
+    const result = await world.run()
+    expect(result).toMatchObject({ claimed: 1, released: 0, unsettled: 1, retried: 0, failed: 0, leaseLost: 0, errors: [] })
+    expect(unsettled).toEqual([{ kind: "job", id: "job-1", type: "job" }])
+    expect(world.store.release).not.toHaveBeenCalled()
+    expect(world.jobs.get("job-1")).toMatchObject({ status: "running", currentAttempt: 1, leaseOwner: "worker", leaseExpiresAt: new Date(T0.getTime() + 30_000) })
+    // Nothing can be claimed until that lease lapses.
+    await expect(world.store.claimDue({ requester: { scope: "system" }, workerId: "other", leaseDurationMs: 1, limit: 5 })).resolves.toEqual([])
+  })
+
+  it("releases a handler that is still running only when asked to", async () => {
+    const world = setup((context) => interruptible(() => world.release.abort(), "ignore")(context), 1, {}, { releaseUnsettled: true })
+    const unsettled = collectUnsettled(world.release.signal)
+    await expect(world.run()).resolves.toMatchObject({ released: 1, unsettled: 0 })
+    expect(unsettled).toEqual([])
+    expect(world.jobs.get("job-1")).toMatchObject({ status: "retrying", currentAttempt: 0, claimToken: null })
   })
 
   it("records a handler that succeeds inside the grace", async () => {
@@ -110,7 +131,7 @@ describe("job dispatcher release at shutdown", () => {
     for (let deploy = 0; deploy < 10; deploy++) {
       const release = new AbortController()
       const registry = createJobRegistry()
-      registry.register({ type: "job", version: 1, scope: "system", maxAttempts: 3, retryDelayMs: 10, retryBackoffMultiplier: 1, decodePayload: (input: unknown) => input as Record<string, unknown>, execute: interruptible(() => release.abort(), "ignore") } as JobDefinition)
+      registry.register({ type: "job", version: 1, scope: "system", maxAttempts: 3, retryDelayMs: 10, retryBackoffMultiplier: 1, decodePayload: (input: unknown) => input as Record<string, unknown>, execute: interruptible(() => release.abort(), "reject") } as JobDefinition)
       await expect(dispatchDueJobs({ store: world.store, registry, workerId: "worker", leaseDurationMs: 30_000, claimLimit: 5, requester: { scope: "system" }, releaseSignal: release.signal, releaseGraceMs: 0 })).resolves.toMatchObject({ released: 1 })
     }
     expect(world.jobs.get("job-1")).toMatchObject({ status: "retrying", currentAttempt: 0 })
@@ -153,30 +174,30 @@ describe("job dispatcher release at shutdown", () => {
     }
   })
 
-  it("fences a late finish: the abandoned handler can neither renew nor record", async () => {
+  it.each([false, true])("fences a late finish: the abandoned handler can neither renew nor record (releaseUnsettled: %s)", async (releaseUnsettled) => {
     let effect: (() => Promise<unknown>) | undefined
     const fn = vi.fn(async () => undefined)
     let finish: ((result: JobResult) => void) | undefined
-    const world = setup((context) => new Promise((resolve) => { effect = () => context.fencedEffect.execute({ effectName: "send", idempotencyKey: "k", fn }); finish = resolve; world.release.abort() }))
-    await expect(world.run()).resolves.toMatchObject({ released: 1 })
+    const world = setup((context) => new Promise((resolve) => { effect = () => context.fencedEffect.execute({ effectName: "send", idempotencyKey: "k", fn }); finish = resolve; world.release.abort() }), 1, {}, { releaseUnsettled })
+    await expect(world.run()).resolves.toMatchObject(releaseUnsettled ? { released: 1, unsettled: 0 } : { released: 0, unsettled: 1 })
     await expect(effect!()).rejects.toThrow(/lease was lost/)
     expect(fn).not.toHaveBeenCalled()
     finish!({ success: true })
     await new Promise((resolve) => setImmediate(resolve))
     expect(world.store.markSucceeded).not.toHaveBeenCalled()
-    expect(world.jobs.get("job-1")).toMatchObject({ status: "retrying" })
+    expect(world.jobs.get("job-1")).toMatchObject({ status: releaseUnsettled ? "retrying" : "running" })
   })
 
   it("leaves the lease to lapse when the store cannot release, and reports a refused or failed release", async () => {
     for (const release of [undefined, async () => ({ applied: false as const, reason: "fenced-out" as const }), async () => { throw new Error("down") }]) {
-      const world = setup((context) => interruptible(() => world.release.abort(), "ignore")(context), 1, { release } as Partial<JobStore>, { releaseGraceMs: 0 })
+      const world = setup((context) => interruptible(() => world.release.abort(), "reject")(context), 1, { release } as Partial<JobStore>, { releaseGraceMs: 0 })
       await expect(world.run()).resolves.toMatchObject({ released: 0, leaseLost: 1, errors: [{ action: "lease_lost" }] })
     }
   })
 
   it("refuses settings that could not work", async () => {
     const world = setup(async () => ({ success: true }))
-    for (const bad of [{ releaseSignal: {} as AbortSignal }, { releaseGraceMs: -1 }, { releaseGraceMs: 1.5 }, { releaseGraceMs: 60_001 }]) {
+    for (const bad of [{ releaseSignal: {} as AbortSignal }, { releaseGraceMs: -1 }, { releaseGraceMs: 1.5 }, { releaseGraceMs: 60_001 }, { releaseUnsettled: "false" as unknown as boolean }]) {
       await expect(dispatchDueJobs({ store: world.store, registry: createJobRegistry(), workerId: "worker", leaseDurationMs: 30_000, claimLimit: 1, requester: { scope: "system" }, ...bad })).rejects.toThrow(/release/)
     }
     expect(world.store.claimDue).not.toHaveBeenCalled()
@@ -185,6 +206,7 @@ describe("job dispatcher release at shutdown", () => {
   it("adds nothing to a result without a releaseSignal", async () => {
     const world = setup(async () => ({ success: true }), 1, {}, { releaseSignal: undefined } as unknown as Partial<DispatcherConfig>)
     await expect(world.run()).resolves.not.toHaveProperty("released")
+    await expect(world.run()).resolves.not.toHaveProperty("unsettled")
   })
 })
 
@@ -194,14 +216,14 @@ const claim = (id: string): FencedScheduleClaim => ({
   lastRunAt: null, lastStatus: null, consecutiveFailures: 0, fence: scheduleFence(id, "worker-1", "claim-1"),
 })
 
-function schedules() {
+function schedules(config: { releaseUnsettled?: boolean; releaseGraceMs?: number } = {}) {
   const scheduleStore = {
     claimDueSchedules: vi.fn(async () => [claim("s-1"), claim("s-2")]), advanceSchedule: vi.fn(async (_args: unknown) => true), releaseSchedule: vi.fn(async (_args: unknown) => true), renewScheduleLease: vi.fn(async () => true),
   }
   const jobStore = { ...memoryStore(0).store, getLatestPriorScheduleExecution: vi.fn(async () => null), getByIdempotencyKey: vi.fn(async () => null), enqueue: vi.fn(async (_args: unknown) => ({}) as StoredJob) }
   const stop = new AbortController()
   const release = new AbortController()
-  const run = () => materializeDueSchedules({ scheduleStore: scheduleStore as unknown as ScheduleStore, jobStore: jobStore as unknown as JobStore, workerId: "worker-1", signal: stop.signal, releaseSignal: release.signal })
+  const run = () => materializeDueSchedules({ scheduleStore: scheduleStore as unknown as ScheduleStore, jobStore: jobStore as unknown as JobStore, workerId: "worker-1", signal: stop.signal, releaseSignal: release.signal, ...config })
   return { scheduleStore, jobStore, stop, release, run }
 }
 
@@ -219,6 +241,21 @@ describe("schedule materialization release at shutdown", () => {
     await expect(world.run()).resolves.toMatchObject({ schedulesProcessed: 0, released: 2, errors: [] })
     expect(world.scheduleStore.advanceSchedule).not.toHaveBeenCalled()
     expect(world.scheduleStore.releaseSchedule).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([false, true])("a schedule whose processing hangs is released only when asked to (releaseUnsettled: %s)", async (releaseUnsettled) => {
+    const world = schedules({ releaseGraceMs: 5, releaseUnsettled })
+    const unsettled = collectUnsettled(world.release.signal)
+    let finish: (() => void) | undefined
+    // The store ignores the cut-off for longer than the grace, then fails.
+    world.jobStore.enqueue.mockImplementation(() => new Promise((_resolve, reject) => { finish = () => reject(new Error("cut off")); world.release.abort() }))
+    const running = world.run()
+    await vi.waitFor(() => expect(releaseUnsettled ? world.scheduleStore.releaseSchedule.mock.calls.length : unsettled.length).toBe(1))
+    finish!()
+    await expect(running).resolves.toMatchObject(releaseUnsettled ? { released: 2, unsettled: 0, errors: [] } : { released: 1, unsettled: 1, errors: [] })
+    expect(world.scheduleStore.releaseSchedule.mock.calls.map(([call]) => (call as { scheduleId: string }).scheduleId)).toEqual(releaseUnsettled ? ["s-1", "s-2"] : ["s-2"])
+    expect(unsettled).toEqual(releaseUnsettled ? [] : [{ kind: "schedule", id: "s-1", type: "test.job" }])
+    expect(world.scheduleStore.advanceSchedule).not.toHaveBeenCalled()
   })
 
   it("claims nothing once stopped, and survives a release that fails", async () => {

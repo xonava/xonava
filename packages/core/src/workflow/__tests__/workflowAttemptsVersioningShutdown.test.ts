@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { collectUnsettled } from "../../execution/release"
 import { workflowFence } from "../../execution/__tests__/fenceFixtures"
 import { defineWorkflow } from "../workflowDefinition"
 import { dispatchWorkflows, type WorkflowDispatcherClock, type WorkflowDispatchOptions } from "../workflowDispatcher"
@@ -238,11 +239,25 @@ describe("release at the shutdown deadline", () => {
     return { ...world, stop, release, execute, seen: () => seen }
   }
 
-  it.each(["throws", "retries", "fails", "ignores"] as const)("releases the claim with its attempt when the step %s", async (ending) => {
+  it.each(["throws", "retries", "fails"] as const)("releases the claim with its attempt when the step %s", async (ending) => {
     const world = interrupted(ending)
     await expect(world.dispatch()).resolves.toMatchObject({ claimed: 1, deferred: 1, failed: 0, retried: 0 })
     expect(world.seen()!.aborted).toBe(true)
     expect(world.store.rows.get("wf")).toMatchObject({ status: "pending", stepAttempt: 0, claimToken: null, leaseExpiresAt: null })
+  })
+
+  it("keeps the claim of a step that is still running, unless asked to release it", async () => {
+    const world = interrupted("ignores")
+    const unsettled = collectUnsettled(world.release.signal)
+    await expect(world.dispatch()).resolves.toMatchObject({ claimed: 1, deferred: 0, unsettled: 1, failed: 0, retried: 0, leaseLost: 0 })
+    const row = world.store.rows.get("wf")!
+    expect(row.claimToken).not.toBeNull()
+    expect(row.leaseExpiresAt).not.toBeNull()
+    expect(unsettled).toMatchObject([{ kind: "workflow", id: "wf" }])
+
+    const asked = interrupted("ignores")
+    await expect(asked.dispatch({ releaseUnsettled: true })).resolves.toMatchObject({ claimed: 1, deferred: 1, unsettled: 0 })
+    expect(asked.store.rows.get("wf")).toMatchObject({ status: "pending", stepAttempt: 0, claimToken: null, leaseExpiresAt: null })
   })
 
   it("commits a step that completes inside the grace", async () => {

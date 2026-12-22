@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { collectUnsettled } from "../../../execution/release"
 import type { FencingToken } from "../../../domain/fencing"
 import { inboxFence, outboxFence } from "./fenceHelpers"
 import {
@@ -239,14 +240,23 @@ describe("delivery release at shutdown", () => {
     await expect(deliverOutboxMessage({ store, publisher, key, owner: "r", leaseMs: 1000, signal: stop.signal, releaseSignal: release.signal })).resolves.toMatchObject({ outcome: "published" })
   })
 
-  it("releases a publish still running at the deadline, and records one that completes inside the grace", async () => {
-    for (const completes of [false, true]) {
+  const atAbort = (signal: AbortSignal, settle: () => void) => signal.addEventListener("abort", () => setImmediate(settle))
+
+  it("at the deadline records a publish that completes, releases one that stops, and keeps the claim of one still running", async () => {
+    for (const ending of ["completes", "stops", "hangs", "hangs, released on request"] as const) {
       const clock = new Clock(); const store = new MemoryOutbox(clock); await store.append(outbox())
       const { release } = signals()
-      const publisher: EventPublisher = { publish: () => { queueMicrotask(() => release.abort()); return completes ? new Promise<void>((resolve) => release.signal.addEventListener("abort", () => setImmediate(resolve))) : hang() } }
-      const result = await deliverOutboxMessage({ store, publisher, key, owner: "r", leaseMs: 1000, releaseSignal: release.signal, releaseGraceMs: 20 })
-      expect(result.outcome).toBe(completes ? "published" : "cancelled")
-      expect(store.rows.get("m1")).toMatchObject(completes ? { state: "published", attempt: 1 } : { state: "pending", attempt: 0, claim: null })
+      const unsettled = collectUnsettled(release.signal)
+      const publisher: EventPublisher = { publish: () => {
+        queueMicrotask(() => release.abort())
+        if (ending === "completes") return new Promise<void>((resolve) => atAbort(release.signal, resolve))
+        if (ending === "stops") return new Promise<void>((_resolve, reject) => atAbort(release.signal, () => reject(new Error("stopped"))))
+        return hang()
+      } }
+      const result = await deliverOutboxMessage({ store, publisher, key, owner: "r", leaseMs: 1000, releaseSignal: release.signal, releaseGraceMs: 20, releaseUnsettled: ending === "hangs, released on request" })
+      expect([ending, result.outcome]).toEqual([ending, ending === "completes" ? "published" : ending === "hangs" ? "unsettled" : "cancelled"])
+      expect(store.rows.get("m1")).toMatchObject(ending === "completes" ? { state: "published", attempt: 1 } : ending === "hangs" ? { state: "claimed", attempt: 1 } : { state: "pending", attempt: 0, claim: null })
+      expect(unsettled.map((work) => [work.kind, work.id])).toEqual(ending === "hangs" ? [["outbox", "m1"]] : [])
     }
   })
 
@@ -267,19 +277,26 @@ describe("delivery release at shutdown", () => {
       const clock = new Clock(); const store = new MemoryOutbox(clock); await store.append(outbox())
       Object.assign(store, { release })
       const controller = new AbortController()
-      const result = await deliverOutboxMessage({ store, publisher: { publish: () => { queueMicrotask(() => controller.abort()); return hang() } }, key, owner: "r", leaseMs: 1000, releaseSignal: controller.signal, releaseGraceMs: 0 })
+      const result = await deliverOutboxMessage({ store, publisher: { publish: () => { queueMicrotask(() => controller.abort()); return hang() } }, key, owner: "r", leaseMs: 1000, releaseSignal: controller.signal, releaseGraceMs: 0, releaseUnsettled: true })
       expect(result.outcome).toBe(release ? "lease_lost" : "cancelled")
       expect(store.rows.get("m1")!.state).toBe("claimed")
     }
   })
 
   it("does the same for a consumer", async () => {
-    for (const completes of [false, true]) {
+    for (const ending of ["completes", "stops", "hangs", "hangs, released on request"] as const) {
       const clock = new Clock(); const inbox = new MemoryInbox(clock)
       const { stop, release } = signals()
-      const handle = () => { stop.abort(); queueMicrotask(() => release.abort()); return completes ? new Promise<string>((resolve) => release.signal.addEventListener("abort", () => setImmediate(() => resolve("done")))) : hang() }
-      const result = await consumeInboxMessage({ inbox, envelope, consumer, owner: "w", leaseMs: 1000, handle, now: () => clock.date(), signal: stop.signal, releaseSignal: release.signal, releaseGraceMs: 20 })
-      expect(result).toMatchObject(completes ? { outcome: "processed", result: "done" } : { outcome: "cancelled", record: { state: "pending", attempt: 0, claim: null, history: [] } })
+      const unsettled = collectUnsettled(release.signal)
+      const handle = () => {
+        stop.abort(); queueMicrotask(() => release.abort())
+        if (ending === "completes") return new Promise<string>((resolve) => atAbort(release.signal, () => resolve("done")))
+        if (ending === "stops") return new Promise<string>((_resolve, reject) => atAbort(release.signal, () => reject(new Error("stopped"))))
+        return hang()
+      }
+      const result = await consumeInboxMessage({ inbox, envelope, consumer, owner: "w", leaseMs: 1000, handle, now: () => clock.date(), signal: stop.signal, releaseSignal: release.signal, releaseGraceMs: 20, releaseUnsettled: ending === "hangs, released on request" })
+      expect(result).toMatchObject(ending === "completes" ? { outcome: "processed", result: "done" } : ending === "hangs" ? { outcome: "unsettled", record: { state: "claimed", attempt: 1 } } : { outcome: "cancelled", record: { state: "pending", attempt: 0, claim: null, history: [] } })
+      expect(unsettled).toEqual(ending === "hangs" ? [{ kind: "inbox", id: envelope.messageId, type: consumer.key }] : [])
     }
     const clock = new Clock(); const inbox = new MemoryInbox(clock)
     const { stop, release } = signals()
