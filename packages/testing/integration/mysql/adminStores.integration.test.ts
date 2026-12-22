@@ -4,10 +4,11 @@ import type { InteractiveTransactionProvider } from "@xonava/core/persistence"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { drizzle } from "drizzle-orm/mysql2"
 import { datetime, json, mysqlTable, varchar } from "drizzle-orm/mysql-core"
-import { DrizzleMySqlEntityRegistry, DrizzleMySqlJobProgressStore, DrizzleMySqlJobStore, DrizzleMySqlWorkflowStore, bindMySqlAdminPorts, createDrizzleMySqlAuditSinkFactory, createDrizzleMySqlPersistenceProvider, createMySqlOutboxStore } from "@xonava/adapters/drizzle-mysql"
+import { DrizzleMySqlEntityRegistry, DrizzleMySqlJobProgressStore, DrizzleMySqlJobStore, DrizzleMySqlSequenceStore, DrizzleMySqlTemporalHistoryStore, DrizzleMySqlWorkflowStore, bindMySqlAdminPorts, createDrizzleMySqlAuditSinkFactory, createDrizzleMySqlPersistenceProvider, createMySqlOutboxStore } from "@xonava/adapters/drizzle-mysql"
 import { applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration, bootstrapMySqlFixture } from "../../fixtures/mysql/bootstrap.js"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { defineWorkflowPinningScenarios, pinningRegistry } from "../shared/workflowPinning.js"
+import { defineRetentionAdminScenarios } from "../shared/retentionAdmin.js"
 import { defineAdminAtomicityScenarios, defineAdminConcurrencyScenarios, defineJobAdminScenarios, defineOutboxAdminScenarios, defineWorkflowAdminScenarios, type AdminEnvironmentDriver } from "../shared/adminStores.js"
 
 const DATABASE = uniqueMySqlDatabase("admin_stores")
@@ -43,7 +44,7 @@ describe("MySQL operator actions on the real stores", () => {
   }
   let envPersistence: ReturnType<typeof createDrizzleMySqlPersistenceProvider> | undefined
   const jobPorts = bindMySqlAdminPorts(({ pool: joined }) => { const store = new DrizzleMySqlJobStore(joined as never, { executionHistory: "required" }); return { store, admin: store, retention: store, progressRetention: new DrizzleMySqlJobProgressStore(joined as never) } as never })
-  const workflowPorts = bindMySqlAdminPorts(({ pool: joined }) => { const store = new DrizzleMySqlWorkflowStore(joined as never); return { store, admin: store, signalRetention: store, registry: pinningRegistry() } })
+  const workflowPorts = bindMySqlAdminPorts(({ pool: joined }) => { const store = new DrizzleMySqlWorkflowStore(joined as never); return { store, admin: store, signalRetention: store, instanceRetention: store, registry: pinningRegistry() } })
   const outboxPorts = bindMySqlAdminPorts(({ pool: joined }) => { const store = createMySqlOutboxStore(joined as never); return { store, admin: store, retention: store } })
   const jobsDriver = { label: "mysql", store: lazy(() => (jobsStore ??= new DrizzleMySqlJobStore(pool, { executionHistory: "required" }))) as never, ports: jobPorts, env, ageFinishedJobs: async (days: number) => { await pool.query("UPDATE jobs SET completed_at = UTC_TIMESTAMP(3) - INTERVAL ? DAY WHERE completed_at IS NOT NULL", [days]) }, reset: async () => { await pool.query("DELETE FROM job_progress"); await pool.query("DELETE FROM job_executions"); await pool.query("DELETE FROM jobs"); await pool.query("DELETE FROM admin_audit") } }
   const workflowsDriver = { label: "mysql", store: lazy(() => (workflows ??= new DrizzleMySqlWorkflowStore(pool))), ports: workflowPorts, env, reset: async () => { await pool.query("DELETE FROM workflow_signals"); await pool.query("DELETE FROM workflows"); await pool.query("DELETE FROM admin_audit") } }
@@ -52,6 +53,14 @@ describe("MySQL operator actions on the real stores", () => {
   defineWorkflowAdminScenarios(workflowsDriver)
   defineWorkflowPinningScenarios(workflowsDriver)
   defineOutboxAdminScenarios(outboxDriver)
+  const temporalPorts = bindMySqlAdminPorts(({ pool: joined }) => ({ retention: new DrizzleMySqlTemporalHistoryStore(joined as never) }))
+  const sequencePorts = bindMySqlAdminPorts(({ pool: joined }) => ({ retention: new DrizzleMySqlSequenceStore(joined as never), definitions: [{ name: "invoice", reset: "month", timeZone: "UTC", periodFormat: "iso" }] as never }))
+  defineRetentionAdminScenarios({
+    label: "mysql", env,
+    workflows: { store: lazy(() => (workflows ??= new DrizzleMySqlWorkflowStore(pool))), ports: workflowPorts, reset: workflowsDriver.reset, age: async (ids, days) => { await pool.query("UPDATE workflows SET updated_at = UTC_TIMESTAMP(3) - INTERVAL ? DAY WHERE id IN (?)", [days, ids]) }, ids: async () => ((await pool.query("SELECT id FROM workflows"))[0] as { id: string }[]).map((row) => row.id) },
+    temporal: temporalPorts,
+    sequence: { ports: sequencePorts, seed: async (periods) => { await pool.query("DELETE FROM sequences"); for (const period of periods) await pool.query("INSERT INTO sequences(scope_id, name, period, value) VALUES ('s', 'invoice', ?, 1)", [period]) }, periods: async () => ((await pool.query("SELECT period FROM sequences WHERE name = 'invoice' ORDER BY period"))[0] as { period: string }[]).map((row) => row.period) },
+  })
   defineAdminAtomicityScenarios({ label: "mysql", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
   defineAdminConcurrencyScenarios({ label: "mysql", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
   describe("the pool shim", () => {

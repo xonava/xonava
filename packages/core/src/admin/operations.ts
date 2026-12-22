@@ -1,9 +1,10 @@
 import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError, ValidationError, executionScopesEqual, type ExecutionScope, type RequestContext } from "../domain"
 import { freezeRequestContext } from "../domain/requestContext"
 import { validateAdminPage } from "../domain/adminPaging"
+import { sequenceRetentionCutoff } from "../sequence/retention"
 import { validateOutboxPrune } from "../events/durability/deliveryRetention"
 import { validateJobPrune } from "../execution/jobRetention"
-import { jobProgressRetentionPrune, jobRetentionPrune, outboxRetentionPrune, outboxTableRetentionPrune, workflowSignalRetentionPrune } from "../execution/retentionPrunes"
+import { jobProgressRetentionPrune, jobRetentionPrune, outboxRetentionPrune, outboxTableRetentionPrune, sequenceRetentionPrune, temporalRetentionPrune, workflowInstanceRetentionPrune, workflowSignalRetentionPrune } from "../execution/retentionPrunes"
 import { DEFAULT_RETENTION_MAX_BATCHES, createRetentionRunner, type RetentionPrune } from "../execution/retentionRunner"
 import type { JobRequester } from "../execution/types"
 import { createOperation } from "../operation/createOperation"
@@ -12,9 +13,9 @@ import { guardIo, type IoGuardBinding } from "../operation/ioGuard"
 import { IO_PORT_SPECS } from "../operation/ioPorts"
 import type { AtomicBatchPreparationContext, OperationDefinition } from "../operation/operationDefinition"
 import type { AtomicBatchCommand, PersistenceProvider } from "../persistence"
-import { DEFAULT_ADMIN_TIMEOUT_MS, MAX_ADMIN_TIMEOUT_MS, SCHEMA_ADMIN_IO, checkJobPorts, checkOutboxPorts, checkSchemaPorts, checkWorkflowPorts, type AdminBatchPlan, type AdminJobPorts, type AdminOutboxPorts, type AdminSchemaPorts, type AdminWorkflowPorts, type OperationsConfig } from "./config"
+import { DEFAULT_ADMIN_TIMEOUT_MS, MAX_ADMIN_TIMEOUT_MS, SCHEMA_ADMIN_IO, checkJobPorts, checkOutboxPorts, checkSchemaPorts, checkSequencePorts, checkTemporalPorts, checkWorkflowPorts, type AdminBatchPlan, type AdminJobPorts, type AdminOutboxPorts, type AdminSchemaPorts, type AdminSequencePorts, type AdminTemporalPorts, type AdminWorkflowPorts, type OperationsConfig } from "./config"
 import type { AdminAction, AdminActionName, AdminChangeResult, AdminJobScope, AdminPage, AdminPruneResult, AdminResult, JobView, OutboxView, WorkflowView } from "./types"
-import { DESTRUCTIVE_ADMIN_ACTIONS, isDestructiveAdminAction, parseAdminAction } from "./validate"
+import { DESTRUCTIVE_ADMIN_ACTIONS, isDestructiveAdminAction, isDryRun, parseAdminAction } from "./validate"
 import { PRUNE_ADMIN_ACTIONS, runPruneInBatches } from "./pruneBatches"
 import { jobView, outboxView, workflowView } from "./views"
 import { DurableExecutionAuthorityError } from "../security/durableExecutionAuthority"
@@ -103,7 +104,7 @@ function pruneBuildFailure(error: unknown): never {
 
 async function runPrune(target: string, build: () => RetentionPrune, maxBatches: number | undefined, run: Run): Promise<AdminPruneResult> {
   let prune: RetentionPrune
-  try { prune = build() } catch (error) { return pruneBuildFailure(error) }
+  try { prune = build(); prune.validate?.() } catch (error) { return pruneBuildFailure(error) }
   const remainingMs = Math.max(1, run.deadline.expiresAt.getTime() - run.now().getTime())
   const runner = createRetentionRunner({ prunes: [prune], maxBatchesPerPrune: maxBatches ?? DEFAULT_RETENTION_MAX_BATCHES, maxDurationMsPerPrune: remainingMs, now: () => run.now().getTime() })
   const report = (await runner.run(run.io.signal === undefined ? {} : { signal: run.io.signal })).prunes[0]!
@@ -113,6 +114,19 @@ async function runPrune(target: string, build: () => RetentionPrune, maxBatches:
     ...(report.error === undefined ? {} : { error: report.error }),
   }
   return result
+}
+
+/**
+ * What a dry run of a prune reports: the same validation as a real run (the window, the limit, the cutoff period of a sequence), and
+ * the bounds it would use. It reads no row and deletes none, so it reports no count: the number a real run deletes depends on rows
+ * that may change before it runs.
+ */
+function dryRunPrune(target: string, build: () => RetentionPrune, window: Readonly<Record<string, number | string | (() => string)>>, maxBatches: number | undefined): AdminPruneResult {
+  let prune: RetentionPrune
+  try { prune = build(); prune.validate?.() } catch (error) { return pruneBuildFailure(error) }
+  const resolved: Record<string, string | number> = {}
+  try { for (const [key, value] of Object.entries(window)) resolved[key] = typeof value === "function" ? value() : value } catch (error) { return pruneBuildFailure(error) }
+  return { target, deleted: 0, batches: 0, moreRemaining: false, stoppedBy: "dry-run", dryRun: true, window: { ...resolved, limit: prune.limit, maxBatches: maxBatches ?? DEFAULT_RETENTION_MAX_BATCHES } }
 }
 
 function leaseLive(job: { readonly leaseOwner: string | null; readonly leaseExpiresAt: Date | null }, now: Date): boolean {
@@ -127,6 +141,8 @@ type Handlers = { readonly [K in AdminActionName]: Handler<K> }
 
 function jobPorts(config: OperationsConfig, run: Run): AdminJobPorts { return checkJobPorts((config.jobs ?? noPorts("job")).bind(run.persistence)) }
 function workflowPorts(config: OperationsConfig, run: Run): AdminWorkflowPorts { return checkWorkflowPorts((config.workflows ?? noPorts("workflow")).bind(run.persistence)) }
+function temporalPorts(config: OperationsConfig, run: Run): AdminTemporalPorts { return checkTemporalPorts((config.temporal ?? noPorts("temporal")).bind(run.persistence)) }
+function sequencePorts(config: OperationsConfig, run: Run): AdminSequencePorts { return checkSequencePorts((config.sequence ?? noPorts("sequence")).bind(run.persistence)) }
 function outboxPorts(config: OperationsConfig, run: Run): AdminOutboxPorts { return checkOutboxPorts((config.outbox ?? noPorts("outbox")).bind(run.persistence)) }
 
 function schemaPorts(config: OperationsConfig): AdminSchemaPorts { return checkSchemaPorts(config.schema ?? noPorts("schema")) }
@@ -255,6 +271,30 @@ const handlers: Handlers = {
     const store = (config.workflows === undefined ? undefined : workflowPorts(config, run).signalRetention) ?? noPort("workflow signal retention port")
     return runPrune("workflow-signals", () => workflowSignalRetentionPrune(guard(store, IO_PORT_SPECS.workflowSignalRetention, run), { olderThanMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }), action.maxBatches, run)
   },
+  async "workflows.prune-instances"(action, config, run) {
+    const store = (config.workflows === undefined ? undefined : workflowPorts(config, run).instanceRetention) ?? noPort("workflow instance retention port")
+    const options = { olderThanMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }
+    const build = () => workflowInstanceRetentionPrune(guard(store, IO_PORT_SPECS.workflowInstanceRetention, run), options)
+    if (action.dryRun === true) return dryRunPrune("workflow-instances", build, { olderThanMs: action.olderThanMs }, action.maxBatches)
+    return runPrune("workflow-instances", build, action.maxBatches, run)
+  },
+  async "temporal.prune"(action, config, run) {
+    const store = (config.temporal === undefined ? undefined : temporalPorts(config, run).retention) ?? noPort("temporal retention port")
+    const options = { olderThanMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }
+    const build = () => temporalRetentionPrune(guard(store, IO_PORT_SPECS.temporalRetention, run), options)
+    if (action.dryRun === true) return dryRunPrune("temporal-history", build, { olderThanMs: action.olderThanMs }, action.maxBatches)
+    return runPrune("temporal-history", build, action.maxBatches, run)
+  },
+  async "sequence.prune"(action, config, run) {
+    const ports = config.sequence === undefined ? noPorts("sequence") : sequencePorts(config, run)
+    const definition = ports.definitions.find((candidate) => candidate.name === action.name)
+    if (definition === undefined) throw new ValidationError(`Sequence "${action.name}" is not one of the sequences the operations config declares, so nothing was pruned. Fix: add its definition to the sequence ports, or use a declared name.`)
+    const options = { definition, keepPeriods: action.keepPeriods, now: run.now, ...(action.limit === undefined ? {} : { limit: action.limit }) }
+    const build = () => sequenceRetentionPrune(guard(ports.retention, IO_PORT_SPECS.sequenceRetention, run), options)
+    const target = `sequence:${action.name}`
+    if (action.dryRun === true) return dryRunPrune(target, build, { keepPeriods: action.keepPeriods, beforePeriod: () => sequenceRetentionCutoff(definition, action.keepPeriods, run.now()) }, action.maxBatches)
+    return runPrune(target, build, action.maxBatches, run)
+  },
   async "outbox.list"(action, config, run) {
     const ports = outboxPorts(config, run)
     const own = run.request.scope
@@ -306,7 +346,7 @@ const handlers: Handlers = {
   },
 }
 
-const RESOURCE_TYPES: Readonly<Record<string, string>> = Object.freeze({ schema: "framework-schema", jobs: "job", workflows: "workflow", outbox: "outbox" })
+const RESOURCE_TYPES: Readonly<Record<string, string>> = Object.freeze({ schema: "framework-schema", jobs: "job", workflows: "workflow", outbox: "outbox", temporal: "temporal-history", sequence: "sequence" })
 
 function resourceId(action: AdminAction): string {
   const record = action as unknown as Record<string, unknown>
@@ -319,12 +359,13 @@ function auditInput(action: AdminAction): Record<string, unknown> {
   return rest
 }
 
-function definitionFor(name: AdminActionName, config: OperationsConfig): OperationDefinition<AdminAction, AdminResult> {
+function definitionFor(action: AdminAction, config: OperationsConfig): OperationDefinition<AdminAction, AdminResult> {
+  const name = action.action
   const key = adminOperationKey(name)
-  const destructive = DESTRUCTIVE_ADMIN_ACTIONS.includes(name)
+  const destructive = isDestructiveAdminAction(action)
   const resourceType = RESOURCE_TYPES[name.split(".")[0]!]!
   const authorization = { authorize: async ({ operation, input }: { operation: import("../operation/operationContext").AuthorizationOperationContext; input: AdminAction }) => config.authorize({ action: input, operation }) }
-  const group = name.split(".")[0] as "schema" | "jobs" | "workflows" | "outbox"
+  const group = name.split(".")[0] as "schema" | "jobs" | "workflows" | "outbox" | "temporal" | "sequence"
   const runOf = (context: { readonly request?: RequestContext | undefined; readonly signal: AbortSignal; readonly deadline: ExecutionDeadline; readonly persistence: unknown; readonly services: { readonly clock: { now(): Date } } }, plan?: AtomicBatchCommand[]): Run => {
     if (context.request === undefined) throw new ConfigurationError("Admin action refused: it needs an operator request to attribute it. Fix: run the action through the operator transport with an authenticated request context.")
     const clock = context.services.clock
@@ -371,7 +412,7 @@ function requirePorts(config: OperationsConfig, action: AdminAction): void {
     if (config.schema === undefined) throw new ConfigurationError(`The operations config exposes no schema migrator; ${action.action} is unavailable. Fix: pass a schema migrator in the operations config.`)
     return
   }
-  const group = action.action.split(".")[0] as "jobs" | "workflows" | "outbox"
+  const group = action.action.split(".")[0] as "jobs" | "workflows" | "outbox" | "temporal" | "sequence"
   const binding = config[group]
   const noun = group.replace(/s$/, "")
   if (binding === undefined) throw new ConfigurationError(`The operations config exposes no ${noun} ports, so ${action.action} is unavailable. Fix: add the ${noun} ports to the operations config.`)
@@ -380,6 +421,7 @@ function requirePorts(config: OperationsConfig, action: AdminAction): void {
   const retention: Partial<Record<AdminActionName, readonly [string, string]>> = {
     "jobs.prune": ["retention", "job retention port"], "jobs.prune-progress": ["progressRetention", "job progress retention port"],
     "workflows.prune-signals": ["signalRetention", "workflow signal retention port"], "outbox.prune": ["retention", "outbox retention port"], "outbox.prune-table": ["tableRetention", "outbox table retention port"],
+    "workflows.prune-instances": ["instanceRetention", "workflow instance retention port"], "temporal.prune": ["retention", "temporal retention port"], "sequence.prune": ["retention", "sequence retention port"],
   }
   if (action.action === "workflows.migrate") {
     const probed = probe()
@@ -390,7 +432,8 @@ function requirePorts(config: OperationsConfig, action: AdminAction): void {
   // A planned prune reads and deletes through its planner, not through a retention port.
   const planned = !binding.joinsOperationTransaction && binding.atomicBatch === true && BATCH_PLANNERS[action.action] !== undefined
   if (needed !== undefined && !planned && probe()[needed[0]] === undefined) throw new ConfigurationError(`The operations config exposes no ${needed[1]}, so ${action.action} is unavailable. Fix: add the ${needed[1]} to the operations config.`)
-  if (isDestructiveAdminAction(action) && !binding.joinsOperationTransaction) {
+  // A dry run is checked like the run it previews, so it reports the refusal a real run would meet.
+  if (DESTRUCTIVE_ADMIN_ACTIONS.includes(action.action) && !binding.joinsOperationTransaction) {
     const planner = BATCH_PLANNERS[action.action]
     const planners = binding.atomicBatch === true && planner !== undefined ? (probe().batch as Record<string, unknown> | undefined) : undefined
     if (typeof planners?.[planner!] !== "function") throw new ConfigurationError(unjoinedPortsMessage(group, action.action, binding.atomicBatch === true))
@@ -440,7 +483,7 @@ export function createAdminRunner(config: OperationsConfig): AdminRunner {
         action: action.action, operationKey: key, route: Object.freeze({ routeKey: key, operationKey: key, definitionVersion: 1 }),
         requestId: services.idGenerator(), correlationId: services.idGenerator(), signal, deadline: deadline.expiresAt.toISOString(),
       }), services.clock.now())
-      const operation = createOperation(definitionFor(action.action, config))
+      const operation = createOperation(definitionFor(action, config))
       const runOne = (input: AdminAction): Promise<AdminResult> => operation.run({ operation: { ...config.environment, request, signal, deadline }, input })
       if (config[action.action.split(".")[0] as "jobs"]?.atomicBatch === true && isDestructiveAdminAction(action)) {
         // A planned change is a compare-and-set on the rows as they were read. When one moved before the batch committed, the batch
@@ -453,7 +496,7 @@ export function createAdminRunner(config: OperationsConfig): AdminRunner {
         }
       }
       // A prune is a sequence of one-batch operations, each with its own transaction and audit record (see pruneBatches.ts).
-      return PRUNE_ADMIN_ACTIONS.has(action.action) ? runPruneInBatches({ action, runBatch: runOne, signal, deadline, now: () => services.clock.now() }) : runOne(action)
+      return PRUNE_ADMIN_ACTIONS.has(action.action) && !isDryRun(action) ? runPruneInBatches({ action, runBatch: runOne, signal, deadline, now: () => services.clock.now() }) : runOne(action)
     },
   })
 }

@@ -2,7 +2,12 @@ import { defineOperationsConfig, createAdminRunner, type AdminResult, type Opera
 import { parseCommandLine, UsageError } from "./args"
 import { classifyFailure, EXIT, type ExitCode } from "./exitCodes"
 import { configFailureReport, runDoctor, type DoctorProject, type DoctorReport } from "./doctor"
-import { renderDoctor, renderResult } from "./render"
+import { renderDoctor, renderExplain, renderOpenApiDiff, renderResult } from "./render"
+import { readFile } from "node:fs/promises"
+import { ConfigurationError } from "@xonava/core/domain"
+import { runExplain } from "../explain/explain"
+import { diffOpenApiDocuments } from "../openapi/diffOpenApi"
+import type { OpenApiDocument } from "../openapi/types"
 
 /** An operations config as loaded from the user's module, with the optional hook that releases its connections. */
 export interface LoadedOperations {
@@ -20,6 +25,21 @@ export interface CliIo {
   /** Aborted by SIGINT (or any caller cancellation): the running action stops and the exit code is 130. */
   readonly signal: AbortSignal
   readonly env?: Readonly<Record<string, string | undefined>>
+  /** Reads a document for `openapi diff`. The process wrapper reads the file system; tests pass in-memory text. */
+  readonly readText?: (path: string) => Promise<string>
+}
+
+const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024
+
+/** Reads and parses one OpenAPI document (JSON). A document that is missing, too large or not an OpenAPI object is the operator's input to fix: exit 2. */
+async function readDocument(io: CliIo, path: string): Promise<OpenApiDocument> {
+  let text: string
+  try { text = await (io.readText ?? ((file: string) => readFile(file, "utf8")))(path) } catch { throw new UsageError(`The document "${path}" could not be read. Fix: check the path and that the file is readable.`) }
+  if (text.length > MAX_DOCUMENT_BYTES) throw new UsageError(`The document "${path}" is larger than ${MAX_DOCUMENT_BYTES} bytes, so it was not compared. Fix: pass the generated OpenAPI document, not a bundle.`)
+  let value: unknown
+  try { value = JSON.parse(text) } catch { throw new UsageError(`The document "${path}" is not valid JSON. Fix: pass an OpenAPI document as JSON (convert YAML to JSON first).`) }
+  if (typeof value !== "object" || value === null || Array.isArray(value) || typeof (value as { openapi?: unknown }).openapi !== "string" || typeof (value as { paths?: unknown }).paths !== "object") throw new UsageError(`The document "${path}" is not an OpenAPI 3 document (it needs "openapi" and "paths"). Fix: pass the document the application serves or generates.`)
+  return value as OpenApiDocument
 }
 
 function emit(io: CliIo, json: boolean, ok: boolean, payload: Readonly<Record<string, unknown>>, text: string, toStdout = false): void {
@@ -53,6 +73,12 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     const command = parseCommandLine(argv, io.env ?? {})
     if (command.kind === "help") { io.stdout(`${command.text}\n`); return EXIT.ok }
     json = command.globals.json
+    if (command.kind === "openapi-diff") {
+      const diff = diffOpenApiDocuments(await readDocument(io, command.base), await readDocument(io, command.next))
+      const exitCode = diff.breaking.length > 0 ? EXIT.findings : EXIT.ok
+      emit(io, json, exitCode === EXIT.ok, { action: "openapi.diff", exitCode, result: { breaking: diff.breaking, additive: diff.additive } }, renderOpenApiDiff(diff), true)
+      return exitCode
+    }
     if (command.globals.config === undefined) throw new UsageError("No operations config module was given, so there is nothing to act on. Fix: pass --config <module> or set XONAVA_CONFIG.")
     const runOptions = { signal: io.signal, ...(command.globals.timeoutMs === undefined ? {} : { timeoutMs: command.globals.timeoutMs }) }
     if (command.kind === "doctor") {
@@ -69,6 +95,18 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       // A failed check is a wiring problem: the configuration exit code, whichever check it was.
       const exitCode = report.failed > 0 ? EXIT.configuration : EXIT.ok
       emit(io, json, exitCode === EXIT.ok, { action: "doctor", exitCode, result: report }, renderDoctor(report), true)
+      return exitCode
+    }
+    if (command.kind === "explain") {
+      loaded = await io.loadConfig(command.globals.config)
+      defineOperationsConfig(loaded.config)
+      const { inspector, queries } = loaded.project ?? {}
+      if (inspector === undefined) throw new ConfigurationError("The config module's `project` export has no `inspector`, so there is no database to plan against. Fix: export `project = { inspector: createPgInspector(pool), queries: [...] }` (or createMySqlInspector, createD1Inspector).")
+      if (queries === undefined || queries.length === 0) throw new ConfigurationError("The config module's `project` export declares no `queries`, so there is nothing to plan. Fix: list the statements to check as `project.queries = [{ name, sql, params }]`.")
+      const report = await runExplain({ inspector, queries, signal: io.signal, ...(command.minRows === undefined ? {} : { minRows: command.minRows }) })
+      // A statement that could not be planned is a wiring problem (configuration exit); a full scan of a large table is a finding.
+      const exitCode = report.refused + report.errors > 0 ? EXIT.configuration : report.fullScans > 0 ? EXIT.findings : EXIT.ok
+      emit(io, json, exitCode === EXIT.ok, { action: "explain", exitCode, result: report }, renderExplain(report), true)
       return exitCode
     }
     loaded = await io.loadConfig(command.globals.config)

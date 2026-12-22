@@ -1,0 +1,89 @@
+import { readMySqlPlan, readPgPlan, readSqlitePlan, type PlanDialect, type ReadPlan } from "./planReaders"
+
+/**
+ * What `xonava explain` and `xonava doctor` ask of a live database, and nothing else. Every method only reads: the plan of one
+ * declared statement (never executed), a bounded row count, the names of the indexes, and a few settings. A project hands the command
+ * one inspector, built over its own connection, in the config module's `project.inspector`.
+ */
+export interface DatabaseInspector {
+  readonly dialect: PlanDialect
+  /** The plan of one statement, planned and not run. Never `EXPLAIN ANALYZE`: a statement is never executed. */
+  explain(sql: string, params: readonly unknown[]): Promise<ReadPlan>
+  /** How many rows `table` has, counted up to `cap` (it reads at most `cap` rows). */
+  countUpTo(table: string, schema: string | undefined, cap: number): Promise<number>
+  /** The names (lower case) of every index, and on SQLite every table, of the database's own schemas. */
+  objectNames(): Promise<ReadonlySet<string>>
+  /** The settings `doctor` judges, by name; a setting the database does not have is absent. */
+  settings(): Promise<Readonly<Record<string, string>>>
+}
+
+const quotePg = (name: string) => `"${name.replaceAll("\"", "\"\"")}"`
+const quoteMy = (name: string) => `\`${name.replaceAll("`", "``")}\``
+const count = (value: unknown): number => { const n = Number(value); return Number.isFinite(n) ? n : 0 }
+
+/** The part of a node-postgres `Pool` the inspector uses. */
+export interface PgInspectorPool {
+  connect(): Promise<{ query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>; release(): void }>
+}
+
+/** PostgreSQL: every call runs in a `READ ONLY` transaction that is always rolled back, so the database itself refuses a write. */
+export function createPgInspector(pool: PgInspectorPool): DatabaseInspector {
+  const readOnly = async <T>(work: (query: (text: string, values?: unknown[]) => Promise<Record<string, unknown>[]>) => Promise<T>): Promise<T> => {
+    const client = await pool.connect()
+    try {
+      await client.query("BEGIN READ ONLY")
+      try { return await work(async (text, values) => (await client.query(text, values)).rows) } finally { await client.query("ROLLBACK") }
+    } finally { client.release() }
+  }
+  return {
+    dialect: "postgres",
+    explain: (sql, params) => readOnly(async (query) => readPgPlan(await query(`EXPLAIN (FORMAT JSON) ${sql}`, [...params]))),
+    countUpTo: (table, schema, cap) => readOnly(async (query) => count((await query(`SELECT count(*) AS n FROM (SELECT 1 FROM ${schema === undefined ? "" : `${quotePg(schema)}.`}${quotePg(table)} LIMIT ${Math.trunc(cap)}) AS s`))[0]?.n)),
+    objectNames: () => readOnly(async (query) => new Set((await query("SELECT indexname FROM pg_indexes WHERE schemaname = ANY (current_schemas(false))")).map((row) => String(row.indexname).toLowerCase()))),
+    settings: () => readOnly(async (query) => Object.fromEntries((await query("SELECT name, setting, unit FROM pg_settings WHERE name IN ('statement_timeout', 'idle_in_transaction_session_timeout', 'lock_timeout', 'default_transaction_isolation')")).map((row) => [String(row.name), String(row.setting)]))),
+  }
+}
+
+/** The part of a mysql2 `Pool` (promise API) the inspector uses. */
+export interface MySqlInspectorPool {
+  getConnection(): Promise<{ query(text: string, values?: unknown[]): Promise<unknown>; release(): void }>
+}
+
+/** MySQL: every call runs in a `START TRANSACTION READ ONLY` that is always rolled back. */
+export function createMySqlInspector(pool: MySqlInspectorPool): DatabaseInspector {
+  const rowsOf = (result: unknown): Record<string, unknown>[] => (Array.isArray(result) && Array.isArray(result[0]) ? result[0] : []) as Record<string, unknown>[]
+  const readOnly = async <T>(work: (query: (text: string, values?: unknown[]) => Promise<Record<string, unknown>[]>) => Promise<T>): Promise<T> => {
+    const connection = await pool.getConnection()
+    try {
+      await connection.query("START TRANSACTION READ ONLY")
+      try { return await work(async (text, values) => rowsOf(await connection.query(text, values))) } finally { await connection.query("ROLLBACK") }
+    } finally { connection.release() }
+  }
+  return {
+    dialect: "mysql",
+    explain: (sql, params) => readOnly(async (query) => readMySqlPlan(await query(`EXPLAIN ${sql}`, [...params]) as never)),
+    countUpTo: (table, schema, cap) => readOnly(async (query) => count((await query(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM ${schema === undefined ? "" : `${quoteMy(schema)}.`}${quoteMy(table)} LIMIT ${Math.trunc(cap)}) AS s`))[0]?.n)),
+    objectNames: () => readOnly(async (query) => new Set((await query("SELECT DISTINCT index_name AS n FROM information_schema.statistics WHERE table_schema = DATABASE()")).map((row) => String(row.n ?? row.INDEX_NAME ?? row.index_name).toLowerCase()))),
+    settings: () => readOnly(async (query) => {
+      const row = (await query("SELECT @@sql_mode AS sql_mode, @@transaction_isolation AS transaction_isolation, @@innodb_lock_wait_timeout AS innodb_lock_wait_timeout"))[0] ?? {}
+      return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, String(value)]))
+    }),
+  }
+}
+
+/** The part of a D1 binding the inspector uses. */
+export interface D1InspectorDatabase {
+  prepare(sql: string): { bind(...values: unknown[]): { all<T = Record<string, unknown>>(): Promise<{ results?: T[] }> }; all<T = Record<string, unknown>>(): Promise<{ results?: T[] }> }
+}
+
+/** D1 (SQLite): `EXPLAIN QUERY PLAN` and catalog reads; D1 has no transaction to make read-only, so the statement gate is the guard. */
+export function createD1Inspector(db: D1InspectorDatabase): DatabaseInspector {
+  const all = async (sql: string, params: readonly unknown[] = []): Promise<Record<string, unknown>[]> => ((params.length === 0 ? await db.prepare(sql).all() : await db.prepare(sql).bind(...params).all()).results ?? []) as Record<string, unknown>[]
+  return {
+    dialect: "sqlite",
+    explain: async (sql, params) => readSqlitePlan((await all(`EXPLAIN QUERY PLAN ${sql}`, params)).map((row) => String(row.detail))),
+    countUpTo: async (table, _schema, cap) => count((await all(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM ${quotePg(table)} LIMIT ${Math.trunc(cap)})`))[0]?.n),
+    objectNames: async () => new Set((await all("SELECT name FROM sqlite_master WHERE type IN ('index', 'table')")).map((row) => String(row.name).toLowerCase())),
+    settings: async () => ({}),
+  }
+}

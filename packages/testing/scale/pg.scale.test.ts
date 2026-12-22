@@ -9,6 +9,7 @@ import {
   createDrizzlePgOutboxStore, createDrizzlePgOutboxTableRetention, createDrizzleScheduleStore, createPgFullTextSearchPort, createPgSession, pgCursorSortIndexSql, pgFullTextIndexSql, pgPrefixSearchIndexSql,
 } from "@xonava/adapters/drizzle-pg"
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
+import { fullScansOf, isBounded, readPgPlan } from "@xonava/adapters/cli"
 import { applyShippedPgMigrations } from "../integration/pg/frameworkMigrations.js"
 import { pgCertificationUrl } from "../integration/pg/database.js"
 import { recordPgPool } from "./recorders.js"
@@ -47,13 +48,10 @@ const dialect: SeedDialect = {
   json: (expr) => `(${expr})::jsonb`,
 }
 
-const nodes = (plan: Record<string, unknown>): Record<string, unknown>[] => [plan, ...((plan.Plans as Record<string, unknown>[] | undefined) ?? []).flatMap(nodes)]
-
 async function explain(statement: ScaleStatement): Promise<PlanVerdict> {
   const result = await planner.query({ text: `EXPLAIN (FORMAT JSON) ${statement.sql}`, values: [...statement.params] })
-  const root = (result.rows[0]["QUERY PLAN"] as Record<string, unknown>[])[0]!.Plan as Record<string, unknown>
-  const fullScans = nodes(root).filter((node) => node["Node Type"] === "Seq Scan" && big.has(String(node["Relation Name"]))).map((node) => `Seq Scan on ${String(node["Relation Name"])}`)
-  return { fullScans, plan: nodes(root).map((node) => `${String(node["Node Type"])} ${String(node["Relation Name"] ?? "")} ${String(node["Index Name"] ?? "")} rows=${String(node["Plan Rows"])}`).join("\n") }
+  const plan = readPgPlan(result.rows)
+  return { fullScans: fullScansOf(plan.accesses, { tables: big, bounded: isBounded(statement.sql) }).map((access) => access.label), plan: plan.text }
 }
 const big = new Set(["jobs", "schedules", "workflows", "audit_records", "outbox_events", "inbox_records", "outbox_delivery_records", "scale_items", "scale_docs"])
 

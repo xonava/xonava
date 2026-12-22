@@ -8,6 +8,10 @@ import type { IoArgs, JobRequester, JobStore, JobTransitionResult, StoredJob } f
 import type { AtomicBatchCommand, PersistenceProvider } from "../persistence"
 import type { AuthorizationDecision, AuthorizationOperationContext, OperationEnvironment } from "../operation"
 import type { WorkflowSignalRetentionPort } from "../workflow/signalRetention"
+import type { WorkflowInstanceRetentionPort } from "../workflow/instanceRetention"
+import type { TemporalRetentionPort } from "../temporal/retention"
+import type { SequenceRetentionPort } from "../sequence/retention"
+import type { SequenceDefinition } from "../sequence/types"
 import type { WorkflowInstance } from "../workflow/types"
 import type { WorkflowStore } from "../workflow/store"
 import type { WorkflowAdminPort } from "../workflow/workflowAdmin"
@@ -91,9 +95,22 @@ export interface AdminWorkflowPorts {
   readonly admin: WorkflowAdminPort
   /** Needed by `workflows.prune-signals`. */
   readonly signalRetention?: WorkflowSignalRetentionPort
+  /** Needed by `workflows.prune-instances`. */
+  readonly instanceRetention?: WorkflowInstanceRetentionPort
   readonly batch?: AdminWorkflowBatchPlans
   /** Needed by `workflows.migrate`: the registry holding the definition versions and upcasters a migration is planned against. */
   readonly registry?: WorkflowRegistry
+}
+
+/** The temporal history port of an operator tool. Needed by `temporal.prune`. */
+export interface AdminTemporalPorts {
+  readonly retention: TemporalRetentionPort
+}
+
+/** The sequence ports of an operator tool. `definitions` names the sequences `sequence.prune` may prune: the cutoff period comes from a definition's reset and time zone. */
+export interface AdminSequencePorts {
+  readonly retention: SequenceRetentionPort
+  readonly definitions: readonly SequenceDefinition[]
 }
 
 export interface AdminOutboxPorts {
@@ -151,6 +168,8 @@ export interface OperationsConfig {
   readonly jobs?: AdminPortsBinding<AdminJobPorts>
   readonly workflows?: AdminPortsBinding<AdminWorkflowPorts>
   readonly outbox?: AdminPortsBinding<AdminOutboxPorts>
+  readonly temporal?: AdminPortsBinding<AdminTemporalPorts>
+  readonly sequence?: AdminPortsBinding<AdminSequencePorts>
   /** The framework schema migrator (`schema.status`, `schema.apply`; `xonava migrate`, `xonava doctor`). */
   readonly schema?: AdminSchemaPorts
   /** Deadline of one action in milliseconds; defaults to 60 000. A command line `--timeout` overrides it. */
@@ -181,6 +200,7 @@ export function checkWorkflowPorts(ports: AdminWorkflowPorts): AdminWorkflowPort
   methods(ports.store, ["get", "cancel"], "workflows.store")
   methods(ports.admin, ["list", "reopenCompensation"], "workflows.admin")
   optionalMethods(ports.signalRetention, ["prune"], "workflows.signalRetention")
+  optionalMethods(ports.instanceRetention, ["pruneInstances"], "workflows.instanceRetention")
   batchMethods(ports, ["reopenCompensation"], "workflows")
   if (ports.admin.migrateVersion !== undefined) methods(ports.admin, ["migrateVersion"], "workflows.admin")
   optionalMethods(ports.registry, ["get", "decode"], "workflows.registry")
@@ -191,6 +211,19 @@ export function checkWorkflowPorts(ports: AdminWorkflowPorts): AdminWorkflowPort
 export function checkSchemaPorts(ports: unknown): AdminSchemaPorts {
   methods(ports, ["status", "apply"], "schema")
   return ports as AdminSchemaPorts
+}
+
+export function checkTemporalPorts(ports: AdminTemporalPorts): AdminTemporalPorts {
+  methods(ports, [], "temporal")
+  methods(ports.retention, ["prune"], "temporal.retention")
+  return ports
+}
+
+export function checkSequencePorts(ports: AdminSequencePorts): AdminSequencePorts {
+  methods(ports, [], "sequence")
+  methods(ports.retention, ["prune"], "sequence.retention")
+  if (!Array.isArray(ports.definitions)) throw new ConfigurationError("sequence.definitions must be an array of sequence definitions")
+  return ports
 }
 
 export function checkOutboxPorts(ports: AdminOutboxPorts): AdminOutboxPorts {
@@ -225,7 +258,7 @@ export function defineOperationsConfig(config: OperationsConfig): Readonly<Opera
   if (typeof config.authorize !== "function") throw new ConfigurationError("Operations config requires an authorizer: the CLI never decides authority itself")
   if (config.defaultTimeoutMs !== undefined && (!Number.isSafeInteger(config.defaultTimeoutMs) || config.defaultTimeoutMs < 1 || config.defaultTimeoutMs > MAX_ADMIN_TIMEOUT_MS)) throw new ConfigurationError(`defaultTimeoutMs must be an integer from 1 to ${MAX_ADMIN_TIMEOUT_MS}`)
   if (config.schema !== undefined) checkSchemaPorts(config.schema)
-  for (const group of ["jobs", "workflows", "outbox"] as const) {
+  for (const group of ["jobs", "workflows", "outbox", "temporal", "sequence"] as const) {
     const binding = config[group] as unknown
     if (binding === undefined) continue
     if (typeof binding !== "object" || binding === null || typeof (binding as { bind?: unknown }).bind !== "function" || typeof (binding as { joinsOperationTransaction?: unknown }).joinsOperationTransaction !== "boolean") {

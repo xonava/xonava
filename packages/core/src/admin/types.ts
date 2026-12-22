@@ -36,6 +36,16 @@ export interface WorkflowsCancelAction extends AdminConfirmation { readonly acti
 export interface WorkflowsMigrateAction extends AdminConfirmation { readonly action: "workflows.migrate"; readonly instanceId: string; readonly toVersion: number }
 export interface WorkflowsPruneSignalsAction extends AdminConfirmation, AdminPruneBounds { readonly action: "workflows.prune-signals"; readonly olderThanMs: number }
 
+/**
+ * Deletes finished workflow instances (and their signal receipts) older than a window, children before parents. `dryRun` validates the
+ * window and the ports and reports the bounds without reading or deleting anything (no confirmation, no audit record).
+ */
+export interface WorkflowsPruneInstancesAction extends AdminPruneBounds { readonly action: "workflows.prune-instances"; readonly olderThanMs: number; readonly confirm?: boolean; readonly dryRun?: boolean }
+/** Deletes temporal history that a snapshot older than the window makes unreachable. */
+export interface TemporalPruneAction extends AdminPruneBounds { readonly action: "temporal.prune"; readonly olderThanMs: number; readonly confirm?: boolean; readonly dryRun?: boolean }
+/** Deletes the counter rows of the closed periods of one resetting sequence, keeping the current period and the `keepPeriods - 1` before it. */
+export interface SequencePruneAction extends AdminPruneBounds { readonly action: "sequence.prune"; readonly name: string; readonly keepPeriods: number; readonly confirm?: boolean; readonly dryRun?: boolean }
+
 export interface OutboxListAction { readonly action: "outbox.list"; readonly state?: OutboxDeliveryState; readonly scopeId?: ExecutionScopeId; readonly limit?: number; readonly cursor?: string; readonly includePayload?: boolean }
 export interface OutboxGetAction { readonly action: "outbox.get"; readonly messageId: string; readonly scopeId: ExecutionScopeId; readonly includePayload?: boolean }
 export interface OutboxRetryAction extends AdminConfirmation { readonly action: "outbox.retry"; readonly messageId: string; readonly scopeId: ExecutionScopeId }
@@ -54,6 +64,7 @@ export type AdminAction =
   | SchemaStatusAction | SchemaApplyAction
   | JobsListAction | JobsGetAction | JobsRetryAction | JobsCancelAction | JobsPruneAction | JobsPruneProgressAction
   | WorkflowsListAction | WorkflowsGetAction | WorkflowsRetryAction | WorkflowsCancelAction | WorkflowsMigrateAction | WorkflowsPruneSignalsAction
+  | WorkflowsPruneInstancesAction | TemporalPruneAction | SequencePruneAction
   | OutboxListAction | OutboxGetAction | OutboxRetryAction | OutboxPruneAction | OutboxPruneTableAction
 
 export type AdminActionName = AdminAction["action"]
@@ -157,8 +168,11 @@ export interface AdminPruneResult {
   readonly batches: number
   readonly undelivered?: number
   readonly moreRemaining: boolean
-  readonly stoppedBy: "drained" | "batches" | "time" | "aborted" | "error"
+  readonly stoppedBy: "drained" | "batches" | "time" | "aborted" | "error" | "dry-run"
   readonly error?: string
+  /** A dry run only: nothing was read or deleted. `window` is what the run would use (the cutoff period, or the age and the bounds). */
+  readonly dryRun?: true
+  readonly window?: Readonly<Record<string, string | number>>
 }
 
 /**

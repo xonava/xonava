@@ -53,7 +53,10 @@ Global flags: `--config <module>`, `--json`, `--timeout <duration>` (`500ms`, `3
 | `workflows retry <instance-id>` | `--yes` | **confirm**; reopens compensation of a `compensation_failed` instance |
 | `workflows cancel <instance-id>` | `--yes` | **confirm** |
 | `workflows migrate <instance-id>` | `--to-version`, `--yes` | **confirm**; moves an instance without a live lease to a newer registered definition version through the registry's upcasters; needs `registry` in the workflow ports ([definition pinning](../spec/workflow.md#definition-pinning-normative)) |
+| `workflows prune-instances` | `--older-than`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm unless `--dry-run`**; finished instances (and their signal receipts) older than the window, children before parents; at least `1d` |
 | `workflows prune-signals` | `--older-than`, `--limit`, `--max-batches`, `--yes` | **confirm** |
+| `temporal prune` | `--older-than`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm unless `--dry-run`**; history below the newest snapshot older than the window; at least `1d` |
+| `sequence prune <name>` | `--keep-periods`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm unless `--dry-run`**; closed periods of a resetting sequence the config declares; keeps the current period and `n - 1` before it (`n` of at least 2) |
 | `outbox list` | `--status`, `--scope-id`, `--limit`, `--cursor`, `--include-payload` | |
 | `outbox get <message-id>` | `--scope-id`, `--include-payload` | |
 | `outbox retry <message-id>` | `--scope-id`, `--yes` | **confirm**; only `dead_lettered` deliveries; there is no outbox cancel |
@@ -62,6 +65,8 @@ Global flags: `--config <module>`, `--json`, `--timeout <duration>` (`500ms`, `3
 | `migrate status` | | lists the framework migrations and which are applied; exit 0 only when current, else 5 |
 | `migrate apply` | `--yes`, `--dry-run` | **confirm unless `--dry-run`**; applies the missing framework migrations, in order |
 | `doctor` | | checks the project's wiring; read-only; exit 0 when every check passes, 6 otherwise |
+| `explain` | `--min-rows <n>` | plans the project's declared queries and flags full scans; read-only; exit 0, 9 for a full scan of a large table, 6 for a statement it refused or could not plan |
+| `openapi diff <base> <next>` | | compares two OpenAPI JSON documents; needs no config module; exit 0, or 9 when `<next>` breaks a client |
 
 Scopes: for jobs `--scope` is `tenant:<id>`, `platform` or `system` (a tenant operator is restricted to its own tenant); for workflows it is `tenant:<id>`, `platform:<key>`, `system:<key>` or `application:<key>`; outbox deliveries are filtered by `--scope-id` (`fscope:v1:...`).
 
@@ -99,6 +104,32 @@ A signal stops it between migrations (exit 130), a deadline likewise (exit 7). E
 
 **`doctor`** checks, in order: the config loads (`config`), the database answers and the schema status can be read (`database`), the framework schema is current (`schema`), the environment has an audit sink (`audit`), the provider's capabilities cover the entities and operations in `project` (durable codecs, atomic batch, interactive transactions, savepoints; `capabilities`), the read sources prove the read classes entities accept (`read-sources`), and the ports and sinks that jobs, workflows, child workflows and the outbox need exist (`features`). Each check prints `PASS`, `FAIL` or `SKIP` (nothing to compare), and every failure prints its fix. The database is read through `schema.status`, so the operator must be authorized for it. `doctor` never writes and never calls `schema.apply`. A config that cannot be loaded is the first failed check. It exits 0 when no check failed and 6 otherwise.
 
+## Explain, doctor indexes and the OpenAPI check
+
+The three live-database checks read what the config module's `project` export gives them: `inspector` (a read-only view of the database), `queries` (the statements to plan), and, for `doctor`, the `cursorEntities` and `searches` whose generated indexes must exist.
+
+```ts
+import { createPgInspector } from "@xonava/adapters/cli" // or createMySqlInspector(pool), createD1Inspector(binding)
+export const project = {
+  inspector: createPgInspector(pool),
+  queries: [{ name: "open orders", sql: "SELECT id FROM orders WHERE status = $1", params: ["open"] }],
+  cursorEntities: [orderEntity],                       // entities with a cursor sort on a text field
+  searches: [{ entity: orderEntity, fields: ["title"], kind: "both" }], // "full-text" (default), "prefix" or "both"
+}
+```
+
+**`explain`** plans each declared statement and reports the ones that read a whole table (a table scan, or an index walk with no `LIMIT`), with the `CREATE INDEX` that would serve the statement: equality columns first, then one range column, then the `ORDER BY` columns. It only reads. A statement must be one plain `SELECT` or `WITH ... SELECT`; a write, a second statement, a comment, `FOR UPDATE`, `INTO`, `ANALYZE` or `EXPLAIN` is refused before the database sees it (exit 6). The plan is asked for without running the statement (never `EXPLAIN ANALYZE`), inside a `READ ONLY` transaction on PostgreSQL and MySQL. The report holds the query name, its shape with every literal replaced by `?`, plan nodes (type, table, index, estimated rows) and the suggestion: never a parameter value, a row or a driver message (a failure shows only the driver's error code).
+
+**A result is meaningful only on a table of real size.** A planner scans a small table on purpose. `explain` counts each flagged table up to `--min-rows` (default 1000) rows, and a smaller table is reported as `not meaningful`: no suggestion, no exit 9. Run it against production-sized data, or a copy, before you add an index. The count reads at most `--min-rows` rows per flagged table. `explain` runs through the inspector's own connection, not through the operator authorization of the admin commands: it returns no row and changes nothing.
+
+**`doctor`** adds three checks when the project gives an `inspector`, each with a Fix: `framework-indexes` (every named index the shipped migrations leave in place exists; skipped until the schema check passes), `declared-indexes` (the cursor-sort and search indexes the generators produce for `cursorEntities` and `searches`, each missing one with its statement) and `settings` (PostgreSQL `statement_timeout` and `idle_in_transaction_session_timeout` of 0; MySQL without a strict `sql_mode`, or `READ-UNCOMMITTED`). Without an inspector they report `skip`.
+
+**`openapi diff <base> <next>`** compares two OpenAPI 3 documents in JSON with `diffOpenApiDocuments` and prints one line per change, breaking first. It exits 9 when any change is breaking (a keyword the comparison does not understand counts as breaking), 0 otherwise, and 2 for a file that is missing, larger than 32 MiB, not JSON or not an OpenAPI document. Additive changes do not fail it. `--json` prints `{ ok, action: "openapi.diff", exitCode, result: { breaking, additive } }`. YAML is not read: convert it to JSON first.
+
+```sh
+xonava openapi diff openapi.released.json openapi.json || echo "breaking API change"
+```
+
 ## Output and exit codes
 
 Text output is a table or `key: value` lines. With `--json` exactly one JSON document is written to stdout, always ending in a newline:
@@ -119,6 +150,7 @@ Text output is a table or `key: value` lines. With `--json` exactly one JSON doc
 | 6 | configuration (the config module, a missing port, a missing audit sink); for `doctor`, any failed check |
 | 7 | deadline exceeded |
 | 8 | the operation pipeline reports a step failing after its transaction committed; do not retry blindly, `result` carries the outcome. A failed audit write is exit 1 and changes nothing |
+| 9 | a check ran to the end and found what it looks for: `explain` found a full scan of a large table, `openapi diff` found a breaking change. A CI job gates on it; it is not a crash |
 | 130 | interrupted |
 
 ## Cancellation and deadlines
@@ -130,4 +162,6 @@ Text output is a table or `key: value` lines. With `--json` exactly one JSON doc
 - Retrying a job keeps the execution authority stored when it was enqueued; the operator's authority is never attached to it.
 - Cancelling a leased job fences its worker out (its later writes are rejected) but does not undo what the worker already did.
 - The change and its audit record commit in one transaction on PostgreSQL and MySQL (one atomic batch on D1): if the audit write fails, the change is rolled back and the command fails (exit 1). A denied command is not audited, as for every operation of the core pipeline.
-- A prune runs one batch per transaction (at most `--limit` rows, at most `--max-batches` batches), and each batch writes its own audit record. A failure or Ctrl-C stops it at a batch boundary: batches already done stay deleted and audited, the failing batch changed nothing, and the command reports how far it got (exit 1 for a failure, 130 for an interrupt). Run it again to continue. On D1 a prune is one atomic batch of at most 49 rows with one audit record (`--max-batches` has no effect); the result reports `moreRemaining`, so run it again until it is false.
+- **Dry runs.** `--dry-run` on `workflows prune-instances`, `temporal prune` and `sequence prune` runs the same validation (the window, the limit, the sequence declaration and its cutoff period) and prints the bounds it would use. It reads and deletes nothing, writes no audit record, needs no `--yes` (and refuses one), and reports no count, because a count taken now would not be the count a later run deletes. It is still authorized as a read, and it is refused where the real run would be refused (a missing port, or D1). The older prunes have no dry run. On D1 the three new prunes are refused (see the note below).
+
+A prune runs one batch per transaction (at most `--limit` rows, at most `--max-batches` batches), and each batch writes its own audit record. A failure or Ctrl-C stops it at a batch boundary: batches already done stay deleted and audited, the failing batch changed nothing, and the command reports how far it got (exit 1 for a failure, 130 for an interrupt). Run it again to continue. On D1 a prune is one atomic batch of at most 49 rows with one audit record (`--max-batches` has no effect); the result reports `moreRemaining`, so run it again until it is false.

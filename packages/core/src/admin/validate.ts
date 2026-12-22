@@ -14,7 +14,11 @@ export const DESTRUCTIVE_ADMIN_ACTIONS: readonly AdminActionName[] = Object.free
   "workflows.retry", "workflows.cancel", "workflows.migrate", "workflows.prune-signals",
   "outbox.retry", "outbox.prune", "outbox.prune-table",
   "schema.apply",
+  "workflows.prune-instances", "temporal.prune", "sequence.prune",
 ])
+
+/** The prunes that accept `dryRun`: a dry run changes nothing, so it is a read and needs no confirmation. */
+const DRY_RUN_ACTIONS: readonly AdminActionName[] = Object.freeze(["workflows.prune-instances", "temporal.prune", "sequence.prune"])
 
 type Shape = { readonly required: readonly string[]; readonly optional: readonly string[] }
 const PRUNE_OPTIONAL = ["limit", "maxBatches", "confirm"] as const
@@ -31,6 +35,9 @@ const SHAPES: Readonly<Record<AdminActionName, Shape>> = Object.freeze({
   "workflows.cancel": { required: ["instanceId"], optional: ["confirm"] },
   "workflows.migrate": { required: ["instanceId", "toVersion"], optional: ["confirm"] },
   "workflows.prune-signals": { required: ["olderThanMs"], optional: PRUNE_OPTIONAL },
+  "workflows.prune-instances": { required: ["olderThanMs"], optional: [...PRUNE_OPTIONAL, "dryRun"] },
+  "temporal.prune": { required: ["olderThanMs"], optional: [...PRUNE_OPTIONAL, "dryRun"] },
+  "sequence.prune": { required: ["name", "keepPeriods"], optional: [...PRUNE_OPTIONAL, "dryRun"] },
   "outbox.list": { required: [], optional: ["state", "scopeId", "limit", "cursor", "includePayload"] },
   "outbox.get": { required: ["messageId", "scopeId"], optional: ["includePayload"] },
   "outbox.retry": { required: ["messageId", "scopeId"], optional: ["confirm"] },
@@ -42,7 +49,12 @@ const SHAPES: Readonly<Record<AdminActionName, Shape>> = Object.freeze({
 
 /** Whether an action changes or deletes data: it runs as a mutation (the authorizer must return a mutation plan) and needs `confirm: true`. */
 export function isDestructiveAdminAction(action: AdminActionName | AdminAction): boolean {
-  return DESTRUCTIVE_ADMIN_ACTIONS.includes(typeof action === "string" ? action : action.action)
+  return typeof action === "string" ? DESTRUCTIVE_ADMIN_ACTIONS.includes(action) : DESTRUCTIVE_ADMIN_ACTIONS.includes(action.action) && !isDryRun(action)
+}
+
+/** Whether the action is a dry run: it reads nothing destructive, so it runs as a read. */
+export function isDryRun(action: AdminAction): boolean {
+  return DRY_RUN_ACTIONS.includes(action.action) && (action as { readonly dryRun?: boolean }).dryRun === true
 }
 
 export const ADMIN_ACTION_NAMES: readonly AdminActionName[] = Object.freeze(Object.keys(SHAPES) as AdminActionName[])
@@ -100,6 +112,8 @@ export function parseAdminAction(input: unknown): AdminAction {
   for (const key of [...shape.required, ...shape.optional]) {
     if (record[key] === undefined) continue
     switch (key) {
+      case "name": text(record, key, 200); break
+      case "keepPeriods": integer(record, key, 1, 1000); break
       case "jobId": case "instanceId": case "messageId": case "jobType": case "workflowType": case "reason": text(record, key, key === "reason" ? 1024 : 512); break
       case "scopeId": text(record, key); break
       case "cursor": asValidation(() => validateAdminPage({ cursor: record[key] as string })); break
@@ -110,14 +124,15 @@ export function parseAdminAction(input: unknown): AdminAction {
       case "olderThanMs": case "publishedTtlMs": integer(record, key, 1, Number.MAX_SAFE_INTEGER); break
       case "status": oneOf(record, key, action.startsWith("jobs.") ? JOB_STATUSES : WORKFLOW_STATUSES); break
       case "state": oneOf(record, key, OUTBOX_DELIVERY_STATES); break
-      case "confirm": case "force": case "includePayload": case "includeVariables": flag(record, key); break
+      case "confirm": case "dryRun": case "force": case "includePayload": case "includeVariables": flag(record, key); break
       case "scope":
         if (action.startsWith("jobs.")) jobScope(record[key])
         else { try { validateExecutionScope(record[key]) } catch { invalid("scope must be a valid execution scope") } }
         break
     }
   }
-  if (DESTRUCTIVE_ADMIN_ACTIONS.includes(action) && record.confirm !== true) invalid(`${action} changes or deletes data and needs explicit confirmation (confirm: true; CLI: --yes)`)
+  if (record.dryRun === true && record.confirm === true) invalid(`${action} was given both dryRun and confirm: a dry run changes nothing, so it takes no confirmation. Fix: pass one of them`)
+  if (DESTRUCTIVE_ADMIN_ACTIONS.includes(action) && record.dryRun !== true && record.confirm !== true) invalid(`${action} changes or deletes data and needs explicit confirmation (confirm: true; CLI: --yes)`)
   const copy: Record<string, unknown> = { action }
   for (const key of Object.keys(record)) if (key !== "action" && record[key] !== undefined) copy[key] = key === "scope" && action.startsWith("workflows.") ? validateExecutionScope(record[key]) : key === "scope" ? jobScope(record[key]) : record[key]
   return Object.freeze(copy) as unknown as AdminAction

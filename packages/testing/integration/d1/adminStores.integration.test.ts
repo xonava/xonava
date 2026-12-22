@@ -6,11 +6,12 @@ import { Predicate } from "@xonava/core/domain"
 import type { OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
 import { createAuthorizedExecutionPlan, createUnrestrictedMutationPlan } from "@xonava/core/security"
 import {
-  D1AtomicRecordBackend, D1_ADMIN_WRITABLE_FIELDS, DrizzleD1WorkflowStore, DrizzleEntityRegistry, createD1JobAdminBatch, createD1OutboxAdminBatch, createD1WorkflowAdminBatch,
+  D1AtomicRecordBackend, D1_ADMIN_WRITABLE_FIELDS, DrizzleD1SequenceStore, DrizzleD1TemporalHistoryStore, DrizzleD1WorkflowStore, DrizzleEntityRegistry, createD1JobAdminBatch, createD1OutboxAdminBatch, createD1WorkflowAdminBatch,
   DrizzleD1JobProgressStore, createDrizzleD1Adapter, createDrizzleD1OutboxStore, createDrizzleD1OutboxTableRetention, createDrizzleJobStore, createDrizzlePersistenceProvider,
 } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
+import { defineRetentionAdminScenarios } from "../shared/retentionAdmin.js"
 import { defineWorkflowPinningScenarios, pinningRegistry } from "../shared/workflowPinning.js"
 import { adminHarness, defineAdminAtomicityScenarios, defineAdminConcurrencyScenarios, defineJobAdminScenarios, defineOutboxAdminScenarios, defineWorkflowAdminScenarios, interleave, type AdminEnvironmentDriver } from "../shared/adminStores.js"
 import { executionScopeOf, requesterOf } from "../shared/jobStoreDifferentialModel.js"
@@ -86,6 +87,13 @@ describe("D1 operator actions on the real stores", () => {
   defineWorkflowAdminScenarios(workflowsDriver)
   defineWorkflowPinningScenarios(workflowsDriver)
   defineOutboxAdminScenarios(outboxDriver)
+  // The instance, temporal and sequence prunes read another table's row (or a counter keyed by three columns), so D1 plans no batch for them: every one is refused.
+  defineRetentionAdminScenarios({
+    label: "d1", env, refused: true,
+    workflows: { store: workflowStoreProxy, ports: { ...atomicBatchAdminPorts({} as AdminWorkflowPorts), bind: () => ({ ...plannedPorts().workflows, instanceRetention: workflowStoreProxy as never }) }, reset: workflowsReset, age: async (ids, days) => { for (const id of ids) await run("UPDATE framework_workflows SET updated_at_ms = ? WHERE id = ?", Date.now() - days * 86_400_000, id) }, ids: async () => (await all<{ id: string }>("SELECT id FROM framework_workflows")).map((row) => row.id) },
+    temporal: { ...atomicBatchAdminPorts({} as never), bind: () => ({ retention: new DrizzleD1TemporalHistoryStore(fixture.db as never) }) },
+    sequence: { ports: { ...atomicBatchAdminPorts({} as never), bind: () => ({ retention: new DrizzleD1SequenceStore(fixture.db as never), definitions: [{ name: "invoice", reset: "month", timeZone: "UTC", periodFormat: "iso" }] as never }) }, seed: async () => {}, periods: async () => [] },
+  })
   defineAdminAtomicityScenarios({ label: "d1", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
   defineAdminConcurrencyScenarios({ label: "d1", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
 
