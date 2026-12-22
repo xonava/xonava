@@ -472,6 +472,9 @@ and a conditional insert in D1's atomic batch) and costs one extra index probe o
 
 ## HTTP adapters
 
+- **Early refusal and the body (0.10).** Write handlers read the body after authentication, admission, CSRF, permission and rate limit. A step that reads a clone of the body without declaring `readsRequestBody` / `csrfReadsRequestBody` reads it early and unbounded, and this cannot be detected. Under Hono, Next.js and Fetch runtimes, what the runtime buffers before the handler is its own.
+- **Overload protection (0.10, opt-in) is per process.** It counts requests to the handlers you pass it to, not jobs, consumers or hand-written routes you do not wrap. The database signal is a probe you supply (D1 has no pool to ask), and it counts waiting callers, not waiting time. A refusal is not audited.
+
 - **`reportError` is request-scoped to an adapter.** The reporter is read from the adapter that received the request. A CRUD or write handler called directly (not through the Hono, Fetch, Next.js, Express or Fastify adapter) answers its own errors without reporting them. Errors that a reporter itself throws or rejects with are dropped, not logged.
 
 ## Idempotency policy

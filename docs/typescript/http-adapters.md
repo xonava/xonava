@@ -28,15 +28,14 @@ await app.listen({ port: 3000 })
 
 The plugin installs an encapsulated raw Buffer parser so malformed JSON, UTF-8, media types, and schema validation still reach the shared handlers. Other Fastify routes keep their existing parsers. Fastify's parser rejects oversized bodies before calling the adapter; the plugin's encapsulated error handler answers that refusal with the framework's 413 `REQUEST_BODY_TOO_LARGE`, the same status and code as Express and Hono. A route registered with `createFastifyHandler` instead keeps Fastify's own error handling for that refusal.
 
-For individual handlers, use `createFastifyHandler(handler, options)`. Register raw parsing in the same encapsulated plugin as those routes:
+For individual handlers, use `createFastifyHandler(handler, options)`. Register a parser that reads nothing (as `fastifyCrudPlugin` does) in the same encapsulated plugin as those routes. A `parseAs: 'buffer'` parser also works, but Fastify then buffers the body before the handler can refuse the caller:
 
 ```ts
 import { createFastifyHandler } from '@xonava/adapters/fastify'
 
 await app.register(async scoped => {
   scoped.removeAllContentTypeParsers()
-  scoped.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: 1048576 },
-    (_request, body, done) => done(null, body))
+  scoped.addContentTypeParser('*', (_request, _payload, done) => done(null))
   scoped.post('/action', createFastifyHandler(writeHandler, {
     origin: 'https://api.example.com',
   }))
@@ -122,7 +121,7 @@ const detailHandler = async (request, context) =>
   handlers.detail(request, await context.params)
 ```
 
-Node adapters require an explicit HTTP(S) `origin` without credentials, a path, a query, or a fragment. They never construct URLs from Host or forwarded headers. The default raw body limit is 1 MiB; `maxBodyBytes` counts bytes, not characters. A limit of zero allows only empty bodies. Request bodies are buffered up to the limit; responses stream with backpressure. Host parser limits may reject a request earlier than the adapter's limit.
+Node adapters require an explicit HTTP(S) `origin` without credentials, a path, a query, or a fragment. They never construct URLs from Host or forwarded headers. The default raw body limit is 1 MiB; `maxBodyBytes` counts bytes, not characters. A limit of zero allows only empty bodies. A request body is read from the connection only when the handler asks for it, up to the limit; a declared `Content-Length` above it is refused at once, and a chunked body above it fails where it is read. When a request is answered with a large (over 64 KiB) or chunked body still unread, the connection is closed; a small one is discarded and the connection reused. Responses stream with backpressure. Host parser limits may reject a request earlier than the adapter's limit.
 
 Statuses, binary bodies, repeated Set-Cookie headers, idempotency headers, If-Match, request/correlation IDs, and Retry-After are preserved. Node response bridges strip hop-by-hop headers and suppress HEAD bodies. Socket disconnects abort the Fetch request signal and cancel streamed responses. A failure after response streaming begins terminates the stream; it cannot become a new JSON response.
 
@@ -259,18 +258,29 @@ admitModuleAction({ adapterDeps, moduleKey: "shop.orders", action: "assignWareho
 
 ## Method and body matrix
 
-Every write handler (CRUD `create`, `update` and `delete`, and `createFrameworkWriteHandler`) reads its body with `parseJsonBodySafely` (`packages/adapters/src/http/requestBody.ts`) before session, CSRF or authorization checks. Refusals are mapped by `createFrameworkErrorHandler` (`packages/adapters/src/http/handleFrameworkCoreError.ts`). List and detail handlers never read a body: they parse only the query and path parameters.
+Every write handler (CRUD `create`, `update` and `delete`, and `createFrameworkWriteHandler`) reads its body only after the caller has passed the checks that need none, in this order, and the first failure wins:
+
+1. Overload protection, when configured (503).
+2. Path and query parameters (400). Route parameters can decide the scope, so they are validated first.
+3. Session resolution and scope admission (401, 403).
+4. `assertValidCsrf`, for every non-public write route (403). It runs before the anonymous 401, so a forged request gets the same answer whoever sends it, and before any write, reservation or rate-limit count.
+5. Anonymous caller (401), then the ABAC bundle and module action (403).
+6. Rate limit (429).
+7. The body: size, encoding, contract, content type, JSON and schema, as below.
+8. `Idempotency-Key` headers, replay, input resolution, then the operation with its record and field rules.
+
+So a 401, 403 or 429 now wins over a 400, 413 or 415 about the body (until 0.9 the body was read first). Refusals are read by `parseJsonBodySafely`'s rules (`packages/adapters/src/http/requestBody.ts`) are mapped by `createFrameworkErrorHandler` (`packages/adapters/src/http/handleFrameworkCoreError.ts`). List and detail handlers never read a body: they parse only the query and path parameters.
 
 | Operation | Reads a body? | Empty body | Non-empty body, no body contract | Non-empty body, contract, not JSON | Malformed JSON | Over the byte limit |
 | --- | --- | --- | --- | --- | --- | --- |
-| list (`GET /`) | No | Answered normally | Ignored; answered normally | Ignored; answered normally | Ignored; answered normally | 413 `REQUEST_BODY_TOO_LARGE` at the Fastify and Express transports, before the handler runs. Hono: a Fetch GET cannot carry a body |
+| list (`GET /`) | No | Answered normally | Ignored; answered normally | Ignored; answered normally | Ignored; answered normally | 413 `REQUEST_BODY_TOO_LARGE` at the Fastify and Express transports when `Content-Length` declares it, before the handler runs; a chunked body is not read. Hono: a Fetch GET cannot carry a body |
 | detail (`GET /:id`) | No | Answered normally | Ignored; answered normally | Ignored; answered normally | Ignored; answered normally | Same as list |
 | create (`POST /`) | Yes when `createBody` is declared; otherwise only checked | Declared: 400 `INVALID_JSON`. Not declared: passes the body check | 415 `BODY_NOT_ACCEPTED` | 415 `UNSUPPORTED_MEDIA_TYPE` when declared; `BODY_NOT_ACCEPTED` when not | Declared: 400 `INVALID_JSON`. Not declared: 415 `BODY_NOT_ACCEPTED` | 413 `REQUEST_BODY_TOO_LARGE` |
 | update (`PATCH /:id`) | Yes when `updateBody` is declared; otherwise only checked | Declared: 400 `INVALID_JSON`. Not declared: passes the body check | 415 `BODY_NOT_ACCEPTED` | 415 `UNSUPPORTED_MEDIA_TYPE` when declared; `BODY_NOT_ACCEPTED` when not | Declared: 400 `INVALID_JSON`. Not declared: 415 `BODY_NOT_ACCEPTED` | 413 `REQUEST_BODY_TOO_LARGE` |
 | delete (`DELETE /:id`) | No contract; only checked | Passes the body check | 415 `BODY_NOT_ACCEPTED` | 415 `BODY_NOT_ACCEPTED` | 415 `BODY_NOT_ACCEPTED` | 413 `REQUEST_BODY_TOO_LARGE` |
 | custom write (`createFrameworkWriteHandler`) | Yes when `validation.body` is set; otherwise only checked | Declared: 400 `INVALID_JSON`. Not declared: passes the body check | 415 `BODY_NOT_ACCEPTED` | 415 `UNSUPPORTED_MEDIA_TYPE` when declared; `BODY_NOT_ACCEPTED` when not | Declared: 400 `INVALID_JSON`. Not declared: 415 `BODY_NOT_ACCEPTED` | 413 `REQUEST_BODY_TOO_LARGE` |
 
-Checks run in this order for every write handler, and the first failure wins:
+Within step 7 the checks run in this order:
 
 1. Size: a declared `Content-Length` above the limit, or more streamed bytes than the limit, gives 413 before the body is read.
 2. Encoding: bytes that are not valid UTF-8 give 400 `INVALID_JSON`, even when no body contract is declared.
@@ -279,7 +289,31 @@ Checks run in this order for every write handler, and the first failure wins:
 5. JSON: an empty or malformed body gives 400 `INVALID_JSON`.
 6. Schema: a body that fails the declared contract gives 400 `VALIDATION_ERROR`.
 
-An empty body is zero bytes. Whitespace alone is non-empty. Path and query parameters are validated before the body, so a parameter failure is answered first. A refused body never reaches the CSRF, session or authorization stages.
+An empty body is zero bytes. Whitespace alone is non-empty. Path and query parameters are validated before the body, so a parameter failure is answered first.
+
+### Steps that read the body
+
+A session, admission or delegation resolver that reads the body needs `readsRequestBody: true` on the request normalization, and an `assertValidCsrf` that reads a form or JSON token needs `csrfReadsRequestBody: true` on the adapter dependencies (it may return a promise, which is awaited). The write handler then reads the body, bounded by the route's limit, before that step, so these callers are not refused early. Read it through `request.clone()` when more than one step reads it. A step that consumes the body without the declaration is answered 500 with a `Fix:` reported to `reportError`, and nothing runs. A step that reads a clone without the declaration cannot be detected, and reads the body before the route's limit is applied. A rate-limit `key` is synchronous and cannot read the body. Only JSON bodies are accepted, so a body token is a JSON member and your schema must allow or strip it.
+
+## Overload protection
+
+Opt-in. `createOverloadProtection` refuses a request with 503 `SERVICE_UNAVAILABLE` and `Retry-After` while the process is saturated, before authentication and before the body is read. Pass it as `overload` to any adapter, or wrap a Fetch handler with `protect`. The rules are in [resilience](../spec/resilience.md#overload-protection).
+
+```ts
+import { createOverloadProtection } from "@xonava/adapters/http"
+
+const overload = createOverloadProtection({
+  maxInFlight: 100,
+  essentialReserve: 10,
+  isEssential: (request) => new URL(request.url).pathname.startsWith("/payments"),
+  databaseWaiting: () => pool.waitingCount, // node-postgres
+  maxDatabaseWaiting: 20,
+  telemetry,
+})
+
+createExpressCrudRouter(handlers, { origin, overload })
+overload.stats() // { inFlight, essentialInFlight, refused } for your metrics gauges
+```
 
 ## OpenAPI
 
