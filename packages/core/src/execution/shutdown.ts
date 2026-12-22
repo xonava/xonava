@@ -1,6 +1,7 @@
 import { ConfigurationError } from "../domain/errors"
 import type { HealthPort } from "../health/health"
 import { createTelemetryLogger, type TelemetryPort } from "../telemetry/telemetry"
+import { collectUnsettled, type UnsettledWork } from "./release"
 import { MAX_TIMER_DELAY_MS } from "./types"
 
 /**
@@ -59,11 +60,13 @@ export interface ShutdownStageReport {
 }
 
 export interface ShutdownReport {
-  /** Everything finished on its own: nothing was interrupted, failed or left unfinished, and no forced exit was asked for. */
+  /** Everything finished on its own: nothing was interrupted, failed or left running, and no forced exit was asked for. */
   readonly clean: boolean
   /** Nothing failed or was left running: work interrupted at the deadline counts, as long as it was released. Not forced. */
   readonly ok: boolean
   readonly forced: boolean
+  /** Claimed work whose handler ignored its signal: still running, its claim left to lapse. Empty with `releaseUnsettled`. */
+  readonly unsettled: readonly UnsettledWork[]
   readonly durationMs: number
   readonly stages: readonly ShutdownStageReport[]
 }
@@ -137,6 +140,7 @@ export function createShutdownCoordinator(options: ShutdownOptions = {}): Shutdo
   const stop = new AbortController()
   const release = new AbortController()
   const forced = new AbortController()
+  const abandoned = collectUnsettled(release.signal)
   const participants: { readonly name: string; readonly participant: ShutdownParticipant }[] = []
   const names = new Set<string>()
   const log = createTelemetryLogger(options.telemetry, "execution.shutdown", () => new Date())
@@ -226,10 +230,13 @@ export function createShutdownCoordinator(options: ShutdownOptions = {}): Shutdo
     }
 
     const passed = (stage: ShutdownStageReport): boolean => stage.outcome === "completed" || stage.outcome === "skipped"
-    const clean = !forced.signal.aborted && stages.every(passed)
+    const unsettled = [...abandoned]
+    const settled = !forced.signal.aborted && unsettled.length === 0
+    const clean = settled && stages.every(passed)
     // A drain that ran out of time is made good by a release that completed.
-    const ok = !forced.signal.aborted && stages.every((stage) => stage.stage === "drain" ? stage.failures.length === 0 : passed(stage))
-    const result: ShutdownReport = { clean, ok, forced: forced.signal.aborted, durationMs: Date.now() - startedAt, stages }
+    const ok = settled && stages.every((stage) => stage.stage === "drain" ? stage.failures.length === 0 : passed(stage))
+    const result: ShutdownReport = { clean, ok, forced: forced.signal.aborted, unsettled, durationMs: Date.now() - startedAt, stages }
+    if (unsettled.length > 0) log.warn("Shutdown left work running", { unsettled: unsettled.map((work) => `${work.kind}:${work.type ?? ""}:${work.id}`).join(",") })
     log.info("Shutdown finished", { clean, ok, forced: result.forced, durationMs: result.durationMs })
     return result
   }

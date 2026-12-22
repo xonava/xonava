@@ -2,7 +2,7 @@ import { guardStop } from "../../operation/ioGuard"
 import { INBOX_IO, OUTBOX_STORE_IO } from "../../operation/ioPorts"
 import { CancelledError, ConfigurationError, FrameworkCoreError, StaleClaimError, TimeoutError } from "../../domain/errors"
 import { abortSignalError } from "../../resilience/abortSignal"
-import { DEFAULT_RELEASE_GRACE_MS, validateReleaseOptions, valueWithin } from "../../execution/release"
+import { DEFAULT_RELEASE_GRACE_MS, validateReleaseOptions, settledWithin, reportUnsettled } from "../../execution/release"
 import { canRetryAfter, computeBackoffDelayMs, DEFAULT_BACKOFF_POLICY, type BackoffPolicy } from "../../resilience/backoff"
 import type { EventEnvelope } from "../eventEnvelope"
 import type { ConsumerDefinition } from "../consumerDefinition"
@@ -21,7 +21,7 @@ import { MAX_DELIVERY_RETRY_DELAY_MS, inboxClaimFence, normalizeDeliveryFailureC
  * published again, so consumers MUST deduplicate through the inbox.
  */
 
-export type DeliveryOutcome = "published" | "processed" | "already_processed" | "retry_scheduled" | "dead_lettered" | "not_claimable" | "lease_lost" | "cancelled"
+export type DeliveryOutcome = "published" | "processed" | "already_processed" | "retry_scheduled" | "dead_lettered" | "not_claimable" | "lease_lost" | "cancelled" | "unsettled"
 
 /**
  * Codes the public error table marks non-retryable for HTTP callers (the
@@ -87,12 +87,14 @@ export interface DeliverOutboxMessageArgs {
   readonly signal?: AbortSignal
   /**
    * The shutdown deadline (docs/spec/execution.md, "Shutdown"). With it, `signal` only stops new claims: a publish under way
-   * goes on until this signal aborts, then has `releaseGraceMs` to finish, and otherwise its claim is released without
+   * goes on until this signal aborts, then has `releaseGraceMs` to finish. One that stopped is released without
    * spending the attempt (needs `store.release`).
    */
   readonly releaseSignal?: AbortSignal
   /** See `releaseSignal`. Default DEFAULT_RELEASE_GRACE_MS. */
   readonly releaseGraceMs?: number
+  /** Also release the claim of work still running after the grace (default false): see `DispatcherConfig.releaseUnsettled`. */
+  readonly releaseUnsettled?: boolean
   readonly random?: () => number
   /** Optional tracing: a consumer span, child of the span that appended the record (its envelope's `traceContext`). */
   readonly tracing?: TracingPort
@@ -144,7 +146,13 @@ async function deliverOutboxMessageTraced(args: DeliverOutboxMessageArgs, startD
     endSpanError(publishSpan, error)
     if (args.releaseSignal?.aborted) {
       // A publish that completes inside the grace is recorded, so it is not sent again.
-      if (publishing === undefined || !await valueWithin(publishing, args.releaseGraceMs ?? DEFAULT_RELEASE_GRACE_MS)) return release()
+      const settled = publishing && await settledWithin(publishing, args.releaseGraceMs ?? DEFAULT_RELEASE_GRACE_MS)
+      if (publishing !== undefined && settled === undefined && args.releaseUnsettled !== true) {
+        // Still publishing: releasing now would send it again beside this send. The claim lapses with its lease.
+        reportUnsettled(args.releaseSignal, { kind: "outbox", id: claimed.envelope.messageId, type: claimed.envelope.eventType })
+        return { outcome: "unsettled", record: claimed }
+      }
+      if (settled?.ok !== true) return release()
     } else {
       // Shutdown without a releaseSignal: leave the claim to lapse; the next claim counts the attempt.
       if (args.releaseSignal === undefined && args.signal?.aborted) return { outcome: "cancelled", record: claimed }
@@ -209,11 +217,14 @@ export interface ConsumeInboxMessageArgs<T> {
   readonly signal?: AbortSignal
   /**
    * The shutdown deadline, as on `DeliverOutboxMessageArgs.releaseSignal`: `signal` then only stops new claims, and a handler
-   * still running when this aborts, and past `releaseGraceMs`, has its claim released without spending the attempt.
+   * still running when this aborts, and past `releaseGraceMs`, keeps its claim until the lease lapses (see `releaseUnsettled`); one that stopped is released without
+   * spending the attempt.
    */
   readonly releaseSignal?: AbortSignal
   /** See `releaseSignal`. Default DEFAULT_RELEASE_GRACE_MS. */
   readonly releaseGraceMs?: number
+  /** Also release the claim of work still running after the grace (default false): see `DispatcherConfig.releaseUnsettled`. */
+  readonly releaseUnsettled?: boolean
   readonly random?: () => number
   /** Optional tracing: a consumer span, child of the span that produced the envelope (its `traceContext`). */
   readonly tracing?: TracingPort
@@ -291,8 +302,13 @@ async function consumeInboxMessageUntraced<T>(args: ConsumeInboxMessageArgs<T>):
     if (error instanceof StaleClaimError) return { outcome: "lease_lost", record: claimed }
     if (args.releaseSignal?.aborted) {
       // A handler that commits inside the grace is processed; otherwise the claim is handed back.
-      const settled = acknowledging && await valueWithin(acknowledging, args.releaseGraceMs ?? DEFAULT_RELEASE_GRACE_MS)
-      return settled ? { outcome: "processed", record: settled.value.record, result: settled.value.result } : release()
+      const settled = acknowledging && await settledWithin(acknowledging, args.releaseGraceMs ?? DEFAULT_RELEASE_GRACE_MS)
+      if (settled?.ok === true) return { outcome: "processed", record: settled.value.record, result: settled.value.result }
+      if (acknowledging !== undefined && settled === undefined && args.releaseUnsettled !== true) {
+        reportUnsettled(args.releaseSignal, { kind: "inbox", id: envelope.messageId, type: consumer.key })
+        return { outcome: "unsettled", record: claimed }
+      }
+      return release()
     }
     if (args.releaseSignal === undefined && args.signal?.aborted) return { outcome: "cancelled", record: claimed }
     return fail(failureCode(error), isPermanent(error))

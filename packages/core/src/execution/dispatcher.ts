@@ -18,7 +18,7 @@ import type {
 import { InvalidJobPayloadError, MalformedJobPayloadError } from "./types"
 import { assertJobScopeMatches, assertTimerDelayWithinLimit } from "./types"
 import { abortableSleep } from "./abortableSleep"
-import { DEFAULT_RELEASE_GRACE_MS, validateReleaseOptions, valueWithin } from "./release"
+import { DEFAULT_RELEASE_GRACE_MS, validateReleaseOptions, settledWithin, reportUnsettled } from "./release"
 import { DEFAULT_AUTHORITY_GAP_CHECK_INTERVAL_MS, assertAuthorityGapCheckInterval, authorityGapCheckDue } from "./authorityGapCheck"
 import { createExecutionContext } from "./executionContext"
 import { validateJobClaimFairness, type JobClaimFairness } from "./fairClaim"
@@ -65,6 +65,8 @@ export interface DispatchResult {
   stalled: number
   /** Claims handed back at shutdown, without consuming an attempt. Present only when `releaseSignal` is configured. */
   released?: number
+  /** Jobs whose handler was still running after the shutdown deadline and grace: claim kept until its lease lapses. Present only when `releaseSignal` is configured. */
+  unsettled?: number
   errors: DispatchError[]
 }
 
@@ -114,6 +116,12 @@ export interface DispatcherConfig {
   releaseSignal?: AbortSignal
   /** See `releaseSignal`. Default DEFAULT_RELEASE_GRACE_MS. */
   releaseGraceMs?: number
+  /**
+   * Also release the claim of a handler still running after the grace (default false: it keeps its claim until the lease
+   * lapses). Another process then starts the job while the old handler runs: only for handlers that are idempotent and
+   * safe to overlap, and it breaks the one-at-a-time order of a partition key.
+   */
+  releaseUnsettled?: boolean
   /**
    * Claimed jobs run at once within one tick (1 to `claimLimit`, default 1: one after another). A claimed job's lease is
    * re-fenced just before it starts, so keep `claimLimit` no larger than `concurrency` times what the lease can wait.
@@ -167,7 +175,7 @@ export function decodeJobPayload<TPayload = Record<string, unknown>>(payload: st
   }
 }
 
-type OutcomeKind = "succeeded" | "retried" | "failed" | "dead_letter" | "lease_lost" | "stalled" | "released"
+type OutcomeKind = "succeeded" | "retried" | "failed" | "dead_letter" | "lease_lost" | "stalled" | "released" | "unsettled"
 type JobOutcome = { kind: OutcomeKind; error?: string; contractViolation?: true; /** The attempt `start` counted, on a success. */ attempt?: number }
 type FailureKind = JobFailureKind
 
@@ -266,7 +274,7 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   const log = createTelemetryLogger(config.telemetry, "execution.dispatch", () => clock.now())
   // Jobs that have no stored authority are never claimed: they wait, untouched, instead of being dead-lettered, and are
   // counted and reported below. (A job that reaches the worker without authority anyway still fails closed with AUTHORITY_MISSING.)
-  if (config.releaseSignal !== undefined) result.released = 0
+  if (config.releaseSignal !== undefined) Object.assign(result, { released: 0, unsettled: 0 })
   if (config.signal?.aborted || config.releaseSignal?.aborted) return result
   const gated = stopGatedStore(config, clock)
   const claimSpan = startSpan(config.tracing, SPAN_NAMES.jobClaim, { kind: "internal" })
@@ -318,6 +326,7 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
       else if (outcome.kind === "dead_letter") result.deadLettered++
       else if (outcome.kind === "stalled") result.stalled++
       else if (outcome.kind === "released") result.released = (result.released ?? 0) + 1
+      else if (outcome.kind === "unsettled") result.unsettled = (result.unsettled ?? 0) + 1
       else result.leaseLost++
       if (outcome.error) {
         const action = outcome.contractViolation === true ? "store_contract_violation" : outcome.kind === "dead_letter" ? "dead_letter" : outcome.kind === "lease_lost" ? "lease_lost" : outcome.kind === "stalled" ? "stalled" : outcome.kind === "retried" ? "retry" : "failed"
@@ -350,7 +359,7 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
     deadLettered: result.deadLettered,
     leaseLost: result.leaseLost,
     stalled: result.stalled,
-    ...(result.released === undefined ? {} : { released: result.released }),
+    ...(result.released === undefined ? {} : { released: result.released, unsettled: result.unsettled }),
   })
   return result
 }
@@ -706,10 +715,18 @@ async function executeJob(args: DispatcherConfig & { job: StoredJob; log: Dispat
     let executionResult: JobResult
     const first = await Promise.race([executionPromise, timeoutPromise, leaseLostPromise, releasePromise])
     if (first === RELEASE) {
-      const settled = await valueWithin(executionPromise, args.releaseGraceMs ?? DEFAULT_RELEASE_GRACE_MS)
+      const settled = await settledWithin(executionPromise, args.releaseGraceMs ?? DEFAULT_RELEASE_GRACE_MS)
       if (renewalInFlight) await renewalInFlight.catch(() => undefined)
       if (leaseLost) return { kind: "lease_lost", error: "Job lease was lost" }
-      if (settled?.value.success !== true) {
+      if (settled === undefined && args.releaseUnsettled !== true) {
+        // Still running: releasing now would start the job elsewhere beside it. The claim is closed to late handler code
+        // and no longer renewed, so it lapses with its lease as after a crash.
+        await stopHeartbeat()
+        reportUnsettled(args.releaseSignal, { kind: "job", id: job.id, type: job.jobType })
+        log.warn("Job handler ignored the shutdown deadline; its claim is left to lapse", { jobId: job.id, jobType: job.jobType })
+        return { kind: "unsettled" }
+      }
+      if (settled?.ok !== true || settled.value.success !== true) {
         // Interrupted, not failed: no attempt is spent. The claim is closed first, so late handler code cannot renew it.
         await stopHeartbeat()
         return await releaseForShutdown({ ...args, job }, fence)
