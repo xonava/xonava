@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest"
 import { bindAbacSecurityDigest } from "../abacBundleIntegrity"
 import { evaluateAbacActionForCollection, evaluateAbacRecordAction, evaluateAbacRecordCapability } from "../abacDecision"
-import { COMPILE_AFTER_EVALUATIONS, compilePredicate, isCompilable, predicateTruth, registerCompilable } from "../compiledPredicate"
+import { COMPILE_AFTER_EVALUATIONS, compilePredicate, isCompilable, predicateTruth, registerCompilable, registerCompiledScope } from "../compiledPredicate"
 import { compiledScopes } from "../compiledScopes"
 import { evaluatePredicate, MAX_PREDICATE_EVALUATION_DEPTH } from "../evaluatePredicate"
 import { candidatePolicies, leadingEquality, markIndexable, MIN_INDEXED_POLICIES, policiesNaming } from "../policyIndex"
@@ -43,6 +43,27 @@ describe("compiling", () => {
     const holder = {}
     for (let evaluation = 0; evaluation < COMPILE_AFTER_EVALUATIONS * 2; evaluation++) expect(predicateTruth(holder, { a: 1 }, Predicate.eq("a", 1))).toBe(true)
     expect(predicateTruth(holder, { a: 1 }, Predicate.eq("a", 2))).toBe(false)
+  })
+
+  it("refuses a tree of groups too deep, as it does one of negations", () => {
+    const nested = (levels: number) => { let node: PredicateNode = Predicate.eq("a", 1); for (let i = 0; i < levels; i++) node = Predicate.and(node); return node }
+    expect(compilePredicate(nested(MAX_PREDICATE_EVALUATION_DEPTH))).not.toBeNull()
+    expect(compilePredicate(nested(MAX_PREDICATE_EVALUATION_DEPTH + 1))).toBeNull()
+  })
+
+  it.each([
+    ["negations", (node: PredicateNode) => Predicate.not(node)],
+    ["groups", (node: PredicateNode) => Predicate.or(Predicate.literal(false), node)],
+  ])("offers a scope's closure only where the whole tree of %s stays inside the depth limit, and registers it once", (_name, wrap) => {
+    let scope: PredicateNode = Predicate.eq("a", 1)
+    for (let level = 0; level < 100; level++) scope = wrap(scope)
+    registerCompiledScope(scope)
+    const offered = compiledScopes.get(scope)!
+    registerCompiledScope(scope)
+    expect(compiledScopes.get(scope)).toBe(offered)
+    for (let evaluation = 1; evaluation < COMPILE_AFTER_EVALUATIONS; evaluation++) expect(offered(0)).toBeUndefined()
+    expect(offered(MAX_PREDICATE_EVALUATION_DEPTH - 100)!({ a: 1 })).toBe(true)
+    expect(offered(MAX_PREDICATE_EVALUATION_DEPTH - 99)).toBeUndefined()
   })
 
   it("builds no code from strings", () => {
@@ -127,6 +148,21 @@ describe("the policy index", () => {
     expect(candidatePolicies(policies, { region: 6 })).toHaveLength(MIN_INDEXED_POLICIES + 1)
     for (const region of [null, undefined, 1n, Number.NaN, new Date(), ["r2"], {}]) expect(candidatePolicies(policies, { region })).toHaveLength(policies.length)
     for (const record of [{ region: null }, {}, { region: 1n }, Object.create({ region: "r2" }) as object]) expect(candidatePolicies(policies, record as never)).toHaveLength(policies.length)
+  })
+
+  it("denies for no matching policy, not for no relevant one, when the index leaves none", async () => {
+    const bundle = await bind(regions(MIN_INDEXED_POLICIES))
+    const decision = evaluateAbacRecordAction({ bundle, action: "read", record: { region: "nowhere" } })
+    expect(decision).toStrictEqual({ allowed: false, target: { type: "action", key: "read" }, reasonCode: "NO_POLICY_MATCHED", evidence: [] })
+    expect(decision).toStrictEqual(evaluateAbacRecordAction({ bundle: { ...bundle, policies: [...bundle.policies] }, action: "read", record: { region: "nowhere" } }))
+    expect(evaluateAbacRecordAction({ bundle, action: "none", record: {} }).reasonCode).toBe("NO_RELEVANT_POLICY")
+    expect(Object.isFrozen(policiesNaming(bundle.policies, "m", "actions", "read"))).toBe(true)
+  })
+
+  it("indexes a boolean equality", () => {
+    const policies = list(Array.from({ length: MIN_INDEXED_POLICIES }, (_, i) => policy(`p${i}`, Predicate.eq("flag", i % 2 === 0))))
+    expect(leadingEquality(Predicate.eq("flag", false))).toStrictEqual({ field: "flag", value: false })
+    expect(candidatePolicies(policies, { flag: true })).toHaveLength(MIN_INDEXED_POLICIES / 2)
   })
 
   it("does not read a getter itself", () => {
