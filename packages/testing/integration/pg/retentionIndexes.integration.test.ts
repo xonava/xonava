@@ -39,7 +39,9 @@ describe("PostgreSQL retention and admin indexes (0013)", () => {
   async function plan(sql: string): Promise<string> {
     const client = await pool.connect()
     try {
+      // A few rows: forbid the sequential scan and the sort, so the plan shows whether an index can serve the statement in its order.
       await client.query("SET enable_seqscan = off")
+      await client.query("SET enable_sort = off")
       return (await client.query(`EXPLAIN ${sql}`)).rows.map((row) => String(row["QUERY PLAN"])).join("\n")
     } finally { client.release() }
   }
