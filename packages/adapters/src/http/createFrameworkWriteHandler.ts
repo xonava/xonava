@@ -20,7 +20,7 @@ import { CacheBackedRateLimitStore } from "../cache"
 import { applicationCacheService } from "../cache/applicationCacheService"
 import { frameworkJson } from "./handleFrameworkCoreError"
 import { frameworkErrorResponse } from "./requestErrorReporter"
-import { DEFAULT_MAX_JSON_BODY_BYTES, parseJsonBodyText, parseUniqueQueryParameters, readRequestBodyText, resolveRequestMetadata } from "./requestBody"
+import { DEFAULT_MAX_JSON_BODY_BYTES, limitRequestBody, parseJsonBodyText, parseUniqueQueryParameters, readRequestBodyText, resolveRequestMetadata } from "./requestBody"
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { AuditSink, OutboxSink } from "@xonava/core/events"
 import { IdempotencyPayloadTooLargeError, boundRateLimitKeyMaterial, buildIdempotencyScopeIdentity, buildIdempotencySecurityContext, deserializeResponse, fingerprintJson, MAX_IDEMPOTENCY_KEY_LENGTH, serializeResponse, type SerializedResponse, type SerializedResponseIdempotencyPort } from "./idempotency"
@@ -301,8 +301,10 @@ export function createFrameworkWriteHandler<
       const { validated, raw: rawClientMutation } = await validateRequestTarget({ request, ...(context ? { context } : {}), ...(validation ? { validation } : {}) })
       // The body is read after the caller is authenticated, admitted and within the rate limit. A step the application declares
       // as reading the body is the exception: the same bounded read happens just before it.
+      const bodyMaxBytes = validation?.bodyMaxBytes ?? DEFAULT_MAX_JSON_BODY_BYTES
+      limitRequestBody(request, bodyMaxBytes)
       let bodyText: string | undefined
-      const readBody = async (): Promise<string> => bodyText ??= await readRequestBodyText(request, validation?.bodyMaxBytes ?? DEFAULT_MAX_JSON_BODY_BYTES)
+      const readBody = async (): Promise<string> => bodyText ??= await readRequestBodyText(request, bodyMaxBytes)
       if (args.requestNormalization.readsRequestBody === true) await readBody()
       const validatedParams = validated.validatedParams && typeof validated.validatedParams === "object"
         ? Object.fromEntries(Object.entries(validated.validatedParams as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string"))

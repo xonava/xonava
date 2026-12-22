@@ -211,21 +211,99 @@ describe("release", () => {
     expect(overload.stats().inFlight).toBe(0)
   })
 
-  it("frees the slot of a streamed response nobody reads after streamTimeoutMs", async () => {
+  /** A source that produces one chunk each time `send` is called, like an event stream. */
+  function events() {
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const cancel = vi.fn()
+    const response = new Response(new ReadableStream<Uint8Array>({ start(c) { controller = c }, cancel }))
+    return { response, cancel, send: (text: string) => controller.enqueue(new TextEncoder().encode(text)), end: () => controller.close() }
+  }
+
+  async function withStream(options: Partial<OverloadProtectionOptions>, run: (stream: ReturnType<typeof events>, overload: ReturnType<typeof createOverloadProtection>, response: Response) => Promise<void>) {
     vi.useFakeTimers()
     try {
-      const overload = createOverloadProtection({ maxInFlight: 1, streamTimeoutMs: 1000 })
-      const cancel = vi.fn()
-      const response = await overload.handle(request(), () => streamed(cancel))
+      const overload = createOverloadProtection({ maxInFlight: 1, streamIdleTimeoutMs: 1000, ...options })
+      const stream = events()
+      await run(stream, overload, await overload.handle(request(), () => stream.response))
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+
+  it("lets a stream longer than the idle limit complete intact while the client keeps taking chunks", async () => {
+    await withStream({}, async (stream, overload, response) => {
+      const reader = response.body!.getReader()
+      let text = ""
+      for (let index = 0; index < 10; index++) {
+        const next = reader.read()
+        await vi.advanceTimersByTimeAsync(900)
+        stream.send(String(index))
+        text += new TextDecoder().decode((await next).value)
+      }
+      stream.end()
+      expect((await reader.read()).done).toBe(true)
+      expect(text).toBe("0123456789")
+      expect(stream.cancel).not.toHaveBeenCalled()
+      expect(overload.stats().inFlight).toBe(0)
+    })
+  })
+
+  it.each([
+    ["nobody reads", false],
+    ["the client stops reading", true],
+  ])("cancels a stalled stream and frees its slot: %s", async (_name, readFirst) => {
+    await withStream({}, async (stream, overload, response) => {
+      const reader = response.body!.getReader()
+      stream.send("a")
+      stream.send("b")
+      if (readFirst) await reader.read()
       await vi.advanceTimersByTimeAsync(999)
       expect(overload.stats().inFlight).toBe(1)
       await vi.advanceTimersByTimeAsync(1)
       expect(overload.stats().inFlight).toBe(0)
-      expect(cancel).toHaveBeenCalledOnce()
-      await expect(response.text()).rejects.toThrow("Response was abandoned")
-    } finally {
-      vi.useRealTimers()
-    }
+      expect(stream.cancel).toHaveBeenCalledOnce()
+      await expect(reader.read()).rejects.toThrow("Response was abandoned")
+    })
+  })
+
+  it("cancels an event stream that stays quiet past the idle limit, which a heartbeat prevents", async () => {
+    await withStream({}, async (stream, overload, response) => {
+      const read = expect(response.text()).rejects.toThrow("Response was abandoned")
+      for (let beat = 0; beat < 3; beat++) {
+        await vi.advanceTimersByTimeAsync(800)
+        stream.send(": heartbeat\n\n")
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      expect(overload.stats().inFlight).toBe(1)
+      await vi.advanceTimersByTimeAsync(1000)
+      await read
+      expect(overload.stats().inFlight).toBe(0)
+    })
+  })
+
+  it("cancels a trickling reader after the total limit, when one is set", async () => {
+    await withStream({ streamTotalTimeoutMs: 2000 }, async (stream, overload, response) => {
+      const reader = response.body!.getReader()
+      for (let index = 0; index < 2; index++) {
+        const next = reader.read()
+        await vi.advanceTimersByTimeAsync(900)
+        stream.send("x")
+        await next
+      }
+      expect(overload.stats().inFlight).toBe(1)
+      await vi.advanceTimersByTimeAsync(200)
+      expect(overload.stats().inFlight).toBe(0)
+      expect(stream.cancel).toHaveBeenCalledOnce()
+    })
+  })
+
+  it("leaves no timer behind once a stream ends", async () => {
+    await withStream({ streamTotalTimeoutMs: 5000 }, async (stream, _overload, response) => {
+      stream.send("a")
+      stream.end()
+      await response.text()
+      expect(vi.getTimerCount()).toBe(0)
+    })
   })
 
   it("releases each slot once", async () => {
@@ -262,7 +340,8 @@ describe("wiring and settings", () => {
     ["a reserve that leaves nothing", { maxInFlight: 2, essentialReserve: 2 }],
     ["a negative reserve", { maxInFlight: 2, essentialReserve: -1 }],
     ["a negative Retry-After", { maxInFlight: 1, retryAfterSeconds: -1 }],
-    ["a zero stream timeout", { maxInFlight: 1, streamTimeoutMs: 0 }],
+    ["a zero idle stream timeout", { maxInFlight: 1, streamIdleTimeoutMs: 0 }],
+    ["a zero total stream timeout", { maxInFlight: 1, streamTotalTimeoutMs: 0 }],
     ["a probe without a limit", { maxInFlight: 1, databaseWaiting: () => 0 }],
     ["a limit without a probe", { maxInFlight: 1, maxDatabaseWaiting: 1 }],
     ["a negative waiting limit", { maxInFlight: 1, databaseWaiting: () => 0, maxDatabaseWaiting: -1 }],

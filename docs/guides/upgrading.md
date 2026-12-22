@@ -286,11 +286,13 @@ Write handlers now read the request body after authentication, scope admission, 
 ([order](../typescript/http-adapters.md#method-and-body-matrix)). What to check:
 
 - **Error order.** A request that is both unauthenticated (or forbidden, or rate limited) and has a bad body now gets 401,
-  403 or 429, not 400, 413 or 415. `assertValidCsrf` now runs for requests whose body is invalid, and invalid bodies now count
+  403 or 429, not 400 or 415 (nor 413 for a body whose length is not declared). `assertValidCsrf` now runs for requests whose body is invalid, and invalid bodies now count
   against the rate limit.
 - **Resolvers and CSRF checks that read the body** must be declared: `readsRequestBody: true` on the request normalization,
   `csrfReadsRequestBody: true` on the adapter dependencies. Without it, consuming the body gives 500. Reading a clone
-  still works but reads before the route's size limit: declare it too.
+  still works, bounded by the route's limit, but before the caller is admitted: declare it too. In these steps, do not
+  copy the request with `new Request(request)`: that reads past the limit when no `Content-Length` is declared.
+- **A declared `Content-Length` above the route's limit** is still refused (413) before session, admission and CSRF.
 - **`assertValidCsrf` that returns a promise** is now awaited, so a rejection refuses the write. Before, it was ignored.
 - **Express and Fastify** no longer buffer the body before calling your handler. A custom handler that relied on the
   adapter's 413 for chunked bodies now gets it from reading the body. A Fastify app that registers its own parser can keep

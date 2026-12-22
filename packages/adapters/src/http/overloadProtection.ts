@@ -21,8 +21,13 @@ export interface OverloadProtectionOptions {
   readonly healthPaths?: readonly string[]
   /** `Retry-After` on a refusal, in seconds. Default 1. */
   readonly retryAfterSeconds?: number
-  /** A response body not read to its end within this time is cancelled and its slot released. Default 60000. */
-  readonly streamTimeoutMs?: number
+  /**
+   * A response body whose client takes no chunk for this long is cancelled and its slot released. Restarted by every chunk,
+   * so a long stream that keeps moving completes. Default 60000.
+   */
+  readonly streamIdleTimeoutMs?: number
+  /** Cancels a response body still unfinished this long after the handler returned, however steadily it moves. Off by default. */
+  readonly streamTotalTimeoutMs?: number
   /** Receives one `overload.refused` event per refusal. */
   readonly telemetry?: TelemetryPort
 }
@@ -50,18 +55,28 @@ function assertInteger(name: string, value: number, minimum: number, maximum = N
   }
 }
 
-/** Releases when the body ends, fails or is cancelled, when the request is aborted, or after `timeoutMs`. */
-function releaseWithBody(body: ReadableStream<Uint8Array>, signal: AbortSignal, timeoutMs: number, release: () => void): ReadableStream<Uint8Array> {
+const unref = (timer: unknown): void => (timer as { unref?: () => void }).unref?.()
+
+/** Releases when the body ends, fails or is cancelled, when the request is aborted, or when a time limit passes. */
+function releaseWithBody(body: ReadableStream<Uint8Array>, signal: AbortSignal, idleMs: number, totalMs: number | undefined, release: () => void): ReadableStream<Uint8Array> {
   const reader = body.getReader()
   let settled = false
-  let timer: ReturnType<typeof setTimeout> | undefined
+  let idle: ReturnType<typeof setTimeout> | undefined
+  let total: ReturnType<typeof setTimeout> | undefined
   let abandon = (): void => {}
   const finish = (): void => {
     if (settled) return
     settled = true
-    clearTimeout(timer)
+    clearTimeout(idle)
+    clearTimeout(total)
     signal.removeEventListener("abort", abandon)
     release()
+  }
+  const restartIdle = (): void => {
+    if (settled) return
+    clearTimeout(idle)
+    idle = setTimeout(abandon, idleMs)
+    unref(idle)
   }
   return new ReadableStream<Uint8Array>({
     start(controller) {
@@ -70,15 +85,21 @@ function releaseWithBody(body: ReadableStream<Uint8Array>, signal: AbortSignal, 
         controller.error(new UnavailableError("Response was abandoned"))
         void reader.cancel().catch(() => undefined)
       }
-      timer = setTimeout(abandon, timeoutMs)
-      ;(timer as { unref?: () => void }).unref?.()
+      restartIdle()
+      if (totalMs !== undefined) {
+        total = setTimeout(abandon, totalMs)
+        unref(total)
+      }
       if (signal.aborted) abandon()
       else signal.addEventListener("abort", abandon, { once: true })
     },
     async pull(controller) {
       try {
         const next = await reader.read()
-        if (!next.done) return controller.enqueue(next.value)
+        if (!next.done) {
+          restartIdle()
+          return controller.enqueue(next.value)
+        }
         finish()
         controller.close()
       } catch (error) {
@@ -98,11 +119,12 @@ function releaseWithBody(body: ReadableStream<Uint8Array>, signal: AbortSignal, 
  * process cannot take on; a refusal therefore says only that the server is busy.
  */
 export function createOverloadProtection(options: OverloadProtectionOptions): OverloadProtection {
-  const { maxInFlight, essentialReserve = 0, retryAfterSeconds = 1, streamTimeoutMs = 60_000, databaseWaiting, maxDatabaseWaiting } = options
+  const { maxInFlight, essentialReserve = 0, retryAfterSeconds = 1, streamIdleTimeoutMs = 60_000, streamTotalTimeoutMs, databaseWaiting, maxDatabaseWaiting } = options
   assertInteger("maxInFlight", maxInFlight, 1, 1_000_000)
   assertInteger("essentialReserve", essentialReserve, 0, maxInFlight - 1)
   assertInteger("retryAfterSeconds", retryAfterSeconds, 0, 86_400)
-  assertInteger("streamTimeoutMs", streamTimeoutMs, 1, 2_147_483_647)
+  assertInteger("streamIdleTimeoutMs", streamIdleTimeoutMs, 1, 2_147_483_647)
+  if (streamTotalTimeoutMs !== undefined) assertInteger("streamTotalTimeoutMs", streamTotalTimeoutMs, 1, 2_147_483_647)
   if ((databaseWaiting === undefined) !== (maxDatabaseWaiting === undefined)) {
     throw new ConfigurationError("Overload protection databaseWaiting and maxDatabaseWaiting are set together. Fix: pass both or neither.")
   }
@@ -158,7 +180,7 @@ export function createOverloadProtection(options: OverloadProtectionOptions): Ov
         release()
         return response
       }
-      return new Response(releaseWithBody(response.body, request.signal, streamTimeoutMs, release), response)
+      return new Response(releaseWithBody(response.body, request.signal, streamIdleTimeoutMs, streamTotalTimeoutMs, release), response)
     } catch (error) {
       release()
       throw error

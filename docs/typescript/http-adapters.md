@@ -121,7 +121,7 @@ const detailHandler = async (request, context) =>
   handlers.detail(request, await context.params)
 ```
 
-Node adapters require an explicit HTTP(S) `origin` without credentials, a path, a query, or a fragment. They never construct URLs from Host or forwarded headers. The default raw body limit is 1 MiB; `maxBodyBytes` counts bytes, not characters. A limit of zero allows only empty bodies. A request body is read from the connection only when the handler asks for it, up to the limit; a declared `Content-Length` above it is refused at once, and a chunked body above it fails where it is read. When a request is answered with a large (over 64 KiB) or chunked body still unread, the connection is closed; a small one is discarded and the connection reused. Responses stream with backpressure. Host parser limits may reject a request earlier than the adapter's limit.
+Node adapters require an explicit HTTP(S) `origin` without credentials, a path, a query, or a fragment. They never construct URLs from Host or forwarded headers. The default raw body limit is 1 MiB; `maxBodyBytes` counts bytes, not characters. A limit of zero allows only empty bodies. A request body is read from the connection only when the handler asks for it, up to the limit; a declared `Content-Length` above it is refused at once, and a chunked body above it fails where it is read (write handlers apply their route's limit to every such read). When a request is answered with a large (over 64 KiB) or chunked body still unread, the connection is closed; a small one is discarded and the connection reused. Responses stream with backpressure. Host parser limits may reject a request earlier than the adapter's limit.
 
 Statuses, binary bodies, repeated Set-Cookie headers, idempotency headers, If-Match, request/correlation IDs, and Retry-After are preserved. Node response bridges strip hop-by-hop headers and suppress HEAD bodies. Socket disconnects abort the Fetch request signal and cancel streamed responses. A failure after response streaming begins terminates the stream; it cannot become a new JSON response.
 
@@ -262,6 +262,7 @@ Every write handler (CRUD `create`, `update` and `delete`, and `createFrameworkW
 
 1. Overload protection, when configured (503).
 2. Path and query parameters (400). Route parameters can decide the scope, so they are validated first.
+   Then a declared `Content-Length` above the route's limit (413): it is read from the header, so no later step sees such a request.
 3. Session resolution and scope admission (401, 403).
 4. `assertValidCsrf`, for every non-public write route (403). It runs before the anonymous 401, so a forged request gets the same answer whoever sends it, and before any write, reservation or rate-limit count.
 5. Anonymous caller (401), then the ABAC bundle and module action (403).
@@ -293,7 +294,7 @@ An empty body is zero bytes. Whitespace alone is non-empty. Path and query param
 
 ### Steps that read the body
 
-A session, admission or delegation resolver that reads the body needs `readsRequestBody: true` on the request normalization, and an `assertValidCsrf` that reads a form or JSON token needs `csrfReadsRequestBody: true` on the adapter dependencies (it may return a promise, which is awaited). The write handler then reads the body, bounded by the route's limit, before that step, so these callers are not refused early. Read it through `request.clone()` when more than one step reads it. A step that consumes the body without the declaration is answered 500 with a `Fix:` reported to `reportError`, and nothing runs. A step that reads a clone without the declaration cannot be detected, and reads the body before the route's limit is applied. A rate-limit `key` is synchronous and cannot read the body. Only JSON bodies are accepted, so a body token is a JSON member and your schema must allow or strip it.
+A session, admission or delegation resolver that reads the body needs `readsRequestBody: true` on the request normalization, and an `assertValidCsrf` that reads a form or JSON token needs `csrfReadsRequestBody: true` on the adapter dependencies (it may return a promise, which is awaited). The write handler then reads the body, bounded by the route's limit, before that step, so these callers are not refused early. Read it through `request.clone()` when more than one step reads it. A step that consumes the body without the declaration is answered 500 with a `Fix:` reported to `reportError`, and nothing runs. A step that reads a clone without the declaration cannot be detected, so it reads before the other refusals, but never past the route's limit: when no length is declared, the request those steps receive fails with `REQUEST_BODY_TOO_LARGE` past it, clones included. It is the same request object; only `new Request(request)` reads around the limit, so do not use that in these steps. A rate-limit `key` is synchronous and cannot read the body. Only JSON bodies are accepted, so a body token is a JSON member and your schema must allow or strip it.
 
 ## Overload protection
 

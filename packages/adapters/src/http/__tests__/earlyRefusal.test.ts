@@ -103,12 +103,14 @@ describe("refusals that need no body", () => {
     expect(pulled).not.toHaveBeenCalled()
   })
 
-  it("refuses an unauthenticated caller with an oversized declared body as unauthenticated, and an admitted one as too large", async () => {
-    const anonymous = untouchable({ "content-length": "999" })
-    expect((await build({ normalization: noSession(), bodyMaxBytes: 4 }).handler(anonymous.request)).status).toBe(401)
-    const admitted = untouchable({ "content-length": "999" })
-    expect((await build({ bodyMaxBytes: 4 }).handler(admitted.request)).status).toBe(413)
-    expect(admitted.pulled).not.toHaveBeenCalled()
+  it("refuses a declared length above the limit from the header, before any step sees the request", async () => {
+    const resolveTrustedSession = vi.fn(async () => undefined)
+    const { handler, assertValidCsrf } = build({ normalization: { ...session(), resolveTrustedSession }, bodyMaxBytes: 4 })
+    const { request, pulled } = untouchable({ "content-length": "999" })
+    expect((await handler(request)).status).toBe(413)
+    expect(pulled).not.toHaveBeenCalled()
+    expect(resolveTrustedSession).not.toHaveBeenCalled()
+    expect(assertValidCsrf).not.toHaveBeenCalled()
   })
 
   it("still reads and validates the body of an admitted caller", async () => {
@@ -229,5 +231,67 @@ describe("CSRF in the new order", () => {
     const closed = build()
     await closed.handler(json({ value: "ok" }))
     expect(closed.assertValidCsrf).toHaveBeenCalledOnce()
+  })
+})
+
+/** A body of `chunks` 8-byte chunks with no declared length, counting how many were pulled. */
+function streamedBody(chunks: number, headers: Record<string, string> = {}) {
+  const pulled = vi.fn()
+  let sent = 0
+  const body = new ReadableStream<Uint8Array>({ pull(controller) { pulled(); if (sent++ < chunks) controller.enqueue(new TextEncoder().encode("xxxxxxxx")); else controller.close() } }, { highWaterMark: 0 })
+  return { request: new Request("https://example.test/items", { method: "POST", headers: { "content-type": "application/json", ...headers }, body, duplex: "half" } as RequestInit), pulled }
+}
+
+describe.each([
+  ["Fetch", async (handler: ReturnType<typeof build>["handler"], request: Request) => createFetchHandler(handler)(request)],
+  ["Hono", async (handler: ReturnType<typeof build>["handler"], request: Request) => new Hono().post("/items", createHonoHandler(handler)).fetch(request)],
+])("an undeclared step that reads the body behind the %s adapter", (_name, run) => {
+  const reads: Array<[string, (request: Request) => Promise<unknown>]> = [
+    ["a clone's text", (request) => request.clone().text()],
+    ["a clone's JSON", (request) => request.clone().json()],
+    ["a clone's stream", (request) => new Response(request.clone().body).arrayBuffer()],
+    ["a clone of a clone", (request) => request.clone().clone().arrayBuffer()],
+    ["its own text", (request) => request.text()],
+    ["its own bytes", (request) => request.arrayBuffer()],
+    ["its own blob", (request) => request.blob()],
+    ["its own stream", (request) => new Response(request.body).arrayBuffer()],
+  ]
+
+  it.each(reads)("stops %s at the route's limit when no length is declared", async (_read, read) => {
+    const failure = vi.fn()
+    const assertValidCsrf = async (request: Request) => { try { await read(request) } catch (error) { failure(error); throw error } }
+    const { handler, execute } = build({ deps: { assertValidCsrf }, bodyMaxBytes: 20 })
+    const { request, pulled } = streamedBody(1000)
+    const response = await run(handler, request)
+    expect(response.status).toBe(413)
+    expect(failure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "REQUEST_BODY_TOO_LARGE" }))
+    expect(pulled.mock.calls.length).toBeLessThanOrEqual(4)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it("is not called for a declared length above the limit", async () => {
+    const assertValidCsrf = vi.fn(async (request: Request) => { await request.clone().text() })
+    const { handler } = build({ deps: { assertValidCsrf }, bodyMaxBytes: 20 })
+    const { request, pulled } = streamedBody(1000, { "content-length": "8000" })
+    expect((await run(handler, request)).status).toBe(413)
+    expect(assertValidCsrf).not.toHaveBeenCalled()
+    expect(pulled).not.toHaveBeenCalled()
+  })
+
+  it("still refuses when the check swallows the failure", async () => {
+    const { handler, execute } = build({ deps: { assertValidCsrf: async (request: Request) => { await request.clone().text().catch(() => "") } }, bodyMaxBytes: 20 })
+    expect((await run(handler, streamedBody(1000).request)).status).toBe(413)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it("leaves a body within the limit intact, on the same request object", async () => {
+    const seen: Request[] = []
+    const assertValidCsrf = async (request: Request) => { seen.push(request); await request.clone().text() }
+    const { handler, inputs } = build({ deps: { assertValidCsrf }, bodyMaxBytes: 64 })
+    const original = new Request("https://example.test/items", { method: "POST", headers: { "content-type": "application/json" }, body: new Response(JSON.stringify({ value: "ok" })).body, duplex: "half" } as RequestInit)
+    expect((await run(handler, original)).status).toBe(200)
+    expect(seen).toEqual([original])
+    expect(seen[0]).toBe(original)
+    expect(inputs).toEqual([{ value: "ok" }])
   })
 })
