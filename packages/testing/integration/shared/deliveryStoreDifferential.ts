@@ -239,6 +239,33 @@ export function defineDeliveryRegressions(driver: DeliveryDriver): void {
     expect(await driver.effects()).toEqual([])
   })
 
+  it(`a claim released at shutdown keeps its attempt, is free at once and fences the old token (${driver.label})`, async () => {
+    await driver.reset()
+    await driver.inbox.observe(inboxRecordFor(0))
+    const held = (await driver.inbox.claim(key, "w1", 5 * MINUTE))!
+    await expect(driver.inbox.release!(key, inboxFenceOf(key, "forged"))).rejects.toMatchObject({ code: "STALE_CLAIM" })
+    expect(await driver.inbox.release!(key, inboxClaimFence(held)!)).toMatchObject({ state: "pending", attempt: 0, claim: null })
+    const taken = (await driver.inbox.claim(key, "w2", 5 * MINUTE))!
+    expect(taken).toMatchObject({ attempt: 1, claim: { owner: "w2" } })
+    await expect(driver.inbox.release!(key, inboxClaimFence(held)!)).rejects.toMatchObject({ code: "STALE_CLAIM" })
+    await expect(driver.inbox.renew(key, inboxClaimFence(held)!, MINUTE)).rejects.toMatchObject({ code: "STALE_CLAIM" })
+
+    await driver.outbox.append(outboxRecordFor(0))
+    let claim = (await driver.outbox.claim(okey, "r1", 5 * MINUTE))!
+    for (let deploy = 0; deploy < 5; deploy++) {
+      await expect(driver.outbox.release!(okey, outboxClaimFence(claim)!)).resolves.toMatchObject({ state: "pending", attempt: 0, claim: null })
+      await expect(driver.outbox.markPublished(okey, outboxClaimFence(claim)!)).rejects.toMatchObject({ code: "STALE_CLAIM" })
+      claim = (await driver.outbox.claim(okey, `r${deploy + 2}`, 5 * MINUTE, 2))!
+      expect(claim).toMatchObject({ state: "claimed", attempt: 1 })
+    }
+    await driver.outbox.recordFailure(okey, outboxClaimFence(claim)!, "E", 0, 5)
+    const second = (await driver.outbox.claim(okey, "r9", 5 * MINUTE))!
+    expect(await driver.outbox.release!(okey, outboxClaimFence(second)!)).toMatchObject({ state: "retry_scheduled", attempt: 1, claim: null })
+    // Due at once, so the due index and the claim both reach it.
+    expect((await driver.outbox.listDue!({ now: new Date(Date.now() + 1_000), limit: 10 })).map((record) => record.envelope.messageId)).toEqual([okey.messageId])
+    expect(await driver.outbox.claim(okey, "r10", MINUTE)).toMatchObject({ state: "claimed", attempt: 2 })
+  })
+
   it(`an operation on a record that was never observed or appended is a conflict (${driver.label})`, async () => {
     await driver.reset()
     const unseen = INBOX_KEYS[3]!
