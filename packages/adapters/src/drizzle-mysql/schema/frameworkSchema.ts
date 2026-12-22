@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm"
-import { bigint, binary, boolean, check, customType, datetime, double, index, int, json, mediumtext, mysqlSchema, mysqlTable, primaryKey, text, tinyint, unique, varchar } from "drizzle-orm/mysql-core"
+import { bigint, binary, boolean, check, customType, datetime, double, index, int, json, mediumtext, mysqlSchema, mysqlTable, primaryKey, text, tinyint, unique, uniqueIndex, varchar } from "drizzle-orm/mysql-core"
 import { FRAMEWORK_SCHEMA_VERSION_TABLE } from "../../drizzle-shared/frameworkSchema"
 import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifiers"
 
@@ -7,7 +7,7 @@ import { resolveMySqlTableNames, type MySqlTableOptions } from "../mysqlIdentifi
  * The MySQL reference migrations (`migrations/mysql/`), as migration ids (file names without `.sql`), in order.
  * `0007_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes"])
+export const MYSQL_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_schedule_next_run_nullable", "0004_job_partition_head_index", "0005_job_scope_key", "0006_byte_exact_identifiers", "0007_schema_version", "0008_schedule_failure_count", "0009_workflow_signal_scope", "0010_durable_execution_authority", "0011_utc_timestamp_defaults", "0012_quarantine_and_retention", "0013_idempotency_scope_width", "0014_workflow_children", "0015_indexes_and_retention", "0016_dispatch_indexes", "0017_audit_chain"])
 
 /**
  * Default physical names of the MySQL framework tables, as the reference migrations create them (the keys match the stores'
@@ -19,6 +19,7 @@ export const MYSQL_FRAMEWORK_TABLES = Object.freeze({
   temporalSnapshots: "temporal_snapshots",
   sequences: "sequences",
   audit: "audit",
+  auditChainMarkers: "audit_chain_markers",
   outbox: "outbox",
   cacheGenerations: "cache_generations",
   idempotency: "idempotency",
@@ -125,7 +126,30 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     oldValue: json("old_value"),
     newValue: json("new_value"),
     metadata: json("metadata"),
-  }, (t) => [index(`${names.audit}_created_idx`).on(t.createdAt)])
+    // Tamper-evident chain (0017, opt-in): all null on a record written without protection. See docs/spec/audit-chain.md.
+    seal: id("seal", 64),
+    sealKid: id("seal_kid", 64),
+    fieldDigests: text("field_digests"),
+    erased: text("erased"),
+    chainScope: id("chain_scope", 110),
+    chainSeq: bigintNumber("chain_seq"),
+    chainPrev: id("chain_prev", 64),
+    chainMac: id("chain_mac", 64),
+    chainKid: id("chain_kid", 64),
+  }, (t) => [
+    index(`${names.audit}_created_idx`).on(t.createdAt),
+    uniqueIndex(`${names.audit}_chain_uq`).on(t.chainScope, t.chainSeq),
+    index(`${names.audit}_pending_idx`).on(t.chainSeq, t.createdAt, t.id),
+  ])
+
+  const auditChainMarkers = table(names.auditChainMarkers, {
+    scope: id("scope", 110).notNull(),
+    throughSeq: bigintNumber("through_seq").notNull(),
+    throughMac: id("through_mac", 64).notNull(),
+    at: bigintNumber("at_ms").notNull(),
+    kid: id("kid", 64).notNull(),
+    mac: id("mac", 64).notNull(),
+  }, (t) => [primaryKey({ columns: [t.scope, t.throughSeq] })])
 
   const outbox = table(names.outbox, {
     id: id("id", 100).primaryKey(),
@@ -357,7 +381,7 @@ export function createMySqlFrameworkSchema(options: MySqlFrameworkSchemaOptions 
     appliedAt: ms("applied_at").notNull().default(NOW),
   })
 
-  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, audit, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, schemaVersion }
+  return { temporalHeads, temporalRevisions, temporalSnapshots, sequences, audit, auditChainMarkers, outbox, cacheGenerations, idempotency, atomicRecords, leases, workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, schemaVersion }
 }
 
 export type MySqlFrameworkSchema = ReturnType<typeof createMySqlFrameworkSchema>
@@ -369,6 +393,7 @@ export const xonavaTemporalRevisions: MySqlFrameworkSchema["temporalRevisions"] 
 export const xonavaTemporalSnapshots: MySqlFrameworkSchema["temporalSnapshots"] = defaults.temporalSnapshots
 export const xonavaSequences: MySqlFrameworkSchema["sequences"] = defaults.sequences
 export const xonavaAudit: MySqlFrameworkSchema["audit"] = defaults.audit
+export const xonavaAuditChainMarkers: MySqlFrameworkSchema["auditChainMarkers"] = defaults.auditChainMarkers
 export const xonavaOutbox: MySqlFrameworkSchema["outbox"] = defaults.outbox
 export const xonavaCacheGenerations: MySqlFrameworkSchema["cacheGenerations"] = defaults.cacheGenerations
 export const xonavaIdempotency: MySqlFrameworkSchema["idempotency"] = defaults.idempotency

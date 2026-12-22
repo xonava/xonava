@@ -8,7 +8,8 @@ import { assertDurablePredicate, assertEncodedDurableFields, assertRepositoryRea
 import type { IoContext } from "@xonava/core/operation"
 import { assertTransactionIoActive } from "../drizzle-shared/transactionOutcome"
 import type { AtomicBatchCommand, AtomicBatchCommandResult, AtomicBatchPlan, AtomicBatchProvider, AtomicBatchResult, EntityDescriptor, PersistenceProvider, TenantScopedAtomicBatchCommandEncoder, TenantScopedWriteCommand, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
-import type { AuditRecord, OutboxRecord } from "@xonava/core/events"
+import type { AuditRecord, AuditSealer, OutboxRecord } from "@xonava/core/events"
+import { sealedAuditColumns } from "../drizzle-shared/auditSeal"
 import type { DrizzleD1Adapter } from "./d1Session"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import { createDrizzleD1Adapter } from "./d1Session"
@@ -188,6 +189,8 @@ export interface DrizzlePersistenceProviderArgs {
   mutationAssertionTable?: AnySQLiteTable
   mapOutboxRecord?: (record: OutboxRecord) => Record<string, unknown>
   mapAuditRecord?: AuditRecordMapper
+  /** Seals audit records of atomic batches for the tamper-evident chain (opt-in; see docs/spec/audit-chain.md). */
+  auditSealer?: AuditSealer
   limits?: { maxPageSize?: number; maxBindParams?: number; maxStatementBytes?: number; maxBatchItems?: number }
   constraintMap?: Record<string, string>
 }
@@ -619,6 +622,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
             itemIndex,
             statement: adapter.raw.insert(args.auditTable).values({
               ...auditMapper(item.record),
+              ...(await sealedAuditColumns(args.auditSealer, item.record)),
               id: item.record.id,
             }),
           })
