@@ -20,7 +20,7 @@ import { CacheBackedRateLimitStore } from "../cache"
 import { applicationCacheService } from "../cache/applicationCacheService"
 import { frameworkJson } from "./handleFrameworkCoreError"
 import { frameworkErrorResponse } from "./requestErrorReporter"
-import { parseJsonBodySafely, parseUniqueQueryParameters, resolveRequestMetadata } from "./requestBody"
+import { DEFAULT_MAX_JSON_BODY_BYTES, parseJsonBodyText, parseUniqueQueryParameters, readRequestBodyText, resolveRequestMetadata } from "./requestBody"
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { AuditSink, OutboxSink } from "@xonava/core/events"
 import { IdempotencyPayloadTooLargeError, boundRateLimitKeyMaterial, buildIdempotencyScopeIdentity, buildIdempotencySecurityContext, deserializeResponse, fingerprintJson, MAX_IDEMPOTENCY_KEY_LENGTH, serializeResponse, type SerializedResponse, type SerializedResponseIdempotencyPort } from "./idempotency"
@@ -116,7 +116,8 @@ type RawClientMutation = {
   body?: unknown
 }
 
-async function enrichValidatedContext(args: {
+/** Path and query parameters: everything a request can be refused for before the caller is known and without its body. */
+async function validateRequestTarget(args: {
   request: Request
   context?: { params?: Promise<unknown> }
   validation?: ResolvedFrameworkValidation
@@ -134,17 +135,18 @@ async function enrichValidatedContext(args: {
     : undefined
   if (args.validation?.query) raw.query = queryObject
 
+  return { validated: { validatedParams, validatedQuery }, raw }
+}
+
+async function validateRequestBody(request: Request, text: string, schema: ValidationSchema | undefined, raw: RawClientMutation): Promise<unknown> {
   // Wrap the body schema to observe the parsed JSON before validation.
-  const bodySchema = args.validation?.body
-  const capturingSchema: ValidationSchema | undefined = bodySchema
+  const capturingSchema: ValidationSchema | undefined = schema
     ? {
-        parse: (value: unknown) => { raw.body = value; return bodySchema.parse(value) },
-        parseAsync: (value: unknown) => { raw.body = value; return bodySchema.parseAsync(value) },
+        parse: (value: unknown) => { raw.body = value; return schema.parse(value) },
+        parseAsync: (value: unknown) => { raw.body = value; return schema.parseAsync(value) },
       }
     : undefined
-  const validatedBody = await parseJsonBodySafely(args.request, capturingSchema, args.validation?.bodyMaxBytes)
-
-  return { validated: { validatedParams, validatedQuery, validatedBody }, raw }
+  return parseJsonBodyText(request, text, capturingSchema)
 }
 
 async function fingerprintClientMutation(value: unknown): Promise<string> {
@@ -296,7 +298,12 @@ export function createFrameworkWriteHandler<
         )
       }
 
-      const { validated, raw: rawClientMutation } = await enrichValidatedContext({ request, ...(context ? { context } : {}), ...(validation ? { validation } : {}) })
+      const { validated, raw: rawClientMutation } = await validateRequestTarget({ request, ...(context ? { context } : {}), ...(validation ? { validation } : {}) })
+      // The body is read after the caller is authenticated, admitted and within the rate limit. A step the application declares
+      // as reading the body is the exception: the same bounded read happens just before it.
+      let bodyText: string | undefined
+      const readBody = async (): Promise<string> => bodyText ??= await readRequestBodyText(request, validation?.bodyMaxBytes ?? DEFAULT_MAX_JSON_BODY_BYTES)
+      if (args.requestNormalization.readsRequestBody === true) await readBody()
       const validatedParams = validated.validatedParams && typeof validated.validatedParams === "object"
         ? Object.fromEntries(Object.entries(validated.validatedParams as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
         : undefined
@@ -309,7 +316,11 @@ export function createFrameworkWriteHandler<
         ...(validatedParams === undefined ? {} : { pathParameters: validatedParams }),
         metadata: { requestId: requestMetadata.requestId, ipAddress: requestMetadata.ipAddress, userAgent: requestMetadata.userAgent },
       })
-      if (resolveCsrfRequired(args.scope)) deps.assertValidCsrf(request)
+      if (resolveCsrfRequired(args.scope)) {
+        if (deps.csrfReadsRequestBody === true) await readBody()
+        // Awaited, so a check that answers with a promise refuses by rejecting instead of being ignored.
+        await deps.assertValidCsrf(request)
+      }
       if (requestContext.identity.actor.kind === "anonymous") throw new UnauthorizedError()
 
       let abacBundle = null
@@ -370,6 +381,8 @@ export function createFrameworkWriteHandler<
             io: requestIo(requestContext),
          })
       }
+
+      validated.validatedBody = await validateRequestBody(request, await readBody(), validation?.body, rawClientMutation)
 
       const authorizer = abacBundle ? createAbacAuthorizer(abacBundle) : null
       const enforceAbac: AbacWriteEnforcer | undefined = authorizer

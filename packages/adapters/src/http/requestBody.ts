@@ -1,6 +1,5 @@
 import type { ValidationSchemaInput } from "@xonava/core/kernel"
-import { toValidationSchema } from "@xonava/core/domain"
-import { ValidationError } from "@xonava/core/domain"
+import { ConfigurationError, toValidationSchema, ValidationError } from "@xonava/core/domain"
 import type { HttpRequestMetadata } from "./trustedClientIp"
 
 export const DEFAULT_MAX_JSON_BODY_BYTES = 1024 * 1024
@@ -52,13 +51,19 @@ function assertJsonContentType(request: Request): void {
   if (charset && charset !== "utf-8") throw new UnsupportedMediaTypeError()
 }
 
-async function readBodyText(request: Request, maxBytes: number): Promise<string> {
+/**
+ * The request body as text, read from a clone and bounded by `maxBytes`. The only reader of a client body in the HTTP layer:
+ * the handler calls it after the caller is admitted, so it also refuses a request whose body an earlier step already consumed.
+ */
+export async function readRequestBodyText(request: Request, maxBytes: number): Promise<string> {
   const contentLength = request.headers.get("content-length")
   const declaredLength = contentLength ? Number(contentLength) : NaN
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     throw new RequestBodyTooLargeError(maxBytes)
   }
-
+  if (request.bodyUsed) {
+    throw new ConfigurationError("The request body was consumed before the handler read it. Fix: declare the step that reads it (normalization.readsRequestBody for session and admission resolvers, adapterDeps.csrfReadsRequestBody for assertValidCsrf) and read it through request.clone().")
+  }
   const body = request.clone().body
   if (!body) return ""
 
@@ -98,7 +103,11 @@ export async function parseJsonBodySafely<TSchema>(
   schema?: ValidationSchemaInput,
   maxBytes = DEFAULT_MAX_JSON_BODY_BYTES,
 ): Promise<TSchema | undefined> {
-  const text = await readBodyText(request, maxBytes)
+  return parseJsonBodyText<TSchema>(request, await readRequestBodyText(request, maxBytes), schema)
+}
+
+/** Validates text already read with `readRequestBodyText`: media type, JSON and the declared contract. */
+export async function parseJsonBodyText<TSchema>(request: Request, text: string, schema?: ValidationSchemaInput): Promise<TSchema | undefined> {
   if (!text) {
     if (!schema) return undefined
   } else {

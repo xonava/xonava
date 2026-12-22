@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { z } from "zod"
 import { createFrameworkWriteHandler } from "../createFrameworkWriteHandler"
-import { canonicalRequestNormalization } from "./canonicalRequest"
+import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization } from "./canonicalRequest"
 import { RequestBodyNotAcceptedError, UnsupportedMediaTypeError, parseJsonBodySafely, parseUniqueQueryParameters, resolveRequestMetadata } from "../requestBody"
 import type { FrameworkAdapterDeps } from "../../server"
 import type { PersistenceProvider } from "@xonava/core/persistence"
@@ -235,7 +235,8 @@ describe("HTTP request boundary helpers", () => {
       resolveClientIp,
       resolveHttpMetadata,
       assertValidCsrf: vi.fn(),
-      resolveAbacBundle: vi.fn(async () => null),
+      resolveAbacBundle: vi.fn(async () => allowAllAbacBundle("test.module")),
+      resolveModuleAuthorizationFacts: allowAllModuleFacts,
     }
     const handler = createFrameworkWriteHandler({
       adapterDeps: deps,
@@ -266,7 +267,8 @@ describe("HTTP request boundary helpers", () => {
     const execute = vi.fn()
     const deps: FrameworkAdapterDeps = {
       assertValidCsrf: vi.fn(),
-      resolveAbacBundle: vi.fn(async () => null),
+      resolveAbacBundle: vi.fn(async () => allowAllAbacBundle("test.module")),
+      resolveModuleAuthorizationFacts: allowAllModuleFacts,
     }
     const handler = createFrameworkWriteHandler({
       adapterDeps: deps,
@@ -290,12 +292,13 @@ describe("HTTP request boundary helpers", () => {
     expect(execute).not.toHaveBeenCalled()
   })
 
-  it("answers a DELETE with a body with BODY_NOT_ACCEPTED before the CSRF and authorization checks", async () => {
+  it("answers a DELETE with a body with BODY_NOT_ACCEPTED after the CSRF and authorization checks", async () => {
     const execute = vi.fn()
     const assertValidCsrf = vi.fn()
     const deps: FrameworkAdapterDeps = {
       assertValidCsrf,
-      resolveAbacBundle: vi.fn(async () => null),
+      resolveAbacBundle: vi.fn(async () => allowAllAbacBundle("test.module")),
+      resolveModuleAuthorizationFacts: allowAllModuleFacts,
     }
     const handler = createFrameworkWriteHandler({
       adapterDeps: deps,
@@ -318,7 +321,7 @@ describe("HTTP request boundary helpers", () => {
 
     expect(response.status).toBe(415)
     expect(await response.json()).toEqual({ error: "This operation does not accept a request body", code: "BODY_NOT_ACCEPTED" })
-    expect(assertValidCsrf).not.toHaveBeenCalled()
+    expect(assertValidCsrf).toHaveBeenCalledOnce()
     expect(execute).not.toHaveBeenCalled()
   })
 
@@ -326,7 +329,8 @@ describe("HTTP request boundary helpers", () => {
     const execute = vi.fn()
     const deps: FrameworkAdapterDeps = {
       assertValidCsrf: vi.fn(),
-      resolveAbacBundle: vi.fn(async () => null),
+      resolveAbacBundle: vi.fn(async () => allowAllAbacBundle("test.module")),
+      resolveModuleAuthorizationFacts: allowAllModuleFacts,
     }
     const handler = createFrameworkWriteHandler({
       adapterDeps: deps,
