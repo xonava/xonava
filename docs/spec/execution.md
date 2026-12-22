@@ -153,7 +153,9 @@ By default a claim takes the due jobs of the requester's scope in `(priority, ru
 **Release.** `dispatchDueJobs`, `dispatchWorkflows`, `materializeDueSchedules`, `deliverOutboxMessage` and `consumeInboxMessage` take an optional `releaseSignal`. Without it they behave as described above this section. With it:
 
 - `signal` only stops new work. No claim is made once either signal has aborted, and a claim that has not started (including one that was in flight when the stop arrived) is released at once.
-- Work that is running goes on until `releaseSignal` aborts. It then has its own signal aborted, gets `releaseGraceMs` (default 1 s) to stop, and its claim is released, whether or not it stopped, so another process takes it without waiting for the lease.
+- Work that is running goes on until `releaseSignal` aborts. It then has its own signal aborted, and gets `releaseGraceMs` (default 1 s) to stop. Work that stopped has its claim released, so another process takes it without waiting for the lease.
+- Work still running after the grace MUST keep its claim: releasing it would start it elsewhere beside itself, overlap its effects and break the one-at-a-time order of its partition key. The claim is no longer renewed and lapses with its lease as after a crash, so the attempt is spent. Such work is counted as `unsettled` in the result of its dispatcher (a delivery's `outcome` is `unsettled`) and named in `ShutdownReport.unsettled`, and `report.ok` is then false.
+- `releaseUnsettled: true` releases that claim too, without spending the attempt, and accepts the overlap. It is for handlers that are idempotent and safe to run twice at once, and only without a partition key that relies on order.
 - Work that succeeds inside the grace is recorded as usual. A result saying that it failed or must be retried is the interruption: it is not recorded.
 - A release MUST be fenced like every other transition and MUST NOT spend an attempt, so no number of deployments dead-letters work that would succeed. After it, the old claim MUST be refused: `assertLease` and fenced effects fail, and a late finish records nothing.
 
@@ -161,7 +163,7 @@ By default a claim takes the due jobs of the requester's scope in `(priority, ru
 | --- | --- | --- |
 | Job | `JobStore.release`: the attempt `start` counted is returned | the store's `release` (PostgreSQL, MySQL, D1); without it the lease lapses |
 | Workflow step | `releaseWorkflowClaim` committed through the fence | nothing more |
-| Schedule | `ScheduleStore.releaseSchedule`; no failure is counted, and the occurrence's idempotency key keeps its job single. The claim in flight is released as soon as the deadline arrives | nothing more |
+| Schedule | `ScheduleStore.releaseSchedule`; no failure is counted, and the occurrence's idempotency key keeps its job single. The claim in flight is released once its processing stopped | nothing more |
 | Outbox and inbox delivery | `release` (`releaseOutboxClaim`, `releaseInboxClaim`): the attempt is returned, to `pending` or a due `retry_scheduled` | the store's `release` (the shipped stores); without it the claim lapses and the attempt stays counted |
 
 A release does not undo effects. Delivery stays at-least-once: released work runs again from the start, and a handler that ignores its signal keeps running in the old process until that process exits. An external effect belongs in `fencedEffects` or behind an idempotency key.

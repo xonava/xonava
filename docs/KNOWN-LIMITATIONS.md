@@ -426,7 +426,8 @@ None at present.
   your handler, so the framework does not derive its run context from it; read it from the record.
 
 - **Shutdown release is at-least-once (0.10, opt-in).** [A released claim](spec/execution.md#shutdown-normative-opt-in)
-  runs again from the start. A handler that ignores its signal keeps running in the old process until it exits, and can
+  runs again from the start. A handler that ignores its signal keeps its claim until the lease lapses, which spends an
+  attempt, and is run beside itself only with `releaseUnsettled`, or if the old process outlives the lease. It can then
   repeat an external effect that is not behind `fencedEffects` or an idempotency key; a non-idempotent workflow step
   interrupted this way is run again, as after a crash. A claim the database is slow to release within
   `releaseTimeoutMs`, or an inbox claim whose transaction a hanging handler holds open, waits for its lease. The
