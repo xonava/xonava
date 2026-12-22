@@ -17,6 +17,7 @@ sections first, then the notes for every version between your current release an
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
   - [Upgrading to 0.10.0: ABAC list projection](#upgrading-to-0100-abac-list-projection)
+  - [Upgrading to 0.10.0: refusals before the body](#upgrading-to-0100-refusals-before-the-body)
   - [Upgrading to 0.9.0: from 0.8.x](#upgrading-to-090-from-08x)
   - [Upgrading to 0.9.0: settings](#upgrading-to-090-settings)
   - [Upgrading to 0.9.0: cache keys and invalidation](#upgrading-to-090-cache-keys-and-invalidation)
@@ -278,6 +279,24 @@ Projection pushdown on ABAC list routes is now the default. Responses are byte-i
 - **What to check.** A `projectResult` hook that declares `projectResultReads` now receives rows that carry only the requested fields, the declared columns and the columns the read needs. Declare every column the hook reads; one it did not declare is missing from its rows.
 - **Caches miss once.** The cached page of an ABAC list that names `fields` is keyed by its read set, so every such page is read again after the upgrade. During a rolling deployment the two versions use different keys for these pages and never serve each other's entries.
 - **To restore 0.9.** Set `list: { abacProjection: "full" }` on the entity. The keys are then the 0.9 keys.
+
+### Upgrading to 0.10.0: refusals before the body
+
+Write handlers now read the request body after authentication, scope admission, CSRF, route permission and the rate limit
+([order](../typescript/http-adapters.md#method-and-body-matrix)). What to check:
+
+- **Error order.** A request that is both unauthenticated (or forbidden, or rate limited) and has a bad body now gets 401,
+  403 or 429, not 400 or 415 (nor 413 for a body whose length is not declared). `assertValidCsrf` now runs for requests whose body is invalid, and invalid bodies now count
+  against the rate limit.
+- **Resolvers and CSRF checks that read the body** must be declared: `readsRequestBody: true` on the request normalization,
+  `csrfReadsRequestBody: true` on the adapter dependencies. Without it, consuming the body gives 500. Reading a clone
+  still works, bounded by the route's limit, but before the caller is admitted: declare it too. In these steps, do not
+  copy the request with `new Request(request)`: that reads past the limit when no `Content-Length` is declared.
+- **A declared `Content-Length` above the route's limit** is still refused (413) before session, admission and CSRF.
+- **`assertValidCsrf` that returns a promise** is now awaited, so a rejection refuses the write. Before, it was ignored.
+- **Express and Fastify** no longer buffer the body before calling your handler. A custom handler that relied on the
+  adapter's 413 for chunked bodies now gets it from reading the body. A Fastify app that registers its own parser can keep
+  `parseAs: 'buffer'`, but refusals then come after Fastify has read the body.
 
 ### Upgrading to 0.9.0: from 0.8.x
 
