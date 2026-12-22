@@ -1,6 +1,7 @@
 import type { AbacPolicyBundle, VerifiedAbacPolicyBundle } from "./abacTypes"
 import { canonicalJsonString } from "../serialization/canonicalJson"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
+import { registerCompilable } from "./compiledPredicate"
 
 const verifiedBundles = new WeakSet<object>()
 /** Bundles whose digest was recomputed and matched. A verified bundle is deep-frozen, so the result cannot change. */
@@ -40,6 +41,7 @@ export async function bindAbacSecurityDigest(bundle: Omit<AbacPolicyBundle, "sec
   const result = deepFreeze({ ...withoutDigest, securityDigest }) as VerifiedAbacPolicyBundle
   verifiedBundles.add(result)
   verifiedPolicyLists.add(result.policies)
+  registerCompilable(result.policies)
   return result
 }
 

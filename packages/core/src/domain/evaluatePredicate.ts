@@ -1,5 +1,6 @@
 import type { PredicateNode, PredicatePrimitive, PredicateRangeValue, PredicateValue } from "./predicate"
 import { ValidationError } from "./errors"
+import { compiledScopes } from "./compiledScopes"
 
 /**
  * Normative predicate semantics (docs/spec/persistence/predicates.md).
@@ -195,7 +196,14 @@ function membership(actual: unknown, candidates: readonly PredicatePrimitive[]):
 }
 
 function evaluateCondition(record: Readonly<Record<string, unknown>>, condition: Extract<PredicateNode, { kind: "condition" }>): Truth {
-  const actual = Object.hasOwn(record, condition.field) ? record[condition.field] : undefined
+  return evaluateOperator(Object.hasOwn(record, condition.field) ? record[condition.field] : undefined, condition)
+}
+
+/**
+ * A condition's truth for an already read field value: the one definition of every operator. The compiled form
+ * (compiledPredicate.ts) reads the field once, answers the common same-type cases itself and delegates every other value here.
+ */
+export function evaluateOperator(actual: unknown, condition: Extract<PredicateNode, { kind: "condition" }>): Truth {
   const expected = condition.value
 
   switch (condition.op) {
@@ -270,9 +278,15 @@ function membershipIsEmpty(candidates: readonly PredicatePrimitive[]): boolean {
 }
 
 export const MAX_PREDICATE_EVALUATION_DEPTH = 256
+const COMPILED_SCOPE_LOOKUP_DEPTH = 4
 
 function evaluateTruth(record: Readonly<Record<string, unknown>>, predicate: PredicateNode, depth: number): Truth {
   if (depth > MAX_PREDICATE_EVALUATION_DEPTH) throw new ValidationError(`Predicate nesting exceeds ${MAX_PREDICATE_EVALUATION_DEPTH} levels`)
+  // A verified bundle's action scope sits a few levels below the recheck's wrapper groups; only there is it looked up.
+  if (depth < COMPILED_SCOPE_LOOKUP_DEPTH && predicate.kind !== "condition") {
+    const compiled = compiledScopes.get(predicate)?.(depth)
+    if (compiled !== undefined) return compiled(record)
+  }
   switch (predicate.kind) {
     case "literal":
       return predicate.value === true

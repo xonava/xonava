@@ -14,6 +14,10 @@ A condition evaluates to TRUE, FALSE, or UNKNOWN. `and`, `or`, and `not` follow 
 
 A field absent from a record is NULL. Implementations MUST read only the record's own fields (never inherited or prototype properties).
 
+### Compiled and indexed evaluation
+
+An implementation MAY compile or index predicates, and the result MUST be indistinguishable from the interpreter's: the same truth value, evidence, errors and order of errors. Core compiles only the policies and action scopes of verified bundles and the rules of compiled rule sets, into closures (never into source text), once they have been used repeatedly; a predicate the compiler does not fully understand is interpreted. A record decision skips a policy only when the first equality its condition reaches is FALSE for the record: the record holds a primitive of the same kind with another value. A NULL, absent or other-kind value is UNKNOWN and the policy is evaluated.
+
 ### Comparison
 
 A comparison operator (`eq`, `neq`, `gt`, `lt`, `gte`, `lte`, `between`, `in`, `isTrue`, `isFalse`) yields UNKNOWN when either operand is NULL or when the operands are not comparable. Operands are comparable only when they are of the same kind:
