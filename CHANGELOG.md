@@ -7,6 +7,106 @@ All notable changes to this project are documented in this file. The format foll
 The project is experimental. See [docs/KNOWN-LIMITATIONS.md](docs/KNOWN-LIMITATIONS.md) for known
 limitations and [docs/guides/upgrading.md](docs/guides/upgrading.md) for deployment requirements and upgrade steps.
 
+## [0.10.0] — 2026-12-22
+
+Performance, tooling and data security. Two defaults change: a refused write is answered before its body is read, and
+ABAC lists read only the columns they need. Everything else is opt-in or additive. **Six migrations must be applied
+before 0.10 starts** (PostgreSQL `0015` and `0016`, MySQL `0017` and `0018`, D1 `0016` and `0017`).
+
+### Upgrade notes
+
+1. **Apply the new migrations first**, then deploy 0.10: PostgreSQL `0015_audit_chain.sql` and `0016_tenant_fairness.sql`,
+   MySQL `0017_audit_chain.sql` and `0018_tenant_fairness.sql`, D1 `0016_audit_chain.sql` and `0017_tenant_fairness.sql`.
+   They add nullable audit columns, one table and one index on `jobs`, and are needed even if you use neither feature,
+   because the schema version check lists them.
+2. **A 401, 403 or 429 now wins over a 400 or 415 about the body**, and invalid bodies count toward rate limits. A
+   session, admission or CSRF step that reads the request body must declare it (`readsRequestBody` on the request
+   normalization, `csrfReadsRequestBody` on the adapter dependencies), or consuming the body answers 500.
+3. **`assertValidCsrf` may return a promise, and it is awaited.** A returned promise used to be ignored, so a check that
+   rejected did not refuse the write. If yours is asynchronous, it starts to protect with this release.
+4. **Express and Fastify no longer buffer the body** before calling a handler. Check custom handlers that relied on it.
+5. **ABAC lists that name `fields` read only the columns they need.** Responses are byte-identical, and the cached pages
+   of those lists miss once. A `projectResult` hook keeps the full read until it declares `list.projectResultReads`.
+   Restore the 0.9 read with `list: { abacProjection: "full" }`.
+6. **MySQL with several workers:** this release fixes a deadlock between concurrent job claims that is present in 0.9.0.
+
+The [upgrade guide](docs/guides/upgrading.md#upgrade-notes-by-version) has the details of each.
+
+### Changes
+
+#### Refusals before the body (breaking default)
+
+Write handlers read the body after authentication, scope admission, CSRF, route permission and the rate limit. A declared
+`Content-Length` above the route's limit is still refused with 413 first, and a step that runs earlier cannot read past
+that limit. A large unread body closes the connection.
+
+#### Cheaper requests
+
+- **Projection pushdown** is the default for ABAC list routes (upgrade note 5). When the read set cannot be proven, the
+  full row is read.
+- An execution scope's id is encoded once per distinct scope, and a row's field-read decision is reused between rows that
+  match the same policies.
+- **Compiled predicates:** the policies of a verified bundle and the rules of a compiled rule set become closures once
+  they are used repeatedly, never source text, so this runs under a strict CSP and on edge runtimes. A record decision
+  looks only at the policies that can apply. Decisions, evidence and errors are unchanged. Measurements are in
+  `docs/performance`.
+
+#### PostgreSQL row-level security (opt-in)
+
+`definePgRowSecurity` generates row policies from your ABAC policies, as a second line of defence under the repository.
+The provider sets a context signed for each transaction; without one, no row is returned. A policy that SQL cannot
+express exactly is refused, and so is one on an encrypted or encoded column. A policy the database does not know refuses
+its table until the SQL is applied again. `xonava rls sql` and `rls diff` generate and compare it, and `doctor` checks
+roles, enforcement and drift. Each call outside a transaction costs about five round trips
+([guide](docs/guides/row-level-security.md)).
+
+#### Field-level encryption (opt-in)
+
+`encrypted` fields are stored with AES-256-GCM under a key per tenant, record and field, and bound to their place, so a
+value moved to another row or tenant fails to open. Blind indexes allow equality lookups, and `reencryptFields` rotates
+keys and migrates plaintext. Audit and outbox records mask these fields, and idempotent responses are sealed
+([guide](docs/guides/field-encryption.md)).
+
+#### Secrets providers (opt-in)
+
+`@xonava/adapters/secrets` reads secrets from environment variables or Worker bindings, HashiCorp Vault KV v2 and AWS
+Secrets Manager, with a bounded cache. The Vault and AWS providers are tested against local fakes, not the real services.
+`runSecretProviderConformanceTests` checks your own provider.
+
+#### Tamper-evident audit (opt-in)
+
+Audit records can be sealed with a keyed HMAC in the business transaction and linked into per-scope hash chains, with
+signed checkpoints, retention that leaves signed markers, and a signed export. New commands: `audit activate`, `link`,
+`verify`, `checkpoint` and `export`. [The specification](docs/spec/audit-chain.md) says exactly what is and is not
+detected.
+
+#### Running at scale (opt-in)
+
+- **Tenant fairness:** `fairness` shares job claims between the tenants that have due work, with an optional
+  `maxRunningPerTenant`. A `system` dispatcher must set `reach: "all-tenants"`, because it then takes every tenant's jobs.
+- **Overload protection:** `createOverloadProtection` answers 503 with `Retry-After` past your limits, and never refuses
+  health paths.
+- **Graceful shutdown:** `createShutdownCoordinator` and `@xonava/adapters/node` drain and release work in time-limited
+  stages. Work that ignores its signal keeps its claim until the lease lapses, so it is never handed to a second worker
+  while it may still run, and the report names it.
+- A [scaling guide](docs/guides/scaling.md) covers processes, load balancers and workers.
+
+#### Tooling
+
+- `xonava init` writes a small working project for PostgreSQL, MySQL or D1, and `xonava generate entity` adds an entity
+  that refuses every action until you allow it. Neither overwrites a file.
+- `xonava explain` finds full table scans in the queries a project declares, and names the index that would fix each one.
+- `xonava doctor` also reports missing indexes and risky database settings.
+- `workflows prune-instances`, `temporal prune` and `sequence prune` are new, and every prune accepts `--dry-run`.
+- `xonava openapi diff` exits 9 on a breaking API change, so CI can gate on it.
+- New example: `examples/hono-mysql`.
+
+### Fixed
+
+- MySQL: concurrent job claims no longer deadlock on the dead-letter sweep, which could fail a claim after its retries.
+- MySQL: `updateOneWhere` no longer reads the whole table to find a row by a string primary key.
+- `createIdempotencyFinalizerService(...).stop()` returns a promise that resolves when a drain under way has finished.
+
 ## [0.9.0] — 2026-12-21
 
 Performance and scale. A request's cost now grows with what it asks for (a page, a batch, one row), not with table

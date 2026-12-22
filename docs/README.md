@@ -17,7 +17,7 @@ When prose disagrees with executable behavior, treat it as a defect to reconcile
 
 - [Known limitations](KNOWN-LIMITATIONS.md): current limits of the framework
 - [Upgrading](guides/upgrading.md): the schema migrations to apply, deployment order, and the breaking-change notes for each version
-- [Roadmap](ROADMAP.md): what shipped by release up to 0.8.x, the pace, and what comes next (0.9 and beyond)
+- [Roadmap](ROADMAP.md): what shipped by release, the pace, and what comes next (0.11 and beyond)
 - [Changelog](../CHANGELOG.md): notable changes by release
 - [Contributing](../CONTRIBUTING.md): setup, build, test, and verification commands
 - [Contributor architecture rules](architecture.md#contributor-rules): where code belongs and what it must not import

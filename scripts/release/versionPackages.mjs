@@ -76,7 +76,10 @@ const firstRelease = changelog.indexOf("\n## ")
 if (firstRelease < 0) fail("CHANGELOG.md has no release heading to insert before")
 await writeFile(changelogPath, `${changelog.slice(0, firstRelease + 1)}${entry}\n${changelog.slice(firstRelease + 1)}`, "utf8")
 
-execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], {
+// The npm the repository pins: another version can rewrite unrelated lockfile entries (npm 10 drops the `libc` fields).
+const { packageManager } = await readJson(join(repositoryRoot, "package.json"))
+if (!/^npm@\d+\.\d+\.\d+/.test(packageManager ?? "")) fail("package.json pins no npm version in packageManager")
+execFileSync("npx", ["--yes", packageManager.split("+")[0], "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], {
   cwd: repositoryRoot,
   stdio: "inherit",
   shell: process.platform === "win32",

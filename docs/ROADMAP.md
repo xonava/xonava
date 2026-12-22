@@ -239,9 +239,9 @@ in order of impact:
 query uses an index and reads a bounded number of rows; it runs in the release check, so a regression fails a release.
 Published benchmarks compare 0.8.3 with 0.9 on the same hardware.
 
-## 0.10 and 0.11 — Two releases (planned)
+## 0.10 and 0.11 — Two releases
 
-Status: planned, not started. Each release is one pull request into `dev`. Tasks, order and proof are in the
+Status: 0.10 released (2026-12-22); 0.11 planned, not started. Each release is one pull request into `dev`. Tasks, order and proof are in the
 [plan](plans/0.10-0.11-two-releases.md).
 
 - **0.10, performance, tooling and data security:** measured performance, compiled predicates, CLI tooling, PostgreSQL
@@ -250,17 +250,13 @@ Status: planned, not started. Each release is one pull request into `dev`. Tasks
 - **0.11, governance and integration:** approvals, data governance, webhooks, machine identity, bulk import and export,
   an optional worker-thread job adapter.
 
-Where the list below names an item for 0.10 that the plan does not include (live queries, libSQL), the plan wins.
-
 ## After 0.8.1
 
 `0.x` minors continue after 0.9 (0.10, 0.11 and on) until the framework is stable; there is no jump to `1.0` after any
 particular minor. The order below is by value and can change; each item becomes a minor (or part of one) when it is
 planned in detail.
 
-- **Request bodies after authentication (0.10, H12).** Parse a request body only after authentication and rate limiting. It changes the specified error order (TM8), so it needs a threat-model decision first; deferred from 0.9.
-- **Differentiators (0.10).** Authorized live queries fed by the outbox, PostgreSQL row-level security generated from ABAC
-  policies, a libSQL adapter, compiled predicates and indexed policy bundles with published benchmarks.
+- **Differentiators.** Authorized live queries fed by the outbox, and a libSQL adapter.
 - **Enterprise business features.** Approvals (maker-checker: a proposed change held unapplied, separation of duties
   enforced by policy, re-authorization and an optimistic-concurrency check when it is applied, N-of-M rules, one audit
   chain, and a gate that refuses direct writes to an entity that requires approval); business-data retention and legal
