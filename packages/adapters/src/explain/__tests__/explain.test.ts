@@ -130,3 +130,19 @@ describe("runExplain", () => {
     await expect(runExplain({ inspector: db, queries: [{ name: "a", sql }], signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" })
   })
 })
+
+describe("SQLite plan lines", () => {
+  it("reads the table with and without the TABLE keyword, and a name at the end of the line", () => {
+    expect(readSqlitePlan(["SCAN TABLE items", "SCAN items", "SEARCH TABLE jobs USING INDEX jobs_idx (status=?)"]).accesses.map((access) => [access.table, access.kind, access.index])).toEqual([
+      ["items", "full-scan", null], ["items", "full-scan", null], ["jobs", "index-lookup", "jobs_idx"],
+    ])
+  })
+
+  it("gives up on a long malformed line in linear time", () => {
+    const line = `SCAN ${"!".repeat(200_000)}\n\nx`
+    const started = performance.now()
+    expect(readSqlitePlan([line]).accesses).toEqual([])
+    // The quadratic pattern took over a second for a line a fifth of this length.
+    expect(performance.now() - started).toBeLessThan(1_000)
+  })
+})
