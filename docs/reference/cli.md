@@ -66,6 +66,7 @@ Global flags: `--config <module>`, `--json`, `--timeout <duration>` (`500ms`, `3
 | `migrate apply` | `--yes`, `--dry-run` | **confirm unless `--dry-run`**; applies the missing framework migrations, in order |
 | `doctor` | | checks the project's wiring; read-only; exit 0 when every check passes, 6 otherwise |
 | `explain` | `--min-rows <n>` | plans the project's declared queries and flags full scans; read-only; exit 0, 9 for a full scan of a large table, 6 for a statement it refused or could not plan |
+| `rls sql`, `rls diff` |  | PostgreSQL only, needs `project.rowSecurity`: print the [row security](../guides/row-level-security.md) script, or compare it with the database (read-only; exit 0, 9 for a difference) |
 | `openapi diff <base> <next>` | | compares two OpenAPI JSON documents; needs no config module; exit 0, or 9 when `<next>` breaks a client |
 
 Scopes: for jobs `--scope` is `tenant:<id>`, `platform` or `system` (a tenant operator is restricted to its own tenant); for workflows it is `tenant:<id>`, `platform:<key>`, `system:<key>` or `application:<key>`; outbox deliveries are filtered by `--scope-id` (`fscope:v1:...`).

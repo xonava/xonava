@@ -557,3 +557,18 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   platform (request bodies, decoded responses) are left to the garbage collector.
 - **Rotation is noticed after the cache expires** (`ttlMs`, 5 minutes by default) unless you call `refresh` or
   `invalidate` in each process.
+
+## PostgreSQL row-level security (0.10, opt-in)
+
+- **PostgreSQL only.** MySQL and D1 refuse the option. Tested on PostgreSQL 16; other versions, connection poolers such as
+  PgBouncer and hosted services were not.
+- **A second line, not the authority.** It does not stop code in the application, or injected SQL inside a transaction that
+  already has a context. Field permissions, owner bypass and public reads are not expressed.
+- **A new or edited policy refuses the table until the SQL is applied again.**
+- **One definition per database.**
+- **Copies are not protected:** temporal history, audit, outbox, idempotency and job tables. Temporal reads use the history
+  tables, so row security does not guard them, and they were not tested with it on.
+- **Cost:** each call outside a transaction is a transaction of five round trips. Full-text and `LIKE` indexes are not used
+  under row security, because their operators are not leakproof ([guide](guides/row-level-security.md#cost)).
+- **Differential coverage** is seeded and random over one table shape; joins and included relations are covered by the include
+  suite with allow-all policies, not by a differential with restrictive ones.

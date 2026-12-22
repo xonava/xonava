@@ -26,6 +26,7 @@ Framework-built mandatory scopes (structural and ABAC scopes) narrow a query but
 - Values are strings, finite numbers, booleans and `null`, coerced to the field's catalog type. A `date` is `YYYY-MM-DD`; a `datetime` is an ISO-8601 UTC string.
 - User attributes are already substituted with the values of the bundle's context, and no marker remains. An unresolved attribute has become the fail-closed constant of its effect (always TRUE for deny, always FALSE for allow). A representation that must not hold one caller's values has to start from the policy payload through the same compiler, not from a bundle.
 - Policies combine only through the priority tiers above (`buildActionScope` for the query form). Bundle order is priority, scope, then `policyId`.
+- PostgreSQL row security ([guide](../guides/row-level-security.md)) is such a representation. It MUST never admit a row the application's current policies refuse: a policy it was not generated from MUST refuse the table and command and be reported, an unresolved attribute MUST take the constant of its effect, and a policy it cannot express exactly MUST be refused at generation.
 
 ## Security and conformance
 

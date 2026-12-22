@@ -60,14 +60,13 @@ export function tenantColumnOf(entry: PgRowSecurityTable): AnyColumn | undefined
 }
 
 export function assertRowSecurityDefinition(definition: PgRowSecurityDefinition): void {
-  const refuse = (message: string): never => { throw new ConfigurationError(message) }
-  if (!IDENTIFIER.test(definition.appRole)) refuse("Row security needs `appRole`, the role request connections use. Fix: name a role of at most 63 characters.")
-  if (definition.maintenanceRole !== undefined && (!IDENTIFIER.test(definition.maintenanceRole) || definition.maintenanceRole === definition.appRole)) refuse("Row security's `maintenanceRole` must name a different role from `appRole`. Fix: use a separate role for migrations and system jobs, or omit it.")
-  if (definition.tables.length === 0) refuse("Row security was declared with no tables. Fix: list each table to protect in `tables`.")
+  if (!IDENTIFIER.test(definition.appRole)) throw new ConfigurationError("Row security needs `appRole`, the role request connections use. Fix: name a role of at most 63 characters.")
+  if (definition.maintenanceRole !== undefined && (!IDENTIFIER.test(definition.maintenanceRole) || definition.maintenanceRole === definition.appRole)) throw new ConfigurationError("Row security's `maintenanceRole` must name a different role from `appRole`. Fix: use a separate role for migrations and system jobs, or omit it.")
+  if (definition.tables.length === 0) throw new ConfigurationError("Row security was declared with no tables. Fix: list each table to protect in `tables`.")
   const seen = new Set<string>()
   for (const entry of definition.tables) {
     const { key } = tableNames(entry.table)
-    if (seen.has(key)) refuse(`Row security declares table "${key}" twice. Fix: declare each table once.`)
+    if (seen.has(key)) throw new ConfigurationError(`Row security declares table "${key}" twice. Fix: declare each table once.`)
     seen.add(key)
     tenantColumnOf(entry)
   }
