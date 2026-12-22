@@ -103,11 +103,8 @@ describe("field envelope", () => {
     expect(keys.lookups).toEqual(["current encryption/t1 refresh", "current encryption/-"])
   })
 
-  it("wipes the key material it was handed and refuses a key of another shape", async () => {
-    const material = new Uint8Array(32).fill(5)
+  it("refuses a key of another shape", async () => {
     const source = (key: unknown): FieldKeySource => ({ currentKey: async () => key as never, keyById: async () => key as never })
-    await createFieldEncryption({ keys: source({ id: "a", material }) }).session().encrypt(context, "x")
-    expect(material).toEqual(new Uint8Array(32))
     for (const bad of [{ id: "a", material: new Uint8Array(16) }, { id: "", material: new Uint8Array(32) }, { id: 1, material: new Uint8Array(32) }, { id: "a", material: "text" }, undefined]) {
       await expect(createFieldEncryption({ keys: source(bad) }).session().encrypt(context, "x")).rejects.toThrow(ConfigurationError)
     }
@@ -168,5 +165,16 @@ describe("documents, blind indexes and fingerprints", () => {
     keys.previous.push("v7")
     await expect(encryption.session().blindIndexCandidates(scope, "value")).rejects.toThrow(PersistenceError)
     await expect(createFieldEncryption({ keys: { currentKey: keys.source.currentKey, keyById: async () => { throw new NotFoundError("x") } } }).session().blindIndexCandidates(scope, "value")).resolves.toEqual([current])
+  })
+
+  it("leaves the material of a key source that keeps its keys untouched", async () => {
+    const material = new Uint8Array(32).fill(7)
+    const held = { id: "v1", material }
+    const encryption = createFieldEncryption({ keys: { currentKey: async () => held, keyById: async () => held } })
+    const context = { entity: "doc", field: "secret", tenantId: "t1", recordId: "a" }
+    const envelope = await encryption.session().encrypt(context, "value")
+    // A second session must use the same key, not one a first session overwrote with zeros.
+    await expect(encryption.session().decrypt(context, envelope)).resolves.toBe("value")
+    expect(material).toEqual(new Uint8Array(32).fill(7))
   })
 })

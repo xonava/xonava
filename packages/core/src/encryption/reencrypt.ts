@@ -2,7 +2,7 @@ import { ConfigurationError, PersistenceError } from "../domain/errors"
 import { Predicate, type PredicateNode } from "../domain/predicate"
 import type { EntityDescriptor, PersistenceProvider, UnversionedEntityDescriptor } from "../persistence/provider"
 import { encryptedFieldsOf, hasEncryptedFields, storageViewOf } from "./declaration"
-import { FIELD_ENVELOPE_PREFIX } from "./fieldEncryption"
+import { BLIND_INDEX_PREFIX, FIELD_ENVELOPE_PREFIX, type FieldEncryptionSession } from "./fieldEncryption"
 import { openRow, sealValues } from "./repository"
 
 export interface ReencryptRequest<T = object> {
@@ -27,6 +27,17 @@ export interface ReencryptResult {
   readonly unreadable: readonly string[]
   /** Pass as `after` to continue, or `null` when the pass is over. */
   readonly next: string | null
+}
+
+/** A blind index that is missing or malformed is not current: unlike a value, it is computed again. */
+async function indexIsCurrent(session: FieldEncryptionSession, tenantId: string | null, index: unknown): Promise<boolean> {
+  if (typeof index !== "string" || !index.startsWith(BLIND_INDEX_PREFIX)) return false
+  try {
+    return await session.isCurrent(tenantId, index)
+  } catch (error) {
+    if (error instanceof PersistenceError) return false
+    throw error
+  }
 }
 
 /**
@@ -65,16 +76,16 @@ export async function reencryptFields<T>(request: ReencryptRequest<T>): Promise<
   const unreadable: string[] = []
   for (const row of page.rows) {
     const stale: string[] = []
-    for (const binding of encryptedFieldsOf(entity).values()) {
-      const value = row[binding.field]
-      if (value === null || value === undefined) continue
-      const sealedValue = typeof value === "string" && value.startsWith(FIELD_ENVELOPE_PREFIX)
-      const index = binding.index ? row[binding.index.field] : undefined
-      if (!sealedValue || !await session.isCurrent(tenant, value) || (binding.index && (typeof index !== "string" || !await session.isCurrent(tenant, index)))) stale.push(binding.field)
-    }
-    if (stale.length === 0) continue
     let data: Record<string, unknown>
     try {
+      for (const binding of encryptedFieldsOf(entity).values()) {
+        const value = row[binding.field]
+        if (value === null || value === undefined) continue
+        const sealedValue = typeof value === "string" && value.startsWith(FIELD_ENVELOPE_PREFIX)
+        const index = binding.index ? row[binding.index.field] : undefined
+        if (!sealedValue || !await session.isCurrent(tenant, value) || (binding.index && !await indexIsCurrent(session, tenant, index))) stale.push(binding.field)
+      }
+      if (stale.length === 0) continue
       const opened = await openRow(entity, row, session)
       const values = Object.fromEntries(stale.map((field) => [field, opened[field]]))
       const recordId = entity.fields[primaryKey]?.type === "uuid" ? String(row[primaryKey]).toLowerCase() : String(row[primaryKey])

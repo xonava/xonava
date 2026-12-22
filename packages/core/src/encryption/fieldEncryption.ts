@@ -85,11 +85,8 @@ export function createFieldEncryption(options: { readonly keys: FieldKeySource }
             throw keyFailure(error, keyId === undefined ? `The current ${purpose} key of this tenant is not available` : `The ${purpose} key a stored value names is unknown or has been destroyed`)
           }
           if (typeof found?.id !== "string" || found.id === "" || !(found.material instanceof Uint8Array) || found.material.byteLength !== KEY_BYTES) throw new ConfigurationError(`A field key source returned no ${KEY_BYTES}-byte key with an id. Fix: return { id, material }.`)
-          try {
-            return { id: found.id, key: purpose === "encryption" ? await importDerivationKey(found.material) : await importMacKey(found.material) }
-          } finally {
-            found.material.fill(0)
-          }
+          // The material is the source's own, which may hand out the same bytes again: it is copied, never overwritten.
+          return { id: found.id, key: purpose === "encryption" ? await importDerivationKey(found.material) : await importMacKey(found.material) }
         })()
         memo.set(memoKey, pending)
       }

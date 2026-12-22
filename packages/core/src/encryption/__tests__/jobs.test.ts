@@ -79,6 +79,34 @@ describe("reencryptFields", () => {
     expect(rows[1]!.secret).toMatch(/^xenc1\./)
   })
 
+  it("reports a row whose stored value is malformed and goes on with the rest", async () => {
+    const { add, run, rows, keys, wrapped } = setup()
+    await add("a", "one")
+    await add("b", "two")
+    rows[0]!.secret = "xenc1.broken"
+    keys.rotate("encryption/t1")
+    await expect(run()).resolves.toEqual({ scanned: 2, rewritten: 1, conflicts: 0, unreadable: ["a"], next: null })
+    expect(rows[0]!.secret).toBe("xenc1.broken")
+    await expect(wrapped.findById("b")).resolves.toMatchObject({ secret: "two" })
+  })
+
+  it.each(["xbi1.broken", "", "text", "xenc1.djE.AAAA.AAAA"])("computes a malformed blind index again (%j)", async (broken) => {
+    const { add, run, rows } = setup()
+    await add("a", "one")
+    const index = rows[0]!.secretIndex
+    rows[0]!.secretIndex = broken
+    await expect(run()).resolves.toMatchObject({ rewritten: 1, unreadable: [] })
+    expect(rows[0]!.secretIndex).toBe(index)
+  })
+
+  it("stops on an outage of the index key alone", async () => {
+    const { add, run, keys } = setup()
+    await add("a", "one")
+    const current = keys.source.currentKey.bind(keys.source)
+    keys.source.currentKey = async (scope, options) => { if (scope.purpose === "index") throw new UnavailableError("down"); return current(scope, options) }
+    await expect(run()).rejects.toThrow(UnavailableError)
+  })
+
   it("stops on an outage instead of reporting the row", async () => {
     const { add, run, keys } = setup()
     await add("a", "one")
