@@ -22,6 +22,7 @@ export default defineConfig({
       "@xonava/core/query": path.resolve(import.meta.dirname, "../core/src/query"),
       "@xonava/core/cache": path.resolve(import.meta.dirname, "../core/src/cache"),
       "@xonava/core/rate-limit": path.resolve(import.meta.dirname, "../core/src/rate-limit"),
+      "@xonava/core/resilience": path.resolve(import.meta.dirname, "../core/src/resilience"),
       "@xonava/core/telemetry": path.resolve(import.meta.dirname, "../core/src/telemetry"),
       "@xonava/core/secrets": path.resolve(import.meta.dirname, "../core/src/secrets"),
     },

@@ -18,6 +18,7 @@ export default defineConfig({
     "@xonava/core/persistence": path.resolve(import.meta.dirname, "../core/src/persistence/index.ts"),
     "@xonava/core/cache": path.resolve(import.meta.dirname, "../core/src/cache/index.ts"),
     "@xonava/core/rate-limit": path.resolve(import.meta.dirname, "../core/src/rate-limit/index.ts"),
+    "@xonava/core/resilience": path.resolve(import.meta.dirname, "../core/src/resilience/index.ts"),
     "@xonava/core/telemetry": path.resolve(import.meta.dirname, "../core/src/telemetry/index.ts"),
     "@xonava/core/temporal": path.resolve(import.meta.dirname, "../core/src/temporal/index.ts"),
     "@xonava/core/sequence": path.resolve(import.meta.dirname, "../core/src/sequence/index.ts"),
