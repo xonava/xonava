@@ -17,12 +17,12 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/telemetry` | Neutral telemetry port/events/safe attributes; `TracingPort`, span names/attributes, W3C trace-context validation |
 | `@xonava/core/temporal` | Temporal revisions, snapshots, stores, and point-in-time reconstruction |
 | `@xonava/core/quota` | Quota contracts |
-| `@xonava/core/resilience` | Retry/circuit-breaker/bulkhead policy |
+| `@xonava/core/resilience` | Retry/circuit-breaker/bulkhead policy; `abortSignalError` (the framework error for an aborted signal) |
 | `@xonava/core/rules` | Deterministic, versioned and effective-dated business-rule evaluation |
 | `@xonava/core/sequence` | Transaction-bound scoped sequential-number allocation and formatting |
 | `@xonava/core/object-store` | Object-store contract |
 | `@xonava/core/health` | Health contracts |
-| `@xonava/core/secrets` | Opaque secret contract |
+| `@xonava/core/secrets` | Opaque secret contract: `secretReference`, `isSecretReference`, `SecretProvider`, `SecretValue` (with the optional `version` read) |
 | `@xonava/core/feature-flags` | Trusted feature facts; `validateFeatureFlagContext`, `featureFlagContextFromOperation`, `toFlatFeatureFlagContext` / `fromFlatFeatureFlagContext` (the documented flat evaluation-context mapping); `createGuardedFeatureFlagProvider` (validation, stale-fact re-evaluation and telemetry for any provider); `emitFeatureFlagEvaluation` and the `feature_flag.evaluated` event |
 | `@xonava/core/business-calendar` | Business-calendar contract |
 | `@xonava/core/persistence` | Provider/repository, routing, scoping, bulk/streaming/capabilities; durable codec application (`withDurableCodecs`, `encodeDurableFields`, `decodeDurableFields`, `assertEncodedDurableFields`, `assertDurablePredicate`, `assertDurableSort`, `durableFieldBindings`, `hasDurableFields`); read-source selection (`selectReadSource`, `isReadSourceSelection`, `SourceLagPort`, `primaryReadSource`, `replicaReadSource`, `assertRepositoryReadConsistency`, `reportReadSourceSelection`); savepoints (`SavepointProvider`, `SavepointOptions`, `supportsSavepoints`, `declaresSavepoints`, `savepointRollbackFailure`, `isSavepointRollbackFailure`) |
@@ -58,6 +58,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/adapters/drizzle-d1` | Cloudflare D1 reference implementation; `defineDrizzleEntity`; `createD1JobAdminBatch`, `createD1WorkflowAdminBatch`, `createD1OutboxAdminBatch`, `D1_ADMIN_WRITABLE_FIELDS` (operator actions as atomic D1 batches); `createDrizzleD1AssertionRetention` (the prune of the D1 guard table `idempotency_assertions`); `migrateLegacyIdempotencyScopes`, `createD1LegacyIdempotencyScopeCheck`, `assertNoLegacyIdempotencyScopes` (the 0.5.0 scope migration); `d1ReadSource`, `d1DatasourceCapabilities`, provider `readSource` |
 | `@xonava/adapters/cache` | Reference cache adapters |
 | `@xonava/adapters/storage` | Reference object storage |
+| `@xonava/adapters/secrets` | Secret providers on `fetch` and Web Crypto, no SDK: `createEnvSecretProvider`, `createVaultSecretProvider` (KV v2), `createAwsSecretsManagerProvider`, `createCachingSecretProvider` (`refresh`, `invalidate`), `createSecretValue` ([secrets guide](../guides/secrets.md)) |
 | `@xonava/adapters/opentelemetry` | `createOpenTelemetryTracing(tracer, propagator?)`: the core `TracingPort` over `@opentelemetry/api` (optional peer dependency, loaded only by this subpath); `createW3CTraceContextPropagator` |
 | `@xonava/adapters/openfeature` | `createOpenFeatureFlagProvider({ client, flags, ... })`: a Xonava `FeatureFlagProvider` backed by an OpenFeature client; `createXonavaOpenFeatureProvider({ provider })`: an OpenFeature server `Provider` backed by a Xonava provider; `createOpenFeatureTelemetryHook({ telemetry })` (`@openfeature/server-sdk` is an optional peer dependency, loaded only by this subpath; core has no OpenFeature dependency) |
 
@@ -73,6 +74,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/testing/contracts/persistence-provider` | Persistence provider contract suite |
 | `@xonava/testing/contracts/atomic-batch` | Atomic batch contract suite |
 | `@xonava/testing/contracts/cache-adapter` | Cache adapter contract suite |
+| `@xonava/testing/contracts/secret-provider` | `runSecretProviderConformanceTests`, for any `SecretProvider` |
 | `@xonava/testing/contracts/io-deadline` | Pre-I/O deadline and cancellation contract for the job, schedule and workflow stores |
 | `@xonava/testing/contracts/read-consistency` | Read-consistency contract: class proof per read source, promotion inside a transaction, lag-port reading shape |
 | `@xonava/testing/contracts/object-store` | Object store contract suite |

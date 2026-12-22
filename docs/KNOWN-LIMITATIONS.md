@@ -538,3 +538,19 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **Activation is the trust point.** Records present when `audit activate` runs are adopted as they are; a forged record inserted earlier is not detected. After activation an unsealed record is a finding (even backdated), and the activation record's removal is exposed only by an anchor published after it. An old instance writing without a sealer after activation causes `unsealed-record` findings: activate once every writer has the sealer.
 - **Outbox rows are not covered.** TM18b for the outbox and R2 for the other tables remain residual.
 - **Erasure.** The hash is designed for it, but nothing erases records until 0.11; `sealAuditErasure` is the receipt that erasure must write. Details in [spec/audit-chain.md](spec/audit-chain.md).
+
+## Secrets providers (0.10)
+
+- **Not tested against real Vault or AWS.** Both providers are tested against local fake servers written from the public
+  API documentation, and the request signing against AWS's published test vectors. No Vault server, AWS account or real
+  credential was used. Read one secret of each kind in your own environment before you rely on them.
+- **Read-only.** The contract resolves secrets; it cannot create, list or delete them. A per-tenant key is created by
+  your provisioning step before the tenant's first write.
+- **No retries.** A failed read is reported; wrap the provider with a [resilience](spec/resilience.md) policy to retry.
+- **Vault:** KV version 2 only; you supply the token (no AppRole or Kubernetes login, no renewal).
+- **AWS:** `GetSecretValue` only. You supply credentials or a function that returns them; instance, container and
+  web-identity roles need the AWS SDK's credential chain passed in that function.
+- **Memory:** `dispose` overwrites binary values. Text cannot be overwritten in JavaScript, and copies made by the
+  platform (request bodies, decoded responses) are left to the garbage collector.
+- **Rotation is noticed after the cache expires** (`ttlMs`, 5 minutes by default) unless you call `refresh` or
+  `invalidate` in each process.
