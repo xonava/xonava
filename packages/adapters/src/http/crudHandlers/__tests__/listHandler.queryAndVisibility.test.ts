@@ -454,13 +454,16 @@ describe("projection", () => {
     }
   })
 
-  it("does not push the projection down for authorized reads or when a hook enriches rows", async () => {
+  it("pushes the projection down for authorized reads by default, reads full rows with list.abacProjection \"full\", and never when a hook enriches rows", async () => {
     const bundle = await allowAllAbacBundle(MODULE_KEY)
     spy.denials = { filter: [], search: [], sort: [] }
     const authorized = setup({ bundle })
     const body = await json(await get(authorized.handler, q({ fields: "id" })))
-    expect("projection" in (authorized.find()[0] ?? {})).toBe(false)
+    expect("projection" in (authorized.find()[0] ?? {})).toBe(true)
     expect(body.rows).toEqual([{ id: "r1" }, { id: "r2" }])
+    const full = setup({ bundle, options: { list: { abacProjection: "full" } } })
+    expect(await json(await get(full.handler, q({ fields: "id" })))).toEqual(body)
+    expect("projection" in (full.find()[0] ?? {})).toBe(false)
     const hooked = setup({ options: { crud: { list: { projectResult: async ({ result }: { result: unknown }) => result } } } })
     await get(hooked.handler, q({ fields: "id" }))
     expect("projection" in (hooked.find()[0] ?? {})).toBe(false)

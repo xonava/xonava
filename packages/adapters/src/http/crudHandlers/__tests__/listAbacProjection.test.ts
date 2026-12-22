@@ -24,13 +24,23 @@ describe("resolveListAbacProjection", () => {
     expect(resolveListAbacProjection(base({ hasProjectResult: true, config: { abacProjection: "pushdown", projectResultReads: ["body"] } }))).toEqual(["body", "id", "status", "title", "version"])
   })
 
+  it("pushes down by default: no declaration, an empty one, and a declaration that sets only the hook reads", () => {
+    const expected = ["id", "status", "title", "version"]
+    expect(resolveListAbacProjection(base({ config: undefined }))).toEqual(expected)
+    expect(resolveListAbacProjection(base({ config: {} }))).toEqual(expected)
+    expect(resolveListAbacProjection(base({ config: { projectResultReads: ["body"] }, hasProjectResult: true }))).toEqual(["body", ...expected])
+  })
+
+  it("still reads full rows by default when a hook is declared without its reads", () => {
+    expect(resolveListAbacProjection(base({ config: undefined, hasProjectResult: true }))).toBeUndefined()
+    expect(resolveListAbacProjection(base({ config: {}, hasProjectResult: true }))).toBeUndefined()
+  })
+
   it("leaves out the version when the entity has none", () => {
     expect(resolveListAbacProjection(base({ versionField: undefined }))).toEqual(["id", "status", "title"])
   })
 
   it.each([
-    ["no declaration", { config: undefined }],
-    ["the default mode", { config: {} }],
     ["full", { config: { abacProjection: "full" as const } }],
     ["a mode that is not exactly pushdown", { config: { abacProjection: "pushdown " as never } }],
     ["a truthy non-string mode", { config: { abacProjection: true as never } }],

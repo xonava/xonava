@@ -357,14 +357,22 @@ None at present.
 - **The in-memory adapter's byte bound counts encoded UTF-16 units, not process memory.** `maxBytes` and `maxEntryBytes` bound cached pages only; rate-limit buckets and nonces are bounded by entry count in their own namespaces.
 - **KV still writes a revision beside each value.** Skipping it for keys that are never tag-deleted is not done.
 
-### Projection pushdown on ABAC lists (0.9, opt-in)
+### Projection pushdown on ABAC lists (default since 0.10)
 
-- `list: { abacProjection: "pushdown" }` narrows the read only for a request that names `fields`; a list without `fields` reads every column, as before.
+- A list under an ABAC bundle that names `fields` reads only the columns it needs. `list: { abacProjection: "full" }` restores the 0.9 read of every column. A list without `fields` reads every column either way.
 - It applies to the offset and cursor list routes under an ABAC bundle. A route without a bundle already pushed `fields` down.
-- A `crud.list.projectResult` hook forces a full read unless the entity declares `list.projectResultReads`. A hook that reads a column it did not declare sees it missing (the rows carry the requested fields, the declared columns and the columns the read needs), so declare every column the hook reads.
+- A `crud.list.projectResult` hook forces a full read unless the entity declares `list.projectResultReads`. A hook that reads a column it did not declare sees it missing (the rows carry the requested fields, the declared columns and the columns the read needs), so declare every column the hook reads. After upgrading from 0.9, a hook that already declared `projectResultReads` is now narrowed by default; a hook that did not keeps the full read.
+- A condition on a name that is not a declared column cannot be proved to read only the columns it names, so that entity reads full rows.
 - The tenant field is always read (the tenant-scoped persistence verifies every row) and stripped from the response when it was not requested.
+- The cached page of a narrowed read is keyed by its read set, so every ABAC list page that names `fields` misses once after the upgrade; with `"full"` the keys are the 0.9 keys.
 - D1 bills by rows read, not columns, so pushdown does not change its bill; it still narrows decoding and transfer.
-- Making pushdown the default is decided after the parity evidence of 0.9 is in, not in 0.9.
+- The parity suite (every scenario, field set, sort and page, byte for byte against the full read) runs on PostgreSQL, MySQL and D1 with the default.
+
+### Request path costs that remain (0.10)
+
+- **Hash masking costs one HMAC per masked value, only where an operation supplies a `maskingKey`.** The CRUD routes never do (a `mask` field policy there is a fixed replacement), so the cost is not on the HTTP path and was not reduced: it is about 20 microseconds per value (four SHA-256 blocks in portable JavaScript), and a faster HMAC needs a key-pad API that is not part of 0.10.
+- **The durable round-trip recheck still runs for every row of a plan-constrained read, for every codec field.** It is a no-op for an entity without codec fields. For one with codec fields it costs about 14 microseconds per value (encode, decode and three canonical-JSON passes). Skipping it for fields the predicate does not read would change which refusal a malformed stored row produces, so it stays; saving the second `encode` call was measured and gave no gain.
+- **A request through a database is dominated by the database.** The framework's own time is roughly 0.3 to 0.6 ms of a 9 to 10 ms list, so a saving in it is real but is not visible in `bench:compare` against a real PostgreSQL; use `npm run bench:cpu` for it.
 
 ## Jobs and schedules
 

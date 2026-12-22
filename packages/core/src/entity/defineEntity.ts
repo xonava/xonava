@@ -273,9 +273,9 @@ moduleKey: string
    */
   pagination?: EntityPaginationConfig
   /**
-   * How the list route reads rows under an ABAC bundle: `list: { abacProjection: "pushdown" }` reads only the columns a
-   * request's `fields` and the field-visibility policies need, and returns the same response. Additive: without it the list
-   * reads full rows, as before. See `docs/spec/query.md`.
+   * How the list route reads rows under an ABAC bundle: by default (`"pushdown"`) a request's `fields` and the
+   * field-visibility policies decide the columns read, and the response is the same; `list: { abacProjection: "full" }` reads every
+   * column, as 0.9 did. See `docs/spec/query.md`.
    */
   list?: EntityListReadConfig
   /**
