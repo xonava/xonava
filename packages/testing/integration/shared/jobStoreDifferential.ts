@@ -183,7 +183,11 @@ function fromRaw(row: RawJobRow): ObservedState & { maxAttempts: number | undefi
   }
 }
 
+/** Makes the worker of a fair claim unique per sequence, so a store instance's remembered ring position cannot leak from one sequence into the next. */
+let fairSequence = 0
+
 export class LifecycleRunner {
+  private readonly sequence = (fairSequence += 1)
   model: RefStore
   readonly realIdBySlot: string[] = []
   readonly slotByRealId = new Map<string, number>()
@@ -352,10 +356,11 @@ export class LifecycleRunner {
         break
       }
       case "claim": {
-        const worker = `w${op.w + 1}`
-        const expectedSlots = model.claim(op.view, worker, op.limit, model.vnow)
+        const worker = op.fair ? `w${op.w + 1}-${this.sequence}` : `w${op.w + 1}`
+        const expectedSlots = op.fair ? model.claimFair(op.view, worker, op.limit, model.vnow, op.fair.max) : model.claim(op.view, worker, op.limit, model.vnow)
         const before = Date.now()
-        const jobs = await store.claimDue({ limit: op.limit, workerId: worker, leaseDurationMs: HOUR, requester: requesterOf(op.view), now: new Date(model.vnow) })
+        const jobs = await store.claimDue({ limit: op.limit, workerId: worker, leaseDurationMs: HOUR, requester: requesterOf(op.view), now: new Date(model.vnow), ...(op.fair ? { fairness: op.fair.max === undefined ? {} : { maxRunningPerTenant: op.fair.max } } : {}) })
+        if (op.fair) coverage(`claim:fair:${op.fair.max === undefined ? "unlimited" : "limited"}`)
         const after = Date.now()
         const got = jobs.map((job) => this.slotByRealId.get(job.id) ?? -1)
         coverage(`claim:${Math.min(got.length, 3)}`)

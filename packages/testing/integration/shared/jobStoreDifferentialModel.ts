@@ -82,7 +82,8 @@ export interface Fence { job: number; who: WhoChoice; tok: TokenChoice; att: Att
 
 export type Op =
   | { k: "enqueue"; spec: EnqueueSpec }
-  | { k: "claim"; w: number; view: ViewReq; limit: number }
+  /** `fair`: a claim with the tenant fairness setting; a system view then also sees the jobs of every tenant. */
+  | { k: "claim"; w: number; view: ViewReq; limit: number; fair?: { max?: number } }
   | { k: "start"; fence: Fence }
   | { k: "renew"; fence: Fence; extendMs: number }
   | { k: "succeed"; fence: Fence; result?: Record<string, unknown> | undefined }
@@ -250,8 +251,10 @@ export class RefStore {
   }
 
   /** Jobs a claim may take now, best first: due, partition not busy, and the head of their partition. */
-  claimable(view: ViewReq, vnow: number): RefJob[] {
-    const due = this.visible(view).filter((job) => this.isDue(job, vnow))
+  claimable(view: ViewReq, vnow: number): RefJob[] { return this.claimableOf(this.visible(view), vnow) }
+
+  private claimableOf(visible: readonly RefJob[], vnow: number): RefJob[] {
+    const due = visible.filter((job) => this.isDue(job, vnow))
     const out: RefJob[] = []
     for (const job of due) {
       const key = this.groupKey(job)
@@ -270,6 +273,56 @@ export class RefStore {
     const chosen = this.claimable(view, vnow).slice(0, Math.max(0, limit))
     for (const job of chosen) this.applyClaim(job, worker, vnow)
     return chosen.map((job) => job.slot)
+  }
+
+  /** The ring position of each worker and view, as a store instance remembers it. */
+  private readonly fairCursors = new Map<string, string | null>()
+
+  /**
+   * The fair claim, written from the specification and not from the store's orchestrator: the groups with a claimable job are a ring (no tenant
+   * first, then tenants ascending), up to `limit` of them after the cursor get even shares in up to four rounds, each share is the group's best
+   * claimable jobs, a tenant never holds more than `max` live running jobs, and the slots a group leaves unused go to the groups that used theirs.
+   * The result is interleaved by group.
+   */
+  claimFair(view: ViewReq, worker: string, limit: number, vnow: number, max: number | undefined): number[] {
+    const sees = (job: RefJob): boolean => (view === "sys" ? job.scope === "system" || job.scope === "tenant" : viewMatches(view, job))
+    for (const job of this.jobs) {
+      if (sees(job) && job.status === "running" && !job.leaseLive && job.attempts >= job.storedMax) {
+        job.status = "dead_letter"; job.lastError = this.config.expiredFinalAttemptError; this.clearLease(job); job.completed = true
+        this.onEvent?.("sweep:dead_letter")
+      }
+    }
+    const rank = (group: string | null): string => (group === null ? "" : `.${group}`)
+    const claimable = (): RefJob[] => this.claimableOf(this.jobs.filter(sees), vnow)
+    const groups = [...new Set(claimable().map((job) => job.tenantId))].sort((a, b) => (rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : 0))
+    const key = `${worker}|${view}`
+    const after = this.fairCursors.get(key)
+    const ring = after === undefined ? groups : [...groups.filter((group) => rank(group) > rank(after)), ...groups.filter((group) => rank(group) <= rank(after))]
+    const offered = ring.slice(0, Math.max(0, limit))
+    if (offered.length > 0) this.fairCursors.set(key, offered[offered.length - 1]!)
+    const room = (group: string | null): number => (group === null || max === undefined ? Number.POSITIVE_INFINITY
+      : max - this.jobs.filter((job) => job.scope === "tenant" && job.tenantId === group && job.status === "running" && job.leaseLive).length)
+    const taken = new Map<string | null, number[]>()
+    let total = 0
+    let active = offered.filter((group) => room(group) > 0)
+    for (let round = 0; round < 4 && active.length > 0 && total < limit; round += 1) {
+      const left = limit - total
+      const saturated: (string | null)[] = []
+      for (const [index, group] of active.entries()) {
+        const share = Math.floor(left / active.length) + (index < left % active.length ? 1 : 0)
+        const chosen = claimable().filter((job) => job.tenantId === group).slice(0, Math.min(share, room(group)))
+        for (const job of chosen) this.applyClaim(job, worker, vnow)
+        if (chosen.length > 0) taken.set(group, [...(taken.get(group) ?? []), ...chosen.map((job) => job.slot)])
+        total += chosen.length
+        if (chosen.length >= share) saturated.push(group)
+      }
+      active = saturated
+    }
+    if (total > 0) this.onEvent?.("claim:fair")
+    const lists = offered.map((group) => taken.get(group) ?? [])
+    const out: number[] = []
+    for (let index = 0; lists.some((list) => index < list.length); index += 1) for (const list of lists) if (index < list.length) out.push(list[index]!)
+    return out
   }
 
   /**
@@ -462,7 +515,7 @@ function viewOfScope(scope: ScopeName): ViewReq { return scope === "system" || s
 function advanceReference(ref: RefStore, op: Op): void {
   switch (op.k) {
     case "enqueue": ref.enqueue(op.spec); break
-    case "claim": ref.claim(op.view, `w${op.w + 1}`, op.limit, ref.vnow); break
+    case "claim": if (op.fair) ref.claimFair(op.view, `w${op.w + 1}`, op.limit, ref.vnow, op.fair.max); else ref.claim(op.view, `w${op.w + 1}`, op.limit, ref.vnow); break
     case "start": { const r = ref.resolve(op.fence); ref.start(r.slot, r.worker, r.token, ref.vnow); break }
     case "renew": { const r = ref.resolve(op.fence); ref.renew(r.slot, r.worker, r.token, op.extendMs); break }
     case "succeed": { const r = ref.resolve(op.fence); ref.succeed(r.slot, r.worker, r.token, r.attempt, op.result); break }
@@ -512,7 +565,11 @@ export function generateOps(rng: Rng, size: { min: number; max: number; dense?: 
         if (spec.idem !== undefined) specs.push(spec)
         op = { k: "enqueue", spec }
       }
-    } else if (roll < 38) op = { k: "claim", w: rng.int(3), view: viewFor(true), limit: rng.pick([1, 1, 2, 3, 5]) }
+    } else if (roll < 38) {
+      const fair = rng.bool(0.4)
+      const max = rng.pick([undefined, undefined, 1, 2, 3])
+      op = { k: "claim", w: rng.int(3), view: fair && rng.bool(0.8) ? "sys" : viewFor(true), limit: rng.pick([1, 1, 2, 3, 5]), ...(fair ? { fair: max === undefined ? {} : { max } } : {}) }
+    }
     else if (roll < 50) op = { k: "start", fence: fence("running") }
     else if (roll < 56) op = { k: "succeed", fence: fence("running"), result: rng.pick(RESULTS) }
     else if (roll < 63) op = { k: "retry", fence: fence("running"), error: rng.pick(ERRORS), delta: rng.pick([-1000, 0, 0, 1000, 2500, 6000]) }
