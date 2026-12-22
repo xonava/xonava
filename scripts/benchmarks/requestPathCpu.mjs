@@ -53,6 +53,27 @@ const operations = {
   "detail, masked field": (n) => abacRoutes.detail(new Request(`${BASE}/docs/${id(n)}`), { id: id(n) }),
 }
 const run = async (call, count) => { for (let n = 0; n < count; n += 1) { const response = await call(n); const text = await response.text(); if (response.status !== 200) throw new Error(`HTTP ${response.status} ${text.slice(0, 200)}`) } }
+// Field encryption (0.10): the same page and insert with and without one encrypted, blind-indexed field. The difference is its cost.
+const encryptionModule = await loadFrom(root)("@xonava/core/encryption").catch(() => undefined)
+if (encryptionModule) {
+  const { createFieldEncryption, withFieldEncryption } = encryptionModule
+  const material = new Uint8Array(32).fill(7)
+  const key = async () => ({ id: "1", material: new Uint8Array(material) })
+  const encryption = createFieldEncryption({ keys: { currentKey: key, keyById: key } })
+  const entity = { name: "doc", tenantField: "tenantId", fields: { id: { type: "string" }, tenantId: { type: "string" }, name: { type: "string" }, secret: { type: "string", encrypted: { blindIndex: { field: "secretIndex" } } }, secretIndex: { type: "string", nullable: true } } }
+  const kept = []
+  const sealing = withFieldEncryption({ insert: async (row) => { kept.push(row); return row } }, entity, encryption)
+  for (const row of stored.slice(0, 50)) await sealing.insert({ id: row.id, tenantId: row.tenantId, name: row.name, secret: row.secret })
+  const page = (rows) => ({ findMany: async () => ({ rows: rows.map((row) => ({ ...row })), page: 1, pageSize: rows.length }), insert: async (row) => row })
+  const respond = async (value) => Response.json(await value)
+  const plain = page(stored.slice(0, 50))
+  const sealed = withFieldEncryption(page(kept.slice(0, 50)), entity, encryption)
+  operations["repository page, 50 rows, plain"] = () => respond(plain.findMany())
+  operations["repository page, 50 rows, 1 encrypted field"] = () => respond(sealed.findMany())
+  operations["repository insert, plain"] = () => respond(plain.insert({ id: "a", tenantId: "t1", secret: "s" }))
+  operations["repository insert, 1 encrypted field, blind index"] = () => respond(sealed.insert({ id: "a", tenantId: "t1", secret: "s" }))
+}
+
 console.log(`root ${rootArgument}, ${iterations} requests per round, ${rounds} rounds, node ${process.version}`)
 for (const [name, call] of Object.entries(operations)) {
   await run(call, 300)
