@@ -1,4 +1,5 @@
 import type { Clock } from "../kernel/clock"
+import type { JobClaimFairness } from "./fairClaim"
 import type { IoContext } from "../operation/deadline"
 import { ConfigurationError, TenantScopeViolationError } from "../domain/errors"
 import type { FencedOutReason, FencingToken } from "../domain/fencing"
@@ -195,6 +196,12 @@ export interface ClaimDueJobsArgs extends IoArgs {
   leaseDurationMs: number
   requester: JobRequester
   now?: Date
+  /**
+   * Tenant fairness (opt-in): share the claim's slots across the tenants that have due work instead of taking the due jobs in `(priority, run_at, id)`
+   * order, and optionally limit one tenant's running jobs. With a `system` requester a fair claim also reaches the jobs of every tenant, which a
+   * plain claim never does; with any other requester it stays inside the requester's own scope. Omitted: the claim and its SQL are unchanged.
+   */
+  fairness?: JobClaimFairness
 }
 
 export interface RenewLeaseArgs extends IoArgs {
@@ -239,6 +246,11 @@ export interface JobStoreCapabilities {
    * change. False: history is written after the transition and a failure to write it is reported, not rolled back.
    */
   readonly atomicTerminalHistory: boolean
+  /**
+   * `claimDue` implements `fairness`: it shares the slots across tenants and enforces `maxRunningPerTenant`. A store that does not declare it
+   * cannot be used by a dispatcher that sets `fairness`, so a fair setting is never silently served as a plain claim.
+   */
+  readonly tenantFairness?: boolean
 }
 
 export interface CompleteJobArgs extends IoArgs {
