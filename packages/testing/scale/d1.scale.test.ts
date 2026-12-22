@@ -7,11 +7,14 @@ import {
   D1AtomicRecordBackend, DrizzleD1InboxStore, DrizzleD1WorkflowStore, DrizzleEntityRegistry, createD1FullTextSearchPort, createDrizzleD1Adapter, createDrizzleD1AuditRetention,
   createDrizzleD1OutboxStore, createDrizzleD1OutboxTableRetention, createDrizzleJobStore, createDrizzlePersistenceProvider, createDrizzleScheduleStore, d1FullTextIndexSql, d1PrefixSearchIndexSql,
 } from "@xonava/adapters/drizzle-d1"
+import { DrizzleAuditSink, createDrizzleD1AuditChain } from "@xonava/adapters/drizzle-d1"
+import { createAuditSealer } from "@xonava/core/events"
+import { auditKeyring } from "../integration/shared/auditChain.js"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { openShippedD1Database, type D1Fixture } from "../integration/d1/database.js"
 import { recordD1 } from "./recorders.js"
 import { seedScaleTables } from "./seedAll.js"
-import { buildScenarios, scaleItemDescriptor, scaleSizes, type ScaleStores } from "./scenarios.js"
+import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes, type ScaleStores } from "./scenarios.js"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
 import type { SeedDialect } from "./seed.js"
 
@@ -73,6 +76,8 @@ beforeAll(async () => {
 
   const adapter = createDrizzleD1Adapter(drizzle(db as never) as never)
   const session = adapter.repository
+  const chainKeyring = auditKeyring({ k1: "audit-key-one-0000000000000000000000" }, "k1")
+  const chainHandle = createDrizzleD1AuditChain({ db: drizzle(db as never), table: schema.auditRecords, markers: schema.auditChainMarkers, keyring: chainKeyring })
   const registry = new DrizzleEntityRegistry().register(scaleItemDescriptor, items, { id: items.id, grp: items.grp, seq: items.seq, name: items.name })
   const outbox = createDrizzleD1OutboxStore(new D1AtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ database: db as never, table: "framework_outbox_delivery_records", encodeKey: (key) => `${key.scopeId}:${key.messageId}` }))
   built = {
@@ -83,6 +88,11 @@ beforeAll(async () => {
     outbox: outbox as never,
     inbox: new DrizzleD1InboxStore(new D1AtomicRecordBackend<InboxKey, InboxRecord>({ database: db as never, table: "framework_inbox_records", encodeKey: (key) => `${key.scopeId}:${key.consumerKey}:${key.messageId}` })) as never,
     auditRetention: createDrizzleD1AuditRetention(session, schema.auditRecords),
+    auditChain: {
+      seal: async (count) => { for (let i = 0; i < count; i += 1) await new DrizzleAuditSink(session, schema.auditRecords, undefined, createAuditSealer(chainKeyring)).write(scaleAuditRecord(i)) },
+      link: () => chainHandle.link(),
+      prune: (request) => createDrizzleD1AuditRetention(drizzle(db as never) as never, schema.auditRecords, { keyring: chainKeyring, markers: schema.auditChainMarkers }).prune(request as never),
+    },
     outboxTableRetention: createDrizzleD1OutboxTableRetention(drizzle(db as never) as never, schema.outboxEvents, { delivery: outbox as never }),
     fullText: createD1FullTextSearchPort(drizzle(db as never) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
   }

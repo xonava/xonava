@@ -6,12 +6,15 @@ import {
   DrizzleMySqlJobStore, DrizzleMySqlScheduleStore, DrizzleMySqlWorkflowStore, createDrizzleMySqlAuditRetention, createDrizzleMySqlOutboxTableRetention, createDrizzleMySqlPersistenceProvider,
   createMySqlFullTextSearchPort, createMySqlInboxStore, createMySqlOutboxStore, mySqlFullTextIndexSql, mySqlPrefixSearchIndexSql, mysqlCursorSortIndexSql,
 } from "@xonava/adapters/drizzle-mysql"
+import { DrizzleMySqlAuditSink, createDrizzleMySqlAuditChain } from "@xonava/adapters/drizzle-mysql"
+import { createAuditSealer } from "@xonava/core/events"
+import { auditKeyring } from "../integration/shared/auditChain.js"
 import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schema"
 import { applyShippedMySqlMigrations } from "../integration/mysql/frameworkMigrations.js"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "../integration/mysql/database.js"
 import { recordMySqlPool } from "./recorders.js"
 import { seedScaleTables } from "./seedAll.js"
-import { buildScenarios, scaleItemDescriptor, scaleSizes } from "./scenarios.js"
+import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes } from "./scenarios.js"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
 import type { SeedDialect } from "./seed.js"
 
@@ -29,6 +32,8 @@ const docs = mysqlTable("scale_docs", { id: varchar("id", { length: 100 }).prima
 const docsEntity = { definition: { name: "doc" }, table: docs, columnMap: { id: docs.id, tenantId: docs.tenantId, title: docs.title, body: docs.body } }
 const itemsEntity = { definition: { name: "scaleItem", pagination: { strategy: "cursor", uniqueFields: ["id"] } }, table: items, columnMap: { id: items.id, grp: items.grp, seq: items.seq, name: items.name } }
 const schema = createMySqlFrameworkSchema()
+const chainKeyring = auditKeyring({ k1: "audit-key-one-0000000000000000000000" }, "k1")
+const chainHandle = createDrizzleMySqlAuditChain({ db: drizzle(pool), table: schema.audit, markers: schema.auditChainMarkers, keyring: chainKeyring })
 const fillers: Record<string, string> = { varchar: "'x'", text: "'x'", mediumtext: "'x'", longtext: "'x'", int: "0", bigint: "0", smallint: "0", tinyint: "0", double: "0", datetime: "UTC_TIMESTAMP(3)", json: "CAST('{}' AS JSON)" }
 const big = new Set(["jobs", "schedules", "workflows", "audit", "outbox", "atomic_records", "scale_items", "scale_docs"])
 
@@ -85,6 +90,11 @@ const scenarios = buildScenarios({
   outbox: outbox as never,
   inbox: createMySqlInboxStore(pool) as never,
   auditRetention: createDrizzleMySqlAuditRetention(drizzle(pool) as never, schema.audit),
+  auditChain: {
+    seal: async (count) => { for (let i = 0; i < count; i += 1) await new DrizzleMySqlAuditSink(drizzle(pool) as never, schema.audit, createAuditSealer(chainKeyring)).write(scaleAuditRecord(i)) },
+    link: () => chainHandle.link(),
+    prune: (request) => createDrizzleMySqlAuditRetention(drizzle(pool) as never, schema.audit, { keyring: chainKeyring, markers: schema.auditChainMarkers }).prune(request as never),
+  },
   outboxTableRetention: createDrizzleMySqlOutboxTableRetention(drizzle(pool) as never, schema.outbox, { delivery: outbox as never }),
   fullText: createMySqlFullTextSearchPort(drizzle(pool) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
 })
