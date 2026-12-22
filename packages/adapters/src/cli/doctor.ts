@@ -1,5 +1,9 @@
 import type { AdminResult, OperationsConfig, SchemaStatusView } from "@xonava/core/admin"
 import type { DatasourceCapabilities } from "@xonava/core/persistence"
+import type { CursorSortIndexEntity } from "../drizzle-shared/cursorSortIndexes"
+import type { DatabaseInspector } from "../explain/inspector"
+import type { DeclaredQuery } from "../explain/explain"
+import { checkDeclaredIndexes, checkFrameworkIndexes, checkRiskySettings, type DoctorSearch, declaredIndexTargets, frameworkIndexTargets, presentIndexes, type IndexTarget } from "./doctorIndexes"
 import { canListWorkflowChildren, supportsWorkflowChildren } from "@xonava/core/workflow"
 
 /**
@@ -15,7 +19,28 @@ export interface DoctorProject {
   /** Operation runners (`createOperation(...)` results): the transaction guarantees they declare are compared with the provider. */
   readonly operations?: readonly DoctorOperation[]
   /** The read sources the application configured (as given to read model definitions); entity read classes must be provable by one of them. */
+  /**
+   * A read-only view of the live database (`createPgInspector`, `createMySqlInspector`, `createD1Inspector`). `doctor` uses it to
+   * look for missing indexes and risky settings, `xonava explain` to plan `queries`. Without it those checks report `skip`.
+   */
+  readonly inspector?: DatabaseInspector
+  /** The statements `xonava explain` plans: the application's own queries, each one plain read. */
+  readonly queries?: readonly DeclaredQuery[]
+  /** Entities (`defineDrizzleEntity` results) whose cursor sort on a text field needs the generated index. */
+  readonly cursorEntities?: readonly CursorSortIndexEntity[]
+  /** The search fields the application runs, with the kind of index each needs. */
+  readonly searches?: readonly DoctorSearch[]
+  /** The schema (MySQL: database) the framework's tables were migrated into, when it is not the one the connection resolves them to. */
+  readonly frameworkSchema?: string
   readonly readSources?: readonly { readonly source: string; readonly capabilities: DatasourceCapabilities }[]
+  /** PostgreSQL row level security (`pgRowSecurityProject(...)`): `doctor` checks roles and drift; `xonava rls` prints and compares the SQL. */
+  readonly rowSecurity?: DoctorRowSecurity
+}
+
+export interface DoctorRowSecurity {
+  sql(): Promise<string>
+  diff(): Promise<readonly { readonly object: string; readonly problem: string }[]>
+  check(): Promise<readonly DoctorCheck[]>
 }
 
 export interface DoctorEntity {
@@ -197,8 +222,60 @@ function featureChecks(config: OperationsConfig, project: DoctorProject): Doctor
  */
 export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
   const checks: DoctorCheck[] = [pass("config", "Operations config is valid", "the config module loaded and passed validation")]
-  checks.push(...await databaseAndSchema(input), operatorWiring(input.config), ...capabilityChecks(input.config, input.project), readSourceCheck(input.project), ...featureChecks(input.config, input.project))
+  const schemaChecks = await databaseAndSchema(input)
+  checks.push(...schemaChecks, operatorWiring(input.config), ...capabilityChecks(input.config, input.project), readSourceCheck(input.project), ...featureChecks(input.config, input.project))
+  checks.push(...await inspectorChecks(input, schemaChecks.some((check) => check.id === "schema" && check.status === "pass")))
+  checks.push(...await rowSecurityChecks(input))
   return summarize(checks)
+}
+
+async function rowSecurityChecks(input: DoctorInput): Promise<readonly DoctorCheck[]> {
+  const rowSecurity = input.project.rowSecurity
+  if (rowSecurity === undefined) return []
+  const title = "Row security"
+  const { dialect } = capabilitiesOf(input.config)
+  if (dialect !== "postgresql") return [fail("rls", title, `row security is declared but the provider is ${dialect}, which has none`, "Remove `project.rowSecurity`; row level security needs the PostgreSQL provider.")]
+  try { return await rowSecurity.check() } catch (error) {
+    if (input.signal?.aborted === true) throw error
+    return [fail("rls", title, `it could not be checked: ${oneLine(error)}`, "Correct the policy or table declaration named in the message; it states the Fix.")]
+  }
+}
+
+const INDEX_TITLES = ["Framework indexes are present", "Indexes for cursor sorts and search fields are present", "Database settings are safe"] as const
+
+/** The generators refuse an entity they cannot index (a field that is not a column, a name too long); that is a failed check with the generator's own Fix, not a crash. */
+function declaredChecks(inspector: DatabaseInspector, project: DoctorProject, names: ReadonlySet<string>): DoctorCheck[] {
+  try { return checkDeclaredIndexes({ inspector, cursorEntities: project.cursorEntities ?? [], searches: project.searches ?? [] }, names) } catch (error) {
+    return [fail("declared-indexes", INDEX_TITLES[1], `the indexes for the declared cursor sorts and search fields cannot be derived: ${oneLine(error)}`, "Correct the entity or search declaration named in the message; it states the Fix.")]
+  }
+}
+
+/** A declaration the generators refuse has no index to look for; `declaredChecks` reports why. */
+function declaredTargetsOrNone(inspector: DatabaseInspector, project: DoctorProject): readonly IndexTarget[] {
+  try { return declaredIndexTargets({ inspector, cursorEntities: project.cursorEntities ?? [], searches: project.searches ?? [] }) } catch { return [] }
+}
+
+/** The checks that read the live catalog: missing indexes and risky settings. Each failure says what is wrong and how to fix it. */
+async function inspectorChecks(input: DoctorInput, schemaCurrent: boolean): Promise<DoctorCheck[]> {
+  const inspector = input.project.inspector
+  const ids = ["framework-indexes", "declared-indexes", "settings"] as const
+  if (inspector === undefined) return ids.map((id, index) => skip(id, INDEX_TITLES[index]!, "no `inspector` was given in the config module's `project` export"))
+  let framework: ReadonlySet<string>
+  let declared: ReadonlySet<string>
+  let settings: Readonly<Record<string, string>>
+  try {
+    framework = await presentIndexes(inspector, frameworkIndexTargets(inspector.dialect, input.project.frameworkSchema))
+    declared = await presentIndexes(inspector, declaredTargetsOrNone(inspector, input.project))
+    settings = await inspector.settings()
+  } catch (error) {
+    if (input.signal?.aborted === true) throw error
+    return [fail("framework-indexes", INDEX_TITLES[0], `the database catalog could not be read: ${oneLine(error)}`, "Allow the application's database role to read the catalog (pg_indexes, information_schema.statistics, sqlite_master) and pg_settings or the server variables.")]
+  }
+  return [
+    schemaCurrent ? checkFrameworkIndexes(inspector, framework) : skip("framework-indexes", INDEX_TITLES[0], "needs the framework schema check to pass"),
+    ...declaredChecks(inspector, input.project, declared),
+    ...checkRiskySettings(inspector, settings),
+  ]
 }
 
 export function summarize(checks: readonly DoctorCheck[]): DoctorReport {

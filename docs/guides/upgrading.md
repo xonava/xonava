@@ -16,6 +16,9 @@ sections first, then the notes for every version between your current release an
   - [Rolling deployment order](#rolling-deployment-order)
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
+  - [Upgrading to 0.10.0: tenant fairness](#upgrading-to-0100-tenant-fairness)
+  - [Upgrading to 0.10.0: ABAC list projection](#upgrading-to-0100-abac-list-projection)
+  - [Upgrading to 0.10.0: refusals before the body](#upgrading-to-0100-refusals-before-the-body)
   - [Upgrading to 0.9.0: from 0.8.x](#upgrading-to-090-from-08x)
   - [Upgrading to 0.9.0: settings](#upgrading-to-090-settings)
   - [Upgrading to 0.9.0: cache keys and invalidation](#upgrading-to-090-cache-keys-and-invalidation)
@@ -84,6 +87,12 @@ adapters README lists which files are safe to re-run (the published MySQL `0001`
 | PostgreSQL | `0014_dispatch_indexes.sql`            | Yes (0.9.0; the schema version check lists it); indexes only: `jobs_claim_idx` (the claim order over claimable jobs) and a partial `<table>_due_idx` on the inbox and outbox delivery records (what `listDue` reads); `CREATE INDEX IF NOT EXISTS`, safe to rerun; apply it after `0013` and before 0.9.0 starts (build large tables with `CONCURRENTLY` by hand if you cannot take the lock) |
 | MySQL      | `0016_dispatch_indexes.sql`            | Yes (0.9.0; the schema version check lists it); adds the virtual `jobs.claimable` column with `jobs_claim_idx`, and the virtual `atomic_records.record_next_attempt_at` column with `atomic_records_due_idx`; the `ALTER`s cannot be guarded, so apply it once, after `0015` |
 | D1         | `0015_dispatch_indexes.sql`            | Yes (0.9.0; the schema version check lists it); indexes only, `IF NOT EXISTS`; apply it once, after `0014` |
+| PostgreSQL | `0015_audit_chain.sql`                 | Yes (0.10; the schema version check lists it); adds nullable audit columns, the `audit_chain_markers` table and their indexes. Nothing is written to them unless you turn on the [audit chain](../spec/audit-chain.md) |
+| MySQL      | `0017_audit_chain.sql`                 | Yes (0.10; the schema version check lists it); adds nullable audit columns, the `audit_chain_markers` table and their indexes. Nothing is written to them unless you turn on the [audit chain](../spec/audit-chain.md). Its `ADD COLUMN` runs once: apply it exactly once, in order |
+| D1         | `0016_audit_chain.sql`                 | Yes (0.10; the schema version check lists it); adds nullable audit columns, the `audit_chain_markers` table and their indexes. Nothing is written to them unless you turn on the [audit chain](../spec/audit-chain.md). Its `ADD COLUMN` runs once: apply it exactly once, in order |
+| PostgreSQL | `0016_tenant_fairness.sql`             | Yes (0.10; the schema version check lists it); index only: `jobs_tenant_claim_idx`, read by [fair claims](../spec/execution.md#tenant-fairness-normative-opt-in) |
+| MySQL      | `0018_tenant_fairness.sql`             | Yes (0.10; the schema version check lists it); index only: `jobs_tenant_claim_idx`, read by [fair claims](../spec/execution.md#tenant-fairness-normative-opt-in) |
+| D1         | `0017_tenant_fairness.sql`             | Yes (0.10; the schema version check lists it); index only: `jobs_tenant_claim_idx`, read by [fair claims](../spec/execution.md#tenant-fairness-normative-opt-in); apply it once, after `0016` |
 
 The workflow migration is not optional. `commit()` writes `resume_signal_id` on every workflow
 transition, so an un-migrated workflow table breaks every workflow commit, not only signal delivery.
@@ -267,6 +276,40 @@ time zone tables loaded.
 ## Upgrade notes by version
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
+
+### Upgrading to 0.10.0: tenant fairness
+
+Nothing changes by default: `fairness` is unset, claims keep their `(priority, run_at, id)` order, and a claim takes only the jobs of its requester's scope. Apply the fairness migration with the others (PostgreSQL 0016, MySQL 0018, D1 0017).
+
+To turn it on for the framework's own dispatcher, set `fairness: { reach: "all-tenants" }` with `requester: { scope: "system" }`. `reach` is required there, because a fair claim takes **every tenant's** jobs, which a plain `system` claim never does. A tenant or platform requester must not set it. See [tenant fairness](../spec/execution.md#tenant-fairness-normative-opt-in).
+
+### Upgrading to 0.10.0: ABAC list projection
+
+Projection pushdown on ABAC list routes is now the default. Responses are byte-identical to 0.9; what changes is the select a database sees and the cache keys.
+
+- **What it does.** A list under an ABAC bundle that names `fields` reads only those columns, the primary key, the version column, the columns the bundle's policies and the requested includes read, and a cursor route's sort fields. A list without `fields` reads every column, as before.
+- **When it still reads the full row.** When a policy condition names something that is not a declared column, and when `crud.list.projectResult` is declared without `list.projectResultReads`.
+- **What to check.** A `projectResult` hook that declares `projectResultReads` now receives rows that carry only the requested fields, the declared columns and the columns the read needs. Declare every column the hook reads; one it did not declare is missing from its rows.
+- **Caches miss once.** The cached page of an ABAC list that names `fields` is keyed by its read set, so every such page is read again after the upgrade. During a rolling deployment the two versions use different keys for these pages and never serve each other's entries.
+- **To restore 0.9.** Set `list: { abacProjection: "full" }` on the entity. The keys are then the 0.9 keys.
+
+### Upgrading to 0.10.0: refusals before the body
+
+Write handlers now read the request body after authentication, scope admission, CSRF, route permission and the rate limit
+([order](../typescript/http-adapters.md#method-and-body-matrix)). What to check:
+
+- **Error order.** A request that is both unauthenticated (or forbidden, or rate limited) and has a bad body now gets 401,
+  403 or 429, not 400 or 415 (nor 413 for a body whose length is not declared). `assertValidCsrf` now runs for requests whose body is invalid, and invalid bodies now count
+  against the rate limit.
+- **Resolvers and CSRF checks that read the body** must be declared: `readsRequestBody: true` on the request normalization,
+  `csrfReadsRequestBody: true` on the adapter dependencies. Without it, consuming the body gives 500. Reading a clone
+  still works, bounded by the route's limit, but before the caller is admitted: declare it too. In these steps, do not
+  copy the request with `new Request(request)`: that reads past the limit when no `Content-Length` is declared.
+- **A declared `Content-Length` above the route's limit** is still refused (413) before session, admission and CSRF.
+- **`assertValidCsrf` that returns a promise** is now awaited, so a rejection refuses the write. Before, it was ignored.
+- **Express and Fastify** no longer buffer the body before calling your handler. A custom handler that relied on the
+  adapter's 413 for chunked bodies now gets it from reading the body. A Fastify app that registers its own parser can keep
+  `parseAs: 'buffer'`, but refusals then come after Fastify has read the body.
 
 ### Upgrading to 0.9.0: from 0.8.x
 

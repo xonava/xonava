@@ -29,7 +29,7 @@ A store MAY implement `listDue({ limit, now? })` on `OutboxStore` and `InboxPort
 
 ## Reference runners (normative behaviour)
 
-`deliverOutboxMessage` and `consumeInboxMessage` run one message. Work is bounded to 80% of the lease. Errors a framework marks non-retryable dead-letter immediately; other errors back off under the serializable backoff policy (`ConsumerDefinition.backoff` when declared). Shutdown leaves a claim to lapse rather than recording a failure. A payload version the consumer does not accept backs off (bounded by the attempt limit) so a newer worker can take it. Delivery is at-least-once; the inbox makes the consumer's local effect exactly-once.
+`deliverOutboxMessage` and `consumeInboxMessage` run one message. Work is bounded to 80% of the lease. Errors a framework marks non-retryable dead-letter immediately; other errors back off under the serializable backoff policy (`ConsumerDefinition.backoff` when declared). Shutdown leaves a claim to lapse rather than recording a failure, unless the runner has a `releaseSignal`, which releases it without spending the attempt ([shutdown](../execution.md#shutdown-normative-opt-in)). A payload version the consumer does not accept backs off (bounded by the attempt limit) so a newer worker can take it. Delivery is at-least-once; the inbox makes the consumer's local effect exactly-once.
 
 ## Provenance
 

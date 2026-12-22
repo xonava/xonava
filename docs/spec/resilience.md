@@ -6,6 +6,18 @@ Core defines and validates SDK-neutral timeout, retry, circuit-breaker, and bulk
 
 Attempt counting, delay calculation, jitter source, eligible error categories, and terminal outcome MUST be deterministic under the declared clock/randomness inputs. Circuit state transitions and observation windows MUST be concurrency-safe per key. Cancellation stops future attempts and scheduled delay.
 
+## Overload protection
+
+Opt-in, per process, in `@xonava/adapters/http` (`createOverloadProtection`); without it nothing changes. It is one bulkhead of `maxInFlight` slots with no queue.
+
+- **Position.** It MUST run before authentication, body reading and any database connection: session lookup is itself work a saturated process cannot take on. A refusal is therefore anonymous, unaudited and says only that the server is busy. It is 503 with `Retry-After`.
+- **Limits.** A request is refused when no slot is free, or when the application's `databaseWaiting` probe reports more waiting callers than `maxDatabaseWaiting`. The count is of waiting callers, not of waiting time. A probe that throws or answers a negative or non-number MUST refuse.
+- **Essential routes.** `essentialReserve` slots are usable only by requests `isEssential` marks; they are not refused for database waits, only when every slot is taken.
+- **Health routes.** Requests whose pathname equals an entry of `healthPaths` (default `/health`, `/healthz`, `/ready`, `/readyz`, `/live`, `/livez`) MUST NOT be refused or counted.
+- **Release.** A slot MUST be released exactly once: when the handler throws; when it returns a response without a body; otherwise when the body ends, fails or is cancelled, when the request signal aborts, or when a time limit cancels the body. A client that disconnects while the handler still works does not free the slot early: the work, and any connection it holds, is still running.
+- **Stream limits.** `streamIdleTimeoutMs` (default 60 s) is an idle limit, restarted each time the client takes a chunk: a stream that keeps moving completes however long it runs, and one that is stalled, unread or silent is cancelled. `streamTotalTimeoutMs` (off by default) also bounds the whole stream, against a reader that trickles. A long-lived event stream that can be quiet MUST send a heartbeat more often than the idle limit, or be served without overload protection; a stream holds its slot for as long as it runs, so the second is usually right for subscriptions.
+- **Observation.** Each refusal emits `overload.refused` with `reason` (`in_flight`, `database_wait`), `priority` (`essential`, `normal`) and `inFlight`, and no request data. `stats()` gives current load and refusal counts.
+
 ## Errors and conformance
 
 Invalid core policy values fail validation. Core conformance covers bounds, idempotency guards, and defensive immutable policy snapshots. Execution semantics—including eligible errors, exhaustion, deadline/cancellation, circuit races, fallback restrictions, and telemetry safety—MUST be certified by each provider that claims to execute those policies; core conformance alone does not make that provider-level claim.

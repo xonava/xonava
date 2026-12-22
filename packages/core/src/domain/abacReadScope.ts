@@ -4,6 +4,7 @@ import type { AbacPolicyBundle, AbacReadScope, NormalizedAbacPolicy } from "./ab
 import { assertVerifiedAbacBundle, isVerifiedAbacBundle } from "./abacBundleIntegrity"
 import { markTrustedPredicate } from "./trustedPredicate"
 import { freezePredicateTree } from "./freezePredicateTree"
+import { policiesNaming } from "./policyIndex"
 
 function combineOr(filters: PredicateNode[]): PredicateNode {
   if (filters.length === 0) return Predicate.alwaysFalse()
@@ -34,9 +35,11 @@ function remember<T>(cache: WeakMap<object, Map<string, T>>, bundle: AbacPolicyB
 
 /** The bundle's policies that govern `action` in its module (computed once per verified bundle; do not mutate). */
 export function policiesForAction(bundle: AbacPolicyBundle, action: string): readonly NormalizedAbacPolicy[] {
-  return remember(actionPolicies, bundle, action, () => Object.freeze(bundle.policies.filter(
-    (policy) => policy.moduleKey === bundle.moduleKey && policy.payload.actions.includes(action),
-  )))
+  // For a large verified bundle this is the indexed list itself, so record decisions skip policies by their first equality.
+  return remember(actionPolicies, bundle, action, () => {
+    const named = policiesNaming(bundle.policies, bundle.moduleKey, "actions", action)
+    return Object.isFrozen(named) ? named : Object.freeze(named)
+  })
 }
 
 /**

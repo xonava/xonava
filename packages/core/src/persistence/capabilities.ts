@@ -1,3 +1,4 @@
+import type { FieldEncryption } from "../encryption/fieldEncryption"
 export interface PersistenceCapabilities {
   interactiveTransactions: boolean
   atomicBatch: boolean
@@ -11,6 +12,11 @@ export interface PersistenceCapabilities {
    * (`withDurableCodecs`). An entity with codec fields is refused on a provider that does not declare it.
    */
   durableCodecs?: boolean
+  /**
+   * The provider's repositories encrypt and decrypt the entity's `encrypted` fields with this. An entity with encrypted
+   * fields is refused on a provider without it. Views derived from the provider carry it.
+   */
+  fieldEncryption?: FieldEncryption
   returningInsert: boolean
   readSessions: boolean
   jsonQueries: boolean

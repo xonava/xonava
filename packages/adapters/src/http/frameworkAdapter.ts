@@ -1,6 +1,7 @@
 import type { HttpRequestMetadata } from "./trustedClientIp"
 import { createFrameworkErrorHandler, type FrameworkErrorHandlerOptions } from "./handleFrameworkCoreError"
 import { setRequestErrorReporter } from "./requestErrorReporter"
+import type { OverloadProtection } from "./overloadProtection"
 
 export interface HttpHandlerContext {
   params?: Promise<unknown>
@@ -18,7 +19,10 @@ export interface HttpCrudHandlers {
   delete: HttpHandler
 }
 
-export interface HttpAdapterOptions extends FrameworkErrorHandlerOptions {}
+export interface HttpAdapterOptions extends FrameworkErrorHandlerOptions {
+  /** Refuses requests with 503 while the process is saturated, before authentication and before the body is read. */
+  overload?: OverloadProtection
+}
 
 const metadata = new WeakMap<Request, Readonly<HttpRequestMetadata>>()
 
@@ -33,8 +37,9 @@ export function setAdapterHttpMetadata(request: Request, value: HttpRequestMetad
 
 export async function invokeHttpHandler(handler: HttpHandler, request: Request, params: Record<string, string>, options: HttpAdapterOptions): Promise<Response> {
   setRequestErrorReporter(request, options.reportError)
+  const run = async () => handler(request, { params: Promise.resolve(params) })
   try {
-    return await handler(request, { params: Promise.resolve(params) })
+    return await (options.overload ? options.overload.handle(request, run) : run())
   } catch (error) {
     return createFrameworkErrorHandler(options)(error)
   }

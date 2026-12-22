@@ -1,4 +1,5 @@
 import { withSchemaGuard, type SchemaGuard } from "@xonava/core/bootstrap"
+import { withFieldEncryption, type FieldEncryption } from "@xonava/core/encryption"
 import { and, asc, count, desc, eq, inArray, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import { assertEntityVersion, assertEntityVersionCanIncrement } from "@xonava/core/serialization"
@@ -24,6 +25,10 @@ export interface DrizzleUpdateResult {
 }
 
 export interface DrizzleSessionLike {
+  /** Runs `run` in one database transaction over a session bound to it. Needed by what must hold a lock across statements (a fair claim with a tenant limit). */
+  transaction?: <T>(run: (session: DrizzleSessionLike) => Promise<T>) => Promise<T>
+  /** Runs one raw statement and returns its rows. */
+  execute?: (query: SQL<unknown>) => Promise<Record<string, unknown>[]>
   atomicJobTransition?: (args: {
     updateTable: AnyPgTable
     updateSet: unknown
@@ -83,6 +88,8 @@ export interface CreateDrizzleRepositoryArgs<T> {
    * schema and a failed check fails closed until the schema is fixed; a passed check adds no query. Without it the store never checks.
    */
   schemaGuard?: SchemaGuard
+  /** Encrypts and decrypts the entity's `encrypted` fields; required when it has any. */
+  fieldEncryption?: FieldEncryption | undefined
   /** What this connection proves for a declared read consistency. Defaults to `strong` only (the previous behavior). */
   readSource?: RepositoryReadSource
   /** The repository is bound to an operation transaction: reads are read-your-writes, so any declared class is served by it. */
@@ -237,7 +244,7 @@ export function createDrizzleRepository<T extends SelectableRow, TId = string>(
 ): UnversionedRepository<T, TId>
 export function createDrizzleRepository<T extends SelectableRow, TId = string>(args: CreateDrizzleRepositoryArgs<T>): InternalDynamicRepository<T, TId>
 export function createDrizzleRepository<T extends SelectableRow, TId = string>(args: CreateDrizzleRepositoryArgs<T>): InternalDynamicRepository<T, TId> {
-  return withSchemaGuard(withDurableCodecs(buildDrizzleRepository<T, TId>(args), args.entity, "domain"), args.schemaGuard)
+  return withSchemaGuard(withDurableCodecs(withFieldEncryption(buildDrizzleRepository<T, TId>(args), args.entity, args.fieldEncryption), args.entity, "domain"), args.schemaGuard)
 }
 
 function buildDrizzleRepository<T extends SelectableRow, TId = string>(args: CreateDrizzleRepositoryArgs<T>): InternalDynamicRepository<T, TId> {

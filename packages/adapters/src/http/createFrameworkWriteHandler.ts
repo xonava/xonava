@@ -20,9 +20,10 @@ import { CacheBackedRateLimitStore } from "../cache"
 import { applicationCacheService } from "../cache/applicationCacheService"
 import { frameworkJson } from "./handleFrameworkCoreError"
 import { frameworkErrorResponse } from "./requestErrorReporter"
-import { parseJsonBodySafely, parseUniqueQueryParameters, resolveRequestMetadata } from "./requestBody"
+import { DEFAULT_MAX_JSON_BODY_BYTES, limitRequestBody, parseJsonBodyText, parseUniqueQueryParameters, readRequestBodyText, resolveRequestMetadata } from "./requestBody"
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { AuditSink, OutboxSink } from "@xonava/core/events"
+import { idempotencySealing, PLAIN_IDEMPOTENCY, type IdempotencySealing } from "./idempotencySealing"
 import { IdempotencyPayloadTooLargeError, boundRateLimitKeyMaterial, buildIdempotencyScopeIdentity, buildIdempotencySecurityContext, deserializeResponse, fingerprintJson, MAX_IDEMPOTENCY_KEY_LENGTH, serializeResponse, type SerializedResponse, type SerializedResponseIdempotencyPort } from "./idempotency"
 import { authorizeFrameworkModule, normalizeCrudRequest, tenantIdFromContext } from "./crudHandlers/shared"
 
@@ -116,7 +117,8 @@ type RawClientMutation = {
   body?: unknown
 }
 
-async function enrichValidatedContext(args: {
+/** Path and query parameters: everything a request can be refused for before the caller is known and without its body. */
+async function validateRequestTarget(args: {
   request: Request
   context?: { params?: Promise<unknown> }
   validation?: ResolvedFrameworkValidation
@@ -134,17 +136,18 @@ async function enrichValidatedContext(args: {
     : undefined
   if (args.validation?.query) raw.query = queryObject
 
+  return { validated: { validatedParams, validatedQuery }, raw }
+}
+
+async function validateRequestBody(request: Request, text: string, schema: ValidationSchema | undefined, raw: RawClientMutation): Promise<unknown> {
   // Wrap the body schema to observe the parsed JSON before validation.
-  const bodySchema = args.validation?.body
-  const capturingSchema: ValidationSchema | undefined = bodySchema
+  const capturingSchema: ValidationSchema | undefined = schema
     ? {
-        parse: (value: unknown) => { raw.body = value; return bodySchema.parse(value) },
-        parseAsync: (value: unknown) => { raw.body = value; return bodySchema.parseAsync(value) },
+        parse: (value: unknown) => { raw.body = value; return schema.parse(value) },
+        parseAsync: (value: unknown) => { raw.body = value; return schema.parseAsync(value) },
       }
     : undefined
-  const validatedBody = await parseJsonBodySafely(args.request, capturingSchema, args.validation?.bodyMaxBytes)
-
-  return { validated: { validatedParams, validatedQuery, validatedBody }, raw }
+  return parseJsonBodyText(request, text, capturingSchema)
 }
 
 async function fingerprintClientMutation(value: unknown): Promise<string> {
@@ -296,7 +299,14 @@ export function createFrameworkWriteHandler<
         )
       }
 
-      const { validated, raw: rawClientMutation } = await enrichValidatedContext({ request, ...(context ? { context } : {}), ...(validation ? { validation } : {}) })
+      const { validated, raw: rawClientMutation } = await validateRequestTarget({ request, ...(context ? { context } : {}), ...(validation ? { validation } : {}) })
+      // The body is read after the caller is authenticated, admitted and within the rate limit. A step the application declares
+      // as reading the body is the exception: the same bounded read happens just before it.
+      const bodyMaxBytes = validation?.bodyMaxBytes ?? DEFAULT_MAX_JSON_BODY_BYTES
+      limitRequestBody(request, bodyMaxBytes)
+      let bodyText: string | undefined
+      const readBody = async (): Promise<string> => bodyText ??= await readRequestBodyText(request, bodyMaxBytes)
+      if (args.requestNormalization.readsRequestBody === true) await readBody()
       const validatedParams = validated.validatedParams && typeof validated.validatedParams === "object"
         ? Object.fromEntries(Object.entries(validated.validatedParams as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
         : undefined
@@ -309,7 +319,11 @@ export function createFrameworkWriteHandler<
         ...(validatedParams === undefined ? {} : { pathParameters: validatedParams }),
         metadata: { requestId: requestMetadata.requestId, ipAddress: requestMetadata.ipAddress, userAgent: requestMetadata.userAgent },
       })
-      if (resolveCsrfRequired(args.scope)) deps.assertValidCsrf(request)
+      if (resolveCsrfRequired(args.scope)) {
+        if (deps.csrfReadsRequestBody === true) await readBody()
+        // Awaited, so a check that answers with a promise refuses by rejecting instead of being ignored.
+        await deps.assertValidCsrf(request)
+      }
       if (requestContext.identity.actor.kind === "anonymous") throw new UnauthorizedError()
 
       let abacBundle = null
@@ -370,6 +384,8 @@ export function createFrameworkWriteHandler<
             io: requestIo(requestContext),
          })
       }
+
+      validated.validatedBody = await validateRequestBody(request, await readBody(), validation?.body, rawClientMutation)
 
       const authorizer = abacBundle ? createAbacAuthorizer(abacBundle) : null
       const enforceAbac: AbacWriteEnforcer | undefined = authorizer
@@ -447,6 +463,8 @@ export function createFrameworkWriteHandler<
         }
 
         let idempotency: { port: SerializedResponseIdempotencyPort; request: { scope: string; key: string; fingerprint: string; leaseDurationMs: number }; token: string } | undefined
+        // Set with the reservation: with field encryption, what the idempotency table holds is sealed under the tenant's key.
+        let sealing: IdempotencySealing = PLAIN_IDEMPOTENCY
         if (idempotencyKey) {
           if (!deps.createIdempotencyPort) {
             throw new ConfigurationError(`Idempotency is not configured for "${args.moduleKey}", but its operation requires it. Fix: pass an idempotency port when composing the handler.`)
@@ -477,10 +495,11 @@ export function createFrameworkWriteHandler<
               // authorized the original mutation.
               abacSecurityDigest: abacBundle?.securityDigest ?? null,
             }
+           sealing = idempotencySealing(operationPersistence?.capabilities?.fieldEncryption, tenantId ?? null, scope, idempotencyKey)
            const idempotencyRequest = {
              scope,
              key: idempotencyKey,
-            fingerprint: await fingerprintClientMutation(fingerprintMaterial),
+            fingerprint: await sealing.fingerprint(await fingerprintClientMutation(fingerprintMaterial)),
             leaseDurationMs: 30_000,
           }
           const port: import("@xonava/core/events").IdempotencyPort<SerializedResponse> = tenantId
@@ -503,7 +522,7 @@ export function createFrameworkWriteHandler<
           // a reservation already held are never gated, so a request cancelled after its commit still records its outcome.
           const acquired = await guardIo(port, IDEMPOTENCY_IO, { clock: systemIoClock, io: requestIo(requestContext) }).acquire(idempotencyRequest)
           if (acquired.outcome === "replay") {
-            return responseWithMetadata(deserializeResponse(acquired.result), requestMetadata)
+            return responseWithMetadata(deserializeResponse(await sealing.open(acquired.result)), requestMetadata)
           }
           if (acquired.outcome === "business-committed") {
             const resource = acquired.resource
@@ -523,7 +542,7 @@ export function createFrameworkWriteHandler<
                 await port.complete({
                   ...idempotencyRequest,
                   token: acquired.token,
-                  result: serialized,
+                  result: await sealing.seal(serialized),
                   ...(resource ? { resource } : {}),
                   ...(acquired.invalidations ? { invalidations: acquired.invalidations } : {}),
                 })
@@ -540,7 +559,7 @@ export function createFrameworkWriteHandler<
               await port.complete({
                 ...idempotencyRequest,
                 token: acquired.token,
-                result: serialized,
+                result: await sealing.seal(serialized),
                 ...(resource ? { resource } : {}),
                 ...(acquired.invalidations ? { invalidations: acquired.invalidations } : {}),
               })
@@ -690,7 +709,7 @@ export function createFrameworkWriteHandler<
               await idempotency.port.complete({
                 ...idempotency.request,
                 token: idempotency.token,
-                result: serialized,
+                result: await sealing.seal(serialized),
                 ...(resourceIdentity ? { resource: resourceIdentity } : {}),
                 ...(!atomicCacheGeneration && invalidationTags ? { invalidations: invalidationTags } : {}),
               })

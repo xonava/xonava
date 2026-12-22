@@ -1,0 +1,2 @@
+CREATE TABLE IF NOT EXISTS invoices (id text PRIMARY KEY, tenant_id text NOT NULL, owner_id text NOT NULL, title text NOT NULL, paid integer NOT NULL DEFAULT 0, amount_cents integer NOT NULL, version integer NOT NULL);
+CREATE INDEX IF NOT EXISTS invoices_tenant_owner_idx ON invoices (tenant_id, owner_id);

@@ -26,9 +26,9 @@ const args = { jobId: "j1", fence: jobFence("j1", "w", "t")}
 describe("MySQL job store: capabilities", () => {
   it("always reserves and starts, and writes terminal history atomically exactly in required mode (the default)", () => {
     const { pool } = createScriptedMySqlPool(() => [])
-    expect(new DrizzleMySqlJobStore(pool as never).capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: true })
-    expect(new DrizzleMySqlJobStore(pool as never, { executionHistory: "required" }).capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: true })
-    expect(new DrizzleMySqlJobStore(pool as never, { executionHistory: "best_effort" }).capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: false })
+    expect(new DrizzleMySqlJobStore(pool as never).capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: true, tenantFairness: true })
+    expect(new DrizzleMySqlJobStore(pool as never, { executionHistory: "required" }).capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: true, tenantFairness: true })
+    expect(new DrizzleMySqlJobStore(pool as never, { executionHistory: "best_effort" }).capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: false, tenantFairness: true })
   })
 })
 

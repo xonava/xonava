@@ -1,10 +1,17 @@
 import { defineEntity } from "@xonava/core/entity"
+import type { AuditRecord } from "@xonava/core/events"
 import type { EntityDescriptor, PersistenceProvider } from "@xonava/core/persistence"
 import type { SearchPort } from "@xonava/core/query"
 import { CRUD } from "../../adapters/src/http/crud.js"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../adapters/src/http/__tests__/canonicalRequest.js"
 import { cursorIntegrity } from "../../adapters/src/http/__tests__/publicReadFixture.js"
 import type { ScaleScenario } from "./scaleSuite.js"
+import { sealedScenarios } from "./sealed.js"
+
+/** A record for the audit chain scenarios: new, so a prune of old records never takes it. */
+export function scaleAuditRecord(index: number): AuditRecord {
+  return { id: `chain-${Date.now()}-${index}`, occurredAt: new Date(), action: "update", resourceType: "item", resourceId: `r${index}`, actor: { id: "scale", kind: "human", authentication: { kind: "anonymous" } } as AuditRecord["actor"], tenantId: "t1", oldValue: { n: index }, newValue: { n: index + 1 } }
+}
 
 /** The paged entity of the scale suite: `id`, a group of about 1000 rows, a seq, and a unique text name. */
 export type ScaleItem = { id: string; grp: string; seq: number; name: string }
@@ -50,8 +57,14 @@ export interface ScaleStores {
   outbox: { listDue(args: unknown): Promise<unknown>; prune(request: unknown): Promise<unknown> }
   inbox: { listDue(args: unknown): Promise<unknown>; prune(request: unknown): Promise<unknown> }
   auditRetention: { prune(request: unknown): Promise<unknown> }
+  /** The tamper-evident audit chain: `seal` writes sealed records through the real sink, `link` is the chainer, `prune` the chain-aware retention. */
+  auditChain: { seal(count: number): Promise<void>; link(): Promise<unknown>; prune(request: unknown): Promise<unknown> }
   outboxTableRetention: { prune(request: unknown): Promise<unknown> }
   fullText: SearchPort
+  /** Adds the backlog of the fairness scenarios (once) and analyses the jobs table. */
+  seedFairness(): Promise<void>
+  /** Adds the mostly scheduled backlog (once) and analyses the jobs table. */
+  seedScheduled(): Promise<void>
 }
 
 /**
@@ -93,7 +106,33 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
     { name: "outbox delivery prune", touches: /outbox_delivery_records|atomic_records/i, rowsReadBudget: 4000, run: () => stores.outbox.prune({ publishedTtlMs: 30 * DAY, limit: 50 }) },
     { name: "inbox prune", touches: /inbox_records|atomic_records/i, rowsReadBudget: 4000, run: () => stores.inbox.prune({ processedTtlMs: 30 * DAY, limit: 50 }) },
     { name: "audit prune", touches: /audit/i, rowsReadBudget: 4000, run: () => stores.auditRetention.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
+    { name: "audit chain link: pending scopes, the oldest unlinked records, the chain head and the link updates", touches: /audit/i, rowsReadBudget: 600, run: async () => { await stores.auditChain.seal(5); await stores.auditChain.link() } },
+    { name: "audit chain prune: the leading prefix of each chain and the unprotected expired records", touches: /audit/i, rowsReadBudget: 4000, run: () => stores.auditChain.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
     { name: "outbox table prune", touches: /outbox/i, rowsReadBudget: 4000, run: () => stores.outboxTableRetention.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
   ]
+  scenarios.push(...sealedScenarios(() => stores.provider()))
+  // Last, because their backlog stays. A system requester's claim walks the tenants: 10 slots, so 10 tenants of the 3001 with work are offered a share.
+  const fairClaim = async (workerId: string, fairness: { maxRunningPerTenant?: number }, turns: number) => {
+    await stores.seedFairness()
+    for (let turn = 0; turn < turns; turn += 1) {
+      const claimed = await stores.jobs.claimDue({ limit: 10, workerId, leaseDurationMs: 60_000, requester: { scope: "system" }, now: now(), fairness: { reach: "all-tenants", ...fairness } }) as readonly unknown[]
+      if (claimed.length !== 10) throw new Error(`the fair claim took ${claimed.length} of 10 slots`)
+    }
+  }
+  // Claimed by a clock 30 days back, so that every job of the suite but the few older ones counts as scheduled for later: the walk may cost the
+  // tenants with open jobs, never the jobs themselves.
+  const scheduledClaim = async (workerId: string, expected: number) => {
+    await stores.seedScheduled()
+    const claimed = await stores.jobs.claimDue({ limit: 10, workerId, leaseDurationMs: 60_000, requester: { scope: "system" }, now: new Date(now().getTime() - 30 * DAY), fairness: { reach: "all-tenants" } }) as readonly unknown[]
+    if (claimed.length !== expected) throw new Error(`the fair claim took ${claimed.length} jobs, expected ${expected}`)
+  }
+  scenarios.push(
+    { name: "fair job claim: a large scheduled backlog with a few jobs due", touches: /\bjobs\b/i, rowsReadBudget: 1500, run: () => scheduledClaim("fair-later-due", 3) },
+    { name: "fair job claim: an idle poll over a large scheduled backlog", touches: /\bjobs\b/i, rowsReadBudget: 500, run: () => scheduledClaim("fair-later-idle", 0) },
+    { name: "fair job claim: a huge tenant among thousands of small ones", touches: /\bjobs\b/i, rowsReadBudget: 1500, run: () => fairClaim("fair-worker", {}, 1) },
+    { name: "fair job claim from the middle of the ring, with a running limit per tenant", touches: /\bjobs\b/i, rowsReadBudget: 4500, run: () => fairClaim("fair-capped", { maxRunningPerTenant: 5 }, 3) },
+    // Over 3,000 tenants with open jobs and, by this clock, nothing due: the walk costs a few index entries per tenant, however many jobs they hold.
+    { name: "fair job claim: an idle poll over thousands of tenants with open jobs", touches: /\bjobs\b/i, rowsReadBudget: 20_000, run: () => scheduledClaim("fair-wide-idle", 0) },
+  )
   return scenarios.map((scenario) => { const gap = gaps[scenario.name]; return gap === undefined ? scenario : { ...scenario, knownGap: gap } })
 }

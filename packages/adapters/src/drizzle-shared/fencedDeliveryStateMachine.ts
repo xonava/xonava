@@ -2,10 +2,11 @@ import { ConfigurationError, ConflictError, type DurableAuthorityProvenanceV1, t
 import type { OutboxAdminPort, OutboxDeliveryPage, ListOutboxDeliveriesArgs } from "@xonava/core/events"
 import { requeueOutboxDelivery, validateListDueDeliveries, validateOutboxList } from "@xonava/core/events"
 import { pageFromRows } from "@xonava/core/domain"
+import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import type { DeliveryPruneResult, ListDueDeliveriesArgs, InboxKey, InboxPort, InboxReplayRequest, InboxPruneRequest, InboxRecord, InboxRetentionPort, OutboxDeliveryKey, OutboxDeliveryRecord, OutboxPruneRequest, OutboxRetentionPort, OutboxStore } from "@xonava/core/events"
 import {
   acknowledgeInboxRecord, appendOutboxDelivery, assertReplayAuthorization, claimInboxRecord, claimOutboxDelivery, deadLetterInboxRecord, markOutboxDeliveryPublished,
-  observeInboxRecord, recordOutboxDeliveryFailure, renewInboxClaim, replayInboxRecord, scheduleInboxRetry, validateInboxPrune, validateOutboxPrune,
+  observeInboxRecord, recordOutboxDeliveryFailure, releaseInboxClaim, releaseOutboxClaim, renewInboxClaim, replayInboxRecord, scheduleInboxRetry, validateInboxPrune, validateOutboxPrune,
 } from "@xonava/core/events"
 
 /** Which terminal records a prune deletes: one state and the ISO timestamp field it is judged by. */
@@ -52,6 +53,8 @@ export interface AtomicRecordBackend<TKey, TRecord> {
    * clock, re-checking the condition as it deletes. Returns the number deleted. Optional: stores refuse to prune without it.
    */
   prune?(spec: DeliveryPruneSpec): Promise<number>
+  /** Optional, for a dry run: how many records `prune(spec)` would select now by its own predicate, at most `cap`; a read. */
+  countPrunable?(spec: DeliveryPruneSpec, cap: number): Promise<number>
   transact<TResult>(key: TKey, transition: (current: TRecord | null, backendNow: Date, freshToken: () => string, transaction?: unknown) => { readonly record: TRecord; readonly result: TResult } | Promise<{ readonly record: TRecord; readonly result: TResult }>): Promise<TResult>
   read(key: TKey): Promise<TRecord | null>
   /** The record for each key, in key order (`null` where there is none), in one query. Optional: the store reads one key at a time without it. */
@@ -116,6 +119,10 @@ export class FencedInboxStore implements InboxPort, InboxRetentionPort {
   scheduleRetry(key: InboxKey, fence: FencingToken, failureCode: string, delayMs: number, maxAttempts: number): Promise<InboxRecord> {
     return this.backend.transact<InboxRecord>(key, (current, now) => { const next = scheduleInboxRetry(existing(current), { fence, code: failureCode, delayMs, maxAttempts, now }); return { record: next, result: next } })
   }
+  /** Hands the claim back at shutdown without spending the attempt; see releaseInboxClaim. */
+  release(key: InboxKey, fence: FencingToken): Promise<InboxRecord> {
+    return this.backend.transact(key, (current, now) => { const next = releaseInboxClaim(existing(current), fence, now); return { record: next, result: next } })
+  }
   deadLetter(key: InboxKey, fence: FencingToken, failureCode: string): Promise<InboxRecord> {
     return this.backend.transact(key, (current, now) => { const next = deadLetterInboxRecord(existing(current), { fence, code: failureCode, now }); return { record: next, result: next } })
   }
@@ -135,6 +142,12 @@ export class FencedOutboxStore implements OutboxStore, OutboxRetentionPort, Outb
   async prune(request: OutboxPruneRequest): Promise<DeliveryPruneResult> {
     const { ttlMs, limit } = validateOutboxPrune(request)
     return pruneWith(this.backend, { state: "published", timeField: "publishedAt", ttlMs, limit })
+  }
+  /** Dry run: how many published records `prune` would select now, at most `cap`, by the backend's own prune predicate. */
+  async countPrunable(request: OutboxPruneRequest & PruneCountRequest): Promise<PruneCount> {
+    const { ttlMs, limit } = validateOutboxPrune(request)
+    if (typeof this.backend.countPrunable !== "function") throw new ConfigurationError("This delivery record backend cannot count what a prune would delete, because it implements no countPrunable operation. Fix: use a delivery record backend that implements countPrunable, or run the prune without --dry-run.")
+    return pruneCountOf(await this.backend.countPrunable({ state: "published", timeField: "publishedAt", ttlMs, limit }, request.cap), request.cap)
   }
   /** Ascending store key inside the optional state and scope filters; see OutboxAdminPort. */
   async list(args: ListOutboxDeliveriesArgs): Promise<OutboxDeliveryPage> {
@@ -170,6 +183,10 @@ export class FencedOutboxStore implements OutboxStore, OutboxRetentionPort, Outb
   }
   markPublished(key: OutboxDeliveryKey, fence: FencingToken): Promise<OutboxDeliveryRecord> {
     return this.backend.transact(key, (current, now) => { const next = markOutboxDeliveryPublished(existing(current), fence, now); return { record: next, result: next } })
+  }
+  /** Hands the claim back at shutdown without spending the attempt; see releaseOutboxClaim. */
+  release(key: OutboxDeliveryKey, fence: FencingToken): Promise<OutboxDeliveryRecord> {
+    return this.backend.transact(key, (current, now) => { const next = releaseOutboxClaim(existing(current), fence, now); return { record: next, result: next } })
   }
   recordFailure(key: OutboxDeliveryKey, fence: FencingToken, code: string, delayMs: number, maxAttempts: number): Promise<OutboxDeliveryRecord> {
     return this.backend.transact(key, (current, now) => { const next = recordOutboxDeliveryFailure(existing(current), { fence, code, delayMs, maxAttempts, now }); return { record: next, result: next } })

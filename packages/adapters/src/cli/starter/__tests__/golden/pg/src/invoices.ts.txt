@@ -1,0 +1,56 @@
+import { boolean, integer, pgTable, text } from "drizzle-orm/pg-core"
+import { defineDrizzleEntity } from "@xonava/adapters/drizzle-pg"
+import { createAbacBundle, defineAbacModule, type AbacPolicy } from "@xonava/core/domain"
+import { registry } from "./task.js"
+
+// --- table
+export const invoicesTable = pgTable("invoices", {
+  id: text("id").primaryKey(),
+  tenantId: text("tenant_id").notNull(),
+  ownerId: text("owner_id").notNull(),
+  title: text("title").notNull(),
+  paid: boolean("paid").notNull().default(false),
+  amountCents: integer("amount_cents").notNull(),
+  version: integer("version").notNull(),
+})
+
+// --- entity
+export const MODULE_KEY = "app.invoices"
+
+export const invoicesEntity = defineDrizzleEntity(invoicesTable, {
+  registry,
+  moduleKey: MODULE_KEY,
+  entity: { name: "invoices", fields: { id: { type: "uuid" } } },
+  entityScope: { kind: "tenant" },
+  // Members hold no capability strings: the ABAC policy below decides each row. This skips only the capability-key check.
+  policy: { skipCapabilityCheck: true },
+  cache: false,
+  audit: false,
+}).definition
+
+// --- access: deny by default
+export const invoicesActions = ["read", "create", "update", "delete"]
+
+export const invoicesCatalog = defineAbacModule({
+  moduleKey: MODULE_KEY,
+  actions: invoicesActions,
+  capabilities: [],
+  fields: {
+    id: { key: "id", type: "identifier", operators: ["equals"] },
+    ownerId: { key: "ownerId", type: "identifier", operators: ["equals"] },
+    version: { key: "version", type: "number", operators: ["equals"] },
+    title: { key: "title", type: "string", operators: ["equals"] },
+    paid: { key: "paid", type: "boolean", operators: ["equals"] },
+    amountCents: { key: "amountCents", type: "number", operators: ["equals"] },
+  },
+})
+
+// No policy is listed, so every action is refused. To let each member act on the rows they own, list an allow policy here.
+// The ownership policy of src/authorization.ts is the full example; copy its shape with this module's actions:
+//   { source: { policyId: "members-own-invoices", scopeType: "tenant_default" }, moduleKey: MODULE_KEY, effect: "allow", priority: 10,
+//     payload: { actions: invoicesActions, capabilities: [], conditions: { version: 2, systemScope: { logic: "AND", conditions: [{ field: "ownerId", operator: "equals", userAttr: "user.id" }] }, userFilters: { logic: "AND", conditions: [] } } } },
+export const invoicesPolicies: AbacPolicy[] = []
+
+export function invoicesBundle(member: { userId: string; tenantId: string }) {
+  return createAbacBundle({ provider: { async resolve() { return invoicesPolicies } }, mode: "tenant", moduleKey: MODULE_KEY, catalog: invoicesCatalog, context: member })
+}

@@ -138,14 +138,14 @@ describe("a prune runs one batch per operation", () => {
 })
 
 describe("which actions prune", () => {
-  const required: Record<string, unknown>[] = [{}, { olderThanMs: DAY }, { publishedTtlMs: DAY }, { jobId: "j" }, { instanceId: "i" }, { instanceId: "i", toVersion: 2 }, { messageId: "m", scopeId: "s" }]
+  const required: Record<string, unknown>[] = [{}, { olderThanMs: DAY }, { publishedTtlMs: DAY }, { jobId: "j" }, { instanceId: "i" }, { instanceId: "i", toVersion: 2 }, { messageId: "m", scopeId: "s" }, { name: "invoice", keepPeriods: 2 }]
   const accepts = (name: string, extra: Record<string, unknown>) => required.some((fields) => { try { parseAdminAction({ action: name, ...fields, ...extra, ...confirm }); return true } catch { return false } })
 
   it("is exactly the actions that accept maxBatches", () => {
     const accepting = DESTRUCTIVE_ADMIN_ACTIONS.filter((name) => accepts(name, { maxBatches: 1 }))
     expect(accepting.length).toBeGreaterThan(0)
     expect([...PRUNE_ADMIN_ACTIONS].sort()).toEqual([...accepting].sort())
-    expect(PRUNE_ADMIN_ACTIONS.size).toBe(5)
+    expect(PRUNE_ADMIN_ACTIONS.size).toBe(8)
     for (const name of DESTRUCTIVE_ADMIN_ACTIONS) expect(accepts(name, {})).toBe(true)
   })
 

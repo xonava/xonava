@@ -56,8 +56,37 @@ export function validateExecutionScope(scope: unknown): ExecutionScope {
   }
 }
 
+/**
+ * Request handling encodes the same few scopes many times per request, and each encoding is a canonical JSON pass, a UTF-8 pass and a
+ * base64 pass. The id is a pure function of the validated scope (its kind and its one key), so it is kept by that content. Every call
+ * still validates the scope it was given first, so an invalid, mutated or getter-backed scope is refused or encoded from its current
+ * values exactly as before; only the encoding of an already validated scope is reused.
+ */
+const MAX_REMEMBERED_SCOPE_IDS = 1024
+const rememberedScopeIds = new Map<string, ExecutionScopeId>()
+
 export function encodeExecutionScopeId(scope: ExecutionScope): ExecutionScopeId {
   const validated = validateExecutionScope(scope)
+  // `kind` is one of four fixed words (no NUL), so the first NUL always separates it from the value: distinct scopes never share a key.
+  const memoKey = `${validated.kind}\u0000${scopeKeyOf(validated)}`
+  const known = rememberedScopeIds.get(memoKey)
+  if (known !== undefined) return known
+  const id = encodeValidatedScope(validated)
+  if (rememberedScopeIds.size >= MAX_REMEMBERED_SCOPE_IDS) rememberedScopeIds.clear()
+  rememberedScopeIds.set(memoKey, id)
+  return id
+}
+
+function scopeKeyOf(scope: ExecutionScope): string {
+  switch (scope.kind) {
+    case "application": return scope.applicationKey
+    case "tenant": return scope.tenantId
+    case "platform": return scope.platformKey
+    case "system": return scope.systemKey
+  }
+}
+
+function encodeValidatedScope(validated: ExecutionScope): ExecutionScopeId {
   const json = canonicalJsonString(validated)
   const bytes = new TextEncoder().encode(json)
   if (bytes.byteLength > FORMAT_DEFAULT_MAX_CANONICAL_BYTES.executionScopeIdentitySource) {

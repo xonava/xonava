@@ -28,6 +28,7 @@
  */
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
+import { mkdirSync } from "node:fs"
 import { access, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -200,6 +201,12 @@ function runShare(database) {
   // D1 first (no external service), then PostgreSQL and MySQL.
   for (const adapter of ["d1", "pg", "mysql"].filter(needs)) {
     for (const kind of ["integration", "conformance", "race", "scale"]) npm(["run", `test:${kind}:${adapter}`, "-w", "@xonava/testing"])
+  }
+  // Performance against the latest published release, on the PostgreSQL server of this share: fails only on a clear slowdown that a
+  // second measurement repeats (docs/performance/README.md says how to accept an intended one). Costs about two minutes.
+  if (needs("pg")) {
+    mkdirSync(outputDirectory, { recursive: true })
+    execFileSync(process.execPath, ["scripts/benchmarks/compareReleases.mjs", "--gate", "--json", join(outputDirectory, "benchmark-vs-latest.json"), "--markdown", join(outputDirectory, "benchmark-vs-latest.md")], { cwd: repositoryRoot, stdio: "inherit", env })
   }
   // Differential/property suites at release volume with a run-derived seed.
   if (database === undefined) npm(["run", "verify:differentials"])

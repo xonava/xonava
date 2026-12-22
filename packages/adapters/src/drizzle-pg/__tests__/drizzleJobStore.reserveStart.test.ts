@@ -48,9 +48,9 @@ const EXPIRED = `${J}"status" = $1 and ${J}"lease_expires_at" < now() and ${J}"a
 
 describe("PostgreSQL job store: capabilities", () => {
   it("always reserves and starts, and writes terminal history atomically exactly in required mode", () => {
-    expect(build(() => []).store.capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: false })
-    expect(build(() => [], { history: "best_effort" }).store.capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: false })
-    expect(build(() => [], { history: "required", atomic: () => ({ applied: true }) }).store.capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: true })
+    expect(build(() => []).store.capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: false, tenantFairness: true })
+    expect(build(() => [], { history: "best_effort" }).store.capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: false, tenantFairness: true })
+    expect(build(() => [], { history: "required", atomic: () => ({ applied: true }) }).store.capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: true, tenantFairness: true })
   })
 })
 

@@ -11,6 +11,7 @@ import type { WorkflowChildResult, WorkflowChildStart, WorkflowDefinition, Workf
 import { TimeoutError } from "../domain/errors"
 import { SPAN_ATTRIBUTES, SPAN_NAMES, endSpanError, endSpanFailed, endSpanOk, startSpan, type TracingPort } from "../telemetry/tracing"
 import { emitTelemetry, explicitlySafeTelemetryAttributes, type TelemetryPort } from "../telemetry/telemetry"
+import { DEFAULT_RELEASE_GRACE_MS, validateReleaseOptions, reportUnsettled } from "../execution/release"
 import { DurableExecutionAuthorityError, resolveRunAuthority, revalidateStoredExecutionAuthority, type ExecutionAuthorityContext, type ExecutionAuthorityRevalidator } from "../security/durableExecutionAuthority"
 import { assertTimerDelayWithinLimit } from "../execution/types"
 import { assertAuthorityGapCheckInterval, authorityGapCheckDue } from "../execution/authorityGapCheck"
@@ -38,7 +39,7 @@ export type WorkflowDispatcherClock = TimerClock
  *   stalled (TIMEOUT) and re-claimable only after one lease duration
  * - leaseLost: the claim was lost to another worker
  */
-export interface WorkflowDispatchResult { claimed: number; advanced: number; compensated: number; retried: number; deferred: number; stalled: number; leaseLost: number; failed: number }
+export interface WorkflowDispatchResult { /** Steps still running after the shutdown deadline and grace, their claims left to lapse. Present only with `releaseSignal`. */ unsettled?: number; claimed: number; advanced: number; compensated: number; retried: number; deferred: number; stalled: number; leaseLost: number; failed: number }
 
 export interface WorkflowDispatchOptions {
   store: WorkflowStore
@@ -50,6 +51,17 @@ export interface WorkflowDispatchOptions {
   now?: () => Date
   clock?: WorkflowDispatcherClock
   signal?: AbortSignal
+  /**
+   * The shutdown deadline (docs/spec/execution.md, "Shutdown"). With it, `signal` only stops new work: a claim whose step has
+   * not started is handed back at once, and a running step goes on until this signal aborts. The step then has its `signal`
+   * aborted and gets `releaseGraceMs` to stop; a step that stopped has its claim released with the attempt returned, and one
+   * that finishes inside the grace commits its result. A step still running keeps its claim until the lease lapses.
+   */
+  releaseSignal?: AbortSignal
+  /** See `releaseSignal`. Default DEFAULT_RELEASE_GRACE_MS. */
+  releaseGraceMs?: number
+  /** Also release the claim of work still running after the grace (default false): see `DispatcherConfig.releaseUnsettled`. */
+  releaseUnsettled?: boolean
   stepTimeoutMs?: number
   /** Claims executed concurrently within one batch (1..claimLimit, default 1). */
   concurrency?: number
@@ -99,6 +111,7 @@ function validateOptions(args: WorkflowDispatchOptions): void {
   assertTimerDelayWithinLimit("Workflow cancellationGraceMs", grace)
   if (args.random !== undefined && typeof args.random !== "function") throw new WorkflowDefinitionError("Workflow random must be a function")
   if (args.signal !== undefined && !(args.signal instanceof AbortSignal)) throw new WorkflowDefinitionError("Workflow signal must be an AbortSignal")
+  validateReleaseOptions(args)
   if (args.childWorkflows !== undefined) { resolveWorkflowChildLimits(args.childWorkflows); resolveWorkflowChildSettle(args.childWorkflows) }
   // 0.8.0: the `pinning` option was removed; pinning is the only behaviour. Any value, `false` and `undefined` included, is refused.
   if ("pinning" in args) throw new WorkflowDefinitionError("The dispatchWorkflows pinning option was removed in 0.8.0. Definition pinning is always on: each instance runs on the version stored with it and is never upcast on claim. Fix: remove the option, register every version that still has running instances, or move instances forward with `xonava workflows migrate`.")
@@ -196,7 +209,7 @@ function startLeaseLifecycle(args: { store: WorkflowStore; fence: WorkflowFence;
   }
 }
 
-type ClaimOutcome = "advanced" | "compensated" | "retried" | "deferred" | "stalled" | "failed" | "lease-lost"
+type ClaimOutcome = "advanced" | "compensated" | "retried" | "deferred" | "stalled" | "failed" | "lease-lost" | "unsettled"
 
 /** Errors that may succeed on another attempt: framework-retryable errors and errors tagged `kind: "retryable"`. */
 function isRetryableError(error: unknown): boolean {
@@ -254,9 +267,10 @@ async function releaseUnstartedClaim(store: WorkflowStore, instance: WorkflowIns
 
 async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstance, fence: WorkflowFence, clock: WorkflowDispatcherClock, now: () => Date): Promise<ClaimOutcome> {
   const controller = new AbortController()
-  const parent = args.signal
+  // The signal that interrupts a running step. With a releaseSignal, the stop signal only keeps unstarted steps from starting.
+  const parent = args.releaseSignal ?? args.signal
   const onParentAbort = (): void => controller.abort(parent?.reason)
-  if (parent?.aborted) return releaseUnstartedClaim(args.store, instance, fence, now)
+  if (parent?.aborted || args.signal?.aborted) return releaseUnstartedClaim(args.store, instance, fence, now)
   parent?.addEventListener("abort", onParentAbort, { once: true })
   const timeoutMs = args.stepTimeoutMs ?? DEFAULT_WORKFLOW_STEP_TIMEOUT_MS
   const graceMs = args.cancellationGraceMs ?? DEFAULT_WORKFLOW_CANCELLATION_GRACE_MS
@@ -468,8 +482,20 @@ async function runClaim(args: WorkflowDispatchOptions, instance: WorkflowInstanc
         // step still running after the grace period keeps its lease until it
         // lapses (the stopped lifecycle fences any further effects).
         if (work === undefined) return await commit(releaseWorkflowClaim(instance, validNow(now)), "deferred")
-        if (!await waitForSettlement(work, () => workSettled, graceMs, clock)) return "failed"
-        return workOutcome?.ok === true ? await finish(workOutcome.value) : await commit(releaseWorkflowClaim(instance, validNow(now)), "deferred")
+        if (args.releaseSignal === undefined) {
+          if (!await waitForSettlement(work, () => workSettled, graceMs, clock)) return "failed"
+          return workOutcome?.ok === true ? await finish(workOutcome.value) : await commit(releaseWorkflowClaim(instance, validNow(now)), "deferred")
+        }
+        // At the shutdown deadline only a step that has settled gives up its claim: releasing a running one would start it
+        // elsewhere beside itself, so unless asked to, leave that claim to lapse (the lifecycle stops renewing it). A
+        // result saying it failed or must retry is the interruption, not an attempt, so it is not recorded.
+        const settled = await waitForSettlement(work, () => workSettled, args.releaseGraceMs ?? DEFAULT_RELEASE_GRACE_MS, clock)
+        if (!settled && args.releaseUnsettled !== true) {
+          reportUnsettled(args.releaseSignal, { kind: "workflow", id: instance.id, type: instance.workflowType })
+          return "unsettled"
+        }
+        const done = workOutcome?.ok === true && (phase === "compensate" || (isStepResult(workOutcome.value) && workOutcome.value.kind !== "retry" && workOutcome.value.kind !== "fail"))
+        return done ? await finish((workOutcome as { readonly value: unknown }).value) : await commit(releaseWorkflowClaim(instance, validNow(now)), "deferred")
       }
       if (controller.signal.aborted) return "failed"
       // Compensation is must-complete work: every compensation error is retried
@@ -493,11 +519,12 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
   const clock = args.clock ?? systemClock
   const now = args.now ?? (() => clock.now())
   const result: WorkflowDispatchResult = { claimed: 0, advanced: 0, compensated: 0, retried: 0, deferred: 0, stalled: 0, leaseLost: 0, failed: 0 }
-  if (args.signal?.aborted) return result
+  if (args.releaseSignal !== undefined) result.unsettled = 0
+  if (args.signal?.aborted || args.releaseSignal?.aborted) return result
   // Instances without a stored authority are never claimed: they wait, untouched, instead of failing, and are counted and reported.
   // The stop signal gates new work: claiming and counting fail before their I/O once it fires. A claim that is already held is
   // still handed back below (a deliberate, documented post-abort call), so no attempt is lost to a shutdown.
-  const gated = guardStop(args.store, WORKFLOW_STORE_IO, args.signal, clock)
+  const gated = guardStop(args.store, WORKFLOW_STORE_IO, args.releaseSignal ?? args.signal, clock)
   // Ended children are settled first, so a parent a child just resumed is claimed in this same tick. A settle failure never blocks dispatch.
   if (args.childWorkflows !== undefined && supportsWorkflowChildren(args.store)) {
     await settleWorkflowChildren(args.store, { ...resolveWorkflowChildSettle(args.childWorkflows), now: validNow(now) }).catch((error: unknown) => {
@@ -547,6 +574,7 @@ export async function dispatchWorkflows(args: WorkflowDispatchOptions): Promise<
       else if (outcome === "deferred") result.deferred++
       else if (outcome === "stalled") result.stalled++
       else if (outcome === "lease-lost") result.leaseLost++
+      else if (outcome === "unsettled") result.unsettled = (result.unsettled ?? 0) + 1
       else result.failed++
     }
   }

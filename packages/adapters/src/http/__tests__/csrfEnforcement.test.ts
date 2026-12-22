@@ -266,22 +266,19 @@ describe("TM8 CSRF enforcement on write routes", () => {
   })
 
   describe("order", () => {
-    it("runs after the body checks: an invalid body is answered 400 and never reaches the check", async () => {
+    it("runs before the body checks: a forged request with an invalid body is answered with the CSRF refusal", async () => {
       const p = probes()
       rejectCsrf(p)
-      const response = await crudFor(p).create(post({ name: 42 }))
-      expect(response.status, await response.clone().text()).toBe(400)
-      expect(p.assertValidCsrf).not.toHaveBeenCalled()
+      await expectCsrfRefusal(await crudFor(p).create(post({ name: 42 })))
+      expect(p.assertValidCsrf).toHaveBeenCalledOnce()
       p.untouched()
     })
 
-    it("runs after the body checks for a custom write handler", async () => {
+    it("runs before the body checks for a custom write handler", async () => {
       const p = probes()
       rejectCsrf(p)
       const { handler, execute } = customWrite(p, { body: z.object({ note: z.string() }) })
-      const response = await handler(customRequest({ note: 1 }))
-      expect(response.status, await response.clone().text()).toBe(400)
-      expect(p.assertValidCsrf).not.toHaveBeenCalled()
+      await expectCsrfRefusal(await handler(customRequest({ note: 1 })))
       expect(execute).not.toHaveBeenCalled()
     })
 

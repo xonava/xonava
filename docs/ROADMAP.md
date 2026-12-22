@@ -228,7 +228,7 @@ in order of impact:
 | List totals and deep pages | Bounded totals by default: `pagination.total: "bounded" \| "exact" \| "none"` with a cap (`rowCount` plus `rowCountCapped`), reusing `countUpTo`; `total: "none"` skips the count and reports `hasNextPage` (also per request); the `maxCount` probe folds into it; a `maxOffset` that refuses deep offset pages with a pointer to cursor paging. |
 | Indexes and retention | One migration per database: `job_executions (job_id)`, retention indexes for audit, idempotency, jobs, outbox, delivery records and D1 guard rows, a MySQL `workflows` due index, admin-list indexes, the idempotency finalizer index, and expression indexes for text cursor sorts. Retention for finished workflow instances and their signals, temporal history and sequence periods. |
 | Dispatch loops | The authority-gap count leaves the per-tick path (periodic and bounded); job claims cost what `limit` asks; a `concurrency` setting for claimed jobs; idle backoff; schedule claims without N+1; child settlement batched; indexed discovery of pending deliveries for relays. |
-| Projection pushdown on ABAC lists | Opt-in `abacProjection: "pushdown"`: the repository reads only the requested fields plus every column the field-read policies depend on, with byte-identical responses and a full read whenever a dependency is unresolved (a team request). |
+| Projection pushdown on ABAC lists | Opt-in `abacProjection: "pushdown"` in 0.9, the default in 0.10 (`"full"` restores 0.9): the repository reads only the requested fields plus every column the field-read policies depend on, with byte-identical responses and a full read whenever a dependency is unresolved (a team request). |
 | Authorization and the operation pipeline | One ABAC bundle resolution per request and a content-addressed bundle cache; policy predicates that grow linearly; operation definitions and read-model plans validated once; field policies precomputed per request, not per row; a short-circuiting predicate evaluator; indexed rule evaluation. |
 | Cache | One shared `CacheService` (single-flight and `maxInFlight` apply), batched generation lookups, finer invalidation than a tenant-wide tag, no tag writes that can never be read, separate namespaces and byte bounds for rate limits and pages. |
 | Search | `fullText` through the `SearchPort`, prefix search that can use an index, minimum term length and a cap; substring `LIKE` stays opt-in. |
@@ -238,6 +238,19 @@ in order of impact:
 **Evidence.** A scale suite seeds large tables on PostgreSQL, MySQL and D1 and asserts, from `EXPLAIN`, that each hot
 query uses an index and reads a bounded number of rows; it runs in the release check, so a regression fails a release.
 Published benchmarks compare 0.8.3 with 0.9 on the same hardware.
+
+## 0.10 and 0.11 — Two releases (planned)
+
+Status: planned, not started. Each release is one pull request into `dev`. Tasks, order and proof are in the
+[plan](plans/0.10-0.11-two-releases.md).
+
+- **0.10, performance, tooling and data security:** measured performance, compiled predicates, CLI tooling, PostgreSQL
+  row-level security from ABAC policies, secrets providers, field-level encryption, tamper-evident audit,
+  tenant fairness, overload protection, graceful shutdown and a scaling guide.
+- **0.11, governance and integration:** approvals, data governance, webhooks, machine identity, bulk import and export,
+  an optional worker-thread job adapter.
+
+Where the list below names an item for 0.10 that the plan does not include (live queries, libSQL), the plan wins.
 
 ## After 0.8.1
 

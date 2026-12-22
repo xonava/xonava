@@ -99,6 +99,10 @@
       "types": "./dist/server/index.d.ts",
       "default": "./dist/server/index.js"
     },
+    "./node": {
+      "types": "./dist/node/index.d.ts",
+      "default": "./dist/node/index.js"
+    },
     "./drizzle-d1": {
       "types": "./dist/drizzle-d1/index.d.ts",
       "default": "./dist/drizzle-d1/index.js"
@@ -126,6 +130,10 @@
     "./cache": {
       "types": "./dist/cache/index.d.ts",
       "default": "./dist/cache/index.js"
+    },
+    "./secrets": {
+      "types": "./dist/secrets/index.d.ts",
+      "default": "./dist/secrets/index.js"
     },
     "./storage": {
       "types": "./dist/storage/index.d.ts",

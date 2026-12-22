@@ -6,7 +6,7 @@ import { FRAMEWORK_SCHEMA_VERSION_TABLE, frameworkIdentifier, resolveFrameworkTa
  * The PostgreSQL reference migrations (`migrations/postgres/`), as migration ids (file names without `.sql`), in order.
  * `0006_schema_version` creates `xonava_schema_version` and records every id up to itself.
  */
-export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes"])
+export const PG_FRAMEWORK_MIGRATIONS: readonly string[] = Object.freeze(["0001_framework", "0002_workflow_signal_buffering", "0003_job_partition_head_index", "0004_lease_records", "0005_job_scope_key", "0006_schema_version", "0007_schedule_failure_count", "0008_workflow_signal_scope", "0009_durable_execution_authority", "0010_remaining_framework_tables", "0011_quarantine_and_retention", "0012_workflow_children", "0013_indexes_and_retention", "0014_dispatch_indexes", "0015_audit_chain", "0016_tenant_fairness"])
 
 /**
  * Default physical names of the PostgreSQL framework tables, as the reference migrations create them. The stores that read and
@@ -25,6 +25,7 @@ export const PG_FRAMEWORK_TABLES = Object.freeze({
   schedules: "schedules",
   idempotencyReceipts: "idempotency_receipts",
   auditRecords: "audit_records",
+  auditChainMarkers: "audit_chain_markers",
   outboxEvents: "outbox_events",
   tagGenerations: "tag_generations",
   inboxRecords: "inbox_records",
@@ -163,6 +164,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     index(`${names.jobs}_list_status_idx`).on(t.scope, t.tenantId, t.status, t.id),
     index(`${names.jobs}_partition_head_idx`).on(t.partitionKey, t.scope, t.tenantId, t.status).where(sql.raw("partition_key IS NOT NULL")),
     index(`${names.jobs}_claim_idx`).on(t.priority, t.runAt, t.id).where(sql.raw("status = ANY (ARRAY['pending', 'retrying', 'running'])")),
+    index(`${names.jobs}_tenant_claim_idx`).on(t.tenantId, t.priority, t.runAt, t.id).where(sql.raw("status = ANY (ARRAY['pending', 'retrying', 'running'])")),
   ])
 
   const jobExecutions = table(names.jobExecutions, {
@@ -246,7 +248,30 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     oldValue: text("old_value"),
     newValue: text("new_value"),
     metadata: text("metadata"),
-  }, (t) => [index(`${names.auditRecords}_created_idx`).on(t.createdAt)])
+    // Tamper-evident chain (0015, opt-in): all null on a record written without protection. See docs/spec/audit-chain.md.
+    seal: text("seal"),
+    sealKid: text("seal_kid"),
+    fieldDigests: text("field_digests"),
+    erased: text("erased"),
+    chainScope: text("chain_scope"),
+    chainSeq: bigintNumber("chain_seq"),
+    chainPrev: text("chain_prev"),
+    chainMac: text("chain_mac"),
+    chainKid: text("chain_kid"),
+  }, (t) => [
+    index(`${names.auditRecords}_created_idx`).on(t.createdAt),
+    uniqueIndex(`${names.auditRecords}_chain_uq`).on(t.chainScope, t.chainSeq),
+    index(`${names.auditRecords}_pending_idx`).on(t.createdAt, t.id).where(sql.raw("seal IS NOT NULL AND chain_seq IS NULL")),
+  ])
+
+  const auditChainMarkers = table(names.auditChainMarkers, {
+    scope: text("scope").notNull(),
+    throughSeq: bigintNumber("through_seq").notNull(),
+    throughMac: text("through_mac").notNull(),
+    at: bigintNumber("at_ms").notNull(),
+    kid: text("kid").notNull(),
+    mac: text("mac").notNull(),
+  }, (t) => [primaryKey({ name: `${names.auditChainMarkers}_pkey`, columns: [t.scope, t.throughSeq] })])
 
   const outboxEvents = table(names.outboxEvents, {
     id: text("id").primaryKey(),
@@ -362,7 +387,7 @@ export function createPgFrameworkSchema(options: PgFrameworkSchemaOptions = {}) 
     appliedAt: timestamptz("applied_at").notNull().default(sql`now()`),
   })
 
-  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion }
+  return { workflows, workflowSignals, jobs, jobExecutions, jobProgress, schedules, idempotencyReceipts, auditRecords, auditChainMarkers, outboxEvents, tagGenerations, inboxRecords, outboxDeliveryRecords, leaseRecords, temporalHeads, temporalRevisions, temporalSnapshots, sequences, schemaVersion }
 }
 
 export type PgFrameworkSchema = ReturnType<typeof createPgFrameworkSchema>
@@ -377,6 +402,7 @@ export const xonavaJobProgress: PgFrameworkSchema["jobProgress"] = defaults.jobP
 export const xonavaSchedules: PgFrameworkSchema["schedules"] = defaults.schedules
 export const xonavaIdempotencyReceipts: PgFrameworkSchema["idempotencyReceipts"] = defaults.idempotencyReceipts
 export const xonavaAuditRecords: PgFrameworkSchema["auditRecords"] = defaults.auditRecords
+export const xonavaAuditChainMarkers: PgFrameworkSchema["auditChainMarkers"] = defaults.auditChainMarkers
 export const xonavaOutboxEvents: PgFrameworkSchema["outboxEvents"] = defaults.outboxEvents
 export const xonavaTagGenerations: PgFrameworkSchema["tagGenerations"] = defaults.tagGenerations
 export const xonavaInboxRecords: PgFrameworkSchema["inboxRecords"] = defaults.inboxRecords

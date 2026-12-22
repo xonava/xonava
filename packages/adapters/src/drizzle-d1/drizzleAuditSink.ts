@@ -1,8 +1,9 @@
-import type { AuditRecord, AuditSink, AuditSinkFactory } from "@xonava/core/events"
+import type { AuditRecord, AuditSealer, AuditSink, AuditSinkFactory } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import type { AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import { d1Sessions } from "./d1Sessions"
+import { sealedAuditColumns } from "../drizzle-shared/auditSeal"
 import { mapAuditRecord, type AuditRecordMapper } from "./drizzlePersistenceProvider"
 
 /**
@@ -28,11 +29,13 @@ export class DrizzleAuditSink implements AuditSink {
     private readonly db: DrizzleSessionLike,
     private readonly table: AnySQLiteTable,
     private readonly mapRecord: AuditRecordMapper = mapAuditRecord,
+    private readonly sealer?: AuditSealer,
   ) {}
 
   async write(record: AuditRecord): Promise<void> {
     await this.db.insert(this.table).values({
       ...this.mapRecord(record),
+      ...(await sealedAuditColumns(this.sealer, record)),
       id: record.id,
     })
   }
@@ -41,11 +44,12 @@ export class DrizzleAuditSink implements AuditSink {
 export function createDrizzleAuditSinkFactory(
   table: AnySQLiteTable,
   mapRecord?: AuditRecordMapper,
+  sealer?: AuditSealer,
 ): AuditSinkFactory {
   return {
     create(persistence: PersistenceProvider) {
       const session = d1Sessions.resolve(persistence)
-      return new DrizzleAuditSink(session, table, mapRecord)
+      return new DrizzleAuditSink(session, table, mapRecord, sealer)
     },
   }
 }

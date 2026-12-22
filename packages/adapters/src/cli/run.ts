@@ -2,13 +2,22 @@ import { defineOperationsConfig, createAdminRunner, type AdminResult, type Opera
 import { parseCommandLine, UsageError } from "./args"
 import { classifyFailure, EXIT, type ExitCode } from "./exitCodes"
 import { configFailureReport, runDoctor, type DoctorProject, type DoctorReport } from "./doctor"
-import { renderDoctor, renderResult } from "./render"
+import { renderDoctor, renderExplain, renderOpenApiDiff, renderResult } from "./render"
+import { readFile } from "node:fs/promises"
+import { ConfigurationError } from "@xonava/core/domain"
+import { runExplain } from "../explain/explain"
+import { diffOpenApiDocuments } from "../openapi/diffOpenApi"
+import type { OpenApiDocument } from "../openapi/types"
+import { runAuditCommand, type CliAuditChain } from "./auditChain"
+import { runScaffold } from "./starter/scaffold"
 
 /** An operations config as loaded from the user's module, with the optional hook that releases its connections. */
 export interface LoadedOperations {
   readonly config: OperationsConfig
   /** What the project's code needs from its stores, for `xonava doctor`; absent when the module exports none. */
   readonly project?: DoctorProject
+  /** The tamper-evident audit chain handle, for `xonava audit ...`; absent when the module exports none. */
+  readonly auditChain?: CliAuditChain
   readonly close?: () => Promise<void> | void
 }
 
@@ -20,6 +29,23 @@ export interface CliIo {
   /** Aborted by SIGINT (or any caller cancellation): the running action stops and the exit code is 130. */
   readonly signal: AbortSignal
   readonly env?: Readonly<Record<string, string | undefined>>
+  /** Reads a document for `openapi diff`. The process wrapper reads the file system; tests pass in-memory text. */
+  readonly readText?: (path: string) => Promise<string>
+  /** The directory relative paths of `init` and `generate` are resolved against; the process wrapper passes its working directory. */
+  readonly cwd?: string
+}
+
+const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024
+
+/** Reads and parses one OpenAPI document (JSON). A document that is missing, too large or not an OpenAPI object is the operator's input to fix: exit 2. */
+async function readDocument(io: CliIo, path: string): Promise<OpenApiDocument> {
+  let text: string
+  try { text = await (io.readText ?? ((file: string) => readFile(file, "utf8")))(path) } catch { throw new UsageError(`The document "${path}" could not be read. Fix: check the path and that the file is readable.`) }
+  if (text.length > MAX_DOCUMENT_BYTES) throw new UsageError(`The document "${path}" is larger than ${MAX_DOCUMENT_BYTES} bytes, so it was not compared. Fix: pass the generated OpenAPI document, not a bundle.`)
+  let value: unknown
+  try { value = JSON.parse(text) } catch { throw new UsageError(`The document "${path}" is not valid JSON. Fix: pass an OpenAPI document as JSON (convert YAML to JSON first).`) }
+  if (typeof value !== "object" || value === null || Array.isArray(value) || typeof (value as { openapi?: unknown }).openapi !== "string" || typeof (value as { paths?: unknown }).paths !== "object") throw new UsageError(`The document "${path}" is not an OpenAPI 3 document (it needs "openapi" and "paths"). Fix: pass the document the application serves or generates.`)
+  return value as OpenApiDocument
 }
 
 function emit(io: CliIo, json: boolean, ok: boolean, payload: Readonly<Record<string, unknown>>, text: string, toStdout = false): void {
@@ -52,7 +78,19 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   try {
     const command = parseCommandLine(argv, io.env ?? {})
     if (command.kind === "help") { io.stdout(`${command.text}\n`); return EXIT.ok }
+    if (command.kind === "scaffold") {
+      json = command.command.json
+      const result = await runScaffold(command.command, io.cwd ?? process.cwd())
+      emit(io, json, result.exitCode === EXIT.ok, { action: result.action, exitCode: result.exitCode, result: { dryRun: result.dryRun, files: result.files, conflicts: result.conflicts, problems: result.problems, wiring: result.wiring } }, result.text, result.exitCode === EXIT.ok)
+      return result.exitCode
+    }
     json = command.globals.json
+    if (command.kind === "openapi-diff") {
+      const diff = diffOpenApiDocuments(await readDocument(io, command.base), await readDocument(io, command.next))
+      const exitCode = diff.breaking.length > 0 ? EXIT.findings : EXIT.ok
+      emit(io, json, exitCode === EXIT.ok, { action: "openapi.diff", exitCode, result: { breaking: diff.breaking, additive: diff.additive } }, renderOpenApiDiff(diff), true)
+      return exitCode
+    }
     if (command.globals.config === undefined) throw new UsageError("No operations config module was given, so there is nothing to act on. Fix: pass --config <module> or set XONAVA_CONFIG.")
     const runOptions = { signal: io.signal, ...(command.globals.timeoutMs === undefined ? {} : { timeoutMs: command.globals.timeoutMs }) }
     if (command.kind === "doctor") {
@@ -70,6 +108,43 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       const exitCode = report.failed > 0 ? EXIT.configuration : EXIT.ok
       emit(io, json, exitCode === EXIT.ok, { action: "doctor", exitCode, result: report }, renderDoctor(report), true)
       return exitCode
+    }
+    if (command.kind === "explain") {
+      loaded = await io.loadConfig(command.globals.config)
+      defineOperationsConfig(loaded.config)
+      const { inspector, queries } = loaded.project ?? {}
+      if (inspector === undefined) throw new ConfigurationError("The config module's `project` export has no `inspector`, so there is no database to plan against. Fix: export `project = { inspector: createPgInspector(pool), queries: [...] }` (or createMySqlInspector, createD1Inspector).")
+      if (queries === undefined || queries.length === 0) throw new ConfigurationError("The config module's `project` export declares no `queries`, so there is nothing to plan. Fix: list the statements to check as `project.queries = [{ name, sql, params }]`.")
+      const report = await runExplain({ inspector, queries, signal: io.signal, ...(command.minRows === undefined ? {} : { minRows: command.minRows }) })
+      // A statement that could not be planned is a wiring problem (configuration exit); a full scan of a large table is a finding.
+      const exitCode = report.refused + report.errors > 0 ? EXIT.configuration : report.fullScans > 0 ? EXIT.findings : EXIT.ok
+      emit(io, json, exitCode === EXIT.ok, { action: "explain", exitCode, result: report }, renderExplain(report), true)
+      return exitCode
+    }
+    if (command.kind === "rls") {
+      loaded = await io.loadConfig(command.globals.config)
+      const config = defineOperationsConfig(loaded.config)
+      const rowSecurity = loaded.project?.rowSecurity
+      if ((config.environment.persistence as { dialect?: unknown }).dialect !== "postgresql") throw new ConfigurationError("Row level security is a PostgreSQL feature, and this config's provider is another database. Fix: on MySQL and D1 the repository scope is the enforcement; remove the rls command.")
+      if (rowSecurity === undefined) throw new ConfigurationError("The config module's `project` export has no `rowSecurity`, so there is nothing to generate. Fix: export `project = { rowSecurity: pgRowSecurityProject({ rowSecurity, policies, db: pool }) }`.")
+      if (command.command === "sql") {
+        const script = await rowSecurity.sql()
+        // The script is the output itself, so it can be piped to psql.
+        if (json) emit(io, json, true, { action: "rls.sql", exitCode: EXIT.ok, result: { sql: script } }, "")
+        else io.stdout(script)
+        return EXIT.ok
+      }
+      const differences = await rowSecurity.diff()
+      const exitCode = differences.length > 0 ? EXIT.findings : EXIT.ok
+      emit(io, json, exitCode === EXIT.ok, { action: "rls.diff", exitCode, result: { differences } }, differences.length === 0 ? "The database matches the generated row level security." : differences.map((difference) => `${difference.object}: ${difference.problem}`).join("\n"), true)
+      return exitCode
+    }
+    if (command.kind === "audit") {
+      loaded = await io.loadConfig(command.globals.config)
+      const run = await runAuditCommand(command.command, loaded.auditChain, io.stdout)
+      // An export to stdout is the file itself: nothing is added to it.
+      if (run.text !== "") emit(io, json, run.exitCode === EXIT.ok, { action: `audit.${command.command.name}`, exitCode: run.exitCode, result: run.payload }, run.text, true)
+      return run.exitCode
     }
     loaded = await io.loadConfig(command.globals.config)
     const config = defineOperationsConfig(loaded.config)

@@ -2,6 +2,16 @@
 
 exports[`D1 framework schema > declares every framework table as the reference migrations create it 1`] = `
 {
+  "auditChainMarkers": [
+    "table audit_chain_markers",
+    "column scope text [SQLiteText] not null",
+    "column through_seq integer [SQLiteInteger] not null",
+    "column through_mac text [SQLiteText] not null",
+    "column at_ms integer [SQLiteInteger] not null",
+    "column kid text [SQLiteText] not null",
+    "column mac text [SQLiteText] not null",
+    "primary key audit_chain_markers_pkey (scope, through_seq)",
+  ],
   "auditRecords": [
     "table audit_records",
     "column id text [SQLiteText] not null primary key",
@@ -15,7 +25,18 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "column old_value text [SQLiteText]",
     "column new_value text [SQLiteText]",
     "column metadata text [SQLiteText]",
+    "column seal text [SQLiteText]",
+    "column seal_kid text [SQLiteText]",
+    "column field_digests text [SQLiteText]",
+    "column erased text [SQLiteText]",
+    "column chain_scope text [SQLiteText]",
+    "column chain_seq integer [SQLiteInteger]",
+    "column chain_prev text [SQLiteText]",
+    "column chain_mac text [SQLiteText]",
+    "column chain_kid text [SQLiteText]",
     "index audit_records_created_idx (created_at)",
+    "unique index audit_records_chain_uq (chain_scope, chain_seq)",
+    "index audit_records_pending_idx (created_at, id) where seal IS NOT NULL AND chain_seq IS NULL",
   ],
   "idempotencyAssertions": [
     "table idempotency_assertions",
@@ -119,6 +140,7 @@ exports[`D1 framework schema > declares every framework table as the reference m
     "index jobs_list_status_idx (scope, tenant_id, status, id)",
     "index jobs_partition_head_idx (partition_key, scope, tenant_id, status) where partition_key IS NOT NULL",
     "index jobs_claim_idx (priority, run_at, id) where status IN ('pending', 'retrying', 'running')",
+    "index jobs_tenant_claim_idx (tenant_id, priority, run_at, id) where status IN ('pending', 'retrying', 'running')",
   ],
   "leaseRecords": [
     "table framework_lease_records",

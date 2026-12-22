@@ -7,20 +7,26 @@ import {
   D1AtomicRecordBackend, DrizzleD1InboxStore, DrizzleD1WorkflowStore, DrizzleEntityRegistry, createD1FullTextSearchPort, createDrizzleD1Adapter, createDrizzleD1AuditRetention,
   createDrizzleD1OutboxStore, createDrizzleD1OutboxTableRetention, createDrizzleJobStore, createDrizzlePersistenceProvider, createDrizzleScheduleStore, d1FullTextIndexSql, d1PrefixSearchIndexSql,
 } from "@xonava/adapters/drizzle-d1"
+import { DrizzleAuditSink, createDrizzleD1AuditChain } from "@xonava/adapters/drizzle-d1"
+import { createAuditSealer } from "@xonava/core/events"
+import { auditKeyring } from "../integration/shared/auditChain.js"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { openShippedD1Database, type D1Fixture } from "../integration/d1/database.js"
 import { recordD1 } from "./recorders.js"
-import { seedScaleTables } from "./seedAll.js"
-import { buildScenarios, scaleItemDescriptor, scaleSizes, type ScaleStores } from "./scenarios.js"
+import { seedFairnessRows, seedScheduledRows, seedScaleTables } from "./seedAll.js"
+import { scaleEncryption, scaleSealedDescriptor, SCALE_SEALED, seedSealedRows } from "./sealed.js"
+import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes, type ScaleStores } from "./scenarios.js"
+import { fullScansOf, isBounded, readSqlitePlan } from "@xonava/adapters/cli"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
 import type { SeedDialect } from "./seed.js"
 
 const sizes = scaleSizes()
 const statements: ScaleStatement[] = []
 const reads = { rows: 0 }
-const big = new Set(["jobs", "schedules", "framework_workflows", "audit_records", "outbox_events", "framework_inbox_records", "framework_outbox_delivery_records", "scale_items", "scale_docs"])
+const big = new Set(["jobs", "schedules", "framework_workflows", "audit_records", "outbox_events", "framework_inbox_records", "framework_outbox_delivery_records", "scale_items", "scale_docs", "scale_sealed"])
 const items = sqliteTable("scale_items", { id: text("id").primaryKey(), grp: text("grp").notNull(), seq: integer("seq").notNull(), name: text("name").notNull() })
 const docs = sqliteTable("scale_docs", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), title: text("title").notNull(), body: text("body").notNull() })
+const sealed = sqliteTable("scale_sealed", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), secret: text("secret").notNull(), secretIndex: text("secret_index") })
 const docsEntity = { definition: { name: "doc" }, table: docs, columnMap: { id: docs.id, tenantId: docs.tenantId, title: docs.title, body: docs.body } }
 const schema = createD1FrameworkSchema()
 const { jobs, jobExecutions: executions, schedules } = schema
@@ -47,15 +53,12 @@ const dialect = (): SeedDialect => ({
 
 async function explain(statement: ScaleStatement, allowIndexWalk: boolean): Promise<PlanVerdict> {
   const result = await fixture.db.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).bind(...statement.params).all()
-  const details = ((result.results ?? []) as { detail: string }[]).map((row) => String(row.detail))
-  const bounded = /\blimit\b/i.test(statement.sql)
-  const fullScans = details.filter((detail) => {
-    const scan = /^SCAN (\S+)(.*)$/.exec(detail)
-    if (scan === null || !big.has(scan[1]!)) return false
-    return !scan[2]!.includes("USING") || (!bounded && !allowIndexWalk)
-  })
-  return { fullScans, plan: details.join("\n") }
+  const plan = readSqlitePlan(((result.results ?? []) as { detail: string }[]).map((row) => String(row.detail)))
+  return { fullScans: fullScansOf(plan.accesses, { tables: big, bounded: isBounded(statement.sql), allowIndexWalk }).map((access) => access.label), plan: plan.text }
 }
+
+let fairnessSeeded: Promise<void> | undefined
+let scheduledSeeded: Promise<void> | undefined
 
 beforeAll(async () => {
   fixture = await openShippedD1Database()
@@ -63,27 +66,41 @@ beforeAll(async () => {
   const exec = (sql: string) => fixture.db.exec(sql)
   await exec("CREATE TABLE scale_items (id TEXT PRIMARY KEY, grp TEXT NOT NULL, seq INTEGER NOT NULL, name TEXT NOT NULL)")
   await exec("CREATE TABLE scale_docs (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL)")
+  await exec("CREATE TABLE scale_sealed (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, secret TEXT NOT NULL, secret_index TEXT)")
+  await exec("CREATE INDEX scale_sealed_index_idx ON scale_sealed (tenant_id, secret_index)")
+  await exec("CREATE INDEX scale_sealed_tenant_idx ON scale_sealed (tenant_id, id)")
   await exec("CREATE INDEX scale_items_grp_seq_idx ON scale_items (grp, seq, id)")
   await exec("CREATE INDEX scale_items_seq_idx ON scale_items (seq, id)")
   await exec("CREATE UNIQUE INDEX scale_items_name_uq ON scale_items (name)")
   const itemsEntity = { definition: { name: "scaleItem" }, table: items, columnMap: { id: items.id, grp: items.grp, seq: items.seq, name: items.name } }
   for (const statement of [...d1PrefixSearchIndexSql(itemsEntity as never, { fields: ["name"] }), ...d1FullTextIndexSql(docsEntity as never, { fields: ["title", "body"] })]) await fixture.db.prepare(statement).run()
-  await seedScaleTables(dialect(), { jobs: "jobs", schedules: "schedules", workflows: "framework_workflows", workflowUpdatedAt: "updated_at_ms", audit: "audit_records", outboxEvents: "outbox_events", items: "scale_items", docs: "scale_docs", outboxRecords: "framework_outbox_delivery_records", inboxRecords: "framework_inbox_records" }, sizes)
+  await seedScaleTables(dialect(), { jobs: "jobs", schedules: "schedules", workflows: "framework_workflows", workflowUpdatedAt: "updated_at_ms", audit: "audit_records", outboxEvents: "outbox_events", items: "scale_items", sealed: "scale_sealed", docs: "scale_docs", outboxRecords: "framework_outbox_delivery_records", inboxRecords: "framework_inbox_records" }, sizes)
+  await seedSealedRows(createDrizzlePersistenceProvider({ db: drizzle(fixture.db as never), registry: new DrizzleEntityRegistry().register(scaleSealedDescriptor, sealed, { id: sealed.id, tenantId: sealed.tenantId, secret: sealed.secret, secretIndex: sealed.secretIndex }), fieldEncryption: scaleEncryption } as never))
   await exec("ANALYZE")
 
   const adapter = createDrizzleD1Adapter(drizzle(db as never) as never)
   const session = adapter.repository
+  const chainKeyring = auditKeyring({ k1: "audit-key-one-0000000000000000000000" }, "k1")
+  const chainHandle = createDrizzleD1AuditChain({ db: drizzle(db as never), table: schema.auditRecords, markers: schema.auditChainMarkers, keyring: chainKeyring })
   const registry = new DrizzleEntityRegistry().register(scaleItemDescriptor, items, { id: items.id, grp: items.grp, seq: items.seq, name: items.name })
+    .register(scaleSealedDescriptor, sealed, { id: sealed.id, tenantId: sealed.tenantId, secret: sealed.secret, secretIndex: sealed.secretIndex })
   const outbox = createDrizzleD1OutboxStore(new D1AtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ database: db as never, table: "framework_outbox_delivery_records", encodeKey: (key) => `${key.scopeId}:${key.messageId}` }))
   built = {
-    provider: () => createDrizzlePersistenceProvider({ db: session, registry } as never),
+    provider: () => createDrizzlePersistenceProvider({ db: session, registry, fieldEncryption: scaleEncryption } as never),
     jobs: createDrizzleJobStore(session, { jobsTable: jobs, executionsTable: executions, executionHistory: "required", columnMap: { jobs: getTableColumns(jobs) as never, executions: getTableColumns(executions) as never } }) as never,
     schedules: createDrizzleScheduleStore(session, { schedulesTable: schedules, columnMap: { schedules: getTableColumns(schedules) as never } }) as never,
     workflows: new DrizzleD1WorkflowStore(db as never) as never,
     outbox: outbox as never,
     inbox: new DrizzleD1InboxStore(new D1AtomicRecordBackend<InboxKey, InboxRecord>({ database: db as never, table: "framework_inbox_records", encodeKey: (key) => `${key.scopeId}:${key.consumerKey}:${key.messageId}` })) as never,
     auditRetention: createDrizzleD1AuditRetention(session, schema.auditRecords),
+    auditChain: {
+      seal: async (count) => { for (let i = 0; i < count; i += 1) await new DrizzleAuditSink(session, schema.auditRecords, undefined, createAuditSealer(chainKeyring)).write(scaleAuditRecord(i)) },
+      link: () => chainHandle.link(),
+      prune: (request) => createDrizzleD1AuditRetention(drizzle(db as never) as never, schema.auditRecords, { keyring: chainKeyring, markers: schema.auditChainMarkers }).prune(request as never),
+    },
     outboxTableRetention: createDrizzleD1OutboxTableRetention(drizzle(db as never) as never, schema.outboxEvents, { delivery: outbox as never }),
+    seedFairness: () => (fairnessSeeded ??= (async () => { await seedFairnessRows(dialect(), "jobs"); await fixture.db.exec("ANALYZE") })()),
+    seedScheduled: () => (scheduledSeeded ??= (async () => { await seedScheduledRows(dialect(), "jobs"); await fixture.db.exec("ANALYZE") })()),
     fullText: createD1FullTextSearchPort(drizzle(db as never) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
   }
 })

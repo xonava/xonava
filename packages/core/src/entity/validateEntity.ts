@@ -1,5 +1,6 @@
 import { ConfigurationError } from "../domain"
 import { durableFieldBindings } from "../persistence/durableFields"
+import { blindIndexFields, encryptedFieldsOf, type EncryptionEntity } from "../encryption/declaration"
 import type { CrudRouteKey, EntityDefinitionInput, EntityRouteConfig } from "./defineEntity"
 import type { RateLimitConfig, RateLimitPolicy } from "../rate-limit/rateLimit"
 import { isRuntimeCapability } from "../bootstrap/runtimeCapabilities"
@@ -86,6 +87,31 @@ function validateDurableFields<TRow, TCreateBody, TUpdateBody, TListRow, TDetail
   }
 }
 
+/**
+ * An encrypted field is never searched or sorted, is filtered only through a blind index, holds no role the framework
+ * compares and is not cached, because a cached response holds the plaintext. The repository refuses the same at run time.
+ */
+function validateEncryptedFields<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery>(input: EntityDefinitionInput<TRow, TCreateBody, TUpdateBody, TListRow, TDetailRow, TIdParams, TListQuery>, entityName: string): void {
+  const entity = input.entity
+  const versionField = input.optimisticConcurrency?.versionField ?? entity.versionField
+  const bindings = encryptedFieldsOf({ ...(entity as unknown as EncryptionEntity), name: entityName, ...(versionField !== undefined ? { versionField } : {}) })
+  if (bindings.size === 0) return
+  const indexes = blindIndexFields(entity)
+  const isProtected = (field: unknown): field is string => typeof field === "string" && (bindings.has(field) || indexes.has(field))
+  const refuse = (field: string, what: string, fix: string): never => { throw new ConfigurationError(`Entity "${entityName}" field "${field}" cannot be ${what}, because it is ${indexes.has(field) ? "a blind index" : "encrypted"}. Fix: change the entity definition: ${fix}.`) }
+  for (const column of input.searchableColumns ?? []) if (isProtected(column)) refuse(column, "searchable", `remove "${column}" from searchableColumns, or store a separate plain field to search`)
+  for (const column of input.sortableColumns ?? []) if (isProtected(column)) refuse(column, "sortable", `remove "${column}" from sortableColumns`)
+  for (const column of input.filterableColumns ?? []) if (isProtected(column) && !bindings.get(column)?.index) refuse(column, "filterable", indexes.has(column) ? "filter on the encrypted field itself" : `declare a blindIndex for "${column}", or remove it from filterableColumns`)
+  const defaultSort = input.listDefaults?.sortColumn
+  if (isProtected(defaultSort)) refuse(defaultSort, "the default sort", "sort by another field")
+  for (const field of (input.pagination as { uniqueFields?: readonly string[] } | undefined)?.uniqueFields ?? []) if (isProtected(field)) refuse(field, "part of a cursor", "page by plain fields")
+  for (const relation of Object.values((input.relations ?? {}) as Record<string, { localKey?: unknown }>)) if (isProtected(relation?.localKey)) refuse(relation.localKey, "a relation key", "join on a plain field")
+  const scopeField = (input.entityScope as { field?: unknown } | undefined)?.field
+  if (isProtected(scopeField)) refuse(scopeField, "the entity scope", "scope by a plain field")
+  if (input.lifecycle?.kind === "soft-delete" && isProtected(input.lifecycle.deletedAtField)) refuse(input.lifecycle.deletedAtField, "the soft-delete field", "use a plain date field")
+  if (input.cache !== undefined && input.cache !== false) throw new ConfigurationError(`Entity "${entityName}" has encrypted fields and a response cache, which would hold them as plaintext. Fix: set cache: false.`)
+}
+
 export function validateEntity<
   TRow,
   TCreateBody = TRow,
@@ -169,6 +195,7 @@ export function validateEntity<
   }
 
   validateDurableFields(input, entityName)
+  validateEncryptedFields(input, entityName)
   requireField(input.entity.primaryKey, "primary key")
   if (input.entity.tenantField) requireField(input.entity.tenantField, "tenant field")
   if (input.entity.versionField !== undefined) {

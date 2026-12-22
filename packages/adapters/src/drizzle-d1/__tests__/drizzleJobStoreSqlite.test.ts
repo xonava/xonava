@@ -372,7 +372,7 @@ describe("D1 job store on a real SQLite engine: terminal history of claim-time d
   it("required: a failing history write rolls the dead-lettering back as one batch and the claim proceeds", async () => {
     const { d1, db, row, rows } = await setup()
     const store = jobStore(db, "required")
-    expect(store.capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: true })
+    expect(store.capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: true, tenantFairness: true })
     await store.enqueue({ job: newJob({ maxAttempts: 1 }), requester })
     await store.enqueue({ job: newJob({ maxAttempts: 3, idempotencyKey: "fresh" }), requester })
     const started = await claimStarted(store, { limit: 1 })

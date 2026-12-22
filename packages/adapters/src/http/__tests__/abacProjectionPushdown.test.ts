@@ -34,11 +34,16 @@ describe("ABAC list projection pushdown: parity", () => {
       // The matrix is not vacuous: every resolvable scenario narrowed reads, the unresolvable one never did.
       if (current.full || current.refusesFields) expect(narrowed).toBe(0)
       else expect(narrowed).toBeGreaterThan(10)
-      // The default is unchanged: with the option absent or "full" an ABAC list never asks for a projection.
+      // "full" restores 0.9: an ABAC list never asks for a projection.
       expect(docCalls(full.calls).every((call) => call.projection === undefined)).toBe(true)
+      // The option absent is the default, pushdown: the same answers and the same reads as the explicit option.
       const absent = app({ scenario: current, mode: undefined })
-      await absent.list("/docs?pageSize=5&fields=id,title")
-      expect(docCalls(absent.calls).every((call) => call.projection === undefined)).toBe(true)
+      const explicit = app({ scenario: current, mode: "pushdown" })
+      for (const path of ["/docs?pageSize=5&fields=id,title", "/docs?pageSize=5", "/docs?pageSize=5&include=author&fields=id,authorId,title"]) {
+        expect(await answer(await absent.list(path)), path).toEqual(await answer(await full.list(path)))
+        await explicit.list(path)
+      }
+      expect(docCalls(absent.calls).map((call) => call.projection)).toEqual(docCalls(explicit.calls).map((call) => call.projection))
     })
   }
 
@@ -145,7 +150,7 @@ describe("ABAC list projection pushdown: refusals are unchanged", () => {
   })
 
   it("is not steerable from the request: option, read-set and hook names in the query string change nothing", async () => {
-    const full = app({ scenario: scenario("mask always"), mode: undefined })
+    const full = app({ scenario: scenario("mask always"), mode: "full" })
     const forged = "&abacProjection=pushdown&list[abacProjection]=pushdown&projectResultReads=body&readSet=secret,body&projection=body"
     const expected = await answer(await full.list("/docs?pageSize=5&fields=id,secret"))
     expect(await answer(await full.list(`/docs?pageSize=5&fields=id,secret${forged}`))).toEqual(expected)
@@ -206,10 +211,12 @@ describe("ABAC list projection pushdown: projectResult hooks", () => {
     expect(expected.body).toContain("+")
   })
 
-  it("a hook with the option unset behaves as it always did", async () => {
+  it("a hook with the option unset and no declared reads still reads full rows", async () => {
     const plain = app({ scenario: scenario("mask always"), mode: undefined, hook: "undeclared" })
     expect((await plain.list(path)).status).toBe(200)
     expect(issued(plain.calls)).toBeUndefined()
+    const full = app({ scenario: scenario("mask always"), mode: "full", hook: "undeclared" })
+    expect(await answer(await plain.list(path))).toEqual(await answer(await full.list(path)))
   })
 })
 

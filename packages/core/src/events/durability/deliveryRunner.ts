@@ -2,6 +2,7 @@ import { guardStop } from "../../operation/ioGuard"
 import { INBOX_IO, OUTBOX_STORE_IO } from "../../operation/ioPorts"
 import { CancelledError, ConfigurationError, FrameworkCoreError, StaleClaimError, TimeoutError } from "../../domain/errors"
 import { abortSignalError } from "../../resilience/abortSignal"
+import { DEFAULT_RELEASE_GRACE_MS, validateReleaseOptions, settledWithin, reportUnsettled } from "../../execution/release"
 import { canRetryAfter, computeBackoffDelayMs, DEFAULT_BACKOFF_POLICY, type BackoffPolicy } from "../../resilience/backoff"
 import type { EventEnvelope } from "../eventEnvelope"
 import type { ConsumerDefinition } from "../consumerDefinition"
@@ -20,7 +21,7 @@ import { MAX_DELIVERY_RETRY_DELAY_MS, inboxClaimFence, normalizeDeliveryFailureC
  * published again, so consumers MUST deduplicate through the inbox.
  */
 
-export type DeliveryOutcome = "published" | "processed" | "already_processed" | "retry_scheduled" | "dead_lettered" | "not_claimable" | "lease_lost" | "cancelled"
+export type DeliveryOutcome = "published" | "processed" | "already_processed" | "retry_scheduled" | "dead_lettered" | "not_claimable" | "lease_lost" | "cancelled" | "unsettled"
 
 /**
  * Codes the public error table marks non-retryable for HTTP callers (the
@@ -84,6 +85,16 @@ export interface DeliverOutboxMessageArgs {
   /** Publish deadline; capped at 80% of the lease. */
   readonly publishTimeoutMs?: number
   readonly signal?: AbortSignal
+  /**
+   * The shutdown deadline (docs/spec/execution.md, "Shutdown"). With it, `signal` only stops new claims: a publish under way
+   * goes on until this signal aborts, then has `releaseGraceMs` to finish. One that stopped is released without
+   * spending the attempt (needs `store.release`).
+   */
+  readonly releaseSignal?: AbortSignal
+  /** See `releaseSignal`. Default DEFAULT_RELEASE_GRACE_MS. */
+  readonly releaseGraceMs?: number
+  /** Also release the claim of work still running after the grace (default false): see `DispatcherConfig.releaseUnsettled`. */
+  readonly releaseUnsettled?: boolean
   readonly random?: () => number
   /** Optional tracing: a consumer span, child of the span that appended the record (its envelope's `traceContext`). */
   readonly tracing?: TracingPort
@@ -113,22 +124,38 @@ export async function deliverOutboxMessage(args: DeliverOutboxMessageArgs): Prom
 async function deliverOutboxMessageTraced(args: DeliverOutboxMessageArgs, startDeliverSpan: (envelope: EventEnvelope) => SpanHandle): Promise<{ readonly outcome: DeliveryOutcome; readonly record: OutboxDeliveryRecord | null }> {
   const timeoutMs = boundedLeaseWork(args.leaseMs, args.publishTimeoutMs)
   const policy = args.retry ?? DEFAULT_BACKOFF_POLICY
-  if (args.signal?.aborted) return { outcome: "cancelled", record: null }
+  validateReleaseOptions(args)
+  if (args.signal?.aborted || args.releaseSignal?.aborted) return { outcome: "cancelled", record: null }
   // The stop signal gates taking new work; recording the outcome of work already done is never gated.
-  const claimed = await guardStop(args.store, OUTBOX_STORE_IO, args.signal).claim(args.key, args.owner, args.leaseMs, policy.maxAttempts)
+  const claimed = await guardStop(args.store, OUTBOX_STORE_IO, args.releaseSignal ?? args.signal).claim(args.key, args.owner, args.leaseMs, policy.maxAttempts)
   // A claim of an exhausted record dead-letters it instead of starting another attempt.
   if (claimed?.state === "dead_lettered") return { outcome: "dead_lettered", record: claimed }
   if (!claimed || !claimed.claim) return { outcome: "not_claimable", record: claimed }
   const fence = outboxClaimFence(claimed)!
+  const release = async (): Promise<{ readonly outcome: DeliveryOutcome; readonly record: OutboxDeliveryRecord }> =>
+    releaseDelivery(claimed, args.store.release && (() => args.store.release!(args.key, fence)))
+  // Stopped while the claim was in flight: hand it straight back.
+  if (args.releaseSignal !== undefined && (args.releaseSignal.aborted || args.signal?.aborted)) return release()
   const deliverSpan = startDeliverSpan(claimed.envelope)
   const publishSpan = startSpan(args.tracing, SPAN_NAMES.outboxPublish, { kind: "producer", parent: deliverSpan, attributes: { [SPAN_ATTRIBUTES.outboxEventType]: String(claimed.envelope.eventType) } })
+  let publishing: Promise<void> | undefined
   try {
-    await withDeadline(args.signal, timeoutMs, (signal) => args.publisher.publish(claimed.envelope, signal))
+    await withDeadline(args.releaseSignal ?? args.signal, timeoutMs, (signal) => publishing = args.publisher.publish(claimed.envelope, signal))
     endSpanOk(publishSpan)
   } catch (error) {
     endSpanError(publishSpan, error)
-    // Shutdown: leave the claim to lapse; the next claim counts the attempt.
-    if (args.signal?.aborted) return { outcome: "cancelled", record: claimed }
+    if (args.releaseSignal?.aborted) {
+      // A publish that completes inside the grace is recorded, so it is not sent again.
+      const settled = publishing && await settledWithin(publishing, args.releaseGraceMs ?? DEFAULT_RELEASE_GRACE_MS)
+      if (publishing !== undefined && settled === undefined && args.releaseUnsettled !== true) {
+        // Still publishing: releasing now would send it again beside this send. The claim lapses with its lease.
+        reportUnsettled(args.releaseSignal, { kind: "outbox", id: claimed.envelope.messageId, type: claimed.envelope.eventType })
+        return { outcome: "unsettled", record: claimed }
+      }
+      if (settled?.ok !== true) return release()
+    } else {
+      // Shutdown without a releaseSignal: leave the claim to lapse; the next claim counts the attempt.
+      if (args.releaseSignal === undefined && args.signal?.aborted) return { outcome: "cancelled", record: claimed }
     const permanent = isPermanent(error)
     const maxAttempts = permanent ? claimed.attempt : policy.maxAttempts
     const delayMs = permanent || !canRetryAfter(policy, claimed.attempt) ? 0 : Math.min(MAX_DELIVERY_RETRY_DELAY_MS, computeBackoffDelayMs(policy, claimed.attempt, args.random))
@@ -139,11 +166,23 @@ async function deliverOutboxMessageTraced(args: DeliverOutboxMessageArgs, startD
       if (transitionError instanceof StaleClaimError) return { outcome: "lease_lost", record: claimed }
       throw transitionError
     }
+    }
   }
   try {
     return { outcome: "published", record: await args.store.markPublished(args.key, fence) }
   } catch (error) {
     // Published but not recorded: it will be published again (at-least-once).
+    if (error instanceof StaleClaimError) return { outcome: "lease_lost", record: claimed }
+    throw error
+  }
+}
+
+/** Releases a delivery claim at shutdown. A store without `release` leaves the claim to lapse with its lease. */
+async function releaseDelivery<R>(claimed: R, release: (() => Promise<R>) | undefined): Promise<{ readonly outcome: DeliveryOutcome; readonly record: R }> {
+  if (!release) return { outcome: "cancelled", record: claimed }
+  try {
+    return { outcome: "cancelled", record: await release() }
+  } catch (error) {
     if (error instanceof StaleClaimError) return { outcome: "lease_lost", record: claimed }
     throw error
   }
@@ -176,6 +215,16 @@ export interface ConsumeInboxMessageArgs<T> {
   readonly handleTimeoutMs?: number
   readonly now?: () => Date
   readonly signal?: AbortSignal
+  /**
+   * The shutdown deadline, as on `DeliverOutboxMessageArgs.releaseSignal`: `signal` then only stops new claims, and a handler
+   * still running when this aborts, and past `releaseGraceMs`, keeps its claim until the lease lapses (see `releaseUnsettled`); one that stopped is released without
+   * spending the attempt.
+   */
+  readonly releaseSignal?: AbortSignal
+  /** See `releaseSignal`. Default DEFAULT_RELEASE_GRACE_MS. */
+  readonly releaseGraceMs?: number
+  /** Also release the claim of work still running after the grace (default false): see `DispatcherConfig.releaseUnsettled`. */
+  readonly releaseUnsettled?: boolean
   readonly random?: () => number
   /** Optional tracing: a consumer span, child of the span that produced the envelope (its `traceContext`). */
   readonly tracing?: TracingPort
@@ -215,9 +264,10 @@ async function consumeInboxMessageUntraced<T>(args: ConsumeInboxMessageArgs<T>):
   const { envelope, consumer } = args
   if (envelope.eventType !== consumer.eventType) throw new ConfigurationError(`Consumer ${consumer.key} does not handle ${envelope.eventType}, so the delivery is refused. Fix: add a handler for ${envelope.eventType} to the consumer, or route the event elsewhere.`)
   const timeoutMs = boundedLeaseWork(args.leaseMs, args.handleTimeoutMs)
-  if (args.signal?.aborted) return { outcome: "cancelled", record: null }
+  validateReleaseOptions(args)
+  if (args.signal?.aborted || args.releaseSignal?.aborted) return { outcome: "cancelled", record: null }
   const key: InboxKey = { consumerKey: consumer.key, messageId: envelope.messageId, scopeId: envelope.scopeId }
-  const gatedInbox = guardStop(args.inbox, INBOX_IO, args.signal)
+  const gatedInbox = guardStop(args.inbox, INBOX_IO, args.releaseSignal ?? args.signal)
   const observed = await gatedInbox.observe(createInboxRecord(envelope, consumer, (args.now ?? (() => new Date()))()))
   if (observed.state === "processed") return { outcome: "already_processed", record: observed }
   const maxAttempts = consumer.backoff?.maxAttempts ?? consumer.retry.maxAttempts
@@ -226,6 +276,9 @@ async function consumeInboxMessageUntraced<T>(args: ConsumeInboxMessageArgs<T>):
   if (claimed?.state === "dead_lettered") return { outcome: "dead_lettered", record: claimed }
   if (!claimed || !claimed.claim) return { outcome: "not_claimable", record: claimed }
   const fence = inboxClaimFence(claimed)!
+  const release = async (): Promise<{ readonly outcome: DeliveryOutcome; readonly record: InboxRecord }> =>
+    releaseDelivery(claimed, args.inbox.release && (() => args.inbox.release!(key, fence)))
+  if (args.releaseSignal !== undefined && (args.releaseSignal.aborted || args.signal?.aborted)) return release()
   const fail = async (code: string, permanent: boolean): Promise<{ outcome: DeliveryOutcome; record: InboxRecord | null }> => {
     try {
       const record = permanent
@@ -240,13 +293,24 @@ async function consumeInboxMessageUntraced<T>(args: ConsumeInboxMessageArgs<T>):
   // A worker that cannot read this payload version (e.g. mid rolling deploy) backs off
   // so a newer worker can take it; the attempt budget still bounds it.
   if (!consumer.acceptedPayloadVersions.includes(envelope.payloadVersion)) return fail("UNSUPPORTED_PAYLOAD_VERSION", false)
+  let acknowledging: Promise<{ record: InboxRecord; result: T }> | undefined
   try {
-    const acknowledged = await withDeadline(args.signal, timeoutMs, (signal) =>
-      args.inbox.acknowledge(key, fence, (transaction) => args.handle({ envelope, ...(transaction !== undefined ? { transaction } : {}), signal, attempt: claimed.attempt })))
+    const acknowledged = await withDeadline(args.releaseSignal ?? args.signal, timeoutMs, (signal) =>
+      acknowledging = args.inbox.acknowledge(key, fence, (transaction) => args.handle({ envelope, ...(transaction !== undefined ? { transaction } : {}), signal, attempt: claimed.attempt })))
     return { outcome: "processed", record: acknowledged.record, result: acknowledged.result }
   } catch (error) {
     if (error instanceof StaleClaimError) return { outcome: "lease_lost", record: claimed }
-    if (args.signal?.aborted) return { outcome: "cancelled", record: claimed }
+    if (args.releaseSignal?.aborted) {
+      // A handler that commits inside the grace is processed; otherwise the claim is handed back.
+      const settled = acknowledging && await settledWithin(acknowledging, args.releaseGraceMs ?? DEFAULT_RELEASE_GRACE_MS)
+      if (settled?.ok === true) return { outcome: "processed", record: settled.value.record, result: settled.value.result }
+      if (acknowledging !== undefined && settled === undefined && args.releaseUnsettled !== true) {
+        reportUnsettled(args.releaseSignal, { kind: "inbox", id: envelope.messageId, type: consumer.key })
+        return { outcome: "unsettled", record: claimed }
+      }
+      return release()
+    }
+    if (args.releaseSignal === undefined && args.signal?.aborted) return { outcome: "cancelled", record: claimed }
     return fail(failureCode(error), isPermanent(error))
   }
 }

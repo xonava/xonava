@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { describe, expect, it, vi } from "vitest"
 import { ConfigurationError, ValidationError } from "@xonava/core/domain"
 import { resolveAdapterHttpMetadata } from "../frameworkAdapter"
-import { nodeAbortSignal, nodeRequest, readNodeBody, responseHeaders, validateNodeOptions } from "../nodeAdapter"
+import { nodeAbortSignal, mustCloseConnection, nodeRequest, nodeRequestBody, responseHeaders, validateNodeOptions } from "../nodeAdapter"
 import { DEFAULT_MAX_JSON_BODY_BYTES, RequestBodyTooLargeError } from "../requestBody"
 
 class FakeRequest extends EventEmitter {
@@ -14,6 +14,8 @@ class FakeRequest extends EventEmitter {
   destroyed = false
   aborted = false
   resume = vi.fn()
+  pause = vi.fn()
+  complete = false
   socket = Object.assign(new EventEmitter(), { remoteAddress: "10.1.2.3" as string | undefined })
 }
 
@@ -24,6 +26,9 @@ class FakeResponse extends EventEmitter {
 
 const asRequest = (request: FakeRequest) => request as unknown as IncomingMessage
 const asResponse = (response: FakeResponse) => response as unknown as ServerResponse
+const chunked = () => Object.assign(new FakeRequest(), { headers: { "transfer-encoding": "chunked" } })
+const tick = () => new Promise((resolve) => setImmediate(resolve))
+const drain = async (body: Uint8Array | ReadableStream<Uint8Array> | undefined) => body instanceof ReadableStream ? new Uint8Array(await new Response(body).arrayBuffer()) : body
 const listenerTotal = (emitter: EventEmitter) => ["data", "end", "error", "aborted", "close"].reduce((total, event) => total + emitter.listenerCount(event), 0)
 
 describe("node adapter options", () => {
@@ -54,94 +59,119 @@ describe("node adapter options", () => {
 })
 
 describe("node request body", () => {
-  it("returns an already read raw body, within the limit", async () => {
+  it("returns an already read raw body, within the limit", () => {
     const body = Buffer.from("abc")
-    expect(await readNodeBody(asRequest(new FakeRequest()), body, 3)).toBe(body)
-    await expect(readNodeBody(asRequest(new FakeRequest()), body, 2)).rejects.toEqual(new RequestBodyTooLargeError(2))
-    await expect(readNodeBody(asRequest(new FakeRequest()), new Uint8Array(0), 0)).resolves.toBeInstanceOf(Uint8Array)
+    expect(nodeRequestBody(asRequest(new FakeRequest()), body, 3)).toBe(body)
+    expect(() => nodeRequestBody(asRequest(new FakeRequest()), body, 2)).toThrow(new RequestBodyTooLargeError(2))
+    expect(nodeRequestBody(asRequest(new FakeRequest()), new Uint8Array(0), 0)).toBeInstanceOf(Uint8Array)
   })
 
-  it("refuses a body that a parser already turned into something else", async () => {
+  it("refuses a body that a parser already turned into something else", () => {
     for (const parsed of ["text", { a: 1 }, 5, null, [1, 2]]) {
-      await expect(readNodeBody(asRequest(new FakeRequest()), parsed, 10)).rejects.toEqual(new ConfigurationError("HTTP adapters require an unparsed body or a raw Buffer; mount before JSON/text body parsers"))
+      expect(() => nodeRequestBody(asRequest(new FakeRequest()), parsed, 10)).toThrow(new ConfigurationError("HTTP adapters require an unparsed body or a raw Buffer; mount before JSON/text body parsers"))
     }
   })
 
   describe("when the stream already ended", () => {
     const ended = (headers: Record<string, string | undefined>) => Object.assign(new FakeRequest(), { readableEnded: true, headers })
-    it("treats a request that never had a body as empty", async () => {
-      expect(await readNodeBody(asRequest(ended({})), undefined, 10)).toBeUndefined()
-      expect(await readNodeBody(asRequest(ended({ "content-length": "0" })), undefined, 10)).toBeUndefined()
+    it("treats a request that never had a body as empty", () => {
+      expect(nodeRequestBody(asRequest(ended({})), undefined, 10)).toBeUndefined()
+      expect(nodeRequestBody(asRequest(ended({ "content-length": "0" })), undefined, 10)).toBeUndefined()
     })
-    it("refuses a request whose body was consumed", async () => {
+    it("refuses a request whose body was consumed", () => {
       const message = "HTTP request body was consumed before the adapter, so it cannot be read again. Fix: remove body-parsing middleware before the framework handler, or pass the parsed body explicitly."
-      await expect(readNodeBody(asRequest(ended({ "content-length": "5" })), undefined, 10)).rejects.toEqual(new ConfigurationError(message))
-      await expect(readNodeBody(asRequest(ended({ "content-length": "1" })), undefined, 10)).rejects.toEqual(new ConfigurationError(message))
-      await expect(readNodeBody(asRequest(ended({ "transfer-encoding": "chunked" })), undefined, 10)).rejects.toEqual(new ConfigurationError(message))
+      for (const headers of [{ "content-length": "5" }, { "content-length": "1" }, { "transfer-encoding": "chunked" }]) {
+        expect(() => nodeRequestBody(asRequest(ended(headers)), undefined, 10)).toThrow(new ConfigurationError(message))
+      }
     })
   })
 
-  it("refuses a destroyed request", async () => {
-    await expect(readNodeBody(asRequest(Object.assign(new FakeRequest(), { destroyed: true })), undefined, 10)).rejects.toEqual(new Error("HTTP request aborted"))
+  it("refuses a destroyed request", () => {
+    expect(() => nodeRequestBody(asRequest(Object.assign(chunked(), { destroyed: true })), undefined, 10)).toThrow(new Error("HTTP request aborted"))
   })
 
-  it("collects the chunks until the end and removes its listeners", async () => {
-    const request = new FakeRequest()
-    const pending = readNodeBody(asRequest(request), undefined, 10)
+  it("refuses a declared length above the limit without reading", () => {
+    const request = Object.assign(new FakeRequest(), { headers: { "content-length": "11" } })
+    expect(() => nodeRequestBody(asRequest(request), undefined, 10)).toThrow(new RequestBodyTooLargeError(10))
+    expect(listenerTotal(request)).toBe(0)
+  })
+
+  it("has no stream for a request without a body", () => {
+    expect(nodeRequestBody(asRequest(new FakeRequest()), undefined, 10)).toBeUndefined()
+  })
+
+  it("leaves the connection alone until the body is read, then collects the chunks and removes its listeners", async () => {
+    const request = chunked()
+    const body = nodeRequestBody(asRequest(request), undefined, 10)
+    await tick()
+    expect(listenerTotal(request)).toBe(0)
+    expect(request.resume).not.toHaveBeenCalled()
+    const pending = drain(body)
+    await tick()
     expect([request.listenerCount("data"), request.listenerCount("end"), request.listenerCount("error"), request.listenerCount("aborted")]).toEqual([1, 1, 1, 1])
     request.emit("data", Buffer.from("ab"))
+    await tick()
     request.emit("data", Buffer.from("cde"))
     request.emit("end")
-    const body = await pending
-    expect(Buffer.from(body ?? new Uint8Array()).toString()).toBe("abcde")
+    expect(Buffer.from((await pending)!).toString()).toBe("abcde")
     expect(listenerTotal(request)).toBe(0)
-  })
-
-  it("returns nothing for an empty stream", async () => {
-    const request = new FakeRequest()
-    const pending = readNodeBody(asRequest(request), undefined, 10)
-    request.emit("end")
-    expect(await pending).toBeUndefined()
-    expect(listenerTotal(request)).toBe(0)
+    expect(request.pause).toHaveBeenCalledTimes(2)
   })
 
   it("accepts a body of exactly the limit and refuses one byte more, draining the rest", async () => {
-    const exact = new FakeRequest()
-    const accepted = readNodeBody(asRequest(exact), undefined, 5)
+    const exact = chunked()
+    const accepted = drain(nodeRequestBody(asRequest(exact), undefined, 5))
+    await tick()
     exact.emit("data", Buffer.from("abcde"))
     exact.emit("end")
-    expect(Buffer.from((await accepted) ?? new Uint8Array()).toString()).toBe("abcde")
+    expect(Buffer.from((await accepted)!).toString()).toBe("abcde")
 
-    const over = new FakeRequest()
-    const rejected = readNodeBody(asRequest(over), undefined, 5)
+    const over = chunked()
+    const rejected = drain(nodeRequestBody(asRequest(over), undefined, 5)).catch((error: unknown) => error)
+    await tick()
     over.emit("data", Buffer.from("abc"))
+    await tick()
     over.emit("data", Buffer.from("def"))
-    await expect(rejected).rejects.toEqual(new RequestBodyTooLargeError(5))
-    expect(over.resume).toHaveBeenCalledOnce()
+    expect(await rejected).toEqual(new RequestBodyTooLargeError(5))
     expect(listenerTotal(over)).toBe(0)
-    const kept = new FakeRequest()
-    const small = readNodeBody(asRequest(kept), undefined, 5)
-    kept.emit("data", Buffer.from("abc"))
-    kept.emit("end")
-    await small
-    expect(kept.resume).not.toHaveBeenCalled()
   })
 
-  it("rejects with a stream error and removes its listeners", async () => {
-    const request = new FakeRequest()
-    const pending = readNodeBody(asRequest(request), undefined, 10)
-    const failure = new Error("socket reset")
-    request.emit("error", failure)
-    await expect(pending).rejects.toBe(failure)
+  it.each([
+    ["error", new Error("socket reset"), new Error("socket reset")],
+    ["aborted", undefined, new Error("HTTP request aborted")],
+  ])("rejects on %s and removes its listeners", async (event, emitted, expected) => {
+    const request = chunked()
+    const pending = drain(nodeRequestBody(asRequest(request), undefined, 10)).catch((error: unknown) => error)
+    await tick()
+    request.emit(event, emitted)
+    expect(await pending).toEqual(expected)
     expect(listenerTotal(request)).toBe(0)
   })
 
-  it("rejects when the client aborts and removes its listeners", async () => {
-    const request = new FakeRequest()
-    const pending = readNodeBody(asRequest(request), undefined, 10)
-    request.emit("aborted")
-    await expect(pending).rejects.toEqual(new Error("HTTP request aborted"))
+  it("rejects a read that starts after the client went away", async () => {
+    const request = chunked()
+    const body = nodeRequestBody(asRequest(request), undefined, 10)
+    request.destroyed = true
+    await expect(drain(body)).rejects.toEqual(new Error("HTTP request aborted"))
+  })
+
+  it("stops listening when the reader cancels", async () => {
+    const request = chunked()
+    const reader = (nodeRequestBody(asRequest(request), undefined, 10) as ReadableStream<Uint8Array>).getReader()
+    void reader.read()
+    await tick()
+    await reader.cancel()
     expect(listenerTotal(request)).toBe(0)
+  })
+
+  it.each([
+    [{ "content-length": "65536" }, false, false],
+    [{ "content-length": "65537" }, false, true],
+    [{ "transfer-encoding": "chunked" }, false, true],
+    [{ "transfer-encoding": "chunked" }, true, false],
+    [{}, false, false],
+  ])("closes the connection only for a large or unbounded unread body: %o complete=%s", (headers, complete, expected) => {
+    expect(mustCloseConnection(asRequest(Object.assign(new FakeRequest(), { headers, complete })))).toBe(expected)
   })
 })
 

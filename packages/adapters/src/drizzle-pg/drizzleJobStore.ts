@@ -21,8 +21,11 @@ import type {
   StoredJob,
   JobTransitionResult,
 } from "@xonava/core/execution"
+import { claimFairly, fairClaim, FairClaimCursors, validateJobClaimFairness, type FairClaimDriver, type FairGroup } from "@xonava/core/execution"
+import { groupPriorities, openJobs, tenantPairs } from "../drizzle-shared/fairWalk"
 import { REQUEUEABLE_JOB_STATUSES, validateJobList, type JobAdminPort, type JobPage, type ListJobsArgs, type RequeueJobArgs } from "@xonava/core/execution"
 import { pageFromRows } from "@xonava/core/domain"
+import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import { TERMINAL_JOB_STATUSES, validateJobPrune, type JobPruneRequest, type JobPruneResult, type JobRetentionPort } from "@xonava/core/execution"
 import { assertRequesterCanEnqueueScope, assertJobScopeCanEnqueue, assertDurableJob, assertDurableIdentifier, requesterJobScope, requesterTenantId, scheduleCorrelationId, CorruptJobMetadataError, JobIdempotencyConflictError } from "@xonava/core/execution"
 import { buildJobFingerprintInput, decodeStoredJobMaxAttempts, encodeStoredJobMaxAttempts, fingerprintJob, jobFingerprintMatches } from "@xonava/core/execution"
@@ -69,6 +72,11 @@ function parseMetadata(raw: unknown): Record<string, unknown> | null {
  */
 function pgText(value: string): string {
   return value.includes("\u0000") ? value.replaceAll("\u0000", "\uFFFD") : value
+}
+
+/** The order a claim hands its jobs back in: the claim order of the queue. */
+function byClaimOrder(left: StoredJob, right: StoredJob): number {
+  return left.priority - right.priority || left.runAt.getTime() - right.runAt.getTime() || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
 }
 
 /** Most exhausted expired leases dead-lettered by one claimDue call; the rest wait for the next call. */
@@ -192,9 +200,11 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
 
   /** Reserve/start is always on; terminal history is atomic exactly when `executionHistory` is "required". */
   get capabilities(): JobStoreCapabilities {
-    return { reserveStart: true, atomicTerminalHistory: this.executionHistory === "required" }
+    return { reserveStart: true, atomicTerminalHistory: this.executionHistory === "required", tenantFairness: true }
   }
 
+  /** Where each dispatcher's tenant ring stands (fair claims only). */
+  private readonly fairCursors = new FairClaimCursors()
   private readonly jobsTable: AnyPgTable
   private readonly executionsTable: AnyPgTable
   private readonly executionHistory: "best_effort" | "required"
@@ -366,9 +376,9 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
   async claimDue(args: ClaimDueJobsArgs): Promise<StoredJob[]> {
     assertDurableIdentifier(args.workerId, "workerId", 100)
     if (!Number.isSafeInteger(args.limit) || args.limit <= 0) return []
+    if (args.fairness !== undefined) return this.claimFairDue(args)
     const j = this.jobs
     const now = args.now ?? new Date()
-    const leaseExpiresAt = sql`now() + (${args.leaseDurationMs} * interval '1 millisecond')`
     const requesterScope = this.requesterFilters(args.requester)
     const scope = requesterScope.length > 0 ? and(...requesterScope) : undefined
     const needAuthority = args.requireAuthority === true
@@ -376,6 +386,31 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
 
     await this.deadLetterExhaustedLeases(scope)
 
+    const { due, noRunningSibling, eligibleIn } = this.claimParts(needAuthority, now, scope)
+    const eligible = eligibleIn(undefined)
+    // Row locks with SKIP LOCKED let concurrent claimers take disjoint batches.
+    // ARRAY(subquery) is an uncorrelated InitPlan, so the locking LIMIT runs
+    // exactly once (an IN-subquery may be rescanned and over-claim).
+    const candidates = sql`SELECT ${j.id!} FROM ${this.jobsTable} WHERE ${eligible} ORDER BY ${j.priority!} ASC, ${j.runAt!} ASC, ${j.id!} ASC LIMIT ${args.limit} FOR UPDATE SKIP LOCKED`
+    const claimed = await this.db.update(this.jobsTable).set(this.reservation(args)).where(and(sql`${j.id!} = ANY(ARRAY(${candidates}))`, due, ...(scope ? [scope] : []), noRunningSibling)).returning<Record<string, unknown>>()
+    return claimed.map((row) => toStoredJob(row)).sort(byClaimOrder)
+  }
+
+  /** What a claim writes to a job it takes: a reservation, with a fresh token and a lease on the database clock. */
+  private reservation(args: ClaimDueJobsArgs) {
+    return {
+      status: "running", leaseOwner: args.workerId, claimToken: sql`gen_random_uuid()::text`, leaseExpiresAt: sql`now() + (${args.leaseDurationMs} * interval '1 millisecond')`,
+      // Reserve only: the attempt counts at `start`, which also stamps startedAt.
+      startedAt: null, nextAttemptAt: null,
+    }
+  }
+
+  /**
+   * The conditions of a claim, shared by the plain and the fair claim: what is due, that a job has no running partition sibling, and that it is
+   * the head of its partition. `eligibleIn(group)` is all of them with the requester's scope and, for a fair claim, one fairness group.
+   */
+  private claimParts(needAuthority: boolean, now: Date, scope: SQL | undefined) {
+    const j = this.jobs
     const due = and(or(
       and(inArray(j.status!, ["pending", "retrying"]), lt(j.attempts!, j.maxAttempts!), lte(j.nextAttemptAt ?? j.runAt!, now)),
       and(eq(j.status!, "running"), lt(j.attempts!, j.maxAttempts!), lt(j.leaseExpiresAt!, sql`now()`)),
@@ -390,17 +425,90 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     // neither fill the LIMIT nor have two of its jobs claimed in one batch.
     const isPartitionHead = sql`(${j.partitionKey!} IS NULL OR NOT EXISTS (SELECT 1 FROM ${this.jobsTable} ahead WHERE ${this.samePartition("ahead")} AND ${dueFor("ahead")}
       AND (${this.aliased("ahead", j.priority!)}, ${this.aliased("ahead", j.runAt!)}, ${this.aliased("ahead", j.id!)}) < (${j.priority!}, ${j.runAt!}, ${j.id!})))`
-    const eligible = and(due, ...(scope ? [scope] : []), noRunningSibling, isPartitionHead)
-    // Row locks with SKIP LOCKED let concurrent claimers take disjoint batches.
-    // ARRAY(subquery) is an uncorrelated InitPlan, so the locking LIMIT runs
-    // exactly once (an IN-subquery may be rescanned and over-claim).
-    const candidates = sql`SELECT ${j.id!} FROM ${this.jobsTable} WHERE ${eligible} ORDER BY ${j.priority!} ASC, ${j.runAt!} ASC, ${j.id!} ASC LIMIT ${args.limit} FOR UPDATE SKIP LOCKED`
-    const claimed = await this.db.update(this.jobsTable).set({
-      status: "running", leaseOwner: args.workerId, claimToken: sql`gen_random_uuid()::text`, leaseExpiresAt,
-      // Reserve only: the attempt counts at `start`, which also stamps startedAt.
-      startedAt: null, nextAttemptAt: null,
-    }).where(and(sql`${j.id!} = ANY(ARRAY(${candidates}))`, due, ...(scope ? [scope] : []), noRunningSibling)).returning<Record<string, unknown>>()
-    return claimed.map((row) => toStoredJob(row)).sort((left, right) => left.priority - right.priority || left.runAt.getTime() - right.runAt.getTime() || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+    const eligibleIn = (group: SQL | undefined) => and(due, ...(scope ? [scope] : []), ...(group ? [group] : []), noRunningSibling, isPartitionHead)
+    return { due, noRunningSibling, eligibleIn }
+  }
+
+  /**
+   * The fair claim (opt-in): the slots are shared across the tenants that have due work (`fairClaim`), each tenant's share claimed by the plain
+   * claim's own statement narrowed to that tenant, so order, partition heads, authority and leases are exactly the plain claim's. With
+   * `maxRunningPerTenant` the whole claim runs in one transaction that holds a try-lock per tenant (a tenant another dispatcher is serving is
+   * skipped), counts the tenant's live running jobs under that lock and never claims past the limit; locks are released at commit.
+   */
+  private async claimFairDue(args: ClaimDueJobsArgs): Promise<StoredJob[]> {
+    const fairness = validateJobClaimFairness(args.fairness, args.requester)
+    const j = this.jobs
+    const needAuthority = args.requireAuthority === true
+    if (needAuthority) assertAuthorityColumn(Boolean(j.authority), "Job store column map")
+    const cap = fairness.maxRunningPerTenant
+    if (cap !== undefined && (typeof this.db.transaction !== "function" || typeof this.db.execute !== "function")) {
+      throw new ConfigurationError("fairness.maxRunningPerTenant needs a session with transaction and execute (createPgSession provides both), because the limit is counted under a lock. Fix: build the job store over createPgSession(db).")
+    }
+    const scope = this.claimScope(args.requester, fairness.reach)
+    await this.deadLetterExhaustedLeases(scope)
+    return claimFairly(this.fairCursors, args, (options) => cap === undefined
+      ? fairClaim(this.fairDriver(this.db, args, scope, cap), options)
+      : this.db.transaction!((db) => fairClaim(this.fairDriver(db, args, scope, cap), options)))
+  }
+
+  /** The rows a requester's claim or probe covers: its own scope, or with `reach: "all-tenants"` (a system requester only) system and tenant jobs. */
+  private claimScope(requester: ClaimDueJobsArgs["requester"], reach: "all-tenants" | undefined): SQL | undefined {
+    return reach === "all-tenants" ? inArray(this.jobs.scope!, ["system", "tenant"]) : and(...this.requesterFilters(requester))
+  }
+
+  private fairDriver(db: DrizzleSessionLike, args: ClaimDueJobsArgs, scope: SQL | undefined, cap: number | undefined): FairClaimDriver {
+    const j = this.jobs
+    const { due, noRunningSibling, eligibleIn } = this.claimParts(args.requireAuthority === true, args.now ?? new Date(), scope)
+    /** Slots a tenant may still take under the limit, counted once under its lock and reduced by what this claim takes. */
+    const room = new Map<string, number>()
+    const now = args.now ?? new Date()
+    const table = this.jobsTable
+    const columns = { tenantId: j.tenantId!, priority: j.priority!, status: j.status! }
+    /** What a fair claim may take: the plain claim's conditions, and nothing before its `run_at`, so that future jobs are never read. */
+    const takeable = (group: SQL | undefined) => and(openJobs(columns), eligibleIn(group), lte(j.runAt!, now))
+    const only = args.requester.scope === "tenant" ? args.requester.tenantId : undefined
+    const driver: FairClaimDriver = {
+      dueTenants: async (after, through, count) => {
+        // A platform requester has no tenant's jobs.
+        if (args.requester.scope === "platform") return []
+        const walk = tenantPairs(table, columns, { ...(after === undefined ? {} : { after }), ...(through === undefined ? {} : { through }), ...(only === undefined ? {} : { only }) })
+        const found = await db.select({ t: sql<string>`due_walk.t` }).from(walk as never)
+          .where(sql`due_walk.p IS NOT NULL AND EXISTS (SELECT 1 FROM ${table} WHERE ${takeable(and(sql`${j.tenantId!} = due_walk.t`, sql`${j.priority!} = due_walk.p`))})`).limit(count) as { t: string }[]
+        return found.map((row) => row.t)
+      },
+      nextPriority: async (group, after) => {
+        const walk = groupPriorities(table, columns, this.tenantFilter(group), after)
+        const found = await db.select({ p: sql<number>`due_walk.p` }).from(walk as never)
+          .where(sql`due_walk.p IS NOT NULL AND EXISTS (SELECT 1 FROM ${table} WHERE ${takeable(and(this.tenantFilter(group), sql`${j.priority!} = due_walk.p`))})`).limit(1) as { p: number | string }[]
+        return found[0] === undefined ? undefined : Number(found[0].p)
+      },
+      claimPriority: async (group, priority, quota) => {
+        const candidates = sql`SELECT ${j.id!} FROM ${table} WHERE ${takeable(and(this.tenantFilter(group), eq(j.priority!, priority)))} ORDER BY ${j.priority!} ASC, ${j.runAt!} ASC, ${j.id!} ASC LIMIT ${quota} FOR UPDATE SKIP LOCKED`
+        const rows = await db.update(table).set(this.reservation(args)).where(and(sql`${j.id!} = ANY(ARRAY(${candidates}))`, due, ...(scope ? [scope] : []), noRunningSibling)).returning<Record<string, unknown>>()
+        if (group !== null && cap !== undefined) room.set(group, (room.get(group) ?? 0) - rows.length)
+        return rows.map((row) => toStoredJob(row)).sort(byClaimOrder)
+      },
+      ...(cap === undefined ? {} : { room: (group: FairGroup) => group === null ? Number.MAX_SAFE_INTEGER : room.get(group) ?? 0 }),
+    }
+    if (cap === undefined) return driver
+    return {
+      ...driver,
+      prepare: async (groups) => {
+        const usable: FairGroup[] = []
+        for (const group of groups) {
+          if (group === null) { usable.push(group); continue }
+          // A try-lock, so two dispatchers never wait for each other (no deadlock); a tenant another dispatcher holds is being served.
+          const locked = await db.execute!(sql`SELECT pg_try_advisory_xact_lock(hashtextextended(${`xonava:job-tenant:${group}`}, 0)) AS locked`)
+          if (locked[0]?.locked !== true) continue
+          const running = await db.select({ n: sql<string>`count(*)` }).from(this.jobsTable)
+            .where(and(eq(j.scope!, "tenant"), eq(j.tenantId!, group), eq(j.status!, "running"), gt(j.leaseExpiresAt!, sql`now()`))).limit(1) as { n: string }[]
+          const free = cap - Number(running[0]?.n ?? 0)
+          room.set(group, free)
+          if (free > 0) usable.push(group)
+        }
+        return usable
+      },
+    }
   }
 
   /**
@@ -462,6 +570,20 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     return getAffectedRows(result) > 0
   }
 
+  /** The jobs a prune selects: terminal, completed longer ago than the window by the database clock. The prune and its dry-run count both use it. */
+  private expiredJobs(completedTtlMs: number) {
+    return and(inArray(this.jobs.status!, [...TERMINAL_JOB_STATUSES]), sql`${this.jobs.completedAt!} < now() - (${completedTtlMs} * interval '1 millisecond')`)
+  }
+
+  /** Dry run: how many jobs `prune` would select now (its own condition), at most `cap`; reads only, takes no lock. */
+  async countPrunable(request: JobPruneRequest & PruneCountRequest): Promise<PruneCount> {
+    const { completedTtlMs } = validateJobPrune(request)
+    const id = this.jobs.id!
+    // The bound sits inside ARRAY(...) exactly as in `prune`, so the count reads at most `cap` rows however large the backlog is.
+    const [row] = await this.db.select({ n: sql<number>`count(*)::int` }).from(this.jobsTable).where(sql`${id} = ANY(ARRAY(SELECT ${id} FROM ${this.jobsTable} WHERE ${this.expiredJobs(completedTtlMs)} LIMIT ${request.cap}))`).limit(1) as Array<{ n: unknown }>
+    return pruneCountOf(Number(row?.n), request.cap)
+  }
+
   /**
    * Deletes up to `limit` terminal jobs whose `completedAt` is older than `completedTtlMs` by the database clock, then
    * their execution history. Jobs go first: a crash in between leaves only history rows without a job, which the
@@ -470,7 +592,7 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
   async prune(request: JobPruneRequest): Promise<JobPruneResult> {
     const { completedTtlMs, limit } = validateJobPrune(request)
     const id = this.jobs.id!
-    const expired = and(inArray(this.jobs.status!, [...TERMINAL_JOB_STATUSES]), sql`${this.jobs.completedAt!} < now() - (${completedTtlMs} * interval '1 millisecond')`)
+    const expired = this.expiredJobs(completedTtlMs)
     const removed = await this.db.delete(this.jobsTable)
       .where(sql`${id} = ANY(ARRAY(SELECT ${id} FROM ${this.jobsTable} WHERE ${expired} LIMIT ${limit} FOR UPDATE SKIP LOCKED)) AND ${expired}`)
       .returning<{ id: string }>({ id })
@@ -591,10 +713,11 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     return getAffectedRows(result) > 0 ? { applied: true } : { applied: false, reason: "INVALID_STATE" }
   }
 
-  async countWithoutAuthority(args: { requester: GetJobByIdArgs["requester"] }): Promise<number> {
+  async countWithoutAuthority(args: { requester: GetJobByIdArgs["requester"]; reach?: "all-tenants" }): Promise<number> {
+    const reach = args.reach === undefined ? undefined : validateJobClaimFairness({ reach: args.reach }, args.requester).reach
     if (!this.jobs.authority) return 0
     // Bounded: the inner SELECT stops after AUTHORITY_GAP_PROBE_LIMIT rows, so the cost does not grow with the backlog.
-    const waiting = and(inArray(this.jobs.status!, ["pending", "retrying"]), isNull(this.jobs.authority), ...this.requesterFilters(args.requester))
+    const waiting = and(inArray(this.jobs.status!, ["pending", "retrying"]), isNull(this.jobs.authority), this.claimScope(args.requester, reach))
     const rows = await this.db.select({ waiting: sql<number>`count(*)` }).from(this.jobsTable).where(sql`${this.jobs.id!} IN (SELECT ${this.jobs.id!} FROM ${this.jobsTable} WHERE ${waiting} LIMIT ${AUTHORITY_GAP_PROBE_LIMIT})`).limit(1)
     return Number((rows[0] as { waiting?: unknown } | undefined)?.waiting ?? 0)
   }

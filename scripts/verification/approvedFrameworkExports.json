@@ -10,6 +10,7 @@
       "./business-calendar",
       "./cache",
       "./domain",
+      "./encryption",
       "./entity",
       "./events",
       "./execution",
@@ -57,10 +58,12 @@
       "./migrate",
       "./mysql-certificate",
       "./next",
+      "./node",
       "./openapi",
       "./openfeature",
       "./opentelemetry",
       "./pg-certificate",
+      "./secrets",
       "./server",
       "./storage"
     ]

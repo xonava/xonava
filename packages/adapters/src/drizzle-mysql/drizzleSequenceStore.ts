@@ -1,3 +1,4 @@
+import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import type { ExecutionScopeId } from "@xonava/core/domain"
 import { validateSequencePrune, type SequencePruneRequest, type SequencePruneResult, type SequenceRetentionPort, type SequenceStore } from "@xonava/core/sequence"
 import { isMySqlDeadlock } from "./mysqlUtils"
@@ -48,6 +49,12 @@ export class DrizzleMySqlSequenceStore implements SequenceStore, SequenceRetenti
    * Deletes up to `limit` counter rows of `name` whose period sorts before `beforePeriod` (the column is `ascii_bin`, so this is byte order, and the periods of one
    * sequence are fixed width). MySQL cannot LIMIT a multi-table DELETE, so the keys come from a derived table; the statement is idempotent, and overlapping prunes can deadlock, so it is repeated.
    */
+  /** Dry run: how many counter rows `prune` would select now (this name, earlier periods), at most `cap`; reads only. */
+  async countPrunable(request: SequencePruneRequest & PruneCountRequest): Promise<PruneCount> {
+    const { name, beforePeriod } = validateSequencePrune(request)
+    const [result] = await this.connection.query(`SELECT COUNT(*) n FROM (SELECT 1 FROM ${this.t.sequences} q WHERE q.name = ? AND q.period < ? LIMIT ?) selected`, [name, beforePeriod, request.cap])
+    return pruneCountOf(Number((result as Array<{ n?: unknown }>)[0]?.n), request.cap)
+  }
   async prune(request: SequencePruneRequest): Promise<SequencePruneResult> {
     const { name, beforePeriod, limit } = validateSequencePrune(request)
     const sql = `DELETE s FROM ${this.t.sequences} s JOIN (SELECT scope_hash, name, period FROM (SELECT q.scope_hash, q.name, q.period FROM ${this.t.sequences} q WHERE q.name = ? AND q.period < ? LIMIT ?) picked) d ON s.scope_hash = d.scope_hash AND s.name = d.name AND s.period = d.period`

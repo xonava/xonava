@@ -48,11 +48,14 @@ export function defineAbacPushdownSuite(label: string, driver: AbacPushdownDrive
       it(`answers byte for byte like a full read: ${scenario.name}`, async () => {
         const full = build(scenario, "full")
         const pushed = build(scenario, "pushdown")
+        // 0.10 makes pushdown the default: an entity that declares nothing must answer the whole matrix like the 0.9 full read.
+        const byDefault = build(scenario, undefined)
         let compared = 0
         for (const path of [...listPaths(), "/docs?pageSize=5&include=author&fields=id,authorId,title", "/docs?pageSize=5&include=author", "/docs?pageSize=5&include=author&fields=id,title"]) {
           const expected = await answer(await full.list(path))
           const actual = await answer(await pushed.list(path))
           expect(actual, path).toEqual(expected)
+          expect(await answer(await byDefault.list(path)), `default: ${path}`).toEqual(expected)
           compared += 1
         }
         expect(compared).toBeGreaterThan(80)
@@ -82,11 +85,16 @@ export function defineAbacPushdownSuite(label: string, driver: AbacPushdownDrive
       expect(everything).toHaveLength(1)
       expect(everything[0]).toContain(docColumns("body"))
 
+      // The default (option absent) is pushdown: the same select as the explicit option. "full" restores the 0.9 read of every column.
       const unset = build(masked, undefined)
       expect((await unset.list("/docs?pageSize=5&fields=id,title")).status).toBe(200)
-      const unchanged = selectedColumns(driver.drainSql(), "pd_doc")
-      expect(unchanged[0]).toContain(docColumns("body"))
-      expect(unchanged[0]).toContain(docColumns("secret"))
+      const byDefault = selectedColumns(driver.drainSql(), "pd_doc")
+      expect([...byDefault[0]!].sort()).toEqual([...narrowLists[0]!].sort())
+      const full = build(masked, "full")
+      expect((await full.list("/docs?pageSize=5&fields=id,title")).status).toBe(200)
+      const everyColumn = selectedColumns(driver.drainSql(), "pd_doc")
+      expect(everyColumn[0]).toContain(docColumns("body"))
+      expect(everyColumn[0]).toContain(docColumns("secret"))
     })
 
     it("hands the repository the narrowed field list, and the full row when a dependency is unresolved (a hook that declares no reads)", async () => {

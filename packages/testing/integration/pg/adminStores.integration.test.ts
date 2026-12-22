@@ -5,10 +5,12 @@ import { getTableColumns } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/node-postgres"
 import { pgSchema, text, timestamp } from "drizzle-orm/pg-core"
 import type { OutboxDeliveryKey, OutboxDeliveryRecord } from "@xonava/core/events"
-import { DrizzlePgJobProgressStore, DrizzlePgWorkflowStore, PgAtomicRecordBackend, bindPgAdminPorts, createDrizzleAuditSinkFactory, createDrizzleJobStore, createDrizzlePersistenceProvider, createDrizzlePgOutboxStore, createPgSession, type DrizzleJobStore } from "@xonava/adapters/drizzle-pg"
+import { DrizzlePgJobProgressStore, DrizzlePgSequenceStore, DrizzlePgTemporalHistoryStore, DrizzlePgWorkflowStore, PgAtomicRecordBackend, bindPgAdminPorts, createDrizzleAuditSinkFactory, createDrizzleJobStore, createDrizzlePersistenceProvider, createDrizzlePgOutboxStore, createPgSession, type DrizzleJobStore } from "@xonava/adapters/drizzle-pg"
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
 import { pgCertificationUrl } from "./database.js"
+import { defineDryRunCountScenarios } from "../shared/dryRunCounts.js"
+import { defineRetentionAdminScenarios } from "../shared/retentionAdmin.js"
 import { defineWorkflowPinningScenarios, pinningRegistry } from "../shared/workflowPinning.js"
 import { defineAdminAtomicityScenarios, defineAdminConcurrencyScenarios, defineJobAdminScenarios, defineOutboxAdminScenarios, defineWorkflowAdminScenarios, type AdminEnvironmentDriver } from "../shared/adminStores.js"
 
@@ -33,7 +35,7 @@ describe("PostgreSQL operator actions on the real stores", () => {
     auditRows: async (action) => Number((await pool.query(`SELECT count(*) AS n FROM ${SCHEMA}.admin_audit WHERE action = $1`, [action])).rows[0].n),
   }
   const jobPorts = bindPgAdminPorts(({ session, pool: joined }) => { const store = createDrizzleJobStore(session, jobConfig) as never as DrizzleJobStore; return { store, admin: store, retention: store, progressRetention: new DrizzlePgJobProgressStore(joined as never, { schema: SCHEMA }) } as never })
-  const workflowPorts = bindPgAdminPorts(({ pool: joined }) => { const store = new DrizzlePgWorkflowStore(joined as never, { schema: SCHEMA }); return { store, admin: store, signalRetention: store, registry: pinningRegistry() } })
+  const workflowPorts = bindPgAdminPorts(({ pool: joined }) => { const store = new DrizzlePgWorkflowStore(joined as never, { schema: SCHEMA }); return { store, admin: store, signalRetention: store, instanceRetention: store, registry: pinningRegistry() } })
   const outboxPorts = bindPgAdminPorts(({ pool: joined }) => { const store = createDrizzlePgOutboxStore(new PgAtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ pool: joined as never, table: `${SCHEMA}.outbox_delivery_records`, encodeKey: (key) => `${key.scopeId}:${key.messageId}` })); return { store, admin: store, retention: store } })
   beforeAll(async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await applyShippedPgMigrations(pool, SCHEMA)
@@ -48,6 +50,22 @@ describe("PostgreSQL operator actions on the real stores", () => {
   defineWorkflowAdminScenarios(workflowsDriver)
   defineWorkflowPinningScenarios(workflowsDriver)
   defineOutboxAdminScenarios(outboxDriver)
+  const temporalPorts = bindPgAdminPorts(({ pool: joined }) => ({ retention: new DrizzlePgTemporalHistoryStore(joined as never, SCHEMA) }))
+  const sequencePorts = bindPgAdminPorts(({ pool: joined }) => ({ retention: new DrizzlePgSequenceStore(joined as never, SCHEMA), definitions: [{ name: "invoice", reset: "month", timeZone: "UTC", periodFormat: "iso" }] as never }))
+  defineRetentionAdminScenarios({
+    label: "postgres", env,
+    workflows: { store: workflowStore, ports: workflowPorts, reset: workflowsDriver.reset, age: async (ids, days) => { await pool.query(`UPDATE ${SCHEMA}.workflows SET updated_at = now() - ($2 * interval '1 day') WHERE id = ANY($1)`, [ids, days]) }, ids: async () => (await pool.query(`SELECT id FROM ${SCHEMA}.workflows`)).rows.map((row) => String(row.id)) },
+    temporal: temporalPorts,
+    sequence: { ports: sequencePorts, seed: async (periods) => { await pool.query(`DELETE FROM ${SCHEMA}.sequences`); for (const period of periods) await pool.query(`INSERT INTO ${SCHEMA}.sequences(scope_id, name, period, value) VALUES ('s', 'invoice', $1, 1)`, [period]) }, periods: async () => (await pool.query(`SELECT period FROM ${SCHEMA}.sequences WHERE name = 'invoice' ORDER BY period`)).rows.map((row) => String(row.period)) },
+  })
+  defineDryRunCountScenarios({
+    label: "postgres", env, jobs: jobsDriver, outbox: outboxDriver, workflows: workflowsDriver,
+    temporal: { ports: temporalPorts, store: new DrizzlePgTemporalHistoryStore(pool as never, SCHEMA) as never, reset: async () => { await pool.query(`TRUNCATE ${SCHEMA}.temporal_snapshots, ${SCHEMA}.temporal_revisions, ${SCHEMA}.temporal_heads`) } },
+    sequence: { ports: sequencePorts, seed: async (periods) => { await pool.query(`DELETE FROM ${SCHEMA}.sequences`); for (const period of periods) await pool.query(`INSERT INTO ${SCHEMA}.sequences(scope_id, name, period, value) VALUES ('s', 'invoice', $1, 1)`, [period]) } },
+    rows: async (table) => Number((await pool.query(`SELECT count(*) AS n FROM ${SCHEMA}.${table}`)).rows[0].n),
+    seedOrphanProgress: async () => { for (const id of ["ghost-1", "ghost-2", "ghost-3"]) await pool.query(`INSERT INTO ${SCHEMA}.job_progress(job_id, attempt, sequence, updated_at) VALUES ($1, 1, 1, now())`, [id]) },
+    ageWorkflows: async (days) => { await pool.query(`UPDATE ${SCHEMA}.workflow_signals SET closed_at = now() - ($1 * interval '1 day') WHERE closed_at IS NOT NULL`, [days]); await pool.query(`UPDATE ${SCHEMA}.workflows SET updated_at = now() - ($1 * interval '1 day') WHERE id <> 'live'`, [days]) },
+  })
   defineAdminAtomicityScenarios({ label: "postgres", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
   defineAdminConcurrencyScenarios({ label: "postgres", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
   describe("the pool shim", () => {

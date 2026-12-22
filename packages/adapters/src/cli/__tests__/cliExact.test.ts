@@ -27,31 +27,43 @@ describe("usage text", () => {
         --json               One JSON document on stdout instead of text
         --timeout <duration> Deadline of the action, such as 30s or 5m (default: the config's defaultTimeoutMs, else 60s)
         --yes                Confirms an action that changes or deletes data (required for every command marked [confirm])
-        --dry-run            migrate apply only: report what would be applied and change nothing (no --yes needed)
+        --dry-run            migrate apply and every prune: report what would run (a prune: how many rows it would delete, 10,000 or more at most) and change nothing (no --yes needed)
 
       Commands:
         jobs list                    List jobs, newest first
         jobs get <job-id>            Show one job
         jobs retry <job-id>          Requeue a failed or dead-lettered job [confirm]
         jobs cancel <job-id>         Cancel a job that has not finished [confirm]
-        jobs prune                   Delete finished jobs older than a window [confirm]
-        jobs prune-progress          Delete job progress rows of finished jobs [confirm]
+        jobs prune                   Delete finished jobs older than a window [confirm unless --dry-run]
+        jobs prune-progress          Delete job progress rows of finished jobs [confirm unless --dry-run]
         workflows list               List workflow instances
         workflows get <instance-id>  Show one workflow instance
         workflows retry <instance-id> Retry the compensation of a compensation_failed instance [confirm]
         workflows cancel <instance-id> Cancel a workflow instance [confirm]
         workflows migrate <instance-id> Move an instance to a newer definition version through its upcasters [confirm]
-        workflows prune-signals      Delete settled signal receipts [confirm]
+        workflows prune-instances    Delete finished workflow instances older than a window, children first [confirm unless --dry-run]
+        workflows prune-signals      Delete settled signal receipts [confirm unless --dry-run]
         outbox list                  List outbox deliveries
         outbox get <message-id>      Show one outbox delivery
         outbox retry <message-id>    Requeue a dead-lettered delivery [confirm]
-        outbox prune                 Delete published delivery records older than a window [confirm]
-        outbox prune-table           Delete delivered rows of the outbox table [confirm]
+        outbox prune                 Delete published delivery records older than a window [confirm unless --dry-run]
+        outbox prune-table           Delete delivered rows of the outbox table [confirm unless --dry-run]
+        temporal prune               Delete temporal history that a snapshot older than the window makes unreachable [confirm unless --dry-run]
+        sequence prune <name>        Delete the closed periods of a resetting sequence, keeping the last periods [confirm unless --dry-run]
         migrate status               List the framework's schema migrations and which are applied
         migrate apply                Apply the missing framework schema migrations, in order [confirm unless --dry-run]
+        audit activate               Turn audit protection on once: seal the records already in the table and write the signed activation record (run when every writer has the sealer)
+        audit link                   Link sealed audit records into their chains (read-write; safe to run from several processes)
+        audit verify                 Verify the audit chains; --anchors <file> also detects deleted newest records (read-only)
+        audit checkpoint             Append a signed checkpoint of every chain to the --anchors <file>
+        audit export                 Write a signed export of the audit chains to --out <file> (stdout when omitted)
+        rls sql                      Print the PostgreSQL row level security script generated from the current policies (changes nothing)
+        rls diff                     Compare the database with that script; exit 9 when they differ
         doctor                       Check the project's wiring: database, framework schema, provider capabilities, adapters (read-only)
+        explain                      Plan the project's declared queries and flag full scans with the index that would fix them (read-only; --min-rows <n>)
+        openapi diff <base> <next>   Compare two OpenAPI JSON documents; exit 9 when the next one breaks a client (needs no --config)
 
-      Exit codes: 0 ok, 1 failure, 2 usage or validation, 3 denied, 4 not found, 5 not applied or conflict, 6 configuration, 7 timeout, 8 committed but failed, 130 interrupted"
+      Exit codes: 0 ok, 1 failure, 2 usage or validation, 3 denied, 4 not found, 5 not applied or conflict, 6 configuration, 7 timeout, 8 committed but failed, 9 findings (full scans, breaking changes), 130 interrupted"
     `)
   })
 })

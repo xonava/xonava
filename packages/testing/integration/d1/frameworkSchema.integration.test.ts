@@ -116,7 +116,7 @@ describe("D1 framework schema matches the shipped reference migrations", () => {
     const catalog = await catalogShapes(db)
     const drizzle = drizzleShapes(Object.values(createD1FrameworkSchema()))
     expectSameTables(catalog, drizzle)
-    expect(Object.keys(drizzle)).toHaveLength(19)
+    expect(Object.keys(drizzle)).toHaveLength(20)
     // Tables, columns, types, nullability and primary keys: the shipped comparison, the one implementation.
     await expect(assertD1FrameworkSchemaColumns(db)).resolves.toBeUndefined()
   })
