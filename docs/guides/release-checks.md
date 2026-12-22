@@ -13,6 +13,7 @@ A green unit and interface suite shows shape, not provider behaviour. A release 
   - `verify:architecture`: no import cycles, no orphaned modules, no removed legacy names, standalone bundles for the independent capabilities, and one canonical JSON implementation. `verify:ownership` rejects generic module owners such as `utils` or `misc`.
   - `verify:fixtures`: the test fixtures, the published migrations and the conformance vectors agree, and no consumer code leaks into the framework-owned fixtures.
   - `verify:core-purity`: `@xonava/core` stays dependency-free (no runtime package or Node imports, no Node globals, no dependencies).
+  - `verify:toolchain`: `package.json` declares the one npm version (`packageManager`), and every workflow job that runs npm or node installs it through `.github/actions/setup-toolchain` instead of naming a version. CI, the release check and publish therefore refuse the same lockfile.
   - `verify:hardening`: the repository-wide hardening rules.
 - `npm run verify:isolation` runs the D1 integration, conformance, race and crash suites to show that the framework works without any consumer application. It is slow, so it is not part of `verify`.
 - `npm run bench` compares hot-path benchmarks with `benchmarks/baseline.json`; `npm run bench:update-baseline` rewrites it after a reviewed change.
@@ -57,7 +58,7 @@ The indexes the list scenarios need are the application's own (`(grp, seq, id)` 
 
 ### Comparing releases
 
-`FRAMEWORK_TEST_PG_URL=... npm run bench:compare` installs a published release (`--baseline`, default 0.8.3) next to the built workspace and runs the same list, get, update, dispatch-tick and prune-batch workloads against the same PostgreSQL server, each side with its own shipped migrations. It prints the median per operation and the ratio; it reports and never fails. Numbers are comparable only on the same machine at the same load, so publish the table with the release together with the hardware.
+`FRAMEWORK_TEST_PG_URL=... npm run bench:compare` times a baseline (`--baseline`, a published version or `workspace`; default the latest `@xonava/core` on npm) against a candidate (`--candidate`, default the built workspace) on the same PostgreSQL server and the same deterministic data. It reports the median of paired round ratios with their spread, and says "inconclusive" instead of a number when the machine was too noisy. In the release check the pg share runs it with `--gate` and fails only on a clear slowdown that a second measurement repeats. How it works, how to read it and how to accept an intended slowdown: [performance measurements](../performance/README.md).
 
 ## Certificate sets
 

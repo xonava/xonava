@@ -1,0 +1,30 @@
+name: Set up the toolchain
+description: >
+  Node and the one npm version this repository declares in package.json `packageManager`. Every workflow uses this
+  action instead of actions/setup-node, so CI, release check and publish run the same npm and a lockfile that one
+  refuses, all refuse. `npm run verify:toolchain` fails when a workflow bypasses it or names an npm version itself.
+inputs:
+  registry-url:
+    description: Registry to authenticate against (publish only).
+    default: ""
+  scope:
+    description: Scope the registry applies to (publish only).
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22
+        cache: npm
+        registry-url: ${{ inputs.registry-url }}
+        scope: ${{ inputs.scope }}
+    # Node 22 ships npm 10, which accepts lockfiles npm 11 (trusted publishing needs 11.5.1 or newer) refuses. The version
+    # is read from package.json, never repeated here. Pinned, not "latest".
+    - name: Install the declared npm
+      shell: bash
+      run: |
+        version="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
+        npm install -g "npm@${version}"
+        test "$(npm --version)" = "${version}"
+        npm --version
