@@ -8,7 +8,7 @@ import { installShutdownSignals, registerHttpServer } from "@xonava/adapters/nod
 import { openMySqlReserveStartFixture } from "../integration/mysql/reserveStartFixture.js"
 import { openPgReserveStartFixture } from "../integration/pg/reserveStartFixture.js"
 
-const [dialect, database, workerId, mode, leaseMs, drainMs] = process.argv.slice(2) as [string, string, string, "hang" | "finish", string, string]
+const [dialect, database, workerId, mode, leaseMs, drainMs] = process.argv.slice(2) as [string, string, string, "hang" | "finish" | "ignore" | "handover", string, string]
 
 const say = (line: string): void => { process.stdout.write(`${line}\n`) }
 
@@ -20,6 +20,9 @@ async function open(): Promise<{ store: JobStore; complete: (jobId: string) => P
   const fixture = openMySqlReserveStartFixture("required", database)
   return { store: fixture.store, complete: async (id) => { await fixture.pool.query("INSERT INTO completions(job_id, worker_id) VALUES (?, ?)", [id, workerId]) }, close: () => fixture.close() }
 }
+
+// "ignore" and "handover" run a long handler that never looks at its signal; "handover" releases it all the same.
+const stubborn = mode === "ignore" || mode === "handover"
 
 const db = await open()
 const registry = createJobRegistry()
@@ -34,7 +37,7 @@ registry.register({
     const payload = context.payload as { ms: number; long: boolean }
     say(`STARTED ${context.jobId} ${payload.long ? "long" : "short"}`)
     // A long job in a "hang" worker outlasts any drain deadline; elsewhere it is as quick as a short one.
-    await sleep(payload.long && mode === "hang" ? 120_000 : payload.ms, context.signal)
+    await sleep(payload.long && mode !== "finish" ? 120_000 : payload.ms, stubborn ? undefined : context.signal)
     await db.complete(context.jobId)
     return { success: true }
   },
@@ -71,10 +74,11 @@ shutdown.track("jobs", runDispatchLoop({
   onError: (error) => say(`TICK-ERROR ${String(error)}`),
   tick: () => dispatchDueJobs({
     store: db.store, registry, workerId, leaseDurationMs: Number(leaseMs), claimLimit: 6, concurrency: 3, requester: { scope: "system" },
-    signal: shutdown.signal, releaseSignal: shutdown.releaseSignal, releaseGraceMs: 500,
+    signal: shutdown.signal, releaseSignal: shutdown.releaseSignal, releaseGraceMs: 500, releaseUnsettled: mode === "handover",
   }),
 }))
 
-// exitAfterMs is far beyond the parent's patience, so an exit it sees is the process ending by itself.
-installShutdownSignals(shutdown, { exitAfterMs: 600_000, onReport: (report) => say(`REPORT ${JSON.stringify(report)}`) })
+// exitAfterMs is far beyond the parent's patience, so an exit it sees is the process ending by itself. A stubborn handler keeps
+// the process alive, so there the exit is the helper's; "handover" lingers, to let the parent see both processes at work.
+installShutdownSignals(shutdown, { exitAfterMs: mode === "ignore" ? 500 : mode === "handover" ? 5_000 : 600_000, onReport: (report) => say(`REPORT ${JSON.stringify(report)}`) })
 server.listen(0, "127.0.0.1", () => say(`LISTENING ${(server.address() as { port: number }).port}`))

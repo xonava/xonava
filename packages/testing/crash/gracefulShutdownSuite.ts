@@ -42,7 +42,7 @@ class Worker {
     child.stderr.on("data", (chunk) => { this.errors += String(chunk) })
     this.exited = new Promise((resolve) => child.on("exit", (code, signal) => { resolve({ code, signal }); for (const wake of this.waiting.splice(0)) wake() }))
   }
-  static async start(target: ShutdownSuiteTarget, workerId: string, mode: "hang" | "finish", options: { leaseMs?: number; drainMs?: number } = {}): Promise<Worker> {
+  static async start(target: ShutdownSuiteTarget, workerId: string, mode: "hang" | "finish" | "ignore" | "handover", options: { leaseMs?: number; drainMs?: number } = {}): Promise<Worker> {
     const script = await bundleWorker("shutdownWorker")
     return new Worker(spawn(process.execPath, [script, target.dialect, target.database, workerId, mode, String(options.leaseMs ?? LEASE_MS), String(options.drainMs ?? 1_500)]))
   }
@@ -88,11 +88,11 @@ export function defineGracefulShutdownSuite(target: ShutdownSuiteTarget): void {
       workers.push(worker)
       return worker
     }
-    const enqueue = async (count: number, long: boolean): Promise<string[]> => {
+    const enqueue = async (count: number, long: boolean, partitionKey?: string): Promise<string[]> => {
       const ids: string[] = []
       for (let index = 0; index < count; index++) {
         const executionScope = { kind: "system" as const, systemKey: "framework" }
-        const job = await target.fixture().store.enqueue({ requester: { scope: "system" }, job: { executionScope, jobType: "shutdown.work", jobVersion: 1, payload: { ms: 300, long }, maxAttempts: 2, runAt: new Date(Date.now() - (long ? 120_000 : 60_000) + index) }, authority: authorityFor(executionScope) })
+        const job = await target.fixture().store.enqueue({ requester: { scope: "system" }, job: { executionScope, jobType: "shutdown.work", jobVersion: 1, ...(partitionKey === undefined ? {} : { partitionKey }), payload: { ms: 300, long }, maxAttempts: 2, runAt: new Date(Date.now() - (long ? 120_000 : 60_000) + index) }, authority: authorityFor(executionScope) })
         ids.push(job.id)
       }
       return ids
@@ -168,6 +168,47 @@ export function defineGracefulShutdownSuite(target: ShutdownSuiteTarget): void {
         expect(await target.fixture().row(id!)).toMatchObject({ status: "retrying", attempts: 0, claimToken: null })
       }
       await finishWithAnotherWorker([id!])
+      await expectAllDoneOnce([id!])
+    }, 90_000)
+
+    it("never runs a job that ignores its signal in two processes, nor its partition's next job beside it", async () => {
+      const leaseMs = 8_000
+      const [stuck] = await enqueue(1, true, "account-1")
+      const first = await start("stubborn", "ignore", { leaseMs, drainMs: 300 })
+      await first.until(() => first.matching("STARTED").length === 1, "running the job")
+      const [sibling] = await enqueue(1, false, "account-1")
+      const [other] = await enqueue(1, false)
+      const second = await start("second", "finish", { leaseMs })
+      await second.until(() => second.matching("STARTED").length >= 1, "claiming what is free")
+
+      first.child.kill("SIGTERM")
+      expect(await first.exit()).toEqual({ code: 1, signal: null })
+      // Up to the moment the old process was gone, the second one had started neither.
+      const startedBeside = second.matching("STARTED").map((line) => line.split(" ")[1])
+      expect(startedBeside).toEqual([other])
+      expect(first.report()).toMatchObject({ ok: false, clean: false, unsettled: [{ kind: "job", id: stuck, type: "shutdown.work" }] })
+      expect(await target.fixture().row(stuck!)).toMatchObject({ status: "running", attempts: 1, leaseOwner: "stubborn" })
+
+      const ids = [stuck!, sibling!, other!]
+      const deadline = Date.now() + PATIENCE_MS
+      while ((await rows(ids)).some((row) => row.status !== "succeeded") && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100))
+      await expectAllDoneOnce(ids)
+      // The lapse spent an attempt, as a crash does, and the partition kept its order.
+      expect((await target.fixture().row(stuck!)).attempts).toBe(2)
+      expect(second.matching("STARTED").map((line) => line.split(" ")[1])).toEqual([other, stuck, sibling])
+    }, 90_000)
+
+    it("hands such a job over at once when releaseUnsettled asks for it, at the price of the overlap", async () => {
+      const [id] = await enqueue(1, true)
+      const first = await start("overlapping", "handover", { drainMs: 300 })
+      await first.until(() => first.matching("STARTED").length === 1, "running the job")
+      const second = await start("second", "finish")
+      await second.port()
+      first.child.kill("SIGTERM")
+      await second.until(() => second.matching("STARTED").length === 1, "taking the job over")
+      expect(first.child.exitCode).toBeNull()
+      expect(first.report()).toMatchObject({ ok: true, unsettled: [] })
+      await first.exit()
       await expectAllDoneOnce([id!])
     }, 90_000)
 
