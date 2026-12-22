@@ -18,6 +18,7 @@ import { pgCertificationUrl } from "../integration/pg/database.js"
 import { recordPgPool } from "./recorders.js"
 import { seedFairnessRows, seedScheduledRows, seedScaleTables } from "./seedAll.js"
 import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes } from "./scenarios.js"
+import { scaleEncryption, scaleSealedDescriptor, SCALE_SEALED, seedSealedRows } from "./sealed.js"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
 import type { SeedDialect } from "./seed.js"
 
@@ -32,6 +33,8 @@ const items = pgSchema(SCHEMA).table("scale_items", { id: text("id").primaryKey(
 const docs = pgSchema(SCHEMA).table("scale_docs", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), title: text("title").notNull(), body: text("body").notNull() })
 const docsEntity = { definition: { name: "doc" }, table: docs, columnMap: { id: docs.id, tenantId: docs.tenantId, title: docs.title, body: docs.body } }
 const itemsEntity = { definition: { name: "scaleItem", pagination: { strategy: "cursor", uniqueFields: ["id"] } }, table: items, columnMap: { id: items.id, grp: items.grp, seq: items.seq, name: items.name } }
+const sealed = pgSchema(SCHEMA).table("scale_sealed", { id: text("id").primaryKey(), tenantId: text("tenant_id").notNull(), secret: text("secret").notNull(), secretIndex: text("secret_index") })
+const sealedEntity = { definition: scaleSealedDescriptor, table: sealed, columnMap: { id: sealed.id, tenantId: sealed.tenantId, secret: sealed.secret, secretIndex: sealed.secretIndex } }
 const schema = createPgFrameworkSchema({ schema: SCHEMA })
 const { jobs, jobExecutions: executions, schedules } = schema
 const fillers: Record<string, string> = { "character varying": "'x'::text", text: "'x'::text", integer: "0", bigint: "0", smallint: "0", "double precision": "0", boolean: "true", "timestamp with time zone": "now()", jsonb: "'{}'::jsonb", json: "'{}'::json" }
@@ -56,9 +59,9 @@ async function explain(statement: ScaleStatement): Promise<PlanVerdict> {
   const plan = readPgPlan(result.rows)
   return { fullScans: fullScansOf(plan.accesses, { tables: big, bounded: isBounded(statement.sql) }).map((access) => access.label), plan: plan.text }
 }
-const big = new Set(["jobs", "schedules", "workflows", "audit_records", "outbox_events", "inbox_records", "outbox_delivery_records", "scale_items", "scale_docs"])
+const big = new Set(["jobs", "schedules", "workflows", "audit_records", "outbox_events", "inbox_records", "outbox_delivery_records", "scale_items", "scale_docs", "scale_sealed"])
 
-const providerOf = () => createDrizzlePersistenceProvider({ db: drizzle(pool) as never, registry: { get: (name: string) => name === scaleItemDescriptor.name ? itemsEntity : undefined } as never })
+const providerOf = () => createDrizzlePersistenceProvider({ db: drizzle(pool) as never, fieldEncryption: scaleEncryption, registry: { get: (name: string) => name === scaleItemDescriptor.name ? itemsEntity : name === SCALE_SEALED ? sealedEntity : undefined } as never })
 const session = createPgSession(drizzle(pool) as never)
 const jobConfig = { jobsTable: jobs, executionsTable: executions, executionHistory: "required", columnMap: { jobs: getTableColumns(jobs) as never, executions: getTableColumns(executions) as never } } as const
 const outboxRecords = new PgAtomicRecordBackend<OutboxDeliveryKey, OutboxDeliveryRecord>({ pool, table: `${SCHEMA}.outbox_delivery_records`, encodeKey: (key) => `${key.scopeId}:${key.messageId}` })
@@ -74,11 +77,12 @@ let scheduledSeeded: Promise<void> | undefined
 beforeAll(async () => {
   await planner.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; CREATE SCHEMA ${SCHEMA}`)
   await applyShippedPgMigrations(pool, SCHEMA)
-  await planner.query(`CREATE TABLE ${SCHEMA}.scale_items (id text PRIMARY KEY, grp text NOT NULL, seq int NOT NULL, name text NOT NULL); CREATE TABLE ${SCHEMA}.scale_docs (id text PRIMARY KEY, tenant_id text NOT NULL, title text NOT NULL, body text NOT NULL)`)
+  await planner.query(`CREATE TABLE ${SCHEMA}.scale_items (id text PRIMARY KEY, grp text NOT NULL, seq int NOT NULL, name text NOT NULL); CREATE TABLE ${SCHEMA}.scale_docs (id text PRIMARY KEY, tenant_id text NOT NULL, title text NOT NULL, body text NOT NULL); CREATE TABLE ${SCHEMA}.scale_sealed (id text PRIMARY KEY, tenant_id text NOT NULL, secret text NOT NULL, secret_index text); CREATE INDEX scale_sealed_index_idx ON ${SCHEMA}.scale_sealed (tenant_id, secret_index); CREATE INDEX scale_sealed_tenant_idx ON ${SCHEMA}.scale_sealed (tenant_id, id)`)
   // The indexes a deployment adds for its list routes, and the ones the framework generates from the entity.
   await planner.query(`CREATE INDEX scale_items_grp_seq_idx ON ${SCHEMA}.scale_items (grp, seq, id); CREATE INDEX scale_items_seq_idx ON ${SCHEMA}.scale_items (seq, id); CREATE UNIQUE INDEX scale_items_name_uq ON ${SCHEMA}.scale_items (name)`)
   for (const statement of [...pgCursorSortIndexSql(itemsEntity as never, { schema: SCHEMA }), ...pgPrefixSearchIndexSql(itemsEntity as never, { fields: ["name"], schema: SCHEMA } as never), ...pgFullTextIndexSql(docsEntity, { fields: ["title", "body"], schema: SCHEMA } as never)]) await planner.query(statement)
-  await seedScaleTables(dialect, { jobs: `${SCHEMA}.jobs`, schedules: `${SCHEMA}.schedules`, workflows: `${SCHEMA}.workflows`, workflowUpdatedAt: "updated_at", audit: `${SCHEMA}.audit_records`, outboxEvents: `${SCHEMA}.outbox_events`, items: `${SCHEMA}.scale_items`, docs: `${SCHEMA}.scale_docs`, outboxRecords: `${SCHEMA}.outbox_delivery_records`, inboxRecords: `${SCHEMA}.inbox_records` }, sizes)
+  await seedScaleTables(dialect, { jobs: `${SCHEMA}.jobs`, schedules: `${SCHEMA}.schedules`, workflows: `${SCHEMA}.workflows`, workflowUpdatedAt: "updated_at", audit: `${SCHEMA}.audit_records`, outboxEvents: `${SCHEMA}.outbox_events`, items: `${SCHEMA}.scale_items`, sealed: `${SCHEMA}.scale_sealed`, docs: `${SCHEMA}.scale_docs`, outboxRecords: `${SCHEMA}.outbox_delivery_records`, inboxRecords: `${SCHEMA}.inbox_records` }, sizes)
+  await seedSealedRows(providerOf())
   await planner.query(`ANALYZE`)
 })
 afterAll(async () => { if (!process.env.SCALE_KEEP) await planner.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`); await pool.end(); await planner.end() })

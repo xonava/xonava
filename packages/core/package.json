@@ -62,6 +62,10 @@
       "types": "./dist/domain/index.d.ts",
       "default": "./dist/domain/index.js"
     },
+    "./encryption": {
+      "types": "./dist/encryption/index.d.ts",
+      "default": "./dist/encryption/index.js"
+    },
     "./entity": {
       "types": "./dist/entity/index.d.ts",
       "default": "./dist/entity/index.js"

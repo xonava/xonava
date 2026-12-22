@@ -23,6 +23,7 @@ import { frameworkErrorResponse } from "./requestErrorReporter"
 import { DEFAULT_MAX_JSON_BODY_BYTES, limitRequestBody, parseJsonBodyText, parseUniqueQueryParameters, readRequestBodyText, resolveRequestMetadata } from "./requestBody"
 import type { CacheAdapter } from "@xonava/core/cache"
 import type { AuditSink, OutboxSink } from "@xonava/core/events"
+import { idempotencySealing, PLAIN_IDEMPOTENCY, type IdempotencySealing } from "./idempotencySealing"
 import { IdempotencyPayloadTooLargeError, boundRateLimitKeyMaterial, buildIdempotencyScopeIdentity, buildIdempotencySecurityContext, deserializeResponse, fingerprintJson, MAX_IDEMPOTENCY_KEY_LENGTH, serializeResponse, type SerializedResponse, type SerializedResponseIdempotencyPort } from "./idempotency"
 import { authorizeFrameworkModule, normalizeCrudRequest, tenantIdFromContext } from "./crudHandlers/shared"
 
@@ -462,6 +463,8 @@ export function createFrameworkWriteHandler<
         }
 
         let idempotency: { port: SerializedResponseIdempotencyPort; request: { scope: string; key: string; fingerprint: string; leaseDurationMs: number }; token: string } | undefined
+        // Set with the reservation: with field encryption, what the idempotency table holds is sealed under the tenant's key.
+        let sealing: IdempotencySealing = PLAIN_IDEMPOTENCY
         if (idempotencyKey) {
           if (!deps.createIdempotencyPort) {
             throw new ConfigurationError(`Idempotency is not configured for "${args.moduleKey}", but its operation requires it. Fix: pass an idempotency port when composing the handler.`)
@@ -492,10 +495,11 @@ export function createFrameworkWriteHandler<
               // authorized the original mutation.
               abacSecurityDigest: abacBundle?.securityDigest ?? null,
             }
+           sealing = idempotencySealing(operationPersistence?.capabilities?.fieldEncryption, tenantId ?? null, scope, idempotencyKey)
            const idempotencyRequest = {
              scope,
              key: idempotencyKey,
-            fingerprint: await fingerprintClientMutation(fingerprintMaterial),
+            fingerprint: await sealing.fingerprint(await fingerprintClientMutation(fingerprintMaterial)),
             leaseDurationMs: 30_000,
           }
           const port: import("@xonava/core/events").IdempotencyPort<SerializedResponse> = tenantId
@@ -518,7 +522,7 @@ export function createFrameworkWriteHandler<
           // a reservation already held are never gated, so a request cancelled after its commit still records its outcome.
           const acquired = await guardIo(port, IDEMPOTENCY_IO, { clock: systemIoClock, io: requestIo(requestContext) }).acquire(idempotencyRequest)
           if (acquired.outcome === "replay") {
-            return responseWithMetadata(deserializeResponse(acquired.result), requestMetadata)
+            return responseWithMetadata(deserializeResponse(await sealing.open(acquired.result)), requestMetadata)
           }
           if (acquired.outcome === "business-committed") {
             const resource = acquired.resource
@@ -538,7 +542,7 @@ export function createFrameworkWriteHandler<
                 await port.complete({
                   ...idempotencyRequest,
                   token: acquired.token,
-                  result: serialized,
+                  result: await sealing.seal(serialized),
                   ...(resource ? { resource } : {}),
                   ...(acquired.invalidations ? { invalidations: acquired.invalidations } : {}),
                 })
@@ -555,7 +559,7 @@ export function createFrameworkWriteHandler<
               await port.complete({
                 ...idempotencyRequest,
                 token: acquired.token,
-                result: serialized,
+                result: await sealing.seal(serialized),
                 ...(resource ? { resource } : {}),
                 ...(acquired.invalidations ? { invalidations: acquired.invalidations } : {}),
               })
@@ -705,7 +709,7 @@ export function createFrameworkWriteHandler<
               await idempotency.port.complete({
                 ...idempotency.request,
                 token: idempotency.token,
-                result: serialized,
+                result: await sealing.seal(serialized),
                 ...(resourceIdentity ? { resource: resourceIdentity } : {}),
                 ...(!atomicCacheGeneration && invalidationTags ? { invalidations: invalidationTags } : {}),
               })

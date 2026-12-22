@@ -1,3 +1,4 @@
+import { blindIndexFields, encryptedFieldsOf, type EncryptionEntity } from "../encryption/declaration"
 import { ConfigurationError } from "../domain"
 import type { EntityIncludeAllowlist, EntityRelations, NoIncludes, NoRelations, RELATION_TYPES } from "./relations"
 import { cloneAndFreezeDefinition } from "../kernel/definitionIntegrity"
@@ -180,7 +181,12 @@ export function compileEntity<
   const derivedAuditClassification: AuditFieldClassifications = Object.fromEntries(Object.entries(dataClassification).map(([field, classification]) => [field, classification === "restricted" ? "omit" : classification === "confidential" ? "mask" : "include"]))
   // An explicit audit map may tighten, but never weaken, classification-derived
   // redaction: the stricter treatment wins per field (omit > mask > include).
-  const auditFieldClassification = mergeAuditClassifications(derivedAuditClassification, definition.audit === false ? undefined : definition.audit.fieldClassification)
+  // Audit records, and the outbox messages built from them, never hold an encrypted value or a blind index.
+  const protectedByEncryption: AuditFieldClassifications = Object.fromEntries([
+    ...[...encryptedFieldsOf(definition.entity).keys()].map((field) => [field, "mask"] as const),
+    ...[...blindIndexFields(definition.entity)].map((field) => [field, "omit"] as const),
+  ])
+  const auditFieldClassification = mergeAuditClassifications(mergeAuditClassifications(derivedAuditClassification, protectedByEncryption), definition.audit === false ? undefined : definition.audit.fieldClassification)
   const queryable = queryableFieldFilter(dataClassification)
   const compiledScope = compileEntityScope<TRow>(
     definition.entityScope.kind === "tenant"

@@ -17,6 +17,7 @@ Only package export-map paths are supported APIs. Private source/dist paths are 
 | `@xonava/core/telemetry` | Neutral telemetry port/events/safe attributes; `TracingPort`, span names/attributes, W3C trace-context validation |
 | `@xonava/core/temporal` | Temporal revisions, snapshots, stores, and point-in-time reconstruction |
 | `@xonava/core/quota` | Quota contracts |
+| `@xonava/core/encryption` | Field encryption: `createFieldEncryption`, `createSecretFieldKeys`, `reencryptFields`, `createEncryptedTemporalHistoryStore`, the declaration checks an adapter applies ([field encryption guide](../guides/field-encryption.md)) |
 | `@xonava/core/resilience` | Retry/circuit-breaker/bulkhead policy; `abortSignalError` (the framework error for an aborted signal) |
 | `@xonava/core/rules` | Deterministic, versioned and effective-dated business-rule evaluation |
 | `@xonava/core/sequence` | Transaction-bound scoped sequential-number allocation and formatting |

@@ -13,12 +13,21 @@ import { ioArgs, type IoContext } from "../operation/deadline"
 import { type TENANT_SCOPED_PROVIDER_BRAND, isCoreTenantScopedProvider } from "./tenantScopeBrand"
 export type { ListResult, QueryOptions, SortSpec } from "../query/queryPlan"
 
+export interface FieldEncryptionDeclaration {
+  /** Allows `eq`, `neq` and `in` through a keyed HMAC the framework stores in the string field `field`. */
+  readonly blindIndex?: { readonly field: string; readonly unique?: boolean }
+  /** Migration only: a stored value that is not an envelope is read as the plaintext it is, until the job rewrites it. */
+  readonly acceptPlaintext?: boolean
+}
+
 export interface FieldDescriptor {
   type: "string" | "number" | "boolean" | "date" | "json" | "integer" | "decimal" | "datetime" | "uuid" | "enum" | "custom"
   nullable?: boolean
   format?: FieldFormat
   scalar?: ScalarDescriptor
   durableCodec?: string
+  /** Stores the value encrypted (field-level encryption). See `docs/spec/field-encryption.md`. */
+  encrypted?: true | FieldEncryptionDeclaration
   classification?: DataClassification
   enumValues?: readonly string[]
   precision?: number

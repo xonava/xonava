@@ -567,3 +567,28 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
   platform (request bodies, decoded responses) are left to the garbage collector.
 - **Rotation is noticed after the cache expires** (`ttlMs`, 5 minutes by default) unless you call `refresh` or
   `invalidate` in each process.
+
+## Field encryption (0.10)
+
+- **A database dump, not a server.** The application server and the secret store see plaintext and keys. A writer of the
+  database cannot forge or move a value, but can restore an older one of the same record field, delete rows, set a value
+  to NULL or copy a blind index so that a lookup matches the wrong row.
+- **What stays visible:** the length of each value, which values are NULL, and for a blind-indexed field which rows of a
+  tenant hold equal values.
+- **Equality only.** No sorting, ranges, prefix or text search, cursor or relation on an encrypted field. Blind-index
+  equality is exact, where a plain MySQL column may compare without case.
+- **Numeric primary keys** are refused: the id is bound into each value before the insert.
+- **Renaming** an encrypted entity, namespace or field makes stored values unreadable; copy them through the old name.
+- **The re-encryption job covers entity tables.** Sealed idempotent responses and temporal states keep their key id:
+  keep old key versions until those expire. The job is run by your code; there is no CLI command or scheduler for it.
+- **A unique constraint** is checked at registration only where the Drizzle table declares it. One created in SQL alone on
+  an encrypted column holds nothing.
+- **History** is sealed only through `createEncryptedTemporalHistoryStore`, which does not bind a state to its revision
+  number: a database writer can exchange two states of one resource.
+- **Your own copies** (job payloads, events, custom audit records, workflow state, logs) are not encrypted for you.
+- **D1:** prepared-statement batches refuse encrypted fields; use `executeSemanticAtomicBatch`.
+- **MySQL:** the adapter's string comparisons convert the column, so give blind-index and id columns indexes and check the
+  plan with `xonava explain`. An equality lookup through the provider may walk an index instead of seeking in it.
+- **Cost:** about 150 µs of CPU per encrypted value on Node; not measured on deployed Workers. The Workers test runs
+  the crypto in local `workerd`.
+- **0.11** will add erasure on top of key destruction; nothing destroys keys for you today.

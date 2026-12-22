@@ -1,3 +1,4 @@
+import { encryptedFieldsOf, hasEncryptedFields, type EncryptionEntity } from "@xonava/core/encryption"
 import { buildAuditRecord } from "@xonava/core/events"
 import {
   ConfigurationError,
@@ -68,12 +69,17 @@ export function buildCrudIncludeConfig(
   for (const route of routes) {
     for (const step of resolveIncludeAllowlist(compiled, route).steps.values()) {
       const target = step.target as AnyCompiled
+      const targetKey = step.targetKey
+      if (encryptedFieldsOf(target.entity as unknown as EncryptionEntity).has(targetKey)) throw new ConfigurationError(`Entity "${compiled.entity.name}" include path "${step.path}" joins on the encrypted field "${targetKey}" of "${target.entity.name}". Fix: join on a plain field.`)
       const needed = step.kind === "one-to-many" ? "list" : "detail"
       if (target.routes[needed] === false) {
         throw new ConfigurationError(`Entity "${compiled.entity.name}" include path "${step.path}" reads entity "${target.entity.name}", whose ${needed} route is disabled, so related rows could not be read. Fix: enable that route on the target entity, or remove the include.`)
       }
       if (targets.has(target)) continue
       const name = target.entity.name
+      if (compiled.cache !== false && hasEncryptedFields(target.entity as unknown as EncryptionEntity)) {
+        throw new ConfigurationError(`Entity "${compiled.entity.name}" caches its responses and includes entity "${name}", which has encrypted fields, so the cache would hold them as plaintext. Fix: set cache: false, or remove the include.`)
+      }
       if (typeof target.crud.detail?.projectResult === "function" || typeof target.crud.list?.projectResult === "function") {
         throw new ConfigurationError(`Entity "${compiled.entity.name}" includes entity "${name}", which declares a representation hook (projectResult); an included row cannot reproduce it. Fix: remove the hook or the include.`)
       }

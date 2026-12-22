@@ -129,6 +129,8 @@ export interface PushdownAppOptions {
   readonly grants?: boolean
   /** The tenant the session belongs to. Default {@link TENANT}. */
   readonly tenant?: string
+  /** Another declaration of the doc entity over the same columns (with encrypted fields, which also turns its cache off). */
+  readonly docEntity?: EntityDescriptor<any>
   /** The entity's cache invalidation mode. Default: the framework's. */
   readonly invalidation?: "entity" | "entity+scope"
 }
@@ -144,8 +146,8 @@ export function pushdownEntities(options: Omit<PushdownAppOptions, "provider" | 
   } as never)
   const doc: Def = defineEntity({
     moduleKey: DOC_MODULE, routes: { create: false, update: false, delete: false },
-    cache: { tag: "pd-doc", keyPrefix: "pd-doc", ...(options.invalidation !== undefined ? { invalidation: options.invalidation } : {}) }, audit: false, validation: { idParams },
-    entity: docDescriptor, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true },
+    cache: options.docEntity ? false : { tag: "pd-doc", keyPrefix: "pd-doc", ...(options.invalidation !== undefined ? { invalidation: options.invalidation } : {}) }, audit: false, validation: { idParams },
+    entity: options.docEntity ?? docDescriptor, entityScope: { kind: "tenant" }, policy: { skipCapabilityCheck: true },
     filterableColumns: ["id", "title", "status", "owner", "classification", "ranking", "secret"],
     sortableColumns: ["id", "title", "status", "ranking", "secret"], searchableColumns: ["title", "secret"], listDefaults: { sortColumn: "id" },
     relations: { author: { kind: "many-to-one", target: () => person, localKey: "authorId", targetKey: "id" } },

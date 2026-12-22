@@ -10,6 +10,7 @@
       "./business-calendar",
       "./cache",
       "./domain",
+      "./encryption",
       "./entity",
       "./events",
       "./execution",
