@@ -30,7 +30,7 @@ const catalog = defineAbacModule({
   fields: {
     ownerId: { key: "ownerId", type: "identifier", operators: [...all, "in"] },
     branch: { key: "branch", type: "identifier", operators: [...all, "in"] },
-    title: { key: "title", type: "string", operators: [...all, "in", "greaterThan", "lessThan", "greaterOrEqual", "lessOrEqual"] },
+    title: { key: "title", type: "string", operators: [...all, "in"] },
     amount: { key: "amount", type: "number", operators: [...all, "in", "greaterThan", "lessThan", "between"] },
     qty: { key: "qty", type: "number", operators: [...all, "in", "greaterThan", "lessThan", "greaterOrEqual", "between"] },
     flag: { key: "flag", type: "boolean", operators: [...all, "isTrue", "isFalse"] },

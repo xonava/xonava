@@ -95,7 +95,10 @@ function compileLeaf(at: Compile, condition: PredicateCondition): string {
   })
 }
 
-/** A comparison with a user attribute. The column must compare a session text value exactly as the application compares it with a bound one. */
+/**
+ * A comparison with a user attribute (`eq`, `neq`, or one `in` member: the normaliser refuses every other operator on the string fields
+ * an attribute fits). The column must compare a session text value exactly as the application compares it with a bound one.
+ */
 function attributeComparison(at: Compile, condition: PredicateCondition, name: ContextAttribute): string {
   const column = columnFor(at, condition.field)
   const type = sqlTypeName(column)
@@ -103,7 +106,6 @@ function attributeComparison(at: Compile, condition: PredicateCondition, name: C
   if (enumColumn || !(/^(text|varchar|character varying)\b/.test(type) || type === "uuid") || (column as { dataType?: unknown }).dataType !== "string") {
     throw new ConfigurationError(`Policy "${at.policyId}" compares field "${condition.field}" (${type}) with user.${name}; only text, varchar and uuid columns compare exactly with a session value. Fix: use such a column, or write the value into the policy.`)
   }
-  if (condition.op !== "eq" && condition.op !== "neq") throw new ConfigurationError(`Policy "${at.policyId}" uses "${condition.op}" with user.${name}; row security supports equals, notEquals and in with a user attribute. Fix: change the operator.`)
   return compileLeaf(at, condition)
 }
 
