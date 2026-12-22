@@ -1,7 +1,7 @@
 # Performance measurements
 
 How the framework is timed against its own published releases, and how to read the results. The results for a release are in
-[0.9 against 0.8.3](0.9-vs-0.8.3.md); the [December 2026 audit](audit-2026-12.md) is where the 0.9 work came from.
+[0.9 against 0.8.3](0.9-vs-0.8.3.md) and [the request path in 0.10](0.10-request-path.md); the [December 2026 audit](audit-2026-12.md) is where the 0.9 work came from.
 
 ## `npm run bench:compare`
 
@@ -31,9 +31,24 @@ What makes the number trustworthy:
 
 `--rounds`, `--rows`, `--max-spread` and `--tolerance` change the run; `--json` and `--markdown` write the raw per-round numbers and the table.
 
+## What is timed
+
+Repository calls (a filtered offset page, a deep offset page, get by id, update, a dispatch tick, a prune batch) and, since 0.10, the HTTP
+path through the CRUD handlers over a 50 000-row table: a list with the default (bounded) totals, a deep cursor page, a list and a detail
+read under an ABAC bundle that masks a field (the list also with `fields`, which is where projection pushdown shows), and an update with its
+idempotency key and `If-Match`. Each side uses only the public entry points of its release (`CRUD`, `defineEntity`, the cache and idempotency
+stores), so one script runs against any release; a release that cannot serve a request reports `not comparable`.
+
+- **The same request means the same answer.** Each round, after the timed calls, every HTTP operation is run once more on each side and its
+  response body is hashed. If the two releases answer a request differently the row is `not comparable`, whatever its timing says. (0.8.3 answers
+  list totals differently from 0.9: its HTTP rows are not comparable by design.)
+- **A request through a database mostly waits for it.** The framework's own time is a few percent of a list. `npm run bench:cpu` times only that
+  time, over a store that answers from memory (`--root workspace`, or the directory of a published install such as the one `bench:compare` makes).
+  Its medians per request are comparable between releases on the same machine; it says nothing about the database.
+
 ## The regression limit in the release check
 
-The pg share of `npm run verify:release` runs `compareReleases.mjs --gate` against the latest published release (about two minutes).
+The pg share of `npm run verify:release` runs `compareReleases.mjs --gate` against the latest published release (about two and a half minutes on a shared 4 vCPU machine; the budget is three).
 
 - It blocks only when an operation is `slower` and even the first quartile of its ratios is beyond **25%**.
 - A flagged operation is then measured again, from scratch (a new set of rounds). It blocks only if the second measurement flags it too, so
