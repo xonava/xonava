@@ -1,4 +1,6 @@
-import type { AnyPgTable, PgTransactionConfig } from "drizzle-orm/pg-core"
+import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
+import { assertRegisteredEncryption, sealSemanticCommands, storageViewOf, type FieldEncryption } from "@xonava/core/encryption"
+import { getTableConfig, type AnyPgTable, type PgTransactionConfig } from "drizzle-orm/pg-core"
 import type { InteractiveTransactionProvider, TransactionOptions, PersistenceProvider, SemanticAtomicBatchProvider, AtomicBatchCommand } from "@xonava/core/persistence"
 import type { PersistenceCapabilities, RepositoryReadSource } from "@xonava/core/persistence"
 import { assertRepositoryReadSource, type SavepointProvider } from "@xonava/core/persistence"
@@ -41,6 +43,7 @@ export class DrizzleEntityRegistry {
     const { descriptor: entity, cachePrefix } = resolveRegistration(input)
     const key = namespace ? `${namespace}:${entity.name}` : entity.name
     validateEntityRegistration(entity, columnMap, key)
+    assertEncryptedTable(entity as never, key, columnMap, () => getTableConfig(table))
     if (this.mappings.has(key)) {
       throw new ConfigurationError(`Entity "${key}" is already registered in the Drizzle entity registry, so a second registration would replace its mapping. Fix: register each entity key once.`)
     }
@@ -101,6 +104,8 @@ interface PgProviderArgs extends PgSemanticBatchTables {
    * serves every class from the transaction; a replica refuses them.
    */
   readSource?: RepositoryReadSource
+  /** Field-level encryption (`createFieldEncryption`); required by entities with `encrypted` fields. */
+  fieldEncryption?: FieldEncryption
 }
 
 function validatePgConfiguredLimit(name: "maxPageSize", value: number | undefined): number | undefined {
@@ -117,6 +122,7 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
     interactiveTransactions: true,
     atomicBatch: false,
     durableCodecs: true,
+    ...(args.fieldEncryption ? { fieldEncryption: args.fieldEncryption } : {}),
     returningInsert: true,
     readSessions: false,
     jsonQueries: true,
@@ -151,7 +157,9 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
     function repository<T, TId = string>(entity: EntityDescriptor<T>): VersionedRepository<T, TId> | UnversionedRepository<T, TId> {
       const mapping = args.registry.get(entity.name, entity.namespace)
       if (!mapping) throw new ConfigurationError(`Entity "${entity.name}" is not registered in the Drizzle entity registry, so it has no table mapping. Fix: register the entity with the persistence provider registry before use.`)
+      if (mapping.entity) assertRegisteredEncryption(mapping.entity, entity as never)
       return createDrizzleRepository({
+        fieldEncryption: args.fieldEncryption,
         db: session,
         table: mapping.table,
         entity,
@@ -204,7 +212,11 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
       const semantic = provider as InteractiveTransactionProvider & { executeSemanticAtomicBatch?: SemanticAtomicBatchProvider["executeSemanticAtomicBatch"] }
       // `io` rides in TransactionOptions: an expired or aborted io never opens the transaction, and the deadline sets its statement_timeout.
       semantic.executeSemanticAtomicBatch = async (items: readonly AtomicBatchCommand[], io?: IoContext) => {
-        const commands = validateSemanticCommands(items)
+        const commands = await sealSemanticCommands(validateSemanticCommands(items), {
+          encryption: args.fieldEncryption,
+          entityFor: (ref) => args.registry.get(ref.name, ref.namespace)?.entity,
+          findStored: (entity, id) => provider.repository<Record<string, unknown>>(storageViewOf(entity) as never).findById(id as string),
+        })
         return provider.runInTransaction((scoped) => applySemanticCommands(commands, createPgSemanticDialect({
           resolve: (name, namespace) => args.registry.get(name, namespace),
           ...(args.constraintMap !== undefined ? { constraintMap: args.constraintMap } : {}),
