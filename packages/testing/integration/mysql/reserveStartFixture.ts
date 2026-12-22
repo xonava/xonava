@@ -11,9 +11,9 @@ import type { ReserveStartFixture } from "../shared/reserveStartFixture.js"
 export const RESERVE_START_MYSQL_DATABASE = "framework_rs_jobs"
 const ms = (value: unknown): number | null => (value === null || value === undefined ? null : new Date(value as string).getTime())
 
-function databaseUrl(): string {
+function databaseUrl(database: string): string {
   const url = new URL(mysqlCertificationUrl())
-  url.pathname = `/${RESERVE_START_MYSQL_DATABASE}`
+  url.pathname = `/${database}`
   return url.toString()
 }
 
@@ -25,8 +25,8 @@ async function retryDeadlock<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /** Creates the database (once, from the test) and returns a fixture over its own pool. The crash worker calls this without `createDatabase`. */
-export function openMySqlReserveStartFixture(history: "best_effort" | "required"): ReserveStartFixture & { pool: Pool; createDatabase(): Promise<void>; dropDatabase(): Promise<void> } {
-  const pool: Pool = mysql.createPool({ uri: databaseUrl(), connectionLimit: 12 })
+export function openMySqlReserveStartFixture(history: "best_effort" | "required", database: string = RESERVE_START_MYSQL_DATABASE): ReserveStartFixture & { pool: Pool; createDatabase(): Promise<void>; dropDatabase(): Promise<void> } {
+  const pool: Pool = mysql.createPool({ uri: databaseUrl(database), connectionLimit: 12 })
   const q = async (sql: string, params: unknown[] = []) => (await pool.query<RowDataPacket[]>(sql, params))[0] as Record<string, unknown>[]
   const admin = async (run: (pool: Pool) => Promise<void>) => {
     const adminPool = mysql.createPool({ uri: mysqlCertificationUrl(), connectionLimit: 2 })
@@ -40,8 +40,8 @@ export function openMySqlReserveStartFixture(history: "best_effort" | "required"
     expiredFinalAttemptError: "LEASE_EXPIRED_ATTEMPTS_EXHAUSTED",
     createDatabase: async () => {
       await admin(async (adminPool) => {
-        await adminPool.query(`DROP DATABASE IF EXISTS \`${RESERVE_START_MYSQL_DATABASE}\``)
-        await adminPool.query(`CREATE DATABASE \`${RESERVE_START_MYSQL_DATABASE}\``)
+        await adminPool.query(`DROP DATABASE IF EXISTS \`${database}\``)
+        await adminPool.query(`CREATE DATABASE \`${database}\``)
       })
       const source = await readFile(join(dirname(fileURLToPath(import.meta.url)), "../../fixtures/mysql/migrations/0001_framework.sql"), "utf8")
       for (const statement of source.split(";").map((value) => value.trim()).filter(Boolean)) {
@@ -53,7 +53,7 @@ export function openMySqlReserveStartFixture(history: "best_effort" | "required"
       await applyMySqlDurableExecutionAuthorityMigration(pool)
       await applyMySqlUtcTimestampDefaultsMigration(pool)
     },
-    dropDatabase: async () => { await admin(async (adminPool) => { await adminPool.query(`DROP DATABASE IF EXISTS \`${RESERVE_START_MYSQL_DATABASE}\``) }) },
+    dropDatabase: async () => { await admin(async (adminPool) => { await adminPool.query(`DROP DATABASE IF EXISTS \`${database}\``) }) },
     reset: async () => { await pool.query("DELETE FROM job_executions"); await pool.query("DELETE FROM jobs") },
     expireLease: async (id) => { await retryDeadlock(() => pool.query("UPDATE jobs SET lease_expires_at = UTC_TIMESTAMP(3) - INTERVAL 1 HOUR WHERE id = ? AND status = 'running'", [id])) },
     row: async (id) => {

@@ -13,19 +13,23 @@ let bundled: Promise<string> | undefined
  * that Node resolves the database drivers (kept external) the same way it does for the tests; it is never committed.
  */
 export function bundleJobReserveWorker(): Promise<string> {
-  bundled ??= (async () => {
+  return bundled ??= bundleWorker("jobReserveWorker")
+}
+
+/** `bundleJobReserveWorker` for any worker in this directory. */
+export function bundleWorker(name: string): Promise<string> {
+  return (async () => {
     const outDir = join(here, "..", "node_modules", ".cache", "xonava-crash")
     await mkdir(outDir, { recursive: true })
-    const outfile = join(outDir, `jobReserveWorker-${process.pid}.mjs`)
+    const outfile = join(outDir, `${name}-${process.pid}.mjs`)
     await build({
-      entryPoints: [join(here, "jobReserveWorker.ts")], outfile, bundle: true, platform: "node", format: "esm", target: "node22", logLevel: "silent",
+      entryPoints: [join(here, `${name}.ts`)], outfile, bundle: true, platform: "node", format: "esm", target: "node22", logLevel: "silent",
       tsconfig: join(here, "..", "tsconfig.json"),
       external: ["pg", "mysql2", "mysql2/*", "drizzle-orm", "drizzle-orm/*", "miniflare"],
     })
     process.once("exit", () => rmSync(outfile, { force: true }))
     return outfile
   })()
-  return bundled
 }
 
 export interface CrashedWorker { token: string }
