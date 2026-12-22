@@ -46,22 +46,28 @@ Global flags: `--config <module>`, `--json`, `--timeout <duration>` (`500ms`, `3
 | `jobs get <job-id>` | `--scope`, `--include-payload` | |
 | `jobs retry <job-id>` | `--scope`, `--yes` | **confirm**; only `failed` and `dead_letter` jobs |
 | `jobs cancel <job-id>` | `--scope`, `--reason`, `--force`, `--yes` | **confirm**; a job whose lease is live needs `--force` |
-| `jobs prune` | `--older-than`, `--limit`, `--max-batches`, `--yes` | **confirm**; finished jobs older than the window |
-| `jobs prune-progress` | `--limit`, `--max-batches`, `--yes` | **confirm** |
+| `jobs prune` | `--older-than`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm**; finished jobs older than the window |
+| `jobs prune-progress` | `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm** |
 | `workflows list` | `--status`, `--type`, `--version <n>`, `--scope`, `--limit`, `--cursor`, `--include-variables` | `--version` keeps the instances pinned to exactly that definition version (a positive integer); combine with `--type` to find what still runs on an old version |
 | `workflows get <instance-id>` | `--include-variables` | Shows `parentId`, `childKey`, `depth` and the instance's children (key, id, status, outcome) |
 | `workflows retry <instance-id>` | `--yes` | **confirm**; reopens compensation of a `compensation_failed` instance |
 | `workflows cancel <instance-id>` | `--yes` | **confirm** |
 | `workflows migrate <instance-id>` | `--to-version`, `--yes` | **confirm**; moves an instance without a live lease to a newer registered definition version through the registry's upcasters; needs `registry` in the workflow ports ([definition pinning](../spec/workflow.md#definition-pinning-normative)) |
-| `workflows prune-signals` | `--older-than`, `--limit`, `--max-batches`, `--yes` | **confirm** |
+| `workflows prune-instances` | `--older-than`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm unless `--dry-run`**; finished instances (and their signal receipts) older than the window, children before parents; at least `1d` |
+| `workflows prune-signals` | `--older-than`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm** |
+| `temporal prune` | `--older-than`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm unless `--dry-run`**; history below the newest snapshot older than the window; at least `1d` |
+| `sequence prune <name>` | `--keep-periods`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm unless `--dry-run`**; closed periods of a resetting sequence the config declares; keeps the current period and `n - 1` before it (`n` of at least 2) |
 | `outbox list` | `--status`, `--scope-id`, `--limit`, `--cursor`, `--include-payload` | |
 | `outbox get <message-id>` | `--scope-id`, `--include-payload` | |
 | `outbox retry <message-id>` | `--scope-id`, `--yes` | **confirm**; only `dead_lettered` deliveries; there is no outbox cancel |
-| `outbox prune` | `--ttl`, `--limit`, `--max-batches`, `--yes` | **confirm**; published delivery records |
-| `outbox prune-table` | `--older-than`, `--limit`, `--max-batches`, `--yes` | **confirm**; delivered rows of the outbox table |
+| `outbox prune` | `--ttl`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm**; published delivery records |
+| `outbox prune-table` | `--older-than`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm**; delivered rows of the outbox table |
 | `migrate status` | | lists the framework migrations and which are applied; exit 0 only when current, else 5 |
 | `migrate apply` | `--yes`, `--dry-run` | **confirm unless `--dry-run`**; applies the missing framework migrations, in order |
 | `doctor` | | checks the project's wiring; read-only; exit 0 when every check passes, 6 otherwise |
+| `explain` | `--min-rows <n>` | plans the project's declared queries and flags full scans; read-only; exit 0, 9 for a full scan of a large table, 6 for a statement it refused or could not plan |
+| `rls sql`, `rls diff` |  | PostgreSQL only, needs `project.rowSecurity`: print the [row security](../guides/row-level-security.md) script, or compare it with the database (read-only; exit 0, 9 for a difference) |
+| `openapi diff <base> <next>` | | compares two OpenAPI JSON documents; needs no config module; exit 0, or 9 when `<next>` breaks a client |
 
 Scopes: for jobs `--scope` is `tenant:<id>`, `platform` or `system` (a tenant operator is restricted to its own tenant); for workflows it is `tenant:<id>`, `platform:<key>`, `system:<key>` or `application:<key>`; outbox deliveries are filtered by `--scope-id` (`fscope:v1:...`).
 
@@ -99,6 +105,48 @@ A signal stops it between migrations (exit 130), a deadline likewise (exit 7). E
 
 **`doctor`** checks, in order: the config loads (`config`), the database answers and the schema status can be read (`database`), the framework schema is current (`schema`), the environment has an audit sink (`audit`), the provider's capabilities cover the entities and operations in `project` (durable codecs, atomic batch, interactive transactions, savepoints; `capabilities`), the read sources prove the read classes entities accept (`read-sources`), and the ports and sinks that jobs, workflows, child workflows and the outbox need exist (`features`). Each check prints `PASS`, `FAIL` or `SKIP` (nothing to compare), and every failure prints its fix. The database is read through `schema.status`, so the operator must be authorized for it. `doctor` never writes and never calls `schema.apply`. A config that cannot be loaded is the first failed check. It exits 0 when no check failed and 6 otherwise.
 
+## Explain, doctor indexes and the OpenAPI check
+
+The three live-database checks read what the config module's `project` export gives them: `inspector` (a read-only view of the database), `queries` (the statements to plan), and, for `doctor`, the `cursorEntities` and `searches` whose generated indexes must exist, plus `frameworkSchema` (the schema, on MySQL the database, the framework tables were migrated into) when the connection would not resolve them there. Each index is looked up in the schema of its table: the one the statement or `frameworkSchema` names, else the first schema on the search path holding the table (MySQL: the connection's database). A PostgreSQL table outside the search path is looked for in the other schemas, and an index counts only if every table of that name has it.
+
+```ts
+import { createPgInspector } from "@xonava/adapters/cli" // or createMySqlInspector(pool), createD1Inspector(binding)
+export const project = {
+  inspector: createPgInspector(pool),
+  queries: [{ name: "open orders", sql: "SELECT id FROM orders WHERE status = $1", params: ["open"] }],
+  cursorEntities: [orderEntity],                       // entities with a cursor sort on a text field
+  searches: [{ entity: orderEntity, fields: ["title"], kind: "both" }], // "full-text" (default), "prefix" or "both"
+}
+```
+
+**`explain`** plans each declared statement and reports the ones that read a whole table (a table scan, or an index walk with no `LIMIT`), with the `CREATE INDEX` that would serve the statement: equality columns first, then one range column, then the `ORDER BY` columns. It only reads. A statement must be one plain `SELECT` or `WITH ... SELECT`; a write, a second statement, a comment, `FOR UPDATE`, `INTO`, `ANALYZE` or `EXPLAIN` is refused before the database sees it (exit 6). The plan is asked for without running the statement (never `EXPLAIN ANALYZE`), inside a `READ ONLY` transaction on PostgreSQL and MySQL. The report holds the query name, its shape with every literal replaced by `?`, plan nodes (type, table, index, estimated rows) and the suggestion: never a parameter value, a row or a driver message (a failure shows only the driver's error code).
+
+**A result is meaningful only on a table of real size.** A planner scans a small table on purpose. `explain` counts each flagged table up to `--min-rows` (default 1000) rows, and a smaller table is reported as `not meaningful`: no suggestion, no exit 9. Run it against production-sized data, or a copy, before you add an index. The count reads at most `--min-rows` rows per flagged table. `explain` runs through the inspector's own connection, not through the operator authorization of the admin commands: it returns no row and changes nothing.
+
+**`doctor`** adds three checks when the project gives an `inspector`, each with a Fix: `framework-indexes` (every named index the shipped migrations leave in place exists; skipped until the schema check passes), `declared-indexes` (the cursor-sort and search indexes the generators produce for `cursorEntities` and `searches`, each missing one with its statement) and `settings` (PostgreSQL `statement_timeout` and `idle_in_transaction_session_timeout` of 0; MySQL without a strict `sql_mode`, or `READ-UNCOMMITTED`). Without an inspector they report `skip`.
+
+**`openapi diff <base> <next>`** compares two OpenAPI 3 documents in JSON with `diffOpenApiDocuments` and prints one line per change, breaking first. It exits 9 when any change is breaking (a keyword the comparison does not understand counts as breaking), 0 otherwise, and 2 for a file that is missing, larger than 32 MiB, not JSON or not an OpenAPI document. Additive changes do not fail it. `--json` prints `{ ok, action: "openapi.diff", exitCode, result: { breaking, additive } }`. YAML is not read: convert it to JSON first.
+
+```sh
+xonava openapi diff openapi.released.json openapi.json || echo "breaking API change"
+```
+
+## Starting a project and generating an entity
+
+`xonava init` and `xonava generate entity` create files rather than act on a running application, so they take no `--config` and need no database.
+
+```sh
+npx xonava init shop --database pg          # or mysql, or d1
+xonava generate entity invoices --field title:string --field paid:boolean --field amountCents:integer --dir shop
+```
+
+- `init <dir>` writes a small working project into `<dir>`: one entity (`tasks`) with an ownership policy, one migration, one test and a README. The files are the `hono-postgres`, `hono-mysql` or `cloudflare-d1` example, rendered from the repository's examples (`scripts/starter`, checked by `npm run verify:starter`), so the project and the examples cannot drift apart. The HTTP framework is Hono. `--database` is `pg` (the default), `mysql` or `d1`.
+- The `@xonava/*` packages are pinned to the version of the `xonava` command that wrote the project; the other dependencies are the versions the examples use. Nothing is installed or fetched: run `npm install` yourself. `.env.example` holds placeholders only.
+- `generate entity <name> --field name:type ...` writes `src/<name>.ts` (the table, the entity and its ABAC catalog), a migration `migrations/NNNN_<name>.sql` and `test/<name>.test.ts`, into the project in `--dir` (default: the current directory). The project must have been made by `init`: the command reads its database from `xonava.project.json`. Field types are `string`, `integer` and `boolean`; `id`, `tenantId`, `ownerId` and `version` are added for you. The policy denies every action until you list an allow policy in `<name>Policies`, and the test checks that it does.
+- The command prints the lines it cannot apply safely: the route in `src/app.ts`, the module in `resolveAbacBundle` and `resolveModuleAuthorizationFacts` in `src/authorization.ts`, and the migration run. It never edits a file that exists.
+
+Both commands plan every file first. A path that would leave the directory, pass through a symbolic link, or name an existing file refuses the whole plan (exit 5, the conflicts listed) and writes nothing; files are created with an exclusive open, so one that appears in between is refused too. Names are validated against SQL and TypeScript reserved words and SQL identifiers, and an entity whose table a migration already creates is refused. `--dry-run` lists the files and changes nothing. `--json` prints the plan as one document, with `files`, `conflicts`, `problems` and `wiring`.
+
 ## Output and exit codes
 
 Text output is a table or `key: value` lines. With `--json` exactly one JSON document is written to stdout, always ending in a newline:
@@ -119,6 +167,7 @@ Text output is a table or `key: value` lines. With `--json` exactly one JSON doc
 | 6 | configuration (the config module, a missing port, a missing audit sink); for `doctor`, any failed check |
 | 7 | deadline exceeded |
 | 8 | the operation pipeline reports a step failing after its transaction committed; do not retry blindly, `result` carries the outcome. A failed audit write is exit 1 and changes nothing |
+| 9 | a check ran to the end and found what it looks for: `explain` found a full scan of a large table, `openapi diff` found a breaking change. A CI job gates on it; it is not a crash |
 | 130 | interrupted |
 
 ## Cancellation and deadlines
@@ -130,4 +179,6 @@ Text output is a table or `key: value` lines. With `--json` exactly one JSON doc
 - Retrying a job keeps the execution authority stored when it was enqueued; the operator's authority is never attached to it.
 - Cancelling a leased job fences its worker out (its later writes are rejected) but does not undo what the worker already did.
 - The change and its audit record commit in one transaction on PostgreSQL and MySQL (one atomic batch on D1): if the audit write fails, the change is rolled back and the command fails (exit 1). A denied command is not audited, as for every operation of the core pipeline.
-- A prune runs one batch per transaction (at most `--limit` rows, at most `--max-batches` batches), and each batch writes its own audit record. A failure or Ctrl-C stops it at a batch boundary: batches already done stay deleted and audited, the failing batch changed nothing, and the command reports how far it got (exit 1 for a failure, 130 for an interrupt). Run it again to continue. On D1 a prune is one atomic batch of at most 49 rows with one audit record (`--max-batches` has no effect); the result reports `moreRemaining`, so run it again until it is false.
+- **Dry runs.** Every prune (`jobs prune`, `jobs prune-progress`, `workflows prune-signals`, `workflows prune-instances`, `temporal prune`, `sequence prune`, `outbox prune`, `outbox prune-table`) accepts `--dry-run`. It runs the same validation, is authorized as a read, needs no `--yes` (and refuses one), deletes nothing and writes no audit record, and reports how many rows the real run would delete, counted by the store's own prune selection (same conditions, window and clock) and capped: at 10,000 it prints `10,000 or more`. The count is a snapshot; rows that change before the real run change what it deletes. A parent workflow instance is counted only once its children are gone, so a tree's count grows run by run. It refuses, with a Fix, where it cannot answer: `outbox prune-table` (a row goes only when the delivery store reports its message published, known only by checking each row), a custom store without `countPrunable`, and on D1 every prune D1 refuses to run (`jobs prune` and `outbox prune` count through the atomic-batch planners).
+
+A prune runs one batch per transaction (at most `--limit` rows, at most `--max-batches` batches), and each batch writes its own audit record. A failure or Ctrl-C stops it at a batch boundary: batches already done stay deleted and audited, the failing batch changed nothing, and the command reports how far it got (exit 1 for a failure, 130 for an interrupt). Run it again to continue. On D1 a prune is one atomic batch of at most 49 rows with one audit record (`--max-batches` has no effect); the result reports `moreRemaining`, so run it again until it is false.

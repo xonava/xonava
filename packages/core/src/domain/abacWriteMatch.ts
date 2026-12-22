@@ -1,4 +1,5 @@
 import { evaluatePredicateTruth } from "./evaluatePredicate"
+import { predicateTruth } from "./compiledPredicate"
 import type { PredicateNode } from "./predicate"
 
 /**
@@ -54,4 +55,15 @@ export function evaluateWriteConditionTruth(
   const truth = evaluatePredicateTruth(record, predicate)
   if (truth !== null || action !== "create") return truth
   return createTruth(record, predicate) === "absent" ? false : null
+}
+
+/** {@link evaluateWriteConditionTruth} of a policy's condition, compiled when the policy is a verified bundle's. */
+export function evaluatePolicyWriteTruth(
+  record: Record<string, unknown>,
+  policy: { readonly compiledConditions: PredicateNode },
+  action: string,
+): boolean | null {
+  const truth = predicateTruth(policy, record, policy.compiledConditions)
+  if (truth !== null || action !== "create") return truth
+  return createTruth(record, policy.compiledConditions) === "absent" ? false : null
 }

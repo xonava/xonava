@@ -80,6 +80,6 @@ describe("D1 migration 0010_remaining_framework_tables", () => {
     expect(await columns(fresh, "jobs")).toEqual(expect.arrayContaining(["scope_key", "authority", "partition_key"]))
     expect(await columns(fresh, "schedules")).toEqual(expect.arrayContaining(["scope_key", "failure_count", "authority"]))
     expect((await all(fresh, "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'jobs' AND name NOT LIKE 'sqlite_%' ORDER BY name")).map((row) => row.name)).toEqual(
-      ["jobs_claim_idx", "jobs_completed_idx", "jobs_correlation_idx", "jobs_due_idx", "jobs_idempotency_uq", "jobs_list_idx", "jobs_list_status_idx", "jobs_partition_head_idx"])
+      ["jobs_claim_idx", "jobs_completed_idx", "jobs_correlation_idx", "jobs_due_idx", "jobs_idempotency_uq", "jobs_list_idx", "jobs_list_status_idx", "jobs_partition_head_idx", "jobs_tenant_claim_idx"])
   })
 })

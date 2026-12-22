@@ -14,6 +14,7 @@ export interface SeedNames {
   readonly audit: string
   readonly outboxEvents: string
   readonly items: string
+  readonly sealed: string
   readonly docs: string
   /** The delivery-record tables; MySQL keeps both in one, so the second is `null` and the first holds both kinds. */
   readonly outboxRecords: string
@@ -74,8 +75,40 @@ export async function seedScaleTables(d: SeedDialect, names: SeedNames, sizes: R
     occurred_at: d.ts(bucket(i, 100, [[2, OLD(i)]], RECENT(i))),
     created_at: d.ts(bucket(i, 100, [[2, OLD(i)]], RECENT(i))),
   })
+  await seedTable(d, names.sealed, sizes.items, { id: d.cat("'z-'", d.pad(i, 9)), tenant_id: "'t1'", secret: "'x'", secret_index: d.cat("'x-'", d.pad(i, 9)) })
   await seedTable(d, names.items, sizes.items, { id: d.cat("'it-'", d.pad(i, 9)), grp: d.cat("'g'", `(${i} % 100)`), seq: i, name: d.cat("'nm'", d.pad(i, 8)) })
   await seedTable(d, names.docs, sizes.docs, {
     id: d.cat("'d-'", d.pad(i, 9)), tenant_id: d.cat("'t'", `(${i} % 10)`), title: d.cat("'word'", d.pad(`(${i} % 1000)`, 4), "' title'"), body: d.cat("'lorem ipsum word'", d.pad(`((${i} * 7) % 1000)`, 4)),
   })
+}
+
+/** The due jobs of the fairness scenarios: one tenant with a large backlog and thousands of tenants with one job each, older than the rows seeded above. */
+export const FAIR_HUGE_JOBS = 20_000
+export const FAIR_SMALL_TENANTS = 3_000
+
+/** Seeded by the fairness scenarios themselves, after the plain claim scenarios, so their open backlog does not change what those read. */
+export async function seedFairnessRows(d: SeedDialect, jobs: string, attempts = "attempts"): Promise<void> {
+  const rows = async (prefix: string, tenant: string, count: number) => seedTable(d, jobs, count, {
+    id: d.cat(`'${prefix}'`, d.pad("i", 9)), scope: "'tenant'", tenant_id: tenant, payload: d.json("'{}'"), priority: "0",
+    idempotency_key: d.cat(`'${prefix}k'`, "i"), idempotency_scope: "'scale-fair'", fingerprint: "'f'", status: "'pending'", [attempts]: "0", max_attempts: "3",
+    run_at: d.ts("-(7200 + (i % 1000))"), next_attempt_at: d.ts("-(7200 + (i % 1000))"), created_at: d.ts("-7200"),
+  })
+  await rows("fair-huge-", "'huge'", FAIR_HUGE_JOBS)
+  await rows("fair-small-", d.cat("'s'", d.pad("i", 6)), FAIR_SMALL_TENANTS)
+}
+
+/** The scheduled backlog of the fairness scenarios: tenants whose jobs are nearly all scheduled for later, and three that also have one due job each. */
+export const LATER_TENANTS = 20
+export const LATER_JOBS = 20_000
+export const LATER_DUE_JOBS = 3
+
+export async function seedScheduledRows(d: SeedDialect, jobs: string, attempts = "attempts"): Promise<void> {
+  const rows = async (prefix: string, count: number, tenant: string, priority: string, at: string) => seedTable(d, jobs, count, {
+    id: d.cat(`'${prefix}'`, d.pad("i", 9)), scope: "'tenant'", tenant_id: tenant, payload: d.json("'{}'"), priority,
+    idempotency_key: d.cat(`'${prefix}k'`, "i"), idempotency_scope: "'scale-later'", fingerprint: "'f'", status: "'pending'", [attempts]: "0", max_attempts: "3",
+    run_at: d.ts(at), next_attempt_at: d.ts(at), created_at: d.ts("-7200"),
+  })
+  // Scheduled ahead at the priority that sorts first; the due jobs sit behind them at priority 5, older than every other row of the suite.
+  await rows("later-", LATER_JOBS, d.cat("'later-'", d.pad(`(i % ${LATER_TENANTS})`, 2)), "0", "86400 + (i % 1000)")
+  await rows("later-due-", LATER_DUE_JOBS, d.cat("'later-'", d.pad("i", 2)), "5", "-(60 * 86400)")
 }

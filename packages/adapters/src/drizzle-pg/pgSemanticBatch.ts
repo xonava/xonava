@@ -1,7 +1,7 @@
 import { getTableColumns, type AnyColumn } from "drizzle-orm"
 import type { AnyPgTable } from "drizzle-orm/pg-core"
 import { ConfigurationError } from "@xonava/core/domain"
-import type { OutboxRecord } from "@xonava/core/events"
+import type { AuditSealer, OutboxRecord } from "@xonava/core/events"
 import type { PersistenceProvider } from "@xonava/core/persistence"
 import { DbTagGenerationStore } from "../cache/dbTagGenerationStore"
 import type { SemanticBatchDialect } from "../drizzle-shared/semanticBatch"
@@ -15,6 +15,8 @@ import { getAffectedRows } from "./pgUtils"
 /** The tables a semantic batch writes besides the entity tables. Each is needed only by the command kind that uses it. */
 export interface PgSemanticBatchTables {
   auditTable?: AnyPgTable
+  /** Seals audit records for the tamper-evident chain (opt-in; see docs/spec/audit-chain.md). */
+  auditSealer?: AuditSealer
   outboxTable?: AnyPgTable
   mapOutboxRecord?: (record: OutboxRecord) => Record<string, unknown>
   idempotencyTable?: AnyPgTable
@@ -61,7 +63,7 @@ export function createPgSemanticDialect(args: {
       }
     },
     async audit(record) {
-      await new DrizzleAuditSink(session, tables.auditTable ?? required("auditTable", "audit")).write(record)
+      await new DrizzleAuditSink(session, tables.auditTable ?? required("auditTable", "audit"), tables.auditSealer).write(record)
     },
     async outbox(record) {
       if (tables.outboxTable === undefined || tables.mapOutboxRecord === undefined) required("outboxTable and mapOutboxRecord", "outbox")

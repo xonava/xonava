@@ -1,3 +1,4 @@
+import { assertEncryptedPredicate, hasEncryptedFields, type EncryptionEntity } from "@xonava/core/encryption"
 import { ConfigurationError, ValidationError, isVerifiedAbacBundle } from "@xonava/core/domain"
 import { assertDurablePredicate, hasDurableFields, type DurableCodecEntity } from "@xonava/core/persistence"
 import type { FrameworkAdapterDeps } from "../server"
@@ -9,7 +10,8 @@ import type { FrameworkAdapterDeps } from "../server"
  * Without codec fields the dependencies are returned as they are.
  */
 export function withDurableAbacGuard(entity: DurableCodecEntity, deps: FrameworkAdapterDeps): FrameworkAdapterDeps {
-  if (!hasDurableFields(entity)) return deps
+  const encrypted = entity as unknown as EncryptionEntity
+  if (!hasDurableFields(entity) && !hasEncryptedFields(encrypted)) return deps
   // A verified bundle is deep-frozen, so one that passed the check for this entity passes it every time.
   const checked = new WeakSet<object>()
   return Object.create(deps, {
@@ -21,9 +23,11 @@ export function withDurableAbacGuard(entity: DurableCodecEntity, deps: Framework
         for (const policy of bundle.policies) {
           try {
             assertDurablePredicate(entity, policy.compiledConditions)
+            // A condition the database cannot answer on an encrypted field is refused for every route, not only for lists.
+            assertEncryptedPredicate(encrypted, policy.compiledConditions)
           } catch (error) {
             // A malformed literal in a stored policy is a configuration fault, not a bad request.
-            throw error instanceof ValidationError ? new ConfigurationError(`ABAC policy ${policy.source.policyId} compares a durable-codec field with a value that is not in its encoded form. Fix: compare against the encoded value, or compare a field without a durable codec.`) : error
+            throw error instanceof ValidationError ? new ConfigurationError(`ABAC policy ${policy.source.policyId} compares a durable-codec or encrypted field in a way it cannot be compared. Fix: compare against the encoded value, declare a blindIndex for eq, neq and in, or compare another field.`) : error
           }
         }
         if (isVerifiedAbacBundle(bundle)) checked.add(bundle)

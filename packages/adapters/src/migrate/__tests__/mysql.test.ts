@@ -45,12 +45,12 @@ describe("MySQL schema migrator over a scripted connection", () => {
   })
 
   it("takes the named lock before the first statement, applies statement by statement and releases the lock before the connection", async () => {
-    const s = script({ recorded: MYSQL_FRAMEWORK_MIGRATIONS.slice(0, 15) as string[], probe: true })
+    const s = script({ recorded: MYSQL_FRAMEWORK_MIGRATIONS.slice(0, 17) as string[], probe: true })
     const result = await createMySqlSchemaMigrator({ pool: pool(s) }).apply()
-    expect(result).toMatchObject({ applied: true, migrations: ["0016_dispatch_indexes"] })
+    expect(result).toMatchObject({ applied: true, migrations: ["0018_tenant_fairness"] })
     expect(s.log[0]).toContain("GET_LOCK")
     expect(s.log[0]).toContain(MYSQL_LOCK_NAME_SQL)
-    expect(s.log.some((sql) => sql.startsWith("ALTER TABLE jobs ADD COLUMN claimable"))).toBe(true)
+    expect(s.log.some((sql) => sql.startsWith("ALTER TABLE jobs ADD KEY jobs_tenant_claim_idx "))).toBe(true)
     expect(s.log.at(-1)).toContain("RELEASE_LOCK")
     expect(s.released).toEqual(["release"])
   })

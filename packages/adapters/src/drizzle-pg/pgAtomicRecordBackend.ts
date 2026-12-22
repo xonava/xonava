@@ -67,6 +67,23 @@ export class PgAtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     } finally { client.release() }
   }
 
+  /** The selection of a prune: the cutoff by the database clock and the predicate ($1 state, $2 cutoff). The prune and its dry-run count both use it. */
+  private async pruneSelection(client: PoolClient, spec: DeliveryPruneSpec): Promise<{ cutoff: string; expired: string }> {
+    const now = (await client.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now
+    // The field is one of two validated literals, inlined so the predicate has the shape of the expression index (0013).
+    return { cutoff: deliveryPruneCutoff(now, spec.ttlMs), expired: `record->>'state' = $1::text AND record->>'${spec.timeField}' < $2::text` }
+  }
+
+  /** Dry run: how many records `prune` would select now, at most `cap`; reads only, takes no lock. */
+  async countPrunable(spec: DeliveryPruneSpec, cap: number): Promise<number> {
+    assertDeliveryPruneSpec(spec)
+    const client = await this.config.pool.connect()
+    try {
+      const { cutoff, expired } = await this.pruneSelection(client, spec)
+      return Number((await client.query(`SELECT count(*)::int AS n FROM (SELECT 1 FROM ${this.table} WHERE ${expired} LIMIT $3) AS selected`, [spec.state, cutoff, cap])).rows[0]?.n)
+    } finally { client.release() }
+  }
+
   /**
    * Deletes up to `spec.limit` records in `spec.state` whose `spec.timeField` is older than `spec.ttlMs` by the database
    * clock. ARRAY(...) runs the SKIP LOCKED subquery once, so its LIMIT bounds the delete; the condition is re-checked on
@@ -76,10 +93,7 @@ export class PgAtomicRecordBackend<TKey, TRecord> implements AtomicRecordBackend
     assertDeliveryPruneSpec(spec)
     const client = await this.config.pool.connect()
     try {
-      const now = (await client.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now
-      const cutoff = deliveryPruneCutoff(now, spec.ttlMs)
-      // The field is one of two validated literals, inlined so the predicate has the shape of the expression index (0013).
-      const expired = `record->>'state' = $1::text AND record->>'${spec.timeField}' < $2::text`
+      const { cutoff, expired } = await this.pruneSelection(client, spec)
       const result = await client.query(`DELETE FROM ${this.table} WHERE record_key = ANY(ARRAY(SELECT record_key FROM ${this.table} WHERE ${expired} LIMIT $3 FOR UPDATE SKIP LOCKED)) AND ${expired}`, [spec.state, cutoff, spec.limit])
       return result.rowCount ?? 0
     } finally { client.release() }

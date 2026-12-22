@@ -124,7 +124,7 @@ describe("PostgreSQL DrizzleJobStore against a real database", () => {
 
   it("D5b: with required history the dead-lettering of an exhausted lease and its history row commit together or not at all", async () => {
     const jobStore = store("required")
-    expect(jobStore.capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: true })
+    expect(jobStore.capabilities).toEqual({ reserveStart: true, atomicTerminalHistory: true, tenantFairness: true })
     const enqueued = await jobStore.enqueue({ job: job({ maxAttempts: 1 }), requester: sys })
     await claimStarted(jobStore, "w1")
     await pool.query(`UPDATE ${SCHEMA}.jobs SET lease_expires_at = now() - interval '1 second'`)
@@ -205,8 +205,11 @@ describe("PostgreSQL DrizzleJobStore against a real database", () => {
         return { set: (data) => { const set = builder.set(data); return { where: (where) => {
           // The racing write lands right before the claiming UPDATE runs, whether it is awaited or asks for its RETURNING rows.
           const race = async () => { if (!paused) { paused = true; await pool.query(`UPDATE ${SCHEMA}.schedules SET paused = true`) } }
-          const run = (async () => { await race(); return set.where(where) })()
-          return Object.assign(run, { returning: (...args: unknown[]) => (async () => { await race(); return (set.where(where) as unknown as { returning: (...a: unknown[]) => Promise<unknown> }).returning(...args) })() }) as never
+          // Lazy: the UPDATE runs only for the caller that takes it. An eagerly started one nobody awaits would still be running when the schema is dropped.
+          return {
+            then: (resolve: (value: unknown) => unknown, reject: (error: unknown) => unknown) => (async () => { await race(); return set.where(where) })().then(resolve, reject),
+            returning: (...args: unknown[]) => (async () => { await race(); return (set.where(where) as unknown as { returning: (...a: unknown[]) => Promise<unknown> }).returning(...args) })(),
+          } as never
         } } } }
       },
     }

@@ -1,3 +1,4 @@
+import { encryptedFieldsOf, FIELD_ENVELOPE_PREFIX } from "@xonava/core/encryption"
 import { and, eq, sql, type AnyColumn, type SQL } from "drizzle-orm"
 import { ConfigurationError, ConflictError } from "@xonava/core/domain"
 import {
@@ -98,7 +99,15 @@ export function planSemanticWrite<TTable>(command: AtomicBatchWriteCommand, mapp
   // The command carries the encoded form of a codec field (the same form a predicate literal, a cursor and the wire use). A value
   // that is not canonical in it fails the batch before any statement is built, so nothing is partially written.
   if (mapping.entity.fields !== undefined) {
-    const codecEntity: DurableCodecEntity = { name: mapping.entity.name, fields: mapping.entity.fields, ...(mapping.entity.durableCodecs !== undefined ? { durableCodecs: mapping.entity.durableCodecs } : {}) }
+    let fields = mapping.entity.fields
+    // An encrypted value arrives sealed: the codec check ran on its plaintext, and anything else is not stored.
+    for (const [field] of encryptedFieldsOf(mapping.entity as never)) {
+      const value = command.kind === "delete" ? undefined : (command.values as Record<string, unknown>)[field]
+      if (value !== undefined && value !== null && !(typeof value === "string" && value.startsWith(FIELD_ENVELOPE_PREFIX))) throw new ConfigurationError(`Atomic-batch command for "${describeRef(entity)}" would store the encrypted field "${field}" unsealed. Fix: run the batch through the adapter's provider.`)
+      const { [field]: _sealed, ...rest } = fields
+      fields = rest
+    }
+    const codecEntity: DurableCodecEntity = { name: mapping.entity.name, fields, ...(mapping.entity.durableCodecs !== undefined ? { durableCodecs: mapping.entity.durableCodecs } : {}) }
     assertDurableCommand(codecEntity, command)
   }
   const versionField = entity.versionField

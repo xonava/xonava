@@ -297,7 +297,10 @@ None at present.
   model's sources is refused, not read from a replica. Replica routing is not part of the certificate sets (see
   [Certification scope](#certification-scope)).
 - **Workflow, temporal and sequence retention (0.9).** `workflowInstanceRetentionPrune`, `temporalRetentionPrune` and
-  `sequenceRetentionPrune` are runner prunes only; like the audit, idempotency and inbox prunes they have no admin or CLI action.
+  `sequenceRetentionPrune` run as runner prunes and, since 0.10, as `xonava workflows prune-instances`, `temporal prune` and
+  `sequence prune` (with `--dry-run`). The audit, idempotency and inbox prunes still have no admin or CLI action. On D1 the three
+  CLI prunes are refused: a D1 batch can guard only the row it read, and these depend on a parent, a snapshot or a three-column key.
+  A dry run (every prune) reports a capped count (10,000 or more) from the store's own selection; it is a snapshot, a tree of finished workflow instances is counted level by level, the outbox table prune and a custom store without `countPrunable` refuse it, and D1 counts only `jobs prune` and `outbox prune`.
   Only finished workflow instances older than the window (at least 24 hours) are deleted, with their signals, once their children are gone.
   Temporal pruning keeps heads and one snapshot per resource; an as-of read before that snapshot returns "no history", not an error.
   A pruned sequence period restarts at 1 if it is allocated again, so keep at least two periods and never prune a `never` reset.
@@ -322,7 +325,9 @@ None at present.
 - **Per-bundle derived data is cached on the verified bundle only.** The action scope, its simplified form, the policies of an action and the ordered field-read policies are computed once per verified (deep-frozen) bundle. A bundle that is not verified, and a policy list that is not a verified bundle's, is never cached.
 - **Frozen predicates take the fast paths.** `in` lists become sets and the depth check is measured once only for frozen predicate nodes and frozen lists (a verified bundle's are). A predicate or list that is not frozen is evaluated as before.
 - **Definitions are validated once.** `createOperation` and `defineReadModel` register what they validated; handing the frozen result back is not validated again, while a copy or a spread is. An object a definition holds that the framework does not own (a class instance, for example) is shared, not frozen, and its later changes are not re-checked on a run.
-- **Rule evaluation is still linear in the rules.** Windows are parsed once and a rule whose top-level equality cannot hold is skipped before its predicate is evaluated, but there is no inverted index; `trace: "none"` removes the per-rule trace from the result (the default stays `"full"`).
+- **A full rule trace is still linear in the rules.** It lists every rule. With `trace: "none"` rules are picked by one required equality each (`field = literal` at the top of an `and`), so rules without one, and rules whose fact is a structured value, a date or a bigint, are still all evaluated. The index is built on the first such evaluation of a rule set.
+- **Compiled predicates cover verified bundles only, and pay off with reuse.** Policies, action scopes and rules are compiled after 8 evaluations, so a bundle built for one request and one row is interpreted. Without `createAbacBundleCache` (or your own reuse of the bundle) each request's bundle starts over. A hand-built, spread or JSON round-tripped bundle is always interpreted and scanned.
+- **The policy index needs a leading equality.** Record decisions, write decisions and field visibility skip policies of a large bundle (16 or more for the action) only by the first `field = value` their condition reaches. A bundle whose conditions start otherwise is evaluated policy by policy. The query scope and its row recheck contain every policy, compiled but not indexed. Skipping reads record fields as data: a record whose getter changes another field while it is read is not supported.
 - **Left as it was.** The plan-constrained repository still proves every stored row's durable round trip for the recheck (skipping it would change a refusal), and masking still computes the HMAC per masked value. The 10 000-node caps on plans and definitions are unchanged.
 
 ### Round trips and transactions (0.9)
@@ -357,17 +362,26 @@ None at present.
 - **The in-memory adapter's byte bound counts encoded UTF-16 units, not process memory.** `maxBytes` and `maxEntryBytes` bound cached pages only; rate-limit buckets and nonces are bounded by entry count in their own namespaces.
 - **KV still writes a revision beside each value.** Skipping it for keys that are never tag-deleted is not done.
 
-### Projection pushdown on ABAC lists (0.9, opt-in)
+### Projection pushdown on ABAC lists (default since 0.10)
 
-- `list: { abacProjection: "pushdown" }` narrows the read only for a request that names `fields`; a list without `fields` reads every column, as before.
+- A list under an ABAC bundle that names `fields` reads only the columns it needs. `list: { abacProjection: "full" }` restores the 0.9 read of every column. A list without `fields` reads every column either way.
 - It applies to the offset and cursor list routes under an ABAC bundle. A route without a bundle already pushed `fields` down.
-- A `crud.list.projectResult` hook forces a full read unless the entity declares `list.projectResultReads`. A hook that reads a column it did not declare sees it missing (the rows carry the requested fields, the declared columns and the columns the read needs), so declare every column the hook reads.
+- A `crud.list.projectResult` hook forces a full read unless the entity declares `list.projectResultReads`. A hook that reads a column it did not declare sees it missing (the rows carry the requested fields, the declared columns and the columns the read needs), so declare every column the hook reads. After upgrading from 0.9, a hook that already declared `projectResultReads` is now narrowed by default; a hook that did not keeps the full read.
+- A condition on a name that is not a declared column cannot be proved to read only the columns it names, so that entity reads full rows.
 - The tenant field is always read (the tenant-scoped persistence verifies every row) and stripped from the response when it was not requested.
+- The cached page of a narrowed read is keyed by its read set, so every ABAC list page that names `fields` misses once after the upgrade; with `"full"` the keys are the 0.9 keys.
 - D1 bills by rows read, not columns, so pushdown does not change its bill; it still narrows decoding and transfer.
-- Making pushdown the default is decided after the parity evidence of 0.9 is in, not in 0.9.
+- The parity suite (every scenario, field set, sort and page, byte for byte against the full read) runs on PostgreSQL, MySQL and D1 with the default.
+
+### Request path costs that remain (0.10)
+
+- **Hash masking costs one HMAC per masked value, only where an operation supplies a `maskingKey`.** The CRUD routes never do (a `mask` field policy there is a fixed replacement), so the cost is not on the HTTP path and was not reduced: it is about 20 microseconds per value (four SHA-256 blocks in portable JavaScript), and a faster HMAC needs a key-pad API that is not part of 0.10.
+- **The durable round-trip recheck still runs for every row of a plan-constrained read, for every codec field.** It is a no-op for an entity without codec fields. For one with codec fields it costs about 14 microseconds per value (encode, decode and three canonical-JSON passes). Skipping it for fields the predicate does not read would change which refusal a malformed stored row produces, so it stays; saving the second `encode` call was measured and gave no gain.
+- **A request through a database is dominated by the database.** The framework's own time is roughly 0.3 to 0.6 ms of a 9 to 10 ms list, so a saving in it is real but is not visible in `bench:compare` against a real PostgreSQL; use `npm run bench:cpu` for it ([the request path in 0.10](performance/0.10-request-path.md)).
 
 ## Jobs and schedules
 
+- **Tenant fairness (0.10, opt-in).** [Fair claims](spec/execution.md#tenant-fairness-normative-opt-in) share slots between tenants and do not compare `priority` or `run_at` across them. The ring position is kept in memory per store instance: a dispatcher restarted more often than it completes a turn of the ring can keep missing the tenants at its end. A claim that cannot fill its slots, an idle poll included, walks every tenant that has open jobs (about six D1 rows read per such tenant); use `idleBackoffMultiplier` where that matters. Jobs in retry backoff are read and passed over until they are due, so a tenant with very many of them costs each fair claim that reaches it. A plain (not fair) claim still reads scheduled jobs that sort before the due ones. A fair claim costs several statements per tenant served (at most four rounds), and on D1 each counts as a subrequest; keep `claimLimit` small where that matters. With `maxRunningPerTenant`, a claim on PostgreSQL or MySQL can skip a tenant another dispatcher is serving. Workflow claims have no fairness setting.
 - **Reservation versus start.** A claim only reserves a job; the attempt counts when the dispatcher calls `start`
   (see [reservation and start](spec/execution.md#reservation-and-start-normative)). A claimed job that waits behind a slow
   earlier job in the same batch, or whose worker dies before `start`, loses its lease without spending an attempt, and
@@ -412,6 +426,16 @@ None at present.
 - **Replay authority is recorded, not enforced at run time.** `InboxReplayRequest.authority` (causation `replay`, for the
   record's scope, provenance equal to `requestedBy`) is validated and stored on the replayed record. The inbox consumer is
   your handler, so the framework does not derive its run context from it; read it from the record.
+
+- **Shutdown release is at-least-once (0.10, opt-in).** [A released claim](spec/execution.md#shutdown-normative-opt-in)
+  runs again from the start. A handler that ignores its signal keeps its claim until the lease lapses, which spends an
+  attempt, and is run beside itself only with `releaseUnsettled`, or if the old process outlives the lease. It can then
+  repeat an external effect that is not behind `fencedEffects` or an idempotency key; a non-idempotent workflow step
+  interrupted this way is run again, as after a crash. A claim the database is slow to release within
+  `releaseTimeoutMs`, or an inbox claim whose transaction a hanging handler holds open, waits for its lease. The
+  idempotency finalizer's own claims lapse with their leases. Child-process tests cover jobs and HTTP on PostgreSQL and
+  MySQL; workflow, schedule and delivery release are tested in process (delivery stores also against the three
+  databases). Cloudflare Workers has no shutdown signal.
 
 ## Workflows
 
@@ -464,6 +488,9 @@ and a conditional insert in D1's atomic batch) and costs one extra index probe o
 
 ## HTTP adapters
 
+- **Early refusal and the body (0.10).** Write handlers read the body after authentication, admission, CSRF, permission and rate limit. A step that reads a clone of the body without declaring `readsRequestBody` / `csrfReadsRequestBody` reads it before the caller is admitted, and this cannot be detected; it is bounded by the route's limit. The one way around that bound is `new Request(request)` (or passing the request to `fetch`) inside such a step when no `Content-Length` is declared: the platform copies the original body, past any replacement on the object. Under Hono, Next.js and Fetch runtimes, what the runtime buffers before the handler is its own.
+- **Overload protection (0.10, opt-in) is per process.** A stream silent for `streamIdleTimeoutMs` is cancelled, so quiet event streams need a heartbeat or an unwrapped route. It counts requests to the handlers you pass it to, not jobs, consumers or hand-written routes you do not wrap. The database signal is a probe you supply (D1 has no pool to ask), and it counts waiting callers, not waiting time. A refusal is not audited.
+
 - **`reportError` is request-scoped to an adapter.** The reporter is read from the adapter that received the request. A CRUD or write handler called directly (not through the Hono, Fetch, Next.js, Express or Fastify adapter) answers its own errors without reporting them. Errors that a reporter itself throws or rejects with are dropped, not logged.
 
 ## Idempotency policy
@@ -475,6 +502,14 @@ and a conditional insert in D1's atomic batch) and costs one extra index probe o
 
 The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec](spec/admin.md)) have these limits:
 
+- **`xonava explain` and `doctor` read a plan, not a workload (0.10).** `explain` plans only the statements the project declares, with the
+  parameter values it gives, so a plan can differ from the one a different value gets; it flags a table only when a bounded count finds at
+  least `--min-rows` rows (default 1000), so on a small or freshly created copy it reports `not meaningful`. The index it suggests comes from
+  the statement's equality, range and order columns alone: it reads no statistics, does not weigh the write cost of the index, and gives no
+  suggestion for an `OR` filter or a leading-wildcard match (the full-text generators serve those). `doctor` compares index names, not
+  definitions: an index with the right name and the wrong columns passes. A PostgreSQL table outside the search path with no
+  `frameworkSchema` or schema in its declaration, and copies in several schemas, counts an index only when every copy has it. `openapi diff` reads JSON only and compares two documents the
+  caller supplies; it does not fetch the released document.
 - **On D1 four actions are still refused.** D1 has no interactive transactions, so the job retry and cancel, workflow retry and outbox retry and prune actions run as one atomic D1 batch with their audit record (`atomicBatchAdminPorts`, `createD1JobAdminBatch`, `createD1WorkflowAdminBatch`, `createD1OutboxAdminBatch`). `workflows.cancel` (it also closes a variable set of pending signal receipts, and a concurrent signal insert does not touch the instance row, so a race cannot be guarded) and the three prunes whose prunability depends on another table's row (`jobs.prune-progress`, `workflows.prune-signals`, `outbox.prune-table`) are refused with a configuration error (exit 6) before anything is touched. A D1 prune is one bounded batch of at most 49 rows (100 statements, two per delete plus the audit record); run it again for more. The application's authorization plan must list `D1_ADMIN_WRITABLE_FIELDS` as writable.
 - **A prune is one batch per transaction**, each with its own audit record (at most `--limit` rows, at most `--max-batches` batches); a failure or Ctrl-C stops it at a batch boundary and the batches already done stay deleted and audited. On D1 a prune is one atomic batch of at most 49 rows (`--max-batches` has no effect); run it again while `moreRemaining` is true.
 - **Denied actions are not audited**, consistent with the core pipeline: it authorizes before the transaction and audits only operations that ran.
@@ -484,6 +519,7 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **Listing order** is by id (jobs newest first, workflow instances and outbox deliveries ascending), not by creation time of the work; a row inserted behind the cursor while paging is not shown in that listing.
 - **Cancelling a job with a live lease** requires `--force` and fences the worker out; work the worker already did is not undone.
 - The CLI is not a daemon and keeps no state: scripts must read the exit code (and `--json`) of each command.
+- **`xonava init` and `generate entity` (0.10) write files and wire nothing.** `init` makes a Hono project only; `generate entity` supports the `string`, `integer` and `boolean` field types, creates a new table and never edits an existing file, so the route, the module registration and the policy are added by hand (the command prints them). The projects are tested by `npm run test:starter`, which needs a PostgreSQL or MySQL 8 server for those two databases; `npm test` does not run it.
 
 ## Child workflows (0.8.0, opt-in)
 
@@ -507,3 +543,68 @@ The `xonava` CLI and `@xonava/core/admin` ([reference](reference/cli.md), [spec]
 - **The served document is a snapshot** taken when the handlers are created; regenerate and rebuild them to serve a changed document.
 - **The comparison reads what an OpenAPI 3.1 document states, not what handlers do.** It resolves local `$ref`s only, compares `oneOf`/`anyOf` alternatives by their text, treats a changed `allOf` and any changed keyword it does not understand (`const`, `not`, `if`, ...) as breaking, and ignores descriptions, examples, vendor extensions and components no operation reaches. A response enum value added is classified breaking, because a client with an exhaustive switch fails on it.
 - **The baseline check holds the framework's generated contract for a fixture application**, not your application's. Use `diffOpenApiDocuments` against a baseline of your own document for that.
+
+## Tamper-evident audit (0.10)
+
+- **Opt-in, symmetric.** Sealing needs a sealer and the chainer needs a schedule. Seals and checkpoints are HMACs: whoever can verify can forge, and an attacker holding the key can rewrite the chain. Only an anchor published earlier to storage the attacker cannot edit bounds that.
+- **Tail truncation is detected only against an anchor.** Without one, `audit verify` says `anchored: false`.
+- **Unprotected window.** A sealed record that is not yet linked can be deleted or have its seal stripped without detection. Link at an interval you accept.
+- **Activation is the trust point.** Records present when `audit activate` runs are adopted as they are; a forged record inserted earlier is not detected. After activation an unsealed record is a finding (even backdated), and the activation record's removal is exposed only by an anchor published after it. An old instance writing without a sealer after activation causes `unsealed-record` findings: activate once every writer has the sealer.
+- **Outbox rows are not covered.** TM18b for the outbox and R2 for the other tables remain residual.
+- **Erasure.** The hash is designed for it, but nothing erases records until 0.11; `sealAuditErasure` is the receipt that erasure must write. Details in [spec/audit-chain.md](spec/audit-chain.md).
+
+## Secrets providers (0.10)
+
+- **Not tested against real Vault or AWS.** Both providers are tested against local fake servers written from the public
+  API documentation, and the request signing against AWS's published test vectors. No Vault server, AWS account or real
+  credential was used. Read one secret of each kind in your own environment before you rely on them.
+- **Read-only.** The contract resolves secrets; it cannot create, list or delete them. A per-tenant key is created by
+  your provisioning step before the tenant's first write.
+- **No retries.** A failed read is reported; wrap the provider with a [resilience](spec/resilience.md) policy to retry.
+- **Vault:** KV version 2 only; you supply the token (no AppRole or Kubernetes login, no renewal).
+- **AWS:** `GetSecretValue` only. You supply credentials or a function that returns them; instance, container and
+  web-identity roles need the AWS SDK's credential chain passed in that function.
+- **Memory:** `dispose` overwrites binary values. Text cannot be overwritten in JavaScript, and copies made by the
+  platform (request bodies, decoded responses) are left to the garbage collector.
+- **Rotation is noticed after the cache expires** (`ttlMs`, 5 minutes by default) unless you call `refresh` or
+  `invalidate` in each process.
+
+## Field encryption (0.10)
+
+- **A database dump, not a server.** The application server and the secret store see plaintext and keys. A writer of the
+  database cannot forge or move a value, but can restore an older one of the same record field, delete rows, set a value
+  to NULL or copy a blind index so that a lookup matches the wrong row.
+- **What stays visible:** the length of each value, which values are NULL, and for a blind-indexed field which rows of a
+  tenant hold equal values.
+- **Equality only.** No sorting, ranges, prefix or text search, cursor or relation on an encrypted field. Blind-index
+  equality is exact, where a plain MySQL column may compare without case.
+- **Numeric primary keys** are refused: the id is bound into each value before the insert.
+- **Renaming** an encrypted entity, namespace or field makes stored values unreadable; copy them through the old name.
+- **The re-encryption job covers entity tables.** Sealed idempotent responses and temporal states keep their key id:
+  keep old key versions until those expire. The job is run by your code; there is no CLI command or scheduler for it.
+- **A unique constraint** is checked at registration only where the Drizzle table declares it. One created in SQL alone on
+  an encrypted column holds nothing.
+- **History** is sealed only through `createEncryptedTemporalHistoryStore`, which does not bind a state to its revision
+  number: a database writer can exchange two states of one resource.
+- **Your own copies** (job payloads, events, custom audit records, workflow state, logs) are not encrypted for you.
+- **D1:** prepared-statement batches refuse encrypted fields; use `executeSemanticAtomicBatch`.
+- **MySQL:** the adapter's string comparisons convert the column, so give blind-index and id columns indexes and check the
+  plan with `xonava explain`. An equality lookup through the provider may walk an index instead of seeking in it.
+- **Cost:** about 150 µs of CPU per encrypted value on Node; not measured on deployed Workers. The Workers test runs
+  the crypto in local `workerd`.
+- **0.11** will add erasure on top of key destruction; nothing destroys keys for you today.
+
+## PostgreSQL row-level security (0.10, opt-in)
+
+- **PostgreSQL only.** MySQL and D1 refuse the option. Tested on PostgreSQL 16; other versions, connection poolers such as
+  PgBouncer and hosted services were not.
+- **A second line, not the authority.** It does not stop code in the application, or injected SQL inside a transaction that
+  already has a context. Field permissions, owner bypass and public reads are not expressed.
+- **A new or edited policy refuses the table until the SQL is applied again.**
+- **One definition per database.**
+- **Copies are not protected:** temporal history, audit, outbox, idempotency and job tables. Temporal reads use the history
+  tables, so row security does not guard them, and they were not tested with it on.
+- **Cost:** each call outside a transaction is a transaction of five round trips. Full-text and `LIKE` indexes are not used
+  under row security, because their operators are not leakproof ([guide](guides/row-level-security.md#cost)).
+- **Differential coverage** is seeded and random over one table shape; joins and included relations are covered by the include
+  suite with allow-all policies, not by a differential with restrictive ones.

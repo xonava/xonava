@@ -72,5 +72,10 @@ export interface InboxPort {
   acknowledge<T>(key: InboxKey, fence: FencingToken, localMutation: (transaction?: unknown) => Promise<T>, io?: IoContext): Promise<{ record: InboxRecord; result: T }>
   scheduleRetry(key: InboxKey, fence: FencingToken, failureCode: string, delayMs: number, maxAttempts: number, io?: IoContext): Promise<InboxRecord>
   deadLetter(key: InboxKey, fence: FencingToken, failureCode: string, io?: IoContext): Promise<InboxRecord>
+  /**
+   * Optional. Runs releaseInboxClaim atomically: the claim is handed back with its attempt, at shutdown. Without it a
+   * consumer's claim lapses with its lease and the attempt stays counted.
+   */
+  release?(key: InboxKey, fence: FencingToken, io?: IoContext): Promise<InboxRecord>
   replay(key: InboxKey, request: InboxReplayRequest, io?: IoContext): Promise<InboxRecord>
 }

@@ -1,6 +1,7 @@
-import { evaluatePredicateTruth } from "./evaluatePredicate"
+import { predicateTruth } from "./compiledPredicate"
+import { candidatePolicies, candidatePositions, markIndexable, policiesNaming } from "./policyIndex"
 import { isVerifiedPolicyList } from "./abacBundleIntegrity"
-import { evaluateWriteConditionTruth } from "./abacWriteMatch"
+import { evaluatePolicyWriteTruth } from "./abacWriteMatch"
 import { ForbiddenError } from "./errors"
 import type { NormalizedAbacPolicy } from "./abacTypes"
 import type { FieldDescriptor, FieldFormat } from "../persistence/provider"
@@ -46,7 +47,10 @@ function orderedFieldReadPolicies(policies: readonly NormalizedAbacPolicy[], mod
   let byModule = fieldReadPolicyCache.get(policies)
   if (!byModule) fieldReadPolicyCache.set(policies, byModule = new Map())
   let selected = byModule.get(moduleKey)
-  if (!selected) byModule.set(moduleKey, selected = Object.freeze(compute()))
+  if (!selected) {
+    byModule.set(moduleKey, selected = Object.freeze(compute()))
+    markIndexable(selected)
+  }
   return selected
 }
 
@@ -63,21 +67,52 @@ export function resolveFieldReadOverrides(args: {
   moduleKey: string
   record: Record<string, unknown>
 }): Record<string, FieldReadOverride> {
-  const matches = orderedFieldReadPolicies(args.policies, args.moduleKey)
-    // A deny whose condition is UNKNOWN (NULL attribute) still hides its
-    // fields, matching the three-valued query scope; an UNKNOWN allow grants
-    // nothing.
-    .filter((policy) => {
-      const truth = evaluatePredicateTruth(args.record, policy.compiledConditions)
-      return truth === true || (truth === null && policy.effect !== "allow")
-    })
+  const ordered = orderedFieldReadPolicies(args.policies, args.moduleKey)
+  // A deny whose condition is UNKNOWN (NULL attribute) still hides its
+  // fields, matching the three-valued query scope; an UNKNOWN allow grants
+  // nothing.
+  const matches: NormalizedAbacPolicy[] = []
+  let outcome = ""
+  // The index leaves out only policies that are FALSE for this record, so they would not be among the matches.
+  const candidates = candidatePositions(ordered, args.record)
+  const count = candidates === undefined ? ordered.length : candidates.length
+  for (let at = 0; at < count; at++) {
+    const position = candidates === undefined ? at : candidates[at]!
+    const policy = ordered[position]!
+    const truth = predicateTruth(policy, args.record, policy.compiledConditions)
+    if (truth !== true && (truth !== null || policy.effect === "allow")) continue
+    matches.push(policy)
+    outcome += `${position},`
+  }
+  const allowlistPriority = matches.find((policy) => policy.effect === "allow")?.priority
+  // The result depends on which policies apply and, when an allowlist applies, on which fields the record has: rows that agree on both
+  // share it. Only a verified (deep-frozen) policy list is memoized; any other list resolves every row from scratch, as before.
+  const memo = isVerifiedPolicyList(args.policies) ? overridesMemo(args.policies, args.moduleKey) : undefined
+  const memoKey = memo === undefined ? undefined : allowlistPriority === undefined ? outcome : `${outcome}|${JSON.stringify(Object.keys(args.record))}`
+  const known = memo === undefined || memoKey === undefined ? undefined : memo.get(memoKey)
+  if (known !== undefined) return { ...known }
+  const resolved = resolveOverrides(matches, allowlistPriority, args.record)
+  if (memo !== undefined && memoKey !== undefined && memo.size < MAX_MEMOIZED_OVERRIDES) memo.set(memoKey, Object.freeze({ ...resolved }))
+  return resolved
+}
 
+const MAX_MEMOIZED_OVERRIDES = 256
+const overridesMemoByPolicies = new WeakMap<readonly NormalizedAbacPolicy[], Map<string, Map<string, Readonly<Record<string, FieldReadOverride>>>>>()
+
+function overridesMemo(policies: readonly NormalizedAbacPolicy[], moduleKey: string): Map<string, Readonly<Record<string, FieldReadOverride>>> {
+  let byModule = overridesMemoByPolicies.get(policies)
+  if (!byModule) overridesMemoByPolicies.set(policies, byModule = new Map())
+  let memo = byModule.get(moduleKey)
+  if (!memo) byModule.set(moduleKey, memo = new Map())
+  return memo
+}
+
+function resolveOverrides(matches: readonly NormalizedAbacPolicy[], allowlistPriority: number | undefined, record: Record<string, unknown>): Record<string, FieldReadOverride> {
   const overrides: Record<string, FieldReadOverride> = {}
   const priorities = new Map<string, number>()
   // The highest-priority allow read maps act as allowlists. Several at that
   // priority intersect: a field stays visible only if every one lists it, so
   // the result never depends on policy order.
-  const allowlistPriority = matches.find((policy) => policy.effect === "allow")?.priority
   const allowlists = matches
     .filter((policy) => policy.effect === "allow" && policy.priority === allowlistPriority)
     .map((policy) => policy.payload.fieldAccess?.read ?? {})
@@ -85,7 +120,7 @@ export function resolveFieldReadOverrides(args: {
 
   if (allowlistPriority !== undefined) {
     overrides[FIELD_READ_DEFAULT_KEY] = "omit"
-    for (const field of Object.keys(args.record)) {
+    for (const field of Object.keys(record)) {
       if (outsideAllowlist(field)) {
         overrides[field] = "omit"
         priorities.set(field, allowlistPriority)
@@ -223,9 +258,8 @@ function collectDeniedWriteFields(
   // scope), an UNKNOWN deny applies, and an UNKNOWN allow grants nothing.
   // Creates ignore UNKNOWN from absent fields (evaluateWriteConditionTruth).
   const truths = new Map<NormalizedAbacPolicy, boolean | null>()
-  for (const p of policies) {
-    if (p.moduleKey !== moduleKey || !p.payload.actions.includes(action)) continue
-    const truth = evaluateWriteConditionTruth(record, p.compiledConditions, action)
+  for (const p of candidatePolicies(policiesNaming(policies, moduleKey, "actions", action), record)) {
+    const truth = evaluatePolicyWriteTruth(record, p, action)
     if (truth !== false) truths.set(p, truth)
   }
   const relevant = Array.from(truths.keys())

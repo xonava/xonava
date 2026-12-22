@@ -2,7 +2,7 @@ import { DEFAULT_RETENTION_MAX_BATCHES } from "../execution/retentionRunner"
 import type { AdminAction, AdminActionName, AdminPruneResult, AdminResult } from "./types"
 
 /** The actions that delete in bounded batches. Each batch is its own operation: its deletes and its audit record commit together or not at all. */
-export const PRUNE_ADMIN_ACTIONS: ReadonlySet<AdminActionName> = new Set<AdminActionName>(["jobs.prune", "jobs.prune-progress", "workflows.prune-signals", "outbox.prune", "outbox.prune-table"])
+export const PRUNE_ADMIN_ACTIONS: ReadonlySet<AdminActionName> = new Set<AdminActionName>(["jobs.prune", "jobs.prune-progress", "workflows.prune-signals", "outbox.prune", "outbox.prune-table", "workflows.prune-instances", "temporal.prune", "sequence.prune"])
 
 /**
  * Runs a prune as a sequence of one-batch operations, up to the action's `maxBatches`. A failure (an audit write, a store

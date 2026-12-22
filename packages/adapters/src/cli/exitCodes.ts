@@ -11,6 +11,8 @@ export const EXIT = Object.freeze({
   configuration: 6,
   timeout: 7,
   committedButFailed: 8,
+  /** A check ran to the end and found what it looks for: full scans (`explain`), breaking API changes (`openapi diff`). Not a crash: a CI job gates on it. */
+  findings: 9,
   interrupted: 130,
 } as const)
 

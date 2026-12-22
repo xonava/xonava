@@ -1,3 +1,7 @@
+import { assertEncryptedTable } from "../drizzle-shared/encryptedTable"
+import { assertRegisteredEncryption, sealSemanticCommands, storageViewOf, type FieldEncryption, encryptedFieldsOf, predicateNamesProtectedField } from "@xonava/core/encryption"
+import { getTableConfig } from "drizzle-orm/sqlite-core"
+import { refuseRowSecurity } from "../drizzle-shared/refuseRowSecurity"
 import { and, eq, getTableName, sql, type AnyColumn } from "drizzle-orm"
 import { sqliteTable, text, type AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import type { RunnableQuery } from "drizzle-orm/runnable-query"
@@ -8,7 +12,8 @@ import { assertDurablePredicate, assertEncodedDurableFields, assertRepositoryRea
 import type { IoContext } from "@xonava/core/operation"
 import { assertTransactionIoActive } from "../drizzle-shared/transactionOutcome"
 import type { AtomicBatchCommand, AtomicBatchCommandResult, AtomicBatchPlan, AtomicBatchProvider, AtomicBatchResult, EntityDescriptor, PersistenceProvider, TenantScopedAtomicBatchCommandEncoder, TenantScopedWriteCommand, UnversionedEntityDescriptor, UnversionedRepository, VersionedEntityDescriptor, VersionedRepository } from "@xonava/core/persistence"
-import type { AuditRecord, OutboxRecord } from "@xonava/core/events"
+import type { AuditRecord, AuditSealer, OutboxRecord } from "@xonava/core/events"
+import { sealedAuditColumns } from "../drizzle-shared/auditSeal"
 import type { DrizzleD1Adapter } from "./d1Session"
 import type { DrizzleSessionLike } from "./drizzleRepository"
 import { createDrizzleD1Adapter } from "./d1Session"
@@ -119,6 +124,7 @@ export class DrizzleEntityRegistry {
     const { descriptor: entity, cachePrefix } = resolveRegistration(input)
     const key = namespace ? `${namespace}:${entity.name}` : entity.name
     validateEntityRegistration(entity, columnMap, key)
+    assertEncryptedTable(entity as never, key, columnMap, () => getTableConfig(table))
     if (this.mappings.has(key)) {
       throw new ConfigurationError(`Entity "${key}" is already registered in the Drizzle entity registry, so a second registration would replace its mapping. Fix: register each entity key once.`)
     }
@@ -188,6 +194,10 @@ export interface DrizzlePersistenceProviderArgs {
   mutationAssertionTable?: AnySQLiteTable
   mapOutboxRecord?: (record: OutboxRecord) => Record<string, unknown>
   mapAuditRecord?: AuditRecordMapper
+  /** Seals audit records of atomic batches for the tamper-evident chain (opt-in; see docs/spec/audit-chain.md). */
+  auditSealer?: AuditSealer
+  /** Field-level encryption (`createFieldEncryption`); required by entities with `encrypted` fields. */
+  fieldEncryption?: FieldEncryption
   limits?: { maxPageSize?: number; maxBindParams?: number; maxStatementBytes?: number; maxBatchItems?: number }
   constraintMap?: Record<string, string>
 }
@@ -226,6 +236,7 @@ function isTenantWriteCommand(command: DrizzleD1Command): command is TenantScope
 
 /** The WHERE of a write command: the repositories' predicate compiler, after the codec rule every predicate obeys. */
 function compileCommandWhere(mapping: EntityMapping, filter: PredicateNode) {
+  if (predicateNamesProtectedField(mapping.entity as never, filter)) throw new ConfigurationError(`Entity "${mapping.entity.name}": a prepared D1 statement cannot compare an encrypted field. Fix: use executeSemanticAtomicBatch.`)
   assertDurablePredicate(mapping.entity as DurableCodecEntity, filter)
   return new DrizzlePredicateCompiler(mapping.columnMap, SQLITE_PREDICATES).compileWhere(filter)
 }
@@ -233,6 +244,9 @@ function compileCommandWhere(mapping: EntityMapping, filter: PredicateNode) {
 function drizzleValues(command: TenantScopedWriteCommand, mapping: EntityMapping, values: Readonly<Record<string, unknown>>): Record<string, unknown> {
   // A command carries the encoded form of a codec field; a value that is not canonical in it fails the batch before it is built.
   assertEncodedDurableFields(mapping.entity as DurableCodecEntity, values)
+  const encrypted = [...encryptedFieldsOf(mapping.entity as never).values()].flatMap((binding) => [binding.field, ...(binding.index ? [binding.index.field] : [])])
+  // These statements are built synchronously and cannot seal a value, so they never write one.
+  if (encrypted.some((field) => Object.hasOwn(values, field))) throw new ConfigurationError(`Entity "${command.entity}": a prepared D1 statement cannot write an encrypted field. Fix: use executeSemanticAtomicBatch.`)
   const result: Record<string, unknown> = {}
   for (const [field, value] of Object.entries(values)) {
     const column = mapping.columnMap[field]
@@ -407,6 +421,7 @@ export function mapAuditRecord(record: AuditRecord): Record<string, unknown> {
 }
 
 export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProviderArgs): PersistenceProvider {
+  refuseRowSecurity(args, "D1")
   const adapter = resolveAdapter(args.db)
   const auditMapper = args.mapAuditRecord ?? mapAuditRecord
   const repositoryDb: DrizzleSessionLike = adapter?.repository ?? (args.db as DrizzleSessionLike)
@@ -425,6 +440,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
        : {}),
     ...(args.tagGenerationTable ? { atomicBatchCacheGeneration: true as const } : {}),
     durableCodecs: true,
+    ...(args.fieldEncryption ? { fieldEncryption: args.fieldEncryption } : {}),
     returningInsert: false,
     readSessions: false,
     jsonQueries: false,
@@ -462,7 +478,9 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
       ...(capabilities.maxPageSize !== undefined ? { maxPageSize: capabilities.maxPageSize } : {}),
       ...(args.constraintMap !== undefined ? { constraintMap: args.constraintMap } : {}),
       readSource,
+      fieldEncryption: args.fieldEncryption,
     }
+    assertRegisteredEncryption(mapping.entity, entity as never)
     return createDrizzleRepository(repositoryArgs) as VersionedRepository<T, TId> | UnversionedRepository<T, TId>
   }
 
@@ -619,6 +637,7 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
             itemIndex,
             statement: adapter.raw.insert(args.auditTable).values({
               ...auditMapper(item.record),
+              ...(await sealedAuditColumns(args.auditSealer, item.record)),
               id: item.record.id,
             }),
           })
@@ -774,7 +793,11 @@ export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProvide
      * which surfaces as ConflictError.
      */
     provider.executeSemanticAtomicBatch = async (items: readonly AtomicBatchCommand[], io?: IoContext): Promise<readonly AtomicBatchCommandResult[]> => {
-      const commands = validateSemanticCommands(items)
+      const commands = await sealSemanticCommands(validateSemanticCommands(items), {
+        encryption: args.fieldEncryption,
+        entityFor: (ref) => args.registry.get(ref.name, ref.namespace)?.entity,
+        findStored: (entity, id) => provider.repository<Record<string, unknown>>(storageViewOf(entity) as never).findById(id as string),
+      })
       const plan: AtomicBatchPlan<DrizzleD1Command> = {
         items: toD1SemanticItems(commands, adapter, (entity) => args.registry.get(entity.name, entity.namespace), args.mutationAssertionTable !== undefined),
       }

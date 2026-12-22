@@ -22,11 +22,17 @@ export default defineConfig({
       "@xonava/core/query": path.resolve(import.meta.dirname, "../core/src/query"),
       "@xonava/core/cache": path.resolve(import.meta.dirname, "../core/src/cache"),
       "@xonava/core/rate-limit": path.resolve(import.meta.dirname, "../core/src/rate-limit"),
+      "@xonava/core/resilience": path.resolve(import.meta.dirname, "../core/src/resilience"),
       "@xonava/core/telemetry": path.resolve(import.meta.dirname, "../core/src/telemetry"),
+      "@xonava/core/secrets": path.resolve(import.meta.dirname, "../core/src/secrets"),
+      "@xonava/core/encryption": path.resolve(import.meta.dirname, "../core/src/encryption"),
     },
   },
   test: {
     include: ["src/**/*.test.ts"],
+    // The starter proof builds and type-checks whole projects in subprocesses (seconds per test): mutation runs keep to the unit tests,
+    // and the proof runs in `npm run test:starter` and in CI.
+    exclude: ["**/node_modules/**", "**/dist/**", ...(process.env.XONAVA_MUTATION_RUN === "1" ? ["src/cli/starter/__tests__/generatedProject.test.ts"] : [])],
     // Hot-path benchmarks run through `npm run bench` (scripts/verification/verifyBenchmarks.mjs), never through `npm test`.
     benchmark: { include: ["src/**/__tests__/bench/*.bench.ts"] },
     env: {

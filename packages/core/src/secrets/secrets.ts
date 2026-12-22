@@ -2,7 +2,13 @@ import {ValidationError} from "../domain/errors"
 
 declare const secretReferenceBrand:unique symbol
 export type SecretReference=Readonly<{readonly provider:string;readonly key:string;readonly version?:string;readonly [secretReferenceBrand]:true}>
-export interface SecretValue {readonly value:string|Uint8Array;readonly expiresAt?:Date;dispose?():void}
+export interface SecretValue {
+  readonly value:string|Uint8Array
+  readonly expiresAt?:Date
+  /** The version that was read, when the provider has versions. Store it beside data protected with the value and pass it back in a reference to read that version again. Not secret. */
+  readonly version?:string
+  dispose?():void
+}
 export interface SecretProvider {resolve(reference:SecretReference,options?:{readonly signal?:AbortSignal;readonly deadline?:number}):Promise<SecretValue>}
 
 export function secretReference(provider:string,key:string,version?:string):SecretReference{

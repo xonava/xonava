@@ -4,7 +4,7 @@
   "line": "2.0",
   "packages": {
     "@xonava/core": [
-      ".", "./admin", "./aggregate", "./bootstrap", "./business-calendar", "./cache", "./domain", "./entity", "./events",
+      ".", "./admin", "./aggregate", "./bootstrap", "./business-calendar", "./cache", "./domain", "./encryption", "./entity", "./events",
       "./execution", "./feature-flags", "./health", "./kernel", "./object-store", "./operation",
       "./persistence", "./query", "./quota", "./rate-limit", "./read-model", "./resilience", "./rules",
       "./security", "./secrets", "./sequence", "./serialization", "./storage", "./telemetry", "./temporal", "./workflow"
@@ -34,14 +34,16 @@
       "./next",
       "./openapi",
       "./openfeature",
+      "./node",
       "./opentelemetry",
       "./pg-certificate",
+      "./secrets",
       "./server",
       "./storage"
     ],
     "@xonava/testing": [
       ".", "./abac", "./contracts/atomic-batch", "./contracts/cache-adapter",
-      "./contracts/io-deadline", "./contracts/object-store", "./contracts/persistence-provider", "./contracts/read-consistency", "./contracts/shared-conformance", "./openapi", "./predicates",
+      "./contracts/io-deadline", "./contracts/object-store", "./contracts/persistence-provider", "./contracts/read-consistency", "./contracts/secret-provider", "./contracts/shared-conformance", "./openapi", "./predicates",
       "./repositories"
     ]
   }

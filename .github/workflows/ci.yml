@@ -17,20 +17,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
+      - uses: ./.github/actions/setup-toolchain
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
       - run: npm run test:hono-v4 -w @xonava/adapters
-      - run: npm run verify:docs
-      - run: npm run verify:openapi
+      - run: npm run verify
       - run: npm run test:verification
-      - run: npm run verify:version
       - run: npm run test:integration:d1 -w @xonava/testing
   examples:
     name: examples
@@ -50,14 +45,23 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: framework
+          MYSQL_DATABASE: examples_test_db
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pframework"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
     env:
       DATABASE_URL: postgres://framework:framework@localhost:5432/examples_test_db
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
+      - uses: ./.github/actions/setup-toolchain
       - run: npm ci
       - run: npm run build
       - run: npm run verify:examples
@@ -65,4 +69,12 @@ jobs:
       - run: npm run typecheck:examples
       - run: npm run build:examples
       - run: npm run test:examples
+      - run: npm run test:examples:mysql
+        env:
+          DATABASE_URL: mysql://root:framework@127.0.0.1:3306/examples_test_db
+      - run: npm run test:starter -- d1
+      - run: npm run test:starter -- pg
+      - run: npm run test:starter -- mysql
+        env:
+          DATABASE_URL: mysql://root:framework@127.0.0.1:3306/examples_test_db
       - run: npm run test:examples:installed

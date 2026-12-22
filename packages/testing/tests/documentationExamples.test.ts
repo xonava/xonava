@@ -179,6 +179,16 @@ describe("canonical documentation examples", () => {
     })
   })
 
+  describe("graceful shutdown guide (docs/guides/graceful-shutdown.md)", () => {
+    it("keeps every ts block in the guide identical to the compiled example", () => {
+      const guide = readFileSync(new URL("../../../docs/guides/graceful-shutdown.md", import.meta.url), "utf8")
+      const example = readFileSync(new URL("./shutdownGuideExample.ts", import.meta.url), "utf8")
+      const blocks = [...guide.matchAll(/```ts\n([\s\S]*?)```/g)].map((match) => match[1]!.trimEnd())
+      expect(blocks.length).toBeGreaterThan(0)
+      for (const block of blocks) expect(example, `guide block not found in shutdownGuideExample.ts:\n${block}`).toContain(block)
+    })
+  })
+
   describe("standalone application guide (docs/guides/standalone-application.md)", () => {
     const FIRST = "00000000-0000-4000-8000-0000000000a1"
     const SECOND = "00000000-0000-4000-8000-0000000000a2"

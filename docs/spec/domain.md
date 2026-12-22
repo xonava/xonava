@@ -16,6 +16,18 @@ Policy literals for `date` fields are calendar dates (`YYYY-MM-DD`), never insta
 
 Framework-built mandatory scopes (structural and ABAC scopes) narrow a query but are not caller input: they MUST NOT consume the caller's query budget, and are bounded separately by hard evaluation limits, failing as configuration errors.
 
+## Normalised policies
+
+`normalizeAbacPolicy` produces the one representation every consumer reads: record decisions, the query scope, the compiled closures, and any SQL generated from policies. A generator MUST read this form and MUST NOT re-interpret `payload.conditions`.
+
+- A `NormalizedAbacPolicy` is the policy (`source`, `moduleKey`, `effect` `"allow"` or `"deny"`, safe-integer `priority`, `payload`) plus `compiledConditions`, a [predicate](persistence/predicates.md) tree. In a bundle it is deep-frozen plain data: no `Date`, class instance or accessor.
+- Nodes are `{kind:"and"|"or", filters}`, `{kind:"not", filter}`, `{kind:"literal", value}` and `{kind:"condition", field, op, value?}`. `field` is a catalog field. An empty `and` is TRUE and an empty `or` is FALSE.
+- Activated policies use `eq`, `neq`, `gt`, `lt`, `gte`, `lte`, `between` (`{from?, to?}`), `in` (a list), `isTrue`, `isFalse`, `isNull` and `isNotNull`. `contains`, `startsWith`, `endsWith`, `isEmpty`, `isNotEmpty`, `includesAny`, `includesAll`, and ordering on `date` and `datetime` fields are refused at normalisation.
+- Values are strings, finite numbers, booleans and `null`, coerced to the field's catalog type. A `date` is `YYYY-MM-DD`; a `datetime` is an ISO-8601 UTC string.
+- User attributes are already substituted with the values of the bundle's context, and no marker remains. An unresolved attribute has become the fail-closed constant of its effect (always TRUE for deny, always FALSE for allow). A representation that must not hold one caller's values has to start from the policy payload through the same compiler, not from a bundle.
+- Policies combine only through the priority tiers above (`buildActionScope` for the query form). Bundle order is priority, scope, then `policyId`.
+- PostgreSQL row security ([guide](../guides/row-level-security.md)) is such a representation. It MUST never admit a row the application's current policies refuse: a policy it was not generated from MUST refuse the table and command and be reported, an unresolved attribute MUST take the constant of its effect, and a policy it cannot express exactly MUST be refused at generation.
+
 ## Security and conformance
 
 Authority attenuation MUST never add capabilities. Field access MUST be evaluated after row authorization. Classification MUST constrain disclosure/telemetry. Conformance covers hostile values, normalization, predicate evaluation, bundle integrity, tier decisions, attenuation, and redaction. Traceability: `@xonava/core/domain`; S1/V1.

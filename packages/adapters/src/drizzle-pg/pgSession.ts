@@ -18,6 +18,11 @@ export type PgDatabaseLike = PgDatabase<any, any, any> | PgTransaction<any, any,
 
 export function createPgSession(db: PgDatabaseLike): DrizzleSessionLike {
   return {
+    transaction: <T>(run: (session: DrizzleSessionLike) => Promise<T>) => db.transaction((tx) => run(createPgSession(tx))),
+    async execute(query) {
+      const result = await db.execute(query) as unknown
+      return (Array.isArray(result) ? result : (result as { rows: Record<string, unknown>[] }).rows) as Record<string, unknown>[]
+    },
     async atomicJobTransition(args) {
       return db.transaction(async (tx) => {
         const session = createPgSession(tx)

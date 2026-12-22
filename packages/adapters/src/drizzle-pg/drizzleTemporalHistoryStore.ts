@@ -1,3 +1,4 @@
+import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import { pgSchemaName } from "./pgSchemaName"
 import { pgDate } from "./pgUtils"
 import type { NewTemporalRevision, TemporalHistoryStore, TemporalResource, TemporalRevision, TemporalRevisionPage, TemporalSnapshot } from "@xonava/core/temporal"
@@ -26,15 +27,27 @@ export class DrizzlePgTemporalHistoryStore<T extends Readonly<Record<string, unk
     if (!result.rows[0]) throw new ConflictError("Temporal revision rejected: not chronological, not a valid lifecycle transition, or the entity already exists")
     return decode<T>(result.rows[0])
   }
+  /** The rows a prune selects ($1 is the window, $2 the bound): per resource, revisions up to and snapshots below the newest snapshot older than the window. Shared with the dry-run count. */
+  private pruneSelection() {
+    const snapshots = `${this.schema}.temporal_snapshots`, revisions = `${this.schema}.temporal_revisions`
+    const floors = `SELECT scope_id, entity_type, entity_id, MAX(revision) AS revision FROM ${snapshots} WHERE occurred_at < clock_timestamp() - ($1 * interval '1 millisecond') GROUP BY scope_id, entity_type, entity_id`
+    const doomed = (table: string, comparison: "<=" | "<") => `SELECT t.scope_id, t.entity_type, t.entity_id, t.revision FROM (${floors}) f JOIN ${table} t ON t.scope_id = f.scope_id AND t.entity_type = f.entity_type AND t.entity_id = f.entity_id AND t.revision ${comparison} f.revision LIMIT $2`
+    return { snapshots, revisions, doomed }
+  }
+  /** Dry run: how many history rows (revisions, then older snapshots) `prune` would select now, at most `cap`; reads only. */
+  async countPrunable(request: TemporalPruneRequest & PruneCountRequest): Promise<PruneCount> {
+    const { olderThanMs } = validateTemporalPrune(request)
+    const { snapshots, revisions, doomed } = this.pruneSelection()
+    const result = await this.db.query(`SELECT (SELECT count(*) FROM (${doomed(revisions, "<=")}) AS a)::int + (SELECT count(*) FROM (${doomed(snapshots, "<")}) AS b)::int AS n`, [olderThanMs, request.cap])
+    return pruneCountOf(Number(result.rows[0]?.n), request.cap)
+  }
   /**
    * Deletes history a snapshot makes unreachable (see `TemporalPruneRequest`): per resource, the newest snapshot older than `olderThanMs` by the database clock is the
    * floor; revisions up to it, then older snapshots, go, at most `limit` rows in all. The floor snapshot itself is never deleted, and a resource without one is untouched.
    */
   async prune(request: TemporalPruneRequest): Promise<TemporalPruneResult> {
     const { olderThanMs, limit } = validateTemporalPrune(request)
-    const snapshots = `${this.schema}.temporal_snapshots`, revisions = `${this.schema}.temporal_revisions`
-    const floors = `SELECT scope_id, entity_type, entity_id, MAX(revision) AS revision FROM ${snapshots} WHERE occurred_at < clock_timestamp() - ($1 * interval '1 millisecond') GROUP BY scope_id, entity_type, entity_id`
-    const doomed = (table: string, comparison: "<=" | "<") => `SELECT t.scope_id, t.entity_type, t.entity_id, t.revision FROM (${floors}) f JOIN ${table} t ON t.scope_id = f.scope_id AND t.entity_type = f.entity_type AND t.entity_id = f.entity_id AND t.revision ${comparison} f.revision LIMIT $2`
+    const { snapshots, revisions, doomed } = this.pruneSelection()
     const removed = (await this.db.query(`WITH gone AS (DELETE FROM ${revisions} WHERE (scope_id, entity_type, entity_id, revision) IN (${doomed(revisions, "<=")}) RETURNING 1) SELECT count(*)::int AS deleted FROM gone`, [olderThanMs, limit])).rows[0]?.deleted
     const revisionRows = Number(removed ?? 0)
     if (revisionRows >= limit) return { deleted: revisionRows }

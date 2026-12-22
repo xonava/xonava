@@ -1,4 +1,4 @@
-import { BusinessRuleError, ConflictError, FrameworkCoreError, PersistenceError, RetryablePersistenceError, TimeoutError, ValidationError, type PersistenceFailureClassification } from "@xonava/core/domain"
+import { BusinessRuleError, ConflictError, FrameworkCoreError, PersistenceError, RetryablePersistenceError, TimeoutError, ValidationError, type PersistenceFailureClassification,ForbiddenError} from "@xonava/core/domain"
 import { isMySqlDeadlock } from "../drizzle-mysql/mysqlUtils"
 export type DrizzleDialect="postgresql"|"d1"|"mysql"
 const MAX_CAUSE_DEPTH=6
@@ -74,6 +74,8 @@ export function normalizeDrizzleError(error:unknown,dialect:DrizzleDialect):Fram
     if(code==="40P01")return new RetryablePersistenceError("Deadlock detected — retry the operation",{postgresCode:code},classification)
     if(code==="57014")return new TimeoutError("The database statement exceeded its deadline",details)
     if(code==="55P03")return new TimeoutError("The database could not acquire a lock in time",details,classification)
+    // 42501 is also a missing grant (a configuration fault); only a row level security refusal is the caller's.
+    if(code==="42501"&&providerMessages(error).some(message=>message.includes("row-level security policy")))return new ForbiddenError("The database's row level security refused the write",details)
   }else if(dialect==="d1"){
     if(code==="SQLITE_CONSTRAINT_UNIQUE"||code===2067||code==="SQLITE_CONSTRAINT_PRIMARYKEY"||code===1555)return new ConflictError("A record with this value already exists",details,classification)
     if(code==="SQLITE_CONSTRAINT_FOREIGNKEY"||code===787)return new BusinessRuleError("Referenced record not found",details)

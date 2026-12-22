@@ -21,7 +21,8 @@ export default {
   testRunner: "vitest",
   vitest: { configFile: "vitest.config.ts" },
   // src/cli/bin.ts is one line (`process.exit(await main(process))`); everything it calls is mutated and tested in src/cli/main.ts.
-  mutate: ["src/**/*.ts", "!src/**/*.test.ts", "!src/**/__tests__/**", "!src/**/*.d.ts", "!src/cli/bin.ts"],
+  // The starter's templates are data rendered from the examples (scripts/starter), checked by verify:starter, not logic to mutate.
+  mutate: ["src/**/*.ts", "!src/**/*.test.ts", "!src/**/__tests__/**", "!src/**/*.d.ts", "!src/cli/bin.ts", "!src/cli/starter/templates.generated.ts"],
   coverageAnalysis: "perTest",
   incremental: true,
   incrementalFile: ".stryker-tmp/incremental.json",

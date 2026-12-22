@@ -13,7 +13,7 @@ This repository is a TypeScript npm workspace with three packages: `packages/cor
 npm install
 ```
 
-Node 22 or newer is required. npm 12 runs dependency install scripts only when they are approved; the two this
+Node 22 or newer is required. The npm version is declared once, in `package.json` `packageManager`, and CI, the release check and publish install exactly that (`.github/actions/setup-toolchain`); Node 22 ships npm 10, which accepts lockfiles that npm 11 refuses, so install it locally with `npx -y npm@<that version> install` before you change `package-lock.json`. `npm run verify:toolchain` fails when a workflow disagrees. npm 12 runs dependency install scripts only when they are approved; the two this
 repository needs (`esbuild`, and `workerd` for the local D1 runtime) are approved in the `allowScripts` field of
 `package.json`. When either is updated, approve the new version with `npm install-scripts approve esbuild workerd`.
 

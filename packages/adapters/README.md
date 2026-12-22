@@ -31,7 +31,7 @@ Requires Node.js 22 or later. The package is ESM only.
 | `./fetch`, `./next` | nothing (no framework dependency) |
 | `./opentelemetry` | `@opentelemetry/api` |
 | `./openfeature` | `@openfeature/server-sdk` |
-| `./cache`, `./storage`, `./http`, `./server`, `./openapi`, `./client`, `./cli`, `./migrate` | nothing beyond `drizzle-orm` (`./migrate` also needs the driver of the database it migrates) |
+| `./cache`, `./storage`, `./secrets`, `./http`, `./server`, `./openapi`, `./client`, `./cli`, `./migrate` | nothing beyond `drizzle-orm` (`./migrate` also needs the driver of the database it migrates) |
 
 For example, PostgreSQL with Hono:
 
@@ -136,6 +136,7 @@ const decision = await checkRateLimit({
 | `@xonava/adapters/openfeature` | OpenFeature bridges in both directions |
 | `@xonava/adapters/cache` | Reference cache adapters and cache-backed rate-limit stores |
 | `@xonava/adapters/storage` | Reference object storage |
+| `@xonava/adapters/secrets` | Secret providers: environment, HashiCorp Vault, AWS Secrets Manager, and a cache ([guide](https://github.com/xonava/xonava/blob/main/docs/guides/secrets.md)) |
 
 Only the paths in the package `exports` map are public. Do not deep-import `src` or `dist`.
 

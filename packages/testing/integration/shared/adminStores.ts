@@ -1,6 +1,6 @@
 import { expect, it } from "vitest"
 import type { ExecutionScope } from "@xonava/core/domain"
-import { createAdminRunner, defineOperationsConfig, type AdminJobPorts, type AdminOutboxPorts, type AdminPortsBinding, type AdminRunner, type AdminWorkflowPorts, type OperationsConfig } from "@xonava/core/admin"
+import { createAdminRunner, defineOperationsConfig, type AdminJobPorts, type AdminOutboxPorts, type AdminPortsBinding, type AdminRunner, type AdminSequencePorts, type AdminTemporalPorts, type AdminWorkflowPorts, type OperationsConfig } from "@xonava/core/admin"
 import { outboxClaimFence, requeueOutboxDelivery, type OutboxAdminPort, type OutboxRetentionPort, type OutboxStore } from "@xonava/core/events"
 import type { JobAdminPort, JobRetentionPort, JobStore, StoredJob } from "@xonava/core/execution"
 import { createOperationContext } from "@xonava/core/operation"
@@ -59,7 +59,7 @@ export const auditFault = { armed: false, hits: 0, passes: 0 }
 
 let harnessIds = 0
 
-export function adminHarness(ports: Pick<OperationsConfig, "jobs" | "workflows" | "outbox">, options: { scope?: ExecutionScope; authorize?: OperationsConfig["authorize"]; env?: AdminEnvironmentDriver } = {}): AdminHarness {
+export function adminHarness(ports: Pick<OperationsConfig, "jobs" | "workflows" | "outbox" | "temporal" | "sequence">, options: { scope?: ExecutionScope; authorize?: OperationsConfig["authorize"]; env?: AdminEnvironmentDriver } = {}): AdminHarness {
   const audits: { action: string }[] = []
   const real = options.env?.auditSinkFactory
   const environment = createOperationContext({

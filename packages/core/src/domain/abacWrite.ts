@@ -1,7 +1,7 @@
-import { evaluateWriteConditionTruth } from "./abacWriteMatch"
+import { evaluatePolicyWriteTruth } from "./abacWriteMatch"
+import { policiesNaming, resolveRecordDecision } from "./policyIndex"
 import { ForbiddenError, ValidationError } from "./errors"
 import { parseRfc3339Timestamp } from "./evaluatePredicate"
-import { resolveTieredDecision } from "./abacTierDecision"
 import { assertPolicyWritableFields } from "./fieldAccess"
 import { toEvidence } from "./abacDecision"
 import type { NormalizedAbacPolicy, AbacPolicyBundle } from "./abacTypes"
@@ -21,16 +21,12 @@ export interface WriteAccessEvaluation {
   }>
 }
 
-function policyAppliesToAction(policy: NormalizedAbacPolicy, action: string): boolean {
-  return policy.payload.actions.includes(action)
-}
-
 /**
  * Three-valued match (`null` is UNKNOWN) so write decisions agree with the
  * query scope; see evaluateWriteConditionTruth for the create exception.
  */
 function policyMatchesRecord(policy: NormalizedAbacPolicy, record: Record<string, unknown>, action: string): boolean | null {
-  return evaluateWriteConditionTruth(record, policy.compiledConditions, action)
+  return evaluatePolicyWriteTruth(record, policy, action)
 }
 
 export function evaluateWriteAccessForRecordDetailed(args: {
@@ -39,17 +35,9 @@ export function evaluateWriteAccessForRecordDetailed(args: {
   action: string
   record: Record<string, unknown>
 }): WriteAccessEvaluation {
-  const relevant = args.policies.filter(
-    (policy) => policy.moduleKey === args.moduleKey && policyAppliesToAction(policy, args.action),
-  )
+  const relevant = policiesNaming(args.policies, args.moduleKey, "actions", args.action)
 
-  const result = resolveTieredDecision({
-    policies: relevant,
-    getPriority: (p) => p.priority,
-    getEffect: (p) => p.effect,
-    matches: (p) => policyMatchesRecord(p, args.record, args.action),
-    defaultEffect: "deny",
-  })
+  const result = resolveRecordDecision(relevant, args.record, (p) => policyMatchesRecord(p, args.record, args.action), "deny")
 
   const evidence = relevant.map(toEvidence)
 

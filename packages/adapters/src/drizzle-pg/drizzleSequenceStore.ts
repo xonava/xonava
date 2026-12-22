@@ -1,3 +1,4 @@
+import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import { pgSchemaName } from "./pgSchemaName"
 import type { ExecutionScopeId } from "@xonava/core/domain"
 import { validateSequencePrune, type SequencePruneRequest, type SequencePruneResult, type SequenceRetentionPort, type SequenceStore } from "@xonava/core/sequence"
@@ -9,6 +10,12 @@ export class DrizzlePgSequenceStore implements SequenceStore, SequenceRetentionP
    * Deletes up to `limit` counter rows of `name` whose period sorts before `beforePeriod`. The periods of one sequence are fixed width (digits and hyphens at fixed
    * positions), so the column's own collation orders them like byte order and `(name, period)` serves the range.
    */
+  /** Dry run: how many counter rows `prune` would select now (this name, earlier periods), at most `cap`; reads only. */
+  async countPrunable(request: SequencePruneRequest & PruneCountRequest): Promise<PruneCount> {
+    const { name, beforePeriod } = validateSequencePrune(request)
+    const result = await this.db.query(`SELECT count(*)::int AS n FROM (SELECT 1 FROM ${this.schema}.sequences WHERE name = $1 AND period < $2 LIMIT $3) AS selected`, [name, beforePeriod, request.cap])
+    return pruneCountOf(Number(result.rows[0]?.n), request.cap)
+  }
   async prune(request: SequencePruneRequest): Promise<SequencePruneResult> {
     const { name, beforePeriod, limit } = validateSequencePrune(request)
     const sequences = `${this.schema}.sequences`

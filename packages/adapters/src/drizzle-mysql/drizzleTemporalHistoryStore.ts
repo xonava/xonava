@@ -1,3 +1,4 @@
+import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import type { NewTemporalRevision, TemporalHistoryStore, TemporalResource, TemporalRevision, TemporalRevisionPage, TemporalSnapshot } from "@xonava/core/temporal"
 import { validateTemporalPrune, validateTemporalRevision, validateTemporalSnapshot } from "@xonava/core/temporal"
 import type { TemporalPruneRequest, TemporalPruneResult, TemporalRetentionPort } from "@xonava/core/temporal"
@@ -17,6 +18,20 @@ export class DrizzleMySqlTemporalHistoryStore<T extends Readonly<Record<string, 
   private readonly t: Readonly<Record<MySqlTemporalTable, string>>
   constructor(private readonly db: MySqlTemporalPool | MySqlTemporalConnection, options: DrizzleMySqlTemporalHistoryStoreOptions = {}) { this.t = resolveMySqlTables(MYSQL_TEMPORAL_STORE_TABLES, options) }
   private async session<R>(work: (connection: MySqlTemporalConnection) => Promise<R>): Promise<R> { if ("getConnection" in this.db) { const connection = await this.db.getConnection(); try { await connection.beginTransaction!(); const result = await work(connection); await connection.commit!(); return result } catch (error) { await connection.rollback!(); throw error } finally { connection.release?.() } } return work(this.db) }
+  /** The rows a prune selects (`?` window, `?` bound): per resource, revisions up to and snapshots below the newest snapshot older than the window. Shared with the dry-run count. */
+  private pruneSelection() {
+    const floors = `SELECT scope_hash, entity_type, entity_id, MAX(revision) AS revision FROM ${this.t.temporalSnapshots} WHERE occurred_at < TIMESTAMPADD(MICROSECOND, -? * 1000, UTC_TIMESTAMP(3)) GROUP BY scope_hash, entity_type, entity_id`
+    const doomed = (table: string, comparison: "<=" | "<") => `SELECT x.scope_hash, x.entity_type, x.entity_id, x.revision FROM (${floors}) f JOIN ${table} x ON x.scope_hash = f.scope_hash AND x.entity_type = f.entity_type AND x.entity_id = f.entity_id AND x.revision ${comparison} f.revision LIMIT ?`
+    const statement = (table: string, comparison: "<=" | "<") => `DELETE t FROM ${table} t JOIN (SELECT scope_hash, entity_type, entity_id, revision FROM (${doomed(table, comparison)}) picked) d ON t.scope_hash = d.scope_hash AND t.entity_type = d.entity_type AND t.entity_id = d.entity_id AND t.revision = d.revision`
+    return { statement, doomed }
+  }
+  /** Dry run: how many history rows (revisions, then older snapshots) `prune` would select now, at most `cap`; reads only. */
+  async countPrunable(request: TemporalPruneRequest & PruneCountRequest): Promise<PruneCount> {
+    const { olderThanMs } = validateTemporalPrune(request)
+    const { doomed } = this.pruneSelection()
+    const [result] = await this.db.query(`SELECT (SELECT COUNT(*) FROM (${doomed(this.t.temporalRevisions, "<=")}) a) + (SELECT COUNT(*) FROM (${doomed(this.t.temporalSnapshots, "<")}) b) n`, [olderThanMs, request.cap, olderThanMs, request.cap])
+    return pruneCountOf(Number(rows(result)[0]?.n), request.cap)
+  }
   /**
    * Deletes history a snapshot makes unreachable (see `TemporalPruneRequest`): per resource, the newest snapshot older than `olderThanMs` by the database clock is the
    * floor; revisions up to it, then older snapshots, go, at most `limit` rows in all. The floor snapshot itself is never deleted, and a resource without one is untouched.
@@ -24,8 +39,7 @@ export class DrizzleMySqlTemporalHistoryStore<T extends Readonly<Record<string, 
    */
   async prune(request: TemporalPruneRequest): Promise<TemporalPruneResult> {
     const { olderThanMs, limit } = validateTemporalPrune(request)
-    const floors = `SELECT scope_hash, entity_type, entity_id, MAX(revision) AS revision FROM ${this.t.temporalSnapshots} WHERE occurred_at < TIMESTAMPADD(MICROSECOND, -? * 1000, UTC_TIMESTAMP(3)) GROUP BY scope_hash, entity_type, entity_id`
-    const statement = (table: string, comparison: "<=" | "<") => `DELETE t FROM ${table} t JOIN (SELECT scope_hash, entity_type, entity_id, revision FROM (SELECT x.scope_hash, x.entity_type, x.entity_id, x.revision FROM (${floors}) f JOIN ${table} x ON x.scope_hash = f.scope_hash AND x.entity_type = f.entity_type AND x.entity_id = f.entity_id AND x.revision ${comparison} f.revision LIMIT ?) picked) d ON t.scope_hash = d.scope_hash AND t.entity_type = d.entity_type AND t.entity_id = d.entity_id AND t.revision = d.revision`
+    const { statement } = this.pruneSelection()
     const run = async (sql: string, batch: number): Promise<number> => {
       for (let attempt = 0; ; attempt++) {
         try { const [result] = await this.db.query(sql, [olderThanMs, batch]); return Number((result as { affectedRows?: number }).affectedRows ?? 0) } catch (error) { if (!isMySqlDeadlock(error) || attempt >= 5) throw error }
