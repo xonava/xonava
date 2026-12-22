@@ -239,6 +239,17 @@ in order of impact:
 query uses an index and reads a bounded number of rows; it runs in the release check, so a regression fails a release.
 Published benchmarks compare 0.8.3 with 0.9 on the same hardware.
 
+## 0.10 and 0.11 — Two releases (planned)
+
+Status: planned, not started. Each release is one pull request into `dev`. Tasks, order and proof are in the
+[plan](plans/0.10-0.11-two-releases.md).
+
+- **0.10, performance, tooling and data security:** measured performance, compiled predicates, CLI tooling, PostgreSQL
+  row-level security from ABAC policies, secrets providers, field-level encryption, tamper-evident audit.
+- **0.11, governance and integration:** approvals, data governance, webhooks, machine identity, bulk import and export.
+
+Where the list below names an item for 0.10 that the plan does not include (live queries, libSQL), the plan wins.
+
 ## After 0.8.1
 
 `0.x` minors continue after 0.9 (0.10, 0.11 and on) until the framework is stable; there is no jump to `1.0` after any
