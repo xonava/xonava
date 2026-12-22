@@ -57,7 +57,7 @@ server.listen(3000)
 
 ## Choosing the times
 
-The orchestrator's kill deadline (Kubernetes `terminationGracePeriodSeconds`) MUST exceed `readinessDelayMs + drainTimeoutMs + releaseTimeoutMs + flushTimeoutMs + closeTimeoutMs`, or the process is killed mid-release and leases expire as after a crash. Make `readinessDelayMs` longer than the load balancer takes to act on a failed readiness check (its interval times its failure threshold). Make `drainTimeoutMs` longer than your slowest normal request and job; work that routinely exceeds it is restarted on every deployment and, although it is never dead-lettered for that, may never finish. Save progress with [job checkpoints](../spec/execution.md#dispatch-retry-and-scheduling) if it is long.
+The orchestrator's kill deadline (Kubernetes `terminationGracePeriodSeconds`) MUST exceed `readinessDelayMs + drainTimeoutMs + releaseTimeoutMs + flushTimeoutMs + closeTimeoutMs`, or the process is killed mid-release and leases expire as after a crash. Make `readinessDelayMs` longer than the load balancer takes to act on a failed readiness check (its interval times its failure threshold). Make `drainTimeoutMs` longer than your slowest normal request and job; work that routinely exceeds it is restarted on every deployment and, although it is never dead-lettered for that, may never finish. Save progress with job checkpoints if it is long.
 
 ## Cloudflare Workers
 
