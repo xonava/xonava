@@ -13,7 +13,7 @@ import { createMySqlFrameworkSchema } from "@xonava/adapters/drizzle-mysql/schem
 import { applyShippedMySqlMigrations } from "../integration/mysql/frameworkMigrations.js"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "../integration/mysql/database.js"
 import { recordMySqlPool } from "./recorders.js"
-import { seedFairnessRows, seedScaleTables } from "./seedAll.js"
+import { seedFairnessRows, seedScheduledRows, seedScaleTables } from "./seedAll.js"
 import { buildScenarios, scaleAuditRecord, scaleItemDescriptor, scaleSizes } from "./scenarios.js"
 import { fullScansOf, isBounded, readMySqlPlan } from "@xonava/adapters/cli"
 import { defineScaleSuite, type PlanVerdict, type ScaleStatement } from "./scaleSuite.js"
@@ -66,6 +66,7 @@ const jobStore = new DrizzleMySqlJobStore(pool, { executionHistory: "required" }
 const outbox = createMySqlOutboxStore(pool)
 
 let fairnessSeeded: Promise<void> | undefined
+let scheduledSeeded: Promise<void> | undefined
 
 beforeAll(async () => {
   await admin.query(`DROP DATABASE IF EXISTS \`${DATABASE}\``)
@@ -97,6 +98,7 @@ const scenarios = buildScenarios({
   },
   outboxTableRetention: createDrizzleMySqlOutboxTableRetention(drizzle(pool) as never, schema.outbox, { delivery: outbox as never }),
   seedFairness: () => (fairnessSeeded ??= (async () => { await seedFairnessRows(dialect, "jobs", "attempt"); await planner.query(`ANALYZE TABLE jobs`) })()),
+  seedScheduled: () => (scheduledSeeded ??= (async () => { await seedScheduledRows(dialect, "jobs", "attempt"); await planner.query(`ANALYZE TABLE jobs`) })()),
   fullText: createMySqlFullTextSearchPort(drizzle(pool) as never, docsEntity as never, { portKey: "docs", fields: ["title", "body"], tenantField: "tenantId" }),
 })
 defineScaleSuite({ label: "mysql", recorded: () => statements, clear: () => { statements.length = 0 }, explain }, scenarios, sizes.jobs)

@@ -293,7 +293,8 @@ export class RefStore {
       }
     }
     const rank = (group: string | null): string => (group === null ? "" : `.${group}`)
-    const claimable = (): RefJob[] => this.claimableOf(this.jobs.filter(sees), vnow)
+    // A fair claim also takes nothing before its run_at, even a job released to an earlier time; such a job still holds the head of its partition.
+    const claimable = (): RefJob[] => this.claimableOf(this.jobs.filter(sees), vnow).filter((job) => job.spec.runAt <= vnow)
     const groups = [...new Set(claimable().map((job) => job.tenantId))].sort((a, b) => (rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : 0))
     const key = `${worker}|${view}`
     const after = this.fairCursors.get(key)

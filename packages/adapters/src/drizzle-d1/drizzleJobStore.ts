@@ -22,7 +22,8 @@ import type {
   JobTransitionResult,
 } from "@xonava/core/execution"
 import { assertRequesterCanEnqueueScope, assertJobScopeCanEnqueue, assertDurableJob, assertDurableIdentifier, requesterJobScope, requesterTenantId, scheduleCorrelationId, CorruptJobMetadataError, JobIdempotencyConflictError } from "@xonava/core/execution"
-import { claimFairly, fairClaim, fairClaimReachesTenants, FairClaimCursors, validateJobClaimFairness, type FairClaimDriver } from "@xonava/core/execution"
+import { claimFairly, fairClaim, FairClaimCursors, validateJobClaimFairness, type FairClaimDriver } from "@xonava/core/execution"
+import { groupPriorities, openJobs, tenantPairs } from "../drizzle-shared/fairWalk"
 import { REQUEUEABLE_JOB_STATUSES, validateJobList, type JobAdminPort, type JobPage, type ListJobsArgs, type RequeueJobArgs } from "@xonava/core/execution"
 import { pageFromRows } from "@xonava/core/domain"
 import { TERMINAL_JOB_STATUSES, validateJobPrune, type JobPruneRequest, type JobPruneResult, type JobRetentionPort } from "@xonava/core/execution"
@@ -414,8 +415,13 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
    * that same UPDATE (the LIMIT of its candidates is the share or the room left under the limit, whichever is smaller), and a D1 statement is atomic, so two
    * dispatchers never lift a tenant over it.
    */
+  /** The rows a requester's claim or probe covers: its own scope, or with `reach: "all-tenants"` (a system requester only) system and tenant jobs. */
+  private claimScope(requester: ClaimDueJobsArgs["requester"], reach: "all-tenants" | undefined): SQL | undefined {
+    return reach === "all-tenants" ? inArray(this.jobs.scope!, ["system", "tenant"]) : and(...this.requesterFilters(requester))
+  }
+
   private async claimFairDue(args: ClaimDueJobsArgs): Promise<StoredJob[]> {
-    const fairness = validateJobClaimFairness(args.fairness)
+    const fairness = validateJobClaimFairness(args.fairness, args.requester)
     if (typeof this.db.updateReturning !== "function") {
       throw new ConfigurationError("A fair claim needs a session with updateReturning (createD1Session provides it), so that one statement claims a tenant's share and counts its limit. Fix: build the job store over a D1 session from the adapter.")
     }
@@ -424,32 +430,37 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     const needAuthority = args.requireAuthority === true
     if (needAuthority) assertAuthorityColumn(Boolean(j.authority), "Job store column map")
     const cap = fairness.maxRunningPerTenant
-    const scope = fairClaimReachesTenants(args.requester) ? inArray(j.scope!, ["system", "tenant"]) : and(...this.requesterFilters(args.requester))
+    const scope = this.claimScope(args.requester, fairness.reach)
     await this.deadLetterExhaustedLeases(scope, now)
     const { due, noRunningSibling, eligibleIn } = this.claimParts(needAuthority, now, scope)
     const leaseExpiresAt = d1EpochMillisecondsAfter(args.leaseDurationMs)
     const order = sql`${asc(j.priority!)}, ${asc(j.runAt!)}, ${asc(j.id!)}`
+    const table = this.jobsTable
+    const columns = { tenantId: j.tenantId!, priority: j.priority!, status: j.status! }
+    /** What a fair claim may take: the plain claim's conditions, and nothing before its `run_at`, so that future jobs are never read. */
+    const takeable = (group: SQL | undefined) => and(openJobs(columns), eligibleIn(group), lte(j.runAt!, now))
+    const only = args.requester.scope === "tenant" ? args.requester.tenantId : undefined
     const driver: FairClaimDriver = {
-      nextGroup: async (after, through) => {
-        const base = eligibleIn(undefined)
-        // The jobs that have no tenant come first in the ring.
-        if (after === undefined) {
-          const none = await this.db.select({ id: j.id! }).from(this.jobsTable).where(and(base, isNull(j.tenantId!))).limit(1)
-          if (none.length > 0) return null
-        }
-        if (through === null) return undefined
-        const lower = typeof after === "string" ? [gt(j.tenantId!, after)] : []
-        const upper = typeof through === "string" ? [lte(j.tenantId!, through)] : []
-        // One index seek (tenant, priority, run_at, id): the first tenant past `after`, however many due jobs the tenants before it have.
-        const rows = await this.db.select({ tenantId: j.tenantId! }).from(this.jobsTable).where(and(base, isNotNull(j.tenantId!), ...lower, ...upper)).orderBy(asc(j.tenantId!)).limit(1).offset(0) as { tenantId: string }[]
-        return rows[0]?.tenantId
+      dueTenants: async (after, through, count) => {
+        // A platform requester has no tenant's jobs.
+        if (args.requester.scope === "platform") return []
+        const walk = tenantPairs(table, columns, { ...(after === undefined ? {} : { after }), ...(through === undefined ? {} : { through }), ...(only === undefined ? {} : { only }) })
+        const found = await this.db.select({ t: sql<string>`due_walk.t` }).from(walk as never)
+          .where(sql`due_walk.p IS NOT NULL AND EXISTS (SELECT 1 FROM ${table} WHERE ${takeable(and(sql`${j.tenantId!} = due_walk.t`, sql`${j.priority!} = due_walk.p`))})`).limit(count) as { t: string }[]
+        return found.map((row) => row.t)
       },
-      claimGroup: async (group, quota) => {
+      nextPriority: async (group, after) => {
+        const walk = groupPriorities(table, columns, this.tenantFilter(group), after)
+        const found = await this.db.select({ p: sql<number>`due_walk.p` }).from(walk as never)
+          .where(sql`due_walk.p IS NOT NULL AND EXISTS (SELECT 1 FROM ${table} WHERE ${takeable(and(this.tenantFilter(group), sql`${j.priority!} = due_walk.p`))})`).limit(1) as { p: number }[]
+        return found[0] === undefined ? undefined : Number(found[0].p)
+      },
+      claimPriority: async (group, priority, quota) => {
         // SQLite reads a LIMIT that is a scalar expression; max(0, ...) keeps a negative room from meaning "no limit".
         const take = cap === undefined || group === null ? sql`${quota}`
-          : sql`max(0, min(${quota}, ${cap} - (SELECT count(*) FROM ${this.jobsTable} running WHERE ${this.aliased("running", j.scope!)} = 'tenant' AND ${this.aliased("running", j.tenantId!)} = ${group} AND ${this.aliased("running", j.status!)} = 'running' AND ${this.aliased("running", j.leaseExpiresAt!)} > ${d1CurrentEpochMilliseconds()})))`
-        const candidates = sql`SELECT ${j.id!} FROM ${this.jobsTable} WHERE ${eligibleIn(this.tenantFilter(group))} ORDER BY ${order} LIMIT ${take}`
-        const rows = await this.db.updateReturning!(this.jobsTable, { status: "running", leaseOwner: args.workerId, leaseExpiresAt, claimToken: sql`lower(hex(randomblob(16)))`, startedAt: null, nextAttemptAt: null },
+          : sql`max(0, min(${quota}, ${cap} - (SELECT count(*) FROM ${table} running WHERE ${this.aliased("running", j.scope!)} = 'tenant' AND ${this.aliased("running", j.tenantId!)} = ${group} AND ${this.aliased("running", j.status!)} = 'running' AND ${this.aliased("running", j.leaseExpiresAt!)} > ${d1CurrentEpochMilliseconds()})))`
+        const candidates = sql`SELECT ${j.id!} FROM ${table} WHERE ${takeable(and(this.tenantFilter(group), eq(j.priority!, priority)))} ORDER BY ${order} LIMIT ${take}`
+        const rows = await this.db.updateReturning!(table, { status: "running", leaseOwner: args.workerId, leaseExpiresAt, claimToken: sql`lower(hex(randomblob(16)))`, startedAt: null, nextAttemptAt: null },
           and(sql`${j.id!} IN (${candidates})`, due, ...(scope ? [scope] : []), noRunningSibling))
         return rows.map((row) => toStoredJob(row as Record<string, unknown>)).sort(byClaimOrder)
       },
@@ -646,10 +657,11 @@ export class DrizzleJobStore implements JobStore, JobRetentionPort, JobAdminPort
     return getAffectedRows(result) > 0 ? { applied: true } : { applied: false, reason: "INVALID_STATE" }
   }
 
-  async countWithoutAuthority(args: { requester: GetJobByIdArgs["requester"] }): Promise<number> {
+  async countWithoutAuthority(args: { requester: GetJobByIdArgs["requester"]; reach?: "all-tenants" }): Promise<number> {
+    const reach = args.reach === undefined ? undefined : validateJobClaimFairness({ reach: args.reach }, args.requester).reach
     if (!this.jobs.authority) return 0
     // Bounded: the inner SELECT stops after AUTHORITY_GAP_PROBE_LIMIT rows, so the cost does not grow with the backlog.
-    const waiting = and(inArray(this.jobs.status!, ["pending", "retrying"]), isNull(this.jobs.authority), ...this.requesterFilters(args.requester))
+    const waiting = and(inArray(this.jobs.status!, ["pending", "retrying"]), isNull(this.jobs.authority), this.claimScope(args.requester, reach))
     const rows = await this.db.select({ waiting: sql<number>`count(*)` }).from(this.jobsTable).where(sql`${this.jobs.id!} IN (SELECT ${this.jobs.id!} FROM ${this.jobsTable} WHERE ${waiting} LIMIT ${AUTHORITY_GAP_PROBE_LIMIT})`).limit(1)
     return Number((rows[0] as { waiting?: unknown } | undefined)?.waiting ?? 0)
   }

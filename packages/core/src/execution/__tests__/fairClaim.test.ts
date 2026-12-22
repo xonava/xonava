@@ -1,55 +1,84 @@
 import { describe, expect, it, vi } from "vitest"
 import { ConfigurationError } from "../../domain"
 import {
-  FairClaimCursors, MAX_FAIR_CURSORS, MAX_FAIR_ROUNDS, claimFairly, fairClaim, fairClaimReachesTenants, fairCursorKey, fairQuotas, validateJobClaimFairness,
+  FairClaimCursors, MAX_FAIR_CURSORS, MAX_FAIR_ROUNDS, claimFairly, fairClaim, fairCursorKey, fairQuotas, validateJobClaimFairness,
   type FairClaimDriver, type FairGroup,
 } from "../fairClaim"
 import { dispatchDueJobs } from "../dispatcher"
 import { createJobRegistry } from "../jobRegistry"
-import type { ClaimDueJobsArgs, JobStore, StoredJob } from "../types"
+import type { ClaimDueJobsArgs, JobRequester, JobStore, StoredJob } from "../types"
 import { reserveStartFixture } from "./jobStoreStartFixture"
 
 const rank = (group: FairGroup): string => (group === null ? "" : `.${group}`)
 
-/** A queue of job ids per group; `claimGroup` takes the first ids of one group. */
-function queue(backlog: ReadonlyArray<readonly [FairGroup, number]>) {
-  const jobs = new Map<FairGroup, string[]>(backlog.map(([group, count]) => [group, Array.from({ length: count }, (_, index) => `${group ?? "-"}${index}`)]))
+/** A queue of job ids per group and priority; `claimPriority` takes the first ids of one of them. A group's entries are listed lowest priority first. */
+function queue(backlog: ReadonlyArray<readonly [FairGroup, number, number?]>) {
+  const jobs = new Map<FairGroup, Map<number, string[]>>()
+  for (const [group, count, priority = 0] of backlog) {
+    const levels = jobs.get(group) ?? new Map<number, string[]>()
+    levels.set(priority, Array.from({ length: count }, (_, index) => `${group ?? "-"}${priority === 0 ? "" : `p${priority}.`}${index}`))
+    jobs.set(group, levels)
+  }
   const calls: Array<readonly [FairGroup, number]> = []
+  const seeks: Array<readonly [string | undefined, string | undefined, number]> = []
+  const due = (group: FairGroup): number[] => [...(jobs.get(group) ?? new Map<number, string[]>())].filter(([, ids]) => ids.length > 0).map(([priority]) => priority).sort((a, b) => a - b)
   const driver: FairClaimDriver = {
-    nextGroup: async (after, through) => [...jobs.keys()].filter((group) => jobs.get(group)!.length > 0)
-      .sort((a, b) => (rank(a) < rank(b) ? -1 : 1))
-      .find((group) => (after === undefined || rank(group) > rank(after)) && (through === undefined || rank(group) <= rank(through))),
-    claimGroup: async (group, quota) => {
+    // As the stores do, one row per due priority of a tenant, so a tenant repeats.
+    dueTenants: async (after, through, rows) => {
+      seeks.push([after, through, rows])
+      return ([...jobs.keys()].filter((group): group is string => group !== null).sort())
+        .filter((group) => (after === undefined || group > after) && (through === undefined || group <= through))
+        .flatMap((group) => due(group).map(() => group)).slice(0, rows)
+    },
+    nextPriority: async (group, after) => due(group).find((priority) => after === undefined || priority > after),
+    claimPriority: async (group, priority, quota) => {
       calls.push([group, quota])
-      return jobs.get(group)!.splice(0, quota).map((id) => ({ id }) as StoredJob)
+      return jobs.get(group)!.get(priority)!.splice(0, quota).map((id) => ({ id }) as StoredJob)
     },
   }
-  return { driver, jobs, calls }
+  return { driver, jobs, calls, seeks }
 }
 const ids = (result: { jobs: readonly StoredJob[] }): string[] => result.jobs.map((job) => job.id)
 
+const system: JobRequester = { scope: "system" }
+const ofPlatform: JobRequester = { scope: "platform", actorId: "p" }
+const ofTenant: JobRequester = { scope: "tenant", tenantId: "a", actorId: "p" }
+
 describe("validateJobClaimFairness", () => {
+  it.each([undefined, "tenant", "all", "ALL-TENANTS", true, null])("makes a system requester say it reaches every tenant: reach %s is refused with a fix", (reach) => {
+    expect(() => validateJobClaimFairness({ reach }, system)).toThrow(/Fix: set fairness\.reach to "all-tenants"/)
+    expect(() => validateJobClaimFairness({ reach }, system)).toThrow(ConfigurationError)
+  })
+
+  it.each(["all-tenants", "tenant", true, null])("never widens a tenant or platform requester: reach %s is refused", (reach) => {
+    for (const requester of [ofTenant, ofPlatform]) expect(() => validateJobClaimFairness({ reach }, requester)).toThrow(/for a system requester only/)
+  })
+
   it("returns a frozen copy of the setting", () => {
-    const input = { maxRunningPerTenant: 3 }
-    const out = validateJobClaimFairness(input)
+    const input = { reach: "all-tenants" as const, maxRunningPerTenant: 3 }
+    const out = validateJobClaimFairness(input, system)
     expect(out).toEqual(input)
     expect(out).not.toBe(input)
     expect(Object.isFrozen(out)).toBe(true)
-    expect(validateJobClaimFairness({})).toEqual({})
-    expect(validateJobClaimFairness({ maxRunningPerTenant: 1 })).toEqual({ maxRunningPerTenant: 1 })
+    expect(validateJobClaimFairness({ reach: "all-tenants" }, system)).toEqual({ reach: "all-tenants" })
+    for (const requester of [ofTenant, ofPlatform]) {
+      expect(validateJobClaimFairness({}, requester)).toEqual({})
+      expect(validateJobClaimFairness({ maxRunningPerTenant: 1 }, requester)).toEqual({ maxRunningPerTenant: 1 })
+      expect(validateJobClaimFairness({ reach: undefined }, requester)).toEqual({})
+    }
   })
 
   it.each([undefined, null, true, 1, "x", []])("refuses %s as the setting", (value) => {
-    expect(() => validateJobClaimFairness(value)).toThrow(/fairness must be an object/)
-    expect(() => validateJobClaimFairness(value)).toThrow(ConfigurationError)
+    expect(() => validateJobClaimFairness(value, system)).toThrow(/fairness must be an object/)
+    expect(() => validateJobClaimFairness(value, system)).toThrow(ConfigurationError)
   })
 
   it("refuses an unknown setting, so a typo never claims without a limit", () => {
-    expect(() => validateJobClaimFairness({ maxRunningPerTenat: 2 })).toThrow(/no setting 'maxRunningPerTenat'/)
+    expect(() => validateJobClaimFairness({ reach: "all-tenants", maxRunningPerTenat: 2 }, system)).toThrow(/no setting 'maxRunningPerTenat'/)
   })
 
   it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "2", null])("refuses the limit %s", (limit) => {
-    expect(() => validateJobClaimFairness({ maxRunningPerTenant: limit })).toThrow(/positive safe integer/)
+    expect(() => validateJobClaimFairness({ reach: "all-tenants", maxRunningPerTenant: limit }, system)).toThrow(/positive safe integer/)
   })
 })
 
@@ -119,6 +148,32 @@ describe("the ring", () => {
     expect(result.jobs).toHaveLength(99)
   })
 
+  it("drains a group's priorities lowest first until its share is filled", async () => {
+    const q = queue([["a", 2, 1], ["a", 1, 3], ["a", 9, 7]])
+    expect(ids(await fairClaim(q.driver, { limit: 5, cursor: undefined }))).toEqual(["ap1.0", "ap1.1", "ap3.0", "ap7.0", "ap7.1"])
+    expect(q.calls).toEqual([["a", 5], ["a", 3], ["a", 2]])
+  })
+
+  it("seeks past the repeated rows of a tenant until the slots have their groups", async () => {
+    const q = queue([["a", 1, 0], ["a", 1, 1], ["a", 1, 2], ["b", 1], ["c", 1]])
+    expect((await fairClaim(q.driver, { limit: 3, cursor: undefined })).offered).toEqual(["a", "b", "c"])
+    expect(q.seeks).toEqual([[undefined, undefined, 3], ["a", undefined, 2]])
+  })
+
+  it("takes no more than the room a group has, and no priority is sought once it is full", async () => {
+    const q = queue([["a", 5, 0], ["a", 5, 1], ["b", 5]])
+    const priorities = vi.spyOn(q.driver, "nextPriority")
+    const room = new Map<FairGroup, number>([["a", 0], ["b", 2]])
+    const claimPriority: FairClaimDriver["claimPriority"] = async (group, priority, quota) => {
+      const jobs = await q.driver.claimPriority(group, priority, quota)
+      room.set(group, room.get(group)! - jobs.length)
+      return jobs
+    }
+    const result = await fairClaim({ ...q.driver, claimPriority, room: (group) => room.get(group)! }, { limit: 4, cursor: undefined })
+    expect(ids(result)).toEqual(["b0", "b1"])
+    expect(priorities.mock.calls.filter(([group]) => group === "a")).toEqual([])
+  })
+
   it("claims only the groups prepare returns, but moves past every group it offered", async () => {
     const q = queue([["a", 5], ["b", 5], ["c", 5]])
     const prepare = vi.fn(async (groups: readonly FairGroup[]) => groups.filter((group) => group !== "c"))
@@ -162,12 +217,6 @@ describe("claimFairly", () => {
     expect(cursors.get("k2")).toBe("t")
     expect(cursors.get("more")).toBeNull()
   })
-
-  it("reaches other tenants only for a system requester", () => {
-    expect(fairClaimReachesTenants({ scope: "system" })).toBe(true)
-    expect(fairClaimReachesTenants({ scope: "platform", actorId: "p" })).toBe(false)
-    expect(fairClaimReachesTenants({ scope: "tenant", tenantId: "a", actorId: "p" })).toBe(false)
-  })
 })
 
 describe("the dispatcher", () => {
@@ -179,15 +228,15 @@ describe("the dispatcher", () => {
 
   it("passes the setting to the claim, and nothing when it is not set", async () => {
     const fair = store({ reserveStart: true, atomicTerminalHistory: false, tenantFairness: true })
-    await dispatch(fair.store, { fairness: { maxRunningPerTenant: 2 } })
-    expect(fair.claimDue.mock.calls[0]![0].fairness).toEqual({ maxRunningPerTenant: 2 })
+    await dispatch(fair.store, { fairness: { reach: "all-tenants", maxRunningPerTenant: 2 } })
+    expect(fair.claimDue.mock.calls[0]![0].fairness).toEqual({ reach: "all-tenants", maxRunningPerTenant: 2 })
     await dispatch(fair.store, {})
     expect("fairness" in fair.claimDue.mock.calls[1]![0]).toBe(false)
   })
 
   it("refuses a store that does not implement fair claims instead of claiming unfairly", async () => {
     const plain = store({ reserveStart: true, atomicTerminalHistory: false })
-    await expect(dispatch(plain.store, { fairness: {} })).rejects.toThrow(/tenantFairness/)
+    await expect(dispatch(plain.store, { fairness: { reach: "all-tenants" } })).rejects.toThrow(/tenantFairness/)
     expect(plain.claimDue).not.toHaveBeenCalled()
     await dispatch(plain.store, {})
     expect(plain.claimDue).toHaveBeenCalledOnce()
@@ -195,7 +244,23 @@ describe("the dispatcher", () => {
 
   it("refuses an invalid setting before it claims", async () => {
     const fair = store({ reserveStart: true, atomicTerminalHistory: false, tenantFairness: true })
-    await expect(dispatch(fair.store, { fairness: { maxRunningPerTenant: 0 } })).rejects.toThrow(ConfigurationError)
+    await expect(dispatch(fair.store, { fairness: { reach: "all-tenants", maxRunningPerTenant: 0 } })).rejects.toThrow(ConfigurationError)
     expect(fair.claimDue).not.toHaveBeenCalled()
+  })
+
+  it("refuses a system dispatcher that does not state its reach, and a tenant dispatcher that states one, before it claims", async () => {
+    const fair = store({ reserveStart: true, atomicTerminalHistory: false, tenantFairness: true })
+    await expect(dispatch(fair.store, { fairness: {} })).rejects.toThrow(/reach to "all-tenants"/)
+    await expect(dispatch(fair.store, { requester: ofTenant, fairness: { reach: "all-tenants" } })).rejects.toThrow(/system requester only/)
+    expect(fair.claimDue).not.toHaveBeenCalled()
+  })
+
+  it("probes for jobs without authority with the reach of its claims", async () => {
+    const fair = store({ reserveStart: true, atomicTerminalHistory: false, tenantFairness: true })
+    const probe = vi.fn(async () => 0)
+    const probing = { ...fair.store, countWithoutAuthority: probe } as unknown as JobStore
+    await dispatch(probing, { fairness: { reach: "all-tenants" }, authorityGapCheckIntervalMs: 0 })
+    await dispatch(probing, { authorityGapCheckIntervalMs: 0 })
+    expect(probe.mock.calls).toEqual([[{ requester: system, reach: "all-tenants" }], [{ requester: system }]])
   })
 })

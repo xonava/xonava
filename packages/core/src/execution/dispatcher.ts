@@ -109,8 +109,8 @@ export interface DispatcherConfig {
   concurrency?: number
   /**
    * Tenant fairness (opt-in, default off: claims are taken in `(priority, run_at, id)` order). Each tick shares its `claimLimit` slots across the
-   * tenants that have due work, and `maxRunningPerTenant` limits one tenant's running jobs. A `system` requester then also reaches the jobs of
-   * every tenant. See `docs/spec/execution.md`, "Tenant fairness". The store must implement fair claims, or the tick fails with a ConfigurationError.
+   * tenants that have due work, and `maxRunningPerTenant` limits one tenant's running jobs. A `system` requester must set
+   * `reach: "all-tenants"`, which takes the jobs of every tenant. See `docs/spec/execution.md`, "Tenant fairness". The store must implement fair claims, or the tick fails with a ConfigurationError.
    */
   fairness?: JobClaimFairness
   /**
@@ -276,7 +276,7 @@ export async function dispatchDueJobs(config: DispatcherConfig): Promise<Dispatc
   result.claimed = jobs.length
   if (typeof gated.countWithoutAuthority === "function" && authorityGapCheckDue(config.store, config.workerId, clock.now(), config.authorityGapCheckIntervalMs)) {
     // A failed count is reported, not read as "nothing is waiting".
-    const waiting = await gated.countWithoutAuthority({ requester: config.requester }).catch((error: unknown) => {
+    const waiting = await gated.countWithoutAuthority({ requester: config.requester, ...(config.fairness?.reach === undefined ? {} : { reach: config.fairness.reach }) }).catch((error: unknown) => {
       log.warn("Could not count jobs waiting without execution authority", { workerId: config.workerId, error: errorMessage(error) })
       return 0
     })
@@ -824,7 +824,7 @@ function validateDispatcherConfig(config: DispatcherConfig): void {
   if (config.concurrency !== undefined && (!Number.isSafeInteger(config.concurrency) || config.concurrency < 1 || config.concurrency > config.claimLimit)) throw new ConfigurationError("concurrency must be an integer from 1 to claimLimit. Fix: set concurrency inside that range, or remove it to run one job at a time.")
   assertAuthorityGapCheckInterval(config.authorityGapCheckIntervalMs, "authorityGapCheckIntervalMs")
   if (config.fairness !== undefined) {
-    validateJobClaimFairness(config.fairness)
+    validateJobClaimFairness(config.fairness, config.requester)
     if (store?.capabilities?.tenantFairness !== true) throw new ConfigurationError("The job store does not declare capabilities.tenantFairness, so it would claim in plain priority order. Fix: use a store that implements fair claims, or remove fairness from the dispatcher config.")
   }
   if (config.unknownDefinitionMaxDeferralMs !== undefined && (!Number.isFinite(config.unknownDefinitionMaxDeferralMs) || config.unknownDefinitionMaxDeferralMs < 0)) {

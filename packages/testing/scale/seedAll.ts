@@ -94,3 +94,19 @@ export async function seedFairnessRows(d: SeedDialect, jobs: string, attempts = 
   await rows("fair-huge-", "'huge'", FAIR_HUGE_JOBS)
   await rows("fair-small-", d.cat("'s'", d.pad("i", 6)), FAIR_SMALL_TENANTS)
 }
+
+/** The scheduled backlog of the fairness scenarios: tenants whose jobs are nearly all scheduled for later, and three that also have one due job each. */
+export const LATER_TENANTS = 20
+export const LATER_JOBS = 20_000
+export const LATER_DUE_JOBS = 3
+
+export async function seedScheduledRows(d: SeedDialect, jobs: string, attempts = "attempts"): Promise<void> {
+  const rows = async (prefix: string, count: number, tenant: string, priority: string, at: string) => seedTable(d, jobs, count, {
+    id: d.cat(`'${prefix}'`, d.pad("i", 9)), scope: "'tenant'", tenant_id: tenant, payload: d.json("'{}'"), priority,
+    idempotency_key: d.cat(`'${prefix}k'`, "i"), idempotency_scope: "'scale-later'", fingerprint: "'f'", status: "'pending'", [attempts]: "0", max_attempts: "3",
+    run_at: d.ts(at), next_attempt_at: d.ts(at), created_at: d.ts("-7200"),
+  })
+  // Scheduled ahead at the priority that sorts first; the due jobs sit behind them at priority 5, older than every other row of the suite.
+  await rows("later-", LATER_JOBS, d.cat("'later-'", d.pad(`(i % ${LATER_TENANTS})`, 2)), "0", "86400 + (i % 1000)")
+  await rows("later-due-", LATER_DUE_JOBS, d.cat("'later-'", d.pad("i", 2)), "5", "-(60 * 86400)")
+}

@@ -8,8 +8,9 @@ import {ConfigurationError,FENCED_OUT,createFencingToken,fencingResource,type Fe
 import {coveringFence} from "../drizzle-shared/fencing"
 import {REQUEUEABLE_JOB_STATUSES,validateJobList,type JobAdminPort,type JobPage,type ListJobsArgs,type RequeueJobArgs} from "@xonava/core/execution"
 import {pageFromRows} from "@xonava/core/domain"
-import {claimFairly,fairClaim,fairClaimReachesTenants,FairClaimCursors,validateJobClaimFairness,type FairClaimDriver,type FairGroup} from "@xonava/core/execution"
+import {claimFairly,fairClaim,FairClaimCursors,validateJobClaimFairness,type FairClaimDriver,type FairGroup} from "@xonava/core/execution"
 import {TERMINAL_JOB_STATUSES,validateJobPrune,type JobPruneRequest,type JobPruneResult,type JobRetentionPort} from "@xonava/core/execution"
+import {groupPriorities,tenantPairs,type WalkRows} from "./fairWalk"
 import {isMySqlDeadlock,retryOnMySqlDeadlock} from "./mysqlUtils"
 import {normalizeDrizzleError} from "../drizzle-shared/errors"
 import {resolveMySqlTables,type MySqlTableOptions} from "./mysqlIdentifiers"
@@ -41,6 +42,8 @@ export interface DrizzleMySqlJobStoreOptions extends MySqlTableOptions<MySqlJobS
   /** Final-attempt jobs whose lease expired that one claim moves to dead_letter (default 100, 1 to 1000). A larger sweep clears a backlog faster and holds the claim longer. */
   readonly deadLetterSweepLimit?: number
 }
+/** The rows a requester's claim or probe covers: its own scope, or with reach "all-tenants" (a system requester only) system and tenant jobs. */
+const claimScope=(from:Parameters<typeof requester>[0],reach:"all-tenants"|undefined)=>reach==="all-tenants"?{sql:"scope IN ('system','tenant')",params:[] as unknown[]}:requester(from)
 const isLockConflict=(error:unknown)=>{const code=(error as {errno?:number}).errno;return code===1213||code===1205}
 type HistoryRow={id:string;jobId:string;attempt:number;workerId:string;status:string;error:string|null}
 
@@ -73,7 +76,7 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
   private async bestEffortHistory(row:HistoryRow):Promise<JobTransitionResult>{try{await this.insertHistory(this.pool,row);return {applied:true,transitionToken:row.id}}catch(error){return {applied:true,transitionToken:row.id,historyError:historyFailure(error)}}}
   private async one(sqlText:string,params:unknown[]){const [rows]=await this.pool.query<Row[]>(sqlText,params);return rows[0]?decode(rows[0]):null}
   async enqueue(args:EnqueueJobArgs){const job=args.job;const {scope,tenantId,scopeKey}=encodeJobScope(job.executionScope);const runAt=job.runAt??new Date();assertDurableJob(job,runAt);const authorityJson=encodeEnqueueAuthority(args.authority,job);assertRequesterCanEnqueueScope(args.requester,scope,tenantId);assertJobScopeCanEnqueue(scope,tenantId);const idempotencyScope=jobIdempotencyScope(job.executionScope);const fingerprintInput=buildJobFingerprintInput(job,runAt);const fingerprint=await fingerprintJob(fingerprintInput);const id=uuidv7();try{await this.pool.query(`INSERT INTO ${this.t.jobs}(id,job_type,job_version,tenant_id,scope,scope_key,payload,status,priority,attempt,max_attempts,run_at,next_attempt_at,idempotency_key,idempotency_scope,fingerprint,correlation_id,metadata,partition_key${authorityJson===null?"":",authority"}) VALUES(?,?,?,?,?,?,?,'pending',?,0,?,?,?,?,?,?,?,?,?${authorityJson===null?"":",?"})`,[id,job.jobType,job.jobVersion,tenantId,scope,scopeKey,JSON.stringify(job.payload),job.priority??0,encodeStoredJobMaxAttempts(job.maxAttempts),runAt,runAt,job.idempotencyKey??null,idempotencyScope,fingerprint,job.correlationId??null,job.metadata?JSON.stringify(job.metadata):null,job.partitionKey??null,...(authorityJson===null?[]:[authorityJson])]);return (await this.one(`SELECT * FROM ${this.t.jobs} WHERE id=?`,[id]))!}catch(error){const code=(error as {errno?:number}).errno;if(code!==1062||!job.idempotencyKey)throw error;const existing=await this.one(`SELECT * FROM ${this.t.jobs} WHERE idempotency_scope=? AND idempotency_key=?`,[idempotencyScope,job.idempotencyKey]);if(!existing)throw error;if(!(await jobFingerprintMatches(existing.fingerprint,fingerprintInput)))throw new JobIdempotencyConflictError(idempotencyScope,job.idempotencyKey);return existing}}
-  async countWithoutAuthority(args:{requester:GetJobByIdArgs["requester"]}):Promise<number>{const auth=requester(args.requester);const [rows]=await this.pool.query<Row[]>(`SELECT COUNT(*) AS waiting FROM (SELECT 1 FROM ${this.t.jobs} WHERE ${auth.sql} AND status IN ('pending','retrying') AND authority IS NULL LIMIT ${AUTHORITY_GAP_PROBE_LIMIT}) AS authority_gap`,auth.params);return Number(rows[0]?.waiting??0)}
+  async countWithoutAuthority(args:{requester:GetJobByIdArgs["requester"];reach?:"all-tenants"}):Promise<number>{const auth=claimScope(args.requester,args.reach===undefined?undefined:validateJobClaimFairness({reach:args.reach},args.requester).reach);const [rows]=await this.pool.query<Row[]>(`SELECT COUNT(*) AS waiting FROM (SELECT 1 FROM ${this.t.jobs} WHERE ${auth.sql} AND status IN ('pending','retrying') AND authority IS NULL LIMIT ${AUTHORITY_GAP_PROBE_LIMIT}) AS authority_gap`,auth.params);return Number(rows[0]?.waiting??0)}
   async getById(args:GetJobByIdArgs){const auth=requester(args.requester);return this.one(`SELECT * FROM ${this.t.jobs} WHERE id=? AND ${auth.sql}`,[args.id,...auth.params])}
   async getByCorrelationId(args:GetByCorrelationIdArgs){const auth=requester(args.requester);const [rows]=await this.pool.query<Row[]>(`SELECT * FROM ${this.t.jobs} WHERE correlation_id=? AND ${auth.sql} ORDER BY created_at DESC LIMIT 5`,[args.correlationId,...auth.params]);return rows.map(decode)}
   async getLatestPriorScheduleExecution(args:GetLatestPriorScheduleExecutionArgs){const auth=requester(args.requester);return this.one(`SELECT * FROM ${this.t.jobs} WHERE correlation_id=? AND run_at<? AND ${auth.sql} ORDER BY run_at DESC LIMIT 1`,[scheduleCorrelationId(args.scheduleId),args.beforeOccurrence,...auth.params])}
@@ -128,11 +131,11 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
    * holds every claim committed under those locks. The locks are released after the commit.
    */
   private async claimFairOnce(args:ClaimDueJobsArgs):Promise<StoredJob[]>{
-    const fairness=validateJobClaimFairness(args.fairness)
+    const fairness=validateJobClaimFairness(args.fairness,args.requester)
     const cap=fairness.maxRunningPerTenant
     const needAuthority=args.requireAuthority===true
     const now=args.now??new Date()
-    const auth=fairClaimReachesTenants(args.requester)?{sql:"scope IN ('system','tenant')",params:[] as unknown[]}:requester(args.requester)
+    const auth=claimScope(args.requester,fairness.reach)
     const eligible=this.eligible(auth,needAuthority,now)
     const connection=await this.pool.getConnection()
     const locked:string[]=[]
@@ -141,27 +144,40 @@ export class DrizzleMySqlJobStore implements JobStore,JobRetentionPort,JobAdminP
     const begin=async()=>{await connection.beginTransaction();deferredHistory=await this.deadLetterExhaustedLeases(connection,auth)}
     /** Slots a tenant may still take under the limit, counted once under its lock and reduced by what this claim takes. */
     const room=new Map<string,number>()
-    const groupWhere=(group:FairGroup)=>group===null?{where:`${eligible.where} AND j.tenant_id IS NULL`,params:eligible.params}:{where:`${eligible.where} AND j.tenant_id=?`,params:[...eligible.params,group]}
+    const groupWhere=(group:FairGroup)=>group===null?{where:"j.tenant_id IS NULL",params:[] as unknown[]}:{where:"j.tenant_id=?",params:[group] as unknown[]}
+    // What a fair claim may take: the plain claim's conditions, and nothing before its run_at, so that future jobs are never read.
+    const takeable={where:`${eligible.where} AND j.run_at<=?`,params:[...eligible.params,now]}
+    const only=args.requester.scope==="tenant"?args.requester.tenantId:undefined
+    const walk:WalkRows=async(sql,params)=>(await connection.query<Row[]>(sql,params))[0]
+    /** Whether the walked pair has a job the claim may take: a constant-bound seek, so a job that is not due is never read. */
+    const hasWork=async(where:{where:string;params:unknown[]},priority:number)=>{
+      const [rows]=await connection.query<Row[]>(`SELECT 1 FROM ${this.t.jobs} j WHERE ${takeable.where} AND ${where.where} AND j.priority=? LIMIT 1`,[...takeable.params,...where.params,priority])
+      return rows.length>0
+    }
     const driver:FairClaimDriver={
-      nextGroup:async(after,through)=>{
-        // The jobs that have no tenant come first in the ring.
-        if(after===undefined){const none=groupWhere(null);const [rows]=await connection.query<Row[]>(`SELECT 1 FROM ${this.t.jobs} j WHERE ${none.where} LIMIT 1`,none.params);if(rows.length>0)return null}
-        if(through===null)return undefined
-        let where=`${eligible.where} AND j.tenant_id IS NOT NULL`
-        const params=[...eligible.params]
-        if(typeof after==="string"){where+=" AND j.tenant_id>?";params.push(after)}
-        if(typeof through==="string"){where+=" AND j.tenant_id<=?";params.push(through)}
-        // One index seek (claimable, tenant, priority, run_at, id): the first tenant past `after`, however many due jobs the tenants before it have.
-        const [rows]=await connection.query<Row[]>(`SELECT j.tenant_id FROM ${this.t.jobs} j WHERE ${where} ORDER BY j.tenant_id LIMIT 1`,params)
-        return rows[0]?String(rows[0].tenant_id):undefined
+      dueTenants:async(after,through,count)=>{
+        // A platform requester has no tenant's jobs.
+        if(args.requester.scope==="platform")return []
+        const found:string[]=[]
+        for await(const pair of tenantPairs(walk,this.t.jobs,now,{...(after===undefined?{}:{after}),...(through===undefined?{}:{through}),...(only===undefined?{}:{only})})){
+          if(found[found.length-1]===pair.tenant||!await hasWork(groupWhere(pair.tenant),pair.priority))continue
+          found.push(pair.tenant)
+          if(found.length>=count)break
+        }
+        return found
       },
-      claimGroup:async(group,quota)=>{
-        const take=group!==null&&cap!==undefined?Math.min(quota,room.get(group)??0):quota
-        if(take<=0)return []
-        const claimed=await this.takeEligible(connection,args,groupWhere(group),take)
+      nextPriority:async(group,after)=>{
+        const where=groupWhere(group)
+        for await(const priority of groupPriorities(walk,this.t.jobs,now,where,after))if(await hasWork(where,priority))return priority
+        return undefined
+      },
+      claimPriority:async(group,priority,quota)=>{
+        const where=groupWhere(group)
+        const claimed=await this.takeEligible(connection,args,{where:`${takeable.where} AND ${where.where} AND j.priority=?`,params:[...takeable.params,...where.params,priority]},quota)
         if(group!==null&&cap!==undefined)room.set(group,(room.get(group)??0)-claimed.length)
         return claimed
       },
+      ...(cap===undefined?{}:{room:(group:FairGroup)=>group===null?Number.MAX_SAFE_INTEGER:room.get(group)??0}),
       ...(cap===undefined?{}:{prepare:async(groups:readonly FairGroup[])=>{
         const usable:FairGroup[]=[]
         for(const group of groups){

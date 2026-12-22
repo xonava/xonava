@@ -62,6 +62,8 @@ export interface ScaleStores {
   fullText: SearchPort
   /** Adds the backlog of the fairness scenarios (once) and analyses the jobs table. */
   seedFairness(): Promise<void>
+  /** Adds the mostly scheduled backlog (once) and analyses the jobs table. */
+  seedScheduled(): Promise<void>
 }
 
 /**
@@ -111,13 +113,24 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
   const fairClaim = async (workerId: string, fairness: { maxRunningPerTenant?: number }, turns: number) => {
     await stores.seedFairness()
     for (let turn = 0; turn < turns; turn += 1) {
-      const claimed = await stores.jobs.claimDue({ limit: 10, workerId, leaseDurationMs: 60_000, requester: { scope: "system" }, now: now(), fairness }) as readonly unknown[]
+      const claimed = await stores.jobs.claimDue({ limit: 10, workerId, leaseDurationMs: 60_000, requester: { scope: "system" }, now: now(), fairness: { reach: "all-tenants", ...fairness } }) as readonly unknown[]
       if (claimed.length !== 10) throw new Error(`the fair claim took ${claimed.length} of 10 slots`)
     }
   }
+  // Claimed by a clock 30 days back, so that every job of the suite but the few older ones counts as scheduled for later: the walk may cost the
+  // tenants with open jobs, never the jobs themselves.
+  const scheduledClaim = async (workerId: string, expected: number) => {
+    await stores.seedScheduled()
+    const claimed = await stores.jobs.claimDue({ limit: 10, workerId, leaseDurationMs: 60_000, requester: { scope: "system" }, now: new Date(now().getTime() - 30 * DAY), fairness: { reach: "all-tenants" } }) as readonly unknown[]
+    if (claimed.length !== expected) throw new Error(`the fair claim took ${claimed.length} jobs, expected ${expected}`)
+  }
   scenarios.push(
+    { name: "fair job claim: a large scheduled backlog with a few jobs due", touches: /\bjobs\b/i, rowsReadBudget: 1500, run: () => scheduledClaim("fair-later-due", 3) },
+    { name: "fair job claim: an idle poll over a large scheduled backlog", touches: /\bjobs\b/i, rowsReadBudget: 500, run: () => scheduledClaim("fair-later-idle", 0) },
     { name: "fair job claim: a huge tenant among thousands of small ones", touches: /\bjobs\b/i, rowsReadBudget: 1500, run: () => fairClaim("fair-worker", {}, 1) },
     { name: "fair job claim from the middle of the ring, with a running limit per tenant", touches: /\bjobs\b/i, rowsReadBudget: 4500, run: () => fairClaim("fair-capped", { maxRunningPerTenant: 5 }, 3) },
+    // Over 3,000 tenants with open jobs and, by this clock, nothing due: the walk costs a few index entries per tenant, however many jobs they hold.
+    { name: "fair job claim: an idle poll over thousands of tenants with open jobs", touches: /\bjobs\b/i, rowsReadBudget: 20_000, run: () => scheduledClaim("fair-wide-idle", 0) },
   )
   return scenarios.map((scenario) => { const gap = gaps[scenario.name]; return gap === undefined ? scenario : { ...scenario, knownGap: gap } })
 }

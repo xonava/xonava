@@ -22,15 +22,21 @@ function build(script: Script) {
     if (sql.startsWith("SELECT GET_LOCK")) { events.push(`lock ${params[0]}`); return [{ locked: (script.locked?.(params[0] as string) ?? true) ? 1 : 0 }] }
     if (sql.startsWith("SELECT RELEASE_LOCK")) { events.push(`unlock ${params[0]}`); return [{}] }
     if (sql.startsWith("SELECT COUNT(*) AS n")) return [{ n: script.running?.[params[0] as string] ?? 0 }]
-    if (sql.startsWith("SELECT 1 FROM")) return (backlog.get(null) ?? 0) > 0 ? [{}] : []
-    if (sql.startsWith("SELECT j.tenant_id")) {
-      const after = sql.includes("j.tenant_id>?") ? (params[sql.includes("j.tenant_id<=?") ? params.length - 2 : params.length - 1] as string) : null
-      const through = sql.includes("j.tenant_id<=?") ? (params.at(-1) as string) : null
-      const next = script.groups.filter((group): group is string => group !== null && backlog.get(group)! > 0).find((group) => (after === null || group > after) && (through === null || group <= through))
-      return next === undefined ? [] : [{ tenant_id: next }]
+    // The walk: one index entry per due job group (every job of this fake is due and has priority 0).
+    if (sql.startsWith("SELECT tenant_id,priority,run_at<=?")) {
+      let position = 1
+      const through = sql.includes("tenant_id<=?") ? (params[position++] as string) : undefined
+      if (sql.includes("AND tenant_id=?") && !sql.includes("OR (tenant_id=?")) position += 1
+      const after = sql.includes("tenant_id>?") ? (params[position] as string) : undefined
+      return script.groups.filter((group): group is string => group !== null && backlog.get(group)! > 0).filter((group) => (after === undefined || group > after) && (through === undefined || group <= through)).map((group) => ({ tenant_id: group, priority: 0, due: 1 }))
     }
+    if (sql.startsWith("SELECT priority,run_at<=?")) {
+      const group = sql.includes("j.tenant_id IS NULL") ? null : (params[1] as string)
+      return !sql.includes("priority>?") && (backlog.get(group) ?? 0) > 0 ? [{ priority: 0, due: 1 }] : []
+    }
+    if (sql.startsWith("SELECT 1 FROM")) return (backlog.get(sql.includes("j.tenant_id IS NULL") ? null : (params.at(-2) as string)) ?? 0) > 0 ? [{}] : []
     if (sql.startsWith("SELECT j.*")) {
-      const group = sql.includes("j.tenant_id IS NULL") ? null : (params.at(-2) as string)
+      const group = sql.includes("j.tenant_id IS NULL") ? null : (params.at(-3) as string)
       const take = Math.min(params.at(-1) as number, backlog.get(group) ?? 0)
       backlog.set(group, backlog.get(group)! - take)
       return Array.from({ length: take }, () => { sequence += 1; const made = row(`j${String(sequence).padStart(3, "0")}`, group); rows.set(made.id, made); return made })
@@ -40,8 +46,8 @@ function build(script: Script) {
     return []
   })
   const store = new DrizzleMySqlJobStore(pool as never)
-  const claim = async (limit: number, fairness: object = {}, extra: object = {}) =>
-    (await store.claimDue({ limit, workerId: "w", leaseDurationMs: 1000, requester: { scope: "system" }, fairness, ...extra } as never)).map((job) => job.tenantId ?? "-")
+  const claim = async (limit: number, fairness: object = {}, extra: { requester?: { scope: string; tenantId?: string; actorId?: string } } = {}) =>
+    (await store.claimDue({ limit, workerId: "w", leaseDurationMs: 1000, requester: { scope: "system" }, fairness: { ...((extra.requester?.scope ?? "system") === "system" ? { reach: "all-tenants" } : {}), ...fairness }, ...extra } as never)).map((job) => job.tenantId ?? "-")
   const takes = () => calls.filter((call) => call.sql.startsWith("SELECT j.*"))
   return { store, claim, calls, events, takes }
 }
@@ -53,7 +59,7 @@ describe("MySQL job store: fair claims", () => {
     expect(events).toEqual(["begin", "commit", "release"])
     expect(takes()).toHaveLength(3)
     expect(takes()[0]!.sql).toContain("j.tenant_id IS NULL")
-    expect(takes()[1]!.params.slice(-2)).toEqual(["a", 2])
+    expect(takes()[1]!.params.slice(-3)).toEqual(["a", 0, 2])
     for (const call of takes()) {
       expect(call.sql).toContain("scope IN ('system','tenant')")
       expect(call.sql).toContain("j.claimable=1")
@@ -108,5 +114,22 @@ describe("MySQL job store: fair claims", () => {
     const { claim, calls } = build({ groups: ["a"] })
     await expect(claim(1, { maxRunningPerTenant: -1 })).rejects.toThrow(/positive safe integer/)
     expect(calls).toEqual([])
+  })
+
+  it("refuses a system claim without its reach and any other claim with one, running nothing", async () => {
+    const { store, calls } = build({ groups: ["a"] })
+    const claim = (requester: object, fairness: object) => store.claimDue({ limit: 1, workerId: "w", leaseDurationMs: 1000, requester, fairness } as never)
+    await expect(claim({ scope: "system" }, {})).rejects.toThrow(/reach to "all-tenants"/)
+    for (const requester of [{ scope: "tenant", tenantId: "a", actorId: "u" }, { scope: "platform", actorId: "p" }]) await expect(claim(requester, { reach: "all-tenants" })).rejects.toThrow(/system requester only/)
+    await expect(store.countWithoutAuthority({ requester: { scope: "tenant", tenantId: "a", actorId: "u" }, reach: "all-tenants" })).rejects.toThrow(/system requester only/)
+    expect(calls).toEqual([])
+  })
+
+  it("probes for jobs without authority over every tenant only when the claim reaches them", async () => {
+    const { store, calls } = build({ groups: ["a"] })
+    await store.countWithoutAuthority({ requester: { scope: "system" }, reach: "all-tenants" })
+    await store.countWithoutAuthority({ requester: { scope: "system" } })
+    expect(calls[0]!.sql).toContain("scope IN ('system','tenant')")
+    expect(calls[1]!.sql).not.toContain("scope IN")
   })
 })

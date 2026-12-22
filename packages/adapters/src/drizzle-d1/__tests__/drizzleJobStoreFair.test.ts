@@ -18,8 +18,8 @@ async function seeded() {
       await store.enqueue({ job: newJob({ executionScope, runAt: new Date(BASE + ordinal), ...extra }), requester })
     }
   }
-  const claim = (limit: number, fairness: object = {}, extra: object = {}) => store.claimDue({ limit, workerId: "w1", leaseDurationMs: 60_000, requester, fairness, ...extra } as never)
-  const groups = async (limit: number, fairness: object = {}, extra: object = {}) => (await claim(limit, fairness, extra)).map((job) => job.tenantId ?? "-")
+  const claim = (limit: number, fairness: object = {}, extra: { requester?: { scope: string; tenantId?: string; actorId?: string }; requireAuthority?: boolean; now?: Date } = {}) => store.claimDue({ limit, workerId: "w1", leaseDurationMs: 60_000, requester, fairness: { ...((extra.requester?.scope ?? "system") === "system" ? { reach: "all-tenants" } : {}), ...fairness }, ...extra } as never)
+  const groups = async (limit: number, fairness: object = {}, extra: Parameters<typeof claim>[2] = {}) => (await claim(limit, fairness, extra)).map((job) => job.tenantId ?? "-")
   return { ...fixture, store, add, claim, groups }
 }
 
@@ -98,6 +98,16 @@ describe("D1 job store: fair claims on a real SQLite engine", () => {
     await expect(claim(1, { maxRunningPerTenant: 0 })).rejects.toThrow(ConfigurationError)
     const session = createDrizzleD1Adapter(db as never).repository
     const without = createDrizzleJobStore({ ...session, updateReturning: undefined } as never, { jobsTable: jobs, executionsTable: execs, columnMap: { jobs: columnMap(jobs), executions: columnMap(execs) } })
-    await expect(without.claimDue({ limit: 1, workerId: "w", leaseDurationMs: 1000, requester, fairness: {} })).rejects.toThrow(/updateReturning/)
+    await expect(without.claimDue({ limit: 1, workerId: "w", leaseDurationMs: 1000, requester, fairness: { reach: "all-tenants" } })).rejects.toThrow(/updateReturning/)
+  })
+
+  it("refuses a system claim without its reach and any other claim with one, claiming nothing", async () => {
+    const { add, store, row } = await seeded()
+    await add("a", 1)
+    const claim = (who: object, fairness: object) => store.claimDue({ limit: 1, workerId: "w", leaseDurationMs: 1000, requester: who, fairness } as never)
+    await expect(claim(requester, {})).rejects.toThrow(/reach to "all-tenants"/)
+    for (const who of [tenant("a"), platform]) await expect(claim(who, { reach: "all-tenants" })).rejects.toThrow(/system requester only/)
+    await expect(store.countWithoutAuthority!({ requester: tenant("a"), reach: "all-tenants" })).rejects.toThrow(/system requester only/)
+    expect(row("SELECT status FROM dx_jobs")).toEqual({ status: "pending" })
   })
 })

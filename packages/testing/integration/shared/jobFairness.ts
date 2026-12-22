@@ -29,9 +29,11 @@ export function defineJobFairness(label: string, driver: JobStoreDifferentialDri
       })
     }
   }
-  const claim = (limit: number, extra: Partial<ClaimDueJobsArgs> = {}, fairness: JobClaimFairness | null = {}): Promise<StoredJob[]> => driver.store.claimDue({
-    limit, workerId: "w1", leaseDurationMs: HOUR, requester: SYSTEM, ...(fairness === null ? {} : { fairness }), ...extra,
-  })
+  /** A fair claim (the system requester says it reaches every tenant), or with `null` the plain one. */
+  const claim = (limit: number, extra: Partial<ClaimDueJobsArgs> = {}, fairness: JobClaimFairness | null = {}): Promise<StoredJob[]> => {
+    const reach = (extra.requester ?? SYSTEM).scope === "system" ? { reach: "all-tenants" as const } : {}
+    return driver.store.claimDue({ limit, workerId: "w1", leaseDurationMs: HOUR, requester: SYSTEM, ...(fairness === null ? {} : { fairness: { ...reach, ...fairness } }), ...extra })
+  }
   const groupOf = (job: StoredJob): string => job.tenantId ?? "-"
   const count = (jobs: readonly StoredJob[]): Record<string, number> => jobs.reduce<Record<string, number>>((all, job) => ({ ...all, [groupOf(job)]: (all[groupOf(job)] ?? 0) + 1 }), {})
   const liveRunning = async (): Promise<Record<string, number>> => (await driver.dump())
@@ -69,6 +71,39 @@ export function defineJobFairness(label: string, driver: JobStoreDifferentialDri
       expect((await claim(10, { requester: PLATFORM })).map((job) => job.scope)).toEqual(["platform"])
       const system = await claim(10)
       expect(system.map((job) => job.scope).sort()).toEqual(["system", "tenant", "tenant"])
+    }, TIMEOUT)
+
+    it("refuses a fair claim that does not state its reach, and a reach from a tenant or platform requester, claiming nothing", async () => {
+      await driver.reset()
+      await enqueue({ tenant: "t-a", n: 1 })
+      await enqueue({ tenant: null, n: 1 })
+      const raw = (requester: JobRequester, fairness: JobClaimFairness) => driver.store.claimDue({ limit: 10, workerId: "w1", leaseDurationMs: HOUR, requester, fairness })
+      await expect(raw(SYSTEM, {})).rejects.toThrow(/reach to "all-tenants"/)
+      for (const requester of [tenantRequester("t-a"), PLATFORM]) await expect(raw(requester, { reach: "all-tenants" })).rejects.toThrow(/system requester only/)
+      expect((await driver.dump()).map((row) => row.status)).toEqual(["pending", "pending"])
+      if (driver.store.countWithoutAuthority) {
+        await expect(driver.store.countWithoutAuthority({ requester: tenantRequester("t-a"), reach: "all-tenants" })).rejects.toThrow(/system requester only/)
+      }
+    }, TIMEOUT)
+
+    it("passes over tenants and priorities whose jobs are all scheduled for later, and claims them in order once due", async () => {
+      await driver.reset()
+      const later = BASE + 100 * HOUR
+      for (const tenant of ["t-a", "t-b", "t-c"]) await enqueue({ tenant, n: 5, runAt: later })
+      await enqueue({ tenant: null, n: 2, runAt: later })
+      await enqueue({ tenant: "t-d", n: 5, priority: -3, runAt: later })
+      await enqueue({ tenant: "t-d", n: 1, priority: 0, runAt: later })
+      await enqueue({ tenant: "t-d", n: 2, priority: 4 })
+      await enqueue({ tenant: "t-d", n: 1, priority: 7 })
+      const now = new Date(BASE + HOUR)
+      const due = await claim(10, { now })
+      expect(due.map((job) => [job.tenantId, job.priority])).toEqual([["t-d", 4], ["t-d", 4], ["t-d", 7]])
+      expect(await claim(10, { now })).toEqual([])
+      expect(await claim(10, { now, requester: tenantRequester("t-a") })).toEqual([])
+      expect(await claim(10, { now, requester: PLATFORM })).toEqual([])
+      const all = await claim(30, { now: new Date(later + HOUR) })
+      expect(count(all)).toEqual({ "-": 2, "t-a": 5, "t-b": 5, "t-c": 5, "t-d": 6 })
+      expect(all.filter((job) => job.tenantId === "t-d").map((job) => job.priority)).toEqual([-3, -3, -3, -3, -3, 0])
     }, TIMEOUT)
 
     it("fills the slots with the tenants that have work and keeps priority, run_at and partition order inside each", async () => {

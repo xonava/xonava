@@ -198,8 +198,8 @@ export interface ClaimDueJobsArgs extends IoArgs {
   now?: Date
   /**
    * Tenant fairness (opt-in): share the claim's slots across the tenants that have due work instead of taking the due jobs in `(priority, run_at, id)`
-   * order, and optionally limit one tenant's running jobs. With a `system` requester a fair claim also reaches the jobs of every tenant, which a
-   * plain claim never does; with any other requester it stays inside the requester's own scope. Omitted: the claim and its SQL are unchanged.
+   * order, and optionally limit one tenant's running jobs. A `system` requester must set `reach: "all-tenants"`, because its fair claim takes the jobs of
+   * every tenant, which its plain claim never does; any other requester stays inside its own scope. Omitted: the claim and its SQL are unchanged.
    */
   fairness?: JobClaimFairness
 }
@@ -582,7 +582,7 @@ export interface JobStore {
    * warns when it is positive, at its first tick and then every `authorityGapCheckIntervalMs`. A store may stop counting at a
    * bound (the built-in stores stop at 1000): read any positive value as "some are waiting", not as the exact number.
    */
-  countWithoutAuthority?(args: { requester: JobRequester } & IoArgs): Promise<number>
+  countWithoutAuthority?(args: { requester: JobRequester; reach?: "all-tenants" } & IoArgs): Promise<number>
 }
 
 export class JobIdempotencyConflictError extends Error {

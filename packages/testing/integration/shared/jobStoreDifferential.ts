@@ -359,7 +359,7 @@ export class LifecycleRunner {
         const worker = op.fair ? `w${op.w + 1}-${this.sequence}` : `w${op.w + 1}`
         const expectedSlots = op.fair ? model.claimFair(op.view, worker, op.limit, model.vnow, op.fair.max) : model.claim(op.view, worker, op.limit, model.vnow)
         const before = Date.now()
-        const jobs = await store.claimDue({ limit: op.limit, workerId: worker, leaseDurationMs: HOUR, requester: requesterOf(op.view), now: new Date(model.vnow), ...(op.fair ? { fairness: op.fair.max === undefined ? {} : { maxRunningPerTenant: op.fair.max } } : {}) })
+        const jobs = await store.claimDue({ limit: op.limit, workerId: worker, leaseDurationMs: HOUR, requester: requesterOf(op.view), now: new Date(model.vnow), ...(op.fair ? { fairness: { ...(op.view === "sys" ? { reach: "all-tenants" as const } : {}), ...(op.fair.max === undefined ? {} : { maxRunningPerTenant: op.fair.max }) } } : {}) })
         if (op.fair) coverage(`claim:fair:${op.fair.max === undefined ? "unlimited" : "limited"}`)
         const after = Date.now()
         const got = jobs.map((job) => this.slotByRealId.get(job.id) ?? -1)
