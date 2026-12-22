@@ -13,6 +13,13 @@ export interface DatabaseInspector {
   countUpTo(table: string, schema: string | undefined, cap: number): Promise<number>
   /** The names (lower case) of every index, and on SQLite every table, of the database's own schemas. */
   objectNames(): Promise<ReadonlySet<string>>
+  /**
+   * The index names of one table, looked up in the schema the table is in: `schema` when given, else the first schema on the search path
+   * that holds it (PostgreSQL) or the connection's database (MySQL). A PostgreSQL table outside the search path is looked for in every other
+   * schema, and an index counts only if each table of that name has it, so nothing is reported present that may be missing. Optional:
+   * without it the caller uses `objectNames`, which D1 (one schema) needs no more than.
+   */
+  indexNamesOn?(table: string, schema?: string): Promise<ReadonlySet<string>>
   /** The settings `doctor` judges, by name; a setting the database does not have is absent. */
   settings(): Promise<Readonly<Record<string, string>>>
 }
@@ -40,6 +47,16 @@ export function createPgInspector(pool: PgInspectorPool): DatabaseInspector {
     explain: (sql, params) => readOnly(async (query) => readPgPlan(await query(`EXPLAIN (FORMAT JSON) ${sql}`, [...params]))),
     countUpTo: (table, schema, cap) => readOnly(async (query) => count((await query(`SELECT count(*) AS n FROM (SELECT 1 FROM ${schema === undefined ? "" : `${quotePg(schema)}.`}${quotePg(table)} LIMIT ${Math.trunc(cap)}) AS s`))[0]?.n)),
     objectNames: () => readOnly(async (query) => new Set((await query("SELECT indexname FROM pg_indexes WHERE schemaname = ANY (current_schemas(false))")).map((row) => String(row.indexname).toLowerCase()))),
+    indexNamesOn: (table, schema) => readOnly(async (query) => {
+      const names = async (where: string) => (await query("SELECT indexname FROM pg_indexes WHERE tablename = $1 AND schemaname = $2", [table, where])).map((row) => String(row.indexname).toLowerCase())
+      if (schema !== undefined) return new Set(await names(schema))
+      // The search path first, in its order; a table found on it is the one an unqualified statement reaches.
+      const found = (await query("SELECT schemaname, array_position(current_schemas(false), schemaname::name) AS position FROM pg_tables WHERE tablename = $1 AND schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY position NULLS LAST, schemaname", [table]))
+      const schemas = found[0]?.position === null || found[0] === undefined ? found.map((row) => String(row.schemaname)) : [String(found[0].schemaname)]
+      const perSchema: string[][] = []
+      for (const where of schemas) perSchema.push(await names(where))
+      return new Set((perSchema[0] ?? []).filter((name) => perSchema.every((list) => list.includes(name))))
+    }),
     settings: () => readOnly(async (query) => Object.fromEntries((await query("SELECT name, setting, unit FROM pg_settings WHERE name IN ('statement_timeout', 'idle_in_transaction_session_timeout', 'lock_timeout', 'default_transaction_isolation')")).map((row) => [String(row.name), String(row.setting)]))),
   }
 }
@@ -64,6 +81,7 @@ export function createMySqlInspector(pool: MySqlInspectorPool): DatabaseInspecto
     explain: (sql, params) => readOnly(async (query) => readMySqlPlan(await query(`EXPLAIN ${sql}`, [...params]) as never)),
     countUpTo: (table, schema, cap) => readOnly(async (query) => count((await query(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM ${schema === undefined ? "" : `${quoteMy(schema)}.`}${quoteMy(table)} LIMIT ${Math.trunc(cap)}) AS s`))[0]?.n)),
     objectNames: () => readOnly(async (query) => new Set((await query("SELECT DISTINCT index_name AS n FROM information_schema.statistics WHERE table_schema = DATABASE()")).map((row) => String(row.n ?? row.INDEX_NAME ?? row.index_name).toLowerCase()))),
+    indexNamesOn: (table, schema) => readOnly(async (query) => new Set((await query("SELECT DISTINCT index_name AS n FROM information_schema.statistics WHERE table_schema = COALESCE(?, DATABASE()) AND table_name = ?", [schema ?? null, table])).map((row) => String(row.n ?? row.INDEX_NAME).toLowerCase()))),
     settings: () => readOnly(async (query) => {
       const row = (await query("SELECT @@sql_mode AS sql_mode, @@transaction_isolation AS transaction_isolation, @@innodb_lock_wait_timeout AS innodb_lock_wait_timeout"))[0] ?? {}
       return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, String(value)]))

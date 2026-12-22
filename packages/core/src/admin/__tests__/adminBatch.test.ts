@@ -56,6 +56,7 @@ function planned(options: { provider?: PersistenceProvider; authorize?: Operatio
     requeue: vi.fn(async ({ job: found }: { job: { id: string; status: string } }) => (found.status === "failed" || found.status === "dead_letter" ? done({ applied: true as const }, requeueCommand(found.id)) : done({ applied: false as const, reason: "INVALID_STATE" as const }))),
     cancel: vi.fn(async ({ job: found }: { job: { id: string } }) => done({ applied: true as const }, requeueCommand(found.id), insertCommand({ entity: JOBS, values: { id: "history", status: "cancelled" } }))),
     prune: vi.fn(async ({ limit }: { limit: number }) => done({ deleted: Math.min(limit, 2), drained: limit > 4 }, deleteCommand({ entity: JOBS, id: "j1" }))),
+    countPrunable: vi.fn(async ({ cap }: { cap: number }) => ({ count: Math.min(3, cap), capped: cap <= 3 })),
   }
   const workflowPlans = {
     reopenCompensation: vi.fn(async ({ instance }: { instance: WorkflowInstance }) => {
@@ -67,6 +68,7 @@ function planned(options: { provider?: PersistenceProvider; authorize?: Operatio
   const outboxPlans = {
     requeue: vi.fn(async ({ key }: { key: { messageId: string } }) => (key.messageId === "gone" ? done(false) : done(true, updateCommand({ entity: RECORDS, id: "k1", expectedVersion: 3, values: { record: "{}" } })))),
     prune: vi.fn(async ({ limit }: { limit: number }) => done({ deleted: limit, drained: false }, deleteCommand({ entity: RECORDS, id: "k1", expectedVersion: 3 }))),
+    countPrunable: vi.fn(async ({ cap }: { cap: number }) => ({ count: Math.min(5, cap), capped: cap <= 5 })),
   }
   const config = defineOperationsConfig({
     environment, operator: h.config.operator, authorize: options.authorize ?? authorizing(["id", "status", "record"]),
@@ -169,6 +171,24 @@ describe("a change on ports that plan atomic batches", () => {
     await expect(run(p, { action: "outbox.prune", publishedTtlMs: 86_400_000, limit: 4, confirm: true })).resolves.toEqual({ target: "outbox", deleted: 4, batches: 1, moreRemaining: true, stoppedBy: "batches" })
     expect(p.outboxPlans.prune.mock.calls[0]![0]).toMatchObject({ publishedTtlMs: 86_400_000, limit: 4, now: T0 })
     expect(writes(p).map((kinds) => kinds[kinds.length - 1])).toEqual(["audit", "audit"])
+  })
+
+  it("dry-runs a planned prune as a count: the planner counts, plans no batch, and nothing is written, not even an audit record", async () => {
+    const p = planned({ authorize: () => ({ allowed: true }) })
+    await expect(run(p, { action: "jobs.prune", olderThanMs: 7 * 86_400_000, limit: 5, dryRun: true })).resolves.toMatchObject({ target: "jobs", deleted: 0, dryRun: true, stoppedBy: "dry-run", wouldDelete: 3 })
+    await expect(run(p, { action: "outbox.prune", publishedTtlMs: 86_400_000, dryRun: true })).resolves.toMatchObject({ target: "outbox", dryRun: true, wouldDelete: 5 })
+    expect(p.jobPlans.countPrunable!.mock.calls[0]![0]).toMatchObject({ completedTtlMs: 7 * 86_400_000, cap: 10_000, now: T0 })
+    expect(p.jobPlans.prune).not.toHaveBeenCalled()
+    expect(p.outboxPlans.prune).not.toHaveBeenCalled()
+    expect(writes(p)).toEqual([])
+  })
+
+  it("refuses a planned dry run whose planner cannot count, with a Fix, and the prunes D1 cannot plan stay refused", async () => {
+    const p = planned({ authorize: () => ({ allowed: true }) })
+    delete (p.jobPlans as { countPrunable?: unknown }).countPrunable
+    await expect(run(p, { action: "jobs.prune", olderThanMs: 7 * 86_400_000, dryRun: true })).rejects.toThrow(/cannot count what a prune would delete.*Fix:/s)
+    await expect(run(planned({ authorize: () => ({ allowed: true }) }), { action: "workflows.prune-signals", olderThanMs: 86_400_000, dryRun: true })).rejects.toBeInstanceOf(ConfigurationError)
+    expect(writes(p)).toEqual([])
   })
 
   it("runs a prune as one atomic batch whatever --max-batches says, and reports that more remains", async () => {

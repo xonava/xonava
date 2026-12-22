@@ -78,7 +78,7 @@ describe("dry run", () => {
   it("validates like a real run, reports the bounds, and changes, reads and audits nothing", async () => {
     const h = harness()
     const result = await run(h, { action: "workflows.prune-instances", olderThanMs: 2 * DAY, limit: 50, maxBatches: 4, dryRun: true }) as AdminPruneResult
-    expect(result).toEqual({ target: "workflow-instances", deleted: 0, batches: 0, moreRemaining: false, stoppedBy: "dry-run", dryRun: true, window: { olderThanMs: 2 * DAY, limit: 50, maxBatches: 4 } })
+    expect(result).toEqual({ target: "workflow-instances", deleted: 0, batches: 0, moreRemaining: false, stoppedBy: "dry-run", dryRun: true, window: { olderThanMs: 2 * DAY, limit: 50, maxBatches: 4 }, wouldDelete: 7 })
     expect(await run(h, { action: "sequence.prune", name: "invoice", keepPeriods: 3, dryRun: true })).toMatchObject({ dryRun: true, window: { beforePeriod: "2029-11", keepPeriods: 3 } })
     expect(await run(h, { action: "temporal.prune", olderThanMs: DAY, dryRun: true })).toMatchObject({ target: "temporal-history", dryRun: true })
     expect(h.workflows.instanceRetention.pruneInstances).not.toHaveBeenCalled()
@@ -100,9 +100,10 @@ describe("dry run", () => {
     await expect(run(harness({ authorize: () => ({ allowed: false, reason: "no" }) }), { action: "temporal.prune", olderThanMs: DAY, dryRun: true })).rejects.toBeInstanceOf(ForbiddenError)
   })
 
-  it("cannot be combined with confirm, is not accepted by the older prunes, and dryRun false still needs confirm", () => {
+  it("cannot be combined with confirm, is accepted only by the prunes, and dryRun false still needs confirm", () => {
     expect(() => parseAdminAction({ action: "temporal.prune", olderThanMs: DAY, dryRun: true, confirm: true })).toThrow(ValidationError)
-    expect(() => parseAdminAction({ action: "jobs.prune", olderThanMs: DAY, dryRun: true })).toThrow(ValidationError)
+    expect(() => parseAdminAction({ action: "jobs.prune", olderThanMs: DAY, dryRun: true, confirm: true })).toThrow(ValidationError)
+    expect(() => parseAdminAction({ action: "jobs.get", jobId: "j", dryRun: true })).toThrow(ValidationError)
     expect(() => parseAdminAction({ action: "temporal.prune", olderThanMs: DAY, dryRun: false })).toThrow(ValidationError)
     expect(() => parseAdminAction({ action: "temporal.prune", olderThanMs: DAY, dryRun: "yes" })).toThrow(ValidationError)
   })
@@ -112,5 +113,39 @@ describe("dry run", () => {
     const action = JSON.parse(JSON.stringify({ action: "temporal.prune", olderThanMs: DAY, dryRun: true }))
     await run(h, { ...action })
     expect(h.temporal.retention.prune).not.toHaveBeenCalled()
+  })
+
+  it("counts what the store's own selection holds, capped, for every prune, old and new", async () => {
+    const h = harness()
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ action: "jobs.prune", olderThanMs: DAY }, "jobs"], [{ action: "jobs.prune-progress" }, "job-progress"], [{ action: "workflows.prune-signals", olderThanMs: DAY }, "workflow-signals"],
+      [{ action: "workflows.prune-instances", olderThanMs: DAY }, "workflow-instances"], [{ action: "temporal.prune", olderThanMs: DAY }, "temporal-history"], [{ action: "sequence.prune", name: "invoice", keepPeriods: 2 }, "sequence:invoice"],
+      [{ action: "outbox.prune", publishedTtlMs: DAY }, "outbox"],
+    ]
+    for (const [action, target] of cases) {
+      const result = await run(h, { ...action, dryRun: true } as never) as AdminPruneResult
+      expect(result, target).toMatchObject({ target, deleted: 0, batches: 0, stoppedBy: "dry-run", dryRun: true, wouldDelete: 7 })
+      expect(result.wouldDeleteCapped).toBeUndefined()
+    }
+    for (const store of [h.jobs.retention, h.jobs.progressRetention, h.workflows.signalRetention, h.outbox.retention, h.temporal.retention, h.sequence.retention]) {
+      expect(store.prune).not.toHaveBeenCalled()
+      expect(store.countPrunable).toHaveBeenCalledWith(expect.objectContaining({ cap: 10_000 }), expect.anything())
+    }
+    expect(h.workflows.instanceRetention.pruneInstances).not.toHaveBeenCalled()
+  })
+
+  it("reports a count at the cap as capped, and a count of one as a singular", async () => {
+    const h = harness()
+    h.jobs.retention.countPrunable.mockResolvedValueOnce({ count: 10_000, capped: true })
+    expect(await run(h, { action: "jobs.prune", olderThanMs: DAY, dryRun: true })).toMatchObject({ wouldDelete: 10_000, wouldDeleteCapped: true })
+  })
+
+  it("refuses with a Fix when the store cannot count (a custom store, or the outbox table prune), and deletes nothing", async () => {
+    const h = harness()
+    const { countPrunable: _unused, ...bare } = h.jobs.retention
+    const custom = { ...h.config, jobs: patched(h.config.jobs, { retention: bare }) }
+    await expect(createAdminRunner(custom).run({ action: "jobs.prune", olderThanMs: DAY, dryRun: true })).rejects.toThrow(/cannot count what a prune would delete.*Fix:/s)
+    await expect(run(h, { action: "outbox.prune-table", olderThanMs: DAY, dryRun: true })).rejects.toThrow(/delivery store reports its message published.*Fix:/s)
+    expect(h.jobs.retention.prune).not.toHaveBeenCalled()
   })
 })

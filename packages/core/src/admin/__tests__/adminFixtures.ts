@@ -98,8 +98,8 @@ export function memoryJobs(seed: StoredJob[] = []) {
       return { applied: true }
     }),
   }
-  const retention = { prune: vi.fn(async () => ({ deleted: 0 })) }
-  const progressRetention = { prune: vi.fn(async () => ({ deleted: 0 })) }
+  const retention = { prune: vi.fn(async () => ({ deleted: 0 })), countPrunable: vi.fn(async (request: { cap: number }) => ({ count: Math.min(7, request.cap), capped: request.cap <= 7 })) }
+  const progressRetention = { prune: vi.fn(async () => ({ deleted: 0 })), countPrunable: vi.fn(async (request: { cap: number }) => ({ count: Math.min(7, request.cap), capped: request.cap <= 7 })) }
   return { jobs, store, admin, retention, progressRetention }
 }
 
@@ -135,16 +135,16 @@ export function memoryWorkflows(seed: WorkflowInstance[] = []) {
       return true
     }),
   }
-  const signalRetention = { prune: vi.fn(async () => ({ deleted: 0 })) }
-  const instanceRetention = { pruneInstances: vi.fn(async (_request: { olderThanMs: number; limit?: number }) => ({ deleted: 0 })) }
+  const signalRetention = { prune: vi.fn(async () => ({ deleted: 0 })), countPrunable: vi.fn(async (request: { cap: number }) => ({ count: Math.min(7, request.cap), capped: request.cap <= 7 })) }
+  const instanceRetention = { pruneInstances: vi.fn(async (_request: { olderThanMs: number; limit?: number }) => ({ deleted: 0 })), countPrunableInstances: vi.fn(async (request: { cap: number }) => ({ count: Math.min(7, request.cap), capped: request.cap <= 7 })) }
   return { instances, store, admin, signalRetention, instanceRetention }
 }
 
 export const MONTHLY_SEQUENCE = { name: "invoice", reset: "month", timeZone: "UTC", periodFormat: "iso" } as const
 
-export function memoryTemporal() { return { retention: { prune: vi.fn(async (_request: { olderThanMs: number; limit?: number }) => ({ deleted: 0 })) } } }
+export function memoryTemporal() { return { retention: { prune: vi.fn(async (_request: { olderThanMs: number; limit?: number }) => ({ deleted: 0 })), countPrunable: vi.fn(async (request: { cap: number }) => ({ count: Math.min(7, request.cap), capped: request.cap <= 7 })) } } }
 export function memorySequence() {
-  return { retention: { prune: vi.fn(async (_request: { name: string; beforePeriod: string; limit?: number }) => ({ deleted: 0 })) }, definitions: [MONTHLY_SEQUENCE, { name: "forever", reset: "never", timeZone: "UTC" }] as never }
+  return { retention: { prune: vi.fn(async (_request: { name: string; beforePeriod: string; limit?: number }) => ({ deleted: 0 })), countPrunable: vi.fn(async (request: { cap: number }) => ({ count: Math.min(7, request.cap), capped: request.cap <= 7 })) }, definitions: [MONTHLY_SEQUENCE, { name: "forever", reset: "never", timeZone: "UTC" }] as never }
 }
 
 export function delivery(messageId: string, scope: ExecutionScope, overrides: Partial<OutboxDeliveryRecord> = {}): OutboxDeliveryRecord {
@@ -167,7 +167,7 @@ export function memoryOutbox(seed: OutboxDeliveryRecord[] = []) {
     }),
     requeue: vi.fn(async (key) => { const id = `${key.scopeId}|${key.messageId}`; const found = records.get(id); if (!found) throw new Error("missing"); const next = requeueOutboxDelivery(found); records.set(id, next); return next }),
   }
-  const retention = { prune: vi.fn(async () => ({ deleted: 0 })) }
+  const retention = { prune: vi.fn(async () => ({ deleted: 0 })), countPrunable: vi.fn(async (request: { cap: number }) => ({ count: Math.min(7, request.cap), capped: request.cap <= 7 })) }
   const tableRetention = { prune: vi.fn(async () => ({ deleted: 0, undelivered: 0 })) }
   return { records, store, admin, retention, tableRetention }
 }

@@ -18,6 +18,7 @@ import type { WorkflowAdminPort } from "../workflow/workflowAdmin"
 import type { WorkflowMigrationPlan } from "../workflow/workflowMigration"
 import type { WorkflowRegistry } from "../workflow/workflowRegistry"
 import type { IoContext } from "../operation/deadline"
+import type { PruneCount } from "../operation/pruneCount"
 import type { IoSpec } from "../operation/ioGuard"
 import type { AdminAction, SchemaApplyResult, SchemaStatusView } from "./types"
 
@@ -65,6 +66,8 @@ export interface AdminJobBatchPlans {
   cancel(args: IoArgs & { readonly job: StoredJob; readonly requester: JobRequester; readonly now: Date; readonly reason?: string }): Promise<AdminBatchPlan<JobTransitionResult>>
   /** Plans the deletion of at most `limit` finished jobs whose completion is older than `completedTtlMs`, with their execution history. */
   prune(args: AdminBatchPrune & { readonly completedTtlMs: number }): Promise<AdminBatchPlan<AdminBatchPruneOutcome>>
+  /** Optional, for a dry run: how many jobs `prune` would select now (the same condition and cutoff), at most `cap`. A read; it plans no batch. */
+  countPrunable?(args: AdminBatchPrune & { readonly completedTtlMs: number; readonly cap: number }): Promise<PruneCount>
 }
 
 export interface AdminWorkflowBatchPlans {
@@ -76,6 +79,8 @@ export interface AdminWorkflowBatchPlans {
 export interface AdminOutboxBatchPlans {
   requeue(args: IoArgs & { readonly key: OutboxDeliveryKey }): Promise<AdminBatchPlan<boolean>>
   prune(args: AdminBatchPrune & { readonly publishedTtlMs: number }): Promise<AdminBatchPlan<AdminBatchPruneOutcome>>
+  /** Optional, for a dry run: how many delivery records `prune` would select now (the same condition and cutoff), at most `cap`. A read; it plans no batch. */
+  countPrunable?(args: AdminBatchPrune & { readonly publishedTtlMs: number; readonly cap: number }): Promise<PruneCount>
 }
 
 /** The job ports an operator tool uses: the application's own store, its operator extension, and the prune ports it implements. */

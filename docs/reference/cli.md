@@ -46,22 +46,22 @@ Global flags: `--config <module>`, `--json`, `--timeout <duration>` (`500ms`, `3
 | `jobs get <job-id>` | `--scope`, `--include-payload` | |
 | `jobs retry <job-id>` | `--scope`, `--yes` | **confirm**; only `failed` and `dead_letter` jobs |
 | `jobs cancel <job-id>` | `--scope`, `--reason`, `--force`, `--yes` | **confirm**; a job whose lease is live needs `--force` |
-| `jobs prune` | `--older-than`, `--limit`, `--max-batches`, `--yes` | **confirm**; finished jobs older than the window |
-| `jobs prune-progress` | `--limit`, `--max-batches`, `--yes` | **confirm** |
+| `jobs prune` | `--older-than`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm**; finished jobs older than the window |
+| `jobs prune-progress` | `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm** |
 | `workflows list` | `--status`, `--type`, `--version <n>`, `--scope`, `--limit`, `--cursor`, `--include-variables` | `--version` keeps the instances pinned to exactly that definition version (a positive integer); combine with `--type` to find what still runs on an old version |
 | `workflows get <instance-id>` | `--include-variables` | Shows `parentId`, `childKey`, `depth` and the instance's children (key, id, status, outcome) |
 | `workflows retry <instance-id>` | `--yes` | **confirm**; reopens compensation of a `compensation_failed` instance |
 | `workflows cancel <instance-id>` | `--yes` | **confirm** |
 | `workflows migrate <instance-id>` | `--to-version`, `--yes` | **confirm**; moves an instance without a live lease to a newer registered definition version through the registry's upcasters; needs `registry` in the workflow ports ([definition pinning](../spec/workflow.md#definition-pinning-normative)) |
 | `workflows prune-instances` | `--older-than`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm unless `--dry-run`**; finished instances (and their signal receipts) older than the window, children before parents; at least `1d` |
-| `workflows prune-signals` | `--older-than`, `--limit`, `--max-batches`, `--yes` | **confirm** |
+| `workflows prune-signals` | `--older-than`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm** |
 | `temporal prune` | `--older-than`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm unless `--dry-run`**; history below the newest snapshot older than the window; at least `1d` |
 | `sequence prune <name>` | `--keep-periods`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm unless `--dry-run`**; closed periods of a resetting sequence the config declares; keeps the current period and `n - 1` before it (`n` of at least 2) |
 | `outbox list` | `--status`, `--scope-id`, `--limit`, `--cursor`, `--include-payload` | |
 | `outbox get <message-id>` | `--scope-id`, `--include-payload` | |
 | `outbox retry <message-id>` | `--scope-id`, `--yes` | **confirm**; only `dead_lettered` deliveries; there is no outbox cancel |
-| `outbox prune` | `--ttl`, `--limit`, `--max-batches`, `--yes` | **confirm**; published delivery records |
-| `outbox prune-table` | `--older-than`, `--limit`, `--max-batches`, `--yes` | **confirm**; delivered rows of the outbox table |
+| `outbox prune` | `--ttl`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm**; published delivery records |
+| `outbox prune-table` | `--older-than`, `--limit`, `--max-batches`, `--yes`, `--dry-run` | **confirm**; delivered rows of the outbox table |
 | `migrate status` | | lists the framework migrations and which are applied; exit 0 only when current, else 5 |
 | `migrate apply` | `--yes`, `--dry-run` | **confirm unless `--dry-run`**; applies the missing framework migrations, in order |
 | `doctor` | | checks the project's wiring; read-only; exit 0 when every check passes, 6 otherwise |
@@ -106,7 +106,7 @@ A signal stops it between migrations (exit 130), a deadline likewise (exit 7). E
 
 ## Explain, doctor indexes and the OpenAPI check
 
-The three live-database checks read what the config module's `project` export gives them: `inspector` (a read-only view of the database), `queries` (the statements to plan), and, for `doctor`, the `cursorEntities` and `searches` whose generated indexes must exist.
+The three live-database checks read what the config module's `project` export gives them: `inspector` (a read-only view of the database), `queries` (the statements to plan), and, for `doctor`, the `cursorEntities` and `searches` whose generated indexes must exist, plus `frameworkSchema` (the schema, on MySQL the database, the framework tables were migrated into) when the connection would not resolve them there. Each index is looked up in the schema of its table: the one the statement or `frameworkSchema` names, else the first schema on the search path holding the table (MySQL: the connection's database). A PostgreSQL table outside the search path is looked for in the other schemas, and an index counts only if every table of that name has it.
 
 ```ts
 import { createPgInspector } from "@xonava/adapters/cli" // or createMySqlInspector(pool), createD1Inspector(binding)
@@ -162,6 +162,6 @@ Text output is a table or `key: value` lines. With `--json` exactly one JSON doc
 - Retrying a job keeps the execution authority stored when it was enqueued; the operator's authority is never attached to it.
 - Cancelling a leased job fences its worker out (its later writes are rejected) but does not undo what the worker already did.
 - The change and its audit record commit in one transaction on PostgreSQL and MySQL (one atomic batch on D1): if the audit write fails, the change is rolled back and the command fails (exit 1). A denied command is not audited, as for every operation of the core pipeline.
-- **Dry runs.** `--dry-run` on `workflows prune-instances`, `temporal prune` and `sequence prune` runs the same validation (the window, the limit, the sequence declaration and its cutoff period) and prints the bounds it would use. It reads and deletes nothing, writes no audit record, needs no `--yes` (and refuses one), and reports no count, because a count taken now would not be the count a later run deletes. It is still authorized as a read, and it is refused where the real run would be refused (a missing port, or D1). The older prunes have no dry run. On D1 the three new prunes are refused (see the note below).
+- **Dry runs.** Every prune (`jobs prune`, `jobs prune-progress`, `workflows prune-signals`, `workflows prune-instances`, `temporal prune`, `sequence prune`, `outbox prune`, `outbox prune-table`) accepts `--dry-run`. It runs the same validation, is authorized as a read, needs no `--yes` (and refuses one), deletes nothing and writes no audit record, and reports how many rows the real run would delete, counted by the store's own prune selection (same conditions, window and clock) and capped: at 10,000 it prints `10,000 or more`. The count is a snapshot; rows that change before the real run change what it deletes. A parent workflow instance is counted only once its children are gone, so a tree's count grows run by run. It refuses, with a Fix, where it cannot answer: `outbox prune-table` (a row goes only when the delivery store reports its message published, known only by checking each row), a custom store without `countPrunable`, and on D1 every prune D1 refuses to run (`jobs prune` and `outbox prune` count through the atomic-batch planners).
 
 A prune runs one batch per transaction (at most `--limit` rows, at most `--max-batches` batches), and each batch writes its own audit record. A failure or Ctrl-C stops it at a batch boundary: batches already done stay deleted and audited, the failing batch changed nothing, and the command reports how far it got (exit 1 for a failure, 130 for an interrupt). Run it again to continue. On D1 a prune is one atomic batch of at most 49 rows with one audit record (`--max-batches` has no effect); the result reports `moreRemaining`, so run it again until it is false.

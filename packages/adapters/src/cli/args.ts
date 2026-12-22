@@ -19,7 +19,7 @@ interface CommandSpec {
   readonly summary: string
 }
 
-const PRUNE_FLAGS = ["limit", "max-batches", "yes"] as const
+const PRUNE_FLAGS = ["limit", "max-batches", "yes", "dry-run"] as const
 const COMMANDS: Readonly<Record<string, Readonly<Record<string, CommandSpec>>>> = {
   jobs: {
     list: { action: "jobs.list", positionals: [], flags: ["status", "type", "scope", "limit", "cursor", "include-payload"], summary: "List jobs, newest first" },
@@ -35,7 +35,7 @@ const COMMANDS: Readonly<Record<string, Readonly<Record<string, CommandSpec>>>> 
     retry: { action: "workflows.retry", positionals: ["instance-id"], flags: ["yes"], summary: "Retry the compensation of a compensation_failed instance" },
     cancel: { action: "workflows.cancel", positionals: ["instance-id"], flags: ["yes"], summary: "Cancel a workflow instance" },
     migrate: { action: "workflows.migrate", positionals: ["instance-id"], flags: ["to-version", "yes"], summary: "Move an instance to a newer definition version through its upcasters" },
-    "prune-instances": { action: "workflows.prune-instances", positionals: [], flags: ["older-than", ...PRUNE_FLAGS, "dry-run"], summary: "Delete finished workflow instances older than a window, children first" },
+    "prune-instances": { action: "workflows.prune-instances", positionals: [], flags: ["older-than", ...PRUNE_FLAGS], summary: "Delete finished workflow instances older than a window, children first" },
     "prune-signals": { action: "workflows.prune-signals", positionals: [], flags: ["older-than", ...PRUNE_FLAGS], summary: "Delete settled signal receipts" },
   },
   outbox: {
@@ -46,10 +46,10 @@ const COMMANDS: Readonly<Record<string, Readonly<Record<string, CommandSpec>>>> 
     "prune-table": { action: "outbox.prune-table", positionals: [], flags: ["older-than", ...PRUNE_FLAGS], summary: "Delete delivered rows of the outbox table" },
   },
   temporal: {
-    prune: { action: "temporal.prune", positionals: [], flags: ["older-than", ...PRUNE_FLAGS, "dry-run"], summary: "Delete temporal history that a snapshot older than the window makes unreachable" },
+    prune: { action: "temporal.prune", positionals: [], flags: ["older-than", ...PRUNE_FLAGS], summary: "Delete temporal history that a snapshot older than the window makes unreachable" },
   },
   sequence: {
-    prune: { action: "sequence.prune", positionals: ["name"], flags: ["keep-periods", ...PRUNE_FLAGS, "dry-run"], summary: "Delete the closed periods of a resetting sequence, keeping the last periods" },
+    prune: { action: "sequence.prune", positionals: ["name"], flags: ["keep-periods", ...PRUNE_FLAGS], summary: "Delete the closed periods of a resetting sequence, keeping the last periods" },
   },
   migrate: {
     status: { action: "schema.status", positionals: [], flags: [], summary: "List the framework's schema migrations and which are applied" },
@@ -126,7 +126,7 @@ export function usage(): string {
     "  --json               One JSON document on stdout instead of text",
     "  --timeout <duration> Deadline of the action, such as 30s or 5m (default: the config's defaultTimeoutMs, else 60s)",
     "  --yes                Confirms an action that changes or deletes data (required for every command marked [confirm])",
-    "  --dry-run            migrate apply and the workflow-instance, temporal and sequence prunes: report what would run and change nothing (no --yes needed)",
+    "  --dry-run            migrate apply and every prune: report what would run (a prune: how many rows it would delete, 10,000 or more at most) and change nothing (no --yes needed)",
     "",
     "Commands:",
   ]

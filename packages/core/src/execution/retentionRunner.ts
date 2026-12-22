@@ -1,5 +1,6 @@
 import { ioArgs, type IoContext } from "../operation/deadline"
 import { ConfigurationError, ValidationError } from "../domain"
+import type { PruneCount } from "../operation/pruneCount"
 import type { JobDefinition, JobExecution, JobResult } from "./types"
 
 export const DEFAULT_RETENTION_JOB_TYPE = "xonava.retention"
@@ -29,6 +30,11 @@ export interface RetentionPrune {
   readonly validate?: () => void
   /** `io` carries the runner's stop signal; a store honours it, and the runner itself stops between batches. */
   run(limit: number, io?: IoContext): Promise<RetentionBatchResult>
+  /**
+   * Dry run: how many rows the real prune would select now, at most `cap`, by the store's own selection. Absent when the store cannot count;
+   * the runner never calls it (a run only deletes).
+   */
+  count?(cap: number, io?: IoContext): Promise<PruneCount>
 }
 
 export type RetentionStopReason = "drained" | "batches" | "time" | "aborted" | "error"

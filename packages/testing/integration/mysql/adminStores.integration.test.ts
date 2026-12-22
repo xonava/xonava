@@ -8,6 +8,7 @@ import { DrizzleMySqlEntityRegistry, DrizzleMySqlJobProgressStore, DrizzleMySqlJ
 import { applyMySqlByteExactIdentifiersMigration, applyMySqlJobScopeKeyMigration, bootstrapMySqlFixture } from "../../fixtures/mysql/bootstrap.js"
 import { mysqlCertificationUrl, uniqueMySqlDatabase } from "./database.js"
 import { defineWorkflowPinningScenarios, pinningRegistry } from "../shared/workflowPinning.js"
+import { defineDryRunCountScenarios } from "../shared/dryRunCounts.js"
 import { defineRetentionAdminScenarios } from "../shared/retentionAdmin.js"
 import { defineAdminAtomicityScenarios, defineAdminConcurrencyScenarios, defineJobAdminScenarios, defineOutboxAdminScenarios, defineWorkflowAdminScenarios, type AdminEnvironmentDriver } from "../shared/adminStores.js"
 
@@ -60,6 +61,14 @@ describe("MySQL operator actions on the real stores", () => {
     workflows: { store: lazy(() => (workflows ??= new DrizzleMySqlWorkflowStore(pool))), ports: workflowPorts, reset: workflowsDriver.reset, age: async (ids, days) => { await pool.query("UPDATE workflows SET updated_at = UTC_TIMESTAMP(3) - INTERVAL ? DAY WHERE id IN (?)", [days, ids]) }, ids: async () => ((await pool.query("SELECT id FROM workflows"))[0] as { id: string }[]).map((row) => row.id) },
     temporal: temporalPorts,
     sequence: { ports: sequencePorts, seed: async (periods) => { await pool.query("DELETE FROM sequences"); for (const period of periods) await pool.query("INSERT INTO sequences(scope_id, name, period, value) VALUES ('s', 'invoice', ?, 1)", [period]) }, periods: async () => ((await pool.query("SELECT period FROM sequences WHERE name = 'invoice' ORDER BY period"))[0] as { period: string }[]).map((row) => row.period) },
+  })
+  defineDryRunCountScenarios({
+    label: "mysql", env, jobs: jobsDriver, outbox: outboxDriver, workflows: workflowsDriver,
+    temporal: { ports: temporalPorts, store: { append: (value: never) => new DrizzleMySqlTemporalHistoryStore(pool as never).append(value), saveSnapshot: (value: never) => new DrizzleMySqlTemporalHistoryStore(pool as never).saveSnapshot(value) } as never, reset: async () => { for (const table of ["temporal_snapshots", "temporal_revisions", "temporal_heads"]) await pool.query(`DELETE FROM ${table}`) } },
+    sequence: { ports: sequencePorts, seed: async (periods) => { await pool.query("DELETE FROM sequences"); for (const period of periods) await pool.query("INSERT INTO sequences(scope_id, name, period, value) VALUES ('s', 'invoice', ?, 1)", [period]) } },
+    rows: async (table) => Number(((await pool.query(`SELECT COUNT(*) AS n FROM ${table === "outbox_delivery_records" ? "atomic_records" : table}`))[0] as Array<{ n: number }>)[0]!.n),
+    seedOrphanProgress: async () => { for (const id of ["ghost-1", "ghost-2", "ghost-3"]) await pool.query("INSERT INTO job_progress(job_id, attempt, sequence, updated_at) VALUES (?, 1, 1, UTC_TIMESTAMP(3))", [id]) },
+    ageWorkflows: async (days) => { await pool.query("UPDATE workflow_signals SET closed_at = DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? DAY) WHERE closed_at IS NOT NULL", [days]); await pool.query("UPDATE workflows SET updated_at = DATE_SUB(UTC_TIMESTAMP(3), INTERVAL ? DAY) WHERE id <> 'live'", [days]) },
   })
   defineAdminAtomicityScenarios({ label: "mysql", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
   defineAdminConcurrencyScenarios({ label: "mysql", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })

@@ -1,3 +1,4 @@
+import { pruneCountOf, type PruneCount, type PruneCountRequest } from "@xonava/core/operation"
 import { pgSchemaName } from "./pgSchemaName"
 import type { Pool } from "pg"
 import { ConfigurationError, ConflictError, FencedOutError } from "@xonava/core/domain"
@@ -55,13 +56,25 @@ export class DrizzlePgJobProgressStore implements JobProgressPort, JobProgressRe
     this.status = quotedColumn(options.statusColumn ?? (options.jobColumns ? columnName(options.jobColumns, "status") : undefined) ?? "status", "status")
   }
 
+  /** The progress rows a prune selects: those whose job is gone or no longer pending, retrying or running. The prune and its dry-run count both use it. */
+  private idleProgress(alias: string): string {
+    return `NOT EXISTS (SELECT 1 FROM ${this.schema}.${this.jobsTable} j WHERE j.${this.fence.id} = ${alias}.job_id AND j.${this.status} IN ('pending', 'retrying', 'running'))`
+  }
+
+  /** Dry run: how many progress rows `prune` would select now, at most `cap`; reads only, takes no lock. */
+  async countPrunable(request: JobProgressPruneRequest & PruneCountRequest): Promise<PruneCount> {
+    validateJobProgressPrune(request)
+    const result = await this.pool.query(`SELECT count(*)::int AS n FROM (SELECT 1 FROM ${this.schema}.job_progress q WHERE ${this.idleProgress("q")} LIMIT $1) AS selected`, [request.cap])
+    return pruneCountOf(Number(result.rows[0]?.n), request.cap)
+  }
+
   /**
    * Deletes up to `limit` progress rows whose job no longer exists or has reached a terminal status: progress only
    * resumes a pending, retrying or running job. Rows are locked with SKIP LOCKED and the condition is re-checked.
    */
   async prune(request?: JobProgressPruneRequest): Promise<JobPruneResult> {
     const { limit } = validateJobProgressPrune(request)
-    const idle = (alias: string) => `NOT EXISTS (SELECT 1 FROM ${this.schema}.${this.jobsTable} j WHERE j.${this.fence.id} = ${alias}.job_id AND j.${this.status} IN ('pending', 'retrying', 'running'))`
+    const idle = (alias: string) => this.idleProgress(alias)
     const result = await this.pool.query(`DELETE FROM ${this.schema}.job_progress p WHERE p.job_id = ANY(ARRAY(SELECT q.job_id FROM ${this.schema}.job_progress q WHERE ${idle("q")} LIMIT $1 FOR UPDATE SKIP LOCKED)) AND ${idle("p")}`, [limit])
     return { deleted: result.rowCount ?? 0 }
   }

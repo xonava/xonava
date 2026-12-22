@@ -86,7 +86,12 @@ export function renderResult(action: string, result: AdminResult, presentation?:
   }
   const record = result as unknown as Row
   if ("applied" in record) return record.applied === true ? (record.fromVersion === undefined ? "applied" : `applied (version ${cell(record.fromVersion)} -> ${cell(record.toVersion)})`) : `not applied: ${cell(record.reason)}${record.status === undefined ? "" : ` (status ${cell(record.status)})`}`
-  if ("deleted" in record && record.dryRun === true) return `dry run: nothing was read or deleted. ${cell(record.target)} would be pruned with ${Object.entries(record.window as Row).map(([key, value]) => `${key}=${cell(value)}`).join(", ")}`
+  if ("deleted" in record && record.dryRun === true) {
+    const bounds = Object.entries(record.window as Row).map(([key, value]) => `${key}=${cell(value)}`).join(", ")
+    const wouldDelete = record.wouldDelete as number
+    const count = record.wouldDeleteCapped === true ? `${wouldDelete.toLocaleString("en-US")} or more` : wouldDelete.toLocaleString("en-US")
+    return `dry run: nothing was changed. ${cell(record.target)}: ${count} ${wouldDelete === 1 && record.wouldDeleteCapped !== true ? "row" : "rows"} would be deleted by a real run (window: ${bounds}). The count is a snapshot of the real prune's own selection; rows that change before the real run change what it deletes.`
+  }
   if ("deleted" in record) {
     const more = record.moreRemaining === true ? "; more remain, run again" : ""
     return `deleted ${cell(record.deleted)} ${cell(record.target)} in ${cell(record.batches)} batch(es), stopped by ${cell(record.stoppedBy)}${more}${record.error === undefined ? "" : `; error: ${cell(record.error)}`}`

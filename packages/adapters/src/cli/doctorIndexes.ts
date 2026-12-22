@@ -1,4 +1,4 @@
-import { frameworkIndexNames } from "../migrate/frameworkIndexes"
+import { frameworkIndexNames, frameworkIndexTables } from "../migrate/frameworkIndexes"
 import { mysqlCursorSortIndexSql, pgCursorSortIndexSql, type CursorSortIndexEntity } from "../drizzle-shared/cursorSortIndexes"
 import { fullTextSearchIndexSql, prefixSearchIndexSql, type FullTextIndexOptions, type FullTextSearchEntity } from "../drizzle-shared/fullTextSearch"
 import type { DatabaseInspector } from "../explain/inspector"
@@ -26,6 +26,36 @@ const MIGRATION_DIALECT = { postgres: "postgres", mysql: "mysql", sqlite: "d1" }
 /** The index or table a generated statement creates: its name, so the live catalog can be asked for it. Triggers and rebuilds create none. */
 const CREATED = /^CREATE\s+(?:UNIQUE\s+|FULLTEXT\s+)?(?:INDEX|VIRTUAL\s+TABLE)\s+(?:IF\s+NOT\s+EXISTS\s+)?"?`?([\w]+)"?`?/i
 
+/** The table (and schema, when the statement names one) a generated `CREATE INDEX ... ON` is about. */
+const ON = /\bON\s+(?:["`]?(\w+)["`]?\.)?["`]?(\w+)/i
+
+interface Wanted { readonly what: string; readonly name: string; readonly statements: readonly string[]; readonly table: string | undefined; readonly schema: string | undefined }
+
+/** One index to look for, and the table it is on: `schema` only when the statement or the configuration names one. */
+export interface IndexTarget { readonly name: string; readonly table: string; readonly schema?: string }
+
+export function frameworkIndexTargets(dialect: DatabaseInspector["dialect"], schema?: string): readonly IndexTarget[] {
+  return [...frameworkIndexTables(MIGRATION_DIALECT[dialect])].map(([name, table]) => ({ name, table, ...(schema === undefined ? {} : { schema }) }))
+}
+
+/**
+ * The index names that exist, each asked in the schema of its own table (once per table), so a table outside the search path is not
+ * reported as unindexed. An inspector without a per-table lookup, and SQLite (one schema), answers from its whole catalog.
+ */
+export async function presentIndexes(inspector: DatabaseInspector, targets: readonly IndexTarget[]): Promise<ReadonlySet<string>> {
+  const lookup = inspector.dialect === "sqlite" ? undefined : inspector.indexNamesOn?.bind(inspector)
+  if (lookup === undefined) return inspector.objectNames()
+  const tables = new Map<string, Promise<ReadonlySet<string>>>()
+  const found = new Set<string>()
+  for (const target of targets) {
+    const key = JSON.stringify([target.schema ?? null, target.table])
+    const names = tables.get(key) ?? lookup(target.table, target.schema)
+    tables.set(key, names)
+    if ((await names).has(target.name)) found.add(target.name)
+  }
+  return found
+}
+
 export function checkFrameworkIndexes(inspector: DatabaseInspector, names: ReadonlySet<string>): DoctorCheck {
   const title = "Framework indexes are present"
   const expected = frameworkIndexNames(MIGRATION_DIALECT[inspector.dialect])
@@ -35,13 +65,14 @@ export function checkFrameworkIndexes(inspector: DatabaseInspector, names: Reado
   return fail("framework-indexes", title, `${missing.length} of ${expected.size} framework indexes are missing: ${shown}${missing.length > 8 ? ", ..." : ""}. Queries that relied on them read whole tables`, "Run `xonava migrate apply --yes` if migrations are pending; otherwise recreate each index from the migration file that names it (migrations/<dialect>/<migration>.sql in @xonava/adapters).")
 }
 
-export function checkDeclaredIndexes(input: DoctorIndexInput, names: ReadonlySet<string>): DoctorCheck[] {
+function wantedIndexes(input: DoctorIndexInput): readonly Wanted[] {
   const { inspector } = input
-  const wanted: { readonly what: string; readonly name: string; readonly statements: readonly string[] }[] = []
+  const wanted: Wanted[] = []
   const add = (what: string, statements: readonly string[]) => {
     for (const statement of statements) {
       const name = CREATED.exec(statement)?.[1]
-      if (name !== undefined) wanted.push({ what, name: name.toLowerCase(), statements: statements.filter((candidate) => candidate !== "") })
+      const on = ON.exec(statement)
+      if (name !== undefined) wanted.push({ what, name: name.toLowerCase(), statements: statements.filter((candidate) => candidate !== ""), schema: on?.[1], table: on?.[2] })
     }
   }
   for (const entity of input.cursorEntities) {
@@ -54,6 +85,15 @@ export function checkDeclaredIndexes(input: DoctorIndexInput, names: ReadonlySet
     if (kind !== "prefix") add(`full-text search of ${search.entity.definition.name}`, fullTextSearchIndexSql(inspector.dialect, search.entity, options))
     if (kind !== "full-text") add(`prefix search of ${search.entity.definition.name}`, prefixSearchIndexSql(inspector.dialect, search.entity, options))
   }
+  return wanted
+}
+
+export function declaredIndexTargets(input: DoctorIndexInput): readonly IndexTarget[] {
+  return wantedIndexes(input).flatMap((entry) => (entry.table === undefined ? [] : [{ name: entry.name, table: entry.table, ...(entry.schema === undefined ? {} : { schema: entry.schema }) }]))
+}
+
+export function checkDeclaredIndexes(input: DoctorIndexInput, names: ReadonlySet<string>): DoctorCheck[] {
+  const wanted = wantedIndexes(input)
   if (wanted.length === 0) return [skip("declared-indexes", "Indexes for cursor sorts and search fields are present", "no entity with a cursor sort on a text field, and no search field, was given in the config module's `project` export")]
   const missing = wanted.filter((entry) => !names.has(entry.name))
   if (missing.length === 0) return [pass("declared-indexes", "Indexes for cursor sorts and search fields are present", `${wanted.length} generated index${wanted.length === 1 ? "" : "es"} exist`)]

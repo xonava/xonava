@@ -22,8 +22,8 @@ export interface JobsGetAction { readonly action: "jobs.get"; readonly jobId: st
 export interface JobsRetryAction extends AdminConfirmation { readonly action: "jobs.retry"; readonly jobId: string; readonly scope?: AdminJobScope }
 /** `force` is required to cancel a job a worker currently holds: the cancel fences the owner out, but work the owner already did is not undone. */
 export interface JobsCancelAction extends AdminConfirmation { readonly action: "jobs.cancel"; readonly jobId: string; readonly scope?: AdminJobScope; readonly reason?: string; readonly force?: boolean }
-export interface JobsPruneAction extends AdminConfirmation, AdminPruneBounds { readonly action: "jobs.prune"; readonly olderThanMs: number }
-export interface JobsPruneProgressAction extends AdminConfirmation, AdminPruneBounds { readonly action: "jobs.prune-progress" }
+export interface JobsPruneAction extends AdminPruneBounds { readonly action: "jobs.prune"; readonly olderThanMs: number; readonly confirm?: boolean; readonly dryRun?: boolean }
+export interface JobsPruneProgressAction extends AdminPruneBounds { readonly action: "jobs.prune-progress"; readonly confirm?: boolean; readonly dryRun?: boolean }
 
 export interface WorkflowsListAction { readonly action: "workflows.list"; readonly status?: WorkflowStatus; readonly workflowType?: string; readonly workflowVersion?: number; readonly scope?: ExecutionScope; readonly limit?: number; readonly cursor?: string; readonly includeVariables?: boolean }
 export interface WorkflowsGetAction { readonly action: "workflows.get"; readonly instanceId: string; readonly includeVariables?: boolean }
@@ -34,7 +34,7 @@ export interface WorkflowsCancelAction extends AdminConfirmation { readonly acti
  * pinning"). The instance keeps running on its pinned version until this applies.
  */
 export interface WorkflowsMigrateAction extends AdminConfirmation { readonly action: "workflows.migrate"; readonly instanceId: string; readonly toVersion: number }
-export interface WorkflowsPruneSignalsAction extends AdminConfirmation, AdminPruneBounds { readonly action: "workflows.prune-signals"; readonly olderThanMs: number }
+export interface WorkflowsPruneSignalsAction extends AdminPruneBounds { readonly action: "workflows.prune-signals"; readonly olderThanMs: number; readonly confirm?: boolean; readonly dryRun?: boolean }
 
 /**
  * Deletes finished workflow instances (and their signal receipts) older than a window, children before parents. `dryRun` validates the
@@ -49,8 +49,8 @@ export interface SequencePruneAction extends AdminPruneBounds { readonly action:
 export interface OutboxListAction { readonly action: "outbox.list"; readonly state?: OutboxDeliveryState; readonly scopeId?: ExecutionScopeId; readonly limit?: number; readonly cursor?: string; readonly includePayload?: boolean }
 export interface OutboxGetAction { readonly action: "outbox.get"; readonly messageId: string; readonly scopeId: ExecutionScopeId; readonly includePayload?: boolean }
 export interface OutboxRetryAction extends AdminConfirmation { readonly action: "outbox.retry"; readonly messageId: string; readonly scopeId: ExecutionScopeId }
-export interface OutboxPruneAction extends AdminConfirmation, AdminPruneBounds { readonly action: "outbox.prune"; readonly publishedTtlMs: number }
-export interface OutboxPruneTableAction extends AdminConfirmation, AdminPruneBounds { readonly action: "outbox.prune-table"; readonly olderThanMs: number }
+export interface OutboxPruneAction extends AdminPruneBounds { readonly action: "outbox.prune"; readonly publishedTtlMs: number; readonly confirm?: boolean; readonly dryRun?: boolean }
+export interface OutboxPruneTableAction extends AdminPruneBounds { readonly action: "outbox.prune-table"; readonly olderThanMs: number; readonly confirm?: boolean; readonly dryRun?: boolean }
 
 /** Reports the framework's own schema migrations and which are applied. A read. */
 export interface SchemaStatusAction { readonly action: "schema.status" }
@@ -172,6 +172,9 @@ export interface AdminPruneResult {
   readonly error?: string
   /** A dry run only: nothing was read or deleted. `window` is what the run would use (the cutoff period, or the age and the bounds). */
   readonly dryRun?: true
+  /** A dry run only: how many rows the real prune would select now, counted by its own selection and capped (see `PRUNE_COUNT_CAP`); `wouldDeleteCapped` is true when there are that many or more. */
+  readonly wouldDelete?: number
+  readonly wouldDeleteCapped?: true
   readonly window?: Readonly<Record<string, string | number>>
 }
 

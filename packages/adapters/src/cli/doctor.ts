@@ -3,7 +3,7 @@ import type { DatasourceCapabilities } from "@xonava/core/persistence"
 import type { CursorSortIndexEntity } from "../drizzle-shared/cursorSortIndexes"
 import type { DatabaseInspector } from "../explain/inspector"
 import type { DeclaredQuery } from "../explain/explain"
-import { checkDeclaredIndexes, checkFrameworkIndexes, checkRiskySettings, type DoctorSearch } from "./doctorIndexes"
+import { checkDeclaredIndexes, checkFrameworkIndexes, checkRiskySettings, type DoctorSearch, declaredIndexTargets, frameworkIndexTargets, presentIndexes, type IndexTarget } from "./doctorIndexes"
 import { canListWorkflowChildren, supportsWorkflowChildren } from "@xonava/core/workflow"
 
 /**
@@ -30,6 +30,8 @@ export interface DoctorProject {
   readonly cursorEntities?: readonly CursorSortIndexEntity[]
   /** The search fields the application runs, with the kind of index each needs. */
   readonly searches?: readonly DoctorSearch[]
+  /** The schema (MySQL: database) the framework's tables were migrated into, when it is not the one the connection resolves them to. */
+  readonly frameworkSchema?: string
   readonly readSources?: readonly { readonly source: string; readonly capabilities: DatasourceCapabilities }[]
 }
 
@@ -227,20 +229,30 @@ function declaredChecks(inspector: DatabaseInspector, project: DoctorProject, na
   }
 }
 
+/** A declaration the generators refuse has no index to look for; `declaredChecks` reports why. */
+function declaredTargetsOrNone(inspector: DatabaseInspector, project: DoctorProject): readonly IndexTarget[] {
+  try { return declaredIndexTargets({ inspector, cursorEntities: project.cursorEntities ?? [], searches: project.searches ?? [] }) } catch { return [] }
+}
+
 /** The checks that read the live catalog: missing indexes and risky settings. Each failure says what is wrong and how to fix it. */
 async function inspectorChecks(input: DoctorInput, schemaCurrent: boolean): Promise<DoctorCheck[]> {
   const inspector = input.project.inspector
   const ids = ["framework-indexes", "declared-indexes", "settings"] as const
   if (inspector === undefined) return ids.map((id, index) => skip(id, INDEX_TITLES[index]!, "no `inspector` was given in the config module's `project` export"))
-  let names: ReadonlySet<string>
+  let framework: ReadonlySet<string>
+  let declared: ReadonlySet<string>
   let settings: Readonly<Record<string, string>>
-  try { names = await inspector.objectNames(); settings = await inspector.settings() } catch (error) {
+  try {
+    framework = await presentIndexes(inspector, frameworkIndexTargets(inspector.dialect, input.project.frameworkSchema))
+    declared = await presentIndexes(inspector, declaredTargetsOrNone(inspector, input.project))
+    settings = await inspector.settings()
+  } catch (error) {
     if (input.signal?.aborted === true) throw error
     return [fail("framework-indexes", INDEX_TITLES[0], `the database catalog could not be read: ${oneLine(error)}`, "Allow the application's database role to read the catalog (pg_indexes, information_schema.statistics, sqlite_master) and pg_settings or the server variables.")]
   }
   return [
-    schemaCurrent ? checkFrameworkIndexes(inspector, names) : skip("framework-indexes", INDEX_TITLES[0], "needs the framework schema check to pass"),
-    ...declaredChecks(inspector, input.project, names),
+    schemaCurrent ? checkFrameworkIndexes(inspector, framework) : skip("framework-indexes", INDEX_TITLES[0], "needs the framework schema check to pass"),
+    ...declaredChecks(inspector, input.project, declared),
     ...checkRiskySettings(inspector, settings),
   ]
 }

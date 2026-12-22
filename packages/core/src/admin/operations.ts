@@ -2,6 +2,7 @@ import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError, Valid
 import { freezeRequestContext } from "../domain/requestContext"
 import { validateAdminPage } from "../domain/adminPaging"
 import { sequenceRetentionCutoff } from "../sequence/retention"
+import { PRUNE_COUNT_CAP, type PruneCount } from "../operation/pruneCount"
 import { validateOutboxPrune } from "../events/durability/deliveryRetention"
 import { validateJobPrune } from "../execution/jobRetention"
 import { jobProgressRetentionPrune, jobRetentionPrune, outboxRetentionPrune, outboxTableRetentionPrune, sequenceRetentionPrune, temporalRetentionPrune, workflowInstanceRetentionPrune, workflowSignalRetentionPrune } from "../execution/retentionPrunes"
@@ -116,17 +117,38 @@ async function runPrune(target: string, build: () => RetentionPrune, maxBatches:
   return result
 }
 
+/** A dry run is a read, so it carries no plan; on ports that plan atomic batches (D1) it counts through the planner, as the real run selects through it. */
+function plansDryRun(action: AdminAction, binding: { readonly joinsOperationTransaction: boolean; readonly atomicBatch?: boolean } | undefined): boolean {
+  return isDryRun(action) && binding !== undefined && !binding.joinsOperationTransaction && binding.atomicBatch === true
+}
+
+/** What a dry run reports when the store cannot answer it: a refusal that says what to do, never a guess. */
+function cannotCount(what: string): never {
+  const why = what === "outbox table retention port" ? " (an old row is deleted only when the delivery store reports its message published, which is known only by reading and checking each row, so no bounded count can match the real prune)" : ""
+  throw new ConfigurationError(`The ${what} cannot count what a prune would delete${why}, so a dry run cannot report it. Fix: use a store or planner that implements countPrunable (the framework's PostgreSQL and MySQL stores do), or run the prune with --yes instead.`)
+}
+
+/** The dry-run report: the bounds the real run would use and how many rows its own selection holds now, at most the cap. */
+function dryRunReport(target: string, window: Record<string, string | number>, limit: number, maxBatches: number | undefined, counted: PruneCount): AdminPruneResult {
+  return {
+    target, deleted: 0, batches: 0, moreRemaining: false, stoppedBy: "dry-run", dryRun: true, window: { ...window, limit, maxBatches: maxBatches ?? DEFAULT_RETENTION_MAX_BATCHES },
+    wouldDelete: counted.count, ...(counted.capped ? { wouldDeleteCapped: true as const } : {}),
+  }
+}
+
 /**
- * What a dry run of a prune reports: the same validation as a real run (the window, the limit, the cutoff period of a sequence), and
- * the bounds it would use. It reads no row and deletes none, so it reports no count: the number a real run deletes depends on rows
- * that may change before it runs.
+ * What a dry run of a prune reports: the same validation as a real run (the window, the limit, the cutoff period of a sequence), the
+ * bounds it would use, and the number of rows the store's own selection holds now (the real prune's conditions, window and clock),
+ * capped so it stays cheap on a large table. It deletes and locks nothing. The number is a snapshot: rows that change before the real
+ * run change what it deletes.
  */
-function dryRunPrune(target: string, build: () => RetentionPrune, window: Readonly<Record<string, number | string | (() => string)>>, maxBatches: number | undefined): AdminPruneResult {
+async function dryRunPrune(target: string, what: string, build: () => RetentionPrune, window: Readonly<Record<string, number | string | (() => string)>>, maxBatches: number | undefined, run: Run): Promise<AdminPruneResult> {
   let prune: RetentionPrune
   try { prune = build(); prune.validate?.() } catch (error) { return pruneBuildFailure(error) }
   const resolved: Record<string, string | number> = {}
   try { for (const [key, value] of Object.entries(window)) resolved[key] = typeof value === "function" ? value() : value } catch (error) { return pruneBuildFailure(error) }
-  return { target, deleted: 0, batches: 0, moreRemaining: false, stoppedBy: "dry-run", dryRun: true, window: { ...resolved, limit: prune.limit, maxBatches: maxBatches ?? DEFAULT_RETENTION_MAX_BATCHES } }
+  if (prune.count === undefined) return cannotCount(what)
+  return dryRunReport(target, resolved, prune.limit, maxBatches, await prune.count(PRUNE_COUNT_CAP, run.io))
 }
 
 function leaseLive(job: { readonly leaseOwner: string | null; readonly leaseExpiresAt: Date | null }, now: Date): boolean {
@@ -196,18 +218,27 @@ const handlers: Handlers = {
     return outcome.applied ? { applied: true } : { applied: false, reason: outcome.reason ?? "INVALID_STATE", status: job.status }
   },
   async "jobs.prune"(action, config, run) {
-    if (run.plan !== undefined) {
+    if (run.plan !== undefined || plansDryRun(action, config.jobs)) {
       const planners = batchPlanners(jobPorts(config, run).batch, "job batch planners")
       let window: { completedTtlMs: number; limit: number }
       try { window = validateJobPrune({ completedTtlMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }) } catch (error) { return pruneBuildFailure(error) }
+      if (action.dryRun === true) {
+        const guarded = guard(planners, IO_PORT_SPECS.jobAdminBatch, run)
+        if (typeof guarded.countPrunable !== "function") return cannotCount("job batch planners")
+        return dryRunReport("jobs", { olderThanMs: action.olderThanMs }, window.limit, action.maxBatches, await guarded.countPrunable({ ...window, cap: PRUNE_COUNT_CAP, now: run.now() }))
+      }
       return plannedPruneResult("jobs", planned(run, await guard(planners, IO_PORT_SPECS.jobAdminBatch, run).prune({ ...window, now: run.now() })))
     }
     const store = (config.jobs === undefined ? undefined : jobPorts(config, run).retention) ?? noPort("job retention port")
-    return runPrune("jobs", () => jobRetentionPrune(guard(store, IO_PORT_SPECS.jobRetention, run), { completedTtlMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }), action.maxBatches, run)
+    const build = () => jobRetentionPrune(guard(store, IO_PORT_SPECS.jobRetention, run), { completedTtlMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) })
+    if (action.dryRun === true) return dryRunPrune("jobs", "job retention port", build, { olderThanMs: action.olderThanMs }, action.maxBatches, run)
+    return runPrune("jobs", build, action.maxBatches, run)
   },
   async "jobs.prune-progress"(action, config, run) {
     const store = (config.jobs === undefined ? undefined : jobPorts(config, run).progressRetention) ?? noPort("job progress retention port")
-    return runPrune("job-progress", () => jobProgressRetentionPrune(guard(store, IO_PORT_SPECS.jobRetention, run), action.limit === undefined ? {} : { limit: action.limit }), action.maxBatches, run)
+    const build = () => jobProgressRetentionPrune(guard(store, IO_PORT_SPECS.jobRetention, run), action.limit === undefined ? {} : { limit: action.limit })
+    if (action.dryRun === true) return dryRunPrune("job-progress", "job progress retention port", build, {}, action.maxBatches, run)
+    return runPrune("job-progress", build, action.maxBatches, run)
   },
   async "workflows.list"(action, config, run) {
     const ports = workflowPorts(config, run)
@@ -269,20 +300,22 @@ const handlers: Handlers = {
   },
   async "workflows.prune-signals"(action, config, run) {
     const store = (config.workflows === undefined ? undefined : workflowPorts(config, run).signalRetention) ?? noPort("workflow signal retention port")
-    return runPrune("workflow-signals", () => workflowSignalRetentionPrune(guard(store, IO_PORT_SPECS.workflowSignalRetention, run), { olderThanMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }), action.maxBatches, run)
+    const build = () => workflowSignalRetentionPrune(guard(store, IO_PORT_SPECS.workflowSignalRetention, run), { olderThanMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) })
+    if (action.dryRun === true) return dryRunPrune("workflow-signals", "workflow signal retention port", build, { olderThanMs: action.olderThanMs }, action.maxBatches, run)
+    return runPrune("workflow-signals", build, action.maxBatches, run)
   },
   async "workflows.prune-instances"(action, config, run) {
     const store = (config.workflows === undefined ? undefined : workflowPorts(config, run).instanceRetention) ?? noPort("workflow instance retention port")
     const options = { olderThanMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }
     const build = () => workflowInstanceRetentionPrune(guard(store, IO_PORT_SPECS.workflowInstanceRetention, run), options)
-    if (action.dryRun === true) return dryRunPrune("workflow-instances", build, { olderThanMs: action.olderThanMs }, action.maxBatches)
+    if (action.dryRun === true) return dryRunPrune("workflow-instances", "workflow store", build, { olderThanMs: action.olderThanMs }, action.maxBatches, run)
     return runPrune("workflow-instances", build, action.maxBatches, run)
   },
   async "temporal.prune"(action, config, run) {
     const store = (config.temporal === undefined ? undefined : temporalPorts(config, run).retention) ?? noPort("temporal retention port")
     const options = { olderThanMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }
     const build = () => temporalRetentionPrune(guard(store, IO_PORT_SPECS.temporalRetention, run), options)
-    if (action.dryRun === true) return dryRunPrune("temporal-history", build, { olderThanMs: action.olderThanMs }, action.maxBatches)
+    if (action.dryRun === true) return dryRunPrune("temporal-history", "temporal store", build, { olderThanMs: action.olderThanMs }, action.maxBatches, run)
     return runPrune("temporal-history", build, action.maxBatches, run)
   },
   async "sequence.prune"(action, config, run) {
@@ -292,7 +325,7 @@ const handlers: Handlers = {
     const options = { definition, keepPeriods: action.keepPeriods, now: run.now, ...(action.limit === undefined ? {} : { limit: action.limit }) }
     const build = () => sequenceRetentionPrune(guard(ports.retention, IO_PORT_SPECS.sequenceRetention, run), options)
     const target = `sequence:${action.name}`
-    if (action.dryRun === true) return dryRunPrune(target, build, { keepPeriods: action.keepPeriods, beforePeriod: () => sequenceRetentionCutoff(definition, action.keepPeriods, run.now()) }, action.maxBatches)
+    if (action.dryRun === true) return dryRunPrune(target, "sequence store", build, { keepPeriods: action.keepPeriods, beforePeriod: () => sequenceRetentionCutoff(definition, action.keepPeriods, run.now()) }, action.maxBatches, run)
     return runPrune(target, build, action.maxBatches, run)
   },
   async "outbox.list"(action, config, run) {
@@ -331,18 +364,27 @@ const handlers: Handlers = {
     return { applied: true }
   },
   async "outbox.prune"(action, config, run) {
-    if (run.plan !== undefined) {
+    if (run.plan !== undefined || plansDryRun(action, config.outbox)) {
       const planners = batchPlanners(outboxPorts(config, run).batch, "outbox batch planners")
       let window: { ttlMs: number; limit: number }
       try { window = validateOutboxPrune({ publishedTtlMs: action.publishedTtlMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }) } catch (error) { return pruneBuildFailure(error) }
+      if (action.dryRun === true) {
+        const guarded = guard(planners, IO_PORT_SPECS.outboxAdminBatch, run)
+        if (typeof guarded.countPrunable !== "function") return cannotCount("outbox batch planners")
+        return dryRunReport("outbox", { publishedTtlMs: action.publishedTtlMs }, window.limit, action.maxBatches, await guarded.countPrunable({ limit: window.limit, publishedTtlMs: window.ttlMs, cap: PRUNE_COUNT_CAP, now: run.now() }))
+      }
       return plannedPruneResult("outbox", planned(run, await guard(planners, IO_PORT_SPECS.outboxAdminBatch, run).prune({ limit: window.limit, publishedTtlMs: window.ttlMs, now: run.now() })))
     }
     const store = (config.outbox === undefined ? undefined : outboxPorts(config, run).retention) ?? noPort("outbox retention port")
-    return runPrune("outbox", () => outboxRetentionPrune(guard(store, IO_PORT_SPECS.deliveryRetention, run), { publishedTtlMs: action.publishedTtlMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }), action.maxBatches, run)
+    const build = () => outboxRetentionPrune(guard(store, IO_PORT_SPECS.deliveryRetention, run), { publishedTtlMs: action.publishedTtlMs, ...(action.limit === undefined ? {} : { limit: action.limit }) })
+    if (action.dryRun === true) return dryRunPrune("outbox", "outbox retention port", build, { publishedTtlMs: action.publishedTtlMs }, action.maxBatches, run)
+    return runPrune("outbox", build, action.maxBatches, run)
   },
   async "outbox.prune-table"(action, config, run) {
     const store = (config.outbox === undefined ? undefined : outboxPorts(config, run).tableRetention) ?? noPort("outbox table retention port")
-    return runPrune("outbox-table", () => outboxTableRetentionPrune(guard(store, IO_PORT_SPECS.deliveryRetention, run), { olderThanMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) }), action.maxBatches, run)
+    const build = () => outboxTableRetentionPrune(guard(store, IO_PORT_SPECS.deliveryRetention, run), { olderThanMs: action.olderThanMs, ...(action.limit === undefined ? {} : { limit: action.limit }) })
+    if (action.dryRun === true) return dryRunPrune("outbox-table", "outbox table retention port", build, { olderThanMs: action.olderThanMs }, action.maxBatches, run)
+    return runPrune("outbox-table", build, action.maxBatches, run)
   },
 }
 

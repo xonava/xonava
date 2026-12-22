@@ -84,14 +84,26 @@ export class MySqlAtomicRecordBackend<TKey,TRecord> implements AtomicRecordBacke
   async prune(spec:DeliveryPruneSpec):Promise<number>{
     assertDeliveryPruneSpec(spec)
     return withTransactionRetry(this.pool,async connection=>{
-      const [times]=await connection.query(`SELECT ${DB_NOW_MS} now`)
-      const cutoff=deliveryPruneCutoff(databaseInstant((times as {now:unknown}[])[0]!.now),spec.ttlMs)
-      // The state and time field are read through the virtual columns of 0015 (the same JSON_UNQUOTE(JSON_EXTRACT(...)) values), so the (state, time) index serves the
-      // prune and rows lock in index order. The column is one of two validated names; the limit is a validated integer (inlined for prepared statements).
-      const timeColumn=spec.timeField==="publishedAt"?"record_published_at":"record_processed_at"
+      const {cutoff,timeColumn}=await this.pruneSelection(connection,spec)
       const [result]=await connection.query(`DELETE FROM ${this.table} WHERE record_state=? AND ${timeColumn}<? ORDER BY record_state, ${timeColumn}, record_key LIMIT ${spec.limit}`,[spec.state,cutoff])
       return affected(result)
     })
+  }
+  /** The selection of a prune: the cutoff by the database clock and the time column. The state and time field are read through the virtual columns of 0015 (the same JSON_UNQUOTE(JSON_EXTRACT(...)) values), so the (state, time) index serves the prune and its dry-run count. */
+  private async pruneSelection(connection:{query(sql:string,values?:unknown[]):Promise<unknown>},spec:DeliveryPruneSpec):Promise<{cutoff:string;timeColumn:string}>{
+    const [times]=await connection.query(`SELECT ${DB_NOW_MS} now`) as unknown as [{now:unknown}[]]
+    const cutoff=deliveryPruneCutoff(databaseInstant(times[0]!.now),spec.ttlMs)
+    return {cutoff,timeColumn:spec.timeField==="publishedAt"?"record_published_at":"record_processed_at"}
+  }
+  /** Dry run: how many records `prune` would select now, at most `cap`; reads only, takes no lock. */
+  async countPrunable(spec:DeliveryPruneSpec,cap:number):Promise<number>{
+    assertDeliveryPruneSpec(spec)
+    const connection=await this.pool.getConnection()
+    try{
+      const {cutoff,timeColumn}=await this.pruneSelection(connection,spec)
+      const [rows]=await connection.query(`SELECT COUNT(*) n FROM (SELECT 1 FROM ${this.table} WHERE record_state=? AND ${timeColumn}<? LIMIT ${Math.trunc(cap)}) selected`,[spec.state,cutoff]) as unknown as [Array<{n:unknown}>]
+      return Number(rows[0]?.n)
+    }finally{connection.release()}
   }
 }
 export class MySqlAtomicLeaseBackend implements AtomicLeaseBackend{private readonly table:string;/** @param options.database optional database (MySQL schema) qualifier for `table`. */constructor(private readonly pool:Pick<Pool,"getConnection">,table="leases",options:{database?:string}={}){this.table=mysqlQualifiedTable(table,options.database)}private key(resource:LeaseResourceKey){return `${resource.scopeId}:${resource.namespace}:${resource.resourceId}`}async transition<T>(resource:LeaseResourceKey,change:Parameters<AtomicLeaseBackend["transition"]>[1]):Promise<T>{const key=this.key(resource);return withTransactionRetry(this.pool,async connection=>{await connection.query(`INSERT IGNORE INTO ${this.table}(resource_key,lease,revision) VALUES(?,NULL,0)`,[key]);const [rows]=await connection.query(`SELECT lease FROM ${this.table} WHERE resource_key=? FOR UPDATE`,[key]);const [times]=await connection.query(`SELECT ${DB_NOW_MS} now`);const outcome=change(parsed<StoredLease>((rows as {lease:unknown}[])[0]?.lease),databaseInstant((times as {now:unknown}[])[0]!.now),uuidv7);await connection.query(`UPDATE ${this.table} SET lease=?,revision=revision+1 WHERE resource_key=?`,[outcome.lease===null?null:JSON.stringify(outcome.lease),key]);return outcome.result as T})}async read(resource:LeaseResourceKey):Promise<{lease:StoredLease|null;backendNow:Date}>{const connection=await this.pool.getConnection();try{const [rows]=await connection.query(`SELECT (SELECT lease FROM ${this.table} WHERE resource_key=?) lease,${DB_NOW_MS} now`,[this.key(resource)]);const row=(rows as {lease:unknown;now:unknown}[])[0]!;return {lease:parsed<StoredLease>(row.lease),backendNow:databaseInstant(row.now)}}finally{connection.release()}}}

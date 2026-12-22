@@ -11,6 +11,7 @@ import {
 } from "@xonava/adapters/drizzle-d1"
 import { createD1FrameworkSchema } from "@xonava/adapters/drizzle-d1/schema"
 import { openShippedD1Database, type D1Fixture } from "./database.js"
+import { defineDryRunCountScenarios } from "../shared/dryRunCounts.js"
 import { defineRetentionAdminScenarios } from "../shared/retentionAdmin.js"
 import { defineWorkflowPinningScenarios, pinningRegistry } from "../shared/workflowPinning.js"
 import { adminHarness, defineAdminAtomicityScenarios, defineAdminConcurrencyScenarios, defineJobAdminScenarios, defineOutboxAdminScenarios, defineWorkflowAdminScenarios, interleave, type AdminEnvironmentDriver } from "../shared/adminStores.js"
@@ -93,6 +94,19 @@ describe("D1 operator actions on the real stores", () => {
     workflows: { store: workflowStoreProxy, ports: { ...atomicBatchAdminPorts({} as AdminWorkflowPorts), bind: () => ({ ...plannedPorts().workflows, instanceRetention: workflowStoreProxy as never }) }, reset: workflowsReset, age: async (ids, days) => { for (const id of ids) await run("UPDATE framework_workflows SET updated_at_ms = ? WHERE id = ?", Date.now() - days * 86_400_000, id) }, ids: async () => (await all<{ id: string }>("SELECT id FROM framework_workflows")).map((row) => row.id) },
     temporal: { ...atomicBatchAdminPorts({} as never), bind: () => ({ retention: new DrizzleD1TemporalHistoryStore(fixture.db as never) }) },
     sequence: { ports: { ...atomicBatchAdminPorts({} as never), bind: () => ({ retention: new DrizzleD1SequenceStore(fixture.db as never), definitions: [{ name: "invoice", reset: "month", timeZone: "UTC", periodFormat: "iso" }] as never }) }, seed: async () => {}, periods: async () => [] },
+  })
+  const temporalRefused = { ...atomicBatchAdminPorts({} as never), bind: () => ({ retention: new DrizzleD1TemporalHistoryStore(fixture.db as never) }) }
+  const sequenceRefused = { ...atomicBatchAdminPorts({} as never), bind: () => ({ retention: new DrizzleD1SequenceStore(fixture.db as never), definitions: [{ name: "invoice", reset: "month", timeZone: "UTC", periodFormat: "iso" }] as never }) }
+  const tableNames = { jobs: "jobs", job_progress: "job_progress", workflow_signals: "framework_workflow_signals", workflows: "framework_workflows", temporal_revisions: "framework_temporal_revisions", temporal_snapshots: "framework_temporal_snapshots", sequences: "framework_sequences", outbox_delivery_records: "framework_outbox_delivery_records" } as const
+  defineDryRunCountScenarios({
+    label: "d1", env, jobs: jobsDriver, outbox: outboxDriver,
+    workflows: { ...workflowsDriver, ports: { ...atomicBatchAdminPorts({} as AdminWorkflowPorts), bind: () => ({ ...plannedPorts().workflows, instanceRetention: workflowStoreProxy as never }) } },
+    temporal: { ports: temporalRefused, store: lazy(() => new DrizzleD1TemporalHistoryStore(fixture.db as never)) as never, reset: async () => { for (const table of ["framework_temporal_snapshots", "framework_temporal_revisions", "framework_temporal_heads"]) await run(`DELETE FROM ${table}`) } },
+    sequence: { ports: sequenceRefused, seed: async (periods) => { await run("DELETE FROM framework_sequences"); for (const period of periods) await run("INSERT INTO framework_sequences(scope_id, name, period, value) VALUES ('s', 'invoice', ?, 1)", period) } },
+    rows: async (table) => Number((await all<{ n: number }>(`SELECT count(*) AS n FROM ${tableNames[table]}`))[0]!.n),
+    seedOrphanProgress: async () => { for (const id of ["ghost-1", "ghost-2", "ghost-3"]) await run("INSERT INTO job_progress(job_id, attempt, sequence, updated_at_ms) VALUES (?, 1, 1, 0)", id) },
+    ageWorkflows: async (days) => { await run("UPDATE framework_workflow_signals SET closed_at_ms = closed_at_ms - ? WHERE closed_at_ms IS NOT NULL", days * 86_400_000); await run("UPDATE framework_workflows SET updated_at_ms = updated_at_ms - ? WHERE id <> 'live'", days * 86_400_000) },
+    unsupported: ["jobs.prune-progress", "workflows.prune-signals", "workflows.prune-instances", "temporal.prune", "sequence.prune"],
   })
   defineAdminAtomicityScenarios({ label: "d1", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
   defineAdminConcurrencyScenarios({ label: "d1", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })

@@ -66,7 +66,7 @@ export function defineRetentionAdminScenarios(driver: RetentionAdminDriver): voi
     if (driver.env !== undefined) expect(await driver.env.auditRows("admin.workflows.prune-instances")).toBeGreaterThanOrEqual(1)
   })
 
-  it(`a dry run reads nothing, deletes nothing and writes no audit record (${driver.label})`, async () => {
+  it(`a dry run deletes nothing and writes no audit record (${driver.label})`, async () => {
     await seedInstances()
     await driver.sequence.seed(["2029-01", "2029-02", "2029-03"])
     const before = driver.env === undefined ? 0 : await driver.env.auditRows("admin.workflows.prune-instances")

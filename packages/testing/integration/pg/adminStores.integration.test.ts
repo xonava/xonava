@@ -9,6 +9,7 @@ import { DrizzlePgJobProgressStore, DrizzlePgSequenceStore, DrizzlePgTemporalHis
 import { createPgFrameworkSchema } from "@xonava/adapters/drizzle-pg/schema"
 import { applyShippedPgMigrations } from "./frameworkMigrations.js"
 import { pgCertificationUrl } from "./database.js"
+import { defineDryRunCountScenarios } from "../shared/dryRunCounts.js"
 import { defineRetentionAdminScenarios } from "../shared/retentionAdmin.js"
 import { defineWorkflowPinningScenarios, pinningRegistry } from "../shared/workflowPinning.js"
 import { defineAdminAtomicityScenarios, defineAdminConcurrencyScenarios, defineJobAdminScenarios, defineOutboxAdminScenarios, defineWorkflowAdminScenarios, type AdminEnvironmentDriver } from "../shared/adminStores.js"
@@ -56,6 +57,14 @@ describe("PostgreSQL operator actions on the real stores", () => {
     workflows: { store: workflowStore, ports: workflowPorts, reset: workflowsDriver.reset, age: async (ids, days) => { await pool.query(`UPDATE ${SCHEMA}.workflows SET updated_at = now() - ($2 * interval '1 day') WHERE id = ANY($1)`, [ids, days]) }, ids: async () => (await pool.query(`SELECT id FROM ${SCHEMA}.workflows`)).rows.map((row) => String(row.id)) },
     temporal: temporalPorts,
     sequence: { ports: sequencePorts, seed: async (periods) => { await pool.query(`DELETE FROM ${SCHEMA}.sequences`); for (const period of periods) await pool.query(`INSERT INTO ${SCHEMA}.sequences(scope_id, name, period, value) VALUES ('s', 'invoice', $1, 1)`, [period]) }, periods: async () => (await pool.query(`SELECT period FROM ${SCHEMA}.sequences WHERE name = 'invoice' ORDER BY period`)).rows.map((row) => String(row.period)) },
+  })
+  defineDryRunCountScenarios({
+    label: "postgres", env, jobs: jobsDriver, outbox: outboxDriver, workflows: workflowsDriver,
+    temporal: { ports: temporalPorts, store: new DrizzlePgTemporalHistoryStore(pool as never, SCHEMA) as never, reset: async () => { await pool.query(`TRUNCATE ${SCHEMA}.temporal_snapshots, ${SCHEMA}.temporal_revisions, ${SCHEMA}.temporal_heads`) } },
+    sequence: { ports: sequencePorts, seed: async (periods) => { await pool.query(`DELETE FROM ${SCHEMA}.sequences`); for (const period of periods) await pool.query(`INSERT INTO ${SCHEMA}.sequences(scope_id, name, period, value) VALUES ('s', 'invoice', $1, 1)`, [period]) } },
+    rows: async (table) => Number((await pool.query(`SELECT count(*) AS n FROM ${SCHEMA}.${table}`)).rows[0].n),
+    seedOrphanProgress: async () => { for (const id of ["ghost-1", "ghost-2", "ghost-3"]) await pool.query(`INSERT INTO ${SCHEMA}.job_progress(job_id, attempt, sequence, updated_at) VALUES ($1, 1, 1, now())`, [id]) },
+    ageWorkflows: async (days) => { await pool.query(`UPDATE ${SCHEMA}.workflow_signals SET closed_at = now() - ($1 * interval '1 day') WHERE closed_at IS NOT NULL`, [days]); await pool.query(`UPDATE ${SCHEMA}.workflows SET updated_at = now() - ($1 * interval '1 day') WHERE id <> 'live'`, [days]) },
   })
   defineAdminAtomicityScenarios({ label: "postgres", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })
   defineAdminConcurrencyScenarios({ label: "postgres", jobs: jobsDriver, workflows: workflowsDriver, outbox: outboxDriver })

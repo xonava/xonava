@@ -18,7 +18,7 @@ export const DESTRUCTIVE_ADMIN_ACTIONS: readonly AdminActionName[] = Object.free
 ])
 
 /** The prunes that accept `dryRun`: a dry run changes nothing, so it is a read and needs no confirmation. */
-const DRY_RUN_ACTIONS: readonly AdminActionName[] = Object.freeze(["workflows.prune-instances", "temporal.prune", "sequence.prune"])
+const DRY_RUN_ACTIONS: readonly AdminActionName[] = Object.freeze(["jobs.prune", "jobs.prune-progress", "workflows.prune-signals", "outbox.prune", "outbox.prune-table", "workflows.prune-instances", "temporal.prune", "sequence.prune"])
 
 type Shape = { readonly required: readonly string[]; readonly optional: readonly string[] }
 const PRUNE_OPTIONAL = ["limit", "maxBatches", "confirm"] as const
@@ -27,22 +27,22 @@ const SHAPES: Readonly<Record<AdminActionName, Shape>> = Object.freeze({
   "jobs.get": { required: ["jobId"], optional: ["scope", "includePayload"] },
   "jobs.retry": { required: ["jobId"], optional: ["scope", "confirm"] },
   "jobs.cancel": { required: ["jobId"], optional: ["scope", "reason", "force", "confirm"] },
-  "jobs.prune": { required: ["olderThanMs"], optional: PRUNE_OPTIONAL },
-  "jobs.prune-progress": { required: [], optional: PRUNE_OPTIONAL },
+  "jobs.prune": { required: ["olderThanMs"], optional: [...PRUNE_OPTIONAL, "dryRun"] },
+  "jobs.prune-progress": { required: [], optional: [...PRUNE_OPTIONAL, "dryRun"] },
   "workflows.list": { required: [], optional: ["status", "workflowType", "workflowVersion", "scope", "limit", "cursor", "includeVariables"] },
   "workflows.get": { required: ["instanceId"], optional: ["includeVariables"] },
   "workflows.retry": { required: ["instanceId"], optional: ["confirm"] },
   "workflows.cancel": { required: ["instanceId"], optional: ["confirm"] },
   "workflows.migrate": { required: ["instanceId", "toVersion"], optional: ["confirm"] },
-  "workflows.prune-signals": { required: ["olderThanMs"], optional: PRUNE_OPTIONAL },
+  "workflows.prune-signals": { required: ["olderThanMs"], optional: [...PRUNE_OPTIONAL, "dryRun"] },
   "workflows.prune-instances": { required: ["olderThanMs"], optional: [...PRUNE_OPTIONAL, "dryRun"] },
   "temporal.prune": { required: ["olderThanMs"], optional: [...PRUNE_OPTIONAL, "dryRun"] },
   "sequence.prune": { required: ["name", "keepPeriods"], optional: [...PRUNE_OPTIONAL, "dryRun"] },
   "outbox.list": { required: [], optional: ["state", "scopeId", "limit", "cursor", "includePayload"] },
   "outbox.get": { required: ["messageId", "scopeId"], optional: ["includePayload"] },
   "outbox.retry": { required: ["messageId", "scopeId"], optional: ["confirm"] },
-  "outbox.prune": { required: ["publishedTtlMs"], optional: PRUNE_OPTIONAL },
-  "outbox.prune-table": { required: ["olderThanMs"], optional: PRUNE_OPTIONAL },
+  "outbox.prune": { required: ["publishedTtlMs"], optional: [...PRUNE_OPTIONAL, "dryRun"] },
+  "outbox.prune-table": { required: ["olderThanMs"], optional: [...PRUNE_OPTIONAL, "dryRun"] },
   "schema.status": { required: [], optional: [] },
   "schema.apply": { required: [], optional: ["confirm"] },
 })

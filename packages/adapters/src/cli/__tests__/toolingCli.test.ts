@@ -1,8 +1,8 @@
-import { pgTable, text } from "drizzle-orm/pg-core"
+import { pgSchema, pgTable, text } from "drizzle-orm/pg-core"
 import { mysqlTable, varchar } from "drizzle-orm/mysql-core"
 import { describe, expect, it, vi } from "vitest"
 import type { OperationsConfig } from "@xonava/core/admin"
-import { EXIT, parseCommandLine, renderExplain, renderOpenApiDiff, renderResult, runCli, runDoctor, UsageError, type DoctorProject, type LoadedOperations } from ".."
+import { declaredIndexTargets, frameworkIndexTargets, presentIndexes, EXIT, parseCommandLine, renderExplain, renderOpenApiDiff, renderResult, runCli, runDoctor, UsageError, type DoctorProject, type LoadedOperations } from ".."
 import { checkDeclaredIndexes, checkFrameworkIndexes, checkRiskySettings } from "../doctorIndexes"
 import { frameworkIndexNames } from "../../migrate/frameworkIndexes"
 import type { DatabaseInspector } from "../../explain"
@@ -23,9 +23,13 @@ describe("the new prune commands parse to the core actions", () => {
   })
   it("keeps --dry-run on migrate apply a status read, and refuses it elsewhere and with --yes", () => {
     expect(parse("migrate", "apply", "--dry-run")).toMatchObject({ action: { action: "schema.status" }, presentation: "dry-run" })
-    expect(() => parse("jobs", "prune", "--older-than", "2d", "--dry-run")).toThrow(UsageError)
-    expect(() => parse("temporal", "prune", "--older-than", "2d", "--dry-run", "--yes")).toThrow("both --dry-run and --yes")
-    expect(() => parse("sequence", "prune", "--keep-periods", "2")).toThrow(UsageError)
+    for (const argv of [["jobs", "prune", "--older-than", "2d"], ["jobs", "prune-progress"], ["workflows", "prune-signals", "--older-than", "2d"], ["workflows", "prune-instances", "--older-than", "2d"], ["outbox", "prune", "--ttl", "2d"], ["outbox", "prune-table", "--older-than", "2d"], ["temporal", "prune", "--older-than", "2d"], ["sequence", "prune", "invoice", "--keep-periods", "2"]]) {
+      expect(parse(...argv, "--dry-run"), argv.join(" ")).toMatchObject({ kind: "run", action: { dryRun: true } })
+      expect(parse(...argv, "--dry-run") as { action: object }, argv.join(" ")).not.toHaveProperty("action.confirm")
+      expect(() => parse(...argv, "--dry-run", "--yes"), argv.join(" ")).toThrow("both --dry-run and --yes")
+    }
+    expect(() => parse("jobs", "retry", "j1", "--dry-run")).toThrow(UsageError)
+        expect(() => parse("sequence", "prune", "--keep-periods", "2")).toThrow(UsageError)
     expect(() => parse("sequence", "prune", "invoice", "--keep-periods", "0")).toThrow(UsageError)
   })
   it("parses explain and openapi diff, and refuses stray arguments and flags", () => {
@@ -283,6 +287,37 @@ describe("rendering, exactly", () => {
     expect(renderOpenApiDiff({ changes: [breaking, additive], breaking: [breaking], additive: [additive] })).toBe("BREAKING PATH_REMOVED at paths./a: gone\nadditive PATH_ADDED at paths./b: new\n1 breaking, 1 additive")
   })
   it("renders a dry-run prune", () => {
-    expect(renderResult("temporal.prune", { target: "temporal-history", deleted: 0, batches: 0, moreRemaining: false, stoppedBy: "dry-run", dryRun: true, window: { olderThanMs: 86_400_000, limit: 1000, maxBatches: 100 } })).toBe("dry run: nothing was read or deleted. temporal-history would be pruned with olderThanMs=86400000, limit=1000, maxBatches=100")
+    const base = { target: "temporal-history", deleted: 0, batches: 0, moreRemaining: false, stoppedBy: "dry-run" as const, dryRun: true as const, window: { olderThanMs: 86_400_000, limit: 1000, maxBatches: 100 } }
+    const tail = " (window: olderThanMs=86400000, limit=1000, maxBatches=100). The count is a snapshot of the real prune's own selection; rows that change before the real run change what it deletes."
+    expect(renderResult("temporal.prune", { ...base, wouldDelete: 1234 })).toBe(`dry run: nothing was changed. temporal-history: 1,234 rows would be deleted by a real run${tail}`)
+    expect(renderResult("temporal.prune", { ...base, wouldDelete: 1 })).toContain("1 row would be deleted")
+    expect(renderResult("temporal.prune", { ...base, wouldDelete: 0 })).toContain("0 rows would be deleted")
+    expect(renderResult("temporal.prune", { ...base, wouldDelete: 10_000, wouldDeleteCapped: true })).toContain("10,000 or more rows would be deleted")
+  })
+})
+
+describe("indexes are looked up in the schema of their table", () => {
+  const catalog = (byTable: Record<string, string[]>) => {
+    const asked: string[] = []
+    return { asked, inspector: { ...inspectorOf("postgres", ["from_the_whole_catalog"]), indexNamesOn: async (table: string, schema?: string) => { asked.push(`${schema ?? "-"}.${table}`); return new Set(byTable[`${schema ?? "-"}.${table}`] ?? []) } } }
+  }
+  it("asks once per table and counts an index only on its own table", async () => {
+    const { inspector, asked } = catalog({ "-.jobs": ["a", "b"], "app.items": ["c"] })
+    const found = await presentIndexes(inspector, [{ name: "a", table: "jobs" }, { name: "b", table: "jobs" }, { name: "c", table: "items", schema: "app" }, { name: "a", table: "items", schema: "app" }, { name: "from_the_whole_catalog", table: "jobs" }])
+    expect([...found].sort()).toEqual(["a", "b", "c"])
+    expect(asked).toEqual(["-.jobs", "app.items"])
+  })
+  it("answers from the whole catalog without a per-table lookup, and on SQLite", async () => {
+    expect([...await presentIndexes(inspectorOf("postgres", ["x"]), [{ name: "a", table: "t" }])]).toEqual(["x"])
+    expect([...await presentIndexes({ ...inspectorOf("sqlite", ["y"]), indexNamesOn: async () => new Set(["no"]) }, [{ name: "a", table: "t" }])]).toEqual(["y"])
+  })
+  it("targets the framework tables in the configured schema and a declared table in the schema its statement names", () => {
+    const targets = frameworkIndexTargets("postgres", "fw")
+    expect(targets.length).toBe(frameworkIndexNames("postgres").size)
+    expect(targets.every((target) => target.schema === "fw" && target.table.length > 0)).toBe(true)
+    expect(frameworkIndexTargets("mysql")[0]).not.toHaveProperty("schema")
+    const table = pgSchema("app").table("items", { id: text("id").primaryKey(), name: text("name").notNull() })
+    const entity = { definition: { name: "Item", pagination: { strategy: "cursor" as const, uniqueFields: ["id"] } }, table, columnMap: { id: table.id, name: table.name } }
+    expect(declaredIndexTargets({ inspector: inspectorOf("postgres", []), cursorEntities: [entity], searches: [] })).toEqual([{ name: "items_id_cursor_idx", table: "items", schema: "app" }])
   })
 })

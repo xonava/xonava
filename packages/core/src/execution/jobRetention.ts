@@ -1,4 +1,5 @@
 import type { IoContext } from "../operation/deadline"
+import type { PruneCount, PruneCountRequest } from "../operation/pruneCount"
 import { ConfigurationError } from "../domain/errors"
 import type { JobStatus } from "./types"
 
@@ -31,6 +32,11 @@ export interface JobPruneResult {
 /** A job store that can delete old terminal jobs. Calls are safe to repeat and to overlap with dispatch. */
 export interface JobRetentionPort {
   prune(request: JobPruneRequest, io?: IoContext): Promise<JobPruneResult>
+  /**
+   * Dry run: how many rows `prune` would select now, at most `request.cap`, by the same selection (the same conditions, window and clock)
+   * and without locking or changing anything. Optional: a port without it cannot answer a dry run, which then refuses.
+   */
+  countPrunable?(request: JobPruneRequest & PruneCountRequest, io?: IoContext): Promise<PruneCount>
 }
 
 /** Deletes progress rows whose job is gone or terminal; progress only matters while a job can still run. */
@@ -41,6 +47,11 @@ export interface JobProgressPruneRequest {
 
 export interface JobProgressRetentionPort {
   prune(request?: JobProgressPruneRequest, io?: IoContext): Promise<JobPruneResult>
+  /**
+   * Dry run: how many rows `prune` would select now, at most `request.cap`, by the same selection (the same conditions, window and clock)
+   * and without locking or changing anything. Optional: a port without it cannot answer a dry run, which then refuses.
+   */
+  countPrunable?(request: JobProgressPruneRequest & PruneCountRequest, io?: IoContext): Promise<PruneCount>
 }
 
 function validateLimit(limit: number | undefined): number {
