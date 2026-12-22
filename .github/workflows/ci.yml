@@ -47,6 +47,18 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: framework
+          MYSQL_DATABASE: examples_test_db
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pframework"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
     env:
       DATABASE_URL: postgres://framework:framework@localhost:5432/examples_test_db
     steps:
@@ -59,4 +71,7 @@ jobs:
       - run: npm run typecheck:examples
       - run: npm run build:examples
       - run: npm run test:examples
+      - run: npm run test:examples:mysql
+        env:
+          DATABASE_URL: mysql://root:framework@127.0.0.1:3306/examples_test_db
       - run: npm run test:examples:installed

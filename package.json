@@ -21,6 +21,7 @@
     "packages/adapters",
     "packages/testing",
     "examples/hono-postgres",
+    "examples/hono-mysql",
     "examples/cloudflare-d1"
   ],
   "scripts": {
@@ -51,7 +52,7 @@
     "build:examples": "npm run build:example --workspaces --if-present",
     "typecheck:examples": "npm run typecheck:example --workspaces --if-present",
     "lint:examples": "npm run lint:example --workspaces --if-present",
-    "test:examples": "npm run test:example --workspaces --if-present",
+    "test:examples": "npm run test:example -w @xonava-examples/hono-postgres -w @xonava-examples/cloudflare-d1",
     "test:examples:installed": "node scripts/verification/verifyInstalledExample.mjs",
     "test:integration:pg": "npm run test:integration:pg -w @xonava/testing",
     "test:integration:d1": "npm run test:integration:d1 -w @xonava/testing",
@@ -78,7 +79,8 @@
     "bench:update-baseline": "node scripts/verification/verifyBenchmarks.mjs --update-baseline",
     "test:verification": "node --test scripts/verification/differentialSupport.test.mjs scripts/verification/frameworkVersionPolicy.test.mjs scripts/verification/refusalMessages.test.mjs scripts/verification/differentialRuns.test.mjs scripts/verification/benchmarkComparison.test.mjs scripts/certification/adapterBuild.test.mjs scripts/certification/emitCertificateSets.test.mjs scripts/release/assertPublicRegistry.test.mjs scripts/verification/releaseCheckWorkflow.test.mjs scripts/verification/toolchainPolicy.test.mjs scripts/verification/releaseComparison.test.mjs scripts/verification/openApiBaseline.test.mjs scripts/verification/examplesCheck.test.mjs",
     "changeset": "changeset",
-    "release:version": "node scripts/release/versionPackages.mjs"
+    "release:version": "node scripts/release/versionPackages.mjs",
+    "test:examples:mysql": "npm run test:example -w @xonava-examples/hono-mysql"
   },
   "devDependencies": {
     "@changesets/cli": "^3.2.0",
