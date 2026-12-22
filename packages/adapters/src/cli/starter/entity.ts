@@ -111,7 +111,6 @@ function entitySource(database: StarterDatabase, name: string, fields: readonly 
   const { imports, body } = tableSource(database, name, fields)
   const { adapter } = DIALECTS[database]
   const abacFields = fields.map((field) => `    ${field.name}: { key: "${field.name}", type: "${ABAC_TYPE[field.type]}", operators: ["equals"] },`).join("\n")
-  const sample = fields.map((field) => `${field.name}: ${SAMPLE[field.type]}`).join(", ")
   return [
     imports,
     `import { defineDrizzleEntity } from "${adapter}"`,
@@ -159,8 +158,6 @@ function entitySource(database: StarterDatabase, name: string, fields: readonly 
     `export function ${name}Bundle(member: { userId: string; tenantId: string }) {`,
     `  return createAbacBundle({ provider: { async resolve() { return ${name}Policies } }, mode: "tenant", moduleKey: MODULE_KEY, catalog: ${name}Catalog, context: member })`,
     "}",
-    "",
-    `// A sample row for the tests: ${sample}`,
     "",
   ].join("\n")
 }

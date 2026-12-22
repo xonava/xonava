@@ -65,8 +65,9 @@ export function validateProjectName(name: string): string {
 /** One `name:type` field. The type is one of FIELD_TYPES; the name is camelCase, not a system field, and its column is a valid SQL column. */
 export function parseFieldSpec(text: string, taken: ReadonlySet<string>): FieldSpec {
   const separator = text.indexOf(":")
-  const name = separator < 0 ? text : text.slice(0, separator)
-  const type = separator < 0 ? "" : text.slice(separator + 1)
+  if (separator < 0) throw new UsageError(`The field "${text}" has no type. Fix: write it as name:type, such as ${text}:string.`)
+  const name = text.slice(0, separator)
+  const type = text.slice(separator + 1)
   if (!FIELD_PATTERN.test(name)) throw new UsageError(`The field "${text}" has an invalid name. Fix: write it as name:type with a camelCase name (letters and digits, starting lowercase), such as title:string.`)
   if (!(FIELD_TYPES as readonly string[]).includes(type)) throw new UsageError(`The field "${text}" has the type "${type}", which is not supported. Fix: use one of ${FIELD_TYPES.join(", ")}.`)
   if ((SYSTEM_FIELDS as readonly string[]).includes(name)) throw new UsageError(`The field "${name}" is one the framework adds to every entity (${SYSTEM_FIELDS.join(", ")}). Fix: remove it.`)

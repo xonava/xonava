@@ -271,3 +271,72 @@ describe("planProject", () => {
     }
   })
 })
+
+describe("refusal messages name the problem and the fix", () => {
+  const refuse = (run: () => unknown) => {
+    try { run() } catch (error) { return error instanceof Error ? error.message : String(error) }
+    throw new Error("expected a refusal")
+  }
+  const cases: Array<[string, () => unknown, RegExp]> = [
+    ["an entity name that is an SQL word", () => validateEntityName("select"), /^The entity name "select" is an SQL word, so its table would not be valid DDL\. Fix: pick another name, such as "select_items"\.$/],
+    ["an entity name with capitals", () => validateEntityName("Invoices"), /^The entity name "Invoices" is not valid\. Fix: use lowercase letters, digits and underscores, starting with a letter, up to 40 characters, such as "projects"\.$/],
+    ["a framework table prefix", () => validateEntityName("xonava_jobs"), /starts with "xonava", the prefix of the framework's own tables\. Fix: pick another name\.$/],
+    ["a project name that is not a package name", () => validateProjectName("My App"), /^The project name "My App" is not a valid package name\. Fix: name the directory/],
+    ["a field without a type", () => parseFieldSpec("title", new Set()), /^The field "title" has no type\. Fix: write it as name:type, such as title:string\.$/],
+    ["an unsupported field type", () => parseFieldSpec("title:float", new Set()), /^The field "title:float" has the type "float", which is not supported\. Fix: use one of string, integer, boolean\.$/],
+    ["a system field", () => parseFieldSpec("ownerId:string", new Set()), /^The field "ownerId" is one the framework adds to every entity \(id, tenantId, ownerId, version\)\. Fix: remove it\.$/],
+    ["a TypeScript reserved field", () => parseFieldSpec("class:string", new Set()), /^The field "class" is a TypeScript reserved word\. Fix: pick another name\.$/],
+    ["a field given twice", () => parseFieldSpecs(["title:string", "title:boolean"]), /^The field "title" is given twice\. Fix: list each field once\.$/],
+    ["a field whose column is an SQL word", () => parseFieldSpec("table:boolean", new Set()), /^The field "table" would be the SQL word column "table"\. Fix: pick another name\.$/],
+    ["no fields", () => parseFieldSpecs([]), /^generate entity needs at least one field\. Fix: pass --field name:type, such as --field title:string\.$/],
+    ["an init with a field", () => parseScaffoldCommand(["init", "shop", "--field", "a:string"]), /^--field and --dir do not apply to init\. Fix: remove them; init creates a new project in <dir>\.$/],
+    ["an init without a directory", () => parseScaffoldCommand(["init"]), /^init takes one directory\. Fix: run xonava init <dir>\.$/],
+    ["an unknown database", () => parseScaffoldCommand(["init", "shop", "--database", "oracle"]), /^--database must be one of pg, mysql, d1, not "oracle"\. Fix: pass a supported database\.$/],
+    ["a database given to generate", () => parseScaffoldCommand(["generate", "entity", "x", "--database", "pg", "--field", "a:string"]), /^--database does not apply to generate: the project's own database is read from xonava\.project\.json\. Fix: remove it\.$/],
+    ["a generate of another kind", () => parseScaffoldCommand(["generate", "invoices", "--field", "a:string"]), /^generate takes the kind entity and a name\. Fix: run xonava generate entity <name> --field name:type\.$/],
+    ["an unknown scaffolding command", () => parseScaffoldCommand(["scaffold", "x"]), /^Unknown command "scaffold" is not a scaffolding command\. Fix: run xonava init <dir> or xonava generate entity <name>\.$/],
+    ["an unknown flag", () => parseScaffoldCommand(["init", "shop", "--nope"]), /^The command line was refused: .* Fix: run xonava init --help to see the accepted flags\.$/],
+    ["an entity whose table exists", () => planEntity({ database: "pg", name: "tasks", fields: parseFieldSpecs(["title:string"]), migrations: [{ file: "0001_tasks.sql", sql: "CREATE TABLE IF NOT EXISTS tasks (id text);" }] }), /^A migration already creates the table "tasks", so a second entity would clash with it\. Fix: choose another name, or use the existing table\.$/],
+  ]
+  for (const [label, run, pattern] of cases) {
+    it(`refuses ${label} with a message that ends in its fix`, () => {
+      expect(refuse(run)).toMatch(pattern)
+    })
+  }
+
+  it("names a project that is not a xonava project, a marker that is not JSON and one that names no database", async () => {
+    const plain = join(work, "plain")
+    await mkdir(plain)
+    await expect(runScaffold({ kind: "entity", dir: plain, name: "invoices", fields: parseFieldSpecs(["title:string"]), dryRun: true, json: false }, work)).rejects.toThrow(/^(.*) is not a project made by xonava init \(no xonava\.project\.json\)\. Fix: run generate entity in a project, or pass --dir <project>\.$/)
+    await writeFile(join(plain, PROJECT_MARKER), "{ nope")
+    await expect(runScaffold({ kind: "entity", dir: plain, name: "invoices", fields: parseFieldSpecs(["title:string"]), dryRun: true, json: false }, work)).rejects.toThrow(/xonava\.project\.json is not valid JSON\. Fix: restore the file that xonava init wrote\./)
+    await writeFile(join(plain, PROJECT_MARKER), JSON.stringify({ database: "oracle" }))
+    await expect(runScaffold({ kind: "entity", dir: plain, name: "invoices", fields: parseFieldSpecs(["title:string"]), dryRun: true, json: false }, work)).rejects.toThrow(/names no supported database\. Fix: set "database" to pg, mysql or d1\./)
+  })
+
+  it("refuses a migrations folder that is a file, and a migration that is a link", async () => {
+    const dir = join(work, "shop")
+    await cli(["init", dir, "--database", "pg"])
+    await rm(join(dir, "migrations"), { recursive: true })
+    await writeFile(join(dir, "migrations"), "x")
+    await expect(runScaffold({ kind: "entity", dir, name: "invoices", fields: parseFieldSpecs(["title:string"]), dryRun: true, json: false }, work)).rejects.toThrow(/migrations is not a directory\. Fix: restore the project's migrations folder\./)
+    await rm(join(dir, "migrations"))
+    await mkdir(join(dir, "migrations"))
+    await symlink(join(work, "elsewhere.sql"), join(dir, "migrations", "0009_x.sql"))
+    await expect(runScaffold({ kind: "entity", dir, name: "invoices", fields: parseFieldSpecs(["title:string"]), dryRun: true, json: false }, work)).rejects.toThrow(/is not a regular file\. Fix: remove the link or the folder entry; nothing was written\./)
+  })
+
+  it("refuses a project directory that is a file, and a path whose folder is a file", async () => {
+    const asFile = join(work, "file-dir")
+    await writeFile(asFile, "x")
+    const check = await checkTargets(asFile, [{ path: "a.txt", content: "" }])
+    expect(check.problems).toEqual([`${asFile} is not a directory. Fix: pass a directory.`])
+    const folder = join(work, "folder")
+    await mkdir(folder)
+    await writeFile(join(folder, "src"), "x")
+    const blocked = await checkTargets(folder, [{ path: "src/app.ts", content: "" }])
+    expect(blocked.problems).toEqual(["src is a file where a directory is needed. Fix: move it out of the way."])
+    const deeper = await checkTargets(folder, [{ path: "src/deep/app.ts", content: "" }])
+    expect(deeper.problems).toEqual(["src is a file where a directory is needed. Fix: move it out of the way."])
+  })
+})

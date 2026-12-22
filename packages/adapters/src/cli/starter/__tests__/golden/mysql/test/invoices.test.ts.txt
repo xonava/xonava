@@ -1,0 +1,11 @@
+import { describe, it } from "vitest"
+import { expectAbacDecision } from "@xonava/testing/abac"
+import { invoicesActions, invoicesBundle } from "../src/invoices.js"
+
+describe("invoices policy", () => {
+  it("denies every action by default, even to the member who owns the row", async () => {
+    const bundle = await invoicesBundle({ userId: "alice", tenantId: "acme" })
+    const record = { id: "r1", tenantId: "acme", ownerId: "alice", version: 1, title: "sample", paid: false, amountCents: 1 }
+    for (const action of invoicesActions) expectAbacDecision({ bundle, action, record, write: false }, { allowed: false })
+  })
+})

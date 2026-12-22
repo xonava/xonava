@@ -33,8 +33,8 @@ export async function checkTargets(root: string, files: readonly PlannedFile[]):
   const conflicts: string[] = []
   const problems: string[] = []
   const rootStat = await lstat(root).catch((error: unknown) => (isMissing(error) ? undefined : Promise.reject(error)))
-  if (rootStat !== undefined && rootStat.isSymbolicLink()) problems.push(`${root} is a symbolic link. Fix: point the command at the real directory.`)
-  else if (rootStat !== undefined && !rootStat.isDirectory()) problems.push(`${root} is not a directory. Fix: pass a directory.`)
+  if (rootStat !== undefined && rootStat.isSymbolicLink()) return { conflicts, problems: [`${root} is a symbolic link. Fix: point the command at the real directory.`] }
+  if (rootStat !== undefined && !rootStat.isDirectory()) return { conflicts, problems: [`${root} is not a directory. Fix: pass a directory.`] }
   for (const file of files) {
     const path = safeRelativePath(file.path)
     if (path === undefined) {
@@ -45,7 +45,16 @@ export async function checkTargets(root: string, files: readonly PlannedFile[]):
     let current = root
     for (const [index, segment] of segments.entries()) {
       current = join(current, segment)
-      const stat = await lstat(current).catch((error: unknown) => (isMissing(error) ? undefined : Promise.reject(error)))
+      const stat = await lstat(current).catch((error: unknown) => {
+        if (isMissing(error)) return undefined
+        // A component of the path is a file: the path cannot exist under it.
+        if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOTDIR") return "notDirectory" as const
+        return Promise.reject(error)
+      })
+      if (stat === "notDirectory") {
+        problems.push(`${segments.slice(0, index).join("/") || "."} is a file where a directory is needed. Fix: move it out of the way.`)
+        break
+      }
       if (stat === undefined) break
       const last = index === segments.length - 1
       if (stat.isSymbolicLink()) {
@@ -71,7 +80,7 @@ export async function writePlannedFiles(root: string, files: readonly PlannedFil
   await mkdir(root, { recursive: true })
   for (const file of files) {
     const path = safeRelativePath(file.path)
-    if (path === undefined) throw new UsageError(`${file.path} would leave the target directory, so nothing more was written.`)
+    if (path === undefined) throw new UsageError(`${file.path} would leave the target directory, so nothing more was written. Fix: report this as a bug in the generator.`)
     const full = resolve(root, path)
     await mkdir(dirname(full), { recursive: true })
     await writeFile(full, file.content, { flag: "wx" })

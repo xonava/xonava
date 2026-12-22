@@ -1,0 +1,6 @@
+1. src/app.ts: import { invoicesEntity } from "./invoices.js", then mount its routes next to the tasks routes:
+   app.route("/invoices", createHonoCrudApp(CRUD(invoicesEntity, runtime), adapter))
+2. src/authorization.ts: in resolveAbacBundle, answer for "app.invoices" with invoicesBundle({ userId, tenantId }) before the module check;
+   in resolveModuleAuthorizationFacts, add "app.invoices" to enabledModuleKeys and to enabledModuleActions (read, create, update, delete).
+3. src/invoices.ts: list an allow policy in invoicesPolicies only where members should act. Until then every action is refused.
+4. Apply migrations/0002_invoices.sql with npm run migrate, then run npm test.
