@@ -33,6 +33,14 @@ export interface DoctorProject {
   /** The schema (MySQL: database) the framework's tables were migrated into, when it is not the one the connection resolves them to. */
   readonly frameworkSchema?: string
   readonly readSources?: readonly { readonly source: string; readonly capabilities: DatasourceCapabilities }[]
+  /** PostgreSQL row level security (`pgRowSecurityProject(...)`): `doctor` checks roles and drift; `xonava rls` prints and compares the SQL. */
+  readonly rowSecurity?: DoctorRowSecurity
+}
+
+export interface DoctorRowSecurity {
+  sql(): Promise<string>
+  diff(): Promise<readonly { readonly object: string; readonly problem: string }[]>
+  check(): Promise<readonly DoctorCheck[]>
 }
 
 export interface DoctorEntity {
@@ -217,7 +225,20 @@ export async function runDoctor(input: DoctorInput): Promise<DoctorReport> {
   const schemaChecks = await databaseAndSchema(input)
   checks.push(...schemaChecks, operatorWiring(input.config), ...capabilityChecks(input.config, input.project), readSourceCheck(input.project), ...featureChecks(input.config, input.project))
   checks.push(...await inspectorChecks(input, schemaChecks.some((check) => check.id === "schema" && check.status === "pass")))
+  checks.push(...await rowSecurityChecks(input))
   return summarize(checks)
+}
+
+async function rowSecurityChecks(input: DoctorInput): Promise<readonly DoctorCheck[]> {
+  const rowSecurity = input.project.rowSecurity
+  if (rowSecurity === undefined) return []
+  const title = "Row security"
+  const { dialect } = capabilitiesOf(input.config)
+  if (dialect !== "postgresql") return [fail("rls", title, `row security is declared but the provider is ${dialect}, which has none`, "Remove `project.rowSecurity`; row level security needs the PostgreSQL provider.")]
+  try { return await rowSecurity.check() } catch (error) {
+    if (input.signal?.aborted === true) throw error
+    return [fail("rls", title, `it could not be checked: ${oneLine(error)}`, "Correct the policy or table declaration named in the message; it states the Fix.")]
+  }
 }
 
 const INDEX_TITLES = ["Framework indexes are present", "Indexes for cursor sorts and search fields are present", "Database settings are safe"] as const

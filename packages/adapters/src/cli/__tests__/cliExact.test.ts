@@ -57,6 +57,8 @@ describe("usage text", () => {
         audit verify                 Verify the audit chains; --anchors <file> also detects deleted newest records (read-only)
         audit checkpoint             Append a signed checkpoint of every chain to the --anchors <file>
         audit export                 Write a signed export of the audit chains to --out <file> (stdout when omitted)
+        rls sql                      Print the PostgreSQL row level security script generated from the current policies (changes nothing)
+        rls diff                     Compare the database with that script; exit 9 when they differ
         doctor                       Check the project's wiring: database, framework schema, provider capabilities, adapters (read-only)
         explain                      Plan the project's declared queries and flag full scans with the index that would fix them (read-only; --min-rows <n>)
         openapi diff <base> <next>   Compare two OpenAPI JSON documents; exit 9 when the next one breaks a client (needs no --config)

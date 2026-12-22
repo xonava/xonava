@@ -5,6 +5,6 @@ export { renderDoctor, renderExplain, renderOpenApiDiff, renderResult } from "./
 export * from "../explain"
 export { frameworkIndexNames, frameworkIndexTables } from "../migrate/frameworkIndexes"
 export { checkDeclaredIndexes, checkFrameworkIndexes, checkRiskySettings, type DoctorIndexInput, type DoctorSearch, declaredIndexTargets, frameworkIndexTargets, presentIndexes, type IndexTarget } from "./doctorIndexes"
-export { runDoctor, type DoctorCheck, type DoctorEntity, type DoctorInput, type DoctorOperation, type DoctorProject, type DoctorReport, type DoctorStatus } from "./doctor"
+export { runDoctor, type DoctorCheck, type DoctorEntity, type DoctorInput, type DoctorOperation, type DoctorProject, type DoctorRowSecurity, type DoctorReport, type DoctorStatus } from "./doctor"
 export { runCli, type CliIo, type LoadedOperations } from "./run"
 export { main, type CliProcess } from "./main"
