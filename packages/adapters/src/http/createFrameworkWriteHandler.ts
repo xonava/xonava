@@ -495,7 +495,7 @@ export function createFrameworkWriteHandler<
               // authorized the original mutation.
               abacSecurityDigest: abacBundle?.securityDigest ?? null,
             }
-           sealing = idempotencySealing(operationPersistence.capabilities.fieldEncryption, tenantId ?? null, scope, idempotencyKey)
+           sealing = idempotencySealing(operationPersistence?.capabilities?.fieldEncryption, tenantId ?? null, scope, idempotencyKey)
            const idempotencyRequest = {
              scope,
              key: idempotencyKey,

@@ -147,7 +147,7 @@ describe("documents, blind indexes and fingerprints", () => {
     await expect(session.isCurrent("t1", index)).resolves.toBe(true)
     await expect(session.isCurrent("t1", "xbi1.djE.a.b")).rejects.toThrow(PersistenceError)
     const print = await session.fingerprint("t1", "value")
-    expect(print).toBe(createHmac("sha256", key).update(canonicalJsonString(["xfp1", "value"])).digest("hex"))
+    expect(print).toBe(createHmac("sha256", key).update(canonicalJsonString(["xfp1", "t1", "value"])).digest("hex"))
     expect(await session.fingerprint("t2", "value")).not.toBe(print)
     expect(keys.lookups.filter((entry) => entry.includes("encryption"))).toEqual([])
   })

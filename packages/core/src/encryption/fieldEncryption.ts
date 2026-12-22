@@ -152,7 +152,7 @@ export function createFieldEncryption(options: { readonly keys: FieldKeySource }
       },
       async fingerprint(tenantId: string | null, value: string) {
         const current = await load("index", tenantId)
-        const digest = await mac(current.key, utf8(canonicalJsonString(["xfp1", value])))
+        const digest = await mac(current.key, utf8(canonicalJsonString(["xfp1", tenantId, value])))
         return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")
       },
     })
