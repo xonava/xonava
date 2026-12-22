@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util"
 import type { AdminActionName } from "@xonava/core/admin"
 import { AUDIT_COMMANDS, parseAuditCommand, type AuditCommand } from "./auditChain"
+import { parseScaffoldCommand, SCAFFOLD_USAGE, type ScaffoldCommand } from "./starter/command"
 
 /** A command line the operator got wrong: reported with the usage exit code, never run. */
 export class UsageError extends Error {
@@ -74,6 +75,8 @@ export type ParsedCommand =
   | { readonly kind: "explain"; readonly globals: CliGlobals; readonly minRows: number | undefined }
   | { readonly kind: "openapi-diff"; readonly globals: CliGlobals; readonly base: string; readonly next: string }
   | { readonly kind: "audit"; readonly globals: CliGlobals; readonly command: AuditCommand }
+  /** `init` and `generate`: they create files in a directory and need no operations config. */
+  | { readonly kind: "scaffold"; readonly command: ScaffoldCommand }
 
 const OPTIONS = {
   config: { type: "string" }, json: { type: "boolean" }, timeout: { type: "string" }, help: { type: "boolean", short: "h" },
@@ -146,6 +149,10 @@ export function usage(): string {
 
 /** Parses a command line into the validated-shape of a core admin action; the core parser validates it again. */
 export function parseCommandLine(argv: readonly string[], env: Readonly<Record<string, string | undefined>> = {}): ParsedCommand {
+  if (argv[0] === "init" || argv[0] === "generate") {
+    const scaffold = parseScaffoldCommand(argv)
+    return scaffold === "help" ? { kind: "help", text: SCAFFOLD_USAGE } : { kind: "scaffold", command: scaffold }
+  }
   let parsed: ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositionals: true; strict: true }>>
   try { parsed = parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true }) } catch (error) { throw new UsageError(`The command line was refused: ${error instanceof Error ? error.message : "Invalid command line"} Fix: run xonava --help to see the accepted options.`) }
   const { values, positionals } = parsed

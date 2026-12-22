@@ -9,6 +9,7 @@ import { runExplain } from "../explain/explain"
 import { diffOpenApiDocuments } from "../openapi/diffOpenApi"
 import type { OpenApiDocument } from "../openapi/types"
 import { runAuditCommand, type CliAuditChain } from "./auditChain"
+import { runScaffold } from "./starter/scaffold"
 
 /** An operations config as loaded from the user's module, with the optional hook that releases its connections. */
 export interface LoadedOperations {
@@ -30,6 +31,8 @@ export interface CliIo {
   readonly env?: Readonly<Record<string, string | undefined>>
   /** Reads a document for `openapi diff`. The process wrapper reads the file system; tests pass in-memory text. */
   readonly readText?: (path: string) => Promise<string>
+  /** The directory relative paths of `init` and `generate` are resolved against; the process wrapper passes its working directory. */
+  readonly cwd?: string
 }
 
 const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024
@@ -75,6 +78,12 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   try {
     const command = parseCommandLine(argv, io.env ?? {})
     if (command.kind === "help") { io.stdout(`${command.text}\n`); return EXIT.ok }
+    if (command.kind === "scaffold") {
+      json = command.command.json
+      const result = await runScaffold(command.command, io.cwd ?? process.cwd())
+      emit(io, json, result.exitCode === EXIT.ok, { action: result.action, exitCode: result.exitCode, result: { dryRun: result.dryRun, files: result.files, conflicts: result.conflicts, problems: result.problems, wiring: result.wiring } }, result.text, result.exitCode === EXIT.ok)
+      return result.exitCode
+    }
     json = command.globals.json
     if (command.kind === "openapi-diff") {
       const diff = diffOpenApiDocuments(await readDocument(io, command.base), await readDocument(io, command.next))
