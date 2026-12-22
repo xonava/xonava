@@ -1,3 +1,4 @@
+import { refuseRowSecurity } from "../drizzle-shared/refuseRowSecurity"
 import {assertTransactionIoActive,classifyTransactionFailure,effectiveTransactionTimeoutMs,transactionTimeoutError} from "../drizzle-shared/transactionOutcome"
 import {hasMySqlErrorCode,normalizeDrizzleError} from "../drizzle-shared/errors"
 import {sql} from "drizzle-orm"
@@ -154,6 +155,7 @@ export interface DrizzleMySqlPersistenceProviderArgs extends MySqlSemanticBatchT
 }
 
 export function createDrizzleMySqlPersistenceProvider(args:DrizzleMySqlPersistenceProviderArgs):InteractiveTransactionProvider{
+  refuseRowSecurity(args, "MySQL")
   const maxPageSize=validateMySqlMaxPageSize(args.maxPageSize)
   const constraintMap=validateMySqlConstraintMap(args.constraintMap)
   const readSource=assertRepositoryReadSource(args.readSource)

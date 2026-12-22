@@ -16,6 +16,7 @@ import { assertTransactionIoActive, classifyTransactionFailure, effectiveTransac
 import { createPgSession, type PgDatabaseLike } from "./pgSession"
 import { applySemanticCommands, validateSemanticCommands } from "../drizzle-shared/semanticBatch"
 import { createPgSemanticDialect, type PgSemanticBatchTables } from "./pgSemanticBatch"
+import type { PgRowSecuritySession } from "./rowSecurity"
 
 /** The session of a provider this adapter built. A tenant-scoped, plan-constrained or deadline-guarded view of it is not such a provider. */
 export function getDrizzleSession(provider: PersistenceProvider): DrizzleSessionLike {
@@ -101,6 +102,11 @@ interface PgProviderArgs extends PgSemanticBatchTables {
    * serves every class from the transaction; a replica refuses them.
    */
   readSource?: RepositoryReadSource
+  /**
+   * PostgreSQL row level security (opt-in; `definePgRowSecurity(...).session(...)`). Every repository call and transaction then runs in a
+   * transaction that sets the caller's context first. Stores outside this provider see no protected rows.
+   */
+  rowSecurity?: PgRowSecuritySession
 }
 
 function validatePgConfiguredLimit(name: "maxPageSize", value: number | undefined): number | undefined {
@@ -146,21 +152,61 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
 
   function createScopedProvider(txDb: PgDatabaseLike, inTransaction: boolean): InteractiveTransactionProvider {
     const session = createPgSession(txDb)
-    function repository<T, TId = string>(entity: VersionedEntityDescriptor<T>): VersionedRepository<T, TId>
-    function repository<T, TId = string>(entity: UnversionedEntityDescriptor<T>): UnversionedRepository<T, TId>
-    function repository<T, TId = string>(entity: EntityDescriptor<T>): VersionedRepository<T, TId> | UnversionedRepository<T, TId> {
+    function buildRepository<T, TId>(entity: EntityDescriptor<T>, over: DrizzleSessionLike, readInTransaction: boolean): VersionedRepository<T, TId> | UnversionedRepository<T, TId> {
       const mapping = args.registry.get(entity.name, entity.namespace)
       if (!mapping) throw new ConfigurationError(`Entity "${entity.name}" is not registered in the Drizzle entity registry, so it has no table mapping. Fix: register the entity with the persistence provider registry before use.`)
       return createDrizzleRepository({
-        db: session,
+        db: over,
         table: mapping.table,
         entity,
         columnMap: mapping.columnMap,
         ...(capabilities.maxPageSize !== undefined ? { maxPageSize: capabilities.maxPageSize } : {}),
         ...(args.constraintMap !== undefined ? { constraintMap: args.constraintMap } : {}),
         readSource,
-        inTransaction,
+        inTransaction: readInTransaction,
       }) as VersionedRepository<T, TId> | UnversionedRepository<T, TId>
+    }
+    function repository<T, TId = string>(entity: VersionedEntityDescriptor<T>): VersionedRepository<T, TId>
+    function repository<T, TId = string>(entity: UnversionedEntityDescriptor<T>): UnversionedRepository<T, TId>
+    function repository<T, TId = string>(entity: EntityDescriptor<T>): VersionedRepository<T, TId> | UnversionedRepository<T, TId> {
+      const direct = buildRepository<T, TId>(entity, session, inTransaction)
+      const rowSecurity = args.rowSecurity
+      if (rowSecurity === undefined || inTransaction) return direct
+      // Outside a transaction each call gets its own, with the context set first. `inTransaction` stays false: the caller declared no
+      // transaction, so a read class is proven by the read source exactly as without row security.
+      return new Proxy(direct, {
+        get(target, property) {
+          const member: unknown = Reflect.get(target, property)
+          if (typeof member !== "function") return member
+          return (...values: unknown[]) => transact(async (tx) => {
+            const scoped = buildRepository<T, TId>(entity, createPgSession(tx), false)
+            return await (Reflect.get(scoped, property) as (...args: unknown[]) => Promise<unknown>).apply(scoped, values)
+          })
+        },
+      })
+    }
+    /** One database transaction: statement deadline, row security context, then the work. */
+    async function transact<TResult>(work: (tx: PgDatabaseLike) => Promise<TResult>, options?: TransactionOptions): Promise<TResult> {
+      const transactionOptions: PgTransactionConfig = {}
+      if (options?.isolationLevel !== undefined) transactionOptions.isolationLevel = options.isolationLevel
+      if (options?.accessMode !== undefined) transactionOptions.accessMode = options.accessMode
+      // An aborted or expired io never opens a transaction. In flight the database enforces the deadline (statement_timeout);
+      // node-postgres has no cheap way to cancel a running statement on a signal, so an abort is honoured at the next call.
+      assertTransactionIoActive(options?.io)
+      const timeoutMs = statementTimeoutMs(effectiveTransactionTimeoutMs(options?.timeoutMs, options?.io))
+      let callbackCompleted = false
+      try {
+        return await args.db.transaction(async (tx) => {
+          // SET cannot take bind parameters; the value is a validated integer.
+          if (timeoutMs !== undefined) await tx.execute(sql.raw(`SET LOCAL statement_timeout = ${timeoutMs}`))
+          await args.rowSecurity?.apply(tx)
+          const result = await work(tx)
+          callbackCompleted = true
+          return result
+        }, transactionOptions)
+      } catch (error) {
+        throw classifyTransactionFailure(error, "postgresql", callbackCompleted)
+      }
     }
     const provider: InteractiveTransactionProvider = {
       dialect: "postgresql",
@@ -174,25 +220,7 @@ export function createDrizzlePersistenceProvider(args: PgProviderArgs): Interact
         if (inTransaction) {
           throw new ConfigurationError("Nested PostgreSQL transactions are not supported by this adapter, because a nested operation joins its parent. Fix: run the work inside the parent operation, or use atomicity.savepoints for a partial rollback.")
         }
-         const transactionOptions: PgTransactionConfig = {}
-         if (options?.isolationLevel !== undefined) transactionOptions.isolationLevel = options.isolationLevel
-         if (options?.accessMode !== undefined) transactionOptions.accessMode = options.accessMode
-        // An aborted or expired io never opens a transaction. In flight the database enforces the deadline (statement_timeout);
-        // node-postgres has no cheap way to cancel a running statement on a signal, so an abort is honoured at the next call.
-        assertTransactionIoActive(options?.io)
-        const timeoutMs = statementTimeoutMs(effectiveTransactionTimeoutMs(options?.timeoutMs, options?.io))
-        let callbackCompleted = false
-        try {
-          return await args.db.transaction(async (tx) => {
-            // SET cannot take bind parameters; the value is a validated integer.
-            if (timeoutMs !== undefined) await tx.execute(sql.raw(`SET LOCAL statement_timeout = ${timeoutMs}`))
-            const result = await work(createScopedProvider(tx, true))
-            callbackCompleted = true
-            return result
-          }, transactionOptions)
-        } catch (error) {
-          throw classifyTransactionFailure(error, "postgresql", callbackCompleted)
-        }
+        return transact((tx) => work(createScopedProvider(tx, true)), options)
       },
     }
     if (inTransaction) {

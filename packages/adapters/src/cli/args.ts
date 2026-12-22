@@ -74,6 +74,7 @@ export type ParsedCommand =
   | { readonly kind: "explain"; readonly globals: CliGlobals; readonly minRows: number | undefined }
   | { readonly kind: "openapi-diff"; readonly globals: CliGlobals; readonly base: string; readonly next: string }
   | { readonly kind: "audit"; readonly globals: CliGlobals; readonly command: AuditCommand }
+  | { readonly kind: "rls"; readonly globals: CliGlobals; readonly command: "sql" | "diff" }
 
 const OPTIONS = {
   config: { type: "string" }, json: { type: "boolean" }, timeout: { type: "string" }, help: { type: "boolean", short: "h" },
@@ -137,6 +138,8 @@ export function usage(): string {
     }
   }
   for (const [name, spec] of Object.entries(AUDIT_COMMANDS)) lines.push(`  ${`audit ${name}`.padEnd(28)} ${spec.summary}`)
+  lines.push(`  ${"rls sql".padEnd(28)} Print the PostgreSQL row level security script generated from the current policies (changes nothing)`)
+  lines.push(`  ${"rls diff".padEnd(28)} Compare the database with that script; exit 9 when they differ`)
   lines.push(`  ${"doctor".padEnd(28)} Check the project's wiring: database, framework schema, provider capabilities, adapters (read-only)`)
   lines.push(`  ${"explain".padEnd(28)} Plan the project's declared queries and flag full scans with the index that would fix them (read-only; --min-rows <n>)`)
   lines.push(`  ${"openapi diff <base> <next>".padEnd(28)} Compare two OpenAPI JSON documents; exit 9 when the next one breaks a client (needs no --config)`)
@@ -152,6 +155,11 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
   if (values.help === true || positionals.length === 0) return { kind: "help", text: usage() }
   const [group, name, ...rest] = positionals
   if (group === "audit") return { kind: "audit", globals: globalsOf(values, env), command: parseAuditCommand(positionals, values, GLOBAL_FLAGS, parseCount) }
+  if (group === "rls") {
+    if ((name !== "sql" && name !== "diff") || rest.length !== 0) throw new UsageError("rls takes the command sql or diff. Fix: run xonava rls sql or xonava rls diff.")
+    for (const flag of Object.keys(values)) if (!GLOBAL_FLAGS.includes(flag)) throw new UsageError(`--${flag} does not apply to rls ${name}, which changes nothing. Fix: remove --${flag}.`)
+    return { kind: "rls", globals: globalsOf(values, env), command: name }
+  }
   if (group === "doctor") {
     if (positionals.length !== 1) throw new UsageError("doctor takes no arguments, because it checks the whole configuration. Fix: run xonava doctor with only the global flags.")
     for (const flag of Object.keys(values)) if (!GLOBAL_FLAGS.includes(flag)) throw new UsageError(`--${flag} does not apply to doctor, which only reads the configuration. Fix: remove --${flag} from the doctor command.`)

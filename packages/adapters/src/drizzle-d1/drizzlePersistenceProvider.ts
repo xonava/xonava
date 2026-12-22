@@ -1,3 +1,4 @@
+import { refuseRowSecurity } from "../drizzle-shared/refuseRowSecurity"
 import { and, eq, getTableName, sql, type AnyColumn } from "drizzle-orm"
 import { sqliteTable, text, type AnySQLiteTable } from "drizzle-orm/sqlite-core"
 import type { RunnableQuery } from "drizzle-orm/runnable-query"
@@ -410,6 +411,7 @@ export function mapAuditRecord(record: AuditRecord): Record<string, unknown> {
 }
 
 export function createDrizzlePersistenceProvider(args: DrizzlePersistenceProviderArgs): PersistenceProvider {
+  refuseRowSecurity(args, "D1")
   const adapter = resolveAdapter(args.db)
   const auditMapper = args.mapAuditRecord ?? mapAuditRecord
   const repositoryDb: DrizzleSessionLike = adapter?.repository ?? (args.db as DrizzleSessionLike)

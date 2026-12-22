@@ -112,6 +112,24 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       emit(io, json, exitCode === EXIT.ok, { action: "explain", exitCode, result: report }, renderExplain(report), true)
       return exitCode
     }
+    if (command.kind === "rls") {
+      loaded = await io.loadConfig(command.globals.config)
+      const config = defineOperationsConfig(loaded.config)
+      const rowSecurity = loaded.project?.rowSecurity
+      if ((config.environment.persistence as { dialect?: unknown }).dialect !== "postgresql") throw new ConfigurationError("Row level security is a PostgreSQL feature, and this config's provider is another database. Fix: on MySQL and D1 the repository scope is the enforcement; remove the rls command.")
+      if (rowSecurity === undefined) throw new ConfigurationError("The config module's `project` export has no `rowSecurity`, so there is nothing to generate. Fix: export `project = { rowSecurity: pgRowSecurityProject({ rowSecurity, policies, db: pool }) }`.")
+      if (command.command === "sql") {
+        const script = await rowSecurity.sql()
+        // The script is the output itself, so it can be piped to psql.
+        if (json) emit(io, json, true, { action: "rls.sql", exitCode: EXIT.ok, result: { sql: script } }, "")
+        else io.stdout(script)
+        return EXIT.ok
+      }
+      const differences = await rowSecurity.diff()
+      const exitCode = differences.length > 0 ? EXIT.findings : EXIT.ok
+      emit(io, json, exitCode === EXIT.ok, { action: "rls.diff", exitCode, result: { differences } }, differences.length === 0 ? "The database matches the generated row level security." : differences.map((difference) => `${difference.object}: ${difference.problem}`).join("\n"), true)
+      return exitCode
+    }
     if (command.kind === "audit") {
       loaded = await io.loadConfig(command.globals.config)
       const run = await runAuditCommand(command.command, loaded.auditChain, io.stdout)
