@@ -16,6 +16,7 @@ sections first, then the notes for every version between your current release an
   - [Rolling deployment order](#rolling-deployment-order)
   - [MySQL session time zone](#mysql-session-time-zone)
 - [Upgrade notes by version](#upgrade-notes-by-version)
+  - [Upgrading to 0.10.0: from 0.9.x](#upgrading-to-0100-from-09x)
   - [Upgrading to 0.10.0: tenant fairness](#upgrading-to-0100-tenant-fairness)
   - [Upgrading to 0.10.0: ABAC list projection](#upgrading-to-0100-abac-list-projection)
   - [Upgrading to 0.10.0: refusals before the body](#upgrading-to-0100-refusals-before-the-body)
@@ -276,6 +277,15 @@ time zone tables loaded.
 ## Upgrade notes by version
 
 Newest version first. Each note names what fails after the upgrade and the steps to take before it.
+
+### Upgrading to 0.10.0: from 0.9.x
+
+0.10.0 is a minor release: two defaults change and six migrations are new. Do the steps in this order.
+
+1. **Apply the migrations before any 0.10 instance starts** (see [Apply the migrations first](#apply-the-migrations-first)): PostgreSQL `0015_audit_chain.sql` and `0016_tenant_fairness.sql`, MySQL `0017` and `0018`, D1 `0016` and `0017`. They are needed even if you use neither feature, because a compiled plan reaches READY only after the schema version check, which lists them.
+2. **A refused write is answered before its body is read.** Error order changes, and steps that read the body must declare it. See [refusals before the body](#upgrading-to-0100-refusals-before-the-body).
+3. **ABAC lists that name `fields` read only the columns they need.** `list: { abacProjection: "full" }` restores 0.9. See [ABAC list projection](#upgrading-to-0100-abac-list-projection).
+4. Everything else (row-level security, field encryption, the audit chain, tenant fairness, overload protection, graceful shutdown, secrets providers and the new CLI commands) is opt-in; see the [changelog](../../CHANGELOG.md).
 
 ### Upgrading to 0.10.0: tenant fairness
 
