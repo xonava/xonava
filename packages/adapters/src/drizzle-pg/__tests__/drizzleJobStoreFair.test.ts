@@ -19,7 +19,12 @@ interface Script {
   backlog?: Record<string, number>
   running?: Record<string, number>
   locked?: (tenant: string) => boolean
-  session?: "plain" | "transactional"
+  session?: "plain" | "transactional" | "no-execute" | "no-transaction"
+  /** Return each claimed batch latest first, as RETURNING promises no order. */
+  reversed?: boolean
+  /** Answer the lock and count queries with no row. */
+  silent?: boolean
+  authorityColumn?: false
 }
 
 function build(script: Script) {
@@ -30,7 +35,7 @@ function build(script: Script) {
   const scripted = createScriptedDb("pg", (op) => {
     const where = op.where?.sql ?? ""
     const params = op.where?.params ?? []
-    if (op.kind === "select" && where.includes('"lease_expires_at" > now()') && op.fields && "n" in (op.fields as object)) return [{ n: String(script.running?.[params[1] as string] ?? 0) }]
+    if (op.kind === "select" && where.includes('"lease_expires_at" > now()') && op.fields && "n" in (op.fields as object)) return script.silent ? [] : [{ n: String(script.running?.[params[1] as string] ?? 0) }]
     if (op.kind === "select" && op.orderBy) {
       // The tenant seek: the first due tenant inside the bounds the store put in the statement.
       const after = /"tenant_id" > \$(\d+)/.exec(where)
@@ -46,7 +51,8 @@ function build(script: Script) {
       const limit = Number(params[params.lastIndexOf(params.filter((param) => typeof param === "number").at(-1)!)])
       const take = Math.min(limit, backlog.get(group) ?? 0)
       backlog.set(group, backlog.get(group)! - take)
-      return Array.from({ length: take }, () => { sequence += 1; return row(`j${String(sequence).padStart(3, "0")}`, group) })
+      const claimed = Array.from({ length: take }, () => { sequence += 1; return row(`j${String(sequence).padStart(3, "0")}`, group) })
+      return script.reversed ? claimed.reverse() : claimed
     }
     return []
   })
@@ -58,13 +64,18 @@ function build(script: Script) {
       const rendered = renderSql("pg", query)!
       executed.push({ sql: rendered.sql, params: [...rendered.params] })
       const tenantId = String(rendered.params[0]).replace("xonava:job-tenant:", "")
-      return [{ locked: script.locked?.(tenantId) ?? true }]
+      return script.silent ? [] : [{ locked: script.locked?.(tenantId) ?? true }]
     },
   }
-  const store = createDrizzleJobStore(session as never, { jobsTable: jobs, executionsTable: executions, columnMap: { jobs: getTableColumns(jobs) as never, executions: getTableColumns(executions) as never } })
+  if (script.session === "no-execute") delete (session as { execute?: unknown }).execute
+  if (script.session === "no-transaction") delete (session as { transaction?: unknown }).transaction
+  const { authority, ...withoutAuthority } = getTableColumns(jobs)
+  const jobColumns = script.authorityColumn === false ? withoutAuthority : { ...withoutAuthority, authority }
+  const store = createDrizzleJobStore(session as never, { jobsTable: jobs, executionsTable: executions, columnMap: { jobs: jobColumns as never, executions: getTableColumns(executions) as never } })
   const claim = async (limit: number, fairness: object = {}, extra: object = {}) =>
     (await store.claimDue({ limit, workerId: "w", leaseDurationMs: 1000, requester: { scope: "system" }, fairness, ...extra } as never)).map((job) => job.tenantId ?? "-")
-  return { store, claim, ops: scripted.ops, statements, executed, transactions: () => transactions }
+  const ids = async (limit: number, fairness: object = {}) => (await store.claimDue({ limit, workerId: "w", leaseDurationMs: 1000, requester: { scope: "system" }, fairness } as never)).map((job) => job.id)
+  return { store, claim, ids, ops: scripted.ops, statements, executed, transactions: () => transactions }
 }
 
 describe("PostgreSQL job store: fair claims", () => {
@@ -127,5 +138,54 @@ describe("PostgreSQL job store: fair claims", () => {
     const { claim, statements } = build({ groups: ["a"] })
     await claim(1, {}, { requireAuthority: true })
     expect(statements[0]!.sql).toContain('"authority" is not null')
+  })
+
+  it("claims by authority only when asked to, in the seek as in the claim", async () => {
+    const without = build({ groups: [null, "a"] })
+    await without.claim(2)
+    for (const op of without.ops) expect(op.where?.sql ?? "").not.toContain('"authority"')
+    const withAuthority = build({ groups: [null, "a"] })
+    await withAuthority.claim(2, {}, { requireAuthority: true })
+    const seeks = withAuthority.ops.filter((op) => op.kind === "select" && (op.orderBy !== undefined || op.where!.sql.includes('"tenant_id" is null')) && op.where!.sql.includes('"next_attempt_at"'))
+    expect(seeks.length).toBeGreaterThan(0)
+    for (const seek of seeks) expect(seek.where!.sql).toContain('"authority" is not null')
+    const unmapped = build({ groups: ["a"], authorityColumn: false })
+    expect(await unmapped.claim(1)).toEqual(["a"])
+    await expect(unmapped.claim(1, {}, { requireAuthority: true })).rejects.toThrow(/Job store column map/)
+  })
+
+  it.each(["no-execute", "no-transaction"] as const)("refuses a limit on a session with %s", async (session) => {
+    await expect(build({ groups: ["a"], session }).claim(1, { maxRunningPerTenant: 1 })).rejects.toThrow(/transaction and execute/)
+  })
+
+  it("bounds the wrapped seek by the group the ring started after", async () => {
+    const { claim, ops } = build({ groups: [null, "a", "b", "c"] })
+    expect(await claim(3)).toEqual(["-", "a", "b"])
+    const before = ops.length
+    expect(await claim(4)).toEqual(["c", "-", "a", "b"])
+    const bounded = ops.slice(before).filter((op) => op.kind === "select" && op.orderBy && op.where!.sql.includes('"tenant_id" <= $'))
+    expect(bounded.length).toBeGreaterThan(0)
+    for (const seek of bounded) expect(seek.where!.params).toContain("b")
+    // A ring that stopped at the jobs without a tenant ends there: no tenant is sought for past them.
+    const alone = build({ groups: [null, "a"] })
+    await alone.claim(1)
+    const from = alone.ops.length
+    await alone.claim(2)
+    expect(alone.ops.slice(from).filter((op) => op.kind === "select" && op.orderBy && !op.where!.sql.includes('"tenant_id" > $')).length).toBeLessThanOrEqual(1)
+  })
+
+  it("never takes more than the room a tenant had, over several rounds of one claim", async () => {
+    const { claim, statements } = build({ groups: ["a", "b"], backlog: { a: 10, b: 1 } })
+    expect(await claim(8, { maxRunningPerTenant: 3 })).toEqual(["a", "b", "a", "a"])
+    // Once a tenant's room is used up no statement is run for it: a locking LIMIT 0 would still cost a round trip.
+    expect(statements.filter((statement) => statement.params.includes("a"))).toHaveLength(1)
+  })
+
+  it("hands back each tenant's batch in claim order", async () => {
+    expect(await build({ groups: ["a"], reversed: true }).ids(3)).toEqual(["j001", "j002", "j003"])
+  })
+
+  it("treats a lock query with no answer as not held and a count with no answer as nothing running", async () => {
+    expect(await build({ groups: ["a"], silent: true }).claim(2, { maxRunningPerTenant: 2 })).toEqual([])
   })
 })
