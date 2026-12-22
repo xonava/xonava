@@ -196,7 +196,7 @@ describe("the repository with row security on", () => {
     let seen: number[] = []
     await runAggregateTransaction({ definition: total, persistence: provider, load: async (scoped) => { seen = (await (scoped as typeof provider).repository(descriptor).findMany()).rows.map((row) => row.rank); return { ranks: seen } }, mutate: async () => {} })
     expect(seen.sort()).toEqual([1, 2, 3])
-    const found = await rowSecurity.transaction(appDb, await claimsFor("u1", T1), (tx) => createPgFullTextSearchPort(tx as never, { definition: { name: "doc" }, table: docs, columnMap }, { portKey: "docs", fields: ["title"] }).search({ query: "alpha" } as never))
+    const found = await rowSecurity.transaction(appDb, await claimsFor("u1", T1), (tx) => createPgFullTextSearchPort(tx as never, { definition: { name: "doc" }, table: docs, columnMap }, { portKey: "docs", fields: ["title"] }).search({ scope: { kind: "tenant", tenantId: T1 }, text: "alpha", fields: ["title"], limit: 10, consistency: "strong" } as never))
     expect(JSON.stringify(found)).toContain("a1")
     expect(JSON.stringify(found)).not.toContain("b1")
     expect(JSON.stringify(found)).not.toContain("c1")
