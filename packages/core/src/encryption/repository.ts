@@ -75,6 +75,15 @@ export async function openRow(entity: EncryptionEntity, row: Row, session: Field
   return opened
 }
 
+/** An update that moves a record to another tenant or id would leave its values bound to the old one, unreadable. */
+function assertBindingKept(entity: EncryptionEntity, data: Row, current: (field: string) => unknown): void {
+  for (const field of [primaryKeyOf(entity), entity.tenantField]) {
+    if (field === undefined || data[field] === undefined) continue
+    const kept = current(field)
+    if (!present(kept) || !present(data[field]) || canonicalId(entity, field, data[field]) !== canonicalId(entity, field, kept)) throw new ValidationError(`Field "${field}" of ${entity.name} cannot be changed by an update: its encrypted values are bound to it. Fix: insert the record anew with its values, then delete this one.`)
+  }
+}
+
 /** The value `field` must equal for a row to match: a top-level equality, or one along nested ANDs. */
 export function pinnedValue(filter: PredicateNode | undefined, field: string): PredicatePrimitive | undefined {
   if (filter === undefined) return undefined
@@ -189,20 +198,23 @@ export function withFieldEncryption<R extends object>(repository: R, entity: Enc
   })
   define("update", async (method, [id, data, options, ...rest], session) => {
     let identity: Identity | undefined
-    if (writesSecret(entity, data as Row)) {
-      const row = await storedById(id)
-      if (!row) {
-        if ((options as UpdateWhereOptions | undefined)?.optimisticConcurrency) throw stale(options as UpdateWhereOptions)
-        throw new NotFoundError(`${entity.name} record not found`)
-      }
-      identity = identityOf(entity, row)
+    const key = primaryKeyOf(entity)
+    const moves = entity.tenantField !== undefined && (data as Row)[entity.tenantField] !== undefined
+    const needsRow = writesSecret(entity, data as Row) || moves
+    const row = needsRow ? await storedById(id) : null
+    if (needsRow && !row) {
+      if ((options as UpdateWhereOptions | undefined)?.optimisticConcurrency) throw stale(options as UpdateWhereOptions)
+      throw new NotFoundError(`${entity.name} record not found`)
     }
+    assertBindingKept(entity, data as Row, (field) => field === key ? id : row?.[field])
+    if (row && writesSecret(entity, data as Row)) identity = identityOf(entity, row)
     const values = touches(entity, data as Row) ? await sealValues(entity, data as Row, identity, session) : data
     return open(await method(id, values, options, ...rest), session)
   })
   for (const [name, missed, returnsRow] of [["updateOneWhere", { updatedCount: 0 }, false], ["updateOneWhereReturning", null, true], ["updateManyWhere", 0, false]] as const) {
     define(name, async (method, [filter, data, options, ...rest], session) => {
       let identity: Identity | undefined
+      assertBindingKept(entity, data as Row, (field) => pinnedValue(filter as PredicateNode, field))
       if (writesSecret(entity, data as Row)) {
         const key = primaryKeyOf(entity)
         const id = pinnedValue(filter as PredicateNode, key)
@@ -264,6 +276,7 @@ export async function sealSemanticCommands(commands: readonly AtomicBatchCommand
       row = inserted.get(canonicalJsonString([entityKey(entity), String(command.id)])) ?? await options.findStored(entity, command.id)
       if (!row) throw new ConflictError(`The ${command.kind} of ${entity.name} matched no row; the batch was rolled back.`, { reason: "semantic-batch-miss", command: command.kind, entity: entity.name })
     }
+    if (command.kind === "update") assertBindingKept(entity, command.values, (field) => field === key ? command.id : row?.[field] ?? (field === entity.tenantField ? pinned : undefined))
     const identity = needsIdentity ? identityOf(entity, row!) : undefined
     const hint = identity?.tenantId ?? (row && entity.tenantField !== undefined ? String(row[entity.tenantField]) : undefined)
     const condition = command.condition === undefined ? undefined : await sealFilter(entity, command.condition, session, hint)
