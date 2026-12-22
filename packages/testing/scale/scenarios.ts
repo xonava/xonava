@@ -6,6 +6,7 @@ import { CRUD } from "../../adapters/src/http/crud.js"
 import { allowAllAbacBundle, allowAllModuleFacts, canonicalRequestNormalization, trustedSession } from "../../adapters/src/http/__tests__/canonicalRequest.js"
 import { cursorIntegrity } from "../../adapters/src/http/__tests__/publicReadFixture.js"
 import type { ScaleScenario } from "./scaleSuite.js"
+import { sealedScenarios } from "./sealed.js"
 
 /** A record for the audit chain scenarios: new, so a prune of old records never takes it. */
 export function scaleAuditRecord(index: number): AuditRecord {
@@ -105,5 +106,6 @@ export function buildScenarios(stores: ScaleStores, gaps: Readonly<Record<string
     { name: "audit chain prune: the leading prefix of each chain and the unprotected expired records", touches: /audit/i, rowsReadBudget: 4000, run: () => stores.auditChain.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
     { name: "outbox table prune", touches: /outbox/i, rowsReadBudget: 4000, run: () => stores.outboxTableRetention.prune({ olderThanMs: 30 * DAY, limit: 50 }) },
   ]
+  scenarios.push(...sealedScenarios(() => stores.provider()))
   return scenarios.map((scenario) => { const gap = gaps[scenario.name]; return gap === undefined ? scenario : { ...scenario, knownGap: gap } })
 }

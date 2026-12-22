@@ -14,6 +14,7 @@ export interface SeedNames {
   readonly audit: string
   readonly outboxEvents: string
   readonly items: string
+  readonly sealed: string
   readonly docs: string
   /** The delivery-record tables; MySQL keeps both in one, so the second is `null` and the first holds both kinds. */
   readonly outboxRecords: string
@@ -74,6 +75,7 @@ export async function seedScaleTables(d: SeedDialect, names: SeedNames, sizes: R
     occurred_at: d.ts(bucket(i, 100, [[2, OLD(i)]], RECENT(i))),
     created_at: d.ts(bucket(i, 100, [[2, OLD(i)]], RECENT(i))),
   })
+  await seedTable(d, names.sealed, sizes.items, { id: d.cat("'z-'", d.pad(i, 9)), tenant_id: "'t1'", secret: "'x'", secret_index: d.cat("'x-'", d.pad(i, 9)) })
   await seedTable(d, names.items, sizes.items, { id: d.cat("'it-'", d.pad(i, 9)), grp: d.cat("'g'", `(${i} % 100)`), seq: i, name: d.cat("'nm'", d.pad(i, 8)) })
   await seedTable(d, names.docs, sizes.docs, {
     id: d.cat("'d-'", d.pad(i, 9)), tenant_id: d.cat("'t'", `(${i} % 10)`), title: d.cat("'word'", d.pad(`(${i} % 1000)`, 4), "' title'"), body: d.cat("'lorem ipsum word'", d.pad(`((${i} * 7) % 1000)`, 4)),
